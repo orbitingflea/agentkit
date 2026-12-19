@@ -22,7 +22,7 @@ from agentkit.agent._view_archive import (
     resolve_archived_for_session_id,
     validate_archive_inputs,
 )
-from agentkit.agent._view_archive_index import read_index
+from agentkit.agent._view_archive_index import IndexMatches, read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import (
     decode_transcript_bytes_with_meta,
@@ -259,24 +259,15 @@ def _read_t3_session_view(
     )
 
 
-def _read_thread_archive(
+def _read_native_archive(
     thread_id: str,
+    sessions: tuple[tuple[str | None, str], ...],
     config: ArchiveConfig,
     *,
-    keys: _ArchiveKeys | None = None,
+    index: IndexMatches | None,
     view: SessionViewKind,
     limit: int | None,
 ) -> SessionView | None:
-    if not config.enabled:
-        return None
-    if keys is None:
-        keys = _ArchiveKeys("direct", ((None, thread_id),))
-    sessions = keys.sessions
-    index = (
-        read_index(config.archive_index, tuple(uid for _, uid in sessions), thread_id)
-        if config.archive_index is not None
-        else None
-    )
     parts: dict[str, list[tuple[str | None, str]]] = {}
     for provider, uid in sessions:
         try:
@@ -305,19 +296,58 @@ def _read_thread_archive(
                 {"session": (provider, uid), "provider": result.provider}
             )
         return result
-
     if "located" in parts or "unresolved" in parts:
         raise SessionViewError({"thread_id": thread_id, **parts})
-    archived = read_t3_archive(
-        config,
-        thread_id,
-        view=view,
-        limit=limit,
-        primary_only=keys.mode != "direct",
-        index=index,
+    return None
+
+
+def _read_thread_archive(
+    thread_id: str,
+    config: ArchiveConfig,
+    *,
+    keys: _ArchiveKeys | None = None,
+    view: SessionViewKind,
+    limit: int | None,
+) -> SessionView | None:
+    if not config.enabled:
+        return None
+    if keys is None:
+        keys = _ArchiveKeys("direct", ((None, thread_id),))
+    sessions = keys.sessions
+    index = (
+        read_index(config.archive_index, tuple(uid for _, uid in sessions), thread_id)
+        if config.archive_index is not None
+        else None
     )
-    if archived:
-        return archived.view
+
+    primary_only = keys.mode != "direct"
+    if view == "messages":
+        archived = read_t3_archive(
+            config,
+            thread_id,
+            view=view,
+            limit=limit,
+            primary_only=primary_only,
+            index=index,
+        )
+        if archived is not None:
+            return archived.view
+    native = _read_native_archive(
+        thread_id, sessions, config, index=index, view=view, limit=limit
+    )
+    if native is not None:
+        return native
+    if view != "messages":
+        archived = read_t3_archive(
+            config,
+            thread_id,
+            view=view,
+            limit=limit,
+            primary_only=primary_only,
+            index=index,
+        )
+        if archived is not None:
+            return archived.view
     if keys.mode != "mapped":
         return None
     raise SessionViewError({"thread_id": thread_id, "missing": sessions})

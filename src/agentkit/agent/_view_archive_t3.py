@@ -15,6 +15,11 @@ from agentkit.agent._errors import SessionViewError
 from agentkit.agent._view_archive_config import ArchiveConfig
 from agentkit.agent._view_archive_index import IndexMatches, read_index, t3_member_name
 from agentkit.agent._view_archive_pack import Member, load_member
+from agentkit.agent._view_archive_t3_voice import (
+    TREE_TABLE,
+    decode_t3_design_tree,
+    resolve_t3_voice_message,
+)
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_text import (
     classify_user_text,
@@ -127,7 +132,7 @@ _TOOL_INPUTS = {
 
 
 def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
-    text = _text(payload["text"])
+    text = resolve_t3_voice_message(_text(payload["text"]), payload)
     parts: list[tuple[SessionEventKind, str]]
     if role == "assistant":
         parts = [("assistant", text)]
@@ -348,6 +353,7 @@ def _decode(
             ):
                 raise ValueError
         events = filter_session_events(tuple(_events(tables, view)), view)
+        tree = decode_t3_design_tree(tables.get(TREE_TABLE, []), _object)
         thread = {
             **metadata,
             "thread_id": src.uid,
@@ -358,6 +364,8 @@ def _decode(
             "sha256": src.digest,
             "rows": {name: len(rows) for name, rows in tables.items()},
         }
+        if view == "messages" and tree:
+            thread["design_tree_markdown"] = tree
         return ThreadArchive(
             raw,
             SessionView(
