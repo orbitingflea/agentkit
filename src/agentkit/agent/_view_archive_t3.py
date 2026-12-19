@@ -130,6 +130,7 @@ _TOOL_INPUTS = {
 
 def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
     text = _text(payload["text"])
+    from_voice: bool | None = None
     parts: list[tuple[SessionEventKind, str]]
     if role == "assistant":
         parts = [("assistant", text)]
@@ -139,6 +140,7 @@ def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
         parts = [("agent_message", text)]
     elif payload.get("voiceTranscripts"):
         parts = [("user", text)]
+        from_voice = True
     else:
         parts = classify_user_text(text)
     for kind, body in parts:
@@ -150,6 +152,7 @@ def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
             or row.get("updated_at"),
             item_id=row.get("turn_item_id", row.get("message_id")),
             run_id=row.get("run_id"),
+            from_voice=from_voice,
         )
 
 

@@ -209,6 +209,9 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
         "<task-notification> 这个标签做什么用？",
         f"<task-notification> 这个标签\n\n{PENDING}",
         "    print(1)\n\n🎤 这段代码输出什么？",
+        "[m-1] First recording.",
+        "[m-1] Second recording.",
+        "[m-2] agent: Can we ship on Tuesday?",
     ]
     fixture = t3.fixture()
     msg_rows, turn_rows = _user_rows(
@@ -234,8 +237,8 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
     t3.write(tmp_path, fixture)
 
     view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-    assert [(e.kind, e.text) for e in view.events] == [
-        ("user", body) for body in samples
+    assert [(e.kind, e.text, e.from_voice) for e in view.events] == [
+        ("user", body, True) for body in samples
     ]
 
 
@@ -432,7 +435,16 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
     _configure_archive(tmp_path, monkeypatch)
     response = {
         "thread": {"threadId": t3.THREAD},
-        "items": [{"kind": "user", "text": f"Check {PENDING}"}],
+        "items": [
+            {"kind": "user", "text": f"Check {PENDING}", "fromVoice": True},
+            {"kind": "user", "text": "[m-1] First recording.", "fromVoice": True},
+            {"kind": "user", "text": "[m-1] Second recording.", "fromVoice": True},
+            {
+                "kind": "user",
+                "text": "[m-2] agent: Can we ship on Tuesday?",
+                "fromVoice": True,
+            },
+        ],
         "sessionViewV1": {
             "designTreeMarkdown": f"## Design Tree\n\n### User `t1`\n\n{FAILED}"
         },
@@ -445,5 +457,10 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
         ),
     )
     view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-    assert [e.text for e in view.events] == [f"Check {PENDING}"]
+    assert [(e.kind, e.text, e.from_voice) for e in view.events] == [
+        ("user", f"Check {PENDING}", True),
+        ("user", "[m-1] First recording.", True),
+        ("user", "[m-1] Second recording.", True),
+        ("user", "[m-2] agent: Can we ship on Tuesday?", True),
+    ]
     assert view.design_tree_markdown == f"## Design Tree\n\n### User `t1`\n\n{FAILED}"
