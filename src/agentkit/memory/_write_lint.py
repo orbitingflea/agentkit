@@ -28,7 +28,7 @@ from agentkit.memory._yaml import utc_now_rfc3339
 
 WRITE_LINT_LOG_FILENAME = "write_lint.jsonl"
 _ALLOWED_MODEL_RULES: frozenset[str] = frozenset(
-    {"multi_fact_bundle", "episodic_progress_log"}
+    {"multi_fact_bundle", "episodic_progress_log", "repository_fact", "writing_style"}
 )
 _PROGRESS_LOG_RE = re.compile(
     r"(?i)(?:"

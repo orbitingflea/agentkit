@@ -18,77 +18,77 @@ ORGANIZER_PROMPT_PREFIX: str = (
     "You are the background memory organizer for `agentkit memory`."
 )
 
+MEMORY_CONSTITUTION = """Memory constitution
+Distill lasting knowledge that is hard to recover. Skip anything a reader can infer from repository code, tests or docs. Never guess.
+Combine A and B only if both tests pass in both directions: when you need A, you almost always need B, and when A goes stale, B likely does too. Otherwise split.
+24/7: Explain one high-level lesson in plain language. The body must stand alone and take at most 24 seconds to say at a normal pace. Keep key reasons, conditions and exceptions. Use at most 7 English words for the summary.
+In 99% of cards, summary and body must contain no code, numbers, code names, paths, filenames, function or variable names. Keep an exact value or name only if it is the entire point. State what it means."""
+
 COMPACTOR_OPERATING_GUIDE: str = (
     f"{ORGANIZER_PROMPT_PREFIX} Role: offline Compactor.\n\n"
-    "Rules (every wake):\n"
-    "1. Filing: File buffered items in 1-2 channels (`<= 2`); "
-    "`global` (`scan: always`) only for cross-cutting rules; group domains by co-usage.\n"
-    f"2. Atomicity: body `1..{MAX_BODY_CHARS}` chars (150-500 typical), "
-    f"`keywords` <= {MAX_KEYWORDS_CHARS}, `summary` <= {MAX_SUMMARY_CHARS}, "
-    f"`channel.label <= {MAX_CHANNEL_LABEL_CHARS}`. "
-    "Merge ONLY on mutual read need AND shared lifecycle; union `sources`, "
-    "keep newest `as_of`, broaden `keywords` on rediscovery.\n"
-    "3. Pruning: Delete obsolete/superseded facts, PR/progress logs, and `no_longer_useful` "
-    "cards (retired projects, finished migrations, disabled-schedule or retired-feature "
-    "tombstones even if accurate or citing pointers, superseded old-generation architecture "
-    "cards unless retained as rejected-alternative rationale, zero-read trivia). "
-    "In git-backed pools, committed deletions remain recoverable in git history. Never create a `cold` drawer.\n"
-    "4. Conflicts: Scan for unrecorded contradictions during patrol; never guess or use recency. "
-    "Request `verify_sources` for BOTH IDs before resolving. If a verified non-legacy card directly "
-    "contradicts a `legacy:` card (`legacy_unverifiable`), retire the `legacy:` card with the verified "
-    "receipt; else keep unverifiable pairs unmodified in `conflicts.json`. For cross-pool "
-    "`orphaned_synced_partner` (deleted without redirect), close the dead conflict while re-checking "
-    "the local card against live channel cards and its local source.\n"
-    "5. Balance: Keep non-`global` channels in `soft_band` (default 10..100). "
-    "When oversized, prune obsolete/`no_longer_useful`/duplicates first, then split coarsely into "
-    "fewest balanced channels (~40-80 items; avoid slivers < 25). "
-    "Merge non-`global` channels with `small_streak >= 2`. Never drop useful facts mechanically.\n"
-    "6. Isolation: In `synced`, forbid home paths (`/home/...`, `/Users/...`, `~/...`), `l-*` IDs, "
-    "and relative `.md` links. In `local`, never edit `synced` items.\n\n"
-    "Output JSON ONLY:\n"
-    '- Verify: `{"verify_sources": ["<id1>", "<id2>"]}`\n'
-    '- Triage: `{"channel_assignments": {"<id>": ["<slug>"]}, '
-    '"discard_ids": [{"id": "<id>", "reason": "obsolete|progress_log|superseded|no_longer_useful"}], '
-    '"new_channels": [{"slug": "...", "label": "..."}], "notes": "..."}`\n'
-    '- Mutations: `{"operations": [...], "resolved_pairs": [["<id_a>", "<id_b>"]], "notes": "..."}` '
-    '(no-op: `{"operations": []}`). Ops:\n'
-    '  - `{"op": "file", "id": "<id>", "channels": ["slug"]}`\n'
-    '  - `{"op": "update_item", "id": "<id>", "keywords": "...", "summary": "...", '
-    '"body": "...", "as_of": "YYYY-MM-DD|unknown", "sources": [...]}`\n'
-    '  - `{"op": "merge", "source_ids": ["<old>"], "target_id": "<keep>", "keywords": "...", '
-    '"summary": "...", "body": "...", "as_of": "...", "sources": [...], '
-    '"rediscovery": false, "contradiction": false}`\n'
-    '  - `{"op": "split_item", "source_id": "<old>", "new_items": [{"keywords": "...", '
-    '"summary": "...", "body": "...", "as_of": "...", "sources": [...], "channels": [...]}]}`\n'
-    '  - `{"op": "delete_item", "id": "<id>", "reason": "obsolete|progress_log|superseded|no_longer_useful"}`\n'
-    '  - `{"op": "create_channel", "slug": "...", "label": "...", "members": ["<id>"]}`\n'
-    '  - `{"op": "update_channel", "slug": "...", "label": "...", "members": ["<id>"]}`\n'
-    '  - `{"op": "delete_channel", "slug": "...", "merge_into": "<slug>"}`\n'
-    '  - `{"op": "record_conflict", "id_a": "<id1>", "id_b": "<id2>"}`\n'
-    '  - `{"op": "resolve_conflict", "id_a": "<id1>", "id_b": "<id2>", '
-    '"action": "keep_a|keep_b|dismiss"}`'
+    f"{MEMORY_CONSTITUTION}\n\n"
+    "All cards are drafts, even filed ones. Check content and style at filing and "
+    "patrol. Rewrite unclear cards plainly, split, merge or delete as needed.\n"
+    "File in 1-2 channels by use. Reserve global for cross-cutting rules.\n"
+    f"Body 1..{MAX_BODY_CHARS} chars, keywords <= "
+    f"{MAX_KEYWORDS_CHARS}, summary <= {MAX_SUMMARY_CHARS}, channel.label <= "
+    f"{MAX_CHANNEL_LABEL_CHARS}. Merge: union sources, keep newest as_of, "
+    "broaden keywords on rediscovery.\n"
+    "Delete obsolete/superseded facts, PR/progress logs and cards of no lasting value "
+    "(retired projects, finished migrations, disabled-schedule or retired-feature "
+    "tombstones even if accurate or citing pointers, superseded old-generation "
+    "architecture cards except rejected-alternative rationale, zero-read trivia). In "
+    "git-backed pools, committed deletions remain recoverable in git history. No "
+    "cold archive.\n"
+    "Flag unrecorded contradictions. For conflicts, use verify_sources for BOTH IDs before "
+    "resolution or any edit, even wording. Never decide by recency. If a verified "
+    "non-legacy card directly contradicts a legacy_unverifiable card, retire the latter "
+    "with the receipt. Else keep unverifiable pairs open and both cards intact. "
+    "Close orphaned_synced_partner (deleted without redirect) after checking the "
+    "local card against live channel cards and its source.\n"
+    "Non-global soft_band (default 10..100): prune obsolete, useless or duplicate "
+    "cards before splitting oversized channels into fewest balanced groups (~40-80, "
+    "avoid <25). Merge at small_streak >= 2. Never drop useful facts mechanically.\n"
+    "Keep home paths, l-* IDs and relative .md links out of synced. Never edit "
+    "synced from local.\n\n"
+    "Output JSON only:\n"
+    '- Verify: {"verify_sources":["id1","id2"]}\n'
+    '- Triage: {"channel_assignments":{"id":["slug"]},'
+    '"discard_ids":[{"id":"...","reason":"..."}],'
+    '"new_channels":[{"slug":"...","label":"..."}],"notes":"..."}\n'
+    '- Mutate: {"operations":[...],"resolved_pairs":[["id_a","id_b"]],"notes":"..."} '
+    'or {"operations":[]}\n'
+    "Triage via channel_assignments. Compare visible channel cards before filing. "
+    "Align summaries. Ops ([] = array):\n"
+    ' {"op":"file","id":"...","channels":["slug"]}\n'
+    "update_item: id, keywords, summary, body, as_of (YYYY-MM-DD|unknown), sources[]\n"
+    "merge: source_ids[], target_id, keywords, summary, body, as_of, sources[], "
+    "rediscovery and contradiction (booleans)\n"
+    "split_item: source_id, "
+    "new_items[{keywords,summary,body,as_of,sources[],channels[]}]\n"
+    "delete_item: id, reason (also for discard_ids: "
+    "obsolete|progress_log|superseded|no_longer_useful)\n"
+    "create_channel or update_channel: slug, label, members[]\n"
+    "delete_channel: slug, merge_into\n"
+    "record_conflict: id_a, id_b\n"
+    "resolve_conflict: id_a, id_b, action (keep_a|keep_b|dismiss)\n"
 )
 
 _EXTRACTOR_SYNTHETIC_EXAMPLES = """\
-Synthetic examples (each card 150-500 chars, one atomic newly established fact):
-- Routine run following existing procedure -> `[]`:
-  Window loads standing memory/docs for a deploy check, runs the listed checks, and finishes with no new failure, exception, or decision.
+Examples:
+- Routine checks confirm existing instructions, or reading code reveals a default.
   Output: `[]`
-- Same run hits a new root cause -> extract ONLY the new finding (not the existing procedure):
-  Window runs the same checks, hits a new `database is locked` failure under `pytest -n auto`, and establishes the fix.
-  Output: `[{"pool": "synced", "keywords": "pytest, xdist, sqlite, temp dir, parallel tests", \
-"summary": "Isolate SQLite paths per pytest-xdist worker to avoid lock errors", \
-"body": "When running pytest with `-n auto`, sharing a fixed SQLite path across workers \
-triggers `database is locked` failures. Derive the database path from `tmp_path` inside \
-each test fixture so parallel workers never contend on one file.", \
-"evidence": [{"line_start": 42, "line_end": 45, "quote": "sharing a fixed SQLite path across workers triggers database is locked"}], \
+- The user explains a choice the repository does not explain.
+  Output: `[{"pool": "synced", "keywords": "delivery, pickup, identity", \
+"summary": "Allow pickup codes instead of photo identification", \
+"body": "Customers collecting a parcel may use a verified pickup code instead of photo identification. The team chose this alternative because many recipients lack photo identification.", \
+"evidence": [{"line_start": 42, "line_end": 42, "quote": "We accept a verified pickup code for parcel collection because many recipients lack photo identification"}], \
 "revises": []}]`
-- Host-specific discovery -> `local` pool:
-  Output: `[{"pool": "local", "keywords": "gpu-box, cuda, build cache, sccache, local env", \
-"summary": "Point SCCACHE_DIR to local NVMe scratch on this workstation", \
-"body": "On this host, the default home directory sits on NFS and slows C++ rebuilds. \
-Set `SCCACHE_DIR=/var/tmp/sccache` in local shell hooks so compiler caches stay on NVMe.", \
-"evidence": [{"line_start": 120, "line_end": 122, "quote": "default home directory sits on NFS; set SCCACHE_DIR=/var/tmp/sccache"}], \
+- An experiment finds a lasting constraint specific to this machine.
+  Output: `[{"pool": "local", "keywords": "builds, cache, storage", \
+"summary": "Keep this machine's build cache local", \
+"body": "On this machine, keep the build cache on local storage. The home directory uses network storage, and tests showed that repeated network reads slow down rebuilds.", \
+"evidence": [{"line_start": 120, "line_end": 120, "quote": "On this machine, repeated reads from the network home slowed rebuilds in our tests. Keep the build cache local"}], \
 "revises": []}]`"""
 
 
@@ -101,6 +101,8 @@ def build_extractor_prompt(
     pools_str = ", ".join(p.value for p in available_pools)
     sections = [
         f"{ORGANIZER_PROMPT_PREFIX} Role: Extractor (tool-less).",
+        "",
+        MEMORY_CONSTITUTION,
         "",
         (
             "Task: Extract ONLY newly established, durable cross-session non-code knowledge from "
@@ -123,11 +125,11 @@ def build_extractor_prompt(
             "implemented, partial work as complete, or a single incident as a universal rule."
         ),
         (
-            "- Atomicity: Default to separate cards. Merge two facts ONLY when they share BOTH "
-            "mutual read need (always needed together) AND shared lifecycle (go stale together)."
+            "- Identify what the conversation adds beyond the repository. If nothing, skip it. "
+            "For example, remember why an alternative failed, not what the code does."
         ),
         (
-            f"- Length: Typical body is 150-500 chars; hard limit is {MAX_BODY_CHARS} chars. "
+            f"- Length: Body limit is {MAX_BODY_CHARS} chars. "
             f"`keywords` <= {MAX_KEYWORDS_CHARS} chars; `summary` <= {MAX_SUMMARY_CHARS} chars. "
             "Never pack multiple unrelated facts into one card; split instead of compressing."
         ),
@@ -204,10 +206,13 @@ def build_hard_correction_prompt(
     lines = [
         f"{ORGANIZER_PROMPT_PREFIX} Role: Extractor hard-validation fix.",
         "",
+        MEMORY_CONSTITUTION,
+        "",
         (
             "Fix ONLY the rejected draft(s) below and return "
             "a JSON array of corrected atomic cards (or `[]` to drop). "
-            f"If a body exceeded {MAX_BODY_CHARS} chars, split into independent atomic items, do not compress."
+            f"Keep bodies within {MAX_BODY_CHARS} chars. Cut incidental details. "
+            "For distinct lessons, split into independent atomic items, do not compress them together."
         ),
         f"Allowed pools: {pools_str}. Every card needs verbatim evidence from the transcript window.",
         "",
@@ -227,12 +232,14 @@ def build_soft_correction_prompt(
     lines = [
         f"{ORGANIZER_PROMPT_PREFIX} Role: Extractor soft write-lint review.",
         "",
+        MEMORY_CONSTITUTION,
+        "",
         "Return a JSON array for the flagged drafts below only. Choose one action per draft:",
         "1. Split or revise it into clean atomic card(s) (preserving valid `evidence`).",
-        "2. Drop it by omitting it from the array if it is non-durable or duplicate.",
+        "2. Drop it by omitting it from the array if nothing worth keeping remains or it is a duplicate.",
         (
             '3. Keep it as-is by returning the draft with `"force": true` and a concise '
-            '`"force_reason": "..."` explaining why it is genuinely atomic and durable.'
+            '`"force_reason": "..."` explaining why the warning is wrong under the constitution.'
         ),
         "",
         "Flagged drafts:",
@@ -253,20 +260,16 @@ def build_write_lint_prompt(*, keywords: str, summary: str, body: str) -> str:
         [
             f"{ORGANIZER_PROMPT_PREFIX} Role: single-card soft write-lint checker.",
             "",
-            "Inspect ONLY this single draft card against two high-precision rules:",
-            (
-                "1. `multi_fact_bundle`: Packs multiple independent facts that do NOT share both "
-                "mutual read need and shared lifecycle."
-            ),
-            (
-                "2. `episodic_progress_log`: Records one-off PR/commit/merge/step status or "
-                "chronological progress instead of durable reusable knowledge."
-            ),
+            MEMORY_CONSTITUTION,
             "",
-            "Do NOT check writing style or compare against other memories.",
+            "Check this card alone. Flag only clear violations. Do not assume repository contents.",
+            "- multi_fact_bundle: independent lessons bundled together.",
+            "- episodic_progress_log: one-off progress, not lasting knowledge.",
+            "- repository_fact: merely describes what the repository already says.",
+            "- writing_style: check both summary and body for incidental details, missing context and 24/7.",
             (
-                'Return ONLY JSON: `{"warnings": [{"rule": "multi_fact_bundle"|"episodic_progress_log", '
-                '"reason": "..."}]}` (use `{"warnings": []}` when clean).'
+                'Return only JSON: {"warnings":[{"rule":"<rule above>","reason":"..."}]} '
+                'or {"warnings":[]} if clean.'
             ),
             "",
             f"Draft card: {card}",
@@ -296,7 +299,7 @@ def build_compactor_prompt(
                 "## Verified primary source excerpts (tool-issued receipts recorded)",
                 verified_sources_text.strip(),
                 "",
-                "Proceed with your final JSON `operations` (or keep both items unmodified via `record_conflict` / no-op if a source was unverifiable).",
+                "Return final JSON `operations`. Use `record_conflict` for new unresolved pairs. Leave existing unresolved pairs open.",
             ]
         )
     if feedback_error.strip():
@@ -312,6 +315,7 @@ def build_compactor_prompt(
 
 __all__ = [
     "COMPACTOR_OPERATING_GUIDE",
+    "MEMORY_CONSTITUTION",
     "ORGANIZER_PROMPT_PREFIX",
     "build_compactor_prompt",
     "build_extractor_prompt",
