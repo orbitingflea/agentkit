@@ -3,7 +3,9 @@ import type { Stats } from "node:fs";
 import type { Agent } from "../abstract/hooks.ts";
 import type { Finding, FindingLevel } from "../abstract/sync.ts";
 import type { FileChange } from "../hooks/installer.ts";
-import { isNoEntry, realPath } from "../hooks/shapes.ts";
+import { isNoEntry, realPathOrNull } from "../hooks/shapes.ts";
+
+export { realPathOrNull };
 
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
@@ -58,19 +60,6 @@ export const lstatOrNull = (path: string): Stats | null => {
   }
 };
 
-export const realPathOrNull = (path: string): string | null => {
-  try {
-    return realPath(path);
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The absolute path that path names from the working folder, as the kernel follows it. Normalizing takes a
- * `..` back over the link before it, which the kernel follows first, so the normalized path is kept only when
- * it reaches the same place; else the real path. A path that reaches nothing is only made absolute.
- */
 export const kernelPath = (path: string): string => {
   const absolute = NodePath.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
   const real = realPathOrNull(absolute);

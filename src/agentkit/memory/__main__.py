@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from agentkit.memory._cli import entrypoint
+import sys
+
+from agentkit.cli import main
 
 if __name__ == "__main__":
-    entrypoint()
+    raise SystemExit(main(["memory", *sys.argv[1:]]))

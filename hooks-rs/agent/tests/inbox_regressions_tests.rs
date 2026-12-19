@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 fn pr2b_review_regressions_deadlines_bridge_flags_sqlite_surrogates_and_iso() {
     let root = temp_dir("agentkit-pr2b-reg");
     let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
     let home_str = home.to_str().unwrap();
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
 

@@ -193,14 +193,15 @@ def test_spawn_systemd_escaping_env_allowlist_and_fallback(
     assert run_kw["stdin"] == subprocess.DEVNULL
     assert run_kw["stdout"] == subprocess.DEVNULL
     assert run_kw["stderr"] == subprocess.DEVNULL
-    assert payload[:5] == [
+    assert payload[:6] == [
         "/opt/$bin/python3",
         "-P",
         "-m",
-        "agentkit.helper._cli",
+        "agentkit",
+        "helper",
         "run",
     ]
-    assert payload[5] == str(root).replace("$", "$$")
+    assert payload[6] == str(root).replace("$", "$$")
 
     def _fail_run(cmd: list[str], **kw: Any) -> SimpleNamespace:
         if kw.get("check"):
@@ -215,7 +216,8 @@ def test_spawn_systemd_escaping_env_allowlist_and_fallback(
         "/opt/$bin/python3",
         "-P",
         "-m",
-        "agentkit.helper._cli",
+        "agentkit",
+        "helper",
         "run",
         str(root),
     ]

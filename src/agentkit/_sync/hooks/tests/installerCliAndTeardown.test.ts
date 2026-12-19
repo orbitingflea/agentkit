@@ -80,6 +80,67 @@ describe("the commands of cli.ts", () => {
     expect(sandbox.tree()).toEqual(untouched);
   });
 
+  it("resolve --home and --home= through a symlink followed by .. without touching the lexical sibling", () => {
+    const base = tempFolder("agentkit-hooks-home-link-");
+    const physical = makeHome();
+    const sibling = makeHome();
+    NodeFS.mkdirSync(NodePath.join(base, "homes", "work"), { recursive: true });
+    NodeFS.symlinkSync(physical.home, NodePath.join(base, "homes", "target"));
+    NodeFS.symlinkSync(sibling.home, NodePath.join(base, "target"));
+    NodeFS.symlinkSync(NodePath.join(base, "homes", "work"), NodePath.join(base, "alias"));
+    const untouched = sibling.tree();
+
+    const setup = NodeChildProcess.spawnSync(
+      process.execPath,
+      [CLI, "--home=alias/../target", "setup"],
+      { env: physical.env, cwd: base, encoding: "utf8" },
+    );
+    expect(setup.status).toBe(0);
+    const check = NodeChildProcess.spawnSync(
+      process.execPath,
+      [CLI, "--home", "alias/../target", "check"],
+      { env: physical.env, cwd: base, encoding: "utf8" },
+    );
+    expect(check).toMatchObject({ status: 0, stdout: "No problem found.\n" });
+    expect(sibling.tree()).toEqual(untouched);
+
+    NodeFS.mkdirSync(NodePath.join(base, "new", "subhome", ".claude"), { recursive: true });
+    const nestedSetup = NodeChildProcess.spawnSync(
+      process.execPath,
+      [CLI, "--home=alias/../new/subhome", "setup"],
+      { env: physical.env, cwd: base, encoding: "utf8" },
+    );
+    expect(nestedSetup.status).toBe(1);
+    expect(NodeFS.existsSync(NodePath.join(base, "new", "subhome", ".claude", "settings.json"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(base, "new", "subhome", ".agentkit"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(base, "homes", "new"))).toBe(false);
+    expect(
+      NodeChildProcess.spawnSync(process.execPath, [CLI, "--home=missing/../target", "setup"], {
+        env: physical.env,
+        cwd: base,
+        encoding: "utf8",
+      }).status,
+    ).toBe(1);
+    expect(sibling.tree()).toEqual(untouched);
+
+    const badHomeEnv = { ...physical.env, HOME: `${base}/missing/../target` };
+    expect(
+      NodeChildProcess.spawnSync(process.execPath, [CLI, "--home", physical.home, "check"], {
+        env: badHomeEnv,
+        cwd: base,
+        encoding: "utf8",
+      }),
+    ).toMatchObject({ status: 0, stdout: "No problem found.\n" });
+    expect(
+      NodeChildProcess.spawnSync(process.execPath, [CLI, "inbox", "post", "s1", "hi"], {
+        env: badHomeEnv,
+        cwd: base,
+        encoding: "utf8",
+      }).status,
+    ).toBe(1);
+    expect(sibling.tree()).toEqual(untouched);
+  });
+
   it("say why a setup was refused and change nothing", () => {
     const sandbox = makeHome();
     NodeFS.writeFileSync(sandbox.files.agy, "{ not json");

@@ -47,6 +47,8 @@ pub struct InspectConfig {
     pub sources: Vec<String>,
     pub disabled_hooks: Vec<String>,
     pub problems: Vec<InspectProblem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_sources: Option<Vec<String>>,
 }
 
 fn serialize_opt_timeout<S>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error>
@@ -215,7 +217,8 @@ fn recent_failures(paths: &RunnerPaths) -> Vec<String> {
 
 pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
     let paths = runner_paths(home);
-    let loaded_config = module_config(&paths, std::env::var("AGENTKIT_SYNC_SOURCES").ok());
+    let (loaded_config, module_sources) =
+        module_config(&paths, std::env::var("AGENTKIT_ASSETS_DIR").ok());
     let user = args
         .user
         .then(|| InspectUserRuleSet::from(configured_rules(&paths, loaded_config.clone())));
@@ -230,6 +233,7 @@ pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
             .into_iter()
             .map(InspectProblem::from)
             .collect(),
+        module_sources,
     };
 
     let projects = args

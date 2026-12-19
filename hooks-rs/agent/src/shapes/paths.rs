@@ -243,21 +243,42 @@ fn passwd_home_dir() -> Option<String> {
     }
 }
 
-pub fn default_home_dir() -> String {
-    let raw = match std::env::var("HOME") {
+fn raw_default_home_dir() -> String {
+    match std::env::var("HOME") {
         Ok(val) if !val.is_empty() => val,
         _ => passwd_home_dir().unwrap_or_else(|| "/".to_string()),
+    }
+}
+
+fn expand_home_prefix(raw: &str) -> String {
+    if raw == "~" {
+        raw_default_home_dir()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        format!("{}/{rest}", raw_default_home_dir())
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn try_resolve_home(home_folder: Option<&str>) -> Result<String, String> {
+    let raw = home_folder.filter(|h| !h.is_empty());
+    let target = match raw {
+        Some(h) => expand_home_prefix(h),
+        None => raw_default_home_dir(),
     };
-    resolve_single(&raw)
+    real_path(&target).map_err(|err| format!("{}: {err}", raw.unwrap_or(&target)))
+}
+
+pub fn default_home_dir() -> String {
+    try_resolve_home(None).unwrap_or_else(|_| resolve_single(&raw_default_home_dir()))
 }
 
 pub fn runner_paths(home_folder: Option<&str>) -> RunnerPaths {
-    let default_home = default_home_dir();
-    let home = match home_folder {
-        Some(h) if !h.is_empty() => resolve_single(h),
-        _ => default_home.clone(),
-    };
-    let custom = home != default_home;
+    let home = try_resolve_home(home_folder).unwrap_or_else(|_| match home_folder.filter(|h| !h.is_empty()) {
+        Some(h) => resolve_single(&expand_home_prefix(h)),
+        None => resolve_single(&raw_default_home_dir()),
+    });
+    let custom = try_resolve_home(None).map(|d| home != d).unwrap_or(true);
     let state_dir = path_join3(&home, ".agentkit", "state");
     let uid = getuid();
     let default_handoff = format!("/tmp/agentkit-hook-context-{uid}");

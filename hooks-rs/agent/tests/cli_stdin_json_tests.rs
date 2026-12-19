@@ -30,6 +30,7 @@ fn inbox_post_and_drain_stdin_json_happy_and_edge_cases() {
     fs::create_dir_all(&root).unwrap();
     let root = fs::canonicalize(&root).unwrap_or(root);
     let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
     let home_s = home.to_str().unwrap();
     let t3_base = root.join("t3-base");
     fs::create_dir_all(&t3_base).unwrap();

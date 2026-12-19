@@ -14,6 +14,7 @@ export interface InspectConfig {
   readonly sources: ReadonlyArray<string>;
   readonly disabledHooks: ReadonlyArray<string>;
   readonly problems: ReadonlyArray<InspectProblem>;
+  readonly moduleSources?: ReadonlyArray<string>;
 }
 
 export interface InspectUserRuleSet extends RuleSet {
@@ -77,7 +78,8 @@ const isInspectConfig = (value: unknown): value is InspectConfig =>
   isStringArray(value.sources) &&
   isStringArray(value.disabledHooks) &&
   Array.isArray(value.problems) &&
-  value.problems.every(isInspectProblem);
+  value.problems.every(isInspectProblem) &&
+  (value.moduleSources === undefined || isStringArray(value.moduleSources));
 
 const isInspectReport = (
   value: unknown,

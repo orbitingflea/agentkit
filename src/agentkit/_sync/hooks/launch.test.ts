@@ -51,7 +51,7 @@ const makeLaunchSandbox = () => {
   const t3Base = NodePath.join(root, "t3");
   const serverEntry = NodePath.join(root, "t3code", "apps", "server", "src", "bin.ts");
   const captured = NodePath.join(root, "captured.jsonl");
-  for (const folder of [cwd, bin, t3Base, NodePath.dirname(serverEntry)]) {
+  for (const folder of [home, cwd, bin, t3Base, NodePath.dirname(serverEntry)]) {
     NodeFS.mkdirSync(folder, { recursive: true });
   }
   NodeFS.writeFileSync(serverEntry, HOP);

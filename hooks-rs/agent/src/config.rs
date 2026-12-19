@@ -5,6 +5,9 @@ use crate::shapes::{
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
+
+const MODULES: &[&str] = &["chat", "helper", "memory", "review", "task"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigProblem {
@@ -16,6 +19,7 @@ pub struct ConfigProblem {
 pub struct HostConfig {
     pub sources: Vec<String>,
     pub disabled_hooks: HashSet<String>,
+    pub disabled_modules: Option<HashSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,11 +203,66 @@ fn parse_disabled_hooks(
     disabled
 }
 
+fn parse_modules(
+    raw: Option<&Value>,
+    file: &str,
+    problems: &mut Vec<ConfigProblem>,
+) -> Option<HashSet<String>> {
+    let Some(raw) = raw else {
+        return Some(HashSet::new());
+    };
+    let Some(obj) = raw.as_object() else {
+        problems.push(ConfigProblem {
+            path: file.to_string(),
+            text: "\"modules\" must be an object with module switches".to_string(),
+        });
+        return None;
+    };
+    let mut disabled = HashSet::new();
+    let mut ok = true;
+    let mut keys: Vec<&String> = obj.keys().collect();
+    keys.sort();
+    for key in keys {
+        match obj[key].as_bool() {
+            Some(flag) if MODULES.contains(&key.as_str()) => {
+                if !flag {
+                    disabled.insert(key.clone());
+                }
+            }
+            _ => {
+                ok = false;
+                problems.push(ConfigProblem {
+                    path: file.to_string(),
+                    text: format!("invalid module switch \"{key}\""),
+                });
+            }
+        }
+    }
+    ok.then_some(disabled)
+}
+
+fn module_sources_from_assets(assets_dir: &str, disabled: &HashSet<String>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    for name in std::iter::once("agent").chain(MODULES.iter().copied()) {
+        if disabled.contains(name) {
+            continue;
+        }
+        let candidate = path_join(assets_dir, name);
+        if Path::new(&candidate).is_dir() {
+            dirs.push(real_path_or_none(&candidate).unwrap_or(candidate));
+        }
+    }
+    dirs
+}
+
 pub fn load_host_config(home: &str) -> LoadedHostConfig {
     let file = config_path(home);
     let empty = |problems: Vec<ConfigProblem>| LoadedHostConfig {
         path: file.clone(),
-        config: HostConfig::default(),
+        config: HostConfig {
+            disabled_modules: problems.is_empty().then(HashSet::new),
+            ..HostConfig::default()
+        },
         problems,
     };
 
@@ -240,7 +299,15 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
         }
     }
     let text = match fs::read(&file) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                return empty(vec![ConfigProblem {
+                    path: file.clone(),
+                    text: "not valid UTF-8".to_string(),
+                }]);
+            }
+        },
         Err(err) if is_missing_file(&err) => return empty(Vec::new()),
         Err(err) => {
             return empty(vec![ConfigProblem {
@@ -282,11 +349,13 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
     }
     let sources = parse_sources(obj.get("sources"), &file, home, &mut problems);
     let disabled_hooks = parse_disabled_hooks(obj.get("disabledHooks"), &file, &mut problems);
+    let disabled_modules = parse_modules(obj.get("modules"), &file, &mut problems);
     LoadedHostConfig {
         path: file,
         config: HostConfig {
             sources,
             disabled_hooks,
+            disabled_modules,
         },
         problems,
     }
@@ -294,14 +363,25 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
 
 pub(crate) fn module_config(
     paths: &crate::shapes::RunnerPaths,
-    proposed: Option<String>,
-) -> LoadedHostConfig {
+    assets_dir: Option<String>,
+) -> (LoadedHostConfig, Option<Vec<String>>) {
     let mut loaded = load_host_config(&paths.home);
+    if let Some(assets) = assets_dir.filter(|s| !s.is_empty()) {
+        let dirs = loaded
+            .config
+            .disabled_modules
+            .as_ref()
+            .map(|disabled| module_sources_from_assets(&assets, disabled));
+        if let Some(ref extra) = dirs {
+            loaded.config.sources.extend(extra.iter().cloned());
+        }
+        return (loaded, dirs);
+    }
     let path = path_join(&paths.state_dir, "module-sources.json");
-    let result = match proposed {
-        Some(raw) => Ok(Some(raw)),
-        None if !fs::symlink_metadata(&paths.state_dir).is_ok_and(|meta| meta.is_dir()) => Ok(None),
-        None => crate::shapes::read_state_file(paths, &path),
+    let result = if !fs::symlink_metadata(&paths.state_dir).is_ok_and(|meta| meta.is_dir()) {
+        Ok(None)
+    } else {
+        crate::shapes::read_state_file(paths, &path)
     };
     match result.and_then(|raw| {
         raw.map(|json| serde_json::from_str::<Vec<String>>(&json).map_err(|e| e.to_string()))
@@ -311,5 +391,5 @@ pub(crate) fn module_config(
         Ok(None) => (),
         Err(text) => loaded.problems.push(ConfigProblem { path, text }),
     }
-    loaded
+    (loaded, None)
 }

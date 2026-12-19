@@ -41,6 +41,7 @@ const runSession = async (seed: number, turns: number) => {
   tempFolders.push(root);
   const home = NodePath.join(root, "home");
   const cwd = NodePath.join(root, "work");
+  NodeFS.mkdirSync(home);
   NodeFS.mkdirSync(cwd);
   const transcript = NodePath.join(root, "session.jsonl");
   NodeFS.writeFileSync(transcript, "");

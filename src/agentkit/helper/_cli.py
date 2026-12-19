@@ -50,7 +50,7 @@ def due(helper_cfg: Config, ev: HookEvent, mark: Mark, size: int) -> bool:
 
 
 def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
-    cmd = [sys.executable, "-P", "-m", "agentkit.helper._cli", "run", str(root)]
+    cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run", str(root)]
     keys = dict.fromkeys((*_ENV, *(k for k in extra_env if valid_env_name(k))))
     env = {k: os.environ[k] for k in keys if k in os.environ}
     args = [cmd[0], *(a.replace("$", "$$") for a in cmd[1:])]
@@ -223,4 +223,6 @@ def entrypoint(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(entrypoint())
+    from agentkit.cli import main
+
+    raise SystemExit(main(["helper", *sys.argv[1:]]))

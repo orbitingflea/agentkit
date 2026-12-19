@@ -1,6 +1,8 @@
 """Module entrypoint for `python -m agentkit.chat`."""
 
-from agentkit.chat._cli import entrypoint
+import sys
+
+from agentkit.cli import main
 
 if __name__ == "__main__":
-    raise SystemExit(entrypoint())
+    raise SystemExit(main(["chat", *sys.argv[1:]]))

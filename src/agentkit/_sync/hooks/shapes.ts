@@ -90,17 +90,6 @@ export interface RunnerPaths {
   readonly stateDir: string;
 }
 
-export const runnerPaths = (homeFolder?: string): RunnerPaths => {
-  // An empty value counts as not given, so that no path is taken relative to the working folder.
-  const defaultHome = NodePath.resolve(process.env.HOME || NodeOS.homedir());
-  const home = NodePath.resolve(homeFolder || defaultHome);
-  return {
-    home,
-    hooksDir: NodePath.join(home, ".agentkit", "hooks"),
-    stateDir: NodePath.join(home, ".agentkit", "state"),
-  };
-};
-
 export const MAX_HOOK_TIMEOUT_SECONDS = 590;
 export const MAX_SESSION_ID_BYTES = 120;
 
@@ -110,6 +99,31 @@ export const isNoEntry = (cause: unknown): boolean => isCode(cause, "ENOENT");
 // realpathSync without .native takes a `..` out of a link's text before it follows the link, and so can name
 // another place than the one that the kernel reaches.
 export const realPath = (path: string): string => NodeFS.realpathSync.native(path);
+
+export const realPathOrNull = (path: string): string | null => {
+  try {
+    return realPath(path);
+  } catch {
+    return null;
+  }
+};
+
+const expandHome = (raw: string): string => {
+  if (raw === "~") return process.env.HOME || NodeOS.homedir();
+  if (raw.startsWith("~/")) return `${process.env.HOME || NodeOS.homedir()}/${raw.slice(2)}`;
+  return raw;
+};
+
+export const runnerPaths = (homeFolder?: string): RunnerPaths => {
+  // An empty value counts as not given, so that no path is taken relative to the working folder.
+  const raw = homeFolder ? expandHome(homeFolder) : process.env.HOME || NodeOS.homedir();
+  const home = realPath(raw);
+  return {
+    home,
+    hooksDir: NodePath.join(home, ".agentkit", "hooks"),
+    stateDir: NodePath.join(home, ".agentkit", "state"),
+  };
+};
 
 /**
  * Where a write to path lands: the real path of its folder and its own name, through a last link too when

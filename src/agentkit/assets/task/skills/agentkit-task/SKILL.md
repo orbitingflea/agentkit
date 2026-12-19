@@ -53,4 +53,4 @@ agentkit task update <id> --state in_progress --thread <thread-id> --status "...
 agentkit task update <id> --state done --clear-status --body "..."
 ```
 
-`--body -` reads stdin. On create or takeover, pass `--thread <thread-id>` using the thread ID defined by your host's local conventions above; if none applies, omit `--thread` on `create` and pass `--clear-thread` on takeover. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `agentkit-task --help` or `agentkit-task <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
+`--body -` reads stdin. On create or takeover, pass `--thread <thread-id>` using the thread ID defined by your host's local conventions above; if none applies, omit `--thread` on `create` and pass `--clear-thread` on takeover. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `agentkit task --help` or `agentkit task <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.

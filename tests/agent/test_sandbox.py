@@ -84,10 +84,15 @@ def test_auth_file_secrets() -> None:
     assert auth_file_secrets(text) == [token, "q" * 25]
 
 
-def test_read_auth_files_keeps_dest_inside_home(tmp_path: Path) -> None:
+def test_read_auth_files_keeps_dest_inside_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     outside = tmp_path / "creds.json"
     outside.write_text("{}")
-    dotted = Path("~/../../") / outside.relative_to("/")
+    dotted = Path("~/../creds.json")
     found = read_auth_files(
         [
             outside,

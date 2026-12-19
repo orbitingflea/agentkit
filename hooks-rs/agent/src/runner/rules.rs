@@ -241,7 +241,7 @@ pub struct UserRuleSet {
 }
 
 pub fn load_user_rules(paths: &RunnerPaths) -> UserRuleSet {
-    configured_rules(paths, module_config(paths, None))
+    configured_rules(paths, module_config(paths, None).0)
 }
 
 pub(crate) fn configured_rules(paths: &RunnerPaths, host_config: LoadedHostConfig) -> UserRuleSet {

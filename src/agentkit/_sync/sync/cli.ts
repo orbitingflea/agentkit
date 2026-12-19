@@ -4,9 +4,9 @@ import { applyPlan, findingOf } from "./apply.ts";
 import { CheckConfig, SyncConfig } from "./index.ts";
 import { planConfig } from "./plan.ts";
 
-const USAGE = `Usage: cli.ts [--home <dir>] <sync|check> <global|project> [folder] [target flags]
-  sync global              wire each target home to the canonical skills, instructions and hooks
-  check global             list what differs from that
+const USAGE = `Usage: agentkit <sync|check> [--home <dir>] [global|project] [folder] [target flags]
+  sync [global]            wire each target home to the canonical skills, instructions and hooks
+  check [global]           list what differs from that
   sync project [folder]    link the project's skills for Claude Code and write CLAUDE.md files
   check project [folder]   list what differs, the project's hook rules and each target's hook wiring
 Target flags replace that agent's default home; repeat one for more homes:
@@ -41,30 +41,36 @@ const parseArguments = (argv: ReadonlyArray<string>): Invocation | string => {
       words.push(word);
       continue;
     }
-    const value = argv[at + 1];
-    const agent = TARGET_FLAGS[word];
-    if (word !== "--home" && word !== "--codex-trust-dir" && agent === undefined) {
-      return `unknown option ${word}`;
+    const eq = word.indexOf("=");
+    const flag = eq >= 0 ? word.slice(0, eq) : word;
+    const inline = eq >= 0 ? word.slice(eq + 1) : undefined;
+    const agent = TARGET_FLAGS[flag];
+    if (flag !== "--home" && flag !== "--codex-trust-dir" && agent === undefined) {
+      return `unknown option ${flag}`;
     }
+    const value = inline ?? argv[at + 1];
     // A folder whose name starts with -- can be given as ./--name.
-    if (value === undefined || value === "" || value.startsWith("--")) return `${word} needs a folder`;
-    at += 1;
-    if (word === "--home") {
+    if (value === undefined || value === "" || (inline === undefined && value.startsWith("--"))) {
+      return `${flag} needs a folder`;
+    }
+    if (inline === undefined) at += 1;
+    if (flag === "--home") {
       if (home !== undefined) return "--home is given twice";
       home = value;
-    } else if (word === "--codex-trust-dir") {
+    } else if (flag === "--codex-trust-dir") {
       if (codexTrustDir !== undefined) return "--codex-trust-dir is given twice";
       codexTrustDir = value;
     } else if (agent !== undefined) {
       targets[agent] = [...(targets[agent] ?? []), value];
     }
   }
-  const [command, scope, folder, extra] = words;
+  const [command, rawScope, folder, extra] = words;
   if (command !== "sync" && command !== "check") {
     return command === undefined ? "no command" : `unknown command ${command}`;
   }
+  const scope = rawScope ?? "global";
   if (scope !== "global" && scope !== "project") {
-    return scope === undefined ? `${command} needs global or project` : `unknown scope ${scope}`;
+    return `unknown scope ${scope}`;
   }
   if (extra !== undefined || (scope === "global" && folder !== undefined)) {
     return `${command} ${scope} does not take ${extra ?? folder}`;
@@ -94,7 +100,7 @@ const lines = (findings: ReadonlyArray<Finding>): string =>
   [...findings].sort(byKindAgentPath).map((finding) => line(finding.level, finding)).join("");
 
 const main = (argv: ReadonlyArray<string>, print: (text: string) => void): number => {
-  if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") {
+  if (argv.length === 0 || argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
     print(USAGE);
     return 0;
   }

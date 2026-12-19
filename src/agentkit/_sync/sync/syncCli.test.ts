@@ -199,14 +199,62 @@ describe("the commands of sync/cli.ts", () => {
     expect(NodeFS.readdirSync(NodePath.join(sandbox.home, "claude-b"))).toEqual([]);
   });
 
-  it.each([[""], ["help"], ["--help"]])("print the usage for %j", (words) => {
-    const run = runSyncCli("/tmp", ...words.split(" ").filter((word) => word !== ""));
+  it("default omitted scope to global and accept --home=<dir> with symlink ..", () => {
+    const base = tempFolder("agentkit-sync-home-link-");
+    const physical = makeHome(tempFolder);
+    const other = makeHome(tempFolder);
+    NodeFS.mkdirSync(NodePath.join(base, "homes", "work"), { recursive: true });
+    makeLink(physical.home, NodePath.join(base, "homes", "target"));
+    makeLink(other.home, NodePath.join(base, "target"));
+    makeLink(NodePath.join(base, "homes", "work"), NodePath.join(base, "alias"));
+    const untouched = other.tree();
 
-    expect(run).toMatchObject({ status: 0, stdout: expect.stringMatching(/^Usage: /) });
+    expect(runSyncCli(base, "sync", "--home=alias/../target").status).toBe(0);
+    expect(runSyncCli(base, "check", "--home", "alias/../target")).toMatchObject({
+      status: 0,
+      stdout: "In sync.\n",
+    });
+    expect(other.tree()).toEqual(untouched);
+
+    NodeFS.mkdirSync(NodePath.join(base, "new", "subhome", ".claude"), { recursive: true });
+    expect(runSyncCli(base, "sync", "--home=alias/../new/subhome").status).toBe(1);
+    expect(NodeFS.existsSync(NodePath.join(base, "new", "subhome", ".claude", "settings.json"))).toBe(false);
+    expect(runSyncCli(base, "sync", "--home=missing/../target").status).toBe(1);
+    expect(other.tree()).toEqual(untouched);
+
+    // A broken default HOME does not block a valid explicit --home.
+    const envWithBadHome = { ...process.env, HOME: `${base}/missing/../target` };
+    const explicit = NodeChildProcess.spawnSync(
+      process.execPath,
+      [SYNC_CLI, "check", "--home", physical.home],
+      { env: envWithBadHome, cwd: base, encoding: "utf8" },
+    );
+    expect(explicit).toMatchObject({ status: 0, stdout: "In sync.\n" });
+
+    // Invalid UTF-8 in config.json is refused without writing.
+    const badUtf8 = makeHome(tempFolder);
+    NodeFS.mkdirSync(NodePath.join(badUtf8.home, ".agentkit"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(badUtf8.home, ".agentkit", "config.json"),
+      Buffer.concat([Buffer.from('{"transcriptArchive":{"dir":"/tmp/'), Buffer.from([0xff]), Buffer.from('"}}')]),
+    );
+    const badStart = badUtf8.tree();
+    const badSync = runSyncCli(badUtf8.home, "sync", "--home", badUtf8.home);
+    expect(badSync.status).toBe(1);
+    expect(badSync.stdout).toContain("not valid UTF-8");
+    expect(badUtf8.tree()).toEqual(badStart);
   });
 
+  it.each([[""], ["help"], ["--help"], ["sync --help"], ["check --help"]])(
+    "print the usage for %j",
+    (words) => {
+      const run = runSyncCli("/tmp", ...words.split(" ").filter((word) => word !== ""));
+
+      expect(run).toMatchObject({ status: 0, stdout: expect.stringMatching(/^Usage: /) });
+    },
+  );
+
   it.each([
-    ["sync"],
     ["sync local"],
     ["sync global extra"],
     ["check project a b"],
@@ -215,6 +263,7 @@ describe("the commands of sync/cli.ts", () => {
     ["check global --claude --codex"],
     ["sync global --cursor /x"],
     ["--home"],
+    ["--home="],
     ["--home /a --home /b check global"],
     ["sync project --codex /x"],
   ])("refuse the wrong use %j and change nothing", (words) => {

@@ -86,9 +86,9 @@ const materializedGlobalInputs = (
   };
 };
 
-const moduleSources = (home: string): Planned[] => {
-  const content = process.env.AGENTKIT_SYNC_SOURCES;
-  if (content === undefined) return [];
+const moduleSources = (home: string, proposed: ReadonlyArray<string> | undefined): Planned[] => {
+  if (proposed === undefined) return [];
+  const content = JSON.stringify(proposed);
   const paths = runnerPaths(home);
   const path = NodePath.join(paths.stateDir, "module-sources.json");
   const at = { kind: null, agent: null, path };
@@ -159,7 +159,7 @@ const planGlobal = (
   ];
   const guarded = guardWrites(
     [
-      ...[...inputs.materialized, ...moduleSources(home)].map((item): GuardedItem => ({ zone: "materialize", item })),
+      ...[...inputs.materialized, ...moduleSources(home, hostConfig.moduleSources)].map((item): GuardedItem => ({ zone: "materialize", item })),
       ...[...claims.planned, ...hooks].map((item): GuardedItem => ({ zone: "agents", item })),
     ],
     {
@@ -255,7 +255,14 @@ export const planConfig = (scope: CheckScope, homeFolder?: string, options?: Pla
   let at = scope.scope === "global" ? (homeFolder ?? null) : scope.folder;
   try {
     const home = runnerPaths(homeFolder).home;
-    const userHome = home === runnerPaths().home;
+    let userHome = homeFolder === undefined;
+    if (!userHome) {
+      try {
+        userHome = home === runnerPaths().home;
+      } catch {
+        userHome = false;
+      }
+    }
     if (scope.scope === "global") {
       at = home;
       return planGlobal(home, userHome, scope.targets, options?.codexTrustDir);

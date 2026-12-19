@@ -33,15 +33,23 @@ interface Invocation {
   readonly words: ReadonlyArray<string>;
 }
 
+const isHomeFlag = (word: string): boolean => word === "--home" || word.startsWith("--home=");
+
 const parseArguments = (argv: ReadonlyArray<string>): Invocation | null => {
   // After `inbox` or `resume`, every word is the command's own, so a message can be `--home`.
   const at =
-    argv[0] === "--home"
+    argv[0] !== undefined && isHomeFlag(argv[0])
       ? 0
       : argv[0] === "inbox" || argv[0] === "resume"
         ? -1
-        : argv.indexOf("--home");
+        : argv.findIndex(isHomeFlag);
   if (at < 0) return { home: undefined, words: argv };
+  const word = argv[at] ?? "";
+  if (word.startsWith("--home=")) {
+    const home = word.slice("--home=".length);
+    if (home === "") return null;
+    return { home, words: [...argv.slice(0, at), ...argv.slice(at + 1)] };
+  }
   const home = argv[at + 1];
   if (home === undefined || home === "") return null;
   return { home, words: [...argv.slice(0, at), ...argv.slice(at + 2)] };
@@ -123,6 +131,7 @@ const main = async (
       case undefined:
       case "help":
       case "--help":
+      case "-h":
         print(USAGE);
         return 0;
       default:

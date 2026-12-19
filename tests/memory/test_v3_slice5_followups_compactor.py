@@ -400,7 +400,7 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     assert "--push" in spawned_cmds[0]
 
     # Execute the spawned CLI command verbatim: pulls id_a and pushes id_b
-    cli_args = spawned_cmds[0][3:]
+    cli_args = spawned_cmds[0][4:]
     assert cli_main(cli_args) == 0
     assert (pool_b / "v3" / "items" / f"{id_a}.md").exists()
     assert _git(repo_b, "rev-parse", "HEAD") == _git(repo_b, "rev-parse", "@{u}")

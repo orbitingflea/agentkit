@@ -39,6 +39,8 @@ def cli(*args: str, code: int = 0) -> str:
 def test_task_round_trip(home: Path) -> None:
     task = cli("task", "create", "--title", "Sample", "--overview", "Example").strip()
     assert cli("task", "list").strip() == f"{task}  todo  Sample"
+    skill = cli("task", "render-skill", "--local", "Local")
+    assert "`agentkit task --help`" in skill
     switch(home, task=False)
     assert "task is disabled" in cli("task", "list", code=2)
     switch(home, task=True)
@@ -61,8 +63,55 @@ def test_module_switches(home: Path) -> None:
 @pytest.mark.parametrize("values", [{"task": "false"}, {"typo": False}])
 def test_bad_switches(home: Path, values: dict[str, object]) -> None:
     switch(home, **values)
-    assert "invalid module switch" in cli("sync", code=2)
+    assert "invalid module switch" in cli("task", "list", code=2)
+    if os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN") and shutil.which("node"):
+        assert "invalid module switch" in cli("sync", code=1)
+        assert "invalid module switch" in cli("hooks", "check", code=1)
     assert not (home / ".agents").exists()
+
+
+def test_disabled_background_work_is_idle(home: Path) -> None:
+    switch(home, helper=False, memory=False)
+    assert cli("helper", "sweep") == ""
+    assert cli("helper", "hook") == ""
+    assert cli("helper", "run", str(home / "root")) == ""
+    assert cli("memory", "drain", "--all") == ""
+    state = home / "state"
+    assert cli("memory", "drain", "--state-dir", str(state), "--all") == ""
+    assert (
+        cli("memory", "compact", "--pool=local", "--mode=auto", "--enforce-min-gap")
+        == ""
+    )
+    assert cli("memory", "hook", "agentkit") == ""
+    env = {**os.environ, "HOME": str(home)}
+    for cmd in (
+        [
+            sys.executable,
+            "-m",
+            "agentkit.memory",
+            "drain",
+            "--state-dir",
+            str(state),
+            "--all",
+        ],
+        [
+            sys.executable,
+            "-m",
+            "agentkit.memory",
+            "compact",
+            "--pool=local",
+            "--mode=auto",
+            "--enforce-min-gap",
+        ],
+        [sys.executable, "-m", "agentkit.helper._cli", "run", str(home / "root")],
+    ):
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
+    assert not state.exists()
+    assert not (home / ".local").exists()
+    assert "helper is disabled" in cli("helper", "--help", code=2)
+    assert "memory is disabled" in cli("memory", "list", code=2)
+    assert "memory is disabled" in cli("memory", "drain", "--help", code=2)
 
 
 def test_helpers_follow_the_module_switch(home: Path) -> None:
@@ -90,7 +139,61 @@ def test_helpers_follow_the_module_switch(home: Path) -> None:
     not os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN") or not shutil.which("node"),
     reason="requires native runner and Node",
 )
-def test_settings_round_trip(home: Path) -> None:
+@pytest.mark.parametrize(
+    "flag",
+    [
+        ["--home", "alias/../target"],
+        ["--home=alias/../target"],
+        ["--home=~/alias/../target"],
+    ],
+)
+def test_settings_and_hooks_resolve_the_same_home(
+    home: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
+) -> None:
+    monkeypatch.chdir(home)
+    physical = home / "homes/target"
+    other = home / "target"
+    for folder in (physical, other):
+        (folder / ".claude").mkdir(parents=True)
+        (folder / ".agents").mkdir()
+        (folder / ".agentkit").mkdir()
+        (folder / ".agents/AGENTS.md").write_text("shared")
+    (home / "homes/work").mkdir()
+    (home / "alias").symlink_to(home / "homes/work")
+    switch(physical, memory=False, helper=False)
+    switch(other, task=False)
+    before = set(other.rglob("*"))
+    cli("sync", *flag)
+    assert "In sync" in cli("check", *flag)
+    assert "No problem found" in cli("hooks", *flag, "check")
+    assert "Nothing to change" in cli("hooks", *flag, "setup")
+    assert set(other.rglob("*")) == before
+    assert (physical / ".agents/skills/agentkit-task/SKILL.md").is_file()
+    assert not (physical / ".agents/skills/agentkit-memory").exists()
+    runner = physical / ".agentkit/hooks-runner/agentkit-hooks-runner"
+    raw = subprocess.check_output([runner, *flag, "inspect", "--json", "--user"])
+    assert not json.loads(raw)["user"]["rules"]
+    cli("hooks", *flag, "teardown")
+    assert set(other.rglob("*")) == before
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN") or not shutil.which("node"),
+    reason="requires native runner and Node",
+)
+def test_settings_round_trip(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(home)
+    assert "Usage: agentkit <sync|check>" in cli("sync", "--help")
+    assert "--home is given twice" in cli("sync", "--home", "a", "--home", "b", code=2)
+    target = home / "--demo"
+    (target / ".claude").mkdir(parents=True)
+    (target / ".agents").mkdir()
+    (target / ".agents/AGENTS.md").write_text("isolated instructions")
+    cli("sync", "--home", "./--demo")
+    assert "In sync" in cli("check", "--home=./--demo")
+    assert (target / ".claude/CLAUDE.md").is_file()
+    assert not (home / ".agents").exists()
+
     for folder in (".claude", ".codex", ".gemini"):
         (home / folder).mkdir()
     skills = home / ".agents/skills"
@@ -116,9 +219,9 @@ def test_settings_round_trip(home: Path) -> None:
     for module in ("task", "memory"):
         assert (skills / f"agentkit-{module}/SKILL.md").is_file()
     switch(home, task=False, memory=False, helper=False)
-    cli("check", code=1)
+    cli("check", "--home=~", code=1)
     assert hook_names() == original
-    cli("sync")
+    cli("sync", "--home", "~")
     assert not hook_names()
     assert {p.name for p in skills.iterdir()} == {"local", "unify-agent-config"}
     assert personal.read_text() == "own skill"

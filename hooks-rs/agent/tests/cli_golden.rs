@@ -27,6 +27,7 @@ impl Sandbox {
         fs::create_dir_all(&raw).unwrap();
         let root = fs::canonicalize(&raw).unwrap_or(raw);
         let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
         let home_s = home.to_str().unwrap().to_string();
         Self { root, home, home_s }
     }

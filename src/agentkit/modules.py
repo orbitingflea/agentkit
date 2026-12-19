@@ -1,7 +1,7 @@
 """Read the module switches shared by commands, sync and helper workers."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,20 @@ MODULES = {
     "chat": "Read and send messages.",
     "helper": "Run background helpers.",
 }
+
+BACKGROUND_COMMANDS = {
+    "helper": frozenset({"hook", "sweep", "run"}),
+    "memory": frozenset({"hook", "drain", "compact"}),
+}
+
+
+def is_background_command(name: str, args: Sequence[str]) -> bool:
+    return (
+        bool(args)
+        and args[0] in BACKGROUND_COMMANDS.get(name, ())
+        and "-h" not in args
+        and "--help" not in args
+    )
 
 
 def enabled(home: Path) -> frozenset[str]:

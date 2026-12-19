@@ -9,7 +9,7 @@ mod target_args;
 pub use io::{ignore_sigpipe, read_stdin, read_stdin_up_to, write_all_fd, write_bytes_to_stdout};
 
 use crate::runner::run_hooks_transaction_with_skip;
-use crate::shapes::{normalize_posix_abs, path_basename, path_dirname, resolve_single, Agent};
+use crate::shapes::{path_basename, path_dirname, real_path, try_resolve_home, Agent};
 use crate::wake::scan_inbox_wakes;
 
 pub(super) const INBOX_WAKE_SCAN_USAGE: &str = "wake-scan [--json]";
@@ -42,8 +42,12 @@ pub struct Invocation {
     pub words: Vec<String>,
 }
 
+fn is_home_flag(word: &str) -> bool {
+    word == "--home" || word.starts_with("--home=")
+}
+
 pub fn parse_arguments(argv: &[String], default_home: Option<String>) -> Option<Invocation> {
-    let at = if argv.first().map(String::as_str) == Some("--home") {
+    let at = if argv.first().is_some_and(|w| is_home_flag(w)) {
         Some(0)
     } else if matches!(
         argv.first().map(String::as_str),
@@ -51,7 +55,7 @@ pub fn parse_arguments(argv: &[String], default_home: Option<String>) -> Option<
     ) {
         None
     } else {
-        argv.iter().position(|w| w == "--home")
+        argv.iter().position(|w| is_home_flag(w))
     };
     let Some(at) = at else {
         return Some(Invocation {
@@ -59,33 +63,31 @@ pub fn parse_arguments(argv: &[String], default_home: Option<String>) -> Option<
             words: argv.to_vec(),
         });
     };
-    let home = argv.get(at + 1)?;
+    let (home, skip) = if let Some(inline) = argv[at].strip_prefix("--home=") {
+        (inline, 1)
+    } else {
+        (argv.get(at + 1)?.as_str(), 2)
+    };
     if home.is_empty() {
         return None;
     }
-    let mut words = Vec::with_capacity(argv.len().saturating_sub(2));
+    let mut words = Vec::with_capacity(argv.len().saturating_sub(skip));
     words.extend_from_slice(&argv[..at]);
-    words.extend_from_slice(&argv[at + 2..]);
+    words.extend_from_slice(&argv[at + skip..]);
     Some(Invocation {
-        home: Some(home.clone()),
+        home: Some(home.to_string()),
         words,
     })
 }
 
-/// Derives `<home>` lexically from `<home>/.agentkit/hooks-runner/<bin>`.
-/// Resolves `argv[0]` against `current_dir()` only when relative and containing `/` (no `canonicalize`).
+/// Derives canonical `<home>` from `<home>/.agentkit/hooks-runner/<bin>` via OS `realpath` on its folder.
 /// Never joins bare PATH names (without `/`) with `cwd`.
 pub fn runner_home_from_argv0(argv0: Option<&str>) -> Option<String> {
     let raw = argv0?;
     if !raw.contains('/') {
         return None;
     }
-    let entry = if raw.starts_with('/') {
-        normalize_posix_abs(raw)
-    } else {
-        resolve_single(raw)
-    };
-    let runner_dir = path_dirname(&entry);
+    let runner_dir = real_path(&path_dirname(raw)).ok()?;
     let agentkit_dir = path_dirname(&runner_dir);
     if path_basename(&runner_dir) == "hooks-runner" && path_basename(&agentkit_dir) == ".agentkit" {
         Some(path_dirname(&agentkit_dir))
@@ -110,7 +112,21 @@ where
     };
     let command = invocation.words.first().map(String::as_str);
     let args = invocation.words.get(1..).unwrap_or(&[]);
-    let home = invocation.home.as_deref();
+    let home = match try_resolve_home(invocation.home.as_deref()) {
+        Ok(h) => h,
+        Err(err) => {
+            if matches!(command, None | Some("help") | Some("--help") | Some("-h")) {
+                print_bytes(USAGE.as_bytes());
+                return 0;
+            }
+            if command == Some("run") {
+                return 0;
+            }
+            print_bytes(format!("error: {err}\n").as_bytes());
+            return 1;
+        }
+    };
+    let home = Some(home.as_str());
 
     match command {
         Some("run") => {
@@ -201,7 +217,7 @@ where
         Some("if-scope-file") => {
             scope_file_cmd::run_if_scope_file(args, home, &mut read_input, &mut print_bytes)
         }
-        None | Some("help") | Some("--help") => {
+        None | Some("help") | Some("--help") | Some("-h") => {
             print_bytes(USAGE.as_bytes());
             0
         }

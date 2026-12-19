@@ -32,6 +32,6 @@ All modules start enabled. Set switches in `~/.agentkit/config.json` and run `ag
 {"modules": {"task": true, "memory": false, "review": true, "chat": true, "helper": true}}
 ```
 
-Disabled commands disappear from help. Background workers omit disabled plugins. Set a switch to `true` and sync to restore it. Module data stays in place.
+Disabled commands disappear from help. Background workers omit disabled plugins, and background commands for disabled modules (`helper` and `memory` hooks, sweeps, and drains) exit without doing work. Set a switch to `true` and sync to restore it. Module data stays in place.
 
 [Tasks](docs/task.md) · [Memory](docs/memory.md) · [Review](docs/review.md) · [Chat](docs/chat.md) · [Helpers](docs/helper.md) · [Development](docs/development.md)

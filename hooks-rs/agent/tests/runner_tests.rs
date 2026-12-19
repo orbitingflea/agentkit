@@ -1,6 +1,5 @@
 mod common;
 
-use agentkit_hooks_runner::cli::{parse_arguments, runner_home_from_argv0};
 use agentkit_hooks_runner::runner::{resolve_program, run_child_with_timeout, run_hooks};
 use agentkit_hooks_runner::shapes::{
     error_log_lines, parse_json_unbounded, runner_paths, safe_name, utf16_len, Agent,
@@ -11,59 +10,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-#[test]
-fn cli_arguments_and_lexical_argv0_home_derivation() {
-    let args: Vec<String> = ["run", "claude", "PreToolUse", "--home", "/tmp/h"]
-        .into_iter()
-        .map(String::from)
-        .collect();
-    let inv = parse_arguments(&args, Some("/default".to_string())).unwrap();
-    assert_eq!(inv.home.as_deref(), Some("/tmp/h"));
-    assert_eq!(inv.words, vec!["run", "claude", "PreToolUse"]);
-
-    // After `inbox` or `resume`, `--home` belongs to the subcommand.
-    let inbox_args: Vec<String> = ["inbox", "post", "s1", "--home"]
-        .into_iter()
-        .map(String::from)
-        .collect();
-    let inv = parse_arguments(&inbox_args, Some("/default".to_string())).unwrap();
-    assert_eq!(inv.home.as_deref(), Some("/default"));
-    assert_eq!(inv.words, inbox_args);
-
-    // Lexical argv0 home derivation: bare PATH name never joins cwd.
-    assert_eq!(runner_home_from_argv0(Some("agentkit-hooks-runner")), None);
-    assert_eq!(
-        runner_home_from_argv0(Some(
-            "/home/alice/.agentkit/hooks-runner/agentkit-hooks-runner"
-        )),
-        Some("/home/alice".to_string())
-    );
-    assert_eq!(
-        runner_home_from_argv0(Some("/home/alice/other/agentkit-hooks-runner")),
-        None
-    );
-
-    // Symlinked home stays lexical (no canonicalize).
-    let root = temp_dir("agentkit-argv0");
-    let real_home = root.join("real");
-    let link_home = root.join("link");
-    fs::create_dir_all(real_home.join(".agentkit").join("hooks-runner")).unwrap();
-    symlink(&real_home, &link_home).unwrap();
-    let argv0 = format!(
-        "{}/.agentkit/hooks-runner/agentkit-hooks-runner",
-        link_home.display()
-    );
-    assert_eq!(
-        runner_home_from_argv0(Some(&argv0)),
-        Some(link_home.to_string_lossy().into_owned())
-    );
-    let _ = fs::remove_dir_all(&root);
-}
 
 #[test]
 fn code_point_ordering_multi_source_disabled_and_project_hooks() {
