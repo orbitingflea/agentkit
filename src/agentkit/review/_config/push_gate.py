@@ -9,7 +9,6 @@ from agentkit.review import ConfigError
 from agentkit.review._config.pr import parse_repo_pattern
 from agentkit.review._config.project import ClassifierSpec
 from agentkit.review._config.values import (
-    _as_bool,
     _as_str,
     _as_str_list,
     _as_table,
@@ -24,7 +23,7 @@ class PushGateCheck:
 
     classifier: str
     block_choices: frozenset[str]
-    allow_ack: bool = False
+    rebuttal_template: str | None = None
     skip_repos: frozenset[str] = field(default_factory=frozenset)
 
     def should_skip(self, repo_slug: str | None) -> bool:
@@ -48,6 +47,7 @@ def _parse_push_gate(
     *,
     where: str,
     host_classifiers: Mapping[str, ClassifierSpec],
+    has_runs_database: bool,
 ) -> PushGateConfig:
     tbl = _as_table(raw_tbl, where)
     _reject_unknown(tbl, {"checks"}, where)
@@ -61,7 +61,7 @@ def _parse_push_gate(
         item_tbl = _as_table(raw_item, item_where)
         _reject_unknown(
             item_tbl,
-            {"classifier", "block_choices", "allow_ack", "skip_repos"},
+            {"classifier", "block_choices", "rebuttal_template", "skip_repos"},
             item_where,
         )
         classifier = _as_str(item_tbl.get("classifier"), f"{item_where}.classifier")
@@ -86,9 +86,14 @@ def _parse_push_gate(
                     f"{item_where}.block_choices: unknown choice {choice_name!r} "
                     f"for classifier {classifier!r}"
                 )
-        allow_ack = _as_bool(
-            item_tbl.get("allow_ack", False), f"{item_where}.allow_ack"
+        raw_template = item_tbl.get("rebuttal_template")
+        rebuttal_template = (
+            None
+            if raw_template is None
+            else _as_str(raw_template, f"{item_where}.rebuttal_template")
         )
+        if rebuttal_template is not None and not has_runs_database:
+            raise ConfigError(f"{item_where}.rebuttal_template: requires runs_database")
         skip_repos: set[str] = set()
         for ridx, raw_pat in enumerate(
             _as_str_list(item_tbl.get("skip_repos", []), f"{item_where}.skip_repos")
@@ -102,7 +107,7 @@ def _parse_push_gate(
             PushGateCheck(
                 classifier=classifier,
                 block_choices=frozenset(raw_block),
-                allow_ack=allow_ack,
+                rebuttal_template=rebuttal_template,
                 skip_repos=frozenset(skip_repos),
             )
         )
