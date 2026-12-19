@@ -30,7 +30,11 @@ from agentkit.memory._overflow import (
     reconcile_delivered_receipts,
     record_pending_delivery,
 )
-from agentkit.memory._session_state import _load_session_state, _locked_session, _session_path
+from agentkit.memory._session_state import (
+    _load_session_state,
+    _locked_session,
+    _session_path,
+)
 from agentkit.memory._store import load_item
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"

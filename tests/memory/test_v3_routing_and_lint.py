@@ -82,11 +82,13 @@ def test_corrupt_index_guard_and_derived_l0_buffer_with_overlay_merge(
         format_channel("global", "Shared global rules.", "always", "2026-12-13", [S1]),
         encoding="utf-8",
     )
-    (synced / "v3" / "channels" / "agentkit.memory.md").write_text(
-        format_channel("agentkit-memory", "Synced label wins.", "matched", "2026-12-13", []),
+    (synced / "v3" / "channels" / "agentkit-memory.md").write_text(
+        format_channel(
+            "agentkit-memory", "Synced label wins.", "matched", "2026-12-13", []
+        ),
         encoding="utf-8",
     )
-    (local / "v3" / "channels" / "agentkit.memory.md").write_text(
+    (local / "v3" / "channels" / "agentkit-memory.md").write_text(
         format_channel(
             "agentkit-memory",
             "Local label ignored on overlay.",

@@ -16,11 +16,10 @@ _MAX_TMP_ATTEMPTS = 128
 
 
 def read_default_template() -> str:
-    repo_path = Path(__file__).resolve().parents[2] / "skills" / "agentkit-task" / "SKILL.md"
-    if repo_path.is_file():
-        return read_text_arg(str(repo_path), "template")
     try:
-        bundled = importlib.resources.files("agentkit.task._skills").joinpath("SKILL.md")
+        bundled = importlib.resources.files("agentkit").joinpath(
+            "assets", "task", "skills", "agentkit-task", "SKILL.md"
+        )
         return bundled.read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError, OSError):
         raise ValidationError(

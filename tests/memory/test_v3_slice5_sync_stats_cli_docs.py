@@ -408,11 +408,18 @@ patrol_interval_hours = 100
 
 
 def test_readme_and_skill_match_v3_schema_and_resolve_issue_243(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parent.parent
-    readme = (repo_root / "README.md").read_text(encoding="utf-8")
-    skill = (repo_root / "skills" / "agentkit-memory" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    repo_root = Path(__file__).resolve().parents[2]
+    readme = (repo_root / "docs" / "memory.md").read_text(encoding="utf-8")
+    skill = (
+        repo_root
+        / "src"
+        / "agentkit"
+        / "assets"
+        / "memory"
+        / "skills"
+        / "agentkit-memory"
+        / "SKILL.md"
+    ).read_text(encoding="utf-8")
 
     # No removed v2 concepts
     for forbidden in (

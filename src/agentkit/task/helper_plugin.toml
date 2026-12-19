@@ -25,7 +25,7 @@ Steps:
 
 Return only one JSON object with no markdown fences and no extra text:
 - {{"nudge": null}} when a matching card exists and was updated or needed no change, or when the session is only a brief question with no substantive multi-turn work.
-- {{"nudge": "missing_card"}} only when recent_activity or last_assistant_message shows substantive multi-turn work and no matching card exists in agentkit-task (including done tasks in this thread). Do not modify any unrelated task.
+- {{"nudge": "missing_card"}} only when recent_activity or last_assistant_message shows substantive multi-turn work and no matching card exists in agentkit task (including done tasks in this thread). Do not modify any unrelated task.
 - {{"nudge": "stale_card"}} only when a matching card exists and its title or overview no longer matches the session's actual work.
 """
 
@@ -40,5 +40,5 @@ last_assistant_message:
 """
 
 [nudges]
-missing_card = "This session has substantive multi-turn work without a matching agentkit-task card. Create a task card and sync its state."
+missing_card = "This session has substantive multi-turn work without a matching agentkit task card. Create a task card and sync its state."
 stale_card = "The matching agentkit task card's title or overview no longer fits this session's current work. Update the task card."

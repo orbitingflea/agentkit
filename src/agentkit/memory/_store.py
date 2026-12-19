@@ -30,7 +30,11 @@ from agentkit.memory import (
 )
 from agentkit.memory._git_commit import ensure_local_pool_git_repo
 from agentkit.memory._ids import item_sort_key, validate_item_id
-from agentkit.memory._locks import atomic_write_bytes, ensure_safe_dir, read_regular_bytes
+from agentkit.memory._locks import (
+    atomic_write_bytes,
+    ensure_safe_dir,
+    read_regular_bytes,
+)
 from agentkit.memory._yaml import (
     format_yaml_scalar,
     parse_frontmatter_fields,

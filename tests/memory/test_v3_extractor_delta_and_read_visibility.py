@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     CompactorConfig,
@@ -35,6 +34,7 @@ from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
 )
 from agentkit.memory._prompts import build_extractor_prompt, build_window_context
+from tests.memory.conftest import record_injected
 
 
 def _make_cfg(

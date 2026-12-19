@@ -1,4 +1,4 @@
-"""Enforce the 20 KiB per-file readability cap across repository text files."""
+"""Enforce the 20 KiB per-file readability cap across the memory module."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 MAX_FILE_BYTES = 20 * 1024
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKIP_DIRS = frozenset(
     {
         ".git",
@@ -106,8 +106,22 @@ def _format_failure(
     return "\n".join(lines)
 
 
-def test_repo_text_files_stay_within_20kib() -> None:
-    oversized = _find_oversized_files(_REPO_ROOT)
+def test_module_text_files_stay_within_20kib() -> None:
+    paths = (
+        "src/agentkit/memory",
+        "src/agentkit/assets/memory",
+        "tests/memory",
+        "docs/memory.md",
+        "tools/rebuild_v3",
+        "hooks-rs/memory",
+        "systemd/agentkit-memory-drain.service",
+        "systemd/agentkit-memory-drain.timer",
+    )
+    oversized = [
+        (path, size)
+        for path, size in _find_oversized_files(_REPO_ROOT)
+        if any(Path(path).is_relative_to(root) for root in paths)
+    ]
     assert not oversized, _format_failure(oversized)
 
 

@@ -74,7 +74,7 @@ def test_drainer_uses_systemd_user_unit_with_env_allowlist_and_escapes_dollars(
     assert "--setenv=CUSTOM_TOKEN_TEST" not in cmd
     sep = cmd.index("--")
     inner = cmd[sep + 1 :]
-    assert inner[:4] == [sys.executable, "-m", "agentkit-memory", "drain"]
+    assert inner[:4] == [sys.executable, "-m", "agentkit.memory", "drain"]
     assert any("state-$$HOME" in arg for arg in inner)
 
 

@@ -81,7 +81,11 @@ from agentkit.memory._compactor import (
     run_compactor,
 )
 from agentkit.memory._compactor_due import spawn_due_compactors
-from agentkit.memory._compactor_scheduler import CompactorState, CompactorUnit, next_unit
+from agentkit.memory._compactor_scheduler import (
+    CompactorState,
+    CompactorUnit,
+    next_unit,
+)
 from agentkit.memory._config import (
     default_host_config_path,
     load_host_config,

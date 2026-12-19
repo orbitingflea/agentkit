@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from agentkit.memory import AgentKitMemoryError, CatalogEntry, HostPaths, ValidationError
+from agentkit.memory import (
+    AgentKitMemoryError,
+    CatalogEntry,
+    HostPaths,
+    ValidationError,
+)
 from agentkit.memory._delivery import CandidatePick, DeliveryPlan, plan_delivery
 from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
 from agentkit.memory._ids import item_sort_key

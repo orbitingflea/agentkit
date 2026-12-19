@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-_STATE_HELP = "Host-local state directory (defaults to `~/.local/state/agentkit-memory`)."
+_STATE_HELP = (
+    "Host-local state directory (defaults to `~/.local/state/agentkit-memory`)."
+)
 _HOST_HELP = "Path to `host.toml` (defaults to `~/.config/agentkit-memory/host.toml`)."
 
 

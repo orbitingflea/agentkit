@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     DEFAULT_NUDGE_LAUNCHES,
@@ -32,8 +31,9 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._cli import main as cli_main
+from tests.memory.conftest import record_injected
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
 L1 = "l-03k9ma10001"
@@ -262,7 +262,9 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
             spawn_on_stop=False,
         )
     )
-    assert f"agentkit memory read <id> --session {session} --host '{custom_host}'" in fresh
+    assert (
+        f"agentkit memory read <id> --session {session} --host '{custom_host}'" in fresh
+    )
 
     replayed = _context(
         handle_agentkit_hook_payload(
@@ -272,7 +274,10 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
             spawn_on_stop=False,
         )
     )
-    assert f"agentkit memory read <id> --session {session} --host '{custom_host}'" in replayed
+    assert (
+        f"agentkit memory read <id> --session {session} --host '{custom_host}'"
+        in replayed
+    )
 
 
 def test_stop_without_transcript_and_unconfigured_store_log_diagnostics(
@@ -490,17 +495,17 @@ def test_cli_hook_agentkit_stdio_reads_host_toml(
 
 def test_agentkit_rule_files_and_shared_skill() -> None:
     def rule(name: str) -> dict[str, Any]:
-        path = _REPO_ROOT / "plugins" / "agentkit" / name
+        path = _REPO_ROOT / "src" / "agentkit" / "assets" / "memory" / "hooks" / name
         return json.loads(path.read_text(encoding="utf-8"))
 
     lifecycle = rule("agentkit-memory-lifecycle.json")
     assert lifecycle["events"] == ["PromptSubmit", "PostCompact", "Stop"]
     assert lifecycle["automated"] is False
-    assert lifecycle["command"] == ["agentkit-memory", "hook", "agentkit"]
+    assert lifecycle["command"] == ["agentkit", "memory", "hook", "agentkit"]
     assert "toolClasses" not in lifecycle
 
     guard = rule("agentkit-memory-write-guard.json")
     assert guard["events"] == ["PreTool"]
     assert guard["toolClasses"] == ["edit", "shell"]
-    assert guard["command"] == ["agentkit-memory", "hook", "agentkit"]
+    assert guard["command"] == ["agentkit", "memory", "hook", "agentkit"]
     assert "automated" not in guard

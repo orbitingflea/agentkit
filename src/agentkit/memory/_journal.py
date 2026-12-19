@@ -10,7 +10,12 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agentkit.memory import TMP_DIRNAME, AgentKitMemoryError, ExternalMutationError, Pool
+from agentkit.memory import (
+    TMP_DIRNAME,
+    AgentKitMemoryError,
+    ExternalMutationError,
+    Pool,
+)
 from agentkit.memory._locks import (
     atomic_write_bytes,
     atomic_write_json,

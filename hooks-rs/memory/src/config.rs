@@ -222,7 +222,7 @@ fn validate_sources(table: &toml::Table, base_dir: &Path) -> Result<(), HostConf
     Ok(())
 }
 
-/// Load and validate v3 `host.toml` matching `agentkit-memory._config.load_host_paths`,
+/// Load and validate v3 `host.toml` matching `agentkit.memory._config.load_host_paths`,
 /// returning deduplicated resolved protected roots (`synced`, `local`).
 pub fn load_protected_roots(host_config: Option<&Path>) -> Result<Vec<PathBuf>, HostConfigError> {
     let cfg_path = match host_config {

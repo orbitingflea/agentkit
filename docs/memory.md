@@ -1,15 +1,15 @@
-# agentkit-memory
+# agentkit memory
 
-`agentkit-memory` is a Markdown memory system for coding agents built on two persistent objects.
+`agentkit memory` is a Markdown memory system for coding agents built on two persistent objects.
 
 1. `Source` is an existing transcript, repository file, document, or URL left in place.
 2. `Item` is one atomic Markdown fact (`1..800` chars) stored in two pools under `<pool>/v3/items/<id>.md`: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts.
 
 ## How it works
 
-Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. Core commands, hooks, and the selector plugin use only the Python 3.11+ standard library; built-in runners (`claude`, `codex`, `agy`) import `agentkit` lazily.
+Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. Core commands, hooks, and the selector plugin use only the Python 3.11+ standard library; built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
-- `agentkit-memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer, and `global`; Wave 1 opens up to two matched channels) and posts bounded, conflict-grouped catalog lines to the session inbox.
+- `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer, and `global`; Wave 1 opens up to two matched channels) and posts bounded, conflict-grouped catalog lines to the session inbox.
 - Worker agents fetch full bodies with `agentkit memory read`, inspect overflow batches with `agentkit memory overflow`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
 - `agentkit memory hook agentkit` blocks direct edits anywhere under configured `synced` and `local` pool roots on `PreTool`, reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window. Each new window starts a fresh session.
@@ -74,7 +74,7 @@ min_gap_minutes = 10
 transcript_roots = ["~/.claude/projects", "~/.codex/sessions"]
 ```
 
-Initialize pools (`v3/store.toml`, `items/`, `channels/global.md`, `conflicts.json`, `redirects.tsv`) before first use:
+Initialize pools (`v3/store.toml`, `items/`, `channels/global.md`, `conflicts.json`, `redirects.tsv`) before first use.
 
 ```bash
 agentkit memory init
@@ -97,9 +97,9 @@ agentkit memory stats [--days 7] [--json]
 agentkit memory hook agentkit
 ```
 
-## Hooks and `agentkit-helper` plugin
+## Hooks and background helper
 
-Install `plugins/agentkit/agentkit-memory-lifecycle.json` and `plugins/agentkit/agentkit-memory-write-guard.json` in `~/.agentkit/hooks/`, and install `skills/agentkit-memory` in your shared skills directory. For lower `PreTool` write-guard latency, build the optional Rust binary (`cargo build --release --manifest-path hooks-rs/Cargo.toml`), place `agentkit-memory-write-guard` on `PATH`, and point `agentkit-memory-write-guard.json` `command` to `["agentkit-memory-write-guard"]`.
+Run `agentkit sync global` with memory enabled to install the [memory hooks](../src/agentkit/assets/memory/hooks/) and [memory skill](../src/agentkit/assets/memory/skills/agentkit-memory/SKILL.md). For lower `PreTool` write-guard latency, build the optional Rust binary (`cargo build --release --manifest-path hooks-rs/Cargo.toml`), place `agentkit-memory-write-guard` on `PATH`, and point `agentkit-memory-write-guard.json` `command` to `["agentkit-memory-write-guard"]`.
 
 Add this plugin to `~/.config/agentkit-helper/config.toml`:
 
@@ -117,7 +117,7 @@ when = [
 ]
 
 [plugin.agentkit-memory]
-entry = "agentkit-memory.helper_plugin"
+entry = "agentkit.memory.helper_plugin"
 helper = "memory"
 ```
 
@@ -130,7 +130,7 @@ mkdir -p ~/.config/systemd/user ~/.config/systemd/user/agentkit-memory-drain.ser
 cp systemd/agentkit-memory-drain.service systemd/agentkit-memory-drain.timer ~/.config/systemd/user/
 ```
 
-Because `systemd --user` starts with a minimal `PATH`, add `~/.config/systemd/user/agentkit-memory-drain.service.d/path.conf` exposing `agentkit-memory` and your runner CLIs (`agy`, `claude`, `codex`):
+Because `systemd --user` starts with a minimal `PATH`, add `~/.config/systemd/user/agentkit-memory-drain.service.d/path.conf` exposing `agentkit` and your runner CLIs (`agy`, `claude`, `codex`):
 
 ```ini
 [Service]
@@ -145,3 +145,7 @@ systemctl --user enable --now agentkit-memory-drain.timer
 ```
 
 On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memory drain --all [--state-dir <dir>]` with `cron` or `launchd`.
+
+## Rebuild a version 2 store
+
+The source checkout includes [rebuild tools](../tools/rebuild_v3/). From the repository root with `agentkit` installed, run `python -m tools.rebuild_v3 --help` for commands that group old items, validate the grouping, write version 3 items to a staging directory, and generate a report.

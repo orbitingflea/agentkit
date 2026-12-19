@@ -413,7 +413,7 @@ def transcript_view(
     if not any(ev.line > through_line for ev in readable):
         return readable, 0
     unread = [ev for ev in events if ev.line > through_line and ev.kind != "control"]
-    estimate = getattr(agentkit, "estimate_event_work_tokens", None)
+    estimate = getattr(runtime, "estimate_event_work_tokens", None)
     work = unextracted_readable_tokens(extra, through_line)
     if estimate is None:
         work += sum(

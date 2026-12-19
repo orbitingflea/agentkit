@@ -15,7 +15,7 @@ from agentkit.memory import (
 )
 
 ORGANIZER_PROMPT_PREFIX: str = (
-    "You are the background memory organizer for `agentkit-memory`."
+    "You are the background memory organizer for `agentkit memory`."
 )
 
 COMPACTOR_OPERATING_GUIDE: str = (

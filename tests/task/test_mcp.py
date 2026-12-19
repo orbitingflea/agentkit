@@ -14,7 +14,7 @@ from agentkit.task import TaskStore
 from agentkit.task._cli import main
 from agentkit.task._mcp import serve_state_mcp
 
-_SRC = Path(__file__).resolve().parents[1] / "src"
+_SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _run_raw(root: Path, data: bytes) -> list[Any]:
@@ -478,7 +478,7 @@ def test_cli_state_mcp_end_to_end(root: Path, before: bool) -> None:
     env = _cli_env()
     env["PYTHONIOENCODING"] = "ascii"
     proc = subprocess.run(
-        [sys.executable, "-m", "agentkit-task", *args],
+        [sys.executable, "-m", "agentkit.task", *args],
         input=json.dumps(request, ensure_ascii=False).encode("utf-8") + b"\n",
         capture_output=True,
         env=env,

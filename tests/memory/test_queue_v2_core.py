@@ -273,7 +273,8 @@ class _Conversation:
 def test_recheck_only_unprocessed_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    decoder = pytest.importorskip("agentkit")
+    from agentkit import agent as decoder
+
     decode = decoder.decode_transcript_bytes
     reads: list[bytes] = []
 

@@ -1,4 +1,4 @@
-"""Allow running `python -m agentkit-memory`."""
+"""Allow running `python -m agentkit.memory`."""
 
 from __future__ import annotations
 

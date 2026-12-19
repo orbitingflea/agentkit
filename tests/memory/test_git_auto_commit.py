@@ -91,13 +91,20 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_skill_md_contains_talking_to_the_user_section() -> None:
     skill_path = (
-        Path(__file__).resolve().parent.parent / "skills" / "agentkit-memory" / "SKILL.md"
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "agentkit"
+        / "assets"
+        / "memory"
+        / "skills"
+        / "agentkit-memory"
+        / "SKILL.md"
     )
     text = skill_path.read_text(encoding="utf-8")
     expected = (
         "## Talking to the User\n\n"
         "The user cannot see memory items and is not aware of this system. "
-        "Do not mention `agentkit-memory`, internal item IDs, or memory hooks in replies to the user.\n"
+        "Do not mention `agentkit memory`, internal item IDs, or memory hooks in replies to the user.\n"
     )
     assert text.endswith(expected)
 

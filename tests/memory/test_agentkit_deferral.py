@@ -1,4 +1,4 @@
-"""Tests that core v3 commands run without optional agentkit, and runner sets agree."""
+"""Tests that core v3 commands run without the agent runtime, and runner sets agree."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 import agentkit.memory
-from agentkit.memory._runners import _parse_json_reply, _scrub_secrets, _strip_json_fence
+from agentkit.memory._runners import (
+    _parse_json_reply,
+    _scrub_secrets,
+    _strip_json_fence,
+)
 
 _PROBE = r"""
 import contextlib
@@ -20,7 +22,7 @@ import json
 import sys
 from pathlib import Path
 
-sys.modules["agentkit"] = None
+sys.modules["agentkit.agent"] = None
 
 from agentkit.memory import Pool, format_item, init_v3_pool
 from agentkit.memory._cli import main
@@ -95,8 +97,8 @@ assert list((state / "bookmarks").glob("*.json"))
 """
 
 
-def test_non_builtin_paths_work_without_agentkit(tmp_path: Path) -> None:
-    src = str(Path(agentkit.memory.__file__).resolve().parents[1])
+def test_non_builtin_paths_work_without_agent_runtime(tmp_path: Path) -> None:
+    src = str(Path(agentkit.memory.__file__).resolve().parents[2])
     done = subprocess.run(
         [sys.executable, "-c", _PROBE],
         cwd=tmp_path,
@@ -109,8 +111,9 @@ def test_non_builtin_paths_work_without_agentkit(tmp_path: Path) -> None:
 
 
 def test_builtin_runner_names_match_agentkit() -> None:
-    agentkit = pytest.importorskip("agentkit")
-    assert agentkit.memory.BUILT_IN_RUNNERS == frozenset(agentkit.agent.BUILT_IN_RUNNERS)
+    from agentkit import agent
+
+    assert agentkit.memory.BUILT_IN_RUNNERS == frozenset(agent.BUILT_IN_RUNNERS)
 
 
 def test_scrub_secrets_masks_literal_and_json_escaped() -> None:

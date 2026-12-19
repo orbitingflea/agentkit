@@ -21,7 +21,10 @@ from agentkit.memory import (
     init_v3_pool,
 )
 from agentkit.memory._runners import _scrub_secret_text
-from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME, evaluate_soft_write_lint
+from agentkit.memory._write_lint import (
+    WRITE_LINT_LOG_FILENAME,
+    evaluate_soft_write_lint,
+)
 
 
 def _cfg(

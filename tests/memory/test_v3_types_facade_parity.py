@@ -11,18 +11,20 @@ from pathlib import Path
 import agentkit.memory
 from agentkit.memory import _types
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_public_all_exports_exist_and_are_unique() -> None:
     assert agentkit.memory.__all__
     assert len(set(agentkit.memory.__all__)) == len(agentkit.memory.__all__)
     for name in agentkit.memory.__all__:
-        assert hasattr(agentkit-memory, name), f"agentkit memory missing __all__ export {name!r}"
+        assert hasattr(
+            agentkit.memory, name
+        ), f"agentkit memory missing __all__ export {name!r}"
 
 
 def test_types_reexports_preserve_object_identity() -> None:
-    init_path = _REPO_ROOT / "src" / "agentkit-memory" / "__init__.py"
+    init_path = _REPO_ROOT / "src" / "agentkit" / "memory" / "__init__.py"
     tree = ast.parse(init_path.read_text(encoding="utf-8"), filename=str(init_path))
     reexported: list[str] = []
     for node in tree.body:
@@ -31,20 +33,22 @@ def test_types_reexports_preserve_object_identity() -> None:
     assert reexported
     for name in reexported:
         assert hasattr(_types, name), f"agentkit.memory._types missing {name!r}"
-        assert hasattr(agentkit-memory, name), f"agentkit memory missing re-export {name!r}"
-        assert getattr(agentkit-memory, name) is getattr(_types, name)
+        assert hasattr(
+            agentkit.memory, name
+        ), f"agentkit memory missing re-export {name!r}"
+        assert getattr(agentkit.memory, name) is getattr(_types, name)
 
 
 def test_types_module_has_no_internal_agentkit_memory_imports() -> None:
-    types_path = _REPO_ROOT / "src" / "agentkit-memory" / "_types.py"
+    types_path = _REPO_ROOT / "src" / "agentkit" / "memory" / "_types.py"
     tree = ast.parse(types_path.read_text(encoding="utf-8"), filename=str(types_path))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith("agentkit-memory")
+                assert not alias.name.startswith("agentkit.memory")
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0
-            assert node.module is None or not node.module.startswith("agentkit-memory")
+            assert node.module is None or not node.module.startswith("agentkit.memory")
 
 
 def test_submodule_first_imports_succeed_without_cycles() -> None:
@@ -73,10 +77,16 @@ def test_submodule_first_imports_succeed_without_cycles() -> None:
 
 def test_extracted_types_preserve_hierarchy_and_properties(tmp_path: Path) -> None:
     assert issubclass(agentkit.memory.GateError, agentkit.memory.ValidationError)
-    assert issubclass(agentkit.memory.ValidationError, agentkit.memory.AgentKitMemoryError)
+    assert issubclass(
+        agentkit.memory.ValidationError, agentkit.memory.AgentKitMemoryError
+    )
     assert issubclass(agentkit.memory.ConfigError, agentkit.memory.AgentKitMemoryError)
-    assert issubclass(agentkit.memory.ConflictError, agentkit.memory.AgentKitMemoryError)
-    assert issubclass(agentkit.memory.ExternalMutationError, agentkit.memory.AgentKitMemoryError)
+    assert issubclass(
+        agentkit.memory.ConflictError, agentkit.memory.AgentKitMemoryError
+    )
+    assert issubclass(
+        agentkit.memory.ExternalMutationError, agentkit.memory.AgentKitMemoryError
+    )
 
     synced = tmp_path / "synced"
     local = tmp_path / "local"

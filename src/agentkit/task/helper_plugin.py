@@ -22,7 +22,7 @@ _ASSISTANT_MESSAGE_ELLIPSIS = "\n...\n"
 _THREAD_KEY_TIMEOUT_S = 2.0
 
 _TEXT: dict[str, Any] = tomllib.loads(
-    (files(__package__ or "agentkit-task") / "helper_plugin.toml").read_text("utf-8")
+    (files("agentkit.task") / "helper_plugin.toml").read_text("utf-8")
 )
 
 

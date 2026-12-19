@@ -8,8 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from tests.memory.conftest import record_injected
-
 from agentkit.memory import (
     ConflictRecord,
     Pool,
@@ -30,6 +28,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import handle, requests
+from tests.memory.conftest import record_injected
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 SRC_B = "session:s-b@b2c3d4e5#L10-L15#sha:abcdef012345"

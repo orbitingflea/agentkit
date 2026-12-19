@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import os
 import sys
@@ -19,10 +18,9 @@ def _isolate_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_xdg_state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "_xdg_config"))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    if importlib.util.find_spec("agentkit") is not None:
-        monkeypatch.setattr(
-            "agentkit.memory._builtin_runner._default_ledger_path", lambda: None
-        )
+    monkeypatch.setattr(
+        "agentkit.memory._builtin_runner._default_ledger_path", lambda: None
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +146,6 @@ class FakeCli:
 
 @pytest.fixture
 def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCli:
-    pytest.importorskip("agentkit")
     state_dir = tmp_path / "_fake_cli_state"
     bin_dir = tmp_path / "_fake_cli_bin"
     state_dir.mkdir()

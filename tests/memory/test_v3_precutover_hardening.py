@@ -20,7 +20,10 @@ from agentkit.memory import (
     WriteLintConfig,
     init_v3_pool,
 )
-from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME, evaluate_soft_write_lint
+from agentkit.memory._write_lint import (
+    WRITE_LINT_LOG_FILENAME,
+    evaluate_soft_write_lint,
+)
 
 
 def _ext_cfg(

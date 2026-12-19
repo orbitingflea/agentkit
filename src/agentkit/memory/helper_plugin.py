@@ -1,4 +1,4 @@
-"""Two-wave stateless background selector plugin for `agentkit-memory` v3 pools."""
+"""Two-wave stateless background selector plugin for `agentkit memory` v3 pools."""
 
 from __future__ import annotations
 

@@ -10,7 +10,6 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     ORGANIZER_ENV_VAR,
@@ -33,6 +32,7 @@ from agentkit.memory import (
     mint_repo_source,
     show_source,
 )
+from tests.memory.conftest import record_injected
 
 
 def _cfg(
@@ -164,7 +164,7 @@ class _FakeSessionHarness:
                 )
                 return SimpleNamespace(record=rec, ledger_error=None)
 
-        fake_agentkit: Any = ModuleType("agentkit")
+        fake_agentkit: Any = ModuleType("agentkit.agent")
         fake_agentkit.AllowlistTools = FakeAllowlistTools
         fake_agentkit.CallResult = SimpleNamespace
         fake_agentkit.ConfigError = RuntimeError
@@ -175,7 +175,8 @@ class _FakeSessionHarness:
         fake_agentkit.run = lambda prompt, **kw: harness.stateless_runs.append(
             {"prompt": prompt, **kw}
         )
-        monkeypatch.setitem(sys.modules, "agentkit", fake_agentkit)
+        monkeypatch.setattr("agentkit.agent", fake_agentkit)
+        monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
         sys.modules.pop("agentkit.memory._builtin_runner", None)
 
 
@@ -546,7 +547,9 @@ def test_broken_builtin_reports_setup_failure(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    monkeypatch.setitem(sys.modules, "agentkit.memory._builtin_runner", ModuleType("broken"))
+    monkeypatch.setitem(
+        sys.modules, "agentkit.memory._builtin_runner", ModuleType("broken")
+    )
     tr = _tr(tmp_path / "test.jsonl", [{"role": "user", "text": "Save this rule."}])
     result = extract_session(
         synced,

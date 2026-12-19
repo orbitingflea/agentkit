@@ -146,7 +146,7 @@ def _drain_cmd(
     cmd = [
         sys.executable,
         "-m",
-        "agentkit-memory",
+        "agentkit.memory",
         "drain",
         f"--key={key}",
         f"--state-dir={state_dir}",
@@ -214,7 +214,7 @@ def _compact_cmd(
     cmd = [
         sys.executable,
         "-m",
-        "agentkit-memory",
+        "agentkit.memory",
         "compact",
         f"--pool={pool.value}",
         "--mode=auto",

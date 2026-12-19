@@ -36,7 +36,10 @@ from agentkit.memory import (
     run_compactor,
     show_source,
 )
-from agentkit.memory._compactor_context import build_channel_context_data, load_pool_snapshot
+from agentkit.memory._compactor_context import (
+    build_channel_context_data,
+    load_pool_snapshot,
+)
 from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE

@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.task import TaskEvent, TaskStore, TaskWatcher, ValidationError, default_root
+from agentkit.task import (
+    TaskEvent,
+    TaskStore,
+    TaskWatcher,
+    ValidationError,
+    default_root,
+)
 from agentkit.task._cli import main
 
 

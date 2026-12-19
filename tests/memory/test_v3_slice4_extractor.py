@@ -10,7 +10,6 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     CompactorConfig,
@@ -41,6 +40,7 @@ from agentkit.memory._bookmarks import (
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._source import file_header_hash8
+from tests.memory.conftest import record_injected
 
 
 def _make_cfg(
@@ -457,7 +457,7 @@ def test_builtin_runner_toolless_and_retry_after_parsing(
         usage=SimpleNamespace(context_tokens=0),
     )
 
-    fake_agentkit: Any = ModuleType("agentkit")
+    fake_agentkit: Any = ModuleType("agentkit.agent")
     fake_agentkit.AllowlistTools = FakeAllowlistTools
     fake_agentkit.CallResult = SimpleNamespace
     fake_agentkit.ConfigError = RuntimeError
@@ -470,7 +470,8 @@ def test_builtin_runner_toolless_and_retry_after_parsing(
         SimpleNamespace(record=fake_rec, ledger_error=None),
     )[1]
 
-    monkeypatch.setitem(sys.modules, "agentkit", fake_agentkit)
+    monkeypatch.setattr("agentkit.agent", fake_agentkit)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
     sys.modules.pop("agentkit.memory._builtin_runner", None)
     mod = importlib.import_module("agentkit.memory._builtin_runner")
     try:

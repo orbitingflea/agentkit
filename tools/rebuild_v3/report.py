@@ -234,7 +234,7 @@ def _load_decompose_state(
     )
     raw_ovf = data.get("ref_overflow_items", [])
     overflows = (
-        tuple(str(x) for x in raw_ovf if isinstance(x, str))
+        tuple(x for x in raw_ovf if isinstance(x, str))
         if isinstance(raw_ovf, list)
         else ()
     )

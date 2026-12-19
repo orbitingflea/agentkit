@@ -12,7 +12,11 @@ from agentkit.memory import Item, Pool, ValidationError
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._store import load_item, pool_items_dir
 from agentkit.memory._types import _CatalogLineMixin
-from agentkit.memory._yaml import validate_as_of, validate_iso_date, validate_recorded_at
+from agentkit.memory._yaml import (
+    validate_as_of,
+    validate_iso_date,
+    validate_recorded_at,
+)
 
 ConflictStatus = Literal["open", "partner_changed", "orphaned_synced_partner"]
 _VALID_CONFLICT_STATUSES: frozenset[str] = frozenset(get_args(ConflictStatus))

@@ -83,7 +83,7 @@ def _draft(
 def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_agentkit: Any = ModuleType("agentkit")
+    fake_agentkit: Any = ModuleType("agentkit.agent")
     fake_agentkit.CallResult = SimpleNamespace
     fake_agentkit.ConfigError = KeyError
     fake_agentkit.HostWorkspace = lambda **kw: SimpleNamespace(**kw)
@@ -92,7 +92,8 @@ def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
     fake_agentkit.default_ledger_path = lambda: None
     fake_agentkit.run = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
 
-    monkeypatch.setitem(sys.modules, "agentkit", fake_agentkit)
+    monkeypatch.setattr("agentkit.agent", fake_agentkit)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
     sys.modules.pop("agentkit.memory._builtin_runner", None)
     mod = importlib.import_module("agentkit.memory._builtin_runner")
     try:

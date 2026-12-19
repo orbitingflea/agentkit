@@ -33,7 +33,10 @@ from agentkit.memory import (
     run_compactor,
 )
 from agentkit.memory._compactor_context import load_pool_snapshot
-from agentkit.memory._compactor_ops import compile_compactor_operations, validate_triage_reply
+from agentkit.memory._compactor_ops import (
+    compile_compactor_operations,
+    validate_triage_reply,
+)
 from agentkit.memory._compactor_scheduler import (
     ChannelProgress,
     CompactorState,

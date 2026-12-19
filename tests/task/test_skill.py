@@ -212,19 +212,25 @@ def test_write_atomic_restricts_temp_mode_and_handles_missing_fchmod(
     assert output.read_text(encoding="utf-8") == "again"
 
 
-def test_default_template_resolves_repo_and_bundled_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_default_template_uses_packaged_skill(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo_skill = Path(__file__).resolve().parents[1] / "skills" / "agentkit-task" / "SKILL.md"
+    repo_skill = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "agentkit"
+        / "assets"
+        / "task"
+        / "skills"
+        / "agentkit-task"
+        / "SKILL.md"
+    )
     assert _skill.read_default_template() == repo_skill.read_text(encoding="utf-8")
     assert main(["render-skill", "--local", "Use Chinese."]) == 0
     assert "Use Chinese." in capsys.readouterr().out
 
-    fake_module = tmp_path / "src" / "agentkit-task" / "_skill.py"
-    monkeypatch.setattr(_skill, "__file__", str(fake_module))
-
     def _missing_pkg(_name: str) -> object:
-        raise ModuleNotFoundError("agentkit.task._skills")
+        raise FileNotFoundError("SKILL.md")
 
     monkeypatch.setattr(_skill.importlib.resources, "files", _missing_pkg)
     with pytest.raises(ValidationError, match="default skill template not found"):

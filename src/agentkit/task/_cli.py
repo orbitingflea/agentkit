@@ -334,7 +334,7 @@ def _emit_rollup(rollup: dict[str, str]) -> None:
 
 
 def _report_error(path: Path, exc: Exception) -> None:
-    print(f"agentkit-task: {path.name}: {exc}", file=sys.stderr, flush=True)
+    print(f"agentkit task: {path.name}: {exc}", file=sys.stderr, flush=True)
 
 
 def _cmd_watch(args: argparse.Namespace) -> None:
@@ -389,7 +389,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             store = TaskStore(root, on_event=events.append)
             _TASK_COMMANDS[args.cmd](args, store, events)
     except (AgentKitTaskError, OSError) as exc:
-        print(f"agentkit-task: {exc}", file=sys.stderr)
+        print(f"agentkit task: {exc}", file=sys.stderr)
         return 1
     return 0
 

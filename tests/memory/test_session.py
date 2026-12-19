@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     Pool,
@@ -24,6 +23,7 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory.conftest import record_injected
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -299,7 +299,10 @@ def test_format_read_cmd_and_notices_include_quoted_host_config(tmp_path: Path) 
 
     freshness = check_read_freshness(synced, None, session="sess-h", state_dir=state)
     fresh_text = format_read_freshness(freshness, host_config=spaced_cfg)
-    assert f"agentkit memory read <id> --session sess-h --host '{spaced_cfg}'" in fresh_text
+    assert (
+        f"agentkit memory read <id> --session sess-h --host '{spaced_cfg}'"
+        in fresh_text
+    )
 
     replay_plan = replay_session(
         synced, None, session="sess-h", state_dir=state, host_config=spaced_cfg

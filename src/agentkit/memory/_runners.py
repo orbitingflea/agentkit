@@ -171,16 +171,6 @@ def load_custom_runner(spec: RunnerSpec) -> RunnerFn:
         return fn
 
 
-def _agentkit_missing(req: OrganizerRequest) -> OrganizerResult:
-    return OrganizerResult(
-        error_kind="setup_failed",
-        error_message=(
-            f"built-in runner {req.seat.runner!r} requires optional package 'agentkit'; "
-            "install agentkit or configure a custom runner"
-        ),
-    )
-
-
 class _WindowRunner(ABC):
     @abstractmethod
     def open_window(self, req: OrganizerRequest) -> Callable[[str], OrganizerResult]:
@@ -192,13 +182,9 @@ def _builtin_pass_runner(
     reason: str,
     warnings: list[str] | None = None,
 ) -> RunnerFn:
-    """Return the built-in runner, importing agentkit only on built-in passes."""
-    try:
-        from agentkit.memory._builtin_runner import _BuiltinPassRunner
-    except ModuleNotFoundError as exc:
-        if exc.name != "agentkit":
-            raise
-        return _agentkit_missing
+    """Load the agent runtime only for built-in passes."""
+    from agentkit.memory._builtin_runner import _BuiltinPassRunner
+
     return _BuiltinPassRunner(reason=reason, warnings=warnings)
 
 

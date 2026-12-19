@@ -1,4 +1,4 @@
-"""Built-in organizer runner backed by optional agentkit."""
+"""Built-in organizer runner backed by agentkit.agent."""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeGuard
 
-import agentkit.agent
+from agentkit import agent
 from agentkit.agent import CallResult, HostWorkspace, LaunchConfig
 from agentkit.agent import ConfigError as AgentKitAgentConfigError
-
 from agentkit.memory import (
     BUILT_IN_RUNNERS,
     ORGANIZER_ENV_VAR,
@@ -24,7 +23,7 @@ _MAX_TAG_REASON_CHARS = 200
 
 
 def _default_ledger_path() -> Path | None:
-    return agentkit.agent.default_ledger_path()
+    return agent.default_ledger_path()
 
 
 def _clean_text(value: str) -> str:
@@ -78,10 +77,12 @@ def _launch_config(req: OrganizerRequest) -> LaunchConfig:
     )
 
 
-def _no_tools() -> agentkit.agent.AllowlistTools:
-    allowlist = getattr(agentkit, "AllowlistTools", None)
+def _no_tools() -> agent.AllowlistTools:
+    allowlist = getattr(agent, "AllowlistTools", None)
     if not callable(allowlist):
-        raise AgentKitAgentConfigError("toolless execution requires agentkit.agent.AllowlistTools")
+        raise AgentKitAgentConfigError(
+            "toolless execution requires agentkit.agent.AllowlistTools"
+        )
     return allowlist(allow_readonly_builtins=False)
 
 
@@ -101,7 +102,7 @@ class _BuiltinPassRunner(_WindowRunner):
         """Start fresh for each window and supply its context only on a fresh turn."""
         tags = _build_tags(req, self._reason)
         context = _clean_text(req.prompt)
-        native: agentkit.agent.Session | None = None
+        native: agent.Session | None = None
 
         def turn(prompt: str) -> OrganizerResult:
             nonlocal native
@@ -116,7 +117,7 @@ class _BuiltinPassRunner(_WindowRunner):
                         self._warnings.append(
                             "Session expired. Retrying the correction with the original window."
                         )
-                native = agentkit.agent.Session(
+                native = agent.Session(
                     _launch_config(req),
                     HostWorkspace(cwd=req.stage_dir, writable=False),
                     tools=_no_tools(),
@@ -147,7 +148,7 @@ class _BuiltinPassRunner(_WindowRunner):
         try:
             launch_cfg = _launch_config(req)
             workspace = HostWorkspace(cwd=req.stage_dir, writable=False)
-            call_res = agentkit.agent.run(
+            call_res = agent.run(
                 prompt,
                 config=launch_cfg,
                 workspace=workspace,

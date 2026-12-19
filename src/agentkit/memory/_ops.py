@@ -60,7 +60,11 @@ from agentkit.memory._store import (
     resolve_target_pools,
     verify_v3_store,
 )
-from agentkit.memory._yaml import parse_frontmatter_fields, split_frontmatter, utc_now_rfc3339
+from agentkit.memory._yaml import (
+    parse_frontmatter_fields,
+    split_frontmatter,
+    utc_now_rfc3339,
+)
 
 
 @dataclass(frozen=True, slots=True)

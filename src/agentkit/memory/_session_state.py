@@ -132,7 +132,9 @@ def _append_jsonl(state_dir: Path, filename: str, record: Mapping[str, Any]) -> 
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise AgentKitMemoryError(f"log file must be a regular file: {log_path}")
+                raise AgentKitMemoryError(
+                    f"log file must be a regular file: {log_path}"
+                )
             if (st.st_mode & 0o600) != 0o600:
                 os.fchmod(fd, 0o600)
             clean_end = _find_clean_jsonl_end(fd, st.st_size)
@@ -389,7 +391,9 @@ def _next_injected_seq(injected: Mapping[str, Mapping[str, Any]]) -> int:
 
 def _load_session_state(state_path: Path) -> _SessionState:
     if state_path.is_symlink():
-        raise AgentKitMemoryError(f"session state file cannot be a symlink: {state_path}")
+        raise AgentKitMemoryError(
+            f"session state file cannot be a symlink: {state_path}"
+        )
     state = _SessionState()
     if not state_path.exists():
         return state

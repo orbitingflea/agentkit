@@ -85,7 +85,9 @@ class TaskWatcher:
             with open_root_dir(self._root, create=False) as pinned:
                 if pinned is None:
                     if self._require_root:
-                        raise AgentKitTaskError(f"task root does not exist: {self._root}")
+                        raise AgentKitTaskError(
+                            f"task root does not exist: {self._root}"
+                        )
                     return {}, []
                 if self._require_root:
                     try:

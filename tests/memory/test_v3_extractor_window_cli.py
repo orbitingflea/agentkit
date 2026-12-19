@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.memory.conftest import FakeCli
 
 from agentkit.memory import (
     CompactorConfig,
@@ -25,6 +24,7 @@ from agentkit.memory import (
     extract_session,
     init_v3_pool,
 )
+from tests.memory.conftest import FakeCli
 
 _CODEX_TID_1 = "019a0000-0000-7000-8000-000000000101"
 _CODEX_TID_2 = "019a0000-0000-7000-8000-000000000102"

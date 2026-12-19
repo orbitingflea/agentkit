@@ -38,7 +38,7 @@ class _RpcError(Exception):
 
 def _server_version() -> str:
     try:
-        return importlib.metadata.version("agentkit-task")
+        return importlib.metadata.version("agentkit")
     except importlib.metadata.PackageNotFoundError:
         return "0.1.0"
 

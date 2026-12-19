@@ -355,7 +355,9 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
 
     # Timed-out git fetch returns fetch_failed instead of raising TimeoutExpired
     _git(repo_b, "checkout", "-q", branch)
-    real_run_git = __import__("agentkit.memory._sync_git", fromlist=["_run_git"])._run_git
+    real_run_git = __import__(
+        "agentkit.memory._sync_git", fromlist=["_run_git"]
+    )._run_git
 
     def _timeout_on_fetch(
         repo: str, args: list[str], env: dict[str, str]

@@ -31,7 +31,10 @@ from agentkit.memory import (
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._compactor_context import load_pool_snapshot
-from agentkit.memory._compactor_ops import DELETE_ITEM_REASONS, compile_compactor_operations
+from agentkit.memory._compactor_ops import (
+    DELETE_ITEM_REASONS,
+    compile_compactor_operations,
+)
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 
 

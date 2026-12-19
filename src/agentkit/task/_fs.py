@@ -105,9 +105,13 @@ class PinnedDir:
             try:
                 base_st = os.stat(self._base_dir)
             except OSError as exc:
-                raise AgentKitTaskError(f"task root is unavailable: {self._root}") from exc
+                raise AgentKitTaskError(
+                    f"task root is unavailable: {self._root}"
+                ) from exc
             if (base_st.st_dev, base_st.st_ino) != self._root_identity:
-                raise AgentKitTaskError(f"task root was replaced during scan: {self._root}")
+                raise AgentKitTaskError(
+                    f"task root was replaced during scan: {self._root}"
+                )
         try:
             current = os.stat(self._root)
         except FileNotFoundError as exc:
@@ -200,7 +204,9 @@ class PinnedDir:
             finally:
                 os.close(fd)
         if raw is None:
-            raise AgentKitTaskError(f"task file changed concurrently during open: {name}")
+            raise AgentKitTaskError(
+                f"task file changed concurrently during open: {name}"
+            )
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError as exc:

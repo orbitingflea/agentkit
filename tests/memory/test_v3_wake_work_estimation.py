@@ -1,4 +1,4 @@
-"""Tests for pre-filtering work-token wake estimation and optional-agentkit compatibility."""
+"""Tests for pre-filtering work-token wake estimation and decoder fallback."""
 
 from __future__ import annotations
 
@@ -136,7 +136,6 @@ def _claude_rows(
 def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("agentkit")
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
@@ -218,7 +217,6 @@ def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
 def test_codex_and_agy_control_excluded_and_tool_outputs_trigger_wake(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("agentkit")
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
@@ -335,7 +333,6 @@ def test_codex_and_agy_control_excluded_and_tool_outputs_trigger_wake(
 
 
 def test_no_unread_trace_events_clears_trigger_without_waking(tmp_path: Path) -> None:
-    pytest.importorskip("agentkit")
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
@@ -379,7 +376,8 @@ def test_no_unread_trace_events_clears_trigger_without_waking(tmp_path: Path) ->
 def test_older_agentkit_without_estimate_event_work_tokens_and_no_agentkit_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_agentkit = pytest.importorskip("agentkit")
+    from agentkit import agent as real_agentkit
+
     tr = _write_jsonl(tmp_path / "compat.jsonl", _claude_rows("z" * 2_000))
     src = next(transcript_sources(tr))
     assert src is not None
@@ -388,11 +386,11 @@ def test_older_agentkit_without_estimate_event_work_tokens_and_no_agentkit_fallb
         decode_transcript_bytes=real_agentkit.decode_transcript_bytes,
         filter_session_events=real_agentkit.filter_session_events,
     )
-    monkeypatch.setitem(sys.modules, "agentkit", older)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", older)
     _, work_old = transcript_view(src, 0)
     assert work_old >= 500
 
-    monkeypatch.setitem(sys.modules, "agentkit", None)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", None)
     events_none, work_none = transcript_view(src, 0)
     assert work_none >= 500
     assert any("Check file." in ev.text for ev in events_none)
@@ -401,7 +399,7 @@ def test_older_agentkit_without_estimate_event_work_tokens_and_no_agentkit_fallb
 def test_missing_agentkit_fallback_wakes_on_prefiltered_tool_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(sys.modules, "agentkit", None)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", None)
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
@@ -445,7 +443,7 @@ def test_successful_output_is_counted_once_across_drains(
         ],
         estimate_event_work_tokens=lambda e: 500 if e.kind == "tool_result" else 1,
     )
-    monkeypatch.setitem(sys.modules, "agentkit", decoder)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", decoder)
     key = record_transcript_trigger(
         state, cfg.paths.layout, path, session="test", stop_at=1000, now=1000
     )
@@ -492,6 +490,6 @@ def test_wake_requires_a_renderable_message(
         filter_session_events=lambda events, view: [trace],
         estimate_event_work_tokens=lambda event: 500,
     )
-    monkeypatch.setitem(sys.modules, "agentkit", decoder)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", decoder)
     events, work = transcript_view(source, 0)
     assert not events and not work

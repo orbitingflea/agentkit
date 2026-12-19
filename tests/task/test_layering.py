@@ -9,10 +9,17 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FAMILY = frozenset(
-    {"agentkit", "agentkit-helper", "agentkit-task", "agentkit-chat", "agentkit-memory", "agentkit-review"}
+    {
+        "agentkit-agent",
+        "agentkit-helper",
+        "agentkit-task",
+        "agentkit-chat",
+        "agentkit-memory",
+        "agentkit-review",
+    }
 )
 ALLOWED_IMPORTS = frozenset({"agentkit-task"})
 ALLOWED_NAMES = frozenset({"agentkit-task"})
@@ -20,7 +27,7 @@ ALLOWED_NAMES = frozenset({"agentkit-task"})
 FORBIDDEN_IMPORTS = FAMILY - ALLOWED_IMPORTS
 FORBIDDEN_NAMES = (FAMILY - ALLOWED_NAMES) | frozenset({"T3CODE_THREAD_ID"})
 
-SHIPPED_DIRS = ("src", "skills", "plugins", "hooks")
+SHIPPED_DIRS = ("src/agentkit/task", "src/agentkit/assets/task")
 
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 
@@ -41,7 +48,9 @@ ROOT_SKIP_DIRS = frozenset({"build", "dist", "tests"})
 _CANONICAL_NAMES = {name.lower(): name for name in FORBIDDEN_NAMES}
 _FORBIDDEN_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9])("
-    + "|".join(re.escape(name) for name in sorted(FORBIDDEN_NAMES))
+    + "|".join(
+        re.escape(name).replace(r"\-", r"[-_. ]") for name in sorted(FORBIDDEN_NAMES)
+    )
     + r")(?![A-Za-z0-9])",
     re.IGNORECASE | re.ASCII,
 )
@@ -165,6 +174,10 @@ def _propagate_aliases(
                         changed = True
 
 
+def _top_package(module_name: str) -> str:
+    return "-".join(module_name.split(".")[:2])
+
+
 def _forbidden_imports_in_python(path: Path) -> set[str]:
     tree = ast.parse(path.read_bytes(), filename=str(path))
     nodes = list(ast.walk(tree))
@@ -178,7 +191,7 @@ def _forbidden_imports_in_python(path: Path) -> set[str]:
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
-                top = alias.name.split(".", 1)[0]
+                top = _top_package(alias.name)
                 if top in FORBIDDEN_IMPORTS:
                     found.add(f"import:{top}")
                 if alias.name == "importlib":
@@ -186,10 +199,15 @@ def _forbidden_imports_in_python(path: Path) -> set[str]:
                 elif alias.name == "builtins":
                     builtins_names.add(alias.asname or "builtins")
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            top = node.module.split(".", 1)[0]
+            top = _top_package(node.module)
             if top in FORBIDDEN_IMPORTS:
                 found.add(f"import:{top}")
-            if node.module == "importlib":
+            if node.module == "agentkit":
+                for alias in node.names:
+                    pkg = f"agentkit-{alias.name}"
+                    if pkg in FORBIDDEN_IMPORTS:
+                        found.add(f"import:{pkg}")
+            elif node.module == "importlib":
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_names.add(alias.asname or "import_module")
@@ -228,13 +246,13 @@ def _forbidden_imports_in_python(path: Path) -> set[str]:
 
         target = _string_arg(node, 0, "name")
         if target and not target.startswith("."):
-            top = target.split(".", 1)[0]
+            top = _top_package(target)
             if top in FORBIDDEN_IMPORTS:
                 found.add(f"import:{top}")
         elif is_import_module and target and target.startswith("."):
             package = _string_arg(node, 1, "package")
             if package:
-                top = package.split(".", 1)[0]
+                top = _top_package(package)
                 if top in FORBIDDEN_IMPORTS:
                     found.add(f"import:{top}")
 
@@ -278,7 +296,9 @@ def _forbidden_names_in_text(path: Path) -> set[str]:
     text = raw.decode("utf-8", errors="replace")
     found: set[str] = set()
     for match in _FORBIDDEN_NAME_RE.finditer(text):
-        token = _CANONICAL_NAMES[match.group(1).lower()]
+        token = _CANONICAL_NAMES[
+            re.sub(r"^agentkit[_. ]", "agentkit-", match.group(1).lower())
+        ]
         found.add(f"name:{token}")
     return found
 
@@ -338,7 +358,7 @@ def test_repo_respects_layering_boundaries() -> None:
 
 
 def test_rejects_static_aliased_dynamic_and_non_utf8_imports(tmp_path: Path) -> None:
-    src = tmp_path / "src" / "agentkit-task"
+    src = tmp_path / "src" / "agentkit" / "task"
     src.mkdir(parents=True)
 
     (src / "static_imp.py").write_text(
@@ -349,33 +369,33 @@ def test_rejects_static_aliased_dynamic_and_non_utf8_imports(tmp_path: Path) -> 
         "from importlib import import_module as im\n"
         "loader = il.import_module\n"
         'loader(name="agentkit.agent.cli")\n'
-        'im(".sub", "agentkit-memory")\n'
-        'im(name=".sub", package="agentkit-review")\n'
+        'im(".sub", "agentkit.memory")\n'
+        'im(name=".sub", package="agentkit.review")\n'
         "raw_imp = __import__\n"
-        'raw_imp("agentkit-chat")\n',
+        'raw_imp("agentkit.chat")\n',
         encoding="utf-8",
     )
     (src / "latin1_imp.py").write_bytes(
-        b"# -*- coding: latin-1 -*-\n# caf\xe9\nimport agentkit-helper\n"
+        b"# -*- coding: latin-1 -*-\n# caf\xe9\nimport agentkit.helper\n"
     )
 
     with pytest.raises(AssertionError) as exc_info:
         assert_layering(tmp_path, {})
 
     msg = str(exc_info.value)
-    assert "src/agentkit-task/static_imp.py" in msg
+    assert "src/agentkit/task/static_imp.py" in msg
     assert "import:agentkit-chat" in msg
     assert "import:agentkit-helper" in msg
-    assert "src/agentkit-task/dyn_imp.py" in msg
-    assert "import:agentkit" in msg
+    assert "src/agentkit/task/dyn_imp.py" in msg
+    assert "import:agentkit-agent" in msg
     assert "import:agentkit-memory" in msg
     assert "import:agentkit-review" in msg
-    assert "src/agentkit-task/latin1_imp.py" in msg
+    assert "src/agentkit/task/latin1_imp.py" in msg
 
 
 def test_rejects_forbidden_pyproject_dependencies(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "agentkit-task"\ndependencies = ["agentkit>=0.1"]\n'
+        '[project]\nname = "agentkit-task"\ndependencies = ["agentkit-agent>=0.1"]\n'
         '[project.optional-dependencies]\nextra = ["agentkit-review[all]"]\n',
         encoding="utf-8",
     )
@@ -385,14 +405,14 @@ def test_rejects_forbidden_pyproject_dependencies(tmp_path: Path) -> None:
 
     msg = str(exc_info.value)
     assert "pyproject.toml" in msg
-    assert "dep:agentkit" in msg
+    assert "dep:agentkit-agent" in msg
     assert "dep:agentkit-review" in msg
 
 
 def test_rejects_forbidden_names_underscore_unicode_and_plugin_prose(
     tmp_path: Path,
 ) -> None:
-    skill = tmp_path / "skills" / "agentkit-task"
+    skill = tmp_path / "src/agentkit/assets/task/skills" / "agentkit-task"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
         "Use foo_agentkit_chat_bar, 使用agentkit-memory工具, or MY_T3CODE_THREAD_ID.\n"
@@ -400,7 +420,7 @@ def test_rejects_forbidden_names_underscore_unicode_and_plugin_prose(
         encoding="utf-8",
     )
 
-    src = tmp_path / "src" / "agentkit-task"
+    src = tmp_path / "src" / "agentkit" / "task"
     src.mkdir(parents=True)
     (src / "helper_plugin.py").write_text(
         '"""Protocol plugin for agentkit-helper."""\n', encoding="utf-8"
@@ -410,16 +430,16 @@ def test_rejects_forbidden_names_underscore_unicode_and_plugin_prose(
         assert_layering(tmp_path, {})
 
     msg = str(exc_info.value)
-    assert "skills/agentkit-task/SKILL.md" in msg
+    assert "src/agentkit/assets/task/skills/agentkit-task/SKILL.md" in msg
     assert "name:agentkit-chat" in msg
     assert "name:agentkit-memory" in msg
     assert "name:T3CODE_THREAD_ID" in msg
-    assert "src/agentkit-task/helper_plugin.py" in msg
+    assert "src/agentkit/task/helper_plugin.py" in msg
     assert "name:agentkit-helper" in msg
 
 
 def test_follows_symlinks_and_scopes_root_only_skips(tmp_path: Path) -> None:
-    src = tmp_path / "src" / "agentkit-task"
+    src = tmp_path / "src" / "agentkit" / "task"
     src.mkdir(parents=True)
 
     outside_file = tmp_path / "ext_mod.py"
@@ -435,7 +455,7 @@ def test_follows_symlinks_and_scopes_root_only_skips(tmp_path: Path) -> None:
     for nested_name in ("build", "dist", "tests"):
         nested = src / nested_name
         nested.mkdir()
-        (nested / "leak.py").write_text("x = 'agentkit'\n", encoding="utf-8")
+        (nested / "leak.py").write_text("x = 'agentkit agent'\n", encoding="utf-8")
 
     for skipped in ("__pycache__", "agentkit.task.egg-info", "node_modules", ".venv"):
         d = src / skipped
@@ -448,13 +468,13 @@ def test_follows_symlinks_and_scopes_root_only_skips(tmp_path: Path) -> None:
         (d / "ignored.py").write_text("import agentkit.helper\n", encoding="utf-8")
 
     actual = collect_violations(tmp_path)
-    assert "src/agentkit-task/linked.py" in actual
-    assert "import:agentkit-chat" in actual["src/agentkit-task/linked.py"]
-    assert "src/agentkit-task/linked_dir/nested.py" in actual
-    assert "import:agentkit-review" in actual["src/agentkit-task/linked_dir/nested.py"]
-    assert "src/agentkit-task/build/leak.py" in actual
-    assert "src/agentkit-task/dist/leak.py" in actual
-    assert "src/agentkit-task/tests/leak.py" in actual
+    assert "src/agentkit/task/linked.py" in actual
+    assert "import:agentkit-chat" in actual["src/agentkit/task/linked.py"]
+    assert "src/agentkit/task/linked_dir/nested.py" in actual
+    assert "import:agentkit-review" in actual["src/agentkit/task/linked_dir/nested.py"]
+    assert "src/agentkit/task/build/leak.py" in actual
+    assert "src/agentkit/task/dist/leak.py" in actual
+    assert "src/agentkit/task/tests/leak.py" in actual
     for rel in actual:
         assert "__pycache__" not in rel
         assert ".egg-info" not in rel
@@ -464,6 +484,10 @@ def test_follows_symlinks_and_scopes_root_only_skips(tmp_path: Path) -> None:
 
 
 def test_rejects_stale_known_violations(tmp_path: Path) -> None:
-    stale = {"skills/agentkit-task/SKILL.md": frozenset({"name:agentkit-chat"})}
+    stale = {
+        "src/agentkit/assets/task/skills/agentkit-task/SKILL.md": frozenset(
+            {"name:agentkit-chat"}
+        )
+    }
     with pytest.raises(AssertionError, match="Stale KNOWN_VIOLATIONS"):
         assert_layering(tmp_path, stale)

@@ -3,9 +3,9 @@ name: agentkit-task
 description: Use before starting multi-turn work (coding, bug fixes, design discussions, or explanations) to create or take over a task, and whenever checking, updating, or removing tasks.
 ---
 
-# AgentKitTask
+# Agentkit tasks
 
-`agentkit-task` is a shared task board. Each task stores the current snapshot of a piece of ongoing work.
+`agentkit task` is a shared task board. Each task stores the current snapshot of a piece of ongoing work.
 
 ## Scope of Task
 
@@ -40,7 +40,7 @@ Keep tasks up to date before starting work and whenever the goal, progress, or s
 
 ## Board and Chat
 
-Treat the task board and chat as two independent channels with separate audiences, so each must stand on its own. Write cards so a reader on the board understands them without chat history. In chat, never assume the user sees the board, never skip telling them something because it is on a card, and never mention `agentkit-task`, task IDs, or tell the user to check a card.
+Treat the task board and chat as two independent channels with separate audiences, so each must stand on its own. Write cards so a reader on the board understands them without chat history. In chat, never assume the user sees the board, never skip telling them something because it is on a card, and never mention `agentkit task`, task IDs, or tell the user to check a card.
 
 ## Commands
 

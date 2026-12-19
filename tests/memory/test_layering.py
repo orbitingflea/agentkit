@@ -10,21 +10,33 @@ from collections.abc import Mapping
 from pathlib import Path
 
 FAMILY: frozenset[str] = frozenset(
-    {"agentkit", "agentkit-helper", "agentkit-task", "agentkit-chat", "agentkit-memory", "agentkit-review"}
+    {
+        "agentkit-agent",
+        "agentkit-helper",
+        "agentkit-task",
+        "agentkit-chat",
+        "agentkit-memory",
+        "agentkit-review",
+    }
 )
-ALLOWED_IMPORTS: frozenset[str] = frozenset({"agentkit-memory", "agentkit"})
-ALLOWED_NAMES: frozenset[str] = frozenset({"agentkit-memory", "agentkit"})
+ALLOWED_IMPORTS: frozenset[str] = frozenset({"agentkit-memory", "agentkit-agent"})
+ALLOWED_NAMES: frozenset[str] = frozenset({"agentkit-memory", "agentkit-agent"})
 ALLOWED_FILE_NAMES: Mapping[str, frozenset[str]] = {}
 ALLOWED_FILE_TOKENS: Mapping[str, frozenset[str]] = {
-    "src/agentkit-memory/helper_plugin.py": frozenset({"agentkit_helper_control"}),
+    "src/agentkit/memory/helper_plugin.py": frozenset({"agentkit_helper_control"}),
 }
-SHIPPED_DIRS: tuple[str, ...] = ("src", "skills", "plugins", "hooks", "hooks-rs")
+SHIPPED_DIRS: tuple[str, ...] = (
+    "src/agentkit/memory",
+    "src/agentkit/assets/memory",
+    "hooks-rs/memory",
+    "tools/rebuild_v3",
+)
 
 # Exact map of pre-existing violations to burn down to empty.
 # Format: relative POSIX path -> frozenset of "<kind>:<pkg>" tags.
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -44,7 +56,9 @@ _FORBIDDEN_IMPORTS: frozenset[str] = FAMILY - ALLOWED_IMPORTS
 _FORBIDDEN_NAMES: frozenset[str] = FAMILY - ALLOWED_NAMES
 _FORBIDDEN_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9])("
-    + "|".join(re.escape(name) for name in sorted(_FORBIDDEN_NAMES))
+    + "|".join(
+        re.escape(name).replace(r"\-", r"[-_. ]") for name in sorted(_FORBIDDEN_NAMES)
+    )
     + r")(?![A-Za-z0-9])",
     re.IGNORECASE | re.ASCII,
 )
@@ -53,7 +67,7 @@ _FORBIDDEN_NAME_RE = re.compile(
 def _is_skipped(rel_parts: tuple[str, ...]) -> bool:
     if rel_parts and rel_parts[0] in _ROOT_SKIP_DIRS:
         return True
-    if len(rel_parts) >= 2 and rel_parts[:2] == ("hooks-rs", "target"):
+    if rel_parts[:3] == ("hooks-rs", "memory", "target"):
         return True
     return any(part in _SKIP_DIRS or part.endswith(".egg-info") for part in rel_parts)
 
@@ -82,7 +96,7 @@ def _is_text_file(path: Path) -> bool:
 
 
 def _top_package(module_name: str) -> str:
-    return module_name.split(".", 1)[0]
+    return "-".join(module_name.split(".")[:2])
 
 
 def _collect_import_aliases(tree: ast.AST) -> set[str]:
@@ -130,12 +144,8 @@ def _scan_python_imports(
     *,
     forbidden_imports: frozenset[str] = _FORBIDDEN_IMPORTS,
 ) -> dict[str, set[str]]:
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return {}
-
     found: dict[str, set[str]] = {}
-    for path in sorted(src_dir.rglob("*.py")):
+    for path in (p for root in SHIPPED_DIRS for p in (repo_root / root).rglob("*.py")):
         rel_parts = path.relative_to(repo_root).parts
         if _is_skipped(rel_parts) or not path.is_file():
             continue
@@ -150,6 +160,11 @@ def _scan_python_imports(
                         tags.add(f"import:{pkg}")
             elif isinstance(node, ast.ImportFrom):
                 if node.level == 0 and node.module:
+                    if node.module == "agentkit":
+                        for alias in node.names:
+                            pkg = f"agentkit-{alias.name}"
+                            if pkg in forbidden_imports:
+                                tags.add(f"import:{pkg}")
                     pkg = _top_package(node.module)
                     if pkg in forbidden_imports:
                         tags.add(f"import:{pkg}")
@@ -228,7 +243,7 @@ def _scan_cargo_deps(
     *,
     forbidden_imports: frozenset[str] = _FORBIDDEN_IMPORTS,
 ) -> dict[str, set[str]]:
-    cargo_toml = repo_root / "hooks-rs" / "Cargo.toml"
+    cargo_toml = repo_root / "hooks-rs/memory" / "Cargo.toml"
     if not cargo_toml.is_file():
         return {}
     data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
@@ -249,7 +264,7 @@ def _scan_cargo_deps(
                     _scan_cargo_dep_table(
                         cfg_table.get(section), forbidden_imports, tags
                     )
-    return {"hooks-rs/Cargo.toml": tags} if tags else {}
+    return {"hooks-rs/memory/Cargo.toml": tags} if tags else {}
 
 
 def _enclosing_ident(text: str, start: int, end: int) -> str:
@@ -279,9 +294,10 @@ def _scan_shipped_text(
             allowed_toks = allowed_file_tokens.get(rel, frozenset())
             text = path.read_text(encoding="utf-8", errors="replace")
             tags = {
-                f"text:{match.group(1).lower()}"
+                f"text:{name}"
                 for match in _FORBIDDEN_NAME_RE.finditer(text)
-                if match.group(1).lower() not in allowed_here
+                if (name := re.sub(r"[_. ]", "-", match.group(1).lower()))
+                not in allowed_here
                 and _enclosing_ident(text, match.start(), match.end())
                 not in allowed_toks
             }
@@ -344,10 +360,10 @@ def test_repo_layering_boundaries() -> None:
 
 
 def test_detects_static_imports_and_pyproject_deps(tmp_path: Path) -> None:
-    pkg = tmp_path / "src" / "agentkit-memory"
+    pkg = tmp_path / "src" / "agentkit" / "memory"
     pkg.mkdir(parents=True)
     (pkg / "bad.py").write_text(
-        "import agentkit.agent\nimport agentkit-task\nfrom agentkit.chat.api import send\n",
+        "import agentkit.agent\nimport agentkit.task\nfrom agentkit.chat.api import send\n",
         encoding="utf-8",
     )
     (tmp_path / "pyproject.toml").write_text(
@@ -359,102 +375,123 @@ def test_detects_static_imports_and_pyproject_deps(tmp_path: Path) -> None:
     actual = scan_layering_violations(tmp_path)
     assert actual == {
         "pyproject.toml": frozenset({"dep:agentkit-review", "dep:agentkit-task"}),
-        "src/agentkit-memory/bad.py": frozenset(
-            {"import:agentkit-chat", "import:agentkit-task", "text:agentkit-chat", "text:agentkit-task"}
+        "src/agentkit/memory/bad.py": frozenset(
+            {
+                "import:agentkit-chat",
+                "import:agentkit-task",
+                "text:agentkit-chat",
+                "text:agentkit-task",
+            }
         ),
     }
 
 
 def test_detects_dynamic_importlib_and_dunder_import(tmp_path: Path) -> None:
-    pkg = tmp_path / "src" / "agentkit-memory"
+    pkg = tmp_path / "src" / "agentkit" / "memory"
     pkg.mkdir(parents=True)
     (pkg / "helper_plugin.py").write_text(
         '"""Background helper protocol adapter."""\n'
         "from importlib import import_module as load_mod\n"
-        'mod = load_mod(".sub", "agentkit-helper")\n'
+        'mod = load_mod(".sub", "agentkit.helper")\n'
         'peer = __import__("agentkit.review.cli")\n',
         encoding="utf-8",
     )
 
     actual = scan_layering_violations(tmp_path)
     assert actual == {
-        "src/agentkit-memory/helper_plugin.py": frozenset(
-            {"import:agentkit-helper", "import:agentkit-review", "text:agentkit-helper", "text:agentkit-review"}
+        "src/agentkit/memory/helper_plugin.py": frozenset(
+            {
+                "import:agentkit-helper",
+                "import:agentkit-review",
+                "text:agentkit-helper",
+                "text:agentkit-review",
+            }
         ),
     }
 
 
 def test_detects_forbidden_name_mentions(tmp_path: Path) -> None:
-    (tmp_path / "skills" / "agentkit-memory").mkdir(parents=True)
-    (tmp_path / "skills" / "agentkit-memory" / "SKILL.md").write_text(
+    (tmp_path / "src/agentkit/assets/memory/skills" / "agentkit-memory").mkdir(
+        parents=True
+    )
+    (
+        tmp_path / "src/agentkit/assets/memory/skills" / "agentkit-memory" / "SKILL.md"
+    ).write_text(
         "Use agentkit hooks; avoid magentkit-tasks; leak AGENTKIT_TASK_ROOT here.\n",
         encoding="utf-8",
     )
-    (tmp_path / "hooks").mkdir(parents=True)
-    (tmp_path / "hooks" / "run.json").write_text(
+    (tmp_path / "src/agentkit/assets/memory/hooks").mkdir(parents=True)
+    (tmp_path / "src/agentkit/assets/memory/hooks" / "run.json").write_text(
         '{"cmd": "agentkit-chat-notify"}\n',
         encoding="utf-8",
     )
-    (tmp_path / "src" / "agentkit-memory").mkdir(parents=True)
-    (tmp_path / "src" / "agentkit-memory" / "helper_plugin.py").write_text(
+    (tmp_path / "src" / "agentkit" / "memory").mkdir(parents=True)
+    (tmp_path / "src" / "agentkit" / "memory" / "helper_plugin.py").write_text(
         '"""Protocol-only background helper plugin."""\n',
         encoding="utf-8",
     )
 
     actual = scan_layering_violations(tmp_path)
     assert actual == {
-        "hooks/run.json": frozenset({"text:agentkit-chat"}),
-        "skills/agentkit-memory/SKILL.md": frozenset({"text:agentkit-task"}),
+        "src/agentkit/assets/memory/hooks/run.json": frozenset({"text:agentkit-chat"}),
+        "src/agentkit/assets/memory/skills/agentkit-memory/SKILL.md": frozenset(
+            {"text:agentkit-task"}
+        ),
     }
 
 
 def test_stale_known_violations_entry_fails(tmp_path: Path) -> None:
-    (tmp_path / "src" / "agentkit-memory").mkdir(parents=True)
-    (tmp_path / "src" / "agentkit-memory" / "clean.py").write_text(
+    (tmp_path / "src" / "agentkit" / "memory").mkdir(parents=True)
+    (tmp_path / "src" / "agentkit" / "memory" / "clean.py").write_text(
         "import agentkit.agent\n",
         encoding="utf-8",
     )
 
-    stale = {"src/agentkit-memory/clean.py": frozenset({"import:agentkit-helper"})}
+    stale = {"src/agentkit/memory/clean.py": frozenset({"import:agentkit-helper"})}
     try:
         assert_layering_matches(tmp_path, stale)
     except AssertionError as exc:
         msg = str(exc)
         assert "Stale KNOWN_VIOLATIONS" in msg
-        assert "src/agentkit-memory/clean.py: import:agentkit-helper" in msg
+        assert "src/agentkit/memory/clean.py: import:agentkit-helper" in msg
     else:
         raise AssertionError("Expected stale KNOWN_VIOLATIONS entry to fail")
 
 
 def test_scans_hooks_rs_and_cargo_deps_skipping_target(tmp_path: Path) -> None:
-    (tmp_path / "hooks-rs" / "src").mkdir(parents=True)
-    (tmp_path / "hooks-rs" / "target" / "debug").mkdir(parents=True)
-    (tmp_path / "hooks-rs" / "target" / "debug" / "gen.rs").write_text(
+    (tmp_path / "hooks-rs/memory" / "src").mkdir(parents=True)
+    (tmp_path / "hooks-rs/memory" / "target" / "debug").mkdir(parents=True)
+    (tmp_path / "hooks-rs/memory" / "target" / "debug" / "gen.rs").write_text(
         "// agentkit task ignored inside target\n", encoding="utf-8"
     )
-    (tmp_path / "hooks-rs" / "Cargo.toml").write_text(
+    (tmp_path / "hooks-rs/memory" / "Cargo.toml").write_text(
         '[package]\nname = "g"\n[dependencies]\n'
         'alias = { package = "agentkit-task", version = "0.1" }\n'
         '[target."cfg(unix)".dev-dependencies]\nagentkit-review = "0.1"\n',
         encoding="utf-8",
     )
-    (tmp_path / "hooks-rs" / "src" / "main.rs").write_text(
+    (tmp_path / "hooks-rs/memory" / "src" / "main.rs").write_text(
         "// touches agentkit-chat\n", encoding="utf-8"
     )
 
     actual = scan_layering_violations(tmp_path)
     assert actual == {
-        "hooks-rs/Cargo.toml": frozenset(
-            {"dep:agentkit-review", "dep:agentkit-task", "text:agentkit-review", "text:agentkit-task"}
+        "hooks-rs/memory/Cargo.toml": frozenset(
+            {
+                "dep:agentkit-review",
+                "dep:agentkit-task",
+                "text:agentkit-review",
+                "text:agentkit-task",
+            }
         ),
-        "hooks-rs/src/main.rs": frozenset({"text:agentkit-chat"}),
+        "hooks-rs/memory/src/main.rs": frozenset({"text:agentkit-chat"}),
     }
 
 
 def test_allowed_file_token_permits_only_protocol_attr_in_helper_plugin(
     tmp_path: Path,
 ) -> None:
-    pkg = tmp_path / "src" / "agentkit-memory"
+    pkg = tmp_path / "src" / "agentkit" / "memory"
     pkg.mkdir(parents=True)
     (pkg / "helper_plugin.py").write_text(
         'class _More:\n    agentkit_helper_control: str = "more_requests"\n',
@@ -467,5 +504,5 @@ def test_allowed_file_token_permits_only_protocol_attr_in_helper_plugin(
         encoding="utf-8",
     )
     assert scan_layering_violations(tmp_path) == {
-        "src/agentkit-memory/other.py": frozenset({"text:agentkit-helper"}),
+        "src/agentkit/memory/other.py": frozenset({"text:agentkit-helper"}),
     }

@@ -101,7 +101,7 @@ def test_builtin_runner_passes_organizer_env(
         captured_runs.append(kwargs)
         return fake_call_res
 
-    fake_agentkit: Any = ModuleType("agentkit")
+    fake_agentkit: Any = ModuleType("agentkit.agent")
     fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
     fake_agentkit.CallResult = SimpleNamespace
     fake_agentkit.ConfigError = RuntimeError
@@ -110,7 +110,8 @@ def test_builtin_runner_passes_organizer_env(
     fake_agentkit.default_ledger_path = lambda: None
     fake_agentkit.run = fake_run
 
-    monkeypatch.setitem(sys.modules, "agentkit", fake_agentkit)
+    monkeypatch.setattr("agentkit.agent", fake_agentkit)
+    monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
     sys.modules.pop("agentkit.memory._builtin_runner", None)
     runner_mod = importlib.import_module("agentkit.memory._builtin_runner")
     try:

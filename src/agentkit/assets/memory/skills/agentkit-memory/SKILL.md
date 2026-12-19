@@ -3,11 +3,11 @@ name: agentkit-memory
 description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), expanding overflow batches (`agentkit memory overflow`), verifying primary sources (`agentkit memory source show`), or nudging background extraction (`agentkit memory nudge`).
 ---
 
-# AgentKitMemory usage
+# Agentkit memory
 
 ## Scope
 
-`agentkit-memory` stores durable cross-session non-code knowledge in two pools: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts. Workers inspect items through the CLI and leave pool files under `v3/` read-only.
+`agentkit memory` stores durable cross-session non-code knowledge in two pools: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts. Workers inspect items through the CLI and leave pool files under `v3/` read-only.
 
 ## Structure
 
@@ -63,4 +63,4 @@ agentkit memory nudge --session <session_id> --reason "explicit user request"
 
 ## Talking to the User
 
-The user cannot see memory items and is not aware of this system. Do not mention `agentkit-memory`, internal item IDs, or memory hooks in replies to the user.
+The user cannot see memory items and is not aware of this system. Do not mention `agentkit memory`, internal item IDs, or memory hooks in replies to the user.

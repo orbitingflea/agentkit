@@ -420,7 +420,10 @@ def test_pr412_i04_i05_synced_symlink_pool_and_nested_repo_git_symlink_rejected(
     nested.mkdir(parents=True)
     init_v3_pool(nested, Pool.SYNCED, checked_date="2026-12-14")
     (outer / ".git").symlink_to(target_repo / ".git")
-    from agentkit.memory._git_commit import _commit_v3_snapshot_locked, _sanitized_git_env
+    from agentkit.memory._git_commit import (
+        _commit_v3_snapshot_locked,
+        _sanitized_git_env,
+    )
 
     warnings: list[str] = []
     ok, _ = _commit_v3_snapshot_locked(

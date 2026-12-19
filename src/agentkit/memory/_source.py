@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentkit.memory import AgentKitMemoryError, ValidationError
-from agentkit.memory._locks import HEX64_RE, ensure_safe_dir, file_lock, read_regular_bytes
+from agentkit.memory._locks import (
+    HEX64_RE,
+    ensure_safe_dir,
+    file_lock,
+    read_regular_bytes,
+)
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 _HEADER_HASH_BYTES: int = 4096

@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 MAX_FILE_BYTES = 20 * 1024
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIP_DIRS = frozenset(
     {
         ".git",
@@ -68,8 +68,18 @@ def format_report(found: list[tuple[int, str]]) -> str:
     return "\n".join([*lines, "", REFLECTION])
 
 
-def test_repo_text_files_stay_within_20kib() -> None:
-    found = oversized_text_files(REPO_ROOT)
+def test_module_text_files_stay_within_20kib() -> None:
+    paths = (
+        "src/agentkit/task",
+        "src/agentkit/assets/task",
+        "tests/task",
+        "docs/task.md",
+    )
+    found = [
+        (size, path)
+        for size, path in oversized_text_files(REPO_ROOT)
+        if any(Path(path).is_relative_to(root) for root in paths)
+    ]
     assert not found, format_report(found)
 
 

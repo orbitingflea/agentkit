@@ -351,11 +351,13 @@ def test_lint_store_verifies_store_inside_read_lock_after_journal_recovery(
 
 
 def test_readme_documents_full_pool_write_guard_and_prompt_submit_nudges() -> None:
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+    readme = (Path(__file__).resolve().parents[2] / "docs" / "memory.md").read_text(
         encoding="utf-8"
     )
     hook_lines = [
-        line for line in readme.splitlines() if "`agentkit memory hook agentkit`" in line
+        line
+        for line in readme.splitlines()
+        if "`agentkit memory hook agentkit`" in line
     ]
     assert len(hook_lines) == 1
     hook_line = hook_lines[0]

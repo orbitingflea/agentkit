@@ -42,7 +42,11 @@ from agentkit.memory._selector_runtime import (
     cache_pop,
     cache_put,
 )
-from agentkit.memory._session_state import _clamp_grade, _load_session_state, _session_path
+from agentkit.memory._session_state import (
+    _clamp_grade,
+    _load_session_state,
+    _session_path,
+)
 from agentkit.memory.helper_plugin import handle, requests
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"

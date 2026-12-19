@@ -361,7 +361,7 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
 
     runner_py = tmp_path / "stub.py"
     runner_py.write_text(
-        "import json\nfrom agentkit memory import OrganizerResult\n"
+        "import json\nfrom agentkit.memory import OrganizerResult\n"
         'def run(req):\n    return OrganizerResult(reply=json.dumps({"operations": []}))\n',
         encoding="utf-8",
     )
@@ -390,7 +390,9 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
         )
         return 5151
 
-    monkeypatch.setattr("agentkit.memory._compactor_due._spawn_compactor", _capture_spawn)
+    monkeypatch.setattr(
+        "agentkit.memory._compactor_due._spawn_compactor", _capture_spawn
+    )
     summary = drain_all(state_b, host_config=host_toml, spawn=True, now=now)
     assert summary["compactor"]["synced"]["status"] == "spawned"
     assert summary["compactor"]["synced"]["unit_kind"] == "sync"

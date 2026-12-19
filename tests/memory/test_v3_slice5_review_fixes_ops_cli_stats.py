@@ -90,7 +90,7 @@ def test_i02_compact_channel_targets_only_matching_pool(
     )
     runner_py = tmp_path / "stub.py"
     runner_py.write_text(
-        "import json\nfrom agentkit memory import OrganizerResult\n"
+        "import json\nfrom agentkit.memory import OrganizerResult\n"
         'def run(req):\n    return OrganizerResult(reply=json.dumps({"operations": []}))\n',
         encoding="utf-8",
     )
@@ -245,7 +245,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
     )
     runner_py = tmp_path / "stub2.py"
     runner_py.write_text(
-        "import json\nfrom agentkit memory import OrganizerResult\n"
+        "import json\nfrom agentkit.memory import OrganizerResult\n"
         'def run(req):\n    return OrganizerResult(reply=json.dumps({"operations": []}))\n',
         encoding="utf-8",
     )

@@ -20,7 +20,11 @@ from agentkit.memory import (
 )
 from agentkit.memory._ids import mint_item_id
 from agentkit.memory._lint import lint_store
-from agentkit.memory._locks import atomic_write_bytes, atomic_write_json, ensure_safe_dir
+from agentkit.memory._locks import (
+    atomic_write_bytes,
+    atomic_write_json,
+    ensure_safe_dir,
+)
 from agentkit.memory._runners import _parse_json_reply
 from agentkit.memory._store import format_item, pool_items_dir, pool_tmp_dir
 from agentkit.memory._yaml import utc_now_rfc3339

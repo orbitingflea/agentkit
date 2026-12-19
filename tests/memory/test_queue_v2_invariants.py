@@ -33,8 +33,8 @@ from agentkit.memory._bookmarks import transcript_key
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._slots import acquire_slot_blocking
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-_SRC_DIR = _REPO_ROOT / "src" / "agentkit-memory"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC_DIR = _REPO_ROOT / "src" / "agentkit" / "memory"
 _OK = OrganizerResult(reply="[]")
 
 
@@ -148,7 +148,7 @@ def test_concurrency_slots_and_foreground_bypass(tmp_path: Path) -> None:
 def test_sigkill_of_slot_holder_releases_slot_via_kernel(tmp_path: Path) -> None:
     slots_dir = tmp_path / "slots"
     code = (
-        f"import sys, time; sys.path.insert(0, {str(_SRC_DIR.parent)!r}); "
+        f"import sys, time; sys.path.insert(0, {str(_SRC_DIR.parents[1])!r}); "
         f"from pathlib import Path; from agentkit.memory._slots import acquire_slot_blocking; "
         f"lease = acquire_slot_blocking(Path({str(slots_dir)!r}), cap=1, poll_interval=0.01); "
         f"print('HELD', flush=True); time.sleep(60)"
@@ -192,7 +192,9 @@ def test_drain_all_sweep_and_portable_systemd_units(tmp_path: Path) -> None:
     svc = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.service").read_text(
         encoding="utf-8"
     )
-    tmr = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.timer").read_text(encoding="utf-8")
+    tmr = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.timer").read_text(
+        encoding="utf-8"
+    )
     assert "agentkit memory drain --all" in svc
     assert "/home/" not in svc and "/Users/" not in svc
     assert "Unit=agentkit-memory-drain.service" in tmr

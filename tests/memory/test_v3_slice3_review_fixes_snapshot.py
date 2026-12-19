@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.memory.conftest import record_injected
 
 from agentkit.memory import (
     CandidatePick,
@@ -29,6 +28,7 @@ from agentkit.memory import (
 from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._selector_snapshot import extend_selector_snapshot
 from agentkit.memory._store import load_item
+from tests.memory.conftest import record_injected
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"

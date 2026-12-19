@@ -10,7 +10,8 @@ fn bin_path() -> &'static str {
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
+        .ancestors()
+        .nth(2)
         .unwrap()
         .to_path_buf()
 }
@@ -68,7 +69,7 @@ fn run_python(
     let src_path = repo_root().join("src");
     let mut cmd = Command::new(python);
     cmd.env("PYTHONPATH", &src_path);
-    cmd.args(["-m", "agentkit-memory", "hook", "agentkit", "--no-spawn"]);
+    cmd.args(["-m", "agentkit.memory", "hook", "agentkit", "--no-spawn"]);
     if let Some(cfg) = host_cfg {
         cmd.arg("--host").arg(cfg);
     }
