@@ -16,5 +16,8 @@
 <!-- silent -->
 @_**${name}**
 
+<!-- silent_group -->
+@_*${name}*
+
 <!-- destination -->
 ](${url})

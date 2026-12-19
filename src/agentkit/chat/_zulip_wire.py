@@ -328,7 +328,9 @@ def _neutralize_plain_segment(text: str) -> str:
     text = _WILDCARD_MENTION_RE.sub(
         lambda m: render("chat/zulip#silent", name=m.group(1)), text
     )
-    return _GROUP_MENTION_RE.sub(lambda m: f"@_*{m.group(1)}*", text)
+    return _GROUP_MENTION_RE.sub(
+        lambda m: render("chat/zulip#silent_group", name=m.group(1)), text
+    )
 
 
 def neutralize_outbound_mentions(text: str) -> str:
