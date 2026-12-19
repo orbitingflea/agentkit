@@ -24,7 +24,7 @@ Reply with JSON only: {"picks": [["s-...", 3], ["l-...", 2]]} (or {"picks": []} 
 Channel `${slug}` items:
 
 <!-- bullet -->
--
+- ${text}
 
 <!-- catalog -->
 ${prefix}${id} [${date}]: ${keywords} | ${summary}

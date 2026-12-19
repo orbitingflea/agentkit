@@ -83,10 +83,7 @@ def _freshness_sections(
         ),
         (
             render("memory/freshness#deleted"),
-            [
-                (iid, render("memory/freshness#deleted_id", id=iid))
-                for iid in deleted_read
-            ],
+            [(iid, render("memory/selector#bullet", text=iid)) for iid in deleted_read],
         ),
     )
 

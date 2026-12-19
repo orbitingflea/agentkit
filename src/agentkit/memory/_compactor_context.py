@@ -170,7 +170,7 @@ def format_compactor_commit_message(
         ]
         parts.append(render("memory/commit#deleted", rows="\n".join(rows)))
     if pool is Pool.LOCAL and acc.notes:
-        rows = [render("memory/commit#note", text=note) for note in acc.notes]
+        rows = [render("memory/selector#bullet", text=note) for note in acc.notes]
         parts.append(render("memory/commit#notes", rows="\n".join(rows)))
     return "\n\n".join(parts)
 

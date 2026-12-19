@@ -9,6 +9,3 @@
 
 <!-- redirect -->
 - ${id} -> ${targets}
-
-<!-- deleted_id -->
-- ${id}

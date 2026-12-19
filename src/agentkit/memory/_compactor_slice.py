@@ -18,12 +18,17 @@ from agentkit.memory._selector_format import (
 
 DEFAULT_COMPACTOR_MAX_INPUT_TOKENS: int = 120_000
 
-_LABELS = "\n" + render("memory/slice#labels") + "\n"
-_GLOBAL_LINES = "\n" + render("memory/slice#global_lines") + "\n"
-_CONFLICTS = "\n" + render("memory/slice#conflicts") + "\n"
-_SIGNALS = "\n" + render("memory/slice#signals") + "\n"
-_ITEMS = "\n" + render("memory/slice#items") + "\n"
-_EXTRA = "\n" + render("memory/slice#extra") + "\n"
+
+def _heading(section: str) -> str:
+    return "\n" + render(f"memory/slice#{section}") + "\n"
+
+
+_LABELS = _heading("labels")
+_GLOBAL_LINES = _heading("global_lines")
+_CONFLICTS = _heading("conflicts")
+_SIGNALS = _heading("signals")
+_ITEMS = _heading("items")
+_EXTRA = _heading("extra")
 _SECTION_HEADERS_OVERHEAD = sum(
     _est_tokens("\n" + heading)
     for heading in (_LABELS, _GLOBAL_LINES, _CONFLICTS, _SIGNALS, _ITEMS, _EXTRA)

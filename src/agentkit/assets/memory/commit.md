@@ -11,6 +11,3 @@ ${rows}
 <!-- notes -->
 Notes:
 ${rows}
-
-<!-- note -->
-- ${text}

@@ -60,7 +60,7 @@ def format_catalog_line(
     summary: str,
     *,
     is_buffer: bool = False,
-    prefix: str = render("memory/selector#bullet") + " ",
+    prefix: str = render("memory/selector#bullet", text=""),
 ) -> str:
     """Render one canonical v3 catalog/delivery item line."""
     date_tag = f"new {as_of}" if is_buffer else as_of
