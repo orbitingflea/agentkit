@@ -13,13 +13,13 @@ VOICE_FAILED = "[Voice message: transcription failed]"
 TREE_TABLE = "fork_tree_chat_nodes"
 
 _VOICE_STATUSES = frozenset({"pending", "completed", "failed"})
-_CODE_OR_VOICE_RE = re.compile(
-    r"(?P<code>^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}(?P=fence)[ \t]*$|\Z)"
-    r"|(?P<ticks>`+)[^\n`]*?(?P=ticks))"
-    r"|!?\[(?P<label>[^\[\]\n]*)\]\(t3-context://v1/file/(?P<cid>[^)\s]+)\)",
-    re.MULTILINE,
+_INLINE_CODE_OR_VOICE_RE = re.compile(
+    r"(?P<code>(?P<ticks>`+)[^\n`]*?(?P=ticks))"
+    r"|!?\[(?P<label>[^\[\]\n]*)\]\(t3-context://v1/file/(?P<cid>[^)\s]+)\)"
 )
 _VOICE_LABEL_RE = re.compile(r"^(?:Voice(?: [1-9]\d*)?|recording-\d{13}\.wav)$")
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)*")
+_OPEN_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _PairsHook = Callable[[list[tuple[str, Any]]], dict[str, Any]]
 
 
@@ -66,14 +66,48 @@ def _matches_voice_label(link_label: str, file_name: str | None) -> bool:
     )
 
 
+def _sub_outside_code(text: str, replace: Callable[[re.Match[str]], str]) -> str:
+    fence: tuple[str, int, int] | None = None
+    out: list[str] = []
+    for line in text.splitlines(keepends=True):
+        raw = line.rstrip("\r\n")
+        prefix_match = _QUOTE_PREFIX_RE.match(raw)
+        prefix = prefix_match.group(0) if prefix_match else ""
+        depth = prefix.count(">")
+        body = raw[len(prefix) :]
+        if fence is not None and depth < fence[2]:
+            fence = None
+        if fence is not None:
+            out.append(line)
+            stripped = body.lstrip(" \t")
+            closing = stripped.rstrip(" \t")
+            if (
+                depth == fence[2]
+                and len(body) - len(stripped) <= 3
+                and len(closing) >= fence[1]
+                and set(closing) == {fence[0]}
+            ):
+                fence = None
+            continue
+        if open_match := _OPEN_FENCE_RE.match(body):
+            marker, info = open_match.group(1), open_match.group(2)
+            if marker[0] != "`" or "`" not in info:
+                fence = (marker[0], len(marker), depth)
+                out.append(line)
+                continue
+        out.append(_INLINE_CODE_OR_VOICE_RE.sub(replace, line))
+    return "".join(out)
+
+
 def _apply_voice_entries(
     text: str,
     entries: Sequence[object],
     by_attachment: Mapping[str, str] | None = None,
 ) -> str:
     lookup = by_attachment or {}
-    keyed: dict[str, tuple[str, str]] = {}
-    unkeyed: list[tuple[str, str, str | None]] = []
+    keyed: dict[str, str] = {}
+    unkeyed: list[tuple[str, str | None]] = []
+    completed: list[str] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
             raise TypeError
@@ -86,15 +120,15 @@ def _apply_voice_entries(
             lookup.get(attachment_id) if attachment_id else None
         )
         transcript = (_maybe_str(entry.get("text")) or "").strip()
-        label = (
-            VOICE_PENDING
-            if status == "pending"
-            else (VOICE_FAILED if status == "failed" else transcript)
-        )
+        if status == "completed":
+            if transcript:
+                completed.append(transcript)
+            continue
+        label = VOICE_PENDING if status == "pending" else VOICE_FAILED
         if context_id:
-            keyed[context_id] = (status, label)
+            keyed[context_id] = label
         else:
-            unkeyed.append((status, label, file_name))
+            unkeyed.append((label, file_name))
 
     used_keys: set[str] = set()
     used_unkeyed: set[int] = set()
@@ -105,33 +139,26 @@ def _apply_voice_entries(
         link_label, cid = match.group("label"), match.group("cid")
         if cid in keyed:
             used_keys.add(cid)
-            return keyed[cid][1] or match.group(0)
-        for idx, (_, label, file_name) in enumerate(unkeyed):
+            return keyed[cid]
+        for idx, (label, file_name) in enumerate(unkeyed):
             if idx not in used_unkeyed and _matches_voice_label(link_label, file_name):
                 used_unkeyed.add(idx)
-                return label or match.group(0)
+                return label
         return match.group(0)
 
-    resolved = _CODE_OR_VOICE_RE.sub(_replace, text)
-    remaining = [item for cid, item in keyed.items() if cid not in used_keys] + [
-        (status, label)
-        for idx, (status, label, _) in enumerate(unkeyed)
-        if idx not in used_unkeyed
+    resolved = _sub_outside_code(text, _replace) if (keyed or unkeyed) else text
+    remaining = [label for cid, label in keyed.items() if cid not in used_keys] + [
+        label for idx, (label, _) in enumerate(unkeyed) if idx not in used_unkeyed
     ]
     existing_labels = {
         VOICE_PENDING: text.count(VOICE_PENDING),
         VOICE_FAILED: text.count(VOICE_FAILED),
     }
-    extras: list[str] = []
-    for status, label in remaining:
-        if not label:
-            continue
-        if status in ("pending", "failed"):
-            if existing_labels[label] > 0:
-                existing_labels[label] -= 1
-            else:
-                extras.append(label)
-        elif not resolved.strip():
+    extras: list[str] = [] if resolved.strip() else list(completed)
+    for label in remaining:
+        if existing_labels[label] > 0:
+            existing_labels[label] -= 1
+        else:
             extras.append(label)
     if not extras:
         return resolved

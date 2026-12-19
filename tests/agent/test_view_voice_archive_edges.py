@@ -134,9 +134,9 @@ def test_markdown_code_blocks_and_inline_code_keep_voice_links_literal(
 ) -> None:
     body = (
         "已转写文本\n\n"
-        "```md\n"
-        "[Voice](t3-context://v1/file/file_v1)\n"
-        "```\n\n"
+        "> ```md\n"
+        "> [Voice](t3-context://v1/file/file_v1)\n"
+        "> ```\n\n"
         "inline `[Voice](t3-context://v1/file/file_v1)` stays"
     )
     data = t3.fixture()
@@ -157,6 +157,31 @@ def test_markdown_code_blocks_and_inline_code_keep_voice_links_literal(
     t3.write(tmp_path, data)
     view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
     assert view.events[0].text == body
+
+
+def test_longer_closing_fence_restores_pending_voice_substitution(
+    tmp_path: Path,
+) -> None:
+    data = t3.fixture()
+    _set_user_message(
+        data,
+        text="```\nexample\n````\n[Voice](t3-context://v1/file/file_v1)",
+        voice_transcripts=[
+            {
+                "attachmentId": "att-1",
+                "fileName": "Voice.wav",
+                "contextId": "file_v1",
+                "status": "pending",
+                "updatedAt": t3.STAMP,
+            }
+        ],
+    )
+    t3.write(tmp_path, data)
+    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert (
+        view.events[0].text
+        == "```\nexample\n````\n[Voice message: transcription pending]"
+    )
 
 
 def test_mixed_tree_voice_preserves_typed_text_and_normalizes_status(
