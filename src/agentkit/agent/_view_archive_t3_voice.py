@@ -13,7 +13,12 @@ VOICE_FAILED = "[Voice message: transcription failed]"
 TREE_TABLE = "fork_tree_chat_nodes"
 
 _VOICE_STATUSES = frozenset({"pending", "completed", "failed"})
-_VOICE_TOKEN_RE = re.compile(r"\[([^\[\]\n]*)\]\(t3-context://v1/file/([^)\s]+)\)")
+_CODE_OR_VOICE_RE = re.compile(
+    r"(?P<code>^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}(?P=fence)[ \t]*$|\Z)"
+    r"|(?P<ticks>`+)[^\n`]*?(?P=ticks))"
+    r"|!?\[(?P<label>[^\[\]\n]*)\]\(t3-context://v1/file/(?P<cid>[^)\s]+)\)",
+    re.MULTILINE,
+)
 _VOICE_LABEL_RE = re.compile(r"^(?:Voice(?: [1-9]\d*)?|recording-\d{13}\.wav)$")
 _PairsHook = Callable[[list[tuple[str, Any]]], dict[str, Any]]
 
@@ -95,7 +100,9 @@ def _apply_voice_entries(
     used_unkeyed: set[int] = set()
 
     def _replace(match: re.Match[str]) -> str:
-        link_label, cid = match.group(1), match.group(2)
+        if match.group("code") is not None:
+            return match.group(0)
+        link_label, cid = match.group("label"), match.group("cid")
         if cid in keyed:
             used_keys.add(cid)
             return keyed[cid][1] or match.group(0)
@@ -105,21 +112,27 @@ def _apply_voice_entries(
                 return label or match.group(0)
         return match.group(0)
 
-    resolved = _VOICE_TOKEN_RE.sub(_replace, text)
+    resolved = _CODE_OR_VOICE_RE.sub(_replace, text)
     remaining = [item for cid, item in keyed.items() if cid not in used_keys] + [
         (status, label)
         for idx, (status, label, _) in enumerate(unkeyed)
         if idx not in used_unkeyed
     ]
-    extras = [
-        label
-        for status, label in remaining
-        if label
-        and (
-            (status in ("pending", "failed") and label not in resolved)
-            or (status == "completed" and not resolved.strip())
-        )
-    ]
+    existing_labels = {
+        VOICE_PENDING: text.count(VOICE_PENDING),
+        VOICE_FAILED: text.count(VOICE_FAILED),
+    }
+    extras: list[str] = []
+    for status, label in remaining:
+        if not label:
+            continue
+        if status in ("pending", "failed"):
+            if existing_labels[label] > 0:
+                existing_labels[label] -= 1
+            else:
+                extras.append(label)
+        elif not resolved.strip():
+            extras.append(label)
     if not extras:
         return resolved
     return "\n".join(([resolved] if resolved.strip() else []) + extras)
@@ -211,6 +224,8 @@ def decode_t3_design_tree(rows: list[dict[str, Any]], pairs_hook: _PairsHook) ->
             clean_text(raw_consolidated_by) if raw_consolidated_by else None
         )
         voice = _decode_voice_json(row.get("voice_json"), pairs_hook)
+        if voice is not None and text.strip() in (VOICE_PENDING, VOICE_FAILED):
+            text = ""
         body = _apply_voice_entries(text, (voice,)) if voice is not None else text
         node = _TreeNode(
             card_id=card_id,

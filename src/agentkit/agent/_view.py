@@ -23,7 +23,7 @@ from agentkit.agent._view_archive import (
     validate_archive_inputs,
 )
 from agentkit.agent._view_archive_index import IndexMatches, read_index
-from agentkit.agent._view_archive_t3 import read_t3_archive
+from agentkit.agent._view_archive_t3 import ThreadArchive, read_t3_archive
 from agentkit.agent._view_decode import (
     decode_transcript_bytes_with_meta,
     filter_session_events,
@@ -320,6 +320,7 @@ def _read_thread_archive(
         else None
     )
 
+    archived: ThreadArchive | None = None
     if view == "messages":
         archived = read_t3_archive(
             config,
@@ -329,13 +330,23 @@ def _read_thread_archive(
             primary_only=True,
             index=index,
         )
-        if archived is not None:
+        if archived is not None and archived.view.events:
             return archived.view
     native = _read_native_archive(
         thread_id, sessions, config, index=index, view=view, limit=limit
     )
     if native is not None:
+        if archived is not None and archived.view.design_tree_markdown:
+            return replace(
+                native,
+                thread={
+                    **(native.thread or {}),
+                    "design_tree_markdown": archived.view.design_tree_markdown,
+                },
+            )
         return native
+    if archived is not None:
+        return archived.view
     if view != "messages" or keys.mode == "direct":
         archived = read_t3_archive(
             config,
