@@ -16,7 +16,7 @@ from agentkit.agent import CallRecord, TokenUsage, read_call, save_call
 from agentkit.agent._cli import main
 
 MakeRecord = Callable[..., CallRecord]
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 @pytest.fixture

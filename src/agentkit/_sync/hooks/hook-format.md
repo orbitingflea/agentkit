@@ -146,4 +146,4 @@ A hook run fails in these cases.
 
 A failed run counts as no decision. The prompt, tool call or turn end goes ahead, and the other hooks of the event still count. The rule is the same on every agent that fires the event. Input that is not what the agent normally sends never stops the agent either. The runner then answers with no decision.
 
-Each failed run adds one line to `~/.agentkit/state/errors.jsonl`, with the time, the hook, the event, the agent, the session and the problem. `node hooks/cli.ts check` prints the last five.
+Each failed run adds one line to `~/.agentkit/state/errors.jsonl`, with the time, the hook, the event, the agent, the session and the problem. `agentkit hooks check` prints the last five.

@@ -188,7 +188,9 @@ def test_archive_only_and_native_precedence(
     file.write_text('{"type":"user","message":{"role":"user","content":"original"}}\n')
     with (tmp_path / "index.tsv").open("a") as out:
         print(f"{file}\tclaude\t{NATIVE}\towner\tverified\t", file=out)
-    assert agentkit.agent.read_session_view(thread_id=NATIVE).events[0].text == "original"
+    assert (
+        agentkit.agent.read_session_view(thread_id=NATIVE).events[0].text == "original"
+    )
     live = ProcOutcome(
         0, b'{"items":[{"kind":"user","text":"live"}]}', b"", False, False
     )
@@ -239,7 +241,9 @@ def test_deleted_thread_with_no_native_archive(
 def test_ambiguous_alias_and_versions(tmp_path: Path) -> None:
     write(tmp_path, fixture(version=2))
     write(tmp_path, fixture())
-    assert (agentkit.agent.read_session_view(thread_id=CHILD).thread or {})["version"] == 2
+    assert (agentkit.agent.read_session_view(thread_id=CHILD).thread or {})[
+        "version"
+    ] == 2
     write(tmp_path, fixture("second"))
     with pytest.raises(agentkit.agent.SessionViewError) as error:
         agentkit.agent.read_session_view(thread_id=CHILD)
@@ -399,7 +403,9 @@ def test_system_message_and_dynamic_tool(tmp_path: Path) -> None:
         and events[1].args == {"q": "foo"}
         and events[1].output == "[42]"
     )
-    messages = agentkit.agent.read_session_view(thread_id=THREAD, view="messages").events
+    messages = agentkit.agent.read_session_view(
+        thread_id=THREAD, view="messages"
+    ).events
     assert [e.text for e in messages] == ["ok"]
 
 
@@ -424,7 +430,9 @@ def test_retry_and_unmatched_messages(tmp_path: Path) -> None:
         ),
     )
     write(tmp_path, data)
-    assert [e.kind for e in agentkit.agent.read_session_view(thread_id=THREAD).events] == [
+    assert [
+        e.kind for e in agentkit.agent.read_session_view(thread_id=THREAD).events
+    ] == [
         "user",
         "assistant",
         "tool_result",
@@ -515,7 +523,9 @@ def test_user_channel(tmp_path: Path, text: str, kind: str) -> None:
     assert activity.events[0].kind == kind
     assert [
         e.text
-        for e in agentkit.agent.read_session_view(thread_id=THREAD, view="messages").events
+        for e in agentkit.agent.read_session_view(
+            thread_id=THREAD, view="messages"
+        ).events
     ] == ["ok"]
     assert text not in agentkit.agent.render_session_view(activity, view="trace")
 

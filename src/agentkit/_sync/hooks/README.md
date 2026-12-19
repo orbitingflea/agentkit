@@ -16,8 +16,8 @@ Run this from a checkout of this repository:
 
 ```bash
 cargo build --release --manifest-path hooks-rs/Cargo.toml
-node hooks/cli.ts setup
-node hooks/cli.ts check
+agentkit hooks setup
+agentkit hooks check
 ```
 
 `setup` writes a small program, the runner, to `~/.agentkit/hooks-runner/`. It then adds entries that start the runner to each agent's own hook file:
@@ -46,7 +46,7 @@ Each entry gives the runner 600 seconds, which covers the hooks of one event at 
 
 Each command works on your home folder. `--home <dir>` names another one, and the runner in `<dir>/.agentkit/hooks-runner/` then reads the rules and writes the state under `<dir>`. The commands do not read `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 
-`node sync/cli.ts sync global` writes the same runner and entries, and also links the shared skills and instruction files. It can wire more than one config folder per agent; see [Sync](../README.md#sync-skills-instructions-and-hooks). `teardown` does not know those other folders: it takes the entries out of the three default folders only, and deletes the runner that the other folders still start. Take the runner's entries out of the other folders before you run `teardown`.
+`agentkit sync global` writes the same runner and entries, and also links the shared skills and instruction files. It can wire more than one config folder per agent; see [Sync](../README.md#sync-skills-instructions-and-hooks). `teardown` does not know those other folders: it takes the entries out of the three default folders only, and deletes the runner that the other folders still start. Take the runner's entries out of the other folders before you run `teardown`.
 
 You do not touch the agents' files again. To add or change a hook, edit a rule file. The next hook call uses it, with no new setup and no new Codex trust.
 
@@ -69,7 +69,7 @@ The runner keeps `~/.agentkit/state/` open only to your user: its folders are 07
 
 ## Check
 
-`node hooks/cli.ts check [folder]` lists each problem that stops the hooks of a folder from running, and exits with code 1 when there is one. Without a folder it checks the folder you run it in.
+`agentkit hooks check [folder]` lists each problem that stops the hooks of a folder from running, and exits with code 1 when there is one. Without a folder it checks the folder you run it in.
 
 - The runner or an agent's entries are missing or differ from what `setup` writes, or `setup` would refuse.
 - None of `~/.claude`, `~/.codex` and `~/.gemini` exists.
@@ -94,9 +94,9 @@ The runner starts at the agent's working folder and goes up, folder by folder, t
 `resume` sends a prompt to a T3-managed thread through `t3 thread send`:
 
 ```bash
-node hooks/cli.ts resume --t3-thread <thread-id> --t3-base-dir <dir> "Continue the task"
-node hooks/cli.ts resume --idle-only --silent --json --target <opaque-token> "Check inbox"
-printf "Continue" | node hooks/cli.ts resume --t3-thread <thread-id> --t3-base-dir <dir> -
+agentkit hooks resume --t3-thread <thread-id> --t3-base-dir <dir> "Continue the task"
+agentkit hooks resume --idle-only --silent --json --target <opaque-token> "Check inbox"
+printf "Continue" | agentkit hooks resume --t3-thread <thread-id> --t3-base-dir <dir> -
 ```
 
 - Routes strictly to `t3 thread send --base-dir <base_dir> [--idle-only] [--silent] --json -- <thread_id> -`, delivering the prompt on stdin (up to 120,000 characters).
@@ -108,11 +108,11 @@ printf "Continue" | node hooks/cli.ts resume --t3-thread <thread-id> --t3-base-d
 External tools can queue plain-text reminders for a running session or a T3-managed thread without starting an extra model turn:
 
 ```bash
-node hooks/cli.ts inbox post <session-id> "Check the failed test"
-node hooks/cli.ts inbox post --t3-thread <thread-id> --t3-base-dir <dir> --wake-after-seconds 60 --json "Check the failed test"
-node hooks/cli.ts inbox post --target <opaque-token> --key <idempotency-key> --no-deadline "Check the failed test"
-printf "Check the failed test" | node hooks/cli.ts inbox post <session-id> -
-node hooks/cli.ts inbox wake-scan --json
+agentkit hooks inbox post <session-id> "Check the failed test"
+agentkit hooks inbox post --t3-thread <thread-id> --t3-base-dir <dir> --wake-after-seconds 60 --json "Check the failed test"
+agentkit hooks inbox post --target <opaque-token> --key <idempotency-key> --no-deadline "Check the failed test"
+printf "Check the failed test" | agentkit hooks inbox post <session-id> -
+agentkit hooks inbox wake-scan --json
 ```
 
 Options (`--deadline-seconds <n>`, `--deadline-at <iso>`, `--no-deadline`, `--wake-after-seconds <n>`, `--key <idempotency-key>`, `--t3-thread <id>`, `--t3-base-dir <dir>`, `--target <token>`, `--json`, and `--`) stand before the positional arguments so message text can start with `--`.

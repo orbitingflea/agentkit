@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentkit"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Run coding agents, manage tasks and memory, review changes, and connect chats."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -19,6 +19,9 @@ discord = ["discord.py>=2.6", "websockets>=15"]
 t3code = ["websockets>=15"]
 dev = ["black", "discord.py>=2.6", "pyrefly", "pytest", "ruff", "websockets>=15", "setuptools>=68"]
 
+[tool.setuptools.dynamic]
+version = {attr = "agentkit.__version__"}
+
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
@@ -28,6 +31,9 @@ agentkit = ["assets/**/*", "_sync/abstract/*.ts", "_sync/hooks/*.ts", "_sync/hoo
 "agentkit.agent" = ["py.typed"]
 "agentkit.task" = ["helper_plugin.toml"]
 
+[tool.setuptools.exclude-package-data]
+agentkit = ["_sync/*/*.test.ts"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", ".", "tests/agent", "tests/memory", "tests/helper", "tests/chat", "tests/review", "tests/task"]
@@ -35,4 +41,4 @@ addopts = "--import-mode=importlib"
 
 [tool.pyrefly]
 project-includes = ["src", "tests", "tools"]
-search-path = ["src", "."]
+search-path = ["src", ".", "tests/chat", "tests/agent", "tests/helper", "tests/memory", "tests/review", "tests/task"]

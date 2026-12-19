@@ -178,7 +178,9 @@ def test_mixed_versions(tmp_path: Path, version: int, stamp: str, winner: str) -
     plain = direct(tmp_path, 2)
     batch = packed(tmp_path, tmp_path / NAME, version=version, stamp=stamp)
     assert agentkit.agent.read_session_view(thread_id=NATIVE).events[0].text == winner
-    assert agentkit.agent.read_session_view(path=tmp_path / NAME).events[0].text == winner
+    assert (
+        agentkit.agent.read_session_view(path=tmp_path / NAME).events[0].text == winner
+    )
     if winner == "direct":
         plain.unlink()
     else:

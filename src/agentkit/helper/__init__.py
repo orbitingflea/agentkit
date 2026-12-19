@@ -4,7 +4,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
-__version__ = "0.1.0"
+from agentkit import __version__ as __version__
+
 HookEvent = Config = Mapping[str, Any]
 
 

@@ -1,5 +1,5 @@
 import type { CheckScope, TargetHomes } from "../abstract/sync.ts";
-import { errorText, isFile, physicalPath, runnerPaths } from "../hooks/shapes.ts";
+import { errorText, isFile, physicalPath, readStateFile, runnerPaths } from "../hooks/shapes.ts";
 import { claimFindings } from "./claims.ts";
 import { findingAt, isAtOrInside, kernelPath, type Planned, realPathOrNull } from "./findings.ts";
 import { configuredSourcePaths, type GuardedItem, guardWrites, skillPaths, sourcePaths } from "./guard.ts";
@@ -86,6 +86,24 @@ const materializedGlobalInputs = (
   };
 };
 
+const moduleSources = (home: string): Planned[] => {
+  const content = process.env.AGENTKIT_SYNC_SOURCES;
+  if (content === undefined) return [];
+  const paths = runnerPaths(home);
+  const path = NodePath.join(paths.stateDir, "module-sources.json");
+  const at = { kind: null, agent: null, path };
+  try {
+    const before = readStateFile(paths, path);
+    if (before === content) return [];
+    return [{
+      ...findingAt("fix", at, "record enabled module sources"),
+      op: { op: "state", home, path, before, content },
+    }];
+  } catch (cause) {
+    return [findingAt("conflict", at, errorText(cause))];
+  }
+};
+
 const planGlobal = (
   home: string,
   userHome: boolean,
@@ -141,7 +159,7 @@ const planGlobal = (
   ];
   const guarded = guardWrites(
     [
-      ...inputs.materialized.map((item): GuardedItem => ({ zone: "materialize", item })),
+      ...[...inputs.materialized, ...moduleSources(home)].map((item): GuardedItem => ({ zone: "materialize", item })),
       ...[...claims.planned, ...hooks].map((item): GuardedItem => ({ zone: "agents", item })),
     ],
     {

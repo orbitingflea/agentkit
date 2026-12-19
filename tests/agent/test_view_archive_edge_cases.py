@@ -11,7 +11,10 @@ import pytest
 import agentkit.agent
 from agentkit.agent import _view
 from agentkit.agent._proc import ProcOutcome
-from agentkit.agent._view_archive_config import extract_path_query, resolve_archive_config
+from agentkit.agent._view_archive_config import (
+    extract_path_query,
+    resolve_archive_config,
+)
 
 UID = "55555555-5555-4555-8555-555555555555"
 
@@ -80,7 +83,9 @@ def test_direct_dir_prefers_transcript_full_over_compact_without_provider_hint(
         )
 
     monkeypatch.setattr(_view, "run_process", fake_run)
-    view = agentkit.agent.read_session_view(thread_id=UID, view="messages", archive_dir=arc)
+    view = agentkit.agent.read_session_view(
+        thread_id=UID, view="messages", archive_dir=arc
+    )
     assert view.source == "archive"
     assert [e.text for e in view.events] == ["Full hello", "Full reply"]
 
@@ -144,7 +149,9 @@ def test_dir_lookup_picks_highest_version_and_ndjson(
         _claude("newer v2", "r2"),
     )
     missing = tmp_path / ".claude" / "projects" / "p" / f"{UID}.jsonl"
-    view = agentkit.agent.read_session_view(path=missing, view="messages", archive_dir=arc)
+    view = agentkit.agent.read_session_view(
+        path=missing, view="messages", archive_dir=arc
+    )
     assert [e.text for e in view.events] == ["newer v2", "r2"]
 
     uid2 = "66666666-6666-4666-8666-666666666666"
@@ -170,7 +177,9 @@ def test_subagent_missing_does_not_match_parent_single_file_and_abs_index_miss(
         tmp_path / ".claude" / "projects" / "p" / UID / "subagents" / "agent-1.jsonl"
     )
     with pytest.raises(agentkit.agent.SessionViewError, match="was not found under"):
-        agentkit.agent.read_session_view(path=missing_sub, archive_dir=arc, archive_index=idx)
+        agentkit.agent.read_session_view(
+            path=missing_sub, archive_dir=arc, archive_index=idx
+        )
 
     abs_idx = _write(
         tmp_path / "abs.tsv",
@@ -202,7 +211,9 @@ def test_provider_markers_precede_generic_ancestors_and_non_agy_transcript_name(
     arc = tmp_path / "arc"
     arc.mkdir()
     missing_non_agy = tmp_path / "claude-export" / "transcript.jsonl"
-    with pytest.raises(agentkit.agent.SessionViewError, match="could not open transcript"):
+    with pytest.raises(
+        agentkit.agent.SessionViewError, match="could not open transcript"
+    ):
         agentkit.agent.read_session_view(path=missing_non_agy, archive_dir=arc)
 
 
@@ -254,7 +265,9 @@ def test_child_key_and_directory_discovery(
         assert [e.text for e in view.events] == ["child", "reply"]
     index.write_text(_indexed(key, rel, 1) + _indexed(f"missing/{UID}/{rel}"))
     with pytest.raises(agentkit.agent.SessionViewError):
-        agentkit.agent.read_session_view(path=path, archive_dir=root, archive_index=index)
+        agentkit.agent.read_session_view(
+            path=path, archive_dir=root, archive_index=index
+        )
 
 
 def test_single_session_file_under_subagents_prefix(

@@ -14,7 +14,7 @@ import pytest
 import agentkit.agent
 from agentkit.agent._cli import main
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _make_t3_token(base_dir: str, thread_id: str) -> str:

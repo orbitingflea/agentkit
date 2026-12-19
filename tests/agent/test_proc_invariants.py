@@ -22,7 +22,7 @@ from agentkit.agent._env_hook import (
 from agentkit.agent._proc import run_process
 
 PY = sys.executable
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 HAS_PROC = Path("/proc/self/status").exists()
 
@@ -93,7 +93,7 @@ def _imports_subprocess(path: Path) -> bool:
 
 
 def test_proc_is_sole_subprocess_importer() -> None:
-    src_dir = REPO_ROOT / "src" / "agentkit"
+    src_dir = REPO_ROOT / "src" / "agentkit" / "agent"
     importers = sorted(p.name for p in src_dir.rglob("*.py") if _imports_subprocess(p))
     assert importers == ["_proc.py"]
 

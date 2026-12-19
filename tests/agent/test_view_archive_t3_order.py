@@ -33,9 +33,13 @@ def test_updated_tool_preserves_turn_and_run_order(tmp_path: Path) -> None:
         )
     )
     t3.write(tmp_path, data)
-    events = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity").events
+    events = agentkit.agent.read_session_view(
+        thread_id=t3.THREAD, view="activity"
+    ).events
     assert [event.item_id for event in events] == ["1", "extra", "2", "3"]
-    last = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages", limit=1)
+    last = agentkit.agent.read_session_view(
+        thread_id=t3.THREAD, view="messages", limit=1
+    )
     assert last.events[0].text == "ok"
 
 
@@ -59,7 +63,9 @@ def test_undated_failure_follows_its_run(tmp_path: Path, table: str) -> None:
         }
     )
     t3.write(tmp_path, data)
-    events = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity").events
+    events = agentkit.agent.read_session_view(
+        thread_id=t3.THREAD, view="activity"
+    ).events
     assert [e.kind for e in events] == ["user", "thinking", "tool_result", "assistant"]
 
 
@@ -218,7 +224,9 @@ def test_only_matching_rows_are_retained(
         return matches
 
     monkeypatch.setattr(_view, "read_index", track)
-    result = agentkit.agent.read_session_view(thread_id=t3.NATIVE if native else t3.THREAD)
+    result = agentkit.agent.read_session_view(
+        thread_id=t3.NATIVE if native else t3.THREAD
+    )
     assert result.events[0].text == ("native" if native else "问\n?")
     assert retained == [1]
 

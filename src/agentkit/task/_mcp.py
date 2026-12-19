@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import sys
 from collections.abc import Callable
@@ -8,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from agentkit import __version__
 from agentkit.task._store import TaskStore
 from agentkit.task._types import STATES, AgentKitTaskError, TaskEvent, ValidationError
 
@@ -34,13 +34,6 @@ class _RpcError(Exception):
     def __init__(self, code: int, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def _server_version() -> str:
-    try:
-        return importlib.metadata.version("agentkit")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
 
 
 def _string(description: str) -> _Json:
@@ -227,7 +220,7 @@ def _dispatch(
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER_NAME, "version": _server_version()},
+            "serverInfo": {"name": SERVER_NAME, "version": __version__},
         }
     if method == "ping":
         return {}

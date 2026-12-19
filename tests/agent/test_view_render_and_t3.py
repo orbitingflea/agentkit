@@ -37,7 +37,7 @@ def test_filter_and_render_preserve_delegation_briefs_and_heredocs() -> None:
         "IMPLEMENT EVERY DETAIL: " + ("requirement-segment-" * 60) + "END_BRIEF"
     )
     heredoc_cmd = (
-        "agentkit-chat-t3 post --thread abc123 <<'EOF'\n"
+        "agentkit chat t3 post --thread abc123 <<'EOF'\n"
         + ("important-user-visible-reply-line " * 40)
         + "\nEND_HEREDOC\nEOF"
     )
@@ -126,7 +126,9 @@ def test_render_budget_and_preserve_last_user() -> None:
         agentkit.agent.SessionEvent(kind="assistant", text="b" * 60),
         agentkit.agent.SessionEvent(kind="assistant", text="c" * 30),
     ]
-    out = agentkit.agent.render_session_view(events, max_chars=80, preserve_last_user=True)
+    out = agentkit.agent.render_session_view(
+        events, max_chars=80, preserve_last_user=True
+    )
     assert len(out) <= 80
     assert out.splitlines() == ["User: Latest ask", "Assistant: " + "c" * 30]
     assert agentkit.agent.render_session_view(events, max_chars=0) == ""
@@ -277,7 +279,9 @@ def test_read_session_view_t3_fail_loud(
     with pytest.raises(agentkit.agent.SessionViewError, match="missing 'items'"):
         agentkit.agent.read_session_view(thread_id="thr-1", view="trace")
     with pytest.raises(agentkit.agent.ConfigError, match="environment_id"):
-        agentkit.agent.read_session_view(path=tmp_path / "x.jsonl", environment_id="env-1")
+        agentkit.agent.read_session_view(
+            path=tmp_path / "x.jsonl", environment_id="env-1"
+        )
 
     _mock(1, "", "No running T3 Code server")
     with pytest.raises(agentkit.agent.SessionViewError, match="t3 exited 1"):
@@ -411,7 +415,9 @@ def test_review_fixes_tail_validation_apply_patch_and_surrogates(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     single = [
-        agentkit.agent.SessionEvent(kind="user", text="HEAD_PART " + "X" * 40 + " TAIL_END")
+        agentkit.agent.SessionEvent(
+            kind="user", text="HEAD_PART " + "X" * 40 + " TAIL_END"
+        )
     ]
     clipped = agentkit.agent.render_session_view(single, max_chars=15)
     assert len(clipped) == 15
@@ -540,6 +546,6 @@ def test_t3_tool_call_inline_errors_outputs_and_bare_compact(
         ("control", "/compact"),
         ("user", "Real prompt"),
     ]
-    assert [e.text for e in agentkit.agent.filter_session_events(events, "messages")] == [
-        "Real prompt"
-    ]
+    assert [
+        e.text for e in agentkit.agent.filter_session_events(events, "messages")
+    ] == ["Real prompt"]

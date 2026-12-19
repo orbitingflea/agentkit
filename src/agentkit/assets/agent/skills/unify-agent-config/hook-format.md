@@ -2,7 +2,7 @@
 
 The agentkit hook runner reads one rule file per hook. Your rules live in `~/.agentkit/hooks/<name>.json`, and a project's rules live in `<project root>/.agentkit/hooks/<name>.json`. The runner reads them at every hook call, so a new or changed rule needs no new setup and no new Codex trust.
 
-`node <agentkit>/hooks/cli.ts setup` wires the three agents to the runner, `teardown` removes that wiring, and `check [cwd]` lists what stops the hooks of a folder from running. `<agentkit>` is a checkout of the agentkit repository. Its `hooks/hook-format.md` and `abstract/hooks.ts` are the full reference.
+`agentkit hooks setup` wires the three agents to the runner, `teardown` removes that wiring, and `check [cwd]` lists what stops the hooks of a folder from running. `<agentkit>` is a checkout of the agentkit repository. Its `hooks/hook-format.md` and `abstract/hooks.ts` are the full reference.
 
 ## A rule file
 

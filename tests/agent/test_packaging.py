@@ -10,7 +10,7 @@ import pytest
 
 import agentkit.agent
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _CONSUMER = """\
 from datetime import UTC, datetime
@@ -65,7 +65,7 @@ no_prompt_session = agentkit.agent.Session(
 def test_public_names_are_exported() -> None:
     assert sorted(agentkit.agent.__all__) == sorted(
         name
-        for name in dir(agentkit)
+        for name in dir(agentkit.agent)
         if not name.startswith("_") or name == "__version__"
     )
 
@@ -76,6 +76,7 @@ def test_installed_wheel_type_checks(tmp_path: Path) -> None:
     shutil.copytree(REPO_ROOT / "src", src / "src")
     shutil.copy(REPO_ROOT / "pyproject.toml", src)
     shutil.copy(REPO_ROOT / "README.md", src)
+    shutil.copy(REPO_ROOT / "LICENSE", src)
     wheels = tmp_path / "wheels"
     build = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation"]
     subprocess.run([*build, "-q", "-w", str(wheels), str(src)], check=True)
@@ -84,9 +85,9 @@ def test_installed_wheel_type_checks(tmp_path: Path) -> None:
     # A pure-Python wheel installs by unpacking it into site-packages.
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(site)
-    assert (site / "agentkit" / "py.typed").is_file()
+    assert (site / "agentkit" / "agent" / "py.typed").is_file()
     (entry_points,) = site.glob("agentkit-*.dist-info/entry_points.txt")
-    assert "agentkit = agentkit.agent._cli:entrypoint" in entry_points.read_text()
+    assert "agentkit = agentkit.cli:main" in entry_points.read_text()
     project = tmp_path / "consumer"
     project.mkdir()
     (project / "use.py").write_text(_CONSUMER, encoding="utf-8")
@@ -98,7 +99,8 @@ def test_installed_wheel_type_checks(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (project / "bad_lane.py").write_text(
-        _CONSUMER + 'agentkit.agent.LaunchConfig(runner="claude", model="m", lane="fast")\n',
+        _CONSUMER
+        + 'agentkit.agent.LaunchConfig(runner="claude", model="m", lane="fast")\n',
         encoding="utf-8",
     )
     check = [

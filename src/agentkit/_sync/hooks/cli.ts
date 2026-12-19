@@ -14,7 +14,7 @@ const INBOX_WAKE_SCAN = "wake-scan [--json]";
 const RESUME_USAGE =
   "resume [--idle-only] [--silent] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <inbox-target>) [text|-]";
 
-const USAGE = `Usage: cli.ts [--home <dir>] <command>
+const USAGE = `Usage: agentkit hooks [--home <dir>] <command>
   setup                                   write the hook runner and wire the three agents
   teardown                                remove the hook runner and its entries
   check [cwd]                             list what stops the hooks of a folder from running

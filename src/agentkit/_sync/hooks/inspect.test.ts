@@ -44,7 +44,7 @@ describe("inspectHooks bridge", () => {
 
     const expectedPath = NodePath.join(
       fakeHooksDir,
-      "..",
+      "..", "..", "..", "..",
       "hooks-rs",
       "target",
       "release",

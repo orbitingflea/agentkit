@@ -81,7 +81,9 @@ def test_codex_code_mode_json_encoded_quotes_backslashes_and_unicode(
     tr = tmp_path / "codex.jsonl"
     tr.write_text("", encoding="utf-8")
     base = _ev("codex", "cx-json-1", tmp_path, tr)
-    agentkit.agent.run_restoration(base, defaults=[("interactive-cli", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        base, defaults=[("interactive-cli", str(doc))], home=home
+    )
 
     envelope = {
         "chunk_id": "c1",
@@ -109,7 +111,9 @@ def test_codex_code_mode_json_encoded_quotes_backslashes_and_unicode(
     tr2 = tmp_path / "codex-str.jsonl"
     tr2.write_text("", encoding="utf-8")
     base2 = _ev("codex", "cx-json-2", tmp_path, tr2)
-    agentkit.agent.run_restoration(base2, defaults=[("interactive-cli", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        base2, defaults=[("interactive-cli", str(doc))], home=home
+    )
     _append_jsonl(
         tr2,
         {
@@ -183,13 +187,17 @@ def test_late_post_tool_from_previous_session_cannot_clear_or_consume_handoff(
     ev_old = _ev(
         "claude", "sid-old", tmp_path, tr_old, launch="t3-thread", inbox_target=token
     )
-    agentkit.agent.run_restoration(ev_old, defaults=[("t3-thread", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        ev_old, defaults=[("t3-thread", str(doc))], home=home
+    )
     _append_jsonl(tr_old, _claude_result(body, call_id="old-read"))
 
     ev_new = _ev(
         "claude", "sid-new", tmp_path, tr_new, launch="t3-thread", inbox_target=token
     )
-    agentkit.agent.run_restoration(ev_new, defaults=[("t3-thread", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        ev_new, defaults=[("t3-thread", str(doc))], home=home
+    )
     sentinel = _pending_sentinel(home, token)
     assert sentinel.is_file()
 
@@ -259,7 +267,9 @@ def test_pending_sentinel_mtime_refreshed_and_protected_from_idle_prune(
     doc.write_text("Long-lived active scope rule content.\n", encoding="utf-8")
 
     ev = _ev("claude", "active-long", tmp_path)
-    agentkit.agent.run_restoration(ev, defaults=[("interactive-cli", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        ev, defaults=[("interactive-cli", str(doc))], home=home
+    )
     sentinel = _pending_sentinel(home, "active-long")
     assert sentinel.is_file()
     old_ts = time.time() - 31 * 86400

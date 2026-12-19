@@ -24,7 +24,7 @@ How each agent reaches `~/.agents/skills`:
 | Codex | Reads `~/.agents/skills` itself. Delete its links to skills that are in the unified home, or it lists them twice. | `.system` and links into `.system` |
 | agy | `~/.gemini/config/skills.json` holds `{"entries":[{"path":"<absolute path of ~/.agents/skills>"}]}`. A path that starts with `~/` does not load. | Nothing |
 
-A real skill folder in a per-agent copy moves to the unified home. After the moves, `node <agentkit>/sync/cli.ts sync global` writes the Claude Code links and the agy entry. It keeps a copy whose content is the same as the unified skill, and `check global` notes it.
+A real skill folder in a per-agent copy moves to the unified home. After the moves, `agentkit sync global` writes the Claude Code links and the agy entry. It keeps a copy whose content is the same as the unified skill, and `check global` notes it.
 
 ## Instructions
 
@@ -38,7 +38,7 @@ A real skill folder in a per-agent copy moves to the unified home. After the mov
 
 The agentkit hook runner gives all three agents one hook format, written in [hook-format.md](hook-format.md). `<agentkit>` below is a checkout of the agentkit repository.
 
-- **Needs the runner.** From a checkout, build the native runner first (`cargo build --release --manifest-path <agentkit>/hooks-rs/Cargo.toml`), then run `node <agentkit>/hooks/cli.ts check`. When it lists a missing runner or missing entries, run `node <agentkit>/sync/cli.ts sync global`, or `node <agentkit>/hooks/cli.ts setup` for the hooks alone. Both write `~/.agentkit/hooks-runner/` and add its entries to the three agents' files. Without a checkout and without `~/.agentkit/hooks-runner/agentkit-hooks-runner` (or legacy `cli.mjs`), every hook *stays*, because the hook runner is not set up.
+- **Needs the runner.** From a checkout, build the native runner first (`cargo build --release --manifest-path <agentkit>/hooks-rs/Cargo.toml`), then run `agentkit hooks check`. When it lists a missing runner or missing entries, run `agentkit sync global`, or `agentkit hooks setup` for the hooks alone. Both write `~/.agentkit/hooks-runner/` and add its entries to the three agents' files. Without a checkout and without `~/.agentkit/hooks-runner/agentkit-hooks-runner` (or legacy `cli.mjs`), every hook *stays*, because the hook runner is not set up.
 - **The runner's own entries stay.** Each per-agent file holds entries whose command starts `~/.agentkit/hooks-runner/agentkit-hooks-runner run` (or legacy `~/.agentkit/hooks-runner/cli.mjs run`). They are the wiring, not hooks to move.
 - **Codex trust.** Codex runs a hook entry only when `~/.codex/config.toml` holds a `[hooks.state."<file>:<event>:<group>:<handler>"]` table whose hash matches it and that does not set `enabled = false`. The move does not switch on an entry that does not run today, unless the user wants it on. When the hook also runs on another agent, its rule gets no `codex` in `agents`. When only Codex has it, the entry *stays*. Deleting entries shifts the positions of the ones that remain. Write the remaining tables under their new keys and delete the tables of removed entries, then run `setup` again so the runner's own tables match.
 - **A hook moves** when the unified format can say all of it. Its event is one of the seven, its tool filter maps to tool classes, and its answer is block or context. Write it as `~/.agentkit/hooks/<name>.json`, put its script beside that file or name it by absolute path, and delete its entry from the per-agent file.
@@ -50,7 +50,7 @@ The agentkit hook runner gives all three agents one hook format, written in [hoo
 ## Checks
 
 - Every skill name in the plan is in `~/.agents/skills` once.
-- `node <agentkit>/sync/cli.ts check global` exits 0 with the line `In sync.` It checks the Claude Code links, the agy entry, the `AGENTS.md` links, the first line of `~/.claude/CLAUDE.md`, the hook wiring, and your hook rules. A `note` line above it names a copy that stays or a skill that only Claude Code has; show these to the user.
+- `agentkit check global` exits 0 with the line `In sync.` It checks the Claude Code links, the agy entry, the `AGENTS.md` links, the first line of `~/.claude/CLAUDE.md`, the hook wiring, and your hook rules. A `note` line above it names a copy that stays or a skill that only Claude Code has; show these to the user.
 - No real skill folder remains in a per-agent copy except the ones the table lets stay.
 - No script is named both by a rule and by a per-agent entry on an agent that the rule's `agents` include, because it would then run twice.
 - One harmless command that a moved hook refuses is refused in a one-shot run of each agent the hook runs on.

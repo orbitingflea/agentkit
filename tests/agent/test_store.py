@@ -27,7 +27,7 @@ from agentkit.agent import (
 )
 
 MakeRecord = Callable[..., CallRecord]
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _sql(path: Path, statement: str, params: tuple[Any, ...] = ()) -> list[Any]:
@@ -110,7 +110,11 @@ def test_list_filters_orders_and_limits(
     ledger = tmp_path / "calls.sqlite"
     base = datetime(2026, 12, 1, tzinfo=UTC)
     for index, (source, runner) in enumerate(
-        [("agentkit-review", "claude"), ("agentkit-memory", "codex"), ("agentkit-review", "codex")]
+        [
+            ("agentkit-review", "claude"),
+            ("agentkit-memory", "codex"),
+            ("agentkit-review", "codex"),
+        ]
     ):
         record = make_record(
             call_id=f"c{index}",
@@ -121,7 +125,9 @@ def test_list_filters_orders_and_limits(
         save_call(record, ledger_path=ledger)
     ids = [r.call_id for r in list_calls(ledger_path=ledger)]
     assert ids == ["c2", "c1", "c0"]
-    assert [r.call_id for r in list_calls(ledger_path=ledger, source="agentkit-review")] == [
+    assert [
+        r.call_id for r in list_calls(ledger_path=ledger, source="agentkit-review")
+    ] == [
         "c2",
         "c0",
     ]

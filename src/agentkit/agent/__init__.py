@@ -1,5 +1,6 @@
 """Headless launcher (sandbox and host sessions), shared SQLite call ledger, and core types for agentkit."""
 
+from agentkit import __version__
 from agentkit.agent._errors import (
     AgentKitAgentError,
     ConfigError,
@@ -80,8 +81,6 @@ from agentkit.agent._view_types import (
 )
 from agentkit.agent._view_work import estimate_event_work_tokens
 
-__version__ = "0.1.0"
-
 __all__ = [
     "BUILT_IN_RUNNERS",
     "DEFAULT_LEDGER",
@@ -91,8 +90,8 @@ __all__ = [
     "RESERVED_MOUNT_ROOTS",
     "SESSION_EVENT_KINDS",
     "SESSION_VIEWS",
-    "AllowlistTools",
     "AgentKitAgentError",
+    "AllowlistTools",
     "CallRecord",
     "CallResult",
     "CallStatus",

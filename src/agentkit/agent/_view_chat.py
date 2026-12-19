@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from agentkit.agent._view_types import SessionEvent
 
-CHAT_COMMAND = "agentkit-chat"
+CHAT_COMMAND = "agentkit chat"
 _ID = r"m-[0-9]+(?:-[0-9a-f]{6})?"
 _INCOMING = re.compile(
     rf'^(?:\[thread [^\]\n]+\] )?\[({_ID})( -> {_ID}(?: ".*?")?| reply .*?)?\] ',
@@ -126,10 +126,7 @@ def _sent(call: SessionEvent, result: SessionEvent) -> tuple[str, str] | None:
         return None
     command = call.args.get(key)
     args = _command_args(command)
-    if not args or args[0].rsplit("/", 1)[-1] not in (
-        CHAT_COMMAND,
-        f"{CHAT_COMMAND}-t3",
-    ):
+    if len(args) < 3 or [args[0].rsplit("/", 1)[-1], args[1]] != CHAT_COMMAND.split():
         return None
     if any(
         e.is_error
@@ -141,7 +138,7 @@ def _sent(call: SessionEvent, result: SessionEvent) -> tuple[str, str] | None:
     receipt = _RECEIPT.fullmatch((result.output or "").strip())
     if not receipt:
         return None
-    words = iter(args[1:])
+    words = iter(args[3:] if args[2] == "t3" else args[2:])
     action = next(words, "")
     if action == "--socket":
         next(words, None)

@@ -16,7 +16,7 @@ Both scopes move hooks into the format of the agentkit hook runner. Read [hook-f
 
 Each scope file gives the unified home, the per-agent copies, the rules for each kind, and the checks.
 
-`<agentkit>` in the scope files is a checkout of the agentkit repository. Its `sync/cli.ts` writes the wiring that lets each agent read the unified home, and checks it: `node <agentkit>/sync/cli.ts sync global` or `sync project`, and `check global` or `check project`. It moves no text and no skill folder; that is this skill's work.
+`<agentkit>` in the scope files is a checkout of the agentkit repository. `agentkit sync` writes the wiring that lets each agent read the unified home, and checks it: `agentkit sync global` or `sync project`, and `check global` or `check project`. It moves no text and no skill folder; that is this skill's work.
 
 ## Steps
 
@@ -32,7 +32,7 @@ Each scope file gives the unified home, the per-agent copies, the rules for each
 
 3. **Settle conflicts with the user.** Show the differences of both versions and ask which to keep, or how to merge. Change nothing until every conflict has an answer. With no conflicts, go on without asking.
 
-4. **Apply** the plan, kind by kind. Delete a per-agent copy only after its content is in the unified home. Delete a per-agent folder only when it is empty afterward and the scope file allows it. Then run `node <agentkit>/sync/cli.ts sync <scope>` to write the wiring. It refuses and changes nothing while an entry that it did not write stands where the wiring goes, and lists each one; settle each by the plan and run it again.
+4. **Apply** the plan, kind by kind. Delete a per-agent copy only after its content is in the unified home. Delete a per-agent folder only when it is empty afterward and the scope file allows it. Then run `agentkit sync <scope>` to write the wiring. It refuses and changes nothing while an entry that it did not write stands where the wiring goes, and lists each one; settle each by the plan and run it again.
 
 5. **Check and report.** Run every check in the scope file and show the output. Report what moved, what stayed and why, and how to undo the run.
 

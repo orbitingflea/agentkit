@@ -55,7 +55,9 @@ def test_public_run_and_ledger_contract(
     assert secret not in (res.record.prompt or "")
     assert secret not in (res.record.reply or "")
     assert secret.encode() not in (res.record.transcript or b"")
-    assert agentkit.agent.read_call(res.record.call_id, ledger_path=ledger) == res.record
+    assert (
+        agentkit.agent.read_call(res.record.call_id, ledger_path=ledger) == res.record
+    )
 
     no_prompt = agentkit.agent.run(
         "ephemeral prompt",
@@ -66,7 +68,9 @@ def test_public_run_and_ledger_contract(
         store_prompt=False,
     )
     assert no_prompt.record.prompt == "ephemeral prompt"
-    stored_no_prompt = agentkit.agent.read_call(no_prompt.record.call_id, ledger_path=ledger)
+    stored_no_prompt = agentkit.agent.read_call(
+        no_prompt.record.call_id, ledger_path=ledger
+    )
     assert stored_no_prompt is not None and stored_no_prompt.prompt is None
 
     old_time = datetime(2025, 1, 1, tzinfo=UTC)
@@ -106,7 +110,9 @@ def test_public_run_and_ledger_contract(
 
     capped_calls = 0
 
-    def never_called(_req: agentkit.agent.OneShotRequest) -> agentkit.agent.RunnerResult:
+    def never_called(
+        _req: agentkit.agent.OneShotRequest,
+    ) -> agentkit.agent.RunnerResult:
         nonlocal capped_calls
         capped_calls += 1
         return agentkit.agent.RunnerResult(reply="unexpected")
@@ -136,7 +142,9 @@ def test_public_session_and_allowlist_contract(tmp_path: Path) -> None:
         [
             agentkit.agent.RunnerResult(reply="one", native_session_id="sess-1"),
             agentkit.agent.RunnerResult(reply="two", native_session_id="sess-1"),
-            agentkit.agent.RunnerResult(error_kind="session_invalid", error_message="gone"),
+            agentkit.agent.RunnerResult(
+                error_kind="session_invalid", error_message="gone"
+            ),
         ]
     )
 
@@ -181,7 +189,10 @@ def test_public_request_mount_and_scrubber_invariants(tmp_path: Path) -> None:
     claude_cfg = agentkit.agent.LaunchConfig("claude", "m")
     codex_cfg = agentkit.agent.LaunchConfig("codex", "m")
     custom_cfg = agentkit.agent.LaunchConfig(
-        agentkit.agent.CustomRunner("c", lambda _req: agentkit.agent.RunnerResult(reply="ok")), "m"
+        agentkit.agent.CustomRunner(
+            "c", lambda _req: agentkit.agent.RunnerResult(reply="ok")
+        ),
+        "m",
     )
 
     def make_req(
@@ -198,7 +209,9 @@ def test_public_request_mount_and_scrubber_invariants(tmp_path: Path) -> None:
         (
             claude_cfg,
             sandbox,
-            agentkit.agent.AllowlistTools(mcp_servers={"s": agentkit.agent.McpServer(("echo",))}),
+            agentkit.agent.AllowlistTools(
+                mcp_servers={"s": agentkit.agent.McpServer(("echo",))}
+            ),
             {},
         ),
         (codex_cfg, host, agentkit.agent.FULL_TOOLS, {"system_prompt": "sys"}),

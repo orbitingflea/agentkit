@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CAP_BYTES = 20_480
 LOCKFILE_NAMES = frozenset(
     {"package-lock.json", "pnpm-lock.yaml", "npm-shrinkwrap.json"}
@@ -21,7 +21,10 @@ def _git_env() -> dict[str, str]:
 
 def _python_files() -> list[Path]:
     return sorted(
-        [*(REPO_ROOT / "src").rglob("*.py"), *(REPO_ROOT / "tests").rglob("*.py")]
+        [
+            *(REPO_ROOT / "src/agentkit/agent").rglob("*.py"),
+            *(REPO_ROOT / "tests/agent").rglob("*.py"),
+        ]
     )
 
 
@@ -91,7 +94,15 @@ def test_python_files_under_20_kib() -> None:
 
 
 def test_tracked_text_files_under_20_kib() -> None:
-    files = _tracked_files(REPO_ROOT)
+    roots = (
+        "src/agentkit/agent/",
+        "tests/agent/",
+        "hooks-rs/agent/",
+        "src/agentkit/_sync/",
+        "src/agentkit/assets/agent/",
+        "docs/agent.md",
+    )
+    files = [f for f in _tracked_files(REPO_ROOT) if f.startswith(roots)]
     assert len(files) >= 50
     problems = check_size_cap(REPO_ROOT, files)
     assert not problems, "\n".join(problems)

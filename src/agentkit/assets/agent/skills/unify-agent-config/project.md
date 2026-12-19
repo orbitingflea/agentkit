@@ -20,7 +20,7 @@ Leave the changes uncommitted for the user to review.
 
 ## Skills
 
-Move each skill folder to `.agents/skills/<name>/`. Delete `.claude/skills` when it is empty afterward, and `.codex`, `.gemini` or `.agent` when it is empty. Then `node <agentkit>/sync/cli.ts sync project` makes `.claude/skills` the relative link `../.agents/skills`, which Claude Code follows. Sync leaves a real `.claude/skills` folder in place and links each skill inside it instead, so each new skill would need another `sync project`.
+Move each skill folder to `.agents/skills/<name>/`. Delete `.claude/skills` when it is empty afterward, and `.codex`, `.gemini` or `.agent` when it is empty. Then `agentkit sync project` makes `.claude/skills` the relative link `../.agents/skills`, which Claude Code follows. Sync leaves a real `.claude/skills` folder in place and links each skill inside it instead, so each new skill would need another `sync project`.
 
 ## Instructions
 
@@ -36,7 +36,7 @@ Work folder by folder, for every folder in the project that holds one of the ins
 
 Project hooks run through the user's agentkit hook runner, in the format of [hook-format.md](hook-format.md). `<agentkit>` below is a checkout of the agentkit repository.
 
-- **Needs the runner.** Run `node <agentkit>/sync/cli.ts check project <project root>`. When it lists a home as not wired, the user's home is not set up. Every project hook then *stays*, because the hook runner is not set up. Setting it up with `sync global` changes the home folder, so ask first.
+- **Needs the runner.** Run `agentkit check project <project root>`. When it lists a home as not wired, the user's home is not set up. Every project hook then *stays*, because the hook runner is not set up. Setting it up with `sync global` changes the home folder, so ask first.
 - **No trust step.** The runner runs `.agentkit/hooks/` as soon as an agent works in the project. Tell the user that an agent wired by `setup` then runs these commands in any clone of the repository.
 - **A hook moves** when the unified format can say all of it, by the rules of [global.md](global.md#hooks). Write it as `.agentkit/hooks/<name>.json` at the project root. Put its script in `.agentkit/hooks/` and name it by a relative path, which the runner takes from that folder. Delete its entry from the per-agent file. Delete a per-agent file that is empty afterward, and `.codex` when it is empty too.
 - **A hook stays** when it approves a tool call, rewrites tool input, asks the user, uses an event outside the seven, or belongs to a plugin. `.claude/settings.local.json` is personal and stays whole.
@@ -46,7 +46,7 @@ Project hooks run through the user's agentkit hook runner, in the format of [hoo
 ## Checks
 
 - The count of `SKILL.md` files under `.agents/skills` equals the count of distinct skill names in the plan.
-- `node <agentkit>/sync/cli.ts check project <project root>` exits 0 with the line `In sync.` It checks `.claude/skills`, the `CLAUDE.md` beside each `AGENTS.md`, the skill folders that agy also reads, the project's hook rules, and the hook wiring of the user's homes. When every hook *stays* because the home is not set up, the homes that are not wired are the only problems it may list.
+- `agentkit check project <project root>` exits 0 with the line `In sync.` It checks `.claude/skills`, the `CLAUDE.md` beside each `AGENTS.md`, the skill folders that agy also reads, the project's hook rules, and the hook wiring of the user's homes. When every hook *stays* because the home is not set up, the homes that are not wired are the only problems it may list.
 - No `SKILL.md` remains under `.codex`, `.gemini` or `.agent`.
 - In each folder worked on, no `GEMINI.md` remains.
 - For each moved hook, pipe one sample native payload whose `cwd` is the project root to `~/.agentkit/hooks-runner/agentkit-hooks-runner run <agent> <native event>`, and show that the answer matches what the old hook gave.

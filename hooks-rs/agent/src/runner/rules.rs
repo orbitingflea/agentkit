@@ -1,5 +1,5 @@
 use crate::adapters::EventWithoutLaunch;
-use crate::config::{load_host_config, ConfigProblem};
+use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
 use crate::shapes::{
     is_no_entry, parse_json_unbounded, path_dirname, path_join, path_join3, real_path,
     resolve_from, resolve_single, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,
@@ -241,7 +241,10 @@ pub struct UserRuleSet {
 }
 
 pub fn load_user_rules(paths: &RunnerPaths) -> UserRuleSet {
-    let host_config = load_host_config(&paths.home);
+    configured_rules(paths, module_config(paths, None))
+}
+
+pub(crate) fn configured_rules(paths: &RunnerPaths, host_config: LoadedHostConfig) -> UserRuleSet {
     let mut dirs: Vec<String> = host_config
         .config
         .sources

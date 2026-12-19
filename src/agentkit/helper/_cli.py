@@ -196,9 +196,18 @@ def sweep(
 
 def entrypoint(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args in (["--help"], ["-h"]):
+        print("usage: agentkit helper {hook,sweep,run ROOT}")
+        return 0
     os.umask(0o077)
     file = home("XDG_CONFIG_HOME", ".config") / "config.toml"
     conf = tomllib.loads(file.read_text("utf-8")) if file.exists() else {}
+    from agentkit.modules import enabled, helper_config
+
+    active = enabled(Path.home())
+    if "helper" not in active:
+        return 0
+    conf = helper_config(conf, active)
     if args == ["hook"] and os.environ.get("AGENTKIT_AUTOMATED") != "1":
         hook(json.load(sys.stdin), conf)
         return 0

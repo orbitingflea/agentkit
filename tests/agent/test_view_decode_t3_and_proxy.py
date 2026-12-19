@@ -229,7 +229,10 @@ def test_fault_isolation_and_bounded_tail_walk() -> None:
     )
     assert [(e.line, e.text) for e in bounded] == [(7, "line 7")]
 
-    assert agentkit.agent.decode_transcript_bytes(b'{"role":"user","content":"no nl"}') == ()
+    assert (
+        agentkit.agent.decode_transcript_bytes(b'{"role":"user","content":"no nl"}')
+        == ()
+    )
     assert agentkit.agent.decode_transcript_bytes(raw, max_tail_lines=0) == ()
     assert agentkit.agent.decode_transcript_bytes(raw, max_line_bytes=0) == ()
     assert agentkit.agent.decode_transcript_bytes(raw, max_scan_bytes=0) == ()

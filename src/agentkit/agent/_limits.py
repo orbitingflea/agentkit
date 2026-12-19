@@ -10,7 +10,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
-from agentkit.agent._types import FULL_TOOLS, AllowlistTools, RunnerResult, TokenUsage, Tools
+from agentkit.agent._types import (
+    FULL_TOOLS,
+    AllowlistTools,
+    RunnerResult,
+    TokenUsage,
+    Tools,
+)
 
 DEFAULT_MODEL_MAX_INPUT_TOKENS: Final[Mapping[str, int]] = MappingProxyType(
     {"claude-haiku-*": 95_000}

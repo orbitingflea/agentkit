@@ -13,7 +13,7 @@ import pytest
 
 import agentkit.agent
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _make_t3_token(base_dir: str, thread_id: str) -> str:
@@ -63,7 +63,9 @@ def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
         assert f"[subscriptions] target=fresh-{fresh_launch}" in fresh_ctx
         assert "Read these subscribed files" not in fresh_ctx
         assert (
-            agentkit.agent.run_restoration({**fresh_ev, "event": "PromptSubmit"}, home=home)
+            agentkit.agent.run_restoration(
+                {**fresh_ev, "event": "PromptSubmit"}, home=home
+            )
             is None
         )
         assert (
@@ -91,7 +93,8 @@ def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
     assert "Read these subscribed files in full before doing any work:" in ctx1
     assert f"- {default_doc} ({default_doc.stat().st_size} bytes)" in ctx1
     assert (
-        agentkit.agent.run_restoration({**t3_ev, "event": "PromptSubmit"}, home=home) is None
+        agentkit.agent.run_restoration({**t3_ev, "event": "PromptSubmit"}, home=home)
+        is None
     )
     assert not (home / ".agentkit" / "state" / "subscriptions" / ".announced").exists()
 
@@ -168,7 +171,9 @@ def test_codex_t3_deferral_and_prompt_submit_fast_path(
     assert standalone_ctx is not None
     assert "[subscriptions] target=codex-standalone" in standalone_ctx
     assert (
-        agentkit.agent.run_restoration({**standalone_ev, "event": "PromptSubmit"}, home=home)
+        agentkit.agent.run_restoration(
+            {**standalone_ev, "event": "PromptSubmit"}, home=home
+        )
         is None
     )
 
@@ -179,7 +184,8 @@ def test_codex_t3_deferral_and_prompt_submit_fast_path(
     )
     assert sub_ctx is not None and str(doc) in sub_ctx
     assert (
-        agentkit.agent.run_restoration({**sub_ev, "event": "PromptSubmit"}, home=home) is None
+        agentkit.agent.run_restoration({**sub_ev, "event": "PromptSubmit"}, home=home)
+        is None
     )
 
     prompt_ev = {
@@ -223,7 +229,8 @@ def test_codex_t3_deferral_and_prompt_submit_fast_path(
     assert agentkit.agent.run_restoration(codex_handoff, home=home) is None
 
     assert (
-        agentkit.agent.run_restoration({**prompt_ev, "event": "PreTool"}, home=home) is None
+        agentkit.agent.run_restoration({**prompt_ev, "event": "PreTool"}, home=home)
+        is None
     )
 
 

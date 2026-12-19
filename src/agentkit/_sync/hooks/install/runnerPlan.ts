@@ -1,4 +1,4 @@
-import { findRunnerBinarySource } from "../bridge.ts";
+import { resolveRunnerBinaryLookup } from "../bridge.ts";
 import {
   createSnapshots,
   lstatEntry,
@@ -49,7 +49,7 @@ export const planRunner = (
     const what = binEntry.stat.isSymbolicLink() ? "a link" : "not a regular file";
     problemAt(runner.entry, `it is ${what}`, `${runner.entry} is ${what}`);
   } else {
-    const binSource = findRunnerBinarySource(NodePath.dirname(import.meta.dirname));
+    const binSource = resolveRunnerBinaryLookup(NodePath.dirname(import.meta.dirname));
     if (!binSource.ok) {
       problemAt(binSource.path, binSource.reason, `${binSource.path}: ${binSource.reason}`);
     } else {

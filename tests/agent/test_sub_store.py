@@ -29,7 +29,7 @@ from agentkit.agent._sub_store import (
     sync_scope_state,
 )
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _make_t3_token(base_dir: str, thread_id: str) -> str:

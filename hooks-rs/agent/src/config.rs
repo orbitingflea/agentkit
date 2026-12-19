@@ -269,6 +269,7 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
     let mut problems = Vec::new();
     for key in obj.keys() {
         if key != "sources"
+            && key != "modules"
             && key != "disabledHooks"
             && key != "modelMaxInputTokens"
             && key != "transcriptArchive"
@@ -289,4 +290,26 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
         },
         problems,
     }
+}
+
+pub(crate) fn module_config(
+    paths: &crate::shapes::RunnerPaths,
+    proposed: Option<String>,
+) -> LoadedHostConfig {
+    let mut loaded = load_host_config(&paths.home);
+    let path = path_join(&paths.state_dir, "module-sources.json");
+    let result = match proposed {
+        Some(raw) => Ok(Some(raw)),
+        None if !fs::symlink_metadata(&paths.state_dir).is_ok_and(|meta| meta.is_dir()) => Ok(None),
+        None => crate::shapes::read_state_file(paths, &path),
+    };
+    match result.and_then(|raw| {
+        raw.map(|json| serde_json::from_str::<Vec<String>>(&json).map_err(|e| e.to_string()))
+            .transpose()
+    }) {
+        Ok(Some(dirs)) => loaded.config.sources.extend(dirs),
+        Ok(None) => (),
+        Err(text) => loaded.problems.push(ConfigProblem { path, text }),
+    }
+    loaded
 }

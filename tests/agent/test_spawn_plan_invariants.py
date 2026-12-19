@@ -32,7 +32,7 @@ from agentkit.agent._argv import (
 from agentkit.agent._builtin import BwrapWrap, SpawnPlan, resolve_binary, run_builtin
 from agentkit.agent._env_hook import PreparedLaunch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_d18_codex_allowlist_mcp_env_scrubbed_in_run_and_session(
@@ -338,7 +338,7 @@ def test_builtin_is_sole_process_and_lease_executor_for_host_and_sandbox() -> No
         "release_result",
     }
     for name in ("_host.py", "_sandbox.py"):
-        path = REPO_ROOT / "src" / "agentkit" / name
+        path = REPO_ROOT / "src" / "agentkit" / "agent" / name
         tree = ast.parse(path.read_text("utf-8"), filename=str(path))
         imported: set[str] = set()
         for node in ast.walk(tree):

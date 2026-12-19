@@ -1,5 +1,5 @@
-use crate::config::{load_host_config, ConfigProblem};
-use crate::runner::{load_hook_rules, load_user_rules, UserRuleSet};
+use crate::config::{module_config, ConfigProblem};
+use crate::runner::{configured_rules, load_hook_rules, UserRuleSet};
 use crate::shapes::{
     error_log_lines, runner_paths, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,
     RuleSet, RunnerPaths, ToolClass,
@@ -215,7 +215,10 @@ fn recent_failures(paths: &RunnerPaths) -> Vec<String> {
 
 pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
     let paths = runner_paths(home);
-    let loaded_config = load_host_config(&paths.home);
+    let loaded_config = module_config(&paths, std::env::var("AGENTKIT_SYNC_SOURCES").ok());
+    let user = args
+        .user
+        .then(|| InspectUserRuleSet::from(configured_rules(&paths, loaded_config.clone())));
     let mut disabled_hooks: Vec<String> = loaded_config.config.disabled_hooks.into_iter().collect();
     disabled_hooks.sort();
     let config = InspectConfig {
@@ -229,22 +232,11 @@ pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
             .collect(),
     };
 
-    let mut loaded_user: Option<UserRuleSet> = None;
-    let mut projects = Vec::with_capacity(args.projects_of.len());
-    for dir in &args.projects_of {
-        let hook_rules = load_hook_rules(dir, &paths);
-        if args.user && loaded_user.is_none() {
-            loaded_user = Some(hook_rules.user);
-        }
-        projects.push(InspectRuleSet::from(hook_rules.project));
-    }
-    let user = if args.user {
-        Some(InspectUserRuleSet::from(
-            loaded_user.unwrap_or_else(|| load_user_rules(&paths)),
-        ))
-    } else {
-        None
-    };
+    let projects = args
+        .projects_of
+        .iter()
+        .map(|dir| InspectRuleSet::from(load_hook_rules(dir, &paths).project))
+        .collect();
 
     InspectReport {
         config,

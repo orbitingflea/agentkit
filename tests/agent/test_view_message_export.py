@@ -78,9 +78,7 @@ def test_merge_verified_replies_before_limit(
             ],
             start=1,
         ):
-            command = (
-                f"agentkit-chat-t3 --socket /tmp/test.sock {action} - <<'MSG'\n{body}\nMSG"
-            )
+            command = f"agentkit chat t3 --socket /tmp/test.sock {action} - <<'MSG'\n{body}\nMSG"
             raw = json.dumps(
                 {
                     "type": "command_execution",
@@ -115,7 +113,9 @@ def test_merge_verified_replies_before_limit(
     text = agentkit.agent.render_session_view(result)
     assert text.index("ordinary") < text.index("Design Tree")
     assert "failed edit" not in text and "wrong reply" not in text
-    limited = agentkit.agent.read_session_view(thread_id="demo", view="messages", limit=2)
+    limited = agentkit.agent.read_session_view(
+        thread_id="demo", view="messages", limit=2
+    )
     assert limited.events == result.events[-2:]
     assert limited.design_tree_markdown == result.design_tree_markdown
     remote = agentkit.agent.read_session_view(
@@ -142,7 +142,7 @@ def test_archive_thread_uses_embedded_receipts(
     turn["payload_json"] = json.dumps(
         {
             "type": "command_execution",
-            "input": "agentkit-chat-t3 post --after m-3-abcdef 'archived reply'",
+            "input": "agentkit chat t3 post --after m-3-abcdef 'archived reply'",
             "output": "m-4-fedcba\n",
             "exitCode": 0,
         }
@@ -178,7 +178,7 @@ def test_cli_native_transcript(
         {
             "type": "USER_INPUT",
             "content": (
-                "You are communicating through agentkit-chat. Your raw output stays private; "
+                "You are communicating through agentkit chat. Your raw output stays private; "
                 "use the chat client.\n\n[m-1-abc123] hello"
             ),
         },
@@ -189,7 +189,7 @@ def test_cli_native_transcript(
                 {
                     "name": "run_command",
                     "args": {
-                        "CommandLine": "agentkit-chat-t3 --socket /tmp/chat.sock post --after m-1-abc123 - <<'MSG'\n**reply**\nMSG"
+                        "CommandLine": "agentkit chat t3 --socket /tmp/chat.sock post --after m-1-abc123 - <<'MSG'\n**reply**\nMSG"
                     },
                 }
             ],
@@ -211,7 +211,7 @@ def test_cli_native_transcript(
 
 
 def test_cli_provider_receipts(tmp_path: Path) -> None:
-    command = "agentkit-chat-t3 post --after none - <<'MSG'\nliteral $body\nMSG"
+    command = "agentkit chat t3 post --after none - <<'MSG'\nliteral $body\nMSG"
     claude = [
         {
             "type": "assistant",
@@ -267,7 +267,7 @@ def test_cli_provider_receipts(tmp_path: Path) -> None:
         assert len(messages.events) == 1
         assert messages.events[0].kind == "assistant"
         assert "literal $body" in messages.events[0].text
-        assert "agentkit-chat-t3" not in messages.events[0].text
+        assert "agentkit chat t3" not in messages.events[0].text
         assert [e.kind for e in agentkit.agent.read_session_view(path=path).events] == [
             "tool_call"
         ]
@@ -277,13 +277,13 @@ def test_old_transcript_without_random_message_suffix() -> None:
     events = (
         agentkit.agent.SessionEvent(
             "user",
-            "You are communicating through agentkit-chat. Your raw output stays private.\n\n"
+            "You are communicating through agentkit chat. Your raw output stays private.\n\n"
             "[m-1] first line\nsecond line",
         ),
         agentkit.agent.SessionEvent(
             "tool_call",
             tool_name="Bash",
-            args={"command": "agentkit-chat-t3 post 'hello'"},
+            args={"command": "agentkit chat t3 post 'hello'"},
             output="m-2",
             exit_code=0,
         ),
@@ -308,7 +308,10 @@ def test_local_limit_after_repeated_deliveries(
 
     monkeypatch.setattr(_view, "run_process", show)
     view = agentkit.agent.read_session_view(thread_id="demo", view="messages", limit=2)
-    assert [e.text for e in view.events] == ["direct", "[agentkit-chat m-2-ffaa00] hello"]
+    assert [e.text for e in view.events] == [
+        "direct",
+        "[agentkit chat m-2-ffaa00] hello",
+    ]
 
 
 def test_local_delivery_after_command_start(
@@ -332,4 +335,4 @@ def test_local_delivery_after_command_start(
         monkeypatch, {"kind": "user", "ts": "2026-01-01T00:00:02Z", "text": "incoming"}
     )
     view = agentkit.agent.read_session_view(thread_id="demo", view="messages", limit=1)
-    assert [e.text for e in view.events] == ["[agentkit-chat m-1-abcdef] reply"]
+    assert [e.text for e in view.events] == ["[agentkit chat m-1-abcdef] reply"]

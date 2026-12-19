@@ -16,7 +16,10 @@ import agentkit.agent
 from agentkit.agent._sub_cli import register_subscription_commands
 from agentkit.agent._types import MIN_MEMORY_LIMIT_MB
 from agentkit.agent._view import _read_thread_archive
-from agentkit.agent._view_archive import resolve_archive_config, resolve_archived_attachments
+from agentkit.agent._view_archive import (
+    resolve_archive_config,
+    resolve_archived_attachments,
+)
 from agentkit.agent._view_archive_t3 import read_t3_archive
 
 _PAYLOAD = ("prompt", "reply", "transcript")
@@ -252,7 +255,9 @@ def _view_attachments(args: argparse.Namespace) -> int:
         if member.source.rel == args.attachment:
             sys.stdout.buffer.write(member.read(config))
             return 0
-    raise agentkit.agent.SessionViewError({"uid": args.target, "attachment": args.attachment})
+    raise agentkit.agent.SessionViewError(
+        {"uid": args.target, "attachment": args.attachment}
+    )
 
 
 def _view(args: argparse.Namespace) -> int:
@@ -339,7 +344,7 @@ def _view(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
         "--ledger",
@@ -549,11 +554,15 @@ def _parser() -> argparse.ArgumentParser:
     view.add_argument("--attachment", metavar="REL")
     view.set_defaults(handler=_view)
     register_subscription_commands(commands)
+    for name, description in (extra_commands or {}).items():
+        commands.add_parser(name, help=description)
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+def main(
+    argv: Sequence[str] | None = None, *, extra_commands: dict[str, str] | None = None
+) -> int:
+    args = _parser(extra_commands).parse_args(argv)
     try:
         return args.handler(args)
     except agentkit.agent.AgentKitAgentError as exc:

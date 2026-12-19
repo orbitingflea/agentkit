@@ -12,7 +12,6 @@ import pytest
 from agentkit.agent import CallRecord, TokenUsage
 
 
-
 @functools.cache
 def _bwrap_works() -> bool:
     bwrap = shutil.which("bwrap")

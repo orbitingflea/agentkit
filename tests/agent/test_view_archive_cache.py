@@ -78,7 +78,9 @@ def test_settings(tmp_path: Path) -> None:
 def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
     origin = tmp_path / packs.NAME
     packs.packed(tmp_path, origin)
-    assert agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+    assert (
+        agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+    )
     files = list((tmp_path / "packs").iterdir())
     assert len(files) == 2
     for remote in files:
@@ -87,7 +89,9 @@ def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
         assert local.stat().st_mode & 0o077 == 0
         remote.unlink()
     assert agentkit.agent.read_session_view(path=origin).events[1].text == "reply"
-    assert agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+    assert (
+        agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+    )
 
     cfg = resolve_archive_config()
     index = read_index(tmp_path / "index", (packs.NATIVE,))
@@ -102,9 +106,13 @@ def test_t3_by_alias(tmp_path: Path, cache: Path) -> None:
     remote = tmp_path / "packs"
     t3.write(remote, t3.fixture())
     (remote / "index.tsv").rename(tmp_path / "index")
-    assert agentkit.agent.read_session_view(thread_id=t3.THREAD).events[0].text == "问\n?"
+    assert (
+        agentkit.agent.read_session_view(thread_id=t3.THREAD).events[0].text == "问\n?"
+    )
     remote.rename(tmp_path / "offline")
-    assert agentkit.agent.read_session_view(thread_id=t3.CHILD).events[0].text == "问\n?"
+    assert (
+        agentkit.agent.read_session_view(thread_id=t3.CHILD).events[0].text == "问\n?"
+    )
 
 
 def test_attachment(

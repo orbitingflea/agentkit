@@ -282,7 +282,9 @@ def test_unsealed_thread_only_uses_its_own_t3_archive(tmp_path: Path) -> None:
     t3.write(tmp_path, t3.fixture())
     assert agentkit.agent.read_session_view(thread_id=t3.NATIVE).source == "t3"
     t3.write(tmp_path, t3.fixture(t3.NATIVE))
-    result = agentkit.agent.read_session_view(thread_id=t3.NATIVE, view="messages", limit=1)
+    result = agentkit.agent.read_session_view(
+        thread_id=t3.NATIVE, view="messages", limit=1
+    )
     assert result.provider == "t3" and [e.text for e in result.events] == ["ok"]
 
 

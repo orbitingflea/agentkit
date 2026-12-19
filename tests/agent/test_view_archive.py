@@ -153,7 +153,9 @@ def test_archive_config_defaults_unset_and_precedence(
     with pytest.raises(agentkit.agent.ConfigError, match="archive_dir"):
         agentkit.agent.read_session_view(path=tmp_path / "x.jsonl", archive_dir="   ")
     with pytest.raises(agentkit.agent.ConfigError, match="archive_index"):
-        agentkit.agent.read_session_view(path=tmp_path / "x.jsonl", archive_index="a\0b")
+        agentkit.agent.read_session_view(
+            path=tmp_path / "x.jsonl", archive_index="a\0b"
+        )
 
     _write_config(tmp_path, {"transcriptArchive": "not-an-object"})
     assert not resolve_archive_config().enabled
@@ -219,7 +221,9 @@ def test_index_fallback_for_all_three_providers_and_layouts(
         / "logs"
         / "transcript_full.jsonl"
     )
-    with pytest.raises(agentkit.agent.SessionViewError, match="could not open transcript"):
+    with pytest.raises(
+        agentkit.agent.SessionViewError, match="could not open transcript"
+    ):
         agentkit.agent.read_session_view(path=missing_agy)
 
     for configured_dir in (root, root / "transcripts"):
@@ -454,7 +458,9 @@ def test_version_ranking_single_jsonl_traversal_and_errors(
             archive_dir=arc,
             archive_index=index_file,
         )
-    with pytest.raises(agentkit.agent.SessionViewError, match="matched multiple providers"):
+    with pytest.raises(
+        agentkit.agent.SessionViewError, match="matched multiple providers"
+    ):
         agentkit.agent.read_session_view(
             path=tmp_path / f"{ambig_uid}.jsonl",
             archive_dir=arc,
@@ -464,7 +470,9 @@ def test_version_ranking_single_jsonl_traversal_and_errors(
         agentkit.agent.read_session_view(
             path=tmp_path / f"{UID_CLAUDE}.jsonl", archive_index=index_file
         )
-    with pytest.raises(agentkit.agent.SessionViewError, match="could not read archive index"):
+    with pytest.raises(
+        agentkit.agent.SessionViewError, match="could not read archive index"
+    ):
         agentkit.agent.read_session_view(
             path=tmp_path / f"{UID_CLAUDE}.jsonl",
             archive_dir=arc,

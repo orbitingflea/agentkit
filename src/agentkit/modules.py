@@ -1,0 +1,50 @@
+"""Read the module switches shared by commands, sync and helper workers."""
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+MODULES = {
+    "task": "Manage tasks.",
+    "memory": "Store and retrieve project memory.",
+    "review": "Review changes.",
+    "chat": "Read and send messages.",
+    "helper": "Run background helpers.",
+}
+
+
+def enabled(home: Path) -> frozenset[str]:
+    file = home / ".agentkit" / "config.json"
+    try:
+        config = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset(MODULES)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{file}: {exc}") from exc
+    switches = config.get("modules", {}) if isinstance(config, dict) else None
+    if not isinstance(switches, dict):
+        raise TypeError(f"{file}: expected an object with module switches")
+    for name, value in switches.items():
+        if name not in MODULES or not isinstance(value, bool):
+            raise ValueError(f"{file}: invalid module switch {name!r}")
+    return frozenset(name for name in MODULES if switches.get(name, True))
+
+
+def helper_config(config: Mapping[str, Any], active: frozenset[str]) -> dict[str, Any]:
+    disabled = MODULES.keys() - active
+    entries = tuple(f"agentkit.{name}." for name in disabled)
+    commands = {("agentkit", name) for name in disabled}
+    return {
+        **config,
+        "plugin": {
+            name: row
+            for name, row in config.get("plugin", {}).items()
+            if not row.get("entry", "").startswith(entries)
+        },
+        "mcp": {
+            name: row
+            for name, row in config.get("mcp", {}).items()
+            if tuple(row.get("command", [])[:2]) not in commands
+        },
+    }

@@ -24,8 +24,8 @@ EXPECTED_ALL = (
     "RESERVED_MOUNT_ROOTS",
     "SESSION_EVENT_KINDS",
     "SESSION_VIEWS",
-    "AllowlistTools",
     "AgentKitAgentError",
+    "AllowlistTools",
     "CallRecord",
     "CallResult",
     "CallStatus",
@@ -143,7 +143,7 @@ def test_all_exports_pinned() -> None:
     assert tuple(agentkit.agent.__all__) == EXPECTED_ALL
     assert len(set(agentkit.agent.__all__)) == len(EXPECTED_ALL)
     for name in EXPECTED_ALL:
-        assert hasattr(agentkit, name)
+        assert hasattr(agentkit.agent, name)
     assert isinstance(agentkit.agent.__version__, str) and agentkit.agent.__version__
 
 
@@ -217,8 +217,12 @@ def test_error_hierarchy() -> None:
     assert issubclass(agentkit.agent.AgentKitAgentError, Exception)
     assert issubclass(agentkit.agent.ConfigError, agentkit.agent.AgentKitAgentError)
     assert issubclass(agentkit.agent.LedgerError, agentkit.agent.AgentKitAgentError)
-    assert issubclass(agentkit.agent.SessionViewError, agentkit.agent.AgentKitAgentError)
-    assert issubclass(agentkit.agent.SubscriptionError, agentkit.agent.AgentKitAgentError)
+    assert issubclass(
+        agentkit.agent.SessionViewError, agentkit.agent.AgentKitAgentError
+    )
+    assert issubclass(
+        agentkit.agent.SubscriptionError, agentkit.agent.AgentKitAgentError
+    )
     assert not issubclass(agentkit.agent.ConfigError, agentkit.agent.LedgerError)
     assert not issubclass(agentkit.agent.LedgerError, agentkit.agent.ConfigError)
     assert not issubclass(agentkit.agent.SessionViewError, agentkit.agent.ConfigError)
@@ -300,7 +304,10 @@ def test_dataclass_fields_defaults_and_immutability(
 
     sandbox = agentkit.agent.SandboxWorkspace({})
     assert isinstance(sandbox.mounts, MappingProxyType)
-    assert sandbox.cwd == agentkit.agent.DEFAULT_SANDBOX_CWD and sandbox.scratch_dir is None
+    assert (
+        sandbox.cwd == agentkit.agent.DEFAULT_SANDBOX_CWD
+        and sandbox.scratch_dir is None
+    )
     assert (sandbox.auth_files, sandbox.pass_env, sandbox.memory_limit_mb) == (
         (),
         (),
@@ -315,7 +322,9 @@ def test_dataclass_fields_defaults_and_immutability(
     assert cfg.secret_env == () and cfg.max_input_tokens is None and cfg.lane is None
     assert isinstance(cfg.extra_env, MappingProxyType) and not cfg.extra_env
 
-    req = agentkit.agent.OneShotRequest("id", cfg, host, agentkit.agent.FULL_TOOLS, "hi", 30.0)
+    req = agentkit.agent.OneShotRequest(
+        "id", cfg, host, agentkit.agent.FULL_TOOLS, "hi", 30.0
+    )
     assert (req.persist_session, req.resume_id, req.system_prompt) == (
         False,
         None,
@@ -425,8 +434,14 @@ def test_public_callable_signatures() -> None:
     assert _sig(agentkit.agent.default_ledger_path) == ()
     assert _sig(agentkit.agent.SecretScrubber) == (_pos("initial", ()),)
     assert _sig(agentkit.agent.SecretScrubber.add) == (_pos("self"), _pos("values"))
-    assert _sig(agentkit.agent.SecretScrubber.scrub_text) == (_pos("self"), _pos("text"))
-    assert _sig(agentkit.agent.SecretScrubber.scrub_bytes) == (_pos("self"), _pos("data"))
+    assert _sig(agentkit.agent.SecretScrubber.scrub_text) == (
+        _pos("self"),
+        _pos("text"),
+    )
+    assert _sig(agentkit.agent.SecretScrubber.scrub_bytes) == (
+        _pos("self"),
+        _pos("data"),
+    )
     assert _sig(agentkit.agent.decode_transcript_bytes) == (
         _pos("data"),
         _kw("start_line", 1),
@@ -463,7 +478,10 @@ def test_public_callable_signatures() -> None:
     )
     assert _sig(agentkit.agent.estimate_event_work_tokens) == (_pos("event"),)
     assert _sig(agentkit.agent.resolve_subscription_scope) == (_pos("token"),)
-    assert _sig(agentkit.agent.read_subscriptions) == (_pos("target"), _kw("home", None))
+    assert _sig(agentkit.agent.read_subscriptions) == (
+        _pos("target"),
+        _kw("home", None),
+    )
     assert _sig(agentkit.agent.subscribe) == (
         _pos("target"),
         _pos("paths"),

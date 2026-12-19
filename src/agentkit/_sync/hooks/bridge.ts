@@ -52,7 +52,7 @@ export const findRunnerBinarySource = (moduleDir = import.meta.dirname): BinaryS
 
   const checkout = NodePath.join(
     moduleDir,
-    "..",
+    "..", "..", "..", "..",
     "hooks-rs",
     "target",
     "release",

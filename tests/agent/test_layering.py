@@ -9,15 +9,22 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FAMILY = frozenset(
-    {"agentkit", "agentkit-helper", "agentkit-task", "agentkit-chat", "agentkit-memory", "agentkit-review"}
+    {
+        "agentkit",
+        "agentkit-helper",
+        "agentkit-task",
+        "agentkit-chat",
+        "agentkit-memory",
+        "agentkit-review",
+    }
 )
 ALLOWED_IMPORTS = frozenset({"agentkit"})
 ALLOWED_NAMES = frozenset({"agentkit"})
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {
-    "src/agentkit/_view_chat.py": frozenset({"name:agentkit-chat"}),
+    "src/agentkit/agent/_view_chat.py": frozenset({"name:agentkit-chat"}),
 }
 
 SHIPPED_DIRS = ("src", "abstract", "hooks", "hooks-rs", "sync", "skills")
@@ -71,6 +78,8 @@ def _scan_ast(root: Path, forbidden: frozenset[str]) -> dict[str, set[str]]:
     if not src_dir.is_dir():
         return {}
     violations: dict[str, set[str]] = {}
+    if root == REPO_ROOT:
+        src_dir = src_dir / "agentkit/agent"
     for path in sorted(src_dir.rglob("*.py")):
         rel = path.relative_to(root)
         if _is_skipped(rel):
@@ -87,7 +96,7 @@ def _scan_ast(root: Path, forbidden: frozenset[str]) -> dict[str, set[str]]:
             elif isinstance(node, ast.Call):
                 targets = _dynamic_import_targets(node)
             for target in targets:
-                pkg = target.split(".", 1)[0]
+                pkg = target.replace("agentkit.", "agentkit-", 1).split(".", 1)[0]
                 if pkg in forbidden:
                     found.add(f"import:{pkg}")
         if found:
@@ -193,8 +202,10 @@ def _scan_cargo_dep_table(
                 hits.add(f"dep:{name}")
 
 
-def _scan_cargo_toml(root: Path, forbidden: frozenset[str]) -> dict[str, set[str]]:
-    cargo_toml = root / "hooks-rs" / "Cargo.toml"
+def _scan_cargo_toml(
+    root: Path, forbidden: frozenset[str], manifest: str = "hooks-rs/Cargo.toml"
+) -> dict[str, set[str]]:
+    cargo_toml = root / manifest
     if not cargo_toml.is_file():
         return {}
     data = tomllib.loads(cargo_toml.read_text("utf-8"))
@@ -227,11 +238,21 @@ def _scan_names(root: Path, forbidden: frozenset[str]) -> dict[str, set[str]]:
     )
     violations: dict[str, set[str]] = {}
     candidates: list[Path] = []
-    for dirname in SHIPPED_DIRS:
+    directories = (
+        (
+            "src/agentkit/agent",
+            "src/agentkit/_sync",
+            "src/agentkit/assets/agent",
+            "hooks-rs/agent",
+        )
+        if root == REPO_ROOT
+        else SHIPPED_DIRS
+    )
+    for dirname in directories:
         base = root / dirname
         if base.is_dir():
             candidates.extend(sorted(base.rglob("*")))
-    for filename in SHIPPED_FILES:
+    for filename in (("docs/agent.md",) if root == REPO_ROOT else SHIPPED_FILES):
         file_path = root / filename
         if file_path.is_file():
             candidates.append(file_path)
@@ -248,6 +269,12 @@ def _scan_names(root: Path, forbidden: frozenset[str]) -> dict[str, set[str]]:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
+        text = re.sub(
+            r"agentkit[ _](?=chat|review|helper|memory|task)",
+            "agentkit-",
+            text,
+            flags=re.IGNORECASE,
+        )
         found = {f"name:{m.group(1).lower()}" for m in pattern.finditer(text)}
         if found:
             violations[rel.as_posix()] = found
@@ -305,21 +332,28 @@ def test_repo_layering() -> None:
     assert (REPO_ROOT / "pyproject.toml").is_file()
     assert (REPO_ROOT / "src").is_dir()
     assert_layering(REPO_ROOT, KNOWN_VIOLATIONS)
+    forbidden = FAMILY - ALLOWED_IMPORTS
+    assert not _scan_package_json(REPO_ROOT / "src/agentkit/_sync", forbidden)
+    assert not _scan_cargo_toml(REPO_ROOT, forbidden, "hooks-rs/agent/Cargo.toml")
 
 
 def test_chat_protocol_only_names_the_executable() -> None:
-    source = (REPO_ROOT / "src/agentkit/_view_chat.py").read_text()
-    assert [line for line in source.splitlines() if "agentkit-chat" in line.lower()] == [
-        'CHAT_COMMAND = "agentkit-chat"'
-    ]
+    source = (REPO_ROOT / "src/agentkit/agent/_view_chat.py").read_text()
+    assert [
+        line for line in source.splitlines() if "agentkit chat" in line.lower()
+    ] == ['CHAT_COMMAND = "agentkit chat"']
 
 
 def test_rejects_static_imports(tmp_path: Path) -> None:
     mod = tmp_path / "src" / "agentkit" / "bad.py"
     mod.parent.mkdir(parents=True)
-    mod.write_text("import agentkit.task\nfrom agentkit.review.cli import main\n", encoding="utf-8")
+    mod.write_text(
+        "import agentkit.task\nfrom agentkit.review.cli import main\n", encoding="utf-8"
+    )
     violations = collect_violations(tmp_path)
-    assert {"import:agentkit-task", "import:agentkit-review"} <= violations["src/agentkit/bad.py"]
+    assert {"import:agentkit-task", "import:agentkit-review"} <= violations[
+        "src/agentkit/bad.py"
+    ]
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
 
@@ -335,9 +369,11 @@ def test_rejects_dynamic_imports(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     violations = collect_violations(tmp_path)
-    assert {"import:agentkit-helper", "import:agentkit-task", "import:agentkit-memory"} <= violations[
-        "src/agentkit/dyn.py"
-    ]
+    assert {
+        "import:agentkit-helper",
+        "import:agentkit-task",
+        "import:agentkit-memory",
+    } <= violations["src/agentkit/dyn.py"]
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
 
@@ -365,9 +401,16 @@ def test_rejects_pyproject_and_package_json_dependencies(tmp_path: Path) -> None
     violations = collect_violations(tmp_path)
     assert violations == {
         "pyproject.toml": frozenset(
-            {"dep:agentkit-review", "dep:agentkit-task", "dep:agentkit-chat", "dep:agentkit-helper"}
+            {
+                "dep:agentkit-review",
+                "dep:agentkit-task",
+                "dep:agentkit-chat",
+                "dep:agentkit-helper",
+            }
         ),
-        "package.json": frozenset({"dep:agentkit-memory", "dep:agentkit-helper", "dep:agentkit-task"}),
+        "package.json": frozenset(
+            {"dep:agentkit-memory", "dep:agentkit-helper", "dep:agentkit-task"}
+        ),
     }
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
@@ -449,7 +492,9 @@ def test_rejects_cargo_toml_dependencies_and_skips_only_hooks_rs_target(
         "dep:agentkit-memory",
     } <= violations["hooks-rs/Cargo.toml"]
     assert violations["hooks-rs/src/target/bad.rs"] == frozenset({"name:agentkit-chat"})
-    assert violations["src/agentkit/target/mod.py"] == frozenset({"name:agentkit-helper"})
+    assert violations["src/agentkit/target/mod.py"] == frozenset(
+        {"name:agentkit-helper"}
+    )
     assert "hooks-rs/target/debug/note.txt" not in violations
 
 

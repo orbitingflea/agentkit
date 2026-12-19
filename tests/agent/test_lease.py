@@ -156,7 +156,7 @@ def _hook_env(
 
 
 def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
-    src_root = Path(__file__).resolve().parent.parent / "src" / "agentkit"
+    src_root = Path(__file__).resolve().parents[2] / "src" / "agentkit" / "agent"
     restricted = frozenset(
         {
             "LaunchWatch",

@@ -17,7 +17,7 @@ import agentkit.agent
 from agentkit.agent import _sub_nudge
 from agentkit.agent._cli import main
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _pending_sentinel(home: Path, token: str) -> Path:
@@ -334,7 +334,9 @@ def test_scan_runs_lock_free_skips_empty_pending_and_preserves_concurrent_reset(
     tr.write_text("", encoding="utf-8")
     ev = _ev("claude", "sid-lockfree", tmp_path, tr)
     post = {**ev, "event": "PostTool", "tool_class": "shell", "command": "ls"}
-    agentkit.agent.run_restoration(ev, defaults=[("interactive-cli", str(doc))], home=home)
+    agentkit.agent.run_restoration(
+        ev, defaults=[("interactive-cli", str(doc))], home=home
+    )
     _append_jsonl(tr, _claude_result(body))
 
     lock_path = home / ".agentkit" / "state" / "subscriptions" / ".lock"

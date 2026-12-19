@@ -134,3 +134,23 @@ else:
     capsys.readouterr()
     lanes = [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
     assert lanes == ["call", "short", "long"]
+
+
+@pytest.mark.usefixtures("require_bwrap")
+@pytest.mark.parametrize("runner", ["claude", "codex", "agy"])
+def test_suite_headless_run(
+    tmp_path: Path,
+    runner: str,
+    fake_cli: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from agentkit.cli import main as dispatch
+
+    binary = fake_cli(tmp_path / "tool/bin" / runner, reply="ready")
+    monkeypatch.setenv("PATH", f"{binary.parent}:{os.environ['PATH']}")
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    args = ["run", "--runner", runner, "--model", "test", "--no-ledger", "hello"]
+    assert dispatch(args) == 0
+    assert capsys.readouterr().out == "ready\n"
