@@ -43,10 +43,9 @@ pub fn write_deny_reason(session: Option<&str>) -> String {
         }
         _ => "--transcript <path>".to_string(),
     };
-    format!(
-        "Memory items are read-only; do not write directly to live memory stores. \
-Use `agentkit memory nudge {nudge_target} --reason \"...\"` instead."
-    )
+    include_str!("../../../src/agentkit/templates/memory/read_only.md")
+        .trim_end_matches(['\r', '\n'])
+        .replace("${target}", &nudge_target)
 }
 
 /// Format `{"decision": "block", "reason": ...}\n` matching Python `json.dumps(..., ensure_ascii=False)`.
