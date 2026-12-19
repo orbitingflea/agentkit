@@ -8,9 +8,8 @@ from string import Template
 
 @cache
 def _templates(path: str) -> dict[str, Template]:
-    text = (
-        files(__package__).joinpath("assets", path + ".md").read_text(encoding="utf-8")
-    )
+    source = files(__package__).joinpath("templates", path + ".md")
+    text = source.read_text(encoding="utf-8")
     parts = re.split(r"^<!-- ([a-z_]+) -->\n", text, flags=re.MULTILINE)
     result = {"": Template(parts[0].rstrip("\n"))}
     for key, body in zip(parts[1::2], parts[2::2], strict=True):

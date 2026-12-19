@@ -27,7 +27,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-agentkit = ["assets/**/*", "_sync/abstract/*.ts", "_sync/hooks/*.ts", "_sync/hooks/install/*.ts", "_sync/sync/*.ts", "_sync/package.json"]
+agentkit = ["assets/**/*", "templates/**/*.md", "_sync/abstract/*.ts", "_sync/hooks/*.ts", "_sync/hooks/install/*.ts", "_sync/sync/*.ts", "_sync/package.json"]
 "agentkit.agent" = ["py.typed"]
 "agentkit.task" = ["helper_plugin.toml"]
 

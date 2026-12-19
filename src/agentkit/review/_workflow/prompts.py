@@ -220,17 +220,18 @@ def _with_retry_feedback(
         return base_prompt
     base_len = len(base_prompt.encode("utf-8"))
     reason = last_error[:500]
-    header = "\n\n" + render("review/retry", reason=reason)
+
+    def feedback(snippet: str | None = None) -> str:
+        quote = ""
+        if snippet is not None:
+            quote = render("review/retry#quote", snippet=snippet) + "\n"
+        return "\n\n" + render("review/retry", reason=reason, quote=quote)
+
+    header = feedback()
     if base_len + len(header.encode("utf-8")) > max_prompt_bytes:
         return base_prompt
-    empty = "\n\n" + render("review/retry#quoted", reason=reason, snippet="")
-    budget = max_prompt_bytes - base_len - len(empty.encode("utf-8"))
+    budget = max_prompt_bytes - base_len - len(feedback("").encode("utf-8"))
     if budget <= 0:
         return base_prompt + header
     encoded = last_reply[:_QUOTED_REPLY_CAP].encode("utf-8")
-    snippet = encoded[:budget].decode("utf-8", "ignore")
-    return (
-        base_prompt
-        + "\n\n"
-        + render("review/retry#quoted", reason=reason, snippet=snippet)
-    )
+    return base_prompt + feedback(encoded[:budget].decode("utf-8", "ignore"))
