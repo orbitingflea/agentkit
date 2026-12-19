@@ -9,6 +9,7 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.memory import (
     CHANNELS_DIRNAME,
     CONFLICTS_FILENAME,
@@ -152,7 +153,9 @@ def parse_store_toml_bytes(raw: bytes, *, label: str = "store.toml") -> int:
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ValidationError(f"invalid {label}: {exc}") from exc
     if not isinstance(data, dict) or set(data.keys()) != {"version"}:
-        raise ValidationError(f"{label} must contain only `version = {STORE_VERSION}`")
+        raise ValidationError(
+            render("memory/feedback#version", label=label, version=STORE_VERSION)
+        )
     ver = data.get("version")
     if isinstance(ver, bool) or ver != STORE_VERSION:
         raise ValidationError(

@@ -276,10 +276,7 @@ def run_verified_compactor_turn(
                 )
                 ts.feedback_error = ""
                 continue
-            msg = (
-                "verify_sources round limit reached; return final JSON without "
-                "another `verify_sources` request"
-            )
+            msg = render("memory/feedback#limit")
             if not ts.correction_used:
                 ts.correction_used = True
                 ts.feedback_error = msg

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast, get_args
 
+from agentkit._markdown import render
 from agentkit.memory import (
     ITEM_ID_RE,
     MAX_CHANNEL_LABEL_CHARS,
@@ -139,7 +140,7 @@ def _validate_channel_meta(
             f"invalid channel scan {scan!r}; expected 'always' or 'matched'"
         )
     if slug == "global" and scan != "always":
-        raise ValidationError("channel 'global' must declare `scan: always`")
+        raise ValidationError(render("memory/feedback#global"))
     if checked is not None:
         validate_iso_date(checked, field="checked")
     return cast(ChannelScan, scan)

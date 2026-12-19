@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
+from agentkit._markdown import render
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AgentKitReviewError,
@@ -108,12 +109,7 @@ def _add_common_flags(
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="agentkit review",
-        description=(
-            "Review a GitHub pull request (`agentkit review pr <url>`) or run offline "
-            "code review / classification on a frozen read-only input. "
-            "Exit codes: 0 complete, 3 partial failure, 1 workflow failure, "
-            "2 bad input, config error, or refusal."
-        ),
+        description=(render("review/cli#description")),
         allow_abbrev=False,
     )
     sub = p.add_subparsers(dest="mode", required=True, metavar="mode")
