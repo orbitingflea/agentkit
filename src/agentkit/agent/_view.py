@@ -22,7 +22,7 @@ from agentkit.agent._view_archive import (
     resolve_archived_for_session_id,
     validate_archive_inputs,
 )
-from agentkit.agent._view_archive_index import IndexMatches, read_index
+from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import (
     decode_transcript_bytes_with_meta,
@@ -260,15 +260,24 @@ def _read_t3_session_view(
     )
 
 
-def _read_native_archive(
+def _read_thread_archive(
     thread_id: str,
     config: ArchiveConfig,
-    sessions: tuple[tuple[str | None, str], ...],
     *,
-    index: IndexMatches | None,
+    keys: _ArchiveKeys | None = None,
     view: SessionViewKind,
     limit: int | None,
 ) -> SessionView | None:
+    if not config.enabled:
+        return None
+    if keys is None:
+        keys = _ArchiveKeys("direct", ((None, thread_id),))
+    sessions = keys.sessions
+    index = (
+        read_index(config.archive_index, tuple(uid for _, uid in sessions), thread_id)
+        if config.archive_index is not None
+        else None
+    )
     parts: dict[str, list[tuple[str | None, str]]] = {}
     for provider, uid in sessions:
         try:
@@ -297,78 +306,22 @@ def _read_native_archive(
                 {"session": (provider, uid), "provider": result.provider}
             )
         return result
+
     if "located" in parts or "unresolved" in parts:
         raise SessionViewError({"thread_id": thread_id, **parts})
-    return None
-
-
-def _with_design_tree(view: SessionView, tree: str | None) -> SessionView:
-    if not tree:
-        return view
-    return replace(
-        view,
-        thread={**(view.thread or {}), "design_tree_markdown": tree},
+    archived = read_t3_archive(
+        config,
+        thread_id,
+        view=view,
+        limit=limit,
+        primary_only=keys.mode != "direct",
+        index=index,
     )
-
-
-def _read_thread_archive(
-    thread_id: str,
-    config: ArchiveConfig,
-    *,
-    keys: _ArchiveKeys | None = None,
-    view: SessionViewKind,
-    limit: int | None,
-) -> SessionView | None:
-    if not config.enabled:
-        return None
-    if keys is None:
-        keys = _ArchiveKeys("direct", ((None, thread_id),))
-    index = (
-        read_index(
-            config.archive_index, tuple(uid for _, uid in keys.sessions), thread_id
-        )
-        if config.archive_index is not None
-        else None
-    )
-
-    def read_t3() -> SessionView | None:
-        archived = read_t3_archive(
-            config,
-            thread_id,
-            view=view,
-            limit=None if view == "messages" and keys.mode == "mapped" else limit,
-            primary_only=keys.mode != "direct",
-            index=index,
-        )
-        return archived.view if archived is not None else None
-
-    def read_native() -> SessionView | None:
-        return _read_native_archive(
-            thread_id, config, keys.sessions, index=index, view=view, limit=limit
-        )
-
-    if view == "messages" and keys.mode == "mapped":
-        try:
-            t3 = read_t3()
-        except SessionViewError:
-            if native := read_native():
-                return native
-            raise
-        has_voice = t3 is not None and any(event.from_voice for event in t3.events)
-        if t3 is not None and limit is not None:
-            t3 = replace(t3, events=t3.events[-limit:])
-        if has_voice:
-            return t3
-        if native := read_native():
-            return _with_design_tree(native, t3.design_tree_markdown if t3 else None)
-        result = t3
-    else:
-        result = read_native() or read_t3()
-    if result is not None:
-        return result
+    if archived:
+        return archived.view
     if keys.mode != "mapped":
         return None
-    raise SessionViewError({"thread_id": thread_id, "missing": keys.sessions})
+    raise SessionViewError({"thread_id": thread_id, "missing": sessions})
 
 
 def _read_regular_file_bytes(path: Path) -> bytes:
@@ -542,8 +495,14 @@ def read_session_view(
                 f"{result} (archive fallback: {archive_exc})"
             ) from archive_exc
         if archived is not None:
-            if isinstance(result, SessionView):
-                return _with_design_tree(archived, result.design_tree_markdown)
+            if isinstance(result, SessionView) and result.design_tree_markdown:
+                return replace(
+                    archived,
+                    thread={
+                        **(archived.thread or {}),
+                        "design_tree_markdown": result.design_tree_markdown,
+                    },
+                )
             return archived
         if isinstance(result, _T3UnavailableError):
             raise result

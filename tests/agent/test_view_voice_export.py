@@ -332,8 +332,10 @@ def test_tree_decode_is_lazy_and_validates_tree_rows(
         agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
 
 
-def test_messages_prefers_primary_t3_archive_over_native_and_keeps_trace_native(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_existing_source_precedence_preserved_for_voice_and_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
@@ -391,39 +393,15 @@ def test_messages_prefers_primary_t3_archive_over_native_and_keeps_trace_native(
     fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
     fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text="树语音")]
     t3.write(tmp_path, fixture)
-    _write_native_codex(tmp_path, t3.NATIVE, "raw provider prompt")
-    t3.public_view(
-        monkeypatch,
-        t3.THREAD,
-        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
-    )
 
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-    assert messages.provider == "t3"
-    assert [e.text for e in messages.events] == ["语音转写内容", "收到"]
-    assert messages.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\n树语音"
+    offline = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert offline.provider == "t3"
+    assert [(e.text, e.from_voice) for e in offline.events] == [
+        ("语音转写内容", True),
+        ("收到", None),
+    ]
+    assert offline.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\n树语音"
 
-    limited = agentkit.agent.read_session_view(
-        thread_id=t3.THREAD, view="messages", limit=1
-    )
-    assert limited.provider == "t3"
-    assert [e.text for e in limited.events] == ["收到"]
-
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
-    assert trace.provider == "codex"
-    assert [e.text for e in trace.events] == ["raw provider prompt"]
-
-
-def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure_archive(tmp_path, monkeypatch)
-    fixture = t3.fixture()
-    msg_rows, turn_rows = _user_rows([("First question", None)])
-    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
-    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
-    fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text="tree note")]
-    t3.write(tmp_path, fixture)
     native_path = tmp_path / f"rollout-2026-12-19-{t3.NATIVE}.jsonl"
     native_rows = [
         {
@@ -431,7 +409,12 @@ def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
             "payload": {
                 "type": "message",
                 "role": "user",
-                "content": [{"type": "input_text", "text": "First question"}],
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "[Voice](t3-context://v1/file/file_audio)",
+                    }
+                ],
             },
         },
         {
@@ -439,7 +422,7 @@ def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
             "payload": {
                 "type": "message",
                 "role": "assistant",
-                "content": [{"type": "output_text", "text": "First answer"}],
+                "content": [{"type": "output_text", "text": "收到"}],
             },
         },
         {
@@ -448,6 +431,14 @@ def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
                 "type": "message",
                 "role": "user",
                 "content": [{"type": "input_text", "text": "Follow up"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Answer after snapshot"}],
             },
         },
     ]
@@ -460,44 +451,29 @@ def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
         {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
     )
 
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-    assert messages.provider == "codex"
-    assert [e.text for e in messages.events] == [
-        "First question",
-        "First answer",
+    mapped = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert mapped.provider == "codex"
+    assert [e.text for e in mapped.events] == [
+        "[Voice](t3-context://v1/file/file_audio)",
+        "收到",
         "Follow up",
+        "Answer after snapshot",
     ]
-    assert (
-        messages.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\ntree note"
-    )
     limited = agentkit.agent.read_session_view(
         thread_id=t3.THREAD, view="messages", limit=1
     )
     assert limited.provider == "codex"
-    assert [e.text for e in limited.events] == ["Follow up"]
+    assert [e.text for e in limited.events] == ["Answer after snapshot"]
 
-
-def test_tree_only_t3_archive_falls_back_to_native_dialogue_with_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure_archive(tmp_path, monkeypatch)
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "messages"] = []
-    fixture["tables"][t3.PREFIX + "turn_items"] = []
-    fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text=PENDING)]
-    t3.write(tmp_path, fixture)
-    _write_native_codex(tmp_path, t3.NATIVE, "native dialogue")
-    t3.public_view(
-        monkeypatch,
-        t3.THREAD,
-        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
-    )
-
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-    assert messages.provider == "codex"
-    assert [e.text for e in messages.events] == ["native dialogue"]
     assert (
-        messages.design_tree_markdown == f"## Design Tree\n\n### User `t1`\n\n{PENDING}"
+        main(["view", t3.THREAD, "--source", "t3", "--view", "messages", "--json"]) == 0
+    )
+    explicit = json.loads(capsys.readouterr().out)
+    assert explicit["provider"] == "t3"
+    assert [e["text"] for e in explicit["events"]] == ["语音转写内容", "收到"]
+    assert (
+        explicit["thread"]["design_tree_markdown"]
+        == "## Design Tree\n\n### User `t1`\n\n树语音"
     )
 
 
@@ -525,7 +501,7 @@ def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
     assert [e.text for e in direct.events] == ["direct native"]
 
 
-def test_unreadable_t3_pack_falls_back_to_readable_native_on_messages(
+def test_unreadable_t3_pack_still_uses_surviving_native_on_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _configure_archive(tmp_path, monkeypatch)
