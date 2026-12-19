@@ -417,6 +417,7 @@ def load_host_config(path: Path) -> HostConfig:
             doc["push_gate"],
             where=f"{label}.push_gate",
             host_classifiers=host_classifiers,
+            has_runs_database=runs_db is not None,
         )
         if "push_gate" in doc
         else PushGateConfig()

@@ -511,6 +511,7 @@ def execute_classify(
     runner_override: Mapping[str, RunnerFn] | None = None,
     config_file: Path | None = None,
     host_only: bool = False,
+    addendum: str | None = None,
 ) -> ClassifyResult:
     if name in BUILTIN_PRIVACY_COMMANDS:
         raise RefusalError(
@@ -523,6 +524,8 @@ def execute_classify(
         spec = project.classifiers.get(name)
         if spec is None:
             raise RefusalError(f"unknown classifier {name!r}")
+        if addendum is not None:
+            spec = replace(spec, question=f"{spec.question}\n\n{addendum}")
         return _classify_plan(
             spec, host, (*project.files_read, *spec.rules_files, *host.files_read)
         )

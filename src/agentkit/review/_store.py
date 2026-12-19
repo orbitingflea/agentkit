@@ -49,7 +49,7 @@ class PrPublication:
 
 @dataclass(frozen=True, slots=True)
 class PrivacyVerdict:
-    """One hash-bound privacy verdict keyed by (payload_hash, rules_digest, repo_slug)."""
+    """One hash-bound verdict keyed by (payload_hash, rules_digest, repo_slug); also stores push-gate verdicts with rules_digest = classifier name and repo_slug = ''."""
 
     payload_hash: str
     rules_digest: str

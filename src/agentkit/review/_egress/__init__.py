@@ -10,9 +10,7 @@ from agentkit.review._egress.git_push import (
     run_git_push_gate,
 )
 from agentkit.review._egress.git_push_checks import (
-    PUSH_ACK_ENV,
-    compute_push_ack_token,
-    parse_push_ack_tokens,
+    PUSH_REBUTTAL_ENV,
     run_push_gate_checks,
 )
 from agentkit.review._egress.git_wrapper import GIT_WRAPPER_SCRIPT, render_git_wrapper
@@ -35,7 +33,7 @@ from agentkit.review._egress.proxy import (
 
 __all__ = [
     "GIT_WRAPPER_SCRIPT",
-    "PUSH_ACK_ENV",
+    "PUSH_REBUTTAL_ENV",
     "InspectionPlan",
     "MalformedWriteError",
     "ParsedPushCommand",
@@ -46,13 +44,11 @@ __all__ = [
     "UpstreamRequest",
     "UpstreamResponse",
     "classify_git_remote",
-    "compute_push_ack_token",
     "extract_rest_repo_slug",
     "format_block_response",
     "inspect_github_request",
     "is_graphql_mutation",
     "parse_git_push_args",
-    "parse_push_ack_tokens",
     "render_git_wrapper",
     "run_git_push_gate",
     "run_push_gate_checks",

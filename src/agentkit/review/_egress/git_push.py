@@ -277,6 +277,7 @@ def _check_invocation(
 
             return run_push_gate_checks(
                 checks=checks,
+                host=host,
                 host_config=host_config,
                 runner_override=runner_override,
                 err_out=err_out,
