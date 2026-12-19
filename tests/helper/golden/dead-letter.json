@@ -1,0 +1,104 @@
+{
+  "scenario": "dead-letter",
+  "steps": [
+    {
+      "dead": [
+        "0001_bad.dead",
+        "0002_maxcrash.dead"
+      ],
+      "inbox": [],
+      "queue": [
+        "0003_ttl.json"
+      ],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_DL\n\ngo",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {
+          "0003_ttl.json": 1700000000.0
+        },
+        "mark": {},
+        "posted": {},
+        "retry_at": 1700000060.0,
+        "talk": null
+      },
+      "step": "malformed_and_max_crashes_quarantined",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-dead",
+          "status": "error",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [
+        "0001_bad.dead",
+        "0002_maxcrash.dead",
+        "0003_ttl.dead"
+      ],
+      "inbox": [],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_DL\n\ngo",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {},
+        "posted": {},
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "ttl_expired_quarantined",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-dead",
+          "status": "error",
+          "ts": 1700003305.0
+        }
+      ]
+    }
+  ]
+}

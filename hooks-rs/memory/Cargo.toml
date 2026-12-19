@@ -1,0 +1,17 @@
+[package]
+name = "agentkit-memory-write-guard"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "agentkit_memory_write_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agentkit-memory-write-guard"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }

@@ -1,0 +1,286 @@
+"""HTTP/1.1 wire parsing, HTTPS forwarding, and response framing for the egress proxy."""
+
+from __future__ import annotations
+
+import http.client
+import shutil
+import ssl
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+_MAX_HEADER_BYTES = 64 * 1024
+_DEFAULT_UPSTREAM_TIMEOUT = 60.0
+_HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "expect",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class UpstreamRequest:
+    """Validated outbound HTTP request passed to the HTTPS forwarder."""
+
+    method: str
+    host: str
+    target: str
+    headers: tuple[tuple[str, str], ...]
+    body: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class UpstreamResponse:
+    """Upstream HTTP response returned to the Unix-socket client."""
+
+    status: int
+    reason: str
+    headers: tuple[tuple[str, str], ...]
+    body: bytes | http.client.HTTPResponse
+    connection: http.client.HTTPSConnection | None = None
+
+    def close(self) -> None:
+        if not isinstance(self.body, bytes):
+            self.body.close()
+        if self.connection is not None:
+            self.connection.close()
+
+
+UpstreamForwarder = Callable[[UpstreamRequest], UpstreamResponse]
+
+
+class BadHttpRequest(ValueError):
+    """HTTP/1.x framing or validation error mapped to a client error response."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _parse_host_header(raw_host: str) -> str:
+    value = raw_host.strip().lower()
+    if not value or any(ch in value for ch in " \t\r\n/@"):
+        raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
+    if ":" in value:
+        host_part, _, port_part = value.rpartition(":")
+        if port_part not in ("80", "443") or not host_part:
+            raise BadHttpRequest(403, f"disallowed upstream port in Host: {raw_host!r}")
+        value = host_part
+    return value
+
+
+def _read_body(
+    rfile: Any,
+    te_vals: list[str],
+    cl_vals: list[str],
+    max_body_bytes: int,
+) -> bytes:
+    if te_vals:
+        if te_vals != ["chunked"]:
+            raise BadHttpRequest(400, f"unsupported Transfer-Encoding: {te_vals!r}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            size_line: bytes = rfile.readline(1024)
+            if not size_line.endswith(b"\n"):
+                raise BadHttpRequest(400, "invalid chunked encoding size line")
+            size_tok = size_line.split(b";", 1)[0].strip()
+            try:
+                chunk_size = int(size_tok, 16)
+            except ValueError as exc:
+                raise BadHttpRequest(400, "invalid chunk size") from exc
+            if chunk_size < 0:
+                raise BadHttpRequest(400, "negative chunk size")
+            if chunk_size == 0:
+                while True:
+                    trailer: bytes = rfile.readline(4096)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            total += chunk_size
+            if total > max_body_bytes:
+                raise BadHttpRequest(
+                    413, f"request body exceeds {max_body_bytes} bytes"
+                )
+            data: bytes = rfile.read(chunk_size)
+            if len(data) != chunk_size:
+                raise BadHttpRequest(400, "truncated chunked body")
+            crlf: bytes = rfile.read(2)
+            if crlf not in (b"\r\n", b"\n"):
+                raise BadHttpRequest(400, "missing chunk terminator")
+            chunks.append(data)
+        return b"".join(chunks)
+
+    if not cl_vals:
+        return b""
+    if len(set(cl_vals)) != 1:
+        raise BadHttpRequest(400, "conflicting Content-Length headers")
+    try:
+        length = int(cl_vals[0])
+    except ValueError as exc:
+        raise BadHttpRequest(400, "invalid Content-Length") from exc
+    if length < 0:
+        raise BadHttpRequest(400, "negative Content-Length")
+    if length > max_body_bytes:
+        raise BadHttpRequest(413, f"request body exceeds {max_body_bytes} bytes")
+    if length == 0:
+        return b""
+    body: bytes = rfile.read(length)
+    if len(body) != length:
+        raise BadHttpRequest(400, "truncated request body")
+    return body
+
+
+def read_http_request(
+    rfile: Any, wfile: Any, max_body_bytes: int
+) -> tuple[str, str, str, str, list[tuple[str, str]], bytes] | None:
+    """Parse one HTTP/1.x request from rfile (supporting chunked & 100-continue)."""
+    raw_line: bytes = rfile.readline(_MAX_HEADER_BYTES + 1)
+    if not raw_line:
+        return None
+    if len(raw_line) > _MAX_HEADER_BYTES or not raw_line.endswith(b"\n"):
+        raise BadHttpRequest(400, "malformed or oversized HTTP request line")
+    parts = raw_line.decode("latin-1").rstrip("\r\n").split(" ")
+    if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+        raise BadHttpRequest(400, "malformed HTTP/1.x request line")
+    method, raw_target, _version = parts
+    if not method or not method.isalpha():
+        raise BadHttpRequest(400, f"invalid HTTP method: {method!r}")
+
+    headers: list[tuple[str, str]] = []
+    total_header_bytes = len(raw_line)
+    while True:
+        hline: bytes = rfile.readline(_MAX_HEADER_BYTES + 1)
+        if not hline:
+            raise BadHttpRequest(400, "truncated HTTP headers")
+        total_header_bytes += len(hline)
+        if total_header_bytes > _MAX_HEADER_BYTES or not hline.endswith(b"\n"):
+            raise BadHttpRequest(431, "HTTP headers exceed size limit")
+        stripped = hline.rstrip(b"\r\n")
+        if not stripped:
+            break
+        colon = stripped.find(b":")
+        if colon <= 0:
+            raise BadHttpRequest(400, "malformed HTTP header line")
+        name = stripped[:colon].decode("latin-1").strip()
+        val = stripped[colon + 1 :].decode("latin-1").strip()
+        if not name or any(ch in name for ch in " \t\r\n"):
+            raise BadHttpRequest(400, "invalid HTTP header name")
+        headers.append((name, val))
+
+    host_vals = [v for k, v in headers if k.lower() == "host"]
+    if len(host_vals) > 1:
+        raise BadHttpRequest(400, "duplicate Host header")
+    header_host = _parse_host_header(host_vals[0]) if host_vals else ""
+
+    if raw_target.startswith(("http://", "https://")):
+        parsed = urlsplit(raw_target)
+        url_host = _parse_host_header(parsed.netloc)
+        if header_host and header_host != url_host:
+            raise BadHttpRequest(400, "Host header disagrees with request URI")
+        host = url_host
+        path = parsed.path or "/"
+        query = parsed.query
+    elif raw_target.startswith("/"):
+        if not header_host:
+            raise BadHttpRequest(400, "missing Host header")
+        parsed = urlsplit(raw_target)
+        host = header_host
+        path = parsed.path or "/"
+        query = parsed.query
+    else:
+        raise BadHttpRequest(400, f"unsupported request target: {raw_target!r}")
+
+    te_vals = [v.lower() for k, v in headers if k.lower() == "transfer-encoding"]
+    cl_vals = [v for k, v in headers if k.lower() == "content-length"]
+    if te_vals and cl_vals:
+        raise BadHttpRequest(400, "ambiguous Transfer-Encoding and Content-Length")
+
+    expect_vals = [v.lower() for k, v in headers if k.lower() == "expect"]
+    if any(v == "100-continue" for v in expect_vals):
+        wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        wfile.flush()
+
+    body = _read_body(rfile, te_vals, cl_vals, max_body_bytes)
+    return method.upper(), host, path, query, headers, body
+
+
+def default_https_forwarder(
+    req: UpstreamRequest,
+    *,
+    timeout: float = _DEFAULT_UPSTREAM_TIMEOUT,
+) -> UpstreamResponse:
+    """Forward one validated request upstream over HTTPS (port 443)."""
+    ctx = ssl.create_default_context()
+    conn = http.client.HTTPSConnection(req.host, 443, timeout=timeout, context=ctx)
+    try:
+        conn.putrequest(
+            req.method, req.target, skip_host=True, skip_accept_encoding=True
+        )
+        conn.putheader("Host", req.host)
+        for name, val in req.headers:
+            low = name.lower()
+            if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
+                continue
+            conn.putheader(name, val)
+        if req.body or req.method in ("POST", "PUT", "PATCH"):
+            conn.putheader("Content-Length", str(len(req.body)))
+        conn.endheaders(req.body if req.body else None)
+        resp = conn.getresponse()
+        return UpstreamResponse(
+            resp.status, resp.reason, tuple(resp.getheaders()), resp, conn
+        )
+    except BaseException:
+        conn.close()
+        raise
+
+
+def write_http_response(
+    wfile: Any,
+    *,
+    status: int,
+    reason: str,
+    headers: Iterable[tuple[str, str]],
+    body: bytes | http.client.HTTPResponse,
+    omit_body: bool = False,
+) -> None:
+    """Write one HTTP/1.1 response preserving upstream Content-Length on HEAD."""
+    lines: list[bytes] = [f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1")]
+    no_body_status = status in (204, 304) or (100 <= status < 200)
+    for name, val in headers:
+        low = name.lower()
+        if low in _HOP_BY_HOP_HEADERS:
+            continue
+        if low == "content-length" and (not omit_body or no_body_status):
+            continue
+        lines.append(f"{name}: {val}\r\n".encode("latin-1"))
+    length = len(body) if isinstance(body, bytes) else body.length
+    if not omit_body and not no_body_status:
+        if length is None:
+            lines.append(b"Transfer-Encoding: chunked\r\n")
+        else:
+            lines.append(f"Content-Length: {length}\r\n".encode("latin-1"))
+    lines.append(b"Connection: close\r\n\r\n")
+    wfile.write(b"".join(lines))
+    if not omit_body and not no_body_status:
+        if isinstance(body, bytes):
+            wfile.write(body)
+        elif length is not None:
+            shutil.copyfileobj(body, wfile, length=64 * 1024)
+        else:
+            while chunk := body.read(64 * 1024):
+                wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                wfile.write(chunk)
+                wfile.write(b"\r\n")
+            wfile.write(b"0\r\n\r\n")
+    wfile.flush()

@@ -1,0 +1,339 @@
+"""Integration tests for Zulip per-topic follow/mute and empty-topic mention-only rules."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from support.chat import chat, last_prompt_id
+from support.zulip_server import FakeZulipServer
+
+from agentkit.chat import Core, MockRuntime, Router
+from agentkit.chat._ipc import send_command
+from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
+from agentkit.chat.zulip import StreamConfig, ZulipAdapter
+
+
+@contextmanager
+def _running(
+    tmp_path: Path,
+    srv: FakeZulipServer,
+    *,
+    streams: Sequence[int | StreamConfig | Mapping[str, Any]],
+    runtime: MockRuntime | None = None,
+) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
+    rt = runtime if runtime is not None else MockRuntime()
+    adapter = ZulipAdapter(
+        credentials=srv.credentials, streams=streams, poll_timeout=2.0
+    )
+    with chat(tmp_path, adapter, rt) as (core, router):
+        adapter.bind(router)
+        thread = threading.Thread(target=adapter.run, daemon=True)
+        thread.start()
+        assert adapter.wait_ready(timeout=5.0)
+        try:
+            yield core, router, adapter, rt
+        finally:
+            adapter.stop()
+            thread.join(timeout=5.0)
+
+
+def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "team")
+        srv.add_user(11, "Alice")
+        srv.add_user(12, "Guest", is_guest=True)
+        srv.add_user(13, "CI Bot", is_bot=True)
+
+        core_ref: list[Core] = []
+        observed_follow_on_turn: list[bool] = []
+        turns_done = 0
+
+        def on_turn(_sid: str, prompt: str, env: Mapping[str, str]) -> None:
+            nonlocal turns_done
+            t = core_ref[0].find_thread_by_key("zulip-10", "deploy")
+            assert t is not None
+            observed_follow_on_turn.append(t.follow)
+            if "start work" in prompt:
+                send_command(
+                    env[ENV_SOCKET],
+                    env[ENV_TOKEN],
+                    "post",
+                    {"text": "On it.", "after": last_prompt_id(prompt)},
+                )
+            elif "human chatter" in prompt:
+                send_command(
+                    env[ENV_SOCKET],
+                    env[ENV_TOKEN],
+                    "update-thread",
+                    {"follow": False},
+                )
+            turns_done += 1
+
+        rt = MockRuntime(on_turn=on_turn)
+        with _running(tmp_path, srv, streams=[10], runtime=rt) as (
+            core,
+            router,
+            adapter,
+            _,
+        ):
+            core_ref.append(core)
+            # Bare stream ID defaults to respond="all", all_topics=False.
+            srv.add_message(10, "deploy", "unadopted plain chat", sender_id=11)
+            srv.add_message(
+                10,
+                "deploy",
+                "@**AgentKitChat Bot|5** start work",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: turns_done == 1)
+            bot_msg_id = srv.sent_messages[-1]["id"]
+            t = core.find_thread_by_key("zulip-10", "deploy")
+            assert t is not None and (t.status, t.follow) == ("open", True)
+
+            # Follow-up non-mention wakes with typing suppressed; agent mutes via CLI IPC.
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert srv.wait_for(lambda: (10, "deploy", "start") in srv.typing_events)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(lambda: (10, "deploy", "stop") in srv.typing_events)
+            typing_before = len(srv.typing_events)
+
+            srv.add_message(10, "deploy", "human chatter", sender_id=11)
+            assert srv.wait_for(lambda: turns_done == 2)
+            adapter.set_busy("zulip-10", "deploy", True)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert len(srv.typing_events) == typing_before
+
+            # Thread stays open and subscribed, with follow=False.
+            t = core.find_thread_by_key("zulip-10", "deploy")
+            assert t is not None and (t.status, t.follow) == ("open", False)
+            assert router.subscribers_of(t.id) != []
+
+            # While muted, non-mentions and ineligible mentions log passively with no wake.
+            srv.add_message(10, "deploy", "still muted note", sender_id=11)
+            srv.add_message(
+                10,
+                "deploy",
+                "@**AgentKitChat Bot|5** guest ping",
+                sender_id=12,
+                flags=["mentioned"],
+            )
+            srv.add_message(
+                10,
+                "deploy",
+                "@**AgentKitChat Bot|5** bot ping",
+                sender_id=13,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(
+                lambda: len(core.list_messages("zulip-10", "deploy")) == 7
+            )
+            tail = core.list_messages("zulip-10", "deploy")[-3:]
+            assert [m.addressed for m in tail] == [False, False, False]
+            assert len(rt.calls) == 2
+            t = core.find_thread_by_key("zulip-10", "deploy")
+            assert t is not None and t.follow is False
+
+            # Eligible @mention automatically sets follow=True before ingest/wake.
+            srv.add_message(
+                10,
+                "deploy",
+                "@**AgentKitChat Bot|5** back to you",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: turns_done == 3)
+            assert observed_follow_on_turn == [True, True, True]
+            assert "still muted note" in rt.calls[2][1]
+            assert "back to you" in rt.calls[2][1]
+
+            # Subsequent plain message follows again!
+            srv.add_message(10, "deploy", "follow again", sender_id=11)
+            assert srv.wait_for(lambda: turns_done == 4)
+            assert "follow again" in rt.calls[3][1]
+
+            # Mute again and verify quote-reply to bot also re-enables follow=True.
+            sess = router.session("sess-1")
+            assert sess is not None
+            sess.update_thread(follow=False)
+            srv.add_message(10, "deploy", "quiet while muted 2", sender_id=11)
+            assert srv.wait_for(
+                lambda: len(core.list_messages("zulip-10", "deploy")) == 10
+            )
+            assert len(rt.calls) == 4
+
+            srv.add_message(
+                10,
+                "deploy",
+                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_msg_id}):\n"
+                "```quote\nOn it.\n```\nquote wake",
+                sender_id=11,
+                flags=[],
+            )
+            assert srv.wait_for(lambda: turns_done == 5)
+            assert observed_follow_on_turn == [True, True, True, True, True]
+            assert "quiet while muted 2" in rt.calls[4][1]
+            assert "quote wake" in rt.calls[4][1]
+            srv.add_message(10, "deploy", "follows after quote", sender_id=11)
+            assert srv.wait_for(lambda: turns_done == 6)
+
+            # Mute once more before restart to verify follow=False persists on disk.
+            sess.update_thread(follow=False)
+
+        # Restart adapter against same data_dir: muted state survives restart.
+        rt2 = MockRuntime()
+        with _running(tmp_path, srv, streams=[10], runtime=rt2) as (core2, _, _, _):
+            t2 = core2.find_thread_by_key("zulip-10", "deploy")
+            assert t2 is not None and t2.follow is False
+            before_n = len(core2.list_messages("zulip-10", "deploy"))
+            srv.add_message(10, "deploy", "plain after restart", sender_id=11)
+            assert srv.wait_for(
+                lambda: len(core2.list_messages("zulip-10", "deploy")) == before_n + 1
+            )
+            assert core2.list_messages("zulip-10", "deploy")[-1].addressed is False
+            assert rt2.calls == []
+
+
+def test_empty_topic_always_requires_mention_or_quote_even_with_all_topics(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer(empty_topic_display_name="No Topic") as srv:
+        srv.add_stream(10, "lobby")
+        srv.add_user(11, "Alice")
+
+        with _running(
+            tmp_path,
+            srv,
+            streams=[StreamConfig(10, respond="all", all_topics=True)],
+        ) as (core, router, _, rt):
+            # Plain messages in empty/default topic variants never auto-adopt even with all_topics=True.
+            srv.add_message(10, "", "plain empty", sender_id=11)
+            srv.add_message(10, "no topic", "plain lower", sender_id=11)
+            srv.add_message(10, "NO TOPIC", "plain upper", sender_id=11)
+            srv.add_message(10, "\u2714 no topic", "plain resolved", sender_id=11)
+
+            # Named topic in the same all_topics=True stream auto-adopts immediately.
+            srv.add_message(10, "named", "auto adopt named", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            assert core.find_thread_by_key("zulip-10", "named") is not None
+            assert core.find_thread_by_key("zulip-10", "No Topic") is None
+            assert core.find_thread_by_key("zulip-10", "\u2714 no topic") is None
+
+            # Explicit @mention adopts the empty/default topic.
+            srv.add_message(
+                10,
+                "",
+                "@**AgentKitChat Bot|5** hello lobby",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 2)
+            t_empty = core.find_thread_by_key("zulip-10", "No Topic")
+            assert t_empty is not None and (t_empty.status, t_empty.follow) == (
+                "open",
+                True,
+            )
+
+            # Bot posts so we can test quote-reply waking the empty/default topic.
+            sess = router.session("sess-2")
+            assert sess is not None
+            m_id = core.list_messages("zulip-10", "No Topic")[-1].id
+            sess.post("Hi lobby.", after=m_id)
+            bot_ext_id = srv.sent_messages[-1]["id"]
+
+            # Follow-up plain messages (empty or case variant) stay passive (addressed=False, no wake).
+            before_empty = len(core.list_messages("zulip-10", "No Topic"))
+            srv.add_message(10, "", "just chatting", sender_id=11)
+            srv.add_message(10, "no topic", "more chatting", sender_id=11)
+            assert srv.wait_for(
+                lambda: len(core.list_messages("zulip-10", "No Topic"))
+                == before_empty + 2
+            )
+            tail = core.list_messages("zulip-10", "No Topic")[-2:]
+            assert [m.addressed for m in tail] == [False, False]
+            assert len(rt.calls) == 2
+
+            # Quote-reply to bot wakes the empty/default topic with passive context included.
+            srv.add_message(
+                10,
+                "NO TOPIC",
+                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_ext_id}):\n"
+                "```quote\nHi lobby.\n```\nquestion for bot",
+                sender_id=11,
+                flags=[],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 3)
+            assert "just chatting" in rt.calls[2][1]
+            assert "question for bot" in rt.calls[2][1]
+
+            # Resolved empty topic also requires explicit mention and stays passive on plain messages.
+            srv.add_message(
+                10,
+                "\u2714 No Topic",
+                "@**AgentKitChat Bot|5** check resolved",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 4)
+            before_res = len(core.list_messages("zulip-10", "\u2714 No Topic"))
+            srv.add_message(10, "\u2714 no topic", "resolved chatter", sender_id=11)
+            assert srv.wait_for(
+                lambda: len(core.list_messages("zulip-10", "\u2714 No Topic"))
+                == before_res + 1
+            )
+            assert (
+                core.list_messages("zulip-10", "\u2714 No Topic")[-1].addressed is False
+            )
+            assert len(rt.calls) == 4
+
+
+def test_done_and_muted_topic_reopens_and_resumes_follow_on_mention(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "team")
+        srv.add_user(11, "Alice")
+
+        with _running(tmp_path, srv, streams=[10]) as (core, router, _, rt):
+            srv.add_message(
+                10,
+                "task",
+                "@**AgentKitChat Bot|5** start",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            sess = router.session("sess-1")
+            assert sess is not None
+            sess.update_thread(status="done", follow=False)
+
+            # Plain message neither wakes, reopens, nor unmutes.
+            srv.add_message(10, "task", "side comment", sender_id=11)
+            assert srv.wait_for(
+                lambda: len(core.list_messages("zulip-10", "task")) == 2
+            )
+            t = core.find_thread_by_key("zulip-10", "task")
+            assert t is not None and (t.status, t.follow) == ("done", False)
+            assert len(rt.calls) == 1
+
+            # Eligible @mention re-enables follow=True AND reopens status="open".
+            srv.add_message(
+                10,
+                "task",
+                "@**AgentKitChat Bot|5** reopen please",
+                sender_id=11,
+                flags=["mentioned"],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 2)
+            t = core.find_thread_by_key("zulip-10", "task")
+            assert t is not None and (t.status, t.follow) == ("open", True)
+
+            # Plain follow-up now wakes again.
+            srv.add_message(10, "task", "one more detail", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 3)

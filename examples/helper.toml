@@ -1,0 +1,88 @@
+# Copy to ~/.config/agentkit-helper/config.toml (or $XDG_CONFIG_HOME/agentkit-helper/config.toml).
+
+# Maximum simultaneous background helper turns per state directory (0 = unlimited).
+max_concurrency = 4
+
+# Optional extra environment variable names forwarded from the hook to detached workers and MCP servers.
+# forward_env = ["MY_STORE_ROOT"]
+
+[helper.light]
+workspace = "transcript"
+read_files = false
+max_context = 80000
+launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 120 }
+launches = ["interactive-cli", "headless-cli", "acp", "t3-thread"]
+when = [
+  { events = ["Stop"] },
+  { events = ["PostTool"], growth_bytes = 400000, every_s = 300 },
+]
+
+[helper.heavy]
+workspace = "transcript"
+launch = { runner = "claude", model = "claude-opus-5-5", effort = "high", timeout_seconds = 300 }
+launches = ["interactive-cli", "headless-cli", "acp", "t3-thread"]
+when = [{ events = ["Stop"] }]
+
+[mcp.tracker]
+command = ["my-tracker", "mcp"]
+
+[plugin.tracker]
+entry = "my_tracker.helper_plugin"
+helper = "light"
+options = { nudge_cooldown_s = 1800, wake_after_s = 600 }
+
+# Example external plugin using an empty workspace (runs on Turn 1 before a transcript exists,
+# including t3-delegate subagents) with no changes to agentkit-helper.
+#
+# [helper.advisor]
+# workspace = "empty"
+# launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 60 }
+# launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
+# when = [{ events = ["PromptSubmit", "PostTool"], every_s = 60 }]
+#
+# [plugin.advisor]
+# entry = "my_advisor.helper_plugin"
+# helper = "advisor"
+#
+# Example stateless helper (no session resume; sends preamble as system_prompt,
+# advances transcript deltas from committed_line, and supports single-plugin
+# multi-round batching via requests(ctx) using one held slot plus optional spare slots).
+#
+# [helper.batch]
+# workspace = "transcript"
+# read_files = false
+# stateless = true
+# max_rounds = 2
+# request_parallelism = 2
+# launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 120, max_input_tokens = 95000 }
+# launches = ["interactive-cli", "headless-cli", "acp", "t3-thread"]
+# when = [{ events = ["Stop"] }]
+#
+# [plugin.batcher]
+# entry = "my_batcher.helper_plugin"
+# helper = "batch"
+#
+# Example weighted launch distribution (supported on any helper).
+# Omit `weight` for equal weight (`1`). Each fresh helper context samples from
+# the distribution; resuming an existing helper session reuses its chosen launch.
+#
+# [helper.sampled]
+# workspace = "transcript"
+# launches = ["interactive-cli", "headless-cli", "acp", "t3-thread"]
+# when = [{ events = ["Stop"] }]
+# launch = [
+#   { runner = "claude", model = "model-a", effort = "high", weight = 1 },
+#   { runner = "agy", model = "model-b", effort = "high", weight = 2 },
+# ]
+
+# Optional work-based cadence for a transcript helper. Use these settings in
+# its [helper.<name>] table. Both hooks queue matches for the periodic sweep.
+# when = [{ events = ["PostTool", "Stop"] }]
+# work_tokens = 30000
+# idle_s = 600
+#
+# The worker counts decoded content, including tool arguments and successful output,
+# before trace filtering. It estimates one token per four ASCII characters or
+# one non-ASCII character. Each batch ends on the line reaching work_tokens.
+# Smaller batches wait for idle_s since the last matching hook or file write.
+# Empty batches cost no turn. Run agentkit helper sweep every minute.

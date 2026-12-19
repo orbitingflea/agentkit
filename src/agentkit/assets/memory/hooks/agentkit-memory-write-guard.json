@@ -1,0 +1,6 @@
+{
+  "events": ["PreTool"],
+  "toolClasses": ["edit", "shell"],
+  "command": ["agentkit", "memory", "hook", "agentkit"],
+  "timeoutSeconds": 5
+}

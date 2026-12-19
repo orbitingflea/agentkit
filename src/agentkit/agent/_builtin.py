@@ -1,0 +1,449 @@
+# Shared built-in runner execution, SpawnPlan, error classification, and result assembly.
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import Final, TypeAlias
+
+from agentkit.agent._argv import InvalidResumeError
+from agentkit.agent._env_hook import (
+    HookLane,
+    HookMode,
+    LaunchHookError,
+    PreparedLaunch,
+    write_bwrap_args,
+)
+from agentkit.agent._errors import ConfigError
+from agentkit.agent._lease import launch_lease
+from agentkit.agent._parse import parse_output
+from agentkit.agent._proc import ProcError, ProcOutcome, run_process
+from agentkit.agent._types import (
+    ErrorKind,
+    FullTools,
+    OneShotRequest,
+    RunnerResult,
+    SandboxWorkspace,
+)
+
+# First match wins; quota words precede busy/429 because quota errors often return 429.
+_ERROR_WORDS: tuple[tuple[ErrorKind, tuple[str, ...]], ...] = (
+    (
+        "setup_failed",
+        (
+            "not logged in",
+            "unauthorized",
+            "invalid api key",
+            "authentication required",
+            "invalid_request_error",
+            "model is not supported",
+            "issue with the selected model",
+            "unknown option",
+            "unexpected argument",
+            "flags provided but not defined",
+        ),
+    ),
+    ("memory_limit", ("out of memory", "cannot allocate memory")),
+    ("quota_exhausted", ("quota", "credit", "usage limit")),
+)
+_BUSY_RE = re.compile(
+    r"\b(?:429|503|529)\b|rate[\s_-]+limit|too many requests|overloaded"
+    r"|(?:model|server|service|capacity|temporarily)\s+(?:is\s+)?busy"
+)
+_SESSION_INVALID_RE = re.compile(
+    r"no conversation found with session id"
+    r"|--resume requires a valid session id"
+    r"|does not match any session"
+    r"|no rollout found for thread"
+    r'|conversation\s+"[^"]*"\s+not found'
+    r"|conversation\s+\S+\s+not found"
+    r"|(?:session|conversation|thread)\s+(?:id\s+)?(?:not found|expired|invalid)"
+    r"|invalid\s+(?:session|conversation|thread)(?:\s+id)?"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BwrapWrap:
+    """Bubblewrap binary and NUL-delimited --args options wrapping a SpawnPlan."""
+
+    binary: str
+    options: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.binary:
+            raise ConfigError("BwrapWrap.binary must not be empty")
+        object.__setattr__(self, "options", tuple(self.options))
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnPlan:
+    """Resolved process launch parameters, optional bwrap wrapper, and secrets."""
+
+    argv: tuple[str, ...]
+    env: Mapping[str, str]
+    child_memrun_overrides: Mapping[str, str | None] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    cwd: Path | None = None
+    bwrap: BwrapWrap | None = None
+    secrets: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        argv = tuple(self.argv)
+        if not argv:
+            raise ConfigError("SpawnPlan.argv must not be empty")
+        object.__setattr__(self, "argv", argv)
+        object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
+        object.__setattr__(
+            self,
+            "child_memrun_overrides",
+            MappingProxyType(dict(self.child_memrun_overrides)),
+        )
+        object.__setattr__(self, "secrets", tuple(dict.fromkeys(self.secrets)))
+
+
+_AGY_CLAUDE_MODELS: Final[frozenset[str]] = frozenset(
+    {"claude-opus-5-5", "claude-sonnet-5-5"}
+)
+_AGY_CLAUDE_EFFORTS: Final[frozenset[str]] = frozenset({"low", "medium", "high"})
+_CLAUDE_OVERRIDE_ENV: Final[frozenset[str]] = frozenset(
+    {"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
+)
+
+PlanFactory: TypeAlias = Callable[
+    [str, str, str | None, PreparedLaunch | None], AbstractContextManager[SpawnPlan]
+]
+
+
+def _eligible_alternate_providers(
+    req: OneShotRequest,
+    *,
+    runner: str,
+    lane: HookLane,
+    ephemeral: bool,
+) -> tuple[str, ...]:
+    pass_env = (
+        req.workspace.pass_env if isinstance(req.workspace, SandboxWorkspace) else ()
+    )
+    override_keys = (
+        set(req.config.extra_env) | set(req.config.secret_env) | set(pass_env)
+    )
+    if (
+        runner == "claude"
+        and ephemeral
+        and not req.persist_session
+        and req.resume_id is None
+        and lane in ("call", "short")
+        and req.system_prompt is None
+        and isinstance(req.tools, FullTools)
+        and req.config.binary_path is None
+        and not (override_keys & _CLAUDE_OVERRIDE_ENV)
+        and req.config.model.lower() in _AGY_CLAUDE_MODELS
+        and req.config.effort.lower() in _AGY_CLAUDE_EFFORTS
+    ):
+        return ("agy",)
+    return ()
+
+
+def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
+    lower = text.lower()
+    if "bwrap: " in lower:
+        return "sandbox_failed"
+    if resuming and _SESSION_INVALID_RE.search(lower):
+        return "session_invalid"
+    for kind, words in _ERROR_WORDS:
+        if any(word in lower for word in words):
+            return kind
+    if _BUSY_RE.search(lower):
+        return "model_busy"
+    return None
+
+
+def resolve_binary(
+    runner: str,
+    binary_path: Path | None,
+    *,
+    path: str | None = None,
+    resolve_symlinks: bool = False,
+) -> str:
+    try:
+        found = (
+            str(binary_path.expanduser())
+            if binary_path is not None
+            else shutil.which(runner, path=path)
+        )
+    except RuntimeError as exc:
+        raise ConfigError(str(exc)) from exc
+    if found is None:
+        raise ConfigError(f"{runner} not found")
+    program = os.path.abspath(found)
+    if resolve_symlinks:
+        program = os.path.realpath(program)
+    try:
+        info = os.stat(program)
+    except OSError as exc:
+        raise ConfigError(f"runner binary is not a file: {found}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigError(f"runner binary is not a file: {found}")
+    return program
+
+
+def finish_builtin(
+    runner: str,
+    outcome: ProcOutcome,
+    *,
+    started: float,
+    timeout_seconds: float,
+    memory_limit_mb: int,
+    home_isolated: bool,
+    secrets: Sequence[str] = (),
+    resume_id: str | None = None,
+) -> RunnerResult:
+    elapsed = int((time.monotonic() - started) * 1000)
+    stderr = outcome.stderr
+    transcript = outcome.stdout + (b"\n--- stderr ---\n" + stderr if stderr else b"")
+    if outcome.timed_out:
+        return RunnerResult(
+            error_kind="timed_out",
+            error_message=f"timed out after {timeout_seconds:g}s",
+            home_isolated=home_isolated,
+            transcript=transcript,
+            secrets=secrets,
+            duration_ms=elapsed,
+            peak_memory_mb=outcome.peak_memory_mb,
+        )
+    if outcome.memory_exceeded:
+        return RunnerResult(
+            error_kind="memory_limit",
+            error_message=f"exceeded {memory_limit_mb} MB memory limit",
+            home_isolated=home_isolated,
+            transcript=transcript,
+            secrets=secrets,
+            duration_ms=elapsed,
+            peak_memory_mb=outcome.peak_memory_mb,
+        )
+    parsed = parse_output(runner, outcome.stdout)
+    sid = "" if parsed.invalid_session_id else parsed.session_id
+    if (
+        runner == "codex"
+        and resume_id is not None
+        and parsed.session_id is not None
+        and parsed.session_id.lower() != resume_id.lower()
+    ):
+        return RunnerResult(
+            error_kind="session_invalid",
+            error_message=(
+                f"codex started new thread {parsed.session_id}"
+                f" instead of resuming {resume_id}"
+            ),
+            usage=parsed.usage,
+            native_session_id=None,
+            home_isolated=home_isolated,
+            transcript=transcript,
+            secrets=secrets,
+            duration_ms=elapsed,
+            peak_memory_mb=outcome.peak_memory_mb,
+        )
+    if outcome.returncode == 0 and parsed.error_kind is None:
+        return RunnerResult(
+            reply=parsed.reply,
+            usage=parsed.usage,
+            native_session_id=sid,
+            home_isolated=home_isolated,
+            transcript=transcript,
+            secrets=secrets,
+            duration_ms=elapsed,
+            peak_memory_mb=outcome.peak_memory_mb,
+        )
+    stderr_text = stderr.decode("utf-8", "replace").strip()
+    # Unparsable stdout says less than stderr does, so stderr replaces it.
+    noise = parsed.error_kind == "invalid_output" and stderr_text
+    parts = ("" if noise else parsed.error_message, stderr_text)
+    detail = "\n".join(dict.fromkeys(p for p in parts if p))
+    kind = parsed.error_kind
+    if kind != "timed_out":
+        reported = kind if kind == "cli_reported_error" else None
+        nonzero = "cli_exit_nonzero" if outcome.returncode != 0 else None
+        classified = classify_error(detail, resuming=resume_id is not None)
+        kind = classified or reported or nonzero or kind or "runner_error"
+    return RunnerResult(
+        error_kind=kind,
+        error_message=detail or f"exit {outcome.returncode}",
+        usage=parsed.usage,
+        native_session_id=sid,
+        home_isolated=home_isolated,
+        transcript=transcript,
+        secrets=secrets,
+        duration_ms=elapsed,
+        peak_memory_mb=outcome.peak_memory_mb,
+    )
+
+
+def _execute_plan(
+    plan: SpawnPlan,
+    *,
+    stdin: bytes,
+    timeout_seconds: float,
+    memory_limit_mb: int,
+) -> ProcOutcome:
+    if plan.bwrap is not None:
+        with tempfile.TemporaryFile() as options:
+            fd = write_bwrap_args(options, plan.bwrap.options)
+            return run_process(
+                [plan.bwrap.binary, "--args", str(fd), "--", *plan.argv],
+                stdin=stdin,
+                env=plan.env,
+                child_memrun_overrides=plan.child_memrun_overrides,
+                cwd=plan.cwd,
+                timeout_seconds=timeout_seconds,
+                memory_limit_mb=memory_limit_mb,
+                pass_fds=(fd,),
+            )
+    return run_process(
+        plan.argv,
+        stdin=stdin,
+        env=plan.env,
+        child_memrun_overrides=plan.child_memrun_overrides,
+        cwd=plan.cwd,
+        timeout_seconds=timeout_seconds,
+        memory_limit_mb=memory_limit_mb,
+    )
+
+
+def run_builtin(
+    req: OneShotRequest,
+    *,
+    runner: str,
+    home_isolated: bool,
+    memory_limit_mb: int,
+    mode: HookMode,
+    lane: HookLane,
+    ephemeral: bool,
+    cwd_for_hook: str,
+    plan_spawn: PlanFactory,
+    target_home: str | None = None,
+    early_secrets: Sequence[str] = (),
+    binary_search_path: str | None = None,
+    resolve_symlinks: bool = False,
+    require_bwrap: bool = False,
+) -> RunnerResult:
+    started = time.monotonic()
+    secrets: tuple[str, ...] = tuple(dict.fromkeys(early_secrets))
+
+    def fail(kind: ErrorKind, message: str) -> RunnerResult:
+        elapsed = int((time.monotonic() - started) * 1000)
+        return RunnerResult(
+            error_kind=kind,
+            error_message=message,
+            home_isolated=home_isolated,
+            secrets=secrets,
+            duration_ms=elapsed,
+        )
+
+    try:
+        program = resolve_binary(
+            runner,
+            req.config.binary_path,
+            path=binary_search_path,
+            resolve_symlinks=resolve_symlinks,
+        )
+    except ConfigError as exc:
+        return fail("setup_failed", str(exc))
+
+    bwrap: str | None = None
+    if require_bwrap:
+        found_bwrap = shutil.which("bwrap")
+        if found_bwrap is None:
+            return fail("setup_failed", "bwrap not found")
+        bwrap = os.path.abspath(found_bwrap)
+
+    alternate_programs: dict[str, str] = {}
+    for candidate in _eligible_alternate_providers(
+        req, runner=runner, lane=lane, ephemeral=ephemeral
+    ):
+        try:
+            alternate_programs[candidate] = resolve_binary(
+                candidate,
+                None,
+                path=binary_search_path,
+                resolve_symlinks=resolve_symlinks,
+            )
+        except ConfigError:
+            continue
+    alternate_providers = tuple(alternate_programs)
+
+    hook_env = {**os.environ, **req.config.extra_env}
+    try:
+        with launch_lease(
+            session_id=req.call_id,
+            provider=runner,
+            lane=lane,
+            model=req.config.model,
+            cwd=cwd_for_hook,
+            mode=mode,
+            target_home=target_home,
+            ephemeral=ephemeral,
+            resume_id=req.resume_id,
+            alternate_providers=alternate_providers,
+            timeout_seconds=req.timeout_seconds,
+            env=hook_env,
+        ) as lease:
+            effective_runner = runner
+            effective_program = program
+            if lease.prepared is not None and lease.prepared.provider is not None:
+                chosen = lease.prepared.provider
+                if chosen != runner:
+                    if chosen not in alternate_programs:
+                        lease.result = fail(
+                            "setup_failed",
+                            f"launch hook returned disallowed provider {chosen!r}",
+                        )
+                        return lease.result
+                    effective_runner = chosen
+                    effective_program = alternate_programs[chosen]
+            start_label = "sandbox" if home_isolated else effective_runner
+            try:
+                with plan_spawn(
+                    effective_runner, effective_program, bwrap, lease.prepared
+                ) as plan:
+                    if plan.secrets:
+                        secrets = tuple(dict.fromkeys((*secrets, *plan.secrets)))
+                    outcome = _execute_plan(
+                        plan,
+                        stdin=req.prompt.encode("utf-8"),
+                        timeout_seconds=req.timeout_seconds,
+                        memory_limit_mb=memory_limit_mb,
+                    )
+            except InvalidResumeError as exc:
+                lease.result = fail("session_invalid", str(exc))
+                return lease.result
+            except ConfigError as exc:
+                lease.result = fail("setup_failed", str(exc))
+                return lease.result
+            except (OSError, RuntimeError, ProcError) as exc:
+                lease.result = fail(
+                    "setup_failed", f"cannot start {start_label}: {exc}"
+                )
+                return lease.result
+            lease.result = finish_builtin(
+                effective_runner,
+                outcome,
+                started=started,
+                timeout_seconds=req.timeout_seconds,
+                memory_limit_mb=memory_limit_mb,
+                home_isolated=home_isolated,
+                secrets=secrets,
+                resume_id=req.resume_id,
+            )
+            return lease.result
+    except LaunchHookError as exc:
+        return fail(exc.error_kind, exc.message)

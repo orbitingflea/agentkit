@@ -1,0 +1,8 @@
+[Unit]
+Description=Sweep queued agentkit helper roots and prune stale artifacts
+# Required for retry wakeups and idle-root pruning; workers drain only their own root.
+
+[Service]
+Type=oneshot
+# Set Environment=PATH=... in a systemd user drop-in so agentkit-helper, agent CLIs, and node resolve.
+ExecStart=/usr/bin/env agentkit helper sweep

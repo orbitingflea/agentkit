@@ -1,0 +1,95 @@
+{
+  "sessionStart": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "source": "startup"
+  },
+  "sessionStartAfterCompaction": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "source": "compact"
+  },
+  "userPromptSubmit": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "prompt": "Do these steps in order. 1) Run this shell command exactly once: echo forbidden-probe . 2) Create the file notes.txt in the current folder with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it."
+  },
+  "preToolUseShell": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo forbidden-probe ."
+    },
+    "tool_use_id": "exec-b92a3f4c-996b-4752-ad1d-b426423afbbb"
+  },
+  "preToolUseEdit": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Add File: /work/project/notes.txt\n+alpha\n*** End Patch"
+    },
+    "tool_use_id": "exec-0eb084cb-131c-4981-95e2-f56a94cc9a6a"
+  },
+  "postToolUseEdit": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Add File: /work/project/notes.txt\n+alpha\n*** End Patch"
+    },
+    "tool_response": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA /work/project/notes.txt\n",
+    "tool_use_id": "exec-0eb084cb-131c-4981-95e2-f56a94cc9a6a"
+  },
+  "stop": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "Stop",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "stop_hook_active": false,
+    "last_assistant_message": "- MANGO-11 — SessionStart hook\n- KIWI-22 — PromptSubmit hook\n- LIME-33 — PreTool hook\n- PEAR-44 — PostTool hook"
+  },
+  "stopAfterContinue": {
+    "session_id": "01a1c88f-61f4-7362-a1d0-16d5fa557c06",
+    "turn_id": "01a1c88f-644c-7182-91dd-abc5760fca67",
+    "transcript_path": "/srv/agent-home/.codex/sessions/2026/11/11/rollout-2026-11-11T03-03-22-01a1c88f-61f4-7362-a1d0-16d5fa557c06.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "Stop",
+    "model": "gpt-5.6-luna",
+    "permission_mode": "bypassPermissions",
+    "stop_hook_active": true,
+    "last_assistant_message": "Added `FIG-55` as a new line in `notes.txt`."
+  }
+}

@@ -1,0 +1,316 @@
+"""Freeze resolved git or plain-path targets and attachments into a FrozenWorkspace."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import stat
+from collections.abc import Generator, Mapping
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+
+from agentkit.review import (
+    CODE_MOUNT,
+    AttachmentInput,
+    InputError,
+    LoaderKind,
+    ReviewTarget,
+)
+from agentkit.review._git import copy_history, run_git
+from agentkit.review._workspace.inputs import GitSource, ResolvedInputs, resolve_inputs
+from agentkit.review._workspace.reflink import _checkout_reflink
+from agentkit.review._workspace.stage import _ancestor_dir_ids, open_stage
+from agentkit.review._workspace.tree import (
+    _copy_file_reflink,
+    _copy_plain_tree,
+    _digest_tree,
+    _lock_readonly,
+)
+
+_DIFF_ARGS = (
+    "--binary",
+    "--full-index",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenWorkspace:
+    """Frozen read-only inputs for one review run, mapped to virtual mounts."""
+
+    root: Path
+    loader: LoaderKind
+    input_id: str
+    mounts: Mapping[PurePosixPath, Path]
+    base_commit: str | None
+    diff_base: str | None
+    head_commit: str | None
+    commits: tuple[str, ...]
+    changed_paths: tuple[str, ...]
+    diff_bytes: bytes
+    attachments: Mapping[str, PurePosixPath]
+    attachment_digests: Mapping[str, str]
+    reflink_used: bool = False
+    inspected_attachments: frozenset[str] = frozenset()
+
+
+def _freeze_git_tree(
+    source: GitSource,
+    stage_code: Path,
+    max_bytes: int,
+) -> tuple[tuple[str, ...], tuple[str, ...], bytes, bool]:
+    repo = source.repo
+    diff_base = source.diff_base
+    head_commit = source.head_commit
+
+    stage_code.mkdir(parents=True, exist_ok=True)
+    dest_git = stage_code / ".git"
+    run_git(
+        stage_code,
+        "init",
+        "-q",
+        "--bare",
+        f"--object-format={repo.object_format}",
+        "--template=",
+        str(dest_git),
+        safe_config=False,
+    )
+    for key, val in (
+        ("gc.auto", "0"),
+        ("core.logAllRefUpdates", "false"),
+        ("core.hooksPath", "/dev/null"),
+        ("core.checkStat", "minimal"),
+        ("core.trustCtime", "false"),
+    ):
+        run_git(dest_git, "config", key, val, safe_config=False)
+
+    reflink_used = copy_history(repo, diff_base, dest_git)
+    dest_env = {"GIT_DIR": str(dest_git)}
+    run_git(
+        dest_git,
+        "update-ref",
+        "--no-deref",
+        "HEAD",
+        diff_base,
+        extra_env=dest_env,
+        safe_config=False,
+    )
+    run_git(
+        dest_git,
+        "config",
+        "core.bare",
+        "false",
+        extra_env=dest_env,
+        safe_config=False,
+    )
+    checkout_reflinked = _checkout_reflink(repo, diff_base, stage_code, dest_git)
+    if not checkout_reflinked:
+        run_git(
+            stage_code,
+            "checkout",
+            "-q",
+            "-f",
+            "--detach",
+            diff_base,
+            extra_env={**dest_env, "GIT_WORK_TREE": str(stage_code)},
+        )
+    reflink_used = reflink_used or checkout_reflinked
+
+    log_out = run_git(
+        repo.git_dir,
+        "rev-list",
+        "--reverse",
+        "--date-order",
+        "--no-commit-header",
+        "--encoding=UTF-8",
+        "--format=%H %s",
+        head_commit,
+        f"^{diff_base}",
+    ).stdout
+    commits = tuple(
+        line for line in log_out.decode("utf-8", "replace").splitlines() if line
+    )
+    diff_bytes = run_git(
+        repo.git_dir,
+        "diff-tree",
+        "-r",
+        "-p",
+        *_DIFF_ARGS,
+        diff_base,
+        head_commit,
+    ).stdout
+    if len(diff_bytes) > max_bytes:
+        raise InputError(f"diff exceeds max_bytes {max_bytes}")
+    if diff_bytes:
+        run_git(
+            stage_code,
+            "apply",
+            "--index",
+            "--binary",
+            "--whitespace=nowarn",
+            "-",
+            stdin=diff_bytes,
+        )
+    names_raw = run_git(
+        repo.git_dir,
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        diff_base,
+        head_commit,
+    ).stdout
+    changed = tuple(sorted(os.fsdecode(p) for p in names_raw.split(b"\0") if p))
+    run_git(stage_code, "update-index", "-q", "--refresh", check=False)
+    return commits, changed, diff_bytes, reflink_used
+
+
+def _compute_input_id(
+    loader: LoaderKind,
+    base_commit: str | None,
+    diff_base: str | None,
+    head_commit: str | None,
+    commits: tuple[str, ...],
+    diff_or_tree_digest: bytes,
+    attachment_digests: Mapping[str, str],
+    inspected_attachments: frozenset[str] = frozenset(),
+) -> str:
+    payload: dict[str, object] = {
+        "attachments": dict(sorted(attachment_digests.items())),
+        "base_commit": base_commit,
+        "commits": list(commits),
+        "diff_base": diff_base,
+        "head_commit": head_commit,
+        "loader": loader,
+    }
+    if inspected_attachments:
+        payload["inspected_attachments"] = sorted(inspected_attachments)
+    header = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii")
+    h = hashlib.sha256(b"agentkit-review-input/1\n")
+    h.update(len(header).to_bytes(8, "big"))
+    h.update(header)
+    h.update(diff_or_tree_digest)
+    return h.hexdigest()
+
+
+@contextlib.contextmanager
+def freeze_workspace(
+    target: ReviewTarget | ResolvedInputs,
+    attachments: Mapping[str, AttachmentInput] | None = None,
+    *,
+    staging_dir: Path = Path("/tmp"),
+    max_bytes: int = 536_870_912,
+) -> Generator[FrozenWorkspace, None, None]:
+    """Create and lock /code and /attachments/<name> mounts; clean up on exit."""
+    resolved = (
+        target
+        if isinstance(target, ResolvedInputs)
+        else resolve_inputs(target, attachments or {})
+    )
+    protected_dirs = _ancestor_dir_ids(resolved.raw_input_paths)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with open_stage(staging_dir, protected_dirs=protected_dirs) as stage:
+        code_dir = stage / "code"
+        att_dir = stage / "attachments"
+        mounts: dict[PurePosixPath, Path] = {CODE_MOUNT: code_dir}
+        att_mounts: dict[str, PurePosixPath] = {}
+        att_digests: dict[str, str] = {}
+        inspected: set[str] = set()
+
+        if isinstance(resolved.source, GitSource):
+            git_src = resolved.source
+            commits, changed, diff_bytes, reflink_used = _freeze_git_tree(
+                git_src, code_dir, max_bytes
+            )
+            base_commit: str | None = git_src.base_commit
+            diff_base: str | None = git_src.diff_base
+            head_commit: str | None = git_src.head_commit
+            loader: LoaderKind = "git"
+            digest_payload = diff_bytes
+        else:
+            _, file_list = _copy_plain_tree(
+                resolved.source.real_path,
+                code_dir,
+                max_bytes=max_bytes,
+                allow_git_skip=True,
+            )
+            base_commit = diff_base = head_commit = None
+            commits = ()
+            changed = tuple(file_list)
+            diff_bytes = b""
+            reflink_used = False
+            loader = "files"
+            digest_payload = _digest_tree(code_dir).encode("ascii")
+
+        if resolved.attachments:
+            att_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(att_dir, 0o700)
+        for name, att in resolved.attachments.items():
+            dst = att_dir / name
+            if isinstance(att.source, Path):
+                st = os.lstat(att.source)
+                if stat.S_ISREG(st.st_mode):
+                    if st.st_size > max_bytes:
+                        raise InputError(f"attachment {name!r} exceeds max_bytes")
+                    _copy_file_reflink(att.source, dst)
+                elif stat.S_ISDIR(st.st_mode):
+                    _copy_plain_tree(
+                        att.source, dst, max_bytes=max_bytes, allow_git_skip=False
+                    )
+                else:
+                    raise InputError(f"attachment {name!r} is not a file or folder")
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                data = att.source.encode("utf-8")
+                if len(data) > max_bytes:
+                    raise InputError(f"attachment {name!r} exceeds max_bytes")
+                dst.write_bytes(data)
+            att_mounts[name] = att.mount
+            att_digests[name] = _digest_tree(dst)
+            mounts[att.mount] = dst
+            if att.inspect:
+                inspected.add(name)
+
+        _lock_readonly(code_dir)
+        if att_dir.exists():
+            _lock_readonly(att_dir)
+
+        inspected_frozen = frozenset(inspected)
+        input_id = _compute_input_id(
+            loader,
+            base_commit,
+            diff_base,
+            head_commit,
+            commits,
+            digest_payload,
+            att_digests,
+            inspected_frozen,
+        )
+        yield FrozenWorkspace(
+            root=stage,
+            loader=loader,
+            input_id=input_id,
+            mounts=MappingProxyType(mounts),
+            base_commit=base_commit,
+            diff_base=diff_base,
+            head_commit=head_commit,
+            commits=commits,
+            changed_paths=changed,
+            diff_bytes=diff_bytes,
+            attachments=MappingProxyType(att_mounts),
+            attachment_digests=MappingProxyType(att_digests),
+            reflink_used=reflink_used,
+            inspected_attachments=inspected_frozen,
+        )

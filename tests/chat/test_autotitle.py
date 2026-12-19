@@ -1,0 +1,449 @@
+"""Tests for `agentkit.chat.autotitle`."""
+
+from __future__ import annotations
+
+import gc
+import sys
+import threading
+import time
+import warnings
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentkit.chat import Core, Message, MockAdapter, Thread
+from agentkit.chat._store import ThreadStore
+from agentkit.chat.autotitle import (
+    AutoTitleWatcher,
+    CommandTitleGenerator,
+    KeepTitle,
+    NoResult,
+    SetTitle,
+    TitleOutcome,
+    build_title_prompt,
+    count_agent_blocks,
+    parse_generated_title,
+)
+
+P = "proj"
+
+
+def _msgs(roles: str) -> list[Message]:
+    return [
+        Message(id=f"m-{i}", role="user" if r == "U" else "agent", text=r, ts="")
+        for i, r in enumerate(roles)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("roles", "blocks"),
+    [
+        ("", 0),
+        ("U", 0),
+        ("A", 0),
+        ("UUAA", 1),
+        ("UAUUAA", 2),
+        ("AUA", 1),
+        ("UAUAUA", 3),
+        ("UAAAU", 1),
+    ],
+)
+def test_count_agent_blocks(roles: str, blocks: int) -> None:
+    assert count_agent_blocks(_msgs(roles)) == blocks
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("UNCHANGED", KeepTitle()),
+        ("  unchanged \n", KeepTitle()),
+        ('"UNCHANGED"', KeepTitle()),
+        ("", NoResult()),
+        ("\n  \n", NoResult()),
+        ('"Fix login"', SetTitle("Fix login")),
+        ("「修复登录」", SetTitle("修复登录")),
+        ("《标题》", SetTitle("标题")),
+        ("“Smart quotes”", SetTitle("Smart quotes")),
+        ("`code`", SetTitle("code")),
+        ("\n  First  line \t here\nSecond", SetTitle("First line here")),
+        ("x" * 30, SetTitle("x" * 24)),
+        ("a" * 23 + " b", SetTitle("a" * 23)),
+        ("修" * 15, SetTitle("修" * 12)),
+        ("ab" + "中" * 12, SetTitle("ab" + "中" * 11)),
+        ("中" * 11 + " 文", SetTitle("中" * 11)),
+        ("Ａ" * 13, SetTitle("Ａ" * 12)),
+        ("e\u0301" * 25, SetTitle("e\u0301" * 24)),
+        ('""', NoResult()),
+    ],
+)
+def test_parse_generated_title(raw: str, expected: TitleOutcome) -> None:
+    assert parse_generated_title(raw) == expected
+
+
+def test_parse_generated_title_custom_width() -> None:
+    assert parse_generated_title("中文", max_chars=1) == NoResult()
+    assert parse_generated_title("a中b", max_chars=3) == SetTitle("a中")
+    assert parse_generated_title("ab cd", max_chars=3) == SetTitle("ab")
+    for bad, error in ((0, ValueError), (-1, ValueError), (True, TypeError)):
+        with pytest.raises(error, match="max_chars"):
+            parse_generated_title("x", max_chars=bad)
+
+
+def test_build_title_prompt_formats_and_truncates() -> None:
+    msgs = [
+        Message(id="1", role="user", text="old", ts=""),
+        Message(id="2", role="user", text="line\none", ts="", files=("a.png",)),
+        Message(id="3", role="agent", text="reply " * 50, ts=""),
+    ]
+    prompt = build_title_prompt("Cur\n title", msgs, is_initial=True, max_messages=2)
+    assert prompt.startswith("Write a compact sidebar label")
+    assert "max 24 half-width units" in prompt
+    assert "Current title: Cur title\n" in prompt
+    assert "user: line one [attachment] a.png\nagent: reply reply" in prompt
+    assert "user: old" not in prompt
+    refine = build_title_prompt("T", msgs, is_initial=False, max_chars=80)
+    assert refine.startswith("Review the current title")
+    transcript = refine.split("Conversation:\n", 1)[1].rstrip("\n")
+    assert len(transcript) <= 80
+    assert "user: old" in transcript and transcript.endswith("…")
+    for initial in (True, False):
+        custom = build_title_prompt("T", msgs, is_initial=initial, max_title_chars=10)
+        assert "max 10 half-width units" in custom
+    bad_limits: list[tuple[Any, type[Exception]]] = [
+        (0, ValueError),
+        (True, TypeError),
+        (1.5, TypeError),
+    ]
+    for bad, error in bad_limits:
+        with pytest.raises(error, match="max_title_chars"):
+            build_title_prompt("T", msgs, is_initial=True, max_title_chars=bad)
+
+
+def _py(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def _echo(out: str, code: int = 0) -> list[str]:
+    return _py(
+        "import sys\n"
+        "prompt = sys.stdin.read()\n"
+        "if 'Current title: Old' not in prompt: sys.exit(9)\n"
+        f"sys.stdout.write({out!r})\n"
+        f"sys.exit({code})\n"
+    )
+
+
+def test_command_text_mode() -> None:
+    gen = CommandTitleGenerator(_echo('  "Fix login bug"  \nmore\n'))
+    assert gen("Old", _msgs("UA"), True) == SetTitle("Fix login bug")
+    assert gen("Old", _msgs("UA"), is_initial=False) == SetTitle("Fix login bug")
+    assert CommandTitleGenerator(_echo("UNCHANGED\n"))("Old", [], True) == KeepTitle()
+    assert CommandTitleGenerator(_echo("  \n"))("Old", [], True) == NoResult()
+    with pytest.raises(RuntimeError, match="exited 3"):
+        CommandTitleGenerator(_echo("boom", 3))("Old", [], True)
+
+
+def test_command_forwards_max_title_chars() -> None:
+    script = (
+        "import sys\n"
+        "prompt = sys.stdin.read()\n"
+        "if 'max {limit} half-width units' not in prompt: sys.exit(9)\n"
+        "sys.stdout.write('abcdefghij' * 4)\n"
+    )
+    custom = CommandTitleGenerator(_py(script.format(limit=10)), max_title_chars=10)
+    assert custom("Old", [], True) == SetTitle("abcdefghij")
+    assert custom("Old", [], False) == SetTitle("abcdefghij")
+    default = CommandTitleGenerator(_py(script.format(limit=24)))
+    assert default("Old", [], True) == SetTitle(("abcdefghij" * 3)[:24])
+
+
+def test_command_stop_and_timeout_are_prompt_and_clean() -> None:
+    sleeper = _py("import sys, time\nsys.stdin.read()\ntime.sleep(30)\n")
+    stop = threading.Event()
+    timer = threading.Timer(0.2, stop.set)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        timer.start()
+        started = time.monotonic()
+        assert (
+            CommandTitleGenerator(sleeper)("Old", [], True, stop_event=stop)
+            == NoResult()
+        )
+        assert time.monotonic() - started < 1.0
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="timed out"):
+            CommandTitleGenerator(sleeper, timeout=0.3)("Old", [], True)
+        assert time.monotonic() - started < 1.5
+        gc.collect()
+    timer.join()
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "error"),
+    [
+        ([], {}, TypeError),
+        ("echo", {}, TypeError),
+        (["echo", ""], {}, TypeError),
+        (["echo"], {"timeout": 0}, ValueError),
+        (["echo"], {"timeout": True}, TypeError),
+        (["echo"], {"timeout": float("inf")}, ValueError),
+        (["echo"], {"max_title_chars": 0}, ValueError),
+    ],
+)
+def test_command_validation(args: Any, kwargs: Any, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        CommandTitleGenerator(args, **kwargs)
+
+
+class Gen:
+    def __init__(self, *replies: object) -> None:
+        self.replies = list(replies)
+        self.calls: list[tuple[str, int, bool]] = []
+        self.hook: Callable[[], object] | None = None
+
+    def __call__(self, title: str, msgs: Sequence[Message], initial: bool) -> Any:
+        self.calls.append((title, count_agent_blocks(msgs), initial))
+        if self.hook is not None:
+            self.hook()
+        reply = self.replies.pop(0) if self.replies else KeepTitle()
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, str):
+            return SetTitle(reply)
+        return reply
+
+
+class Env:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.store = ThreadStore(root)
+        self.now = 0.0
+        self.errors: list[str] = []
+        self.core = Core(data_dir=root, adapter=MockAdapter())
+
+    def add(
+        self,
+        tid: str,
+        roles: str = "",
+        title: str = "",
+        status: Any = "open",
+        auto: int | None = 0,
+    ) -> None:
+        if self.store.load(P, tid) is None:
+            thread = Thread(tid, f"k-{tid}", title or tid, "", status, auto)
+            self.store.save(P, thread)
+        for r in roles:
+            self.store.append_message(P, tid, "user" if r == "U" else "agent", r)
+
+    def title(self, tid: str) -> str:
+        thread = self.store.load(P, tid)
+        assert thread is not None
+        return thread.title
+
+    def watcher(self, gen: Any, **kw: Any) -> AutoTitleWatcher:
+        kw.setdefault("start", False)
+        return AutoTitleWatcher(
+            self.core,
+            self.root,
+            generate=gen,
+            clock=lambda: self.now,
+            on_error=lambda ctx, exc: self.errors.append(f"{ctx}: {exc}"),
+            **kw,
+        )
+
+    def poll(self, w: AutoTitleWatcher, advance: float = 0.0) -> int:
+        self.now += advance
+        return w.poll_once()
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Iterator[Env]:
+    e = Env(tmp_path)
+    yield e
+    e.core.close()
+
+
+def test_startup_seeding_never_retro_renames(env: Env) -> None:
+    # Legacy threads carry no `title_auto`, so they keep their titles.
+    env.add("a", "UA", auto=None)
+    env.add("b", "UA" * 5, auto=None)
+    gen = Gen(SetTitle("A1"), SetTitle("A5"))
+    w = env.watcher(gen)
+    assert env.poll(w, 100) == 0
+    env.add("b", "UA")
+    assert env.poll(w) == 0 and env.poll(w, 100) == 0
+    env.add("a", "UA" * 4)
+    assert env.poll(w) == 0 and env.poll(w, 100) == 0
+    assert gen.calls == []
+    assert env.title("a") == "a"
+
+
+def test_parse_preserves_balanced_spans() -> None:
+    assert parse_generated_title("`set_title` vs `on_rename`", max_chars=60) == (
+        SetTitle("`set_title` vs `on_rename`")
+    )
+    assert parse_generated_title('"foo" and "bar"') == SetTitle('"foo" and "bar"')
+    assert parse_generated_title("「登录」与「注册」") == SetTitle("「登录」与「注册」")
+
+
+def test_new_thread_lifecycle(env: Env) -> None:
+    gen = Gen(SetTitle("Fix login"), KeepTitle())
+    w = env.watcher(gen)
+    env.add("t", "UU", title="hi there")
+    assert env.poll(w, 100) == 0
+    env.add("t", "AA")
+    assert env.poll(w) == 0 and env.poll(w, 24) == 0
+    env.add("t", "UA")  # burst jumps to block 2 before quiet
+    assert env.poll(w, 1) == 0 and env.poll(w, 24) == 0
+    assert env.poll(w, 1) == 1
+    assert gen.calls == [("hi there", 2, True)]
+    assert env.title("t") == "Fix login"
+    for _ in range(2):  # blocks 3 and 4
+        env.add("t", "UA")
+        assert env.poll(w) == 0 and env.poll(w, 30) == 0
+    assert len(gen.calls) == 1
+    env.add("t", "UA")
+    assert env.poll(w) == 0 and env.poll(w, 30) == 0
+    assert gen.calls[1:] == [("Fix login", 5, False)]
+    assert env.title("t") == "Fix login"
+    loaded = env.store.load(P, "t")
+    assert loaded is not None and loaded.title_auto == 5
+    for _ in range(5):
+        env.add("t", "UA")
+        assert env.poll(w, 30) == 0
+    assert len(gen.calls) == 2 and env.errors == []
+
+
+def test_no_result_backs_off_without_advancing_stage_while_keep_advances(
+    env: Env,
+) -> None:
+    gen = Gen(NoResult(), NoResult(), KeepTitle())
+    w = env.watcher(gen, quiet_seconds=0)
+    env.add("t", "UA", title="starter")
+    assert env.poll(w) == 0 and len(gen.calls) == 1
+    loaded = env.store.load(P, "t")
+    assert loaded is not None and loaded.title_auto == 0
+    # Exponential backoff: 30s then 60s.
+    assert env.poll(w, 29) == 0 and len(gen.calls) == 1
+    assert env.poll(w, 1) == 0 and len(gen.calls) == 2
+    assert env.poll(w, 59) == 0 and len(gen.calls) == 2
+    assert env.poll(w, 1) == 0 and len(gen.calls) == 3
+    loaded = env.store.load(P, "t")
+    assert loaded is not None and loaded.title == "starter" and loaded.title_auto == 1
+    # Milestone 1 is now recorded; polling again does not re-run generator.
+    assert env.poll(w, 300) == 0 and len(gen.calls) == 3
+
+
+def test_manual_rename_locks_thread(env: Env) -> None:
+    gen = Gen(SetTitle("Auto"), SetTitle("Auto5"))
+    w = env.watcher(gen, quiet_seconds=0)
+    env.add("pre", "U")
+    env.add("t", "U")
+    assert env.poll(w) == 0
+    env.core.on_rename(P, "k-pre", "k-pre", "Mine first")
+    env.add("pre", "A")
+    env.add("t", "A")
+    assert env.poll(w) == 1
+    assert [c[0] for c in gen.calls] == ["t"]
+    env.core.on_rename(P, "k-t", "k-t", "Human")
+    env.add("pre", "UA" * 4)
+    env.add("t", "UA" * 4)
+    assert env.poll(w) == 0 and env.poll(w, 30) == 0
+    assert len(gen.calls) == 1
+    assert (env.title("pre"), env.title("t")) == ("Mine first", "Human")
+
+
+def test_concurrent_rename_during_generate_locks(env: Env) -> None:
+    gen = Gen(SetTitle("Auto"), SetTitle("Auto5"))
+    gen.hook = lambda: env.core.on_rename(P, "k-t", "k-t", "Human")
+    w = env.watcher(gen, quiet_seconds=0)
+    env.add("t", "U")
+    env.poll(w)
+    env.add("t", "A")
+    assert env.poll(w) == 0
+    assert env.title("t") == "Human"
+    gen.hook = None
+    env.add("t", "UA" * 4)
+    assert env.poll(w) == 0 and env.poll(w, 1) == 0
+    assert len(gen.calls) == 1
+
+
+def test_closed_threads_are_skipped(env: Env) -> None:
+    gen = Gen(SetTitle("Auto"))
+    w = env.watcher(gen, quiet_seconds=0)
+    env.add("t", "UA", status="done")
+    assert env.poll(w) == 0 and env.poll(w, 30) == 0
+    assert gen.calls == []
+
+
+def test_project_filter_excludes_out_of_scope_projects(env: Env) -> None:
+    gen = Gen(SetTitle("In scope"))
+    w = env.watcher(gen, quiet_seconds=0, project_filter=lambda p: p == P)
+    env.store.save("other-9-2", Thread("x", "k-x", "secret", "", "open", 0))
+    env.store.append_message("other-9-2", "x", "user", "private transcript")
+    env.store.append_message("other-9-2", "x", "agent", "private reply")
+    env.add("ok", "UA", title="public")
+    assert env.poll(w) == 1
+    assert [c[0] for c in gen.calls] == ["public"]
+    assert env.title("ok") == "In scope"
+    other = env.store.load("other-9-2", "x")
+    assert other is not None and other.title == "secret"
+
+
+def test_generator_error_is_isolated(env: Env) -> None:
+    gen = Gen(RuntimeError("boom"), SetTitle("Other"), SetTitle("Later"))
+    w = env.watcher(gen, quiet_seconds=0)
+    env.add("bad", "U")
+    env.add("ok", "U")
+    env.poll(w)
+    env.root.joinpath(P, "threads", "junk.json").write_text("{")
+    env.add("bad", "A")
+    env.add("ok", "A")
+    assert env.poll(w) == 1
+    assert (env.title("bad"), env.title("ok")) == ("bad", "Other")
+    assert any("boom" in e for e in env.errors)
+    assert any("junk" in e for e in env.errors)
+    # The failed milestone retries after backoff instead of being skipped.
+    assert env.poll(w, 29) == 0 and env.poll(w, 1) == 1
+    assert [c[0] for c in gen.calls] == ["bad", "ok", "bad"]
+    assert gen.calls[-1] == ("bad", 1, True) and env.title("bad") == "Later"
+
+
+def test_background_thread_and_close_interrupts_generate(env: Env) -> None:
+    started = threading.Event()
+
+    def slow(title: str, msgs: Any, initial: bool, *, stop_event: Any) -> TitleOutcome:
+        started.set()
+        stop_event.wait(30)
+        return NoResult()
+
+    with env.watcher(slow, start=True, interval=0.02, quiet_seconds=0):
+        env.add("t", "UA")
+        assert started.wait(5)
+        began = time.monotonic()
+    assert time.monotonic() - began < 1.0
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"milestones": ()}, ValueError),
+        ({"milestones": (0,)}, ValueError),
+        ({"milestones": (True,)}, TypeError),
+        ({"milestones": "15"}, TypeError),
+        ({"quiet_seconds": -1}, ValueError),
+        ({"quiet_seconds": 10**400}, ValueError),
+        ({"interval": 0}, ValueError),
+        ({"interval": True}, TypeError),
+        ({"generate": None}, TypeError),
+    ],
+)
+def test_watcher_validation(
+    env: Env, kwargs: dict[str, Any], error: type[Exception]
+) -> None:
+    kwargs = {"generate": Gen(), "start": False, **kwargs}
+    with pytest.raises(error):
+        AutoTitleWatcher(env.core, env.root, **kwargs)

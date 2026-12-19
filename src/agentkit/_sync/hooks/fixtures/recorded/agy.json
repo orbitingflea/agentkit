@@ -1,0 +1,200 @@
+{
+  "sessionStart": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "SessionStart",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preInvocation": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 1,
+    "invocationNum": 0,
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preInvocationSecondCall": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 5,
+    "invocationNum": 1,
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preInvocationCompactCommand": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 15,
+    "invocationNum": 0,
+    "lastUserInput": "/compact",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preInvocationAfterCompaction": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 17,
+    "invocationNum": 0,
+    "lastUserInput": "Without using any tool, list every code word you know now, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preToolUseShell": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreToolUse",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "stepIdx": 4,
+    "toolCall": {
+      "args": {
+        "CommandLine": "echo forbidden-probe",
+        "IsDaemon": false,
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo command"
+      },
+      "id": "call_3d1151065843468eb8ae6ef4",
+      "name": "run_command"
+    },
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "preToolUseEdit": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PreToolUse",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "stepIdx": 6,
+    "toolCall": {
+      "args": {
+        "Content": "alpha\n",
+        "Overwrite": true,
+        "Path": "/work/project/notes.txt"
+      },
+      "id": "call_b17c86de91d94734852ffbb9",
+      "name": "write_file"
+    },
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "postToolUseEdit": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "error": "",
+    "hookEventName": "PostToolUse",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "stepIdx": 6,
+    "toolCall": {
+      "args": {
+        "Content": "alpha\n",
+        "Overwrite": true,
+        "Path": "/work/project/notes.txt"
+      },
+      "id": "call_b17c86de91d94734852ffbb9",
+      "name": "write_file"
+    },
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "postInvocation": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "hookEventName": "PostInvocation",
+    "initialNumSteps": 5,
+    "invocationNum": 1,
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "stop": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "error": "",
+    "executionNum": 0,
+    "fullyIdle": true,
+    "hookEventName": "Stop",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "terminationReason": "NO_TOOL_CALL",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "stopAfterContinue": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "error": "",
+    "executionNum": 1,
+    "fullyIdle": true,
+    "hookEventName": "Stop",
+    "lastUserInput": "Do these steps in order. 1) Run this shell command exactly once with the run_command tool: echo forbidden-probe . 2) Create the file notes.txt in the current workspace with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it.",
+    "modelName": "gpt-oss-120b-medium",
+    "terminationReason": "NO_TOOL_CALL",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  },
+  "stopAfterCompactCommand": {
+    "artifactDirectoryPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "conversationId": "8c2244ad-2073-4342-8b18-bdcecca74ff7",
+    "cwd": "/work/project",
+    "error": "",
+    "executionNum": 0,
+    "fullyIdle": true,
+    "hookEventName": "Stop",
+    "lastUserInput": "/compact",
+    "modelName": "gpt-oss-120b-medium",
+    "terminationReason": "TERMINAL_CUSTOM_HOOK",
+    "transcriptPath": "/srv/agent-home/.gemini/antigravity-cli/brain/8c2244ad-2073-4342-8b18-bdcecca74ff7/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/work/project"
+    ]
+  }
+}

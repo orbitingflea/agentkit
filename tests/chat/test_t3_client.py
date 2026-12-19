@@ -1,0 +1,328 @@
+"""Tests for T3 HTTP ticket, WebSocket RPC transport, retries, and WS 1009 handling."""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+import time
+import traceback
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from support.cli import SRC_DIR
+from support.t3_server import (
+    DISPATCH_TAG,
+    PROJECTION_TAG,
+    TICKET_PATH,
+    FakeT3,
+    make_t3_runtime,
+)
+
+import agentkit.chat._t3_client as t3_client_mod
+from agentkit.chat import SessionInvalidError
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeT3]:
+    server = FakeT3()
+    yield server
+    server.close()
+
+
+def _inject(fake: FakeT3, failures: tuple[str, ...]) -> None:
+    for failure in failures:
+        if failure == "ticket-503":
+            fake.ticket_statuses.append(503)
+        elif failure == "ws-drop":
+            fake.ws_rejects.append(0)
+        elif failure == "ws-503":
+            fake.ws_rejects.append(503)
+        else:
+            tag = {"drop-projection": PROJECTION_TAG, "drop-dispatch": DISPATCH_TAG}[
+                failure
+            ]
+            fake.actions.setdefault(tag, []).append("drop")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"_tag": "EnvironmentAuthorizationError", "message": "Not allowed"},
+        {
+            "_tag": "OrchestrationV2GetThreadProjectionError",
+            "threadId": "t-1",
+            "message": "Failed to load orchestration V2 thread t-1",
+            "cause": {"name": "SqlError", "message": "database is locked"},
+        },
+    ],
+    ids=["auth", "io"],
+)
+def test_rpc_failures_without_not_found_cause_are_not_session_invalid(
+    fake: FakeT3, error: dict[str, Any]
+) -> None:
+    runtime = make_t3_runtime(fake)
+    thread_id = runtime.start("SYS")
+    fake.failures[PROJECTION_TAG] = [error]
+
+    with pytest.raises(RuntimeError) as excinfo:
+        runtime.turn(thread_id, "hi", {})
+    assert type(excinfo.value) is RuntimeError
+    runtime.turn(thread_id, "hi", {})
+
+    assert [item["text"] for item in fake.commands("message.dispatch")] == ["SYS\n\nhi"]
+
+
+@pytest.mark.parametrize("token", ["wrong", ""])
+def test_ticket_auth_failure_is_runtime_error(fake: FakeT3, token: str) -> None:
+    with pytest.raises(RuntimeError, match="HTTP 401") as excinfo:
+        make_t3_runtime(fake, token=token).start("SYS")
+
+    assert type(excinfo.value) is RuntimeError
+    expected_auth = f"Bearer {token}" if token else None
+    assert fake.http_requests == [(TICKET_PATH, expected_auth)]
+    assert fake.ws_paths == []
+
+
+def test_oversized_ticket_response_is_runtime_error(fake: FakeT3) -> None:
+    fake.ticket = "x" * (64 * 1024)
+
+    with pytest.raises(RuntimeError, match="too large") as excinfo:
+        make_t3_runtime(fake).start("SYS")
+
+    assert type(excinfo.value) is RuntimeError
+    assert fake.ws_paths == []
+
+
+def test_ticket_redirect_is_refused_without_forwarding_token(fake: FakeT3) -> None:
+    target = FakeT3()
+    try:
+        fake.redirect_to = target.base_url
+        with pytest.raises(RuntimeError, match="HTTP 302") as excinfo:
+            make_t3_runtime(fake).start("SYS")
+        assert type(excinfo.value) is RuntimeError
+        assert fake.http_requests == [(TICKET_PATH, "Bearer secret")]
+        assert target.http_requests == []
+    finally:
+        target.close()
+
+
+def test_unanswered_rpc_times_out_as_runtime_error(fake: FakeT3) -> None:
+    runtime = make_t3_runtime(fake, timeout=0.5)
+    thread_id = runtime.start("")
+    fake.hang = True
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out") as excinfo:
+        runtime.turn(thread_id, "hi", {})
+
+    assert not isinstance(excinfo.value, SessionInvalidError)
+    assert time.monotonic() - started < 4.0
+    assert [tag for tag, _ in fake.requests] == [DISPATCH_TAG, PROJECTION_TAG]
+
+
+@pytest.mark.parametrize(
+    "failures",
+    [
+        ("ticket-503",),
+        ("ws-drop",),
+        ("ws-503",),
+        ("drop-projection",),
+        ("drop-dispatch",),
+        ("ticket-503", "drop-dispatch"),
+        ("ws-drop", "drop-projection"),
+    ],
+)
+def test_turn_retries_transient_failures_with_same_ids(
+    fake: FakeT3, failures: tuple[str, ...]
+) -> None:
+    runtime = make_t3_runtime(fake)
+    thread_id = runtime.start("SYS")
+    _inject(fake, failures)
+
+    runtime.turn(thread_id, "hi", {})
+
+    dispatches = fake.commands("message.dispatch")
+    expected = 1 + sum(failure == "drop-dispatch" for failure in failures)
+    assert len(dispatches) == expected
+    assert len({item["commandId"] for item in dispatches}) == 1
+    assert len({item["messageId"] for item in dispatches}) == 1
+    assert fake.messages[thread_id] == [
+        {"id": dispatches[0]["messageId"], "text": "SYS\n\nhi"}
+    ]
+    assert len(fake.http_requests) == 2 + len(failures)
+    runtime.turn(thread_id, "next", {})
+    assert fake.messages[thread_id][-1]["text"] == "next"
+
+
+def test_start_retries_transient_failures_with_same_ids(fake: FakeT3) -> None:
+    runtime = make_t3_runtime(fake)
+    _inject(fake, ("ticket-503", "ws-drop", "drop-dispatch"))
+
+    thread_id = runtime.start("SYS")
+
+    creates = fake.commands("thread.create")
+    assert len(creates) == 2
+    assert creates[0] == creates[1]
+    assert creates[0]["threadId"] == thread_id
+    assert list(fake.threads) == [thread_id]
+    assert len(fake.http_requests) == 4
+    runtime.turn(thread_id, "hi", {})
+    assert fake.messages[thread_id][0]["text"] == "SYS\n\nhi"
+
+
+@pytest.mark.parametrize(
+    "failure", ["deleted", "http-401", "http-403", "ws-401", "ws-403", "failure"]
+)
+def test_turn_does_not_retry_permanent_failures(fake: FakeT3, failure: str) -> None:
+    runtime = make_t3_runtime(fake)
+    thread_id = runtime.start("SYS")
+    if failure == "deleted":
+        fake.threads[thread_id]["deletedAt"] = "2026-11-29T00:00:00.000Z"
+    elif failure == "failure":
+        fake.failures[PROJECTION_TAG] = [{"_tag": "SqlError", "message": "locked"}]
+    elif failure.startswith("ws-"):
+        fake.ws_rejects.append(int(failure.removeprefix("ws-")))
+    else:
+        fake.ticket_statuses.append(int(failure.removeprefix("http-")))
+
+    expected = SessionInvalidError if failure == "deleted" else RuntimeError
+    with pytest.raises(expected) as excinfo:
+        runtime.turn(thread_id, "hi", {})
+
+    assert len(fake.http_requests) == 2
+    assert fake.commands("message.dispatch") == []
+    if failure.startswith("ws-"):
+        assert type(excinfo.value) is RuntimeError
+        assert str(excinfo.value) == (
+            f"T3 websocket connection failed: HTTP {failure.removeprefix('ws-')}"
+        )
+        assert fake.ws_rejects == []
+
+
+def test_ws_503_is_retried_without_logging_response(
+    fake: FakeT3, caplog: pytest.LogCaptureFixture
+) -> None:
+    runtime = make_t3_runtime(fake, retry_delays=(0.0,))
+    thread_id = runtime.start("SYS")
+    _inject(fake, ("ws-503",))
+
+    with caplog.at_level(logging.WARNING, logger="agentkit.chat.t3code"):
+        runtime.turn(thread_id, "hi", {})
+
+    assert fake.messages[thread_id][0]["text"] == "SYS\n\nhi"
+    assert "T3 websocket connection failed: HTTP 503" in caplog.text
+    _inject(fake, ("ws-503", "ws-503"))
+    with pytest.raises(RuntimeError) as excinfo:
+        runtime.turn(thread_id, "next", {})
+
+    assert str(excinfo.value) == "T3 websocket connection failed: HTTP 503"
+    for text in (caplog.text, str(excinfo.value)):
+        assert "SECRET" not in text
+
+
+@pytest.mark.parametrize("method", ["start", "turn"])
+def test_retries_stop_when_timeout_cannot_cover_next_delay(
+    fake: FakeT3, method: str
+) -> None:
+    runtime = make_t3_runtime(fake, timeout=1.0, retry_delays=(5.0, 5.0))
+    thread_id = runtime.start("SYS") if method == "turn" else ""
+    _inject(fake, ("ticket-503",))
+    requests_before = len(fake.http_requests)
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        if method == "turn":
+            runtime.turn(thread_id, "hi", {})
+        else:
+            runtime.start("SYS")
+
+    assert time.monotonic() - started < 1.0
+    assert len(fake.http_requests) == requests_before + 1
+
+
+def test_turn_does_not_retry_defect(fake: FakeT3) -> None:
+    runtime = make_t3_runtime(fake)
+    thread_id = runtime.start("SYS")
+    fake.actions[PROJECTION_TAG] = ["defect"]
+
+    with pytest.raises(RuntimeError, match="boom"):
+        runtime.turn(thread_id, "hi", {})
+
+    assert [tag for tag, _ in fake.requests] == [DISPATCH_TAG, PROJECTION_TAG]
+
+
+def test_exhausted_retries_raise_and_keep_pending_prompt(fake: FakeT3) -> None:
+    runtime = make_t3_runtime(fake, retry_delays=(0.0, 0.0))
+    thread_id = runtime.start("SYS")
+    fake.actions[PROJECTION_TAG] = ["drop"] * 3
+
+    with pytest.raises(RuntimeError) as excinfo:
+        runtime.turn(thread_id, "hi", {})
+
+    assert not isinstance(excinfo.value, SessionInvalidError)
+    assert [tag for tag, _ in fake.requests] == [DISPATCH_TAG] + [PROJECTION_TAG] * 3
+    runtime.turn(thread_id, "hi", {})
+    assert [item["text"] for item in fake.commands("message.dispatch")] == ["SYS\n\nhi"]
+
+
+@pytest.mark.parametrize("mode", ["rpc-peer-1009", "rpc-client-1009", "connect-1009"])
+def test_runtime_ws_1009_fails_fast_without_retry_or_reason_leak(
+    fake: FakeT3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    import websockets.sync.client as ws_client
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    runtime = make_t3_runtime(fake, retry_delays=(0.0, 0.0, 0.0))
+    thread_id = runtime.start("SYS")
+    if mode == "rpc-peer-1009":
+        fake.actions[PROJECTION_TAG] = ["close-1009"]
+    elif mode == "rpc-client-1009":
+        monkeypatch.setattr(t3_client_mod, "_WS_MAX_BYTES", 1024)
+        fake.messages[thread_id] = [{"id": "m-1", "text": "x" * 2048}]
+    else:
+
+        def fail_connect(*_args: object, **_kwargs: object) -> Any:
+            raise ConnectionClosedError(Close(1009, "REASON-SECRET"), None)
+
+        monkeypatch.setattr(ws_client, "connect", fail_connect)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="agentkit.chat.t3code"),
+        pytest.raises(RuntimeError, match="1009") as excinfo,
+    ):
+        runtime.turn(thread_id, "hi", {})
+
+    assert not isinstance(excinfo.value, SessionInvalidError)
+    assert excinfo.value.__cause__ is None
+    assert len(fake.http_requests) == 2
+    assert "REASON-SECRET" not in "".join(traceback.format_exception(excinfo.value))
+    own_logs = "\n".join(
+        r.message for r in caplog.records if r.name == "agentkit.chat.t3code"
+    )
+    assert "REASON-SECRET" not in own_logs
+
+
+def test_core_import_stays_free_of_t3_and_websockets() -> None:
+    code = (
+        "import sys, agentkit-chat\n"
+        "print(sorted(m for m in ('websockets', 'agentkit.chat.t3code') if m in sys.modules))\n"
+        "import agentkit.chat.t3code\n"
+        "print('websockets' in sys.modules)\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = SRC_DIR
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=True,
+    )
+    assert result.stdout == "[]\nFalse\n"

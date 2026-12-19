@@ -1,0 +1,17 @@
+[package]
+name = "agentkit-helper-hook"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "agentkit_helper_hook"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agentkit-helper-hook"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }

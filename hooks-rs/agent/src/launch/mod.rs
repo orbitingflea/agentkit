@@ -1,0 +1,384 @@
+mod argv;
+mod process;
+mod t3_state;
+
+use crate::shapes::{
+    canonicalize_base_dir, encode_t3_inbox_target, js_trim, or_logged, path_basename, string_or,
+    Agent, AgentLaunch, JsonObject, RunnerPaths,
+};
+use argv::{is_acp, is_headless};
+use process::agent_process;
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub use argv::{
+    is_agent_process, is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name,
+};
+pub use process::{
+    agent_process_with_skip, has_direct_t3_server_ancestor, parse_linux_cmdline,
+    parse_linux_stat_ppid, parse_macos_procargs2, parse_ps_output, read_process, ProcessEntry,
+    MAX_ANCESTORS,
+};
+pub use t3_state::{
+    read_codex_t3_thread, started_by_scheduled_fresh_run, t3_state_file, t3_state_files,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub launch: AgentLaunch,
+    pub t3_thread_id: Option<String>,
+    pub t3_base_dir: Option<String>,
+}
+
+impl Launch {
+    pub fn t3_main(&self) -> Option<(&str, &str)> {
+        if matches!(self.launch, AgentLaunch::T3Thread | AgentLaunch::T3Delegate) {
+            if let (Some(tid), Some(base_dir)) =
+                (self.t3_thread_id.as_deref(), self.t3_base_dir.as_deref())
+            {
+                return Some((base_dir, tid));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxRoute {
+    None,
+    Session,
+    T3 {
+        base_dir: String,
+        thread_id: String,
+        token: Option<String>,
+    },
+}
+
+pub struct LaunchContext<'a> {
+    agent: Agent,
+    raw: &'a JsonObject,
+    paths: &'a RunnerPaths,
+    skip_parent: bool,
+    launch: Option<Launch>,
+    scheduled_fresh: Option<bool>,
+    inbox_route: Option<InboxRoute>,
+}
+
+impl<'a> LaunchContext<'a> {
+    pub fn new(
+        agent: Agent,
+        raw: &'a JsonObject,
+        paths: &'a RunnerPaths,
+        skip_parent: bool,
+    ) -> Self {
+        Self {
+            agent,
+            raw,
+            paths,
+            skip_parent,
+            launch: None,
+            scheduled_fresh: None,
+            inbox_route: None,
+        }
+    }
+
+    pub fn with_launch(
+        agent: Agent,
+        raw: &'a JsonObject,
+        paths: &'a RunnerPaths,
+        launch: Launch,
+    ) -> Self {
+        Self {
+            agent,
+            raw,
+            paths,
+            skip_parent: false,
+            launch: Some(launch),
+            scheduled_fresh: None,
+            inbox_route: None,
+        }
+    }
+
+    pub fn is_detected(&self) -> bool {
+        self.launch.is_some()
+    }
+
+    pub fn launch(&mut self, session_id: &str) -> &Launch {
+        self.launch.get_or_insert_with(|| {
+            detect_launch_with_skip(self.agent, self.raw, session_id, self.skip_parent)
+        })
+    }
+
+    fn is_scheduled_fresh(&mut self, session_id: &str) -> bool {
+        let t3 = self
+            .launch(session_id)
+            .t3_main()
+            .map(|(b, t)| (b.to_string(), t.to_string()));
+        let Some((base_dir, thread_id)) = t3 else {
+            return false;
+        };
+        *self
+            .scheduled_fresh
+            .get_or_insert_with(|| started_by_scheduled_fresh_run(&base_dir, &thread_id))
+    }
+
+    pub fn allows_session_start_sweep(&mut self, session_id: &str) -> bool {
+        if self.launch(session_id).launch == AgentLaunch::Subagent {
+            return false;
+        }
+        !self.is_scheduled_fresh(session_id)
+    }
+
+    pub fn inbox_route(&mut self, session_id: &str) -> &InboxRoute {
+        if self.inbox_route.is_none() {
+            let route = self.resolve_inbox_route(session_id);
+            self.inbox_route = Some(route);
+        }
+        self.inbox_route.as_ref().unwrap()
+    }
+
+    fn resolve_inbox_route(&mut self, session_id: &str) -> InboxRoute {
+        let launch = self.launch(session_id).clone();
+        if launch.launch == AgentLaunch::Subagent {
+            return InboxRoute::None;
+        }
+        let Some((base_dir, thread_id)) = launch.t3_main() else {
+            return InboxRoute::Session;
+        };
+        let is_fresh = *self
+            .scheduled_fresh
+            .get_or_insert_with(|| started_by_scheduled_fresh_run(base_dir, thread_id));
+        if is_fresh {
+            return InboxRoute::Session;
+        }
+        let mut rec = JsonObject::new();
+        rec.insert(
+            "agent".to_string(),
+            Value::String(self.agent.as_str().to_string()),
+        );
+        if !session_id.is_empty() {
+            rec.insert(
+                "session_id".to_string(),
+                Value::String(session_id.to_string()),
+            );
+        }
+        let token = or_logged(
+            self.paths,
+            rec,
+            "inbox target",
+            || encode_t3_inbox_target(base_dir, thread_id).map(Some),
+            None,
+        );
+        InboxRoute::T3 {
+            base_dir: base_dir.to_string(),
+            thread_id: thread_id.to_string(),
+            token,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchFacts<'a> {
+    pub agent: Agent,
+    pub raw: &'a JsonObject,
+    pub session_id: &'a str,
+    pub env: &'a HashMap<String, String>,
+    pub agent_argv: Option<Vec<String>>,
+    pub parent_argv: Option<Vec<String>>,
+    pub t3_server_verified: bool,
+    pub canonical_base_dir: Option<String>,
+}
+
+const DELEGATED_THREAD_PREFIX: &str = "thread:delegated-task:";
+
+fn non_empty_value(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+/// Parses `^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([^_]+)(?:_[^_]+)?\.jsonl(?:\.zst)?$`.
+fn codex_rollout_session_id(filename: &str) -> Option<&str> {
+    let body = filename
+        .strip_suffix(".jsonl.zst")
+        .or_else(|| filename.strip_suffix(".jsonl"))?;
+    let rest = body.strip_prefix("rollout-")?;
+    let bytes = rest.as_bytes();
+    // YYYY-MM-DDTHH-MM-SS- (20 bytes)
+    if bytes.len() <= 20 {
+        return None;
+    }
+    let is_digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    if !is_digits(0..4)
+        || bytes[4] != b'-'
+        || !is_digits(5..7)
+        || bytes[7] != b'-'
+        || !is_digits(8..10)
+        || bytes[10] != b'T'
+        || !is_digits(11..13)
+        || bytes[13] != b'-'
+        || !is_digits(14..16)
+        || bytes[16] != b'-'
+        || !is_digits(17..19)
+        || bytes[19] != b'-'
+    {
+        return None;
+    }
+    let tail = &rest[20..];
+    if tail.is_empty() {
+        return None;
+    }
+    match tail.find('_') {
+        None => Some(tail),
+        Some(0) => None,
+        Some(idx) => {
+            let suffix = &tail[idx + 1..];
+            if suffix.is_empty() || suffix.contains('_') {
+                None
+            } else {
+                Some(&tail[..idx])
+            }
+        }
+    }
+}
+
+pub fn is_native_subagent(agent: Agent, raw: &JsonObject, session_id: &str) -> bool {
+    match agent {
+        Agent::Agy => non_empty_value(raw.get("parentConversationId")),
+        Agent::Claude => non_empty_value(raw.get("agent_id")),
+        Agent::Codex => {
+            if non_empty_value(raw.get("agent_id")) || non_empty_value(raw.get("agent_type")) {
+                return true;
+            }
+            let tp = string_or(raw.get("transcript_path"), "");
+            let base = path_basename(tp);
+            codex_rollout_session_id(base).is_some_and(|id| id != session_id)
+        }
+    }
+}
+
+pub fn classify_launch<F>(facts: &LaunchFacts<'_>, mut resolve_codex_thread: F) -> Launch
+where
+    F: FnMut(&str, &str) -> Option<String>,
+{
+    let subagent = is_native_subagent(facts.agent, facts.raw, facts.session_id);
+    let automated = facts.env.get("AGENTKIT_AUTOMATED").map(String::as_str) == Some("1");
+    let raw_base_dir = facts
+        .env
+        .get("T3CODE_BASE_DIR")
+        .map(|s| js_trim(s))
+        .filter(|s| !s.is_empty());
+    let env_thread_id = facts
+        .env
+        .get("T3CODE_THREAD_ID")
+        .map(|s| js_trim(s))
+        .filter(|s| !s.is_empty());
+
+    let eligible_t3 = !automated
+        && raw_base_dir.is_some()
+        && facts
+            .agent_argv
+            .as_deref()
+            .is_some_and(|argv| is_t3_managed_argv(facts.agent, argv))
+        && facts.t3_server_verified;
+
+    if eligible_t3 {
+        let base_dir = facts
+            .canonical_base_dir
+            .clone()
+            .unwrap_or_else(|| canonicalize_base_dir(raw_base_dir.unwrap_or("")));
+        let thread_id = if facts.agent == Agent::Codex {
+            if !facts.session_id.is_empty() {
+                resolve_codex_thread(&base_dir, facts.session_id)
+            } else {
+                None
+            }
+        } else {
+            env_thread_id.map(ToString::to_string)
+        };
+        if let Some(tid) = thread_id {
+            let launch = if subagent {
+                AgentLaunch::Subagent
+            } else if tid.starts_with(DELEGATED_THREAD_PREFIX) {
+                AgentLaunch::T3Delegate
+            } else {
+                AgentLaunch::T3Thread
+            };
+            return Launch {
+                launch,
+                t3_thread_id: Some(tid),
+                t3_base_dir: Some(base_dir),
+            };
+        }
+    }
+
+    if subagent {
+        return Launch {
+            launch: AgentLaunch::Subagent,
+            t3_thread_id: None,
+            t3_base_dir: None,
+        };
+    }
+    if let Some(argv) = facts.agent_argv.as_deref() {
+        let parent = facts.parent_argv.as_deref().unwrap_or(&[]);
+        if is_acp(facts.agent, argv, parent) {
+            return Launch {
+                launch: AgentLaunch::Acp,
+                t3_thread_id: None,
+                t3_base_dir: None,
+            };
+        }
+        if is_headless(facts.agent, argv) {
+            return Launch {
+                launch: AgentLaunch::HeadlessCli,
+                t3_thread_id: None,
+                t3_base_dir: None,
+            };
+        }
+    }
+    Launch {
+        launch: AgentLaunch::InteractiveCli,
+        t3_thread_id: None,
+        t3_base_dir: None,
+    }
+}
+
+pub fn detect_launch_with_skip(
+    agent: Agent,
+    raw: &JsonObject,
+    session_id: &str,
+    skip_parent: bool,
+) -> Launch {
+    let found = agent_process(agent, skip_parent);
+    let env: HashMap<String, String> = std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let raw_base_dir = env
+        .get("T3CODE_BASE_DIR")
+        .map(|s| js_trim(s))
+        .filter(|s| !s.is_empty());
+    let canonical_base_dir = raw_base_dir.map(canonicalize_base_dir);
+    let t3_server_verified = found.as_ref().is_some_and(|(agent_proc, _)| {
+        raw_base_dir.is_some()
+            && is_t3_managed_argv(agent, &agent_proc.argv)
+            && has_direct_t3_server_ancestor(agent_proc.ppid, agent, &agent_proc.argv, read_process)
+    });
+    let (agent_argv, parent_argv) = match found {
+        Some((a, p)) => (Some(a.argv), p.map(|e| e.argv)),
+        None => (None, None),
+    };
+    let facts = LaunchFacts {
+        agent,
+        raw,
+        session_id,
+        env: &env,
+        agent_argv,
+        parent_argv,
+        t3_server_verified,
+        canonical_base_dir,
+    };
+    classify_launch(&facts, read_codex_t3_thread)
+}

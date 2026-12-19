@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "description": "Shared Python/Rust due() cadence parity vectors.",
+  "vectors": [
+    {
+      "id": "launch_mismatch",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0 }]
+      },
+      "event": { "event": "Stop", "launch": "claude-cli" },
+      "mark": { "ran_at": 0.0, "size_bytes": 0 },
+      "transcript_size": 1000,
+      "expected": false
+    },
+    {
+      "id": "missing_launch_in_event",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0 }]
+      },
+      "event": { "event": "Stop" },
+      "mark": { "ran_at": 0.0, "size_bytes": 0 },
+      "transcript_size": 1000,
+      "expected": false
+    },
+    {
+      "id": "missing_launches_in_cfg",
+      "now": 200.0,
+      "helper_cfg": {
+        "when": [{ "events": ["Stop"], "every_s": 0 }]
+      },
+      "event": { "event": "Stop", "launch": "t3-thread" },
+      "mark": { "ran_at": 0.0, "size_bytes": 0 },
+      "transcript_size": 1000,
+      "expected": false
+    },
+    {
+      "id": "event_mismatch",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 0.0, "size_bytes": 0 },
+      "transcript_size": 1000,
+      "expected": false
+    },
+    {
+      "id": "elapsed_and_growth_exact_boundary",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 50, "growth_bytes": 500 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 1000 },
+      "transcript_size": 1500,
+      "expected": true
+    },
+    {
+      "id": "elapsed_below_every_s",
+      "now": 199.9,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 50, "growth_bytes": 500 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 1000 },
+      "transcript_size": 2000,
+      "expected": false
+    },
+    {
+      "id": "growth_below_growth_bytes",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 50, "growth_bytes": 500 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 1000 },
+      "transcript_size": 1499,
+      "expected": false
+    },
+    {
+      "id": "float_growth_bytes_below",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 10, "growth_bytes": 500.5 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 2000 },
+      "transcript_size": 2500,
+      "expected": false
+    },
+    {
+      "id": "float_growth_bytes_above",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 10, "growth_bytes": 500.5 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 2000 },
+      "transcript_size": 2501,
+      "expected": true
+    },
+    {
+      "id": "shrunk_transcript_positive_growth_bytes",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 10, "growth_bytes": 500 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 2000 },
+      "transcript_size": 100,
+      "expected": false
+    },
+    {
+      "id": "shrunk_transcript_zero_growth_bytes",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0, "growth_bytes": 0 }]
+      },
+      "event": { "event": "Stop", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 2000 },
+      "transcript_size": 100,
+      "expected": true
+    },
+    {
+      "id": "negative_growth_bytes_satisfied_on_shrink",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0, "growth_bytes": -5 }]
+      },
+      "event": { "event": "Stop", "launch": "t3-thread" },
+      "mark": { "ran_at": 150.0, "size_bytes": 2000 },
+      "transcript_size": 100,
+      "expected": true
+    },
+    {
+      "id": "bool_growth_bytes_true_below",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": true }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 100.0, "size_bytes": 500 },
+      "transcript_size": 500,
+      "expected": false
+    },
+    {
+      "id": "bool_growth_bytes_true_met",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": true }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 100.0, "size_bytes": 500 },
+      "transcript_size": 501,
+      "expected": true
+    },
+    {
+      "id": "bool_growth_bytes_false_shrunk",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": false }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 100.0, "size_bytes": 500 },
+      "transcript_size": 400,
+      "expected": true
+    },
+    {
+      "id": "bool_every_s_true_below",
+      "now": 100.5,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": true }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 100.0, "size_bytes": 500 },
+      "transcript_size": 500,
+      "expected": false
+    },
+    {
+      "id": "bool_every_s_true_met",
+      "now": 101.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": true }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 100.0, "size_bytes": 500 },
+      "transcript_size": 500,
+      "expected": true
+    },
+    {
+      "id": "multi_rule_second_rule_matches",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [
+          { "events": ["PostTool"], "every_s": 10, "growth_bytes": 5000 },
+          { "events": ["PostTool"], "every_s": 60 }
+        ]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 130.0, "size_bytes": 1000 },
+      "transcript_size": 1010,
+      "expected": true
+    },
+    {
+      "id": "multi_rule_none_matches",
+      "now": 180.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [
+          { "events": ["PostTool"], "every_s": 10, "growth_bytes": 5000 },
+          { "events": ["PostTool"], "every_s": 60 }
+        ]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": { "ran_at": 130.0, "size_bytes": 1000 },
+      "transcript_size": 1010,
+      "expected": false
+    },
+    {
+      "id": "default_mark_first_run",
+      "now": 10.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["PostTool"], "every_s": 10, "growth_bytes": 100 }]
+      },
+      "event": { "event": "PostTool", "launch": "t3-thread" },
+      "mark": {},
+      "transcript_size": 100,
+      "expected": true
+    },
+    {
+      "id": "negative_elapsed_not_due_when_every_s_zero",
+      "now": 200.0,
+      "helper_cfg": {
+        "launches": ["t3-thread"],
+        "when": [{ "events": ["Stop"], "every_s": 0 }]
+      },
+      "event": { "event": "Stop", "launch": "t3-thread" },
+      "mark": { "ran_at": 250.0, "size_bytes": 0 },
+      "transcript_size": 100,
+      "expected": false
+    }
+  ]
+}

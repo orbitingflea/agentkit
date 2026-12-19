@@ -1,0 +1,309 @@
+"""Tests for v3 anchored source resolution, receipts, v3 host.toml config, and v3 CLI views."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from agentkit.memory import (
+    RECEIPT_LOG_ENV_VAR,
+    ConfigError,
+    Pool,
+    RedirectEntry,
+    append_item,
+    file_header_hash8,
+    format_channel,
+    format_redirects,
+    init_v3_pool,
+    load_host_config,
+    load_host_paths,
+    load_receipts,
+    mint_repo_source,
+    mint_session_source,
+    parse_source_ref,
+    resolve_source,
+)
+from agentkit.memory._cli import main as cli_main
+
+
+def test_anchored_source_resolution_ambiguity_guard_and_receipts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roots_dir = tmp_path / "transcripts"
+    roots_dir.mkdir()
+    tr1 = roots_dir / "sess-abc.jsonl"
+    tr1.write_text(
+        '{"role":"user","text":"header line"}\n'
+        '{"role":"assistant","text":"exact verified rule line"}\n'
+        '{"role":"assistant","text":"tail"}\n',
+        encoding="utf-8",
+    )
+    h8 = file_header_hash8(tr1)
+    excerpt = '{"role":"assistant","text":"exact verified rule line"}'
+    ref = mint_session_source("sess-abc", h8, 2, 2, excerpt)
+    parsed = parse_source_ref(ref)
+    assert (
+        parsed.kind == "session" and parsed.file_hash8 == h8 and parsed.line_start == 2
+    )
+
+    ok_res = resolve_source(ref, transcript_roots=[roots_dir])
+    assert ok_res.verified and excerpt in ok_res.excerpt
+
+    # Legacy source is parsed but NEVER verifiable.
+    leg_res = resolve_source(
+        "legacy:session:2026-11-27#1", transcript_roots=[roots_dir]
+    )
+    assert not leg_res.verified and leg_res.reason == "legacy_unverifiable"
+
+    # Ambiguity guard: two files sharing the same 4096-byte header hash with different line 2.
+    tr2 = roots_dir / "sess-abc-diverged.jsonl"
+    pad_header = "X" * 4096 + "\n"
+    tr1.write_text(pad_header + "alpha verified line\n", encoding="utf-8")
+    tr2.write_text(pad_header + "beta diverged line\n", encoding="utf-8")
+    h8_pad = file_header_hash8(tr1)
+    assert file_header_hash8(tr2) == h8_pad
+    ref_ambig = mint_session_source("sess-abc", h8_pad, 2, 2, "alpha verified line")
+    ambig_res = resolve_source(ref_ambig, transcript_roots=[roots_dir])
+    assert not ambig_res.verified and ambig_res.reason == "ambiguous_source"
+
+    # Removing diverged copy restores clean verification + CLI receipt issuance.
+    tr2.unlink()
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    receipt_log = tmp_path / "receipts.jsonl"
+    init_v3_pool(synced, Pool.SYNCED)
+    item_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        host_tag="a1",
+        keywords="src, test",
+        summary="Anchored source rule.",
+        sources=[ref_ambig],
+        body="Anchored body.",
+        as_of="2026-12-13",
+        auto_commit=False,
+    )
+    monkeypatch.setenv(RECEIPT_LOG_ENV_VAR, str(receipt_log))
+    rc = cli_main(
+        [
+            "source",
+            "show",
+            item_id,
+            "--synced",
+            str(synced),
+            "--state-dir",
+            str(state),
+            "--transcript-root",
+            str(roots_dir),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["sources"][0]["verified"] is True
+    receipts = load_receipts(receipt_log)
+    assert len(receipts) == 1 and receipts[0].item_id == item_id
+
+
+def test_v3_host_toml_config_validation(tmp_path: Path) -> None:
+    synced = tmp_path / "synced"
+    local = tmp_path / "local"
+    cfg_path = tmp_path / "host.toml"
+    cfg_path.write_text(
+        f"""
+[host]
+id = "primary-host"
+tag = "a1"
+
+[paths]
+synced = "{synced}"
+local = "{local}"
+state_dir = "{tmp_path / 'state'}"
+
+[profiles.extractor]
+runner = "claude"
+model = "claude-haiku"
+effort = "low"
+
+[profiles.compactor]
+runner = "agy"
+model = "gemini-4"
+effort = "high"
+
+[profiles.write_lint]
+runner = "codex"
+model = "mini"
+effort = "low"
+
+[extractor]
+profile = "extractor"
+launches = ["interactive-cli", "acp", "t3-thread"]
+delta_tokens_threshold = 30000
+idle_fallback_seconds = 600
+chunk_step_tokens = 30000
+chunk_overlap_tokens = 10000
+timeout_seconds = 300
+max_concurrency = 4
+
+[write_lint]
+enabled = true
+model_enabled = true
+profile = "write_lint"
+timeout_seconds = 15
+
+[compactor]
+enabled = true
+profile = "compactor"
+timeout_seconds = 1200
+buffer_high = 20
+buffer_max_age_hours = 6
+buffer_batch_size = 30
+drawer_soft_min = 10
+drawer_soft_max = 100
+patrol_interval_hours = 4
+min_gap_minutes = 10
+
+[sources]
+transcript_roots = ["{tmp_path / 'tr'}"]
+""",
+        encoding="utf-8",
+    )
+    cfg = load_host_config(cfg_path)
+    assert cfg.host.id == "primary-host" and cfg.host.tag == "a1"
+    assert cfg.extractor.delta_tokens_threshold == 30_000
+    assert cfg.extractor.chunk_step_tokens == 30_000
+    assert cfg.extractor.chunk_overlap_tokens == 10_000
+    assert cfg.write_lint.model_enabled and cfg.write_lint.profile is not None
+    assert cfg.compactor.drawer_soft_max == 100
+    assert cfg.paths.sources.transcript_roots == ((tmp_path / "tr").resolve(),)
+
+    hp = load_host_paths(cfg_path)
+    assert hp.layout == cfg.paths.layout and hp.sources == cfg.paths.sources
+
+    # Legacy [organizer] section is rejected cleanly.
+    bad_cfg = tmp_path / "legacy.toml"
+    bad_cfg.write_text('[organizer]\nprofile = "x"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="unknown key"):
+        load_host_paths(bad_cfg)
+
+    # Numeric-only host.tag rejected.
+    bad_tag = tmp_path / "bad_tag.toml"
+    bad_tag.write_text('[host]\nid = "h"\ntag = "12"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="host.tag"):
+        load_host_paths(bad_tag)
+
+
+def test_v3_cli_list_views_and_read_redirect(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    code = tmp_path / "code"
+    (code / "a.txt").parent.mkdir(parents=True, exist_ok=True)
+    (code / "a.txt").write_text("line1\n", encoding="utf-8")
+    src = mint_repo_source("a.txt", 1, 1, "line1")
+
+    id1, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        host_tag="a1",
+        keywords="k1",
+        summary="Filed global item.",
+        sources=[src],
+        body="Body 1.",
+        as_of="2026-12-13",
+        auto_commit=False,
+    )
+    id2, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        host_tag="a1",
+        keywords="k2",
+        summary="Buffered item.",
+        sources=[src],
+        body="Body 2.",
+        as_of="2026-12-13",
+        auto_commit=False,
+    )
+    (synced / "v3" / "channels" / "global.md").write_text(
+        format_channel("global", "Global rules.", "always", "2026-12-13", [id1]),
+        encoding="utf-8",
+    )
+
+    # Default L0 desktop
+    assert cli_main(["list", "--synced", str(synced), "--state-dir", str(state)]) == 0
+    out_default = capsys.readouterr().out
+    assert (
+        "L0 buffer (1):" in out_default
+        and id2 in out_default
+        and "global (always, 1):" in out_default
+    )
+
+    # --buffer
+    assert (
+        cli_main(
+            ["list", "--buffer", "--synced", str(synced), "--state-dir", str(state)]
+        )
+        == 0
+    )
+    out_buf = capsys.readouterr().out
+    assert id2 in out_buf and id1 not in out_buf
+
+    # --channel global
+    assert (
+        cli_main(
+            [
+                "list",
+                "--channel",
+                "global",
+                "--synced",
+                str(synced),
+                "--state-dir",
+                str(state),
+            ]
+        )
+        == 0
+    )
+    out_ch = capsys.readouterr().out
+    assert id1 in out_ch and id2 not in out_ch
+
+    # --tree
+    assert (
+        cli_main(["list", "--tree", "--synced", str(synced), "--state-dir", str(state)])
+        == 0
+    )
+    out_tree = capsys.readouterr().out
+    assert id1 in out_tree and id2 in out_tree
+
+    # Redirected read reports target cleanly
+    old_id = "s-03k9ma1zzzz"
+    (synced / "v3" / "redirects.tsv").write_text(
+        format_redirects(
+            [RedirectEntry(old_id=old_id, new_ids=(id1,), date="2026-12-13")]
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        cli_main(
+            [
+                "read",
+                old_id,
+                "--synced",
+                str(synced),
+                "--state-dir",
+                str(state),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    redir_json = json.loads(capsys.readouterr().out)
+    assert redir_json["state"] == "redirected"
+    assert redir_json["redirected_to"] == [id1]

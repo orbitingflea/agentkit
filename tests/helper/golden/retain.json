@@ -1,0 +1,145 @@
+{
+  "scenario": "retain",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [],
+      "queue": [
+        "0001.json"
+      ],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_RETAIN\n\nids=['e1']",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {
+          "0001.json": 1700000000.0
+        },
+        "mark": {},
+        "posted": {},
+        "retry_at": 1700000060.0,
+        "talk": null
+      },
+      "step": "turn_error_retains_with_backoff",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-retain",
+          "status": "error",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [],
+      "queue": [
+        "0001.json"
+      ],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {
+          "0001.json": 1700000000.0
+        },
+        "mark": {},
+        "posted": {},
+        "retry_at": 1700000060.0,
+        "talk": null
+      },
+      "step": "backoff_blocks_early_retry",
+      "telemetry": []
+    },
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-retain",
+            "-"
+          ],
+          "text": "recovered"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_RETAIN\n\nids=['e1']",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "line": 0,
+          "ran_at": 1700000065.0,
+          "size_bytes": 0
+        },
+        "posted": {
+          "watch:r": 1700000065.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000065.0,
+          "context_tokens": 80,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "ret-1",
+          "turns": 1
+        }
+      },
+      "step": "retry_after_backoff_commits",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-retain",
+          "status": "ok",
+          "ts": 1700000065.0
+        }
+      ]
+    }
+  ]
+}

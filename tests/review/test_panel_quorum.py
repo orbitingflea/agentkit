@@ -1,0 +1,236 @@
+"""Tests for [panel] seat quorum (min_*) and ordered fallback dedupers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentkit.review import ConfigError
+from agentkit.review._cli import EXIT_OK, EXIT_PARTIAL, main
+from agentkit.review._config import load_host_config
+
+
+def _host(tmp_path: Path, panel_lines: str, runner_src: str = "") -> Path:
+    plug = tmp_path / "plug.py"
+    plug.write_text(
+        runner_src or "def call(req):\n    raise AssertionError\n", encoding="utf-8"
+    )
+    host = tmp_path / "host.toml"
+    host.write_text(
+        'runs_database = false\ncalls_database = false\npass_reminder = "host pass"\n'
+        'fail_reminder = "host fail"\n[retries]\nwaits_seconds = []\n'
+        f'[runners.p]\nfile = "{plug}"\nfunc = "call"\n'
+        + "".join(f'[profiles.{n}]\nrunner = "p"\nmodel = "m"\n' for n in "abc")
+        + "[panel]\n"
+        + panel_lines,
+        encoding="utf-8",
+    )
+    return host
+
+
+@pytest.mark.parametrize(
+    ("panel_lines", "dedupers", "mins"),
+    [
+        pytest.param('dedupers = ["b", "a"]\n', ("b", "a"), (None,) * 3, id="list"),
+        pytest.param('deduper = "c"\n', ("c",), (None,) * 3, id="single"),
+        pytest.param("", (), (None,) * 3, id="none"),
+        pytest.param(
+            'finders = ["a", "b", "c"]\nvoters = ["a", "b"]\nclassifiers = ["a"]\n'
+            "min_finders = 2\nmin_voters = 2\nmin_classifiers = 1\n",
+            (),
+            (2, 2, 1),
+            id="mins",
+        ),
+    ],
+)
+def test_panel_dedupers_and_min_counts_load(
+    tmp_path: Path,
+    panel_lines: str,
+    dedupers: tuple[str, ...],
+    mins: tuple[int | None, ...],
+) -> None:
+    panel = load_host_config(_host(tmp_path, panel_lines)).panel
+    assert tuple(s.name for s in panel.dedupers) == dedupers
+    assert (panel.min_finders, panel.min_voters, panel.min_classifiers) == mins
+
+
+@pytest.mark.parametrize(
+    ("panel_lines", "match"),
+    [
+        ("dedupers = []\n", r"panel\.dedupers"),
+        ('dedupers = ["a", "zz"]\n', r"panel\.dedupers\[1\]: unknown profile"),
+        ('dedupers = "a"\n', r"panel\.dedupers"),
+        ('deduper = "a"\ndedupers = ["b"]\n', "either deduper or dedupers"),
+        *(
+            (f'{seats} = ["a", "b"]\nmin_{seats} = {bad}\n', rf"panel\.min_{seats}")
+            for seats in ("finders", "voters", "classifiers")
+            for bad in ("0", "-1", "true", "1.5", '"2"', "3")
+        ),
+        *(
+            (f"min_{seats} = 1\n", rf"panel\.min_{seats}: 1 exceeds the 0")
+            for seats in ("finders", "voters", "classifiers")
+        ),
+    ],
+)
+def test_panel_dedupers_and_min_counts_reject_bad_values(
+    tmp_path: Path, panel_lines: str, match: str
+) -> None:
+    with pytest.raises(ConfigError, match=match):
+        load_host_config(_host(tmp_path, panel_lines))
+
+
+_REVIEW_RUNNER = """import json
+from agentkit.review import SeatResult
+FAIL = {fail!r}
+ISSUES = {issues!r}
+def call(req):
+    p = req.prompt
+    if "Report only problems" in p:
+        stage = "find"
+    elif "Group duplicate findings" in p:
+        stage = "dedupe"
+    else:
+        stage = "vote"
+    if req.seat.name in FAIL.get(stage, ""):
+        return SeatResult(error_kind="cli_exit_nonzero", error_message="boom")
+    if stage == "find":
+        issue = {{"location": "hello.py:1", "problem": "x changed"}}
+        return SeatResult(reply=json.dumps({{"issues": [issue] if ISSUES else []}}))
+    if stage == "dedupe":
+        drop = [i for i in ("I02", "I03") if f'"{{i}}"' in p]
+        return SeatResult(reply=json.dumps({{"duplicates": [{{"keep": "I01", "drop": drop}}]}}))
+    ids = [i for i in ("I01", "I02", "I03") if f'"{{i}}"' in p]
+    votes = [{{"id": i, "verdict": "nit", "reason": "r"}} for i in ids]
+    return SeatResult(reply=json.dumps({{"votes": votes}}))
+"""
+
+_FULL_PANEL = 'finders = ["a", "b", "c"]\nvoters = ["a", "b", "c"]\n'
+_QUORUM = _FULL_PANEL + 'min_finders = 2\nmin_voters = 2\ndedupers = ["a", "b"]\n'
+
+
+def _review_cli(
+    tmp_path: Path,
+    git_repo: Any,
+    capsys: pytest.CaptureFixture[str],
+    panel_lines: str,
+    fail: dict[str, str],
+    issues: bool = True,
+) -> tuple[int, dict[str, object]]:
+    src = _REVIEW_RUNNER.format(fail=fail, issues=issues)
+    host = _host(tmp_path, panel_lines, src)
+    repo = git_repo.seed_sample()
+    capsys.readouterr()
+    rc = main(
+        [
+            "code-review",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--head",
+            "feat",
+            "--host",
+            str(host),
+        ]
+    )
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def _failed(out: dict[str, object]) -> list[tuple[object, object]]:
+    sf = out["step_failures"]
+    assert isinstance(sf, list)
+    return sorted((f["stage"], f["seat"]) for f in sf)
+
+
+def test_quorum_met_despite_one_seat_failing_every_stage(
+    tmp_path: Path, git_repo: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, out = _review_cli(
+        tmp_path, git_repo, capsys, _QUORUM, {"find": "a", "dedupe": "a", "vote": "a"}
+    )
+    assert (rc, out["status"]) == (EXIT_OK, "ok")
+    findings = out["findings"]
+    assert isinstance(findings, list) and len(findings) == 1
+    assert findings[0]["duplicates"] == ["I02"]
+    assert sorted(v["seat"] for v in findings[0]["votes"]) == ["b", "c"]
+    assert _failed(out) == [("dedupe", "a"), ("find", "a"), ("vote", "a")]
+    assert out["reminder"] == "host pass"
+
+
+def test_quorum_met_with_zero_findings_emits_pass_reminder(
+    tmp_path: Path, git_repo: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, out = _review_cli(
+        tmp_path, git_repo, capsys, _QUORUM, {"find": "a"}, issues=False
+    )
+    assert (rc, out["status"], out["findings"]) == (EXIT_OK, "ok", [])
+    assert _failed(out) == [("find", "a")]
+    assert out["reminder"] == "host pass"
+
+
+@pytest.mark.parametrize(
+    ("panel_lines", "fail", "issues"),
+    [
+        pytest.param(_QUORUM, {"find": "ab"}, True, id="finders-below-min"),
+        pytest.param(_QUORUM, {"find": "ab"}, False, id="finders-below-min-empty"),
+        pytest.param(_QUORUM, {"vote": "ab"}, True, id="voters-below-min"),
+        pytest.param(_QUORUM, {"dedupe": "ab"}, True, id="all-dedupers-fail"),
+        pytest.param(_FULL_PANEL, {"find": "a"}, True, id="default-min-is-all"),
+        pytest.param(
+            _FULL_PANEL + 'deduper = "a"\n', {"dedupe": "a"}, True, id="one-deduper"
+        ),
+    ],
+)
+def test_quorum_missed_is_partial_without_reminder(
+    tmp_path: Path,
+    git_repo: Any,
+    capsys: pytest.CaptureFixture[str],
+    panel_lines: str,
+    fail: dict[str, str],
+    issues: bool,
+) -> None:
+    rc, out = _review_cli(tmp_path, git_repo, capsys, panel_lines, fail, issues)
+    assert (rc, out["status"]) == (EXIT_PARTIAL, "partial")
+    assert "reminder" not in out
+    assert _failed(out) == sorted((st, s) for st, seats in fail.items() for s in seats)
+
+
+@pytest.mark.parametrize(
+    ("min_line", "failing", "expected_rc", "expected_status"),
+    [
+        pytest.param("min_classifiers = 2\n", "a", EXIT_OK, "ok", id="met"),
+        pytest.param("min_classifiers = 2\n", "ab", EXIT_PARTIAL, "partial", id="miss"),
+        pytest.param("", "a", EXIT_PARTIAL, "partial", id="default-all"),
+    ],
+)
+def test_classify_quorum(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    min_line: str,
+    failing: str,
+    expected_rc: int,
+    expected_status: str,
+) -> None:
+    src = (
+        "from agentkit.review import SeatResult\n"
+        "def call(req):\n"
+        f"    if req.seat.name in {failing!r}:\n"
+        "        return SeatResult(error_kind='model_busy', error_message='down')\n"
+        '    return SeatResult(reply=\'{"choice": "clean", "reason": "fine"}\')\n'
+    )
+    host = _host(tmp_path, 'classifiers = ["a", "b", "c"]\n' + min_line, src)
+    folder = tmp_path / "target"
+    folder.mkdir()
+    (folder / "a.txt").write_text("ok\n", encoding="utf-8")
+    capsys.readouterr()
+    rc = main(["privacy-check", "--path", str(folder), "--host", str(host)])
+    out = json.loads(capsys.readouterr().out)
+    assert (rc, out["status"], out["choice"]) == (
+        expected_rc,
+        expected_status,
+        "clean",
+    )
+    assert sorted(f["seat"] for f in out["step_failures"]) == list(failing)

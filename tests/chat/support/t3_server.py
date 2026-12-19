@@ -1,0 +1,387 @@
+"""In-process fake T3 Code WebSocket/HTTP server and shell stream helpers."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import socket
+import threading
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from websockets.sync.server import ServerConnection, serve
+
+from agentkit.chat import Core, MockRuntime
+from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
+from agentkit.chat.testing import RecordingAdapter
+from support.chat import chat
+
+TICKET_PATH = "/api/auth/websocket-ticket/rpc"
+DISPATCH_TAG = "orchestration.dispatchCommand"
+PROJECTION_TAG = "orchestration.getThreadProjection"
+SHELL_TAG = "orchestration.subscribeShell"
+SHELL_BASE_PAYLOAD: dict[str, Any] = {
+    "requestCompletionMarker": True,
+    "omitIdleSubagents": True,
+    "omitOlderSettled": True,
+    "omitIdleSubagentParents": True,
+}
+SYNCED = {"kind": "synchronized"}
+USAGE_NOTICE = (
+    "This turn hit a usage limit. Send a message to retry once the limit resets."
+)
+AUTH_NOTICE = (
+    "This turn failed due to an authentication or permission error. "
+    "Check T3 Code and send a message to retry."
+)
+FAILED_NOTICE = "This turn failed. Send a message to retry."
+
+
+def rpc_success(value: object) -> dict[str, Any]:
+    return {"_tag": "Success", "value": value}
+
+
+def rpc_failure(error: dict[str, Any]) -> dict[str, Any]:
+    return {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]}
+
+
+def rpc_not_found(thread_id: str) -> dict[str, Any]:
+    return {
+        "_tag": "OrchestrationV2GetThreadProjectionError",
+        "threadId": thread_id,
+        "message": f"Failed to load orchestration V2 thread {thread_id}",
+        "cause": {
+            "name": "ProjectionStoreThreadNotFoundError",
+            "message": f"No orchestration projection exists for thread {thread_id}.",
+        },
+    }
+
+
+class FakeT3:
+    """One-port fake T3 server: POST goes to the ticket route, GET upgrades to RPC."""
+
+    def __init__(self, *, token: str = "secret", ticket: str = "tkt/1+=") -> None:
+        self.token = token
+        self.ticket = ticket
+        self.redirect_to: str | None = None
+        self.hang = False
+        self.ticket_statuses: list[int] = []
+        self.ws_rejects: list[int] = []
+        self.actions: dict[str, list[str]] = {}
+        self.receipts: dict[str, dict[str, Any]] = {}
+        self.threads: dict[str, dict[str, Any]] = {}
+        self.messages: dict[str, list[dict[str, Any]]] = {}
+        self.failures: dict[str, list[dict[str, Any]]] = {}
+        self.http_requests: list[tuple[str, str | None]] = []
+        self.ws_paths: list[str] = []
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.pongs: list[object] = []
+        self.shell: tuple[ServerConnection, str] | None = None
+        self.shell_payloads: list[dict[str, Any]] = []
+        self.acks = 0
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self._stop = threading.Event()
+        self._conns: set[ServerConnection] = set()
+        self._sequence = 0
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener.settimeout(0.1)
+        self.base_url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+        self._ws = serve(self._ws_handler, sock=self._listener)
+        self._http = http.server.HTTPServer(
+            ("127.0.0.1", 0), self._http_handler_class(), bind_and_activate=False
+        )
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._listener.close()
+        self._accept_thread.join(timeout=2.0)
+        assert not self._accept_thread.is_alive()
+        with self.lock:
+            conns = list(self._conns)
+        for ws in conns:
+            ws.close()
+        self._http.server_close()
+
+    def commands(self, command_type: str) -> list[dict[str, Any]]:
+        with self.lock:
+            return [
+                payload
+                for tag, payload in self.requests
+                if tag == DISPATCH_TAG and payload["type"] == command_type
+            ]
+
+    def wait_for(self, predicate: Callable[[], bool]) -> None:
+        with self.cond:
+            assert self.cond.wait_for(predicate, timeout=5.0)
+
+    def shell_send(self, *values: object, ping: bool = False, ack: bool = True) -> None:
+        """Send one Chunk to the live shell subscriber and wait for its Ack."""
+        with self.cond:
+            assert self.shell is not None
+            ws, request_id = self.shell
+            acks = self.acks
+        frames: list[dict[str, Any]] = [{"_tag": "Ping"}] if ping else []
+        frames.append({"_tag": "Chunk", "requestId": request_id, "values": values})
+        ws.send(json.dumps(frames, ensure_ascii=False))
+        if ack:
+            self.wait_for(lambda: self.acks > acks)
+
+    def shell_drop(self, code: int = 1000, reason: str = "") -> None:
+        with self.cond:
+            assert self.shell is not None
+            ws, _ = self.shell
+            self.shell = None
+        ws.close(code, reason)
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, addr = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            conn.settimeout(None)
+            threading.Thread(target=self._route, args=(conn, addr), daemon=True).start()
+
+    def _route(self, conn: socket.socket, addr: Any) -> None:
+        if conn.recv(4, socket.MSG_PEEK) == b"POST":
+            try:
+                self._http.finish_request(conn, addr)
+            finally:
+                self._http.shutdown_request(conn)
+            return
+        with self.lock:
+            reject = self.ws_rejects.pop(0) if self.ws_rejects else None
+        if reject is None:
+            self._ws.handler(conn, addr)
+            return
+        if reject:
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += conn.recv(4096)
+            body = b"BODY-SECRET"
+            conn.sendall(
+                f"HTTP/1.1 {reject} Rejected\r\n"
+                "Set-Cookie: session=COOKIE-SECRET\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n".encode() + body
+            )
+        conn.close()
+
+    def _http_handler_class(self) -> type[http.server.BaseHTTPRequestHandler]:
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                auth = self.headers.get("Authorization")
+                with fake.cond:
+                    fake.http_requests.append((self.path, auth))
+                    status = fake.ticket_statuses.pop(0) if fake.ticket_statuses else 0
+                    fake.cond.notify_all()
+                if status:
+                    self._json(status, {"_tag": "Scripted"})
+                elif fake.redirect_to is not None:
+                    self.send_response(302)
+                    self.send_header("Location", fake.redirect_to + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif not self.path.endswith(TICKET_PATH):
+                    self._json(404, {"_tag": "NotFound"})
+                elif fake.token and auth != f"Bearer {fake.token}":
+                    self._json(401, {"_tag": "EnvironmentAuthorizationError"})
+                else:
+                    self._json(200, {"ticket": fake.ticket, "expiresAt": "2030-01-01"})
+
+            def _json(self, status: int, body: object) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        return Handler
+
+    def _ws_handler(self, ws: ServerConnection) -> None:
+        assert ws.request is not None
+        with self.lock:
+            self._conns.add(ws)
+            self.ws_paths.append(ws.request.path)
+        try:
+            for raw in ws:
+                msg = json.loads(raw)
+                if msg.get("_tag") in ("Ack", "Pong"):
+                    with self.cond:
+                        if msg["_tag"] == "Ack":
+                            self.acks += 1
+                        else:
+                            self.pongs.append(msg)
+                        self.cond.notify_all()
+                    continue
+                if msg.get("_tag") != "Request":
+                    continue
+                with self.lock:
+                    self.requests.append((msg["tag"], msg["payload"]))
+                if msg["tag"] == SHELL_TAG:
+                    with self.cond:
+                        self.shell = (ws, msg["id"])
+                        self.shell_payloads.append(msg["payload"])
+                        self.cond.notify_all()
+                    continue
+                if self.hang:
+                    continue
+                ws.send(json.dumps({"_tag": "Ping"}))
+                pong = json.loads(ws.recv())
+                exit_ = self._exit_for(msg["tag"], msg["payload"])
+                with self.lock:
+                    self.pongs.append(pong)
+                    queued = self.actions.get(msg["tag"])
+                    action = queued.pop(0) if queued else None
+                if action == "drop":
+                    ws.close()
+                    return
+                if action == "close-1009":
+                    ws.close(1009, "REASON-SECRET")
+                    return
+                if action == "defect":
+                    ws.send(json.dumps({"_tag": "Defect", "defect": "boom"}))
+                    continue
+                unrelated = {"_tag": "Chunk", "requestId": "other", "values": [1]}
+                reply = {"_tag": "Exit", "requestId": msg["id"], "exit": exit_}
+                ws.send(json.dumps([unrelated, reply]))
+        finally:
+            with self.lock:
+                self._conns.discard(ws)
+
+    def _exit_for(self, tag: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            queued = self.failures.get(tag)
+            if queued:
+                return rpc_failure(queued.pop(0))
+            if tag == DISPATCH_TAG:
+                receipt = self.receipts.get(payload["commandId"])
+                if receipt is not None:
+                    return receipt
+                if payload["type"] == "thread.create":
+                    self.threads[payload["threadId"]] = {
+                        "id": payload["threadId"],
+                        "deletedAt": None,
+                        "archivedAt": None,
+                    }
+                elif payload["type"] == "message.dispatch":
+                    self.messages.setdefault(payload["threadId"], []).append(
+                        {"id": payload["messageId"], "text": payload["text"]}
+                    )
+                self._sequence += 1
+                receipt = rpc_success({"sequence": self._sequence})
+                self.receipts[payload["commandId"]] = receipt
+                return receipt
+            if tag == PROJECTION_TAG:
+                thread = self.threads.get(payload["threadId"])
+                if thread is None:
+                    return rpc_failure(rpc_not_found(payload["threadId"]))
+                messages = list(self.messages.get(payload["threadId"], []))
+                return rpc_success({"thread": dict(thread), "messages": messages})
+        return rpc_failure({"_tag": "UnknownRpc", "message": tag})
+
+
+def make_t3_runtime(
+    fake: FakeT3,
+    *,
+    token: str = "secret",
+    timeout: float = 5.0,
+    base_path: str = "",
+    system_prompt: str = "",
+    reply_hint: str = "",
+    retry_delays: tuple[float, ...] = (0.0, 0.0, 0.0),
+    tags: tuple[str, ...] = (),
+) -> T3Runtime:
+    """Create a `T3Runtime` pointed at `fake`."""
+    return T3Runtime(
+        base_url=f"{fake.base_url}{base_path}/",
+        project_id="proj-1",
+        provider="codex",
+        model="gpt-5-codex",
+        token=token,
+        model_options={"reasoningEffort": "high", "fastMode": False},
+        timeout=timeout,
+        system_prompt=system_prompt,
+        reply_hint=reply_hint,
+        retry_delays=retry_delays,
+        tags=tags,
+    )
+
+
+def shell_thread(
+    thread_id: str,
+    *,
+    status: str = "failed",
+    run: str = "run-1",
+    project: str = "proj-1",
+    **extra: object,
+) -> dict[str, Any]:
+    return {
+        "id": thread_id,
+        "projectId": project,
+        "status": status,
+        "latestRunId": run,
+        **extra,
+    }
+
+
+def shell_updated(thread: dict[str, Any], sequence: int) -> dict[str, Any]:
+    return {
+        "kind": "thread.updated",
+        "sequence": sequence,
+        "location": "active",
+        "thread": thread,
+    }
+
+
+def shell_snapshot(sequence: int, *threads: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "snapshot",
+        "snapshot": {
+            "schemaVersion": 1,
+            "snapshotSequence": sequence,
+            "threads": list(threads),
+            "archivedThreads": [],
+            "projects": [],
+        },
+    }
+
+
+@contextmanager
+def watching(
+    fake: FakeT3,
+    tmp_path: Path,
+    *,
+    settle_delay: float,
+    adapter: RecordingAdapter | None = None,
+) -> Generator[tuple[Core, RecordingAdapter, T3FailureWatcher]]:
+    """Core threads k1..k3 run in T3 threads sess-1..sess-3."""
+    active = adapter or RecordingAdapter()
+    with chat(tmp_path, active, MockRuntime()) as (core, router):
+        for key in ("k1", "k2", "k3"):
+            router.on_message("p1", key, "hi")
+        with T3FailureWatcher(
+            router,
+            make_t3_runtime(fake),
+            settle_delay=settle_delay,
+            reconnect_delays=(0.0,),
+        ) as watcher:
+            fake.wait_for(lambda: len(fake.shell_payloads) == 1)
+            yield core, active, watcher

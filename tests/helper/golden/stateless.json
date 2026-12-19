@@ -1,0 +1,117 @@
+{
+  "scenario": "stateless",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-stateless",
+            "-"
+          ],
+          "text": "sl-out"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prompt": "seen=0 committed=0\nUser: s1\nUser: s2",
+          "read_files": false,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "system_prompt": "STATELESS_RULES",
+          "tools": []
+        }
+      ],
+      "session_turns": [],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 2,
+          "ino": "<INO:tx>",
+          "line": 0,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000000.0,
+          "size_bytes": 68
+        },
+        "posted": {
+          "watch:sl": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "ok_with_system_prompt",
+      "telemetry": [
+        {
+          "helper": "batch",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-stateless",
+          "status": "ok",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [],
+      "queue": [],
+      "rc": 0,
+      "runs": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prompt": "seen=2 committed=2\nUser: s3\nUser: s4",
+          "read_files": false,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "system_prompt": "STATELESS_RULES",
+          "tools": []
+        }
+      ],
+      "session_turns": [],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 4,
+          "ino": "<INO:tx>",
+          "line": 0,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000060.0,
+          "size_bytes": 136
+        },
+        "posted": {
+          "watch:sl": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "permanent_input_too_large_commits",
+      "telemetry": [
+        {
+          "helper": "batch",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-stateless",
+          "status": "error",
+          "ts": 1700000060.0
+        }
+      ]
+    }
+  ]
+}

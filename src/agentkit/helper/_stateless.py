@@ -1,0 +1,389 @@
+"""Stateless single-call and multi-request batched helper execution."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+from agentkit.helper import (
+    BatchRequest,
+    BatchResult,
+    Config,
+    Ctx,
+    Cursor,
+    _agent,
+    _config,
+    _slots,
+)
+from agentkit.helper._batch import Batch
+from agentkit.helper._launch import sample_launch, with_launch
+from agentkit.helper._reply import _LoadedItem, _turn_prompt
+from agentkit.helper._slots import SlotLease
+
+_PERMANENT_ERRORS: frozenset[str] = frozenset({"input_too_large"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ErrorRecord:
+    status: str
+    error_kind: str
+    error_message: str
+    reply: str | None = None
+    ok: bool = False
+    duration_ms: int = 0
+    usage: Any = None
+
+
+def _supports_native_system_prompt(h: Config) -> bool:
+    launch = h.get("launch")
+    runner = launch.get("runner") if isinstance(launch, Mapping) else None
+    return runner not in ("codex", "agy")
+
+
+def _prepare_stateless_prompts(
+    h: Config,
+    raw_sys: str | None,
+    raw_prompt: str,
+    *,
+    preserve_empty_sys: bool,
+    sanitize: Callable[[str], str],
+) -> tuple[str | None, str]:
+    if _supports_native_system_prompt(h):
+        if raw_sys is None or (not preserve_empty_sys and not raw_sys):
+            return None, sanitize(raw_prompt)
+        return sanitize(raw_sys), sanitize(raw_prompt)
+    combined = f"{raw_sys}\n\n{raw_prompt}" if raw_sys else raw_prompt
+    return None, sanitize(combined)
+
+
+def _unpack_batch_request(item: Any) -> BatchRequest:
+    if isinstance(item, BatchRequest):
+        key, sys_prompt, prompt = item
+    elif (
+        hasattr(item, "key")
+        and hasattr(item, "system_prompt")
+        and hasattr(item, "prompt")
+    ):
+        key = item.key
+        sys_prompt = item.system_prompt
+        prompt = item.prompt
+    elif (
+        isinstance(item, Sequence)
+        and not isinstance(item, (str, bytes))
+        and len(item) == 3
+    ):
+        key, sys_prompt, prompt = item[0], item[1], item[2]
+    else:
+        raise TypeError(f"invalid batch request item: {type(item).__name__}")
+    if not isinstance(key, str):
+        raise TypeError(f"batch request key must be str, got {type(key).__name__}")
+    if sys_prompt is not None and not isinstance(sys_prompt, str):
+        raise TypeError(
+            "batch request system_prompt must be str or None, "
+            f"got {type(sys_prompt).__name__}"
+        )
+    if not isinstance(prompt, str):
+        raise TypeError(
+            f"batch request prompt must be str, got {type(prompt).__name__}"
+        )
+    return BatchRequest(key=key, system_prompt=sys_prompt, prompt=prompt)
+
+
+def _unpack_requests(raw: Any) -> tuple[BatchRequest, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, (str, bytes)):
+        raise TypeError(f"requests() returned {type(raw).__name__}")
+    return tuple(_unpack_batch_request(r) for r in raw)
+
+
+def _run_one_request(
+    b: Batch,
+    tools: list[str],
+    req: BatchRequest,
+    chosen: dict[str, Any],
+    lease: SlotLease,
+    *,
+    wait_ms: int,
+) -> BatchResult:
+    req_h = with_launch(b.helper, chosen)
+    sys_text, prompt_text = _prepare_stateless_prompts(
+        req_h,
+        req.system_prompt,
+        req.prompt,
+        preserve_empty_sys=True,
+        sanitize=_agent.sanitize_prompt,
+    )
+    try:
+        rec, _ = b.timed_turn(
+            lambda rh=req_h, pt=prompt_text, st=sys_text: _agent.run_once(
+                rh, b.mcp, b.cwd, tools, pt, system_prompt=st
+            ).record,
+            launch=chosen,
+            slot_wait_ms=wait_ms,
+            request_key=req.key,
+            lease=lease,
+        )
+    except Exception as exc:
+        b.log.exception("stateless request %r failed for %s", req.key, b.root.helper)
+        rec = _ErrorRecord(
+            status="error",
+            error_kind="runner_error",
+            error_message=str(exc),
+        )
+    return BatchResult(key=req.key, record=rec)
+
+
+def _execute_wave(
+    b: Batch,
+    tools: list[str],
+    reqs: tuple[BatchRequest, ...],
+    *,
+    parallelism: int,
+    first_wave: bool,
+) -> tuple[tuple[BatchResult, ...], float]:
+    launches = [sample_launch(b.dist) for _ in reqs]
+    slots_dir, cap = b.root.state_root / "slots", _config.max_concurrency(b.conf)
+
+    def _run(i: int, lease: SlotLease) -> BatchResult:
+        return _run_one_request(
+            b,
+            tools,
+            reqs[i],
+            launches[i],
+            lease,
+            wait_ms=b.lease.wait_ms if (first_wave and i == 0) else 0,
+        )
+
+    extras: list[SlotLease] = []
+    try:
+        if parallelism > 1 and len(reqs) > 1:
+            for _ in range(min(parallelism, len(reqs)) - 1):
+                if (ex := _slots.try_acquire_slot(slots_dir, cap)) is None:
+                    break
+                extras.append(ex)
+        if not extras:
+            return tuple(_run(i, b.lease) for i in range(len(reqs))), time.time()
+
+        out: list[BatchResult | None] = [None] * len(reqs)
+        pending, lock = deque(range(1, len(reqs))), threading.Lock()
+
+        def _claim() -> int | None:
+            with lock:
+                return pending.popleft() if pending else None
+
+        def _worker(lease: SlotLease | None) -> None:
+            try:
+                while lease is not None and (i := _claim()) is not None:
+                    try:
+                        out[i] = _run(i, lease)
+                    finally:
+                        lease.release()
+                        lease = None
+                    with lock:
+                        has_more = bool(pending)
+                    if has_more:
+                        lease = _slots.try_acquire_slot(slots_dir, cap)
+            finally:
+                if lease is not None:
+                    lease.release()
+
+        with ThreadPoolExecutor(max_workers=len(extras)) as pool:
+            futs = [pool.submit(_worker, lease) for lease in extras]
+            out[0] = _run(0, b.lease)
+            while (i := _claim()) is not None:
+                out[i] = _run(i, b.lease)
+            for fut in futs:
+                fut.result()
+    finally:
+        for lease in extras:
+            lease.release()
+    return tuple(r for r in out if r is not None), time.time()
+
+
+def _run_batch_requests(
+    b: Batch,
+    cur: Cursor | None,
+    item: _LoadedItem,
+    req_fn: Callable[[Ctx], Sequence[Any]],
+) -> bool:
+    name, row, plugin, _ = item
+    ctx = Ctx(
+        b.events,
+        cur,
+        row.get("options", {}),
+        max_input_tokens=b.max_input_tokens,
+        delivered_receipts=b.delivered_receipts(name),
+    )
+    try:
+        reqs = _unpack_requests(req_fn(ctx))
+    except Exception:
+        b.log.exception("plugin %s requests failed", name)
+        return b.retain(f"plugin {name} requests failed", clear_crashes=False)
+
+    if not reqs:
+        return b.commit(cur_val=cur, talk=None, ran_at=None)
+
+    tools, _ = b.tools_and_preamble([item])
+    max_rounds = _config.helper_max_rounds(b.helper)
+    parallelism = _config.helper_request_parallelism(b.helper)
+
+    for round_index in range(1, max_rounds + 1):
+        batch_results, done_at = _execute_wave(
+            b,
+            tools,
+            reqs,
+            parallelism=parallelism,
+            first_wave=(round_index == 1),
+        )
+        any_ok = any(getattr(r.record, "status", None) == "ok" for r in batch_results)
+        all_perm = all(
+            getattr(r.record, "error_kind", None) in _PERMANENT_ERRORS
+            for r in batch_results
+        )
+        if not any_ok and not all_perm:
+            return b.retain(
+                "all stateless batch requests failed transiently", clear_crashes=True
+            )
+
+        round_ctx = ctx._replace(final_round=(round_index == max_rounds))
+        try:
+            raw = plugin.handle(round_ctx, batch_results)
+            ctrl = getattr(raw, "agentkit_helper_control", None)
+            posts = tuple(raw) if ctrl is None else None
+            reason = getattr(raw, "reason", None) if ctrl == "retry_batch" else None
+        except Exception:
+            b.log.exception("plugin %s handle failed", name)
+            b.mark_failed(name)
+            return b.retain(f"plugin {name} handle failed", clear_crashes=True)
+        if posts is not None:
+            return b.finish_turn(
+                [(name, row, plugin, "", "", round_ctx)],
+                batch_results,
+                cur_val=cur,
+                talk=None,
+                ran_at=done_at,
+                posts=posts,
+            )
+        if ctrl == "retry_batch":
+            msg = (
+                reason
+                if isinstance(reason, str) and reason
+                else f"plugin {name} requested retry"
+            )
+            return b.retain(msg, clear_crashes=True)
+        if ctrl != "more_requests":
+            b.log.warning("plugin %s returned unknown control %r", name, ctrl)
+            return b.retain(
+                f"unknown control {ctrl!r} from plugin {name}", clear_crashes=True
+            )
+        if round_index >= max_rounds:
+            b.log.warning(
+                "max_rounds_exceeded (%d) for %s plugin %s",
+                max_rounds,
+                b.root.helper,
+                name,
+            )
+            return b.retain(
+                f"max_rounds_exceeded for plugin {name}", clear_crashes=True
+            )
+        try:
+            next_reqs = _unpack_requests(getattr(raw, "requests", None))
+        except Exception:
+            b.log.exception("plugin %s more_requests invalid", name)
+            return b.retain(f"plugin {name} more_requests invalid", clear_crashes=False)
+        if not next_reqs:
+            b.log.warning(
+                "plugin %s returned empty more_requests on round %d", name, round_index
+            )
+            return b.retain(
+                f"plugin {name} returned empty more_requests", clear_crashes=True
+            )
+        reqs = next_reqs
+
+    return b.retain(f"max_rounds_exceeded for plugin {name}", clear_crashes=True)
+
+
+def _run_single_stateless(
+    b: Batch,
+    cur: Cursor | None,
+    loaded: list[_LoadedItem],
+) -> bool:
+    active = b.collect_active(cur, items=loaded)
+    if not active:
+        return b.finish_idle(cur_val=cur, talk=None)
+
+    tools, pre = b.tools_and_preamble(loaded)
+    chosen = sample_launch(b.dist)
+    run_h = with_launch(b.helper, chosen)
+    turn_prompt = _turn_prompt(active, len(loaded) > 1)
+    sys_text, prompt_text = _prepare_stateless_prompts(
+        run_h,
+        pre,
+        turn_prompt,
+        preserve_empty_sys=False,
+        sanitize=_agent.sanitize_prompt,
+    )
+    try:
+        rec, done_at = b.timed_turn(
+            lambda: _agent.run_once(
+                run_h, b.mcp, b.cwd, tools, prompt_text, system_prompt=sys_text
+            ).record,
+            launch=chosen,
+        )
+    except Exception as exc:
+        b.log.exception("stateless turn failed for %s", b.root.helper)
+        return b.retain(f"turn error: {exc}", clear_crashes=True)
+
+    if rec.status != "ok":
+        error_kind = getattr(rec, "error_kind", None)
+        if error_kind in _PERMANENT_ERRORS:
+            b.log.warning(
+                "drop stateless batch for %s: permanent error %r",
+                b.root.helper,
+                error_kind,
+            )
+            return b.commit(cur_val=cur, talk=None, ran_at=done_at)
+        return b.retain(f"turn status {rec.status!r}", clear_crashes=True)
+
+    return b.finish_turn(active, rec, cur_val=cur, talk=None, ran_at=done_at)
+
+
+def run_stateless(b: Batch) -> bool:
+    cur = b.cursor(b.committed_seen)
+    loaded = b.plugins
+    if b.bound_count == 1 and len(loaded) == 1:
+        req_fn = getattr(loaded[0][2], "requests", None)
+        if callable(req_fn):
+            return _run_batch_requests(b, cur, loaded[0], req_fn)
+
+    rebuilt: list[_LoadedItem] = []
+    base = b.base_cursor
+    for n, r, plugin, pre_text in loaded:
+        if not pre_text and callable(getattr(plugin, "requests", None)):
+            try:
+                pre_text = plugin.preamble(
+                    Ctx(
+                        b.events,
+                        base,
+                        r.get("options", {}),
+                        max_input_tokens=b.max_input_tokens,
+                        delivered_receipts=b.delivered_receipts(n),
+                    )
+                )
+            except Exception:
+                if n not in b.handled_plugins:
+                    b.mark_failed(n)
+                b.log.exception("plugin %s preamble failed", n)
+                continue
+        rebuilt.append((n, r, plugin, pre_text))
+    if not rebuilt:
+        return b.finish_idle(
+            cur_val=cur, talk=None, fail_reason="all plugins failed to load"
+        )
+    return _run_single_stateless(b, cur, rebuilt)

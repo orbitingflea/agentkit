@@ -1,0 +1,383 @@
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_agentkit-memory-write-guard")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn make_temp_dir(prefix: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run_rust(
+    host_cfg: Option<&Path>,
+    stdin_text: &str,
+    extra_env: &[(&str, &str)],
+) -> (i32, String) {
+    let mut cmd = Command::new(bin_path());
+    if let Some(cfg) = host_cfg {
+        cmd.arg("--host-config").arg(cfg);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+    )
+}
+
+fn run_python(
+    host_cfg: Option<&Path>,
+    stdin_text: &str,
+    extra_env: &[(&str, &str)],
+) -> (i32, String) {
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let src_path = repo_root().join("src");
+    let mut cmd = Command::new(python);
+    cmd.env("PYTHONPATH", &src_path);
+    cmd.args(["-m", "agentkit-memory", "hook", "agentkit", "--no-spawn"]);
+    if let Some(cfg) = host_cfg {
+        cmd.arg("--host").arg(cfg);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn differential_parity_with_python_pretool_write_guard() {
+    let tmp = make_temp_dir("agentkit-memory-guard-parity");
+    let synced = tmp.join("synced");
+    let local = tmp.join("local");
+    let other = tmp.join("other");
+    let link_parent = tmp.join("nested").join("link-parent");
+    fs::create_dir_all(synced.join("v3/items")).unwrap();
+    fs::create_dir_all(local.join("v3/items")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::create_dir_all(&link_parent).unwrap();
+    let link_dir = tmp.join("link-dir");
+    symlink(&link_parent, &link_dir).unwrap();
+    let sym_to_synced = other.join("alias-item.md");
+    symlink(synced.join("v3/items/s-03k9ma10001.md"), &sym_to_synced).unwrap();
+
+    // Config using relative `link-dir/../synced` (lexical abspath before realpath!) + absolute local.
+    let cfg = tmp.join("host.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "[host]\nid = \"test-host\"\ntag = \"a1\"\n[paths]\nsynced = \"link-dir/../synced\"\nlocal = \"{}\"\n[sources]\nrepo_root = \"other\"\n",
+            local.display()
+        ),
+    )
+    .unwrap();
+
+    let s_item = synced.join("v3/items/s-03k9ma10001.md");
+    let l_item = local.join("v3/items/l-03k9ma10001.md");
+    let other_file = other.join("ok.txt");
+    let s_str = s_item.display().to_string();
+    let l_str = l_item.display().to_string();
+    let other_str = other_file.display().to_string();
+    let sym_str = sym_to_synced.display().to_string();
+    let synced_str = synced.display().to_string();
+    let other_dir_str = other.display().to_string();
+
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "edit direct synced",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "edit",
+                "session_id": "sess-1",
+                "cwd": other_dir_str,
+                "files": [{"file_path": s_str}]
+            }),
+        ),
+        (
+            "edit relative via cwd into synced",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "edit",
+                "session_id": "-lead-dash",
+                "cwd": synced_str,
+                "files": [{"file_path": "v3/items/new.md"}]
+            }),
+        ),
+        (
+            "edit symlink into synced with space session",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "edit",
+                "session_id": "sess with 'quote'",
+                "cwd": other_dir_str,
+                "files": [{"file_path": sym_str}]
+            }),
+        ),
+        (
+            "edit outside protected stores",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "edit",
+                "session_id": "sess-1",
+                "cwd": other_dir_str,
+                "files": [{"file_path": other_str}]
+            }),
+        ),
+        (
+            "shell redirect into local",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "",
+                "cwd": other_dir_str,
+                "command": format!("echo hi >> {l_str}")
+            }),
+        ),
+        (
+            "shell read redirect from synced into other is allowed",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("tee {other_str} < {s_str} 2>&1")
+            }),
+        ),
+        (
+            "shell heredoc mentioning synced path is allowed",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("cat <<'EOF' > {other_str}\nrm -rf {s_str}\nEOF")
+            }),
+        ),
+        (
+            "shell quoted and commented synced path is allowed",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("echo '{s_str}' \"rm {l_str}\" # > {s_str}")
+            }),
+        ),
+        (
+            "shell sed -i blocks destination",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("sed -i 's/a/b/' {s_str}")
+            }),
+        ),
+        (
+            "shell cp from synced to other is allowed",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("cp {s_str} {other_str}")
+            }),
+        ),
+        (
+            "shell cp from other to synced is blocked",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("cp {other_str} {s_str}")
+            }),
+        ),
+        (
+            "shell clobber redirect >| blocks",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("printf x >| {l_str}")
+            }),
+        ),
+        (
+            "non-PreTool event ignored",
+            serde_json::json!({
+                "event": "PostTool",
+                "tool_class": "edit",
+                "files": [{"file_path": s_str}]
+            }),
+        ),
+        (
+            "shell heredoc after quoted fake opener is allowed",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "shell",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "command": format!("echo \"<<FAKE\"; cat <<END > {other_str}\nrm -rf {s_str}\nEND")
+            }),
+        ),
+        (
+            "edit with doubled slash after tilde still guards home store",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "edit",
+                "session_id": "s1",
+                "cwd": other_dir_str,
+                "files": [{"file_path": "~//synced/v3/items/s-03k9ma10001.md"}]
+            }),
+        ),
+        (
+            "PreTool read tool_class ignored",
+            serde_json::json!({
+                "event": "PreTool",
+                "tool_class": "read",
+                "files": [{"file_path": s_str}]
+            }),
+        ),
+    ];
+
+    let tmp_str = tmp.display().to_string();
+    for (label, payload) in &cases {
+        let text = serde_json::to_string(payload).unwrap();
+        let (rc_rs, out_rs) = run_rust(Some(&cfg), &text, &[("HOME", &tmp_str)]);
+        let (rc_py, out_py) = run_python(Some(&cfg), &text, &[("HOME", &tmp_str)]);
+        assert_eq!(rc_rs, 0, "rust rc for {label}");
+        assert_eq!(rc_py, 0, "python rc for {label}");
+        assert_eq!(out_rs, out_py, "stdout mismatch for {label}");
+    }
+
+    // Invalid configs fail open identically to Python.
+    let bad_same = tmp.join("same.toml");
+    fs::write(
+        &bad_same,
+        format!(
+            "[paths]\nsynced = \"{}\"\nlocal = \"{}\"\n",
+            synced.display(),
+            synced.display()
+        ),
+    )
+    .unwrap();
+    let bad_unknown = tmp.join("unknown.toml");
+    fs::write(
+        &bad_unknown,
+        format!(
+            "[paths]\nsynced = \"{}\"\n[extra]\na = 1\n",
+            synced.display()
+        ),
+    )
+    .unwrap();
+    let bad_ext = tmp.join("bad_ext.toml");
+    fs::write(
+        &bad_ext,
+        format!(
+            "[paths]\nsynced = \"{}\"\n[extractor]\nnudge_on_stop = \"yes\"\n",
+            synced.display()
+        ),
+    )
+    .unwrap();
+    let bad_tag = tmp.join("bad_tag.toml");
+    fs::write(
+        &bad_tag,
+        format!(
+            "[host]\nid = \"h1\"\ntag = \"12\"\n[paths]\nsynced = \"{}\"\n",
+            synced.display()
+        ),
+    )
+    .unwrap();
+    let bad_delta = tmp.join("bad_delta.toml");
+    fs::write(
+        &bad_delta,
+        format!(
+            "[paths]\nsynced = \"{}\"\n[extractor]\ndelta_tokens_threshold = 0\n",
+            synced.display()
+        ),
+    )
+    .unwrap();
+    let bad_repo_root = tmp.join("bad_repo_root.toml");
+    fs::write(
+        &bad_repo_root,
+        format!(
+            "[paths]\nsynced = \"{}\"\n[sources]\nrepo_root = \"\"\n",
+            synced.display()
+        ),
+    )
+    .unwrap();
+
+    let edit_payload = serde_json::to_string(&cases[0].1).unwrap();
+    for bad_cfg in [
+        &bad_same,
+        &bad_unknown,
+        &bad_ext,
+        &bad_tag,
+        &bad_delta,
+        &bad_repo_root,
+    ] {
+        let (rc_rs, out_rs) = run_rust(Some(bad_cfg), &edit_payload, &[]);
+        let (rc_py, out_py) = run_python(Some(bad_cfg), &edit_payload, &[]);
+        assert_eq!(rc_rs, 0);
+        assert_eq!(rc_py, 0);
+        assert_eq!(out_rs, "");
+        assert_eq!(out_rs, out_py);
+    }
+
+    // Malformed JSON fails open.
+    let (rc_rs, out_rs) = run_rust(Some(&cfg), "{not json", &[]);
+    assert_eq!(rc_rs, 0);
+    assert_eq!(out_rs, "");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

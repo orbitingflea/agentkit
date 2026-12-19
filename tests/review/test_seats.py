@@ -1,0 +1,195 @@
+"""Tests for lock-free SeatRunner ordering, real-signal cancellation, and StageBusy."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from agentkit.agent import read_call
+
+from agentkit.review import CODE_MOUNT, ConfigError, SeatRequest, SeatResult, review
+from agentkit.review._workspace import StageBusy
+
+
+def _signal_after(ready: threading.Event, *delays: float) -> threading.Thread:
+    main_tid = threading.get_ident()
+
+    def _fire() -> None:
+        if ready.wait(5):
+            for delay in delays:
+                if delay > 0:
+                    time.sleep(delay)
+                signal.pthread_kill(main_tid, signal.SIGINT)
+
+    t = threading.Thread(target=_fire, daemon=True)
+    t.start()
+    return t
+
+
+def _chmod_writable(root: Path) -> None:
+    for cur, dirs, files in os.walk(root, topdown=True):
+        os.chmod(cur, 0o700)
+        for name in (*dirs, *files):
+            p = Path(cur) / name
+            if not p.is_symlink():
+                os.chmod(p, 0o700 if p.is_dir() else 0o600)
+
+
+def test_seat_reports_merge_in_seat_order(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    git_repo.seed_sample()
+    calls_db = tmp_path / "calls.sqlite"
+    host_toml = host_config_writer.sample(calls_database=calls_db, retries=())
+    b_done = threading.Event()
+
+    def runner(req: SeatRequest) -> SeatResult:
+        if req.seat.name == "a":
+            assert b_done.wait(5)
+        else:
+            b_done.set()
+        return SeatResult(reply='{"issues": []}')
+
+    res = review(
+        git_repo.target(), host_config=host_toml, runner_override={"fake": runner}
+    )
+    assert res.status == "ok"
+    seats_recorded = [
+        rec.tags["seat"]
+        for cid in res.call_ids
+        if (rec := read_call(cid, ledger_path=calls_db)) is not None
+    ]
+    assert seats_recorded == ["a", "b"]
+
+
+def test_signal_cancels_retry_wait_and_queued_seats_and_cleans_stage(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    git_repo.seed_sample()
+    staging = tmp_path / "staging"
+    host_toml = host_config_writer.sample(
+        limits={"max_parallel": 1, "staging_dir": staging}, retries=(30.0,)
+    )
+    a_called = threading.Event()
+    calls: list[tuple[str, int]] = []
+
+    def runner(req: SeatRequest) -> SeatResult:
+        calls.append((req.seat.name, req.attempt))
+        a_called.set()
+        return SeatResult(error_kind="model_busy", error_message="retry me")
+
+    killer = _signal_after(a_called, 0.05)
+    t0 = time.monotonic()
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        review(
+            git_repo.target(), host_config=host_toml, runner_override={"fake": runner}
+        )
+    killer.join(timeout=5)
+    assert not isinstance(exc_info.value, StageBusy)
+    assert time.monotonic() - t0 < 5.0
+    assert calls == [("a", 1)]
+    assert list(staging.iterdir()) == []
+
+
+def test_second_signal_during_drain_raises_stage_busy_and_preserves_stage(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    git_repo.seed_sample()
+    staging = tmp_path / "staging"
+    host_toml = host_config_writer.sample(
+        limits={"max_parallel": 1, "staging_dir": staging}, retries=()
+    )
+    a_entered, release_a, a_done = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+    started: list[str] = []
+    stage_file: list[Path] = []
+    read_after: list[str] = []
+
+    def runner(req: SeatRequest) -> SeatResult:
+        started.append(req.seat.name)
+        target_file = req.mounts[CODE_MOUNT] / "hello.py"
+        stage_file.append(target_file)
+        a_entered.set()
+        assert release_a.wait(10)
+        read_after.append(target_file.read_text(encoding="utf-8"))
+        a_done.set()
+        return SeatResult(reply='{"issues": []}')
+
+    killer = _signal_after(a_entered, 0.0, 0.1)
+    try:
+        with pytest.raises(StageBusy):
+            review(
+                git_repo.target(),
+                host_config=host_toml,
+                runner_override={"fake": runner},
+            )
+        assert started == ["a"]
+        assert stage_file and stage_file[0].exists()
+    finally:
+        release_a.set()
+        assert a_done.wait(5)
+        killer.join(timeout=5)
+        _chmod_writable(staging)
+    assert read_after and "def f():" in read_after[0]
+
+
+def test_signal_during_main_thread_dedupe_interrupts_immediately(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    git_repo.seed_sample()
+    staging = tmp_path / "staging"
+    host_toml = host_config_writer.sample(
+        limits={"staging_dir": staging},
+        panel={"finders": ["a"], "dedupers": ["a", "b"], "voters": ["a"]},
+        retries=(30.0,),
+    )
+    dedupe_entered = threading.Event()
+    dedupe_seats: list[str] = []
+    dedupe_on_main: list[bool] = []
+
+    def runner(req: SeatRequest) -> SeatResult:
+        if "Report only problems" in req.prompt:
+            issues = [{"location": f"hello.py:{i}", "problem": f"p{i}"} for i in (1, 2)]
+            return SeatResult(reply=json.dumps({"issues": issues}))
+        dedupe_seats.append(req.seat.name)
+        dedupe_on_main.append(threading.current_thread() is threading.main_thread())
+        dedupe_entered.set()
+        threading.Event().wait(30)
+        return SeatResult(reply='{"duplicates": []}')
+
+    killer = _signal_after(dedupe_entered, 0.05)
+    t0 = time.monotonic()
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        review(
+            git_repo.target(), host_config=host_toml, runner_override={"fake": runner}
+        )
+    killer.join(timeout=5)
+    assert not isinstance(exc_info.value, StageBusy)
+    assert time.monotonic() - t0 < 5.0
+    assert dedupe_seats == ["a"]
+    assert dedupe_on_main == [True]
+    assert list(staging.iterdir()) == []
+
+
+def test_pre_start_launch_config_error_propagates_without_archiving(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    git_repo.seed_sample()
+    db_path = tmp_path / "state" / "runs.sqlite"
+    host_toml = host_config_writer.sample(
+        runs_database=db_path,
+        limits={"memory_limit_mb": 8},
+        panel={"finders": ["a"], "dedupers": ["a"], "voters": ["a"]},
+    )
+    with pytest.raises(ConfigError, match="memory_limit_mb"):
+        review(git_repo.target(), host_config=host_toml)
+    assert not db_path.exists()

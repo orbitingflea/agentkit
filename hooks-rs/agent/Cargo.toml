@@ -1,0 +1,19 @@
+[package]
+name = "agentkit-hooks-runner"
+version = "0.1.0"
+edition = "2021"
+default-run = "agentkit-hooks-runner"
+
+[lib]
+name = "agentkit_hooks_runner"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agentkit-hooks-runner"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }

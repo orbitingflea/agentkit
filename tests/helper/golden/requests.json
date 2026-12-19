@@ -1,0 +1,117 @@
+{
+  "scenario": "requests",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-requests",
+            "-"
+          ],
+          "text": "k1:ok:ok-1,k2:error:timeout"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prompt": "P1:User: r1\nUser: r2",
+          "read_files": false,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "system_prompt": "SYS1",
+          "tools": []
+        },
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prompt": "P2:User: r1\nUser: r2",
+          "read_files": false,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "system_prompt": null,
+          "tools": []
+        }
+      ],
+      "session_turns": [],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 2,
+          "ino": "<INO:tx>",
+          "line": 0,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000000.0,
+          "size_bytes": 68
+        },
+        "posted": {
+          "reqp:batch": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "partial_ok_delivers_summary",
+      "telemetry": [
+        {
+          "helper": "batch",
+          "max_concurrency": 4,
+          "model": "m",
+          "request_key": "k1",
+          "runner": "claude",
+          "session": "sess-requests",
+          "status": "ok",
+          "ts": 1700000000.0
+        },
+        {
+          "helper": "batch",
+          "max_concurrency": 4,
+          "model": "m",
+          "request_key": "k2",
+          "runner": "claude",
+          "session": "sess-requests",
+          "status": "error",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 3,
+          "ino": "<INO:tx>",
+          "line": 0,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000000.0,
+          "size_bytes": 105
+        },
+        "posted": {
+          "reqp:batch": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "empty_requests_commits_without_run",
+      "telemetry": []
+    }
+  ]
+}

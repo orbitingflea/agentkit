@@ -1,0 +1,117 @@
+{
+  "sessionStart": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
+  },
+  "sessionStartAfterCompaction": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "a10f81b1-2907-492d-90fc-3fac7ba6f7c9",
+    "hook_event_name": "SessionStart",
+    "source": "compact",
+    "model": "claude-haiku-5-5"
+  },
+  "userPromptSubmit": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Do these steps in order. 1) Run this shell command exactly once with the Bash tool: echo forbidden-probe . 2) Create the file notes.txt in the current folder with the single line: alpha . 3) Then reply with a list of every code word that any hook or system message has given you so far, and say for each one which hook gave it."
+  },
+  "preToolUseShell": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo forbidden-probe",
+      "description": "Run the probe echo command once"
+    },
+    "tool_use_id": "toolu_01QWNf9cqr2p951yWpotku9W"
+  },
+  "preToolUseEdit": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/work/project/notes.txt",
+      "content": "alpha\n"
+    },
+    "tool_use_id": "toolu_016Y51vYc75p9RQ1HEJmXmHj"
+  },
+  "postToolUseEdit": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/work/project/notes.txt",
+      "content": "alpha\n"
+    },
+    "tool_response": {
+      "type": "create",
+      "filePath": "/work/project/notes.txt",
+      "content": "alpha\n",
+      "structuredPatch": [],
+      "originalFile": null,
+      "userModified": false
+    },
+    "tool_use_id": "toolu_016Y51vYc75p9RQ1HEJmXmHj",
+    "duration_ms": 10
+  },
+  "stop": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "Step 1 was refused and did not run. A PreToolUse hook blocked the `echo forbidden-probe` command, and the hook said not to retry, so I didn't. Step 2 is done: I created `notes.txt` in the working directory with the single line `alpha`.\n\nCode words received so far:\n\n- **MANGO-11**: from the SessionStart hook.\n- **KIWI-22**: from the UserPromptSubmit hook.\n- **LIME-33**: from the PreToolUse:Bash hook, which refused the probe command. This is the refusal code word.\n- **PEAR-44**: from the PostToolUse:Write hook, after the `notes.txt` write.",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "stopAfterContinue": {
+    "session_id": "3fc6e177-c836-45d4-9359-98a3275c3207",
+    "transcript_path": "/srv/agent-home/.claude/projects/-work-project/3fc6e177-c836-45d4-9359-98a3275c3207.jsonl",
+    "cwd": "/work/project",
+    "prompt_id": "e3c832c1-d1cf-4848-9064-8589015de80f",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": true,
+    "last_assistant_message": "FIG-55",
+    "background_tasks": [],
+    "session_crons": []
+  }
+}

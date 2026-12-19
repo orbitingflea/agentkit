@@ -1,0 +1,211 @@
+{
+  "scenario": "rotation",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-rotation",
+            "-"
+          ],
+          "text": "r1"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_ROT\n\nseen=0 committed=0\nUser: a1\nUser: a2",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 2,
+          "ino": "<INO:tx_a>",
+          "line": 2,
+          "path": "<TMP>/tx_a.jsonl",
+          "ran_at": 1700000000.0,
+          "size_bytes": 68
+        },
+        "posted": {
+          "watch:t2": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000000.0,
+          "context_tokens": 100,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "rot-1",
+          "turns": 1
+        }
+      },
+      "step": "initial_tx_a",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-rotation",
+          "status": "ok",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-rotation",
+            "-"
+          ],
+          "text": "r2"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 100,
+          "prompt": "seen=2 committed=2\nUser: a3",
+          "read_files": false,
+          "resume_id": "rot-1",
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 3,
+          "ino": "<INO:tx_a>",
+          "line": 0,
+          "path": "<TMP>/tx_a.jsonl",
+          "ran_at": 1700000060.0,
+          "size_bytes": 102
+        },
+        "posted": {
+          "watch:t2": 1700000000.0,
+          "watch:t3": 1700000060.0
+        },
+        "retry_at": 0.0,
+        "talk": null
+      },
+      "step": "context_limit_drops_talk",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-rotation",
+          "status": "ok",
+          "ts": 1700000060.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-rotation",
+            "-"
+          ],
+          "text": "r3"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_ROT\n\nseen=0 committed=0\nUser: b1",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 1,
+          "ino": "<INO:tx_b>",
+          "line": 1,
+          "path": "<TMP>/tx_b.jsonl",
+          "ran_at": 1700000120.0,
+          "size_bytes": 34
+        },
+        "posted": {
+          "watch:t1": 1700000120.0,
+          "watch:t2": 1700000000.0,
+          "watch:t3": 1700000060.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000120.0,
+          "context_tokens": 90,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "rot-2",
+          "turns": 1
+        }
+      },
+      "step": "new_transcript_file_resets_cursor",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-rotation",
+          "status": "ok",
+          "ts": 1700000120.0
+        }
+      ]
+    }
+  ]
+}

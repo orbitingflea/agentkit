@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic agentkit helper queue sweep
+# Required for retry wakeups and pruning unless you schedule `agentkit helper sweep` via cron.
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

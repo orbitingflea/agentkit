@@ -1,0 +1,280 @@
+"""Offline unit tests for GhCliGitHubClient API error mapping and bare repo fetching."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentkit.review import InputError
+from agentkit.review._pr import (
+    GhCliGitHubClient,
+    InlineCommentUnsupportedError,
+    PrivacyGateBlockedError,
+    PrMetadata,
+    PrRef,
+)
+
+
+def _proc(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.CompletedProcess(
+        args=["gh"],
+        returncode=returncode,
+        stdout=stdout.encode("utf-8"),
+        stderr=stderr.encode("utf-8"),
+    )
+
+
+def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GhCliGitHubClient()
+    ref = PrRef("alice/demo", 7)
+
+    seen_cmds: list[list[str]] = []
+
+    def _rec_proc(rc: int = 0, stdout: str = "", stderr: str = "") -> Any:
+        def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[bytes]:
+            seen_cmds.append(list(cmd))
+            return _proc(rc, stdout, stderr)
+
+        return _run
+
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        _rec_proc(0, json.dumps({"login": "alice"})),
+    )
+    assert client.viewer_login() == "alice"
+    assert ["--hostname", "github.com"] == seen_cmds[-1][2:4]
+
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        lambda *_a, **_kw: _proc(1, stderr="not logged in"),
+    )
+    assert client.viewer_login() is None
+
+    pr_payload = {
+        "html_url": "https://github.com/ExternalOrg/Moved/pull/7",
+        "title": "Fix bug",
+        "body": "Details",
+        "state": "closed",
+        "merged": True,
+        "base": {
+            "sha": "a" * 40,
+            "ref": "main",
+            "repo": {"full_name": "ExternalOrg/Moved"},
+        },
+        "head": {"sha": "b" * 40, "ref": "fix"},
+        "user": {"login": "alice"},
+        "merge_commit_sha": "c" * 40,
+    }
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        lambda *_a, **_kw: _proc(0, json.dumps(pr_payload)),
+    )
+    meta = client.get_pr(ref)
+    assert meta.repo_slug == "externalorg/moved"
+    assert meta.state == "merged"
+    assert meta.base_sha == "a" * 40
+    assert meta.head_sha == "b" * 40
+    assert meta.merge_commit_sha == "c" * 40
+
+    # HTTP 422 on inline review comment maps to InlineCommentUnsupportedError.
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        lambda *_a, **_kw: _proc(1, stderr="HTTP 422: Validation Failed"),
+    )
+    with pytest.raises(InlineCommentUnsupportedError):
+        client.create_review_comment(
+            ref, commit_id="b" * 40, path="a.py", line=3, body="msg"
+        )
+
+    # Unrelated failure on PR #422 must NOT be misclassified as 422 inline unsupported.
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        lambda *_a, **_kw: _proc(1, stderr="HTTP 500: Internal Server Error"),
+    )
+    with pytest.raises(InputError) as exc_422:
+        client.create_review_comment(
+            PrRef("alice/demo", 422),
+            commit_id="b" * 40,
+            path="a.py",
+            line=3,
+            body="msg",
+        )
+    assert not isinstance(exc_422.value, InlineCommentUnsupportedError)
+
+    # Privacy gate policy block maps to PrivacyGateBlockedError, while proxy 503
+    # checker outages and disallowed-host 403 stay operational InputError.
+    monkeypatch.setattr(
+        "agentkit.review._pr.github.subprocess.run",
+        lambda *_a, **_kw: _proc(1, stderr="blocked by privacy policy: leaked path"),
+    )
+    with pytest.raises(PrivacyGateBlockedError, match="leaked path"):
+        client.create_issue_comment(ref, body="msg")
+
+    for op_err in (
+        "Blocked by privacy gate (checker failed): runner down (HTTP 503)",
+        "Blocked by privacy gate: upstream host 'evil.example' is not allowed",
+    ):
+        monkeypatch.setattr(
+            "agentkit.review._pr.github.subprocess.run",
+            lambda *_a, _e=op_err, **_kw: _proc(1, stderr=_e),
+        )
+        with pytest.raises(InputError) as exc_op:
+            client.create_issue_comment(ref, body="msg")
+        assert not isinstance(exc_op.value, PrivacyGateBlockedError)
+
+    # Label 422 on create_issue retries cleanly even when label detail is in stdout JSON.
+    calls: list[dict[str, Any]] = []
+
+    def _fake_issue_run(
+        cmd: list[str], **kw: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        body = json.loads(kw["input"].decode("utf-8"))
+        calls.append(body)
+        if "labels" in body:
+            return _proc(
+                1,
+                stdout='{"message":"Validation Failed","errors":[{"field":"labels"}]}',
+                stderr="gh: Validation Failed (HTTP 422)",
+            )
+        return _proc(
+            0,
+            json.dumps(
+                {"number": 44, "html_url": "https://github.com/alice/demo/issues/44"}
+            ),
+        )
+
+    monkeypatch.setattr("agentkit.review._pr.github.subprocess.run", _fake_issue_run)
+    num, url = client.create_issue(ref, title="Bug", body="Details", labels=("nit",))
+    assert (num, url) == ("44", "https://github.com/alice/demo/issues/44")
+    assert len(calls) == 2
+    assert calls[0]["labels"] == ["nit"]
+    assert "labels" not in calls[1]
+
+
+def test_gh_cli_ensure_pr_repo_reuses_local_or_fetches_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+) -> None:
+    base_sha = git_repo.commit("base", files={"a.py": "x = 1\n"})
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
+    git_repo.git("remote", "add", "origin", "https://github.com/alice/demo.git")
+
+    pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=1,
+        url="https://github.com/alice/demo/pull/1",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha=head_sha,
+        base_ref="main",
+        head_ref="feat",
+    )
+    client = GhCliGitHubClient()
+
+    # Local repo already has both commits -> returned read-only without cloning.
+    dest = tmp_path / "dest1"
+    dest.mkdir()
+    assert client.ensure_pr_repo(pr, dest_dir=dest, local_repo=git_repo.path) == (
+        git_repo.path
+    )
+    assert not (dest / "pr-repo.git").exists()
+
+    # Missing commit triggers clean InputError when remote fetch fails (offline mocked).
+    bad_pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=2,
+        url="https://github.com/alice/demo/pull/2",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha="f" * 40,
+        base_ref="main",
+        head_ref="feat",
+    )
+    monkeypatch.setattr(
+        "agentkit.review._pr.github._run_remote_git",
+        lambda *_a, **_kw: _proc(128, stderr="remote object not found"),
+    )
+    dest2 = tmp_path / "dest2"
+    dest2.mkdir()
+    with pytest.raises(InputError, match="remote object not found"):
+        client.ensure_pr_repo(bad_pr, dest_dir=dest2, local_repo=git_repo.path)
+
+    # Option-like revision names are rejected before reaching git fetch.
+    with pytest.raises(InputError, match="invalid git revision"):
+        client.ensure_pr_repo(pr, dest_dir=dest2, extra_revs=("--upload-pack=false",))
+
+
+def test_gh_cli_ensure_pr_repo_fetches_named_refs_with_git_dir_stripped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+) -> None:
+    from agentkit.review._git import resolve_commit
+
+    base_sha = git_repo.commit("base", files={"a.py": "x = 1\n"})
+    git_repo.git("tag", "-a", "v1.0", "-m", "release tag")
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
+
+    # Create a separate empty local repo whose origin matches alice/demo so
+    # ensure_pr_repo must fetch from the mocked remote URL.
+    empty_local = tmp_path / "empty_local"
+    empty_local.mkdir()
+    subprocess.run(["git", "-C", str(empty_local), "init", "-q"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(empty_local),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/alice/demo.git",
+        ],
+        check=True,
+    )
+
+    # Set an unrelated inherited GIT_DIR right before calling ensure_pr_repo.
+    unrelated = tmp_path / "unrelated.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(unrelated)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(unrelated))
+
+    pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=5,
+        url="https://github.com/alice/demo/pull/5",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha=head_sha,
+        base_ref="main",
+        head_ref="feat",
+    )
+    client = GhCliGitHubClient()
+    monkeypatch.setattr(
+        "agentkit.review._pr.github._origin_url", lambda _p: str(git_repo.path)
+    )
+
+    dest = tmp_path / "dest_refs"
+    dest.mkdir()
+    bare = client.ensure_pr_repo(
+        pr,
+        dest_dir=dest,
+        local_repo=empty_local,
+        extra_revs=("main", "v1.0"),
+    )
+    assert bare == dest / "pr-repo.git"
+    assert resolve_commit(bare, "main") == base_sha
+    assert resolve_commit(bare, "v1.0") == base_sha
+    assert resolve_commit(bare, head_sha) == head_sha

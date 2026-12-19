@@ -1,0 +1,193 @@
+# agentkit-review
+
+`agentkit-review` is an agentic code-review toolkit. It reviews git diffs and outputs a JSON report of findings and verdicts. It also supports classification and plain files or directories.
+
+The main git input requires both `--base` and `--head` as a commit-id, branch, or tag, with optional attachments such as a PR title and body. To review local edits in a git repository, commit them first and pass `--head HEAD`, or use `--path` for plain files or folders. Before any model runs, `agentkit-review` builds a read-only copy of the input inside the staging directory and deletes it afterward. For `--path` inputs and folder attachments, symlinks are copied as symlinks and must stay inside that input root at every resolution step (absolute or escaping symlinks fail with exit code `2`); git inputs check out committed symlinks as stored inside the read-only sandbox.
+
+## Configuration files
+
+`agentkit-review` splits configuration into two files:
+
+- `~/.config/agentkit-review/host.toml` is the machine-level configuration (override with `--host`). It sets agent runners, model profiles, the reviewer panel, time and memory limits, SQLite log paths (`runs_database` defaults to `~/.local/state/agentkit-review/runs.sqlite`, and `calls_database` defaults to `agentkit`'s shared call ledger at `~/.agentkit/state/calls.sqlite`; set either to `false` to disable), optional flat `extra_rules = [...]` (explicit file paths relative to the `host.toml` directory, or absolute / `~/`, no wildcards) appended to `code-review` runs, and the host-owned `[privacy_check]` classifier.
+- `agentkit-review.toml` at the repository root is the project-level configuration. It defines `[code_review]` and custom `[classifiers.<name>]` tables, each pointing at a flat list of explicit rule file paths (`rules = [...]`, no wildcards, concatenated in declared order). For git targets, `agentkit-review` reads `agentkit-review.toml` from the `--base` commit rather than `--head` so unreviewed changes cannot alter their own rules.
+
+Example `agentkit-review.toml`:
+
+```toml
+[code_review]
+rules = ["rules/style.md"]
+# vote_quantile = 0.5 # optional, overrides host.toml [panel].vote_quantile
+# pass_reminder = "" # optional, overrides host.toml pass_reminder ("" disables)
+# fail_reminder = "" # optional, overrides host.toml fail_reminder ("" disables)
+# REVIEW.md is loaded automatically; set review_md = false to disable.
+
+[classifiers.risk]
+rules = ["risk.md"]
+question = "How risky is this change to merge?"
+choices = [
+  { name = "low", meaning = "Routine, well-scoped change." },
+  { name = "high", meaning = "Needs extra review before merging." },
+]
+```
+
+## Host configuration
+
+Install `agentkit` (resolved from `pyproject.toml`, or install a local `agentkit` checkout first and install `agentkit-review` with `pip install --no-deps -e .`) and each built-in CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. Log in once interactively on the host so its login file exists. `agentkit review pr` also requires `git` and an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit-review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. Each built-in runner skips its own permission prompts and sandbox because `bwrap` is the boundary and code mounts stay read-only. The `claude` runner also runs with `--safe-mode`.
+
+Example `~/.config/agentkit-review/host.toml`:
+
+```toml
+[harnesses.claude]
+auth_files = ["~/.claude/.credentials.json"]
+# secret_env = ["ANTHROPIC_API_KEY"] # alternative to auth_files
+
+[harnesses.codex]
+auth_files = ["~/.codex/auth.json"]
+
+[harnesses.agy]
+auth_files = ["~/.gemini/antigravity-cli/antigravity-oauth-token"]
+
+[profiles.agy]
+runner = "agy"
+model = "gemini-4-neon"
+
+[profiles.claude]
+runner = "claude"
+model = "claude-haiku-5-5"
+
+[profiles.codex]
+runner = "codex"
+model = "gpt-6.2-sol"
+
+[panel]
+finders = ["agy", "claude", "codex"]
+deduper = "claude"
+# dedupers = ["claude", "codex"] # ordered fallback list (mutually exclusive with deduper)
+voters = ["agy", "codex"]
+# min_finders = 2 # optional, defaults to all finders
+# min_voters = 2 # optional, defaults to all voters
+# vote_quantile = 0.5 # optional, defaults to 0.5
+classifier = "agy"
+# min_classifiers = 1 # optional, defaults to all classifiers
+```
+
+Each `[harnesses.<runner>]` table accepts three optional lists of strings:
+
+- `auth_files` lists login files to copy into the throwaway `$HOME` at the same path relative to the home directory. A file outside the host home directory is copied to the top of the throwaway `$HOME` under its file name. Each path is absolute or starts with `~/`. Changes made inside the sandbox are discarded. `agentkit-review` reads each host file once before the runner starts and masks values of at least 20 characters in outputs and logs: string values from JSON files and whitespace-separated words from other files. Shorter values and values written or refreshed inside the sandbox are not masked.
+- `pass_env` lists host environment variable names to copy into the sandbox.
+- `secret_env` copies host environment variables like `pass_env` and adds best-effort masking in outputs and logs. Masking replaces literal values of at least 8 characters and their JSON-escaped form. Use `secret_env` instead of `auth_files` when a runner uses an API key.
+
+Each `[profiles.<name>]` table defines a seat with `runner`, `model`, and an optional `effort` that defaults to `"high"`. Set `runner` to `claude`, `codex`, `agy`, or a custom runner. In `[panel]`, `finders` and `voters` take lists of profile names. Use `deduper` for one deduplicator seat or `dedupers` for an ordered fallback list (tried in order until one succeeds), and `classifier` or `classifiers` for `classify` and `privacy-check`. Optional positive integers `min_finders`, `min_voters`, and `min_classifiers` set the minimum successful seats needed for `status = "ok"` (each defaults to all configured seats in that stage and cannot exceed that count). Failed seat attempts still appear in `step_failures` even when the quorum is met.
+
+## Verdicts and voting
+
+The project inherits each omitted `[code_review]` field from the host, even when the project replaces `verdicts`. All labels must be valid together after the override. The following defaults apply to a standalone `[code_review]` table.
+
+- `verdicts` is a non-empty list of ranked labels, ordered mildest to strictest. The default is `["not_real", "pre_existing", "nit", "important"]`. Duplicate labels are a config error.
+- `blocking` is the list of labels from `verdicts` that mark a finding as blocking. The default is the last label in `verdicts`. With the default `verdicts` list, `blocking` defaults to `["important"]`. Every entry must appear in `verdicts`.
+- `drop_verdict` is one label from `verdicts`, or `false` to keep every finding with a ranked final verdict in `findings`. Findings whose final verdict matches `drop_verdict` go to `dropped` instead of `findings`. With `drop_verdict = false`, a finding where every voter that succeeds abstains still goes to `dropped` with the `abstain_verdict` label, unless `abstain_verdict` is also `false`. The default is `"not_real"`. A label set in `drop_verdict` must not also appear in `blocking`. If you set `verdicts` without a host policy to inherit, also set `drop_verdict` to a ranked label or `false`.
+- `abstain_verdict` is a label that voters may give when they cannot judge a finding, or `false` to turn abstaining off. The default is `"unsure"`. A label set in `abstain_verdict` must not appear in `verdicts`. `agentkit-review` leaves abstain ballots out when combining votes. If every voter that succeeds abstains, the final verdict is `abstain_verdict` and the finding goes to `dropped`.
+
+The voter prompt explains the five built-in labels only when `verdicts`, `blocking`, and `abstain_verdict` keep their defaults, and otherwise the project's rules give the labels their meaning.
+
+Every vote ballot must include a non-empty `reason` string that is not only whitespace. If a voter omits `reason` or leaves it blank, `agentkit-review` treats the reply as invalid and retries that voter with the error as feedback. If retries run out, that voter counts as failed.
+
+`vote_quantile` controls how `agentkit-review` combines ballots from voters that succeed. `agentkit-review` skips failed voters. Set `vote_quantile` under `[panel]` in `host.toml` as the machine default, or under `[code_review]` in `agentkit-review.toml` to override it for one repository. `agentkit-review` checks `[code_review].vote_quantile` first, then `[panel].vote_quantile`, and defaults to `0.5` when neither is set. A project setting of `0` overrides the host value and does not fall back.
+
+Valid values for `vote_quantile` are finite numbers `q` from `0` to `1` inclusive. For each finding, `agentkit-review` sorts the `N` non-abstain ballots from voters that succeed, mildest to strictest by their position in `verdicts`. It then picks the ballot at zero-based index `floor(q * (N - 1))`:
+
+- `0` picks the mildest ballot.
+- `0.5` picks the median. When `N` is even, `0.5` picks the milder of the two middle ballots.
+- `1` picks the strictest ballot.
+
+With the default labels and `vote_quantile = 0.5`, ballots of `not_real`, `pre_existing`, and `important` give `pre_existing`. Two ballots of `not_real` and `important` give `not_real`. With ballots of `important`, `unsure`, and `unsure`, `agentkit-review` leaves out the abstentions and returns `important`. With three `unsure` ballots, `agentkit-review` puts the finding in `dropped` with verdict `unsure`.
+
+The `vote_rule` key is not accepted in either file. Use `vote_quantile` instead, with `0` for `"lowest"`, `0.5` for `"median"`, and `1` for `"highest"`. Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting, bad `vote_quantile` value, or `vote_rule` key fails as a config error with exit code `2`.
+
+## REVIEW.md
+
+Inspired by [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/), `agentkit-review` loads `REVIEW.md` files automatically for git `code-review` runs (opt out under `[code_review]` with `review_md = false`). `REVIEW.md` supplements the base rules: it is appended after `[code_review].rules` when set, or after the built-in default review instruction when `rules` is omitted or empty (before any host `extra_rules`).
+
+For each changed file, `agentkit-review` collects every `REVIEW.md` from the repository root down to that file's directory (skipping test, example, vendor, and generated directories). Outside fenced code blocks, it expands one level of standalone `@path` includes. Both `REVIEW.md` files and includes are read only from the `--base` commit. Total loaded text is capped at 20 KB; excess files are omitted with a short note.
+
+## Run a review
+
+```bash
+agentkit review code-review --repo . --base main --head feat
+```
+
+Example output (metadata omitted):
+
+```json
+{
+  "status": "ok",
+  "findings": [
+    {
+      "id": "I01",
+      "location": "src/calc.py:12",
+      "problem": "divide() no longer checks for b == 0.",
+      "verdict": "important",
+      "blocking": true
+    }
+  ]
+}
+```
+
+When every required stage meets its seat quorum, `agentkit-review` returns `status = "ok"` and exit code `0`, even if a finding has `blocking` set to `true`. Other exit codes: `3` partial step failure, `1` workflow failure, `2` bad input, config error, or refusal.
+
+When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a top-level `"reminder"` string if configured. It uses `fail_reminder` when any finding has `blocking: true` and `pass_reminder` otherwise. Set these keys under `[code_review]` in `agentkit-review.toml` or `host.toml`. Project settings override host settings, which take precedence over top-level defaults in `host.toml`. An unset or empty reminder is omitted.
+
+## Attachments
+
+Every command accepts read-only attachments mounted at `/attachments/<NAME>`. Attachments have two roles:
+
+- Reference attachments (`--attachment NAME=PATH`, `--attachment-text NAME=TEXT`) give context only. Reviewers skip them unless Rules ask to check them.
+- Inspected attachments (`--inspect-attachment NAME=PATH`, `--inspect-attachment-text NAME=TEXT`) are part of the reviewed input. Reviewers check them against Rules alongside `/code`, such as a pull request title and body.
+
+```bash
+agentkit review privacy-check --repo . --base main --head feat \
+  --inspect-attachment pr-body.md=/tmp/pr-body.md \
+  --inspect-attachment-text pr-title="feat: add feature" \
+  --attachment evidence=/tmp/local-logs
+```
+
+In Python, pass plain `Path` or `str` values in `attachments` for reference attachments, or wrap an entry in `Attachment(content, inspect=True)` to inspect it against Rules.
+
+## Other uses
+
+Run the host-owned `privacy-check` classifier (configured in `~/.config/agentkit-review/host.toml` under `[privacy_check]`, never read from or overridden by a repository's `agentkit-review.toml`):
+
+```bash
+agentkit review privacy-check --repo . --base main --head feat
+```
+
+Customize privacy rules inside `~/.config/agentkit-review/host.toml`:
+
+```toml
+[privacy_check]
+rules = ["privacy/org.md"] # explicit file paths: relative to host.toml dir, or absolute / ~/
+# include_builtin = false  # optional: replace the built-in rule instead of appending
+```
+
+Example output (metadata omitted):
+
+```json
+{
+  "status": "ok",
+  "choice": "leak",
+  "reason": "src/config.py:8 contains a hardcoded API token."
+}
+```
+
+Run a custom classifier defined in `agentkit-review.toml`:
+
+```bash
+agentkit review classify risk --repo . --base main --head feat
+```
+
+Review a plain directory or single file outside git:
+
+```bash
+agentkit review code-review --path ./docs --project ./agentkit-review.toml
+agentkit review privacy-check --path ./docs
+```

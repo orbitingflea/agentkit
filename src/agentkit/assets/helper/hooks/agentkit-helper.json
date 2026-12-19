@@ -1,0 +1,1 @@
+{"events": ["PromptSubmit", "PostTool", "Stop"], "command": ["agentkit", "helper", "hook"], "automated": false, "timeoutSeconds": 5}

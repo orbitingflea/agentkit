@@ -1,0 +1,201 @@
+{
+  "scenario": "cooldown",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-cooldown",
+            "-"
+          ],
+          "text": "nudge-1"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "PRE_CD\n\nid=e1",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "line": 0,
+          "ran_at": 1700000000.0,
+          "size_bytes": 0
+        },
+        "posted": {
+          "watch:same": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000000.0,
+          "context_tokens": 100,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "cd-1",
+          "turns": 1
+        }
+      },
+      "step": "first_post_delivers",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-cooldown",
+          "status": "ok",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 100,
+          "prompt": "id=e2",
+          "read_files": false,
+          "resume_id": "cd-1",
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "line": 0,
+          "ran_at": 1700000100.0,
+          "size_bytes": 0
+        },
+        "posted": {
+          "watch:same": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000100.0,
+          "context_tokens": 100,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "cd-1",
+          "turns": 2
+        }
+      },
+      "step": "within_cooldown_suppressed",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-cooldown",
+          "status": "ok",
+          "ts": 1700000100.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-cooldown",
+            "-"
+          ],
+          "text": "nudge-3"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 100,
+          "prompt": "id=e3",
+          "read_files": false,
+          "resume_id": "cd-1",
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": []
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "line": 0,
+          "ran_at": 1700000305.0,
+          "size_bytes": 0
+        },
+        "posted": {
+          "watch:same": 1700000305.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000305.0,
+          "context_tokens": 100,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "cd-1",
+          "turns": 3
+        }
+      },
+      "step": "after_cooldown_delivers",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-cooldown",
+          "status": "ok",
+          "ts": 1700000305.0
+        }
+      ]
+    }
+  ]
+}

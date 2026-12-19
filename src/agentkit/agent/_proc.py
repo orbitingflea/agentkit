@@ -1,0 +1,373 @@
+# One child process in its own process group: temp-file I/O, deadline, cgroup
+# cap via memrun (memgate), and full group teardown (SIGTERM, grace, SIGKILL).
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+KILL_GRACE_SECONDS = 2.0
+_PROC = Path("/proc")
+_MEMRUN_ENV_KEYS = (
+    "PATH",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "MEMGATED_SOCKET",
+)
+_MEMRUN_INFRA_EXITS = {
+    2: "memrun rejected arguments or environment",
+    97: "memgated unreachable",
+    98: "claim refused by memgate",
+    125: "memrun failed to launch cgroup scope",
+}
+
+
+class ProcError(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class ProcOutcome:
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+    timed_out: bool
+    memory_exceeded: bool
+    peak_memory_mb: int | None = None
+
+
+class ManagedProcess:
+    """Long-lived child process in its own session with pipe stdin and group teardown."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self._proc = proc
+        self._lock = threading.Lock()
+        self._stopped = False
+
+    def _write_stdin_unlocked(self, data: bytes) -> bool:
+        stream = self._proc.stdin
+        if stream is None or stream.closed:
+            return False
+        try:
+            stream.write(data)
+            stream.flush()
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _close_stdin_unlocked(self) -> None:
+        stream = self._proc.stdin
+        if stream is not None and not stream.closed:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+    def write_stdin(self, data: bytes) -> bool:
+        with self._lock:
+            if self._stopped:
+                return False
+            return self._write_stdin_unlocked(data)
+
+    def stop(
+        self,
+        *,
+        final_stdin: bytes = b"",
+        eof_grace_seconds: float = 0.0,
+    ) -> None:
+        entered = False
+        try:
+            with self._lock:
+                if self._stopped:
+                    return
+                self._stopped = True
+                entered = True
+            if final_stdin:
+                self._write_stdin_unlocked(final_stdin)
+            self._close_stdin_unlocked()
+            if eof_grace_seconds > 0 and self._proc.poll() is None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self._proc.wait(timeout=eof_grace_seconds)
+        finally:
+            if entered:
+                self._close_stdin_unlocked()
+                _stop_group(self._proc)
+
+
+def spawn_process(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+) -> ManagedProcess:
+    proc = subprocess.Popen(
+        list(argv),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=dict(env),
+        start_new_session=True,
+    )
+    return ManagedProcess(proc)
+
+
+def _find_memrun(path: str | None = None) -> str | None:
+    found = shutil.which("memrun", path=path)
+    return None if found is None else os.path.abspath(found)
+
+
+def _find_env() -> str | None:
+    found = shutil.which("env") or shutil.which("env", path="/usr/bin:/bin")
+    return None if found is None else os.path.abspath(found)
+
+
+def _read_memrun_stats(stats_path: Path) -> tuple[bool, bool, int | None, bool]:
+    try:
+        raw = stats_path.read_bytes()
+    except FileNotFoundError:
+        return False, False, None, False
+    except OSError:
+        return True, False, None, False
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return True, False, None, False
+    if not isinstance(data, dict):
+        return True, False, None, False
+    peak_bytes = data.get("peak_bytes")
+    peak_memory_mb: int | None = None
+    if (
+        isinstance(peak_bytes, int)
+        and not isinstance(peak_bytes, bool)
+        and peak_bytes >= 0
+    ):
+        rounded = (peak_bytes + (1 << 19)) >> 20
+        if rounded < 2**63:
+            peak_memory_mb = rounded
+    return True, True, peak_memory_mb, data.get("oom_killed") is True
+
+
+def _session_pids(
+    sid: int, *, exclude: int | None = None, exclude_pgid: int | None = None
+) -> list[int]:
+    # Find processes still in session sid (including children moved to another PGID).
+    try:
+        names = os.listdir(_PROC)
+    except OSError:
+        return []
+    found: list[int] = []
+    self_pid = os.getpid()
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == self_pid or pid == exclude:
+            continue
+        try:
+            stat_text = (_PROC / name / "stat").read_text("ascii", errors="ignore")
+            fields = stat_text[stat_text.rindex(")") + 2 :].split()
+            if (
+                len(fields) > 3
+                and fields[0] != "Z"
+                and int(fields[3]) == sid
+                and (exclude_pgid is None or int(fields[2]) != exclude_pgid)
+            ):
+                found.append(pid)
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _session_alive(proc: subprocess.Popen[bytes]) -> bool:
+    reaped = proc.poll() is not None
+    if not reaped:
+        return True
+    return _group_alive(proc.pid) or bool(_session_pids(proc.pid, exclude=proc.pid))
+
+
+def _signal_session(sid: int, sig: signal.Signals) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(sid, sig)
+    for pid in _session_pids(sid, exclude_pgid=sid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, sig)
+
+
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    # The leader is reaped by poll() first, so a zombie leader never counts as live.
+    sid = proc.pid
+    exited = False
+    try:
+        if not _session_alive(proc):
+            exited = True
+            return
+        _signal_session(sid, signal.SIGTERM)
+        deadline = time.monotonic() + KILL_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            if not _session_alive(proc):
+                exited = True
+                return
+            time.sleep(0.02)
+    finally:
+        if not exited:
+            _signal_session(sid, signal.SIGKILL)
+            proc.wait()
+
+
+def _memrun_child_argv(
+    argv: Sequence[str],
+    proc_env: dict[str, str],
+    child_memrun_overrides: Mapping[str, str | None],
+) -> list[str]:
+    unset_keys: list[str] = []
+    set_pairs: list[str] = []
+    for key in _MEMRUN_ENV_KEYS:
+        if key in child_memrun_overrides:
+            has_desired = True
+            desired: str | None = child_memrun_overrides[key]
+        elif key in proc_env:
+            has_desired = True
+            desired = proc_env[key]
+        else:
+            has_desired = False
+            desired = None
+        host_val = os.environ.get(key)
+        if host_val is not None:
+            proc_env[key] = host_val
+        elif has_desired and key != "PATH":
+            proc_env.pop(key, None)
+        memrun_val = proc_env.get(key)
+        if has_desired and desired != memrun_val:
+            if desired is None:
+                unset_keys.append(key)
+            else:
+                set_pairs.append(f"{key}={desired}")
+    if not unset_keys and not set_pairs:
+        return list(argv)
+    env_bin = _find_env()
+    if env_bin is None:
+        raise ProcError("env binary not found for memrun child environment overrides")
+    unset_flags = [arg for key in unset_keys for arg in ("-u", key)]
+    return [env_bin, *unset_flags, "--", *set_pairs, *argv]
+
+
+def run_process(
+    argv: Sequence[str],
+    *,
+    stdin: bytes,
+    env: Mapping[str, str],
+    timeout_seconds: float,
+    memory_limit_mb: int = 0,
+    pass_fds: tuple[int, ...] = (),
+    cwd: Path | None = None,
+    child_memrun_overrides: Mapping[str, str | None] = MappingProxyType({}),
+) -> ProcOutcome:
+    for key in child_memrun_overrides:
+        if key not in _MEMRUN_ENV_KEYS:
+            raise ValueError(
+                f"child_memrun_overrides only accepts {_MEMRUN_ENV_KEYS}, got {key!r}"
+            )
+    memrun: str | None = None
+    if memory_limit_mb > 0:
+        memrun = _find_memrun()
+        if memrun is None:
+            raise ProcError("memory_limit_mb requires memrun (memgate) on PATH")
+    with contextlib.ExitStack() as stack:
+        fin = stack.enter_context(tempfile.TemporaryFile())
+        fout = stack.enter_context(tempfile.TemporaryFile())
+        ferr = stack.enter_context(tempfile.TemporaryFile())
+        stats_path: Path | None = None
+        proc_env = dict(env)
+        if memrun is not None:
+            stats_dir = stack.enter_context(
+                tempfile.TemporaryDirectory(prefix="agentkit-memrun-")
+            )
+            stats_path = Path(stats_dir) / "stats.json"
+            pass_fd_flags = [arg for fd in pass_fds for arg in ("--pass-fd", str(fd))]
+            child_argv = _memrun_child_argv(argv, proc_env, child_memrun_overrides)
+            cmd = [
+                memrun,
+                "--mem",
+                f"{memory_limit_mb}M",
+                "--quiet",
+                "--stats-file",
+                str(stats_path),
+                *pass_fd_flags,
+                "--",
+                *child_argv,
+            ]
+            proc_env.pop("MEMRUN_JOB", None)
+        else:
+            for key, val in child_memrun_overrides.items():
+                if val is None:
+                    proc_env.pop(key, None)
+                else:
+                    proc_env[key] = val
+            cmd = list(argv)
+        fin.write(stdin)
+        fin.seek(0)
+        proc = subprocess.Popen(
+            cmd,
+            stdin=fin,
+            stdout=fout,
+            stderr=ferr,
+            env=proc_env,
+            cwd=None if cwd is None else str(cwd),
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
+        timed_out = False
+        try:
+            try:
+                proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        finally:
+            _stop_group(proc)
+        fout.seek(0)
+        ferr.seek(0)
+        stdout = fout.read()
+        stderr = ferr.read()
+        peak_memory_mb: int | None = None
+        memory_exceeded = False
+        if stats_path is not None:
+            stats_existed, stats_parsed, peak_memory_mb, stats_oom = _read_memrun_stats(
+                stats_path
+            )
+            if (
+                not timed_out
+                and not stats_existed
+                and proc.returncode in _MEMRUN_INFRA_EXITS
+            ):
+                detail = stderr.decode("utf-8", "replace").strip()
+                reason = _MEMRUN_INFRA_EXITS[proc.returncode]
+                raise ProcError(f"{reason}: {detail}" if detail else reason)
+            memory_exceeded = (
+                stats_oom if stats_parsed else (not timed_out and proc.returncode == 99)
+            )
+        return ProcOutcome(
+            returncode=proc.returncode,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=timed_out,
+            memory_exceeded=memory_exceeded,
+            peak_memory_mb=peak_memory_mb,
+        )

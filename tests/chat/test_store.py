@@ -1,0 +1,423 @@
+"""Tests for per-thread JSON metadata and append-only JSONL message persistence."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from support.chat import is_msg_id
+
+from agentkit.chat._store import ThreadStore
+from agentkit.chat._types import Thread
+
+
+def test_save_load_find_and_project_isolation(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    t1 = Thread(
+        id="abc123",
+        key="topic-auth",
+        title="Auth refactor",
+        session_id="sess-1",
+        status="open",
+        title_shown=("Auth refactor",),
+    )
+    store.save("proj-a", t1)
+
+    path = tmp_path / "proj-a" / "threads" / "abc123.json"
+    assert path.is_file()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert set(raw.keys()) == {"id", "key", "title", "session_id", "status"}
+    assert list((tmp_path / "proj-a" / "threads").iterdir()) == [path]
+
+    assert store.load("proj-a", "abc123") == t1
+    assert store.find_by_key("proj-a", "topic-auth") == t1
+    assert store.find_by_key("proj-b", "topic-auth") is None
+    assert store.list_all("proj-b") == []
+
+
+def test_list_projects_scans_valid_projects_and_skips_foreign_entries(
+    tmp_path: Path,
+) -> None:
+    assert ThreadStore(tmp_path / "missing").list_projects() == []
+
+    store = ThreadStore(tmp_path)
+    assert store.list_projects() == []
+
+    for project, tid in (("proj-a", "a1"), ("proj-b", "b1"), (".dotfiles", "d1")):
+        store.save(
+            project,
+            Thread(
+                id=tid,
+                key=f"key-{tid}",
+                title="T",
+                status="open",
+                title_shown=("T",),
+            ),
+        )
+    (tmp_path / "stray-file").write_text("x", encoding="utf-8")
+    (tmp_path / "no-threads").mkdir()
+    (tmp_path / "bad\\dir" / "threads").mkdir(parents=True)
+
+    assert store.list_projects() == [".dotfiles", "proj-a", "proj-b"]
+
+
+def test_append_edit_and_materialize_messages(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    t1 = Thread(
+        id="abc123",
+        key="topic-auth",
+        title="Auth",
+        session_id="sess-1",
+        status="open",
+    )
+    store.save("proj-a", t1)
+    assert store.list_messages("proj-a", "abc123") == []
+
+    m1 = store.append_message("proj-a", "abc123", "user", "hello")
+    m2 = store.append_message("proj-a", "abc123", "agent", "draft", ext_id="plat-9")
+    store.append_edit("proj-a", "abc123", m2.id, "final")
+
+    assert is_msg_id(m1.id, 1) and (m1.role, m1.text) == ("user", "hello")
+    assert is_msg_id(m2.id, 2) and (m2.role, m2.text) == ("agent", "draft")
+    assert m1.id != m2.id
+
+    jsonl_path = tmp_path / "proj-a" / "threads" / "abc123.jsonl"
+    lines = [
+        json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert set(lines[0].keys()) == {"op", "id", "role", "text", "ts", "ext_id"}
+    assert lines[2] == {"op": "edit", "id": m2.id, "text": "final"}
+
+    msgs = store.list_messages("proj-a", "abc123")
+    assert len(msgs) == 2
+    assert msgs[1].text == "final"
+    assert msgs[1].ts == m2.ts
+    assert not hasattr(msgs[1], "ext_id")
+    assert not hasattr(msgs[1], "edited")
+
+    found = store.get_message_with_ext_id("proj-a", "abc123", m2.id)
+    assert found == (msgs[1], "plat-9")
+    assert store.get_message_with_ext_id("proj-a", "abc123", "m-99") is None
+
+    # ThreadStore.list_all ignores sibling .jsonl files.
+    assert store.list_all("proj-a") == [
+        Thread(
+            id="abc123",
+            key="topic-auth",
+            title="Auth",
+            session_id="sess-1",
+            status="open",
+            title_shown=("Auth",),
+        )
+    ]
+
+
+def test_unicode_line_separators_round_trip(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    tricky = "before\u2028mid\u2029next\x85after"
+    store.append_message("proj-a", "t1", "user", tricky)
+    store.append_message("proj-a", "t1", "agent", "ok")
+    assert [m.text for m in store.list_messages("proj-a", "t1")] == [tricky, "ok"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "\n",
+        "not-json\n",
+        "[]\n",
+        '{"op":"delete","id":"m-1"}\n',
+        '{"op":"add","id":"m-1"}\n',
+        '{"op":"add","id":"m-1","role":"user","text":123,"ts":"t","ext_id":""}\n',
+        '{"op":"add","id":"m-1","role":"system","text":"x","ts":"t","ext_id":""}\n',
+        (
+            '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":""}\n'
+            '{"op":"add","id":"m-1","role":"user","text":"b","ts":"t","ext_id":""}\n'
+        ),
+        '{"op":"edit","id":"m-1","text":"x"}\n',
+        (
+            '{"op":"add","id":"m-1","role":"agent","text":"a","ts":"t","ext_id":""}\n'
+            '{"op":"edit","id":"m-1","text":"b","ts":"extra"}\n'
+        ),
+    ],
+)
+def test_rejects_malformed_jsonl_records(tmp_path: Path, content: str) -> None:
+    store = ThreadStore(tmp_path)
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    (threads_dir / "t1.jsonl").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.list_messages("proj-a", "t1")
+
+
+@pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "a\\b", "bad\x00name"])
+def test_rejects_unsafe_project_segments(tmp_path: Path, bad: str) -> None:
+    store = ThreadStore(tmp_path)
+    with pytest.raises(ValueError):
+        store.list_all(bad)
+
+
+def test_rejects_malformed_thread_file(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    bad_file = threads_dir / "bad.json"
+    bad_file.write_text(json.dumps({"id": "bad"}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.load("proj-a", "bad")
+
+    bad_status = threads_dir / "bad2.json"
+    bad_status.write_text(
+        json.dumps(
+            {
+                "id": "bad2",
+                "key": "k",
+                "title": "t",
+                "session_id": "s",
+                "status": "archived",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        store.load("proj-a", "bad2")
+
+    base = {
+        "id": "bad3",
+        "key": "k",
+        "title": "t",
+        "session_id": "s",
+        "status": "open",
+    }
+    for patch in (
+        {"summary": None},
+        {"extra": "x"},
+        {"summary": "old", "extra": "x"},
+        {"session_id": None},
+        {"title": 123},
+        {"id": "other"},
+        {"key": ""},
+        {"follow": "off"},
+        {"follow": 0},
+        {"follow": None},
+    ):
+        bad3 = threads_dir / "bad3.json"
+        bad3.write_text(json.dumps({**base, **patch}), encoding="utf-8")
+        with pytest.raises(ValueError, match="Malformed thread file"):
+            store.load("proj-a", "bad3")
+
+
+def test_thread_follow_persists_only_when_false(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    t = Thread(id="t1", key="k1", title="T1", status="open")
+    assert t.follow is True
+    store.save("proj-a", t)
+    path = tmp_path / "proj-a" / "threads" / "t1.json"
+    assert "follow" not in json.loads(path.read_text(encoding="utf-8"))
+    loaded = store.load("proj-a", "t1")
+    assert loaded is not None and loaded.follow is True
+
+    t.follow = False
+    store.save("proj-a", t)
+    assert json.loads(path.read_text(encoding="utf-8"))["follow"] is False
+    loaded = store.load("proj-a", "t1")
+    assert loaded is not None and loaded.follow is False
+
+    t.follow = True
+    store.save("proj-a", t)
+    assert "follow" not in json.loads(path.read_text(encoding="utf-8"))
+
+    # Explicit `"follow": true` in a file still loads cleanly as True.
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["follow"] = True
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = store.load("proj-a", "t1")
+    assert loaded is not None and loaded.follow is True
+
+    with pytest.raises(TypeError, match="follow must be a bool"):
+        store.save("proj-a", Thread("t2", "k2", "T2", follow=cast(Any, "off")))
+
+
+def test_loads_legacy_thread_file_with_summary(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    legacy = threads_dir / "t-1.json"
+    legacy.write_text(
+        json.dumps(
+            {
+                "id": "t-1",
+                "key": "k",
+                "title": "t",
+                "session_id": "s",
+                "status": "open",
+                "summary": "old",
+            }
+        ),
+        encoding="utf-8",
+    )
+    thread = store.load("proj-a", "t-1")
+    assert thread is not None
+    assert thread == Thread(
+        id="t-1",
+        key="k",
+        title="t",
+        session_id="s",
+        status="open",
+        title_shown=("t",),
+    )
+
+    store.save("proj-a", thread)
+    assert json.loads(legacy.read_text(encoding="utf-8")) == {
+        "id": "t-1",
+        "key": "k",
+        "title": "t",
+        "session_id": "s",
+        "status": "open",
+    }
+
+
+@pytest.mark.parametrize("bad_ext", [None, 123, ["x"]])
+def test_append_message_rejects_non_string_ext_id(
+    tmp_path: Path, bad_ext: object
+) -> None:
+    store = ThreadStore(tmp_path)
+    store.append_message("proj-a", "t1", "user", "hello")
+    with pytest.raises(TypeError, match="ext_id must be a string"):
+        store.append_message(
+            "proj-a", "t1", "agent", "reply", ext_id=cast(Any, bad_ext)
+        )
+    assert [m.text for m in store.list_messages("proj-a", "t1")] == ["hello"]
+
+
+def test_reply_to_round_trips_and_legacy_records_load(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    legacy = '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":"9"}\n'
+    (threads_dir / "t1.jsonl").write_text(legacy, encoding="utf-8")
+
+    m2 = store.append_message("proj-a", "t1", "agent", "b", "10,11", reply_to="m-1")
+    m3 = store.append_message("proj-a", "t1", "user", "c")
+    assert (m2.reply_to, m3.reply_to) == ("m-1", "")
+    assert is_msg_id(m2.id, 2) and is_msg_id(m3.id, 3)
+    store.append_edit("proj-a", "t1", m2.id, "b2")
+
+    lines = (threads_dir / "t1.jsonl").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == legacy.rstrip("\n")
+    assert json.loads(lines[1])["reply_to"] == "m-1"
+    assert "reply_to" not in json.loads(lines[2])
+    msgs = store.list_messages("proj-a", "t1")
+    assert [(m.id, m.text, m.reply_to) for m in msgs] == [
+        ("m-1", "a", ""),
+        (m2.id, "b2", "m-1"),
+        (m3.id, "c", ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","reply_to":5}\n',
+        (
+            '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":"",'
+            '"reply_to":"m-0","extra":""}\n'
+        ),
+        (
+            '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":"",'
+            '"reply_to":5}\n'
+        ),
+    ],
+)
+def test_rejects_malformed_reply_records(tmp_path: Path, content: str) -> None:
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    (threads_dir / "t1.jsonl").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed add record"):
+        ThreadStore(tmp_path).list_messages("proj-a", "t1")
+
+
+def test_append_message_rejects_non_string_reply_to(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    with pytest.raises(TypeError, match="reply_to must be a string"):
+        store.append_message("proj-a", "t1", "user", "x", reply_to=cast(Any, None))
+    assert store.list_messages("proj-a", "t1") == []
+
+
+def test_find_by_ext_id_matches_whole_and_chunk_ids(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    store.append_message("proj-a", "t1", "user", "a", ext_id="100")
+    m2 = store.append_message("proj-a", "t1", "agent", "b", ext_id="200,201,202")
+    store.append_message("proj-a", "t1", "agent", "c")
+    assert (
+        store.find_by_ext_id("proj-a", "t1", "100")
+        == store.list_messages("proj-a", "t1")[0]
+    )
+    for ext_id in ("200,201,202", "200", "201", "202"):
+        found = store.find_by_ext_id("proj-a", "t1", ext_id)
+        assert found is not None and found.id == m2.id
+    assert store.find_by_ext_id("proj-a", "t1", "") is None
+    assert store.find_by_ext_id("proj-a", "t1", "20") is None
+    assert store.find_by_ext_id("proj-a", "missing", "100") is None
+
+
+def test_message_files_round_trip_and_survive_edits(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    plain = store.append_message("proj-a", "t1", "agent", "plain")
+    sent = store.append_message(
+        "proj-a",
+        "t1",
+        "agent",
+        "",
+        ext_id="x",
+        reply_to="m-1",
+        files=["a.txt", "b.png"],
+    )
+    store.append_edit("proj-a", "t1", sent.id, "caption")
+
+    assert (plain.files, sent.files) == ((), ("a.txt", "b.png"))
+    path = tmp_path / "proj-a" / "threads" / "t1.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    assert "files" not in records[0]
+    assert records[1]["files"] == ["a.txt", "b.png"]
+    assert records[1]["reply_to"] == "m-1"
+    msgs = store.list_messages("proj-a", "t1")
+    assert [(m.text, m.reply_to, m.files) for m in msgs] == [
+        ("plain", "", ()),
+        ("caption", "m-1", ("a.txt", "b.png")),
+    ]
+    assert store.get_message_with_ext_id("proj-a", "t1", sent.id) == (msgs[1], "x")
+
+
+def test_legacy_add_records_load_without_files(tmp_path: Path) -> None:
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    (threads_dir / "t1.jsonl").write_text(
+        '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":""}\n'
+    )
+    (msg,) = ThreadStore(tmp_path).list_messages("proj-a", "t1")
+    assert (msg.text, msg.files) == ("a", ())
+
+
+@pytest.mark.parametrize("files", ['"a.txt"', '[""]', "[1]", "null"])
+def test_rejects_malformed_add_files(tmp_path: Path, files: str) -> None:
+    threads_dir = tmp_path / "proj-a" / "threads"
+    threads_dir.mkdir(parents=True)
+    (threads_dir / "t1.jsonl").write_text(
+        '{"op":"add","id":"m-1","role":"agent","text":"a","ts":"t","ext_id":"",'
+        f'"files":{files}}}\n'
+    )
+    with pytest.raises(ValueError, match="Malformed add record"):
+        ThreadStore(tmp_path).list_messages("proj-a", "t1")
+
+
+@pytest.mark.parametrize("bad_files", ["a.txt", [""], [1], [None]])
+def test_append_message_rejects_invalid_files(
+    tmp_path: Path, bad_files: object
+) -> None:
+    store = ThreadStore(tmp_path)
+    with pytest.raises(TypeError, match="files must be"):
+        store.append_message("proj-a", "t1", "agent", "x", files=cast(Any, bad_files))
+    assert store.list_messages("proj-a", "t1") == []

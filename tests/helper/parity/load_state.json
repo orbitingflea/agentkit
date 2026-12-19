@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "description": "Shared Python/Rust load_state parity vectors (mark.ran_at, mark.size_bytes, retry_at).",
+  "vectors": [
+    {
+      "id": "missing_file",
+      "now": 200.0,
+      "raw_json": null,
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "malformed_json",
+      "now": 200.0,
+      "raw_json": "{not-valid-json",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "non_object_list",
+      "now": 200.0,
+      "raw_json": "[]",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "non_object_null",
+      "now": 200.0,
+      "raw_json": "null",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "valid_normal",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":150.0,\"size_bytes\":2000},\"retry_at\":250.0}",
+      "expected": { "ran_at": 150.0, "size_bytes": 2000, "retry_at": 250.0 }
+    },
+    {
+      "id": "boundary_ran_at_eq_now_and_retry_at_eq_window",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":200.0,\"size_bytes\":12},\"retry_at\":260.0}",
+      "expected": { "ran_at": 200.0, "size_bytes": 12, "retry_at": 260.0 }
+    },
+    {
+      "id": "future_retry_at_past_window_resets",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":150.0,\"size_bytes\":2000},\"retry_at\":260.1}",
+      "expected": { "ran_at": 150.0, "size_bytes": 2000, "retry_at": 0.0 }
+    },
+    {
+      "id": "far_future_retry_at_resets",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":150.0,\"size_bytes\":2000},\"retry_at\":1000000000000.0}",
+      "expected": { "ran_at": 150.0, "size_bytes": 2000, "retry_at": 0.0 }
+    },
+    {
+      "id": "future_ran_at_ntp_step_back",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":250.0,\"size_bytes\":2000},\"retry_at\":230.0}",
+      "expected": { "ran_at": 0.0, "size_bytes": 2000, "retry_at": 230.0 }
+    },
+    {
+      "id": "far_future_ran_at_resets_while_retry_at_resets",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":1000000000000.0,\"size_bytes\":2000},\"retry_at\":1000000000000.0}",
+      "expected": { "ran_at": 0.0, "size_bytes": 2000, "retry_at": 0.0 }
+    },
+    {
+      "id": "ntp_step_back_ran_at_slightly_ahead_and_retry_at_past_window",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":200.1,\"size_bytes\":12},\"retry_at\":260.1}",
+      "expected": { "ran_at": 0.0, "size_bytes": 12, "retry_at": 0.0 }
+    },
+    {
+      "id": "negative_timestamps_reset",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":-5.0,\"size_bytes\":100},\"retry_at\":-1.0}",
+      "expected": { "ran_at": 0.0, "size_bytes": 100, "retry_at": 0.0 }
+    },
+    {
+      "id": "overflow_and_nan_preserve_siblings",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":1e400,\"size_bytes\":5000},\"retry_at\":100.5,\"extra\":NaN}",
+      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
+    },
+    {
+      "id": "infinity_and_neg_infinity_preserve_siblings",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":Infinity,\"size_bytes\":42},\"retry_at\":-Infinity}",
+      "expected": { "ran_at": 0.0, "size_bytes": 42, "retry_at": 0.0 }
+    },
+    {
+      "id": "fractional_overflow_preserves_siblings",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":0.5e400,\"size_bytes\":5000},\"retry_at\":100.5}",
+      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
+    },
+    {
+      "id": "neg_fractional_overflow_preserves_siblings",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":-0.5e400,\"size_bytes\":5000},\"retry_at\":100.5}",
+      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
+    },
+    {
+      "id": "leading_zero_overflow_invalid_json",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":01e400,\"size_bytes\":5000},\"retry_at\":100.5}",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "leading_zero_neg_overflow_invalid_json",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":-01e400,\"size_bytes\":5000},\"retry_at\":100.5}",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "wrong_types_booleans_strings_floats",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":true,\"size_bytes\":500.5},\"retry_at\":\"210\"}",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "size_bytes_bool_and_retry_bool_ignored",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":100,\"size_bytes\":true},\"retry_at\":false}",
+      "expected": { "ran_at": 100.0, "size_bytes": 0, "retry_at": 0.0 }
+    },
+    {
+      "id": "mark_not_object_keeps_retry_at",
+      "now": 200.0,
+      "raw_json": "{\"mark\":[],\"retry_at\":210.0}",
+      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 210.0 }
+    },
+    {
+      "id": "string_containing_nan_tokens_preserved",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":120.0,\"size_bytes\":10,\"path\":\"NaN Infinity 1e400\"},\"retry_at\":210.0}",
+      "expected": { "ran_at": 120.0, "size_bytes": 10, "retry_at": 210.0 }
+    },
+    {
+      "id": "negative_size_bytes_preserved",
+      "now": 200.0,
+      "raw_json": "{\"mark\":{\"ran_at\":100.0,\"size_bytes\":-10},\"retry_at\":0.0}",
+      "expected": { "ran_at": 100.0, "size_bytes": -10, "retry_at": 0.0 }
+    }
+  ]
+}

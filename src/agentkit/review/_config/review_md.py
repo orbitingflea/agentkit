@@ -1,0 +1,146 @@
+"""Base-commit REVIEW.md collection and include expansion."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+
+from agentkit.review._git import BlobTooLargeError, read_blob
+
+REVIEW_MD_CAP_BYTES = 20_480
+REVIEW_MD_NAME = "REVIEW.md"
+_SKIPPED_DIRS: frozenset[str] = frozenset(
+    [
+        "test",
+        "tests",
+        "__tests__",
+        "testdata",
+        "fixtures",
+        "__fixtures__",
+        "golden",
+        "corpus",
+        "snapshots",
+        "__snapshots__",
+        "example",
+        "examples",
+        "sample",
+        "samples",
+        "demo",
+        "demos",
+        "generated",
+        "vendor",
+        "third_party",
+        "third-party",
+        "thirdparty",
+        "node_modules",
+        "bower_components",
+        "external",
+        "extern",
+        "deps",
+        "godeps",
+        "pods",
+        "carthage",
+        "site-packages",
+        "contrib",
+    ]
+)
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _expand_includes(repo: Path, commit: str, text: str) -> str:
+    """Expand one level of standalone `@<path>` include lines outside fenced code blocks."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in text.splitlines():
+        m = _FENCE_RE.match(line)
+        if m:
+            tok = m.group(1)
+            if fence_char is None:
+                fence_char, fence_len = tok[0], len(tok)
+            elif tok[0] == fence_char and len(tok) >= fence_len and line.strip() == tok:
+                fence_char = None
+            out.append(line)
+            continue
+        if fence_char is None and line.lstrip(" ").startswith("@"):
+            leading = len(line) - len(line.lstrip(" "))
+            if leading <= 3:
+                inc = line.strip()[1:].strip()
+                try:
+                    blob = read_blob(repo, commit, inc, REVIEW_MD_CAP_BYTES)
+                except BlobTooLargeError:
+                    blob = None
+                if blob is not None:
+                    out.append(
+                        blob.decode("utf-8", "replace").lstrip("\ufeff").rstrip()
+                    )
+                    continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def collect_review_md(
+    repo: Path, base_commit: str, changed_paths: Iterable[str]
+) -> str | None:
+    """Collect root and ancestor REVIEW.md blobs strictly from base_commit."""
+    folders: list[PurePosixPath] = [PurePosixPath(".")]
+    seen_folders = {PurePosixPath(".")}
+    for raw in sorted(changed_paths):
+        p = PurePosixPath(raw)
+        chain = list(reversed(p.parents))
+        for anc in chain:
+            if anc in seen_folders:
+                continue
+            if any(part.lower() in _SKIPPED_DIRS for part in anc.parts if part != "."):
+                break
+            seen_folders.add(anc)
+            folders.append(anc)
+
+    folders.sort(
+        key=lambda d: (len(d.parts) if d != PurePosixPath(".") else 0, d.as_posix())
+    )
+    heading = "### Repository REVIEW.md files from the base commit"
+    parts: list[str] = [heading]
+    budget = len(heading.encode("utf-8"))
+    omitted = False
+    for folder in folders:
+        rel = (
+            REVIEW_MD_NAME
+            if folder == PurePosixPath(".")
+            else f"{folder.as_posix()}/{REVIEW_MD_NAME}"
+        )
+        try:
+            raw_blob = read_blob(repo, base_commit, rel, REVIEW_MD_CAP_BYTES)
+        except BlobTooLargeError:
+            omitted = True
+            continue
+        if raw_blob is None:
+            continue
+        body = _expand_includes(
+            repo, base_commit, raw_blob.decode("utf-8", "replace").lstrip("\ufeff")
+        ).strip()
+        if not body:
+            continue
+        lead = (
+            f"From {json.dumps(rel)} (applies to every change):"
+            if folder == PurePosixPath(".")
+            else f"From {json.dumps(rel)} (applies under {json.dumps(folder.as_posix() + '/')}):"
+        )
+        chunk = f"\n\n{lead}\n\n{body}"
+        cost = len(chunk.encode("utf-8"))
+        if budget + cost > REVIEW_MD_CAP_BYTES:
+            omitted = True
+            continue
+        parts.append(chunk)
+        budget += cost
+    notice = f"\n\nSome REVIEW.md files were omitted because text is limited to {REVIEW_MD_CAP_BYTES} bytes."
+    if omitted:
+        while budget + len(notice) > REVIEW_MD_CAP_BYTES:
+            budget -= len(parts.pop().encode("utf-8"))
+    if len(parts) == 1 and not omitted:
+        return None
+    if omitted:
+        parts.append(notice)
+    return "".join(parts)

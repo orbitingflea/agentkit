@@ -1,0 +1,6 @@
+{
+  "events": ["PromptSubmit", "PostCompact", "Stop"],
+  "automated": false,
+  "command": ["agentkit", "memory", "hook", "agentkit"],
+  "timeoutSeconds": 10
+}

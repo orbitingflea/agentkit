@@ -1,0 +1,147 @@
+# agentkit-memory
+
+`agentkit-memory` is a Markdown memory system for coding agents built on two persistent objects.
+
+1. `Source` is an existing transcript, repository file, document, or URL left in place.
+2. `Item` is one atomic Markdown fact (`1..800` chars) stored in two pools under `<pool>/v3/items/<id>.md`: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts.
+
+## How it works
+
+Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. Core commands, hooks, and the selector plugin use only the Python 3.11+ standard library; built-in runners (`claude`, `codex`, `agy`) import `agentkit` lazily.
+
+- `agentkit-memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer, and `global`; Wave 1 opens up to two matched channels) and posts bounded, conflict-grouped catalog lines to the session inbox.
+- Worker agents fetch full bodies with `agentkit memory read`, inspect overflow batches with `agentkit memory overflow`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
+- `agentkit memory hook agentkit` blocks direct edits anywhere under configured `synced` and `local` pool roots on `PreTool`, reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
+- A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window. Each new window starts a fresh session.
+- An offline Compactor absorbs the L0 buffer, deduplicates, verifies contradictions against primary sources before resolution, prunes obsolete facts, and keeps channels balanced via `agentkit memory compact` or `agentkit memory drain --all`.
+
+## Configuration (`~/.config/agentkit-memory/host.toml`)
+
+```toml
+[host]
+id = "workstation"
+tag = "a1"
+
+[paths]
+synced = "~/memory-synced"
+local = "~/memory-local"
+# state_dir = "~/.local/state/agentkit-memory"
+
+[profiles.extractor]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "low"
+
+[profiles.compactor]
+runner = "claude"
+model = "claude-sonnet-4-5"
+effort = "high"
+
+[profiles.write_lint]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "low"
+
+[extractor]
+profile = "extractor"
+launches = ["interactive-cli", "acp", "t3-thread"]
+delta_tokens_threshold = 30000
+idle_fallback_seconds = 600
+chunk_step_tokens = 30000
+chunk_overlap_tokens = 10000
+timeout_seconds = 300
+max_concurrency = 4
+
+[write_lint]
+enabled = true
+model_enabled = false
+profile = "write_lint"
+timeout_seconds = 15
+
+[compactor]
+enabled = true
+profile = "compactor"
+timeout_seconds = 1200
+buffer_high = 20
+buffer_max_age_hours = 6
+buffer_batch_size = 30
+drawer_soft_min = 10
+drawer_soft_max = 100
+patrol_interval_hours = 4
+min_gap_minutes = 10
+
+[sources]
+transcript_roots = ["~/.claude/projects", "~/.codex/sessions"]
+```
+
+Initialize pools (`v3/store.toml`, `items/`, `channels/global.md`, `conflicts.json`, `redirects.tsv`) before first use:
+
+```bash
+agentkit memory init
+```
+
+## CLI commands
+
+```bash
+agentkit memory init [--pool synced|local]
+agentkit memory list [--channel <slug> | --buffer | --tree] [--json]
+agentkit memory read <id> --session <session_id> [--json]
+agentkit memory source show <id-or-ref> [--json]
+agentkit memory overflow <8hex-token> [--json]
+agentkit memory lint [--repair-routing] [--json]
+agentkit memory nudge --session <session_id> --reason "explicit request"
+agentkit memory extract --session <session_id> --transcript ./session.jsonl
+agentkit memory compact [--pool synced|local] [--mode auto|flush|patrol] [--channel <slug>] [--push]
+agentkit memory drain --all
+agentkit memory stats [--days 7] [--json]
+agentkit memory hook agentkit
+```
+
+## Hooks and `agentkit-helper` plugin
+
+Install `plugins/agentkit/agentkit-memory-lifecycle.json` and `plugins/agentkit/agentkit-memory-write-guard.json` in `~/.agentkit/hooks/`, and install `skills/agentkit-memory` in your shared skills directory. For lower `PreTool` write-guard latency, build the optional Rust binary (`cargo build --release --manifest-path hooks-rs/Cargo.toml`), place `agentkit-memory-write-guard` on `PATH`, and point `agentkit-memory-write-guard.json` `command` to `["agentkit-memory-write-guard"]`.
+
+Add this plugin to `~/.config/agentkit-helper/config.toml`:
+
+```toml
+[helper.memory]
+workspace = "empty"
+stateless = true
+max_rounds = 2
+request_parallelism = 2
+launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 60, max_input_tokens = 95000 }
+launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
+when = [
+  { events = ["PromptSubmit"], every_s = 60 },
+  { events = ["PostTool"], growth_bytes = 20000, every_s = 60 },
+]
+
+[plugin.agentkit-memory]
+entry = "agentkit-memory.helper_plugin"
+helper = "memory"
+```
+
+## Periodic drain and compaction
+
+`agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool. On systemd hosts, install the shipped user units:
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.config/systemd/user/agentkit-memory-drain.service.d
+cp systemd/agentkit-memory-drain.service systemd/agentkit-memory-drain.timer ~/.config/systemd/user/
+```
+
+Because `systemd --user` starts with a minimal `PATH`, add `~/.config/systemd/user/agentkit-memory-drain.service.d/path.conf` exposing `agentkit-memory` and your runner CLIs (`agy`, `claude`, `codex`):
+
+```ini
+[Service]
+Environment=PATH=/path/to/bin:/usr/local/bin:/usr/bin:/bin
+```
+
+Reload and enable the 60-second timer:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now agentkit-memory-drain.timer
+```
+
+On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memory drain --all [--state-dir <dir>]` with `cron` or `launchd`.

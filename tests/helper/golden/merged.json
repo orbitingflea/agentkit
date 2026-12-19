@@ -1,0 +1,162 @@
+{
+  "scenario": "merged",
+  "steps": [
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-merged",
+            "-"
+          ],
+          "text": "A:one"
+        },
+        {
+          "args": [
+            "sess-merged",
+            "-"
+          ],
+          "text": "B:two"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 0,
+          "prompt": "[plugin:alpha]\nPRE_ALPHA\n\n[plugin:beta]\nPRE_BETA\n\nMultiple plugins share this session. Follow each [plugin:<name>] section above. When a turn requests one plugin, reply directly in that plugin's required format. When a turn requests multiple plugins, reply with ONE JSON object mapping each requested plugin name to its output, e.g. {\"alpha\": \"...\", \"beta\": \"...\"}.\n\n[plugin:alpha]\nA:User: m1\n\n[plugin:beta]\nB:User: m1\n\nReply with one JSON object containing keys: \"alpha\", \"beta\".",
+          "read_files": false,
+          "resume_id": null,
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": [
+            "t/alpha",
+            "t/beta"
+          ]
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 1,
+          "ino": "<INO:tx>",
+          "line": 1,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000000.0,
+          "size_bytes": 34
+        },
+        "posted": {
+          "alpha:ka": 1700000000.0,
+          "beta:kb": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000000.0,
+          "context_tokens": 300,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "merged-1",
+          "turns": 1
+        }
+      },
+      "step": "both_active_json_reply",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-merged",
+          "status": "ok",
+          "ts": 1700000000.0
+        }
+      ]
+    },
+    {
+      "dead": [],
+      "inbox": [
+        {
+          "args": [
+            "sess-merged",
+            "-"
+          ],
+          "text": "A:only-alpha"
+        }
+      ],
+      "queue": [],
+      "rc": 0,
+      "runs": [],
+      "session_turns": [
+        {
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "prior_context_tokens": 300,
+          "prompt": "[plugin:alpha]\nA:User: skip-beta\n\nAnswer only [plugin:alpha] in its required format.",
+          "read_files": false,
+          "resume_id": "merged-1",
+          "source": "agentkit-helper",
+          "store_prompt": false,
+          "tools": [
+            "t/alpha",
+            "t/beta"
+          ]
+        }
+      ],
+      "state": {
+        "crashes": {},
+        "delivered": [],
+        "delivered_for": [],
+        "first_fail": {},
+        "mark": {
+          "committed_line": 2,
+          "ino": "<INO:tx>",
+          "line": 2,
+          "path": "<TMP>/tx.jsonl",
+          "ran_at": 1700000060.0,
+          "size_bytes": 75
+        },
+        "posted": {
+          "alpha:ka": 1700000060.0,
+          "beta:kb": 1700000000.0
+        },
+        "retry_at": 0.0,
+        "talk": {
+          "at": 1700000060.0,
+          "context_tokens": 450,
+          "fingerprint": "<FP:1>",
+          "launch": {
+            "model": "m",
+            "runner": "claude"
+          },
+          "resume_id": "merged-1",
+          "turns": 2
+        }
+      },
+      "step": "single_active_plain_reply",
+      "telemetry": [
+        {
+          "helper": "light",
+          "max_concurrency": 4,
+          "model": "m",
+          "runner": "claude",
+          "session": "sess-merged",
+          "status": "ok",
+          "ts": 1700000060.0
+        }
+      ]
+    }
+  ]
+}

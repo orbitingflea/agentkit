@@ -1,0 +1,15 @@
+# Periodic 60s timer for agentkit-memory-drain.service (idle fallback extraction and cleanup).
+# Covers the default state directory only; custom --state-dir roots or non-systemd hosts
+# run `agentkit memory drain --all --state-dir <dir>` (no per-key sleeping timer processes).
+
+[Unit]
+Description=Periodic agentkit memory queue drain (every 60s)
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=agentkit-memory-drain.service
+
+[Install]
+WantedBy=timers.target

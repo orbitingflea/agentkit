@@ -1,0 +1,109 @@
+"""Host-owned [push_gate] configuration model and TOML parser."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from agentkit.review import ConfigError
+from agentkit.review._config.pr import parse_repo_pattern
+from agentkit.review._config.project import ClassifierSpec
+from agentkit.review._config.values import (
+    _as_bool,
+    _as_str,
+    _as_str_list,
+    _as_table,
+    _reject_unknown,
+)
+from agentkit.review._git import parse_repo_slug
+
+
+@dataclass(frozen=True, slots=True)
+class PushGateCheck:
+    """One host-configured classifier check run during git-push-gate."""
+
+    classifier: str
+    block_choices: frozenset[str]
+    allow_ack: bool = False
+    skip_repos: frozenset[str] = field(default_factory=frozenset)
+
+    def should_skip(self, repo_slug: str | None) -> bool:
+        """Return True iff repo_slug matches any skip_repos entry."""
+        if repo_slug is None or not self.skip_repos:
+            return False
+        slug = parse_repo_slug(repo_slug)
+        owner, _, _ = slug.partition("/")
+        return slug in self.skip_repos or f"{owner}/*" in self.skip_repos
+
+
+@dataclass(frozen=True, slots=True)
+class PushGateConfig:
+    """Host-owned [push_gate] policy listing classifier checks for branch pushes."""
+
+    checks: tuple[PushGateCheck, ...] = ()
+
+
+def _parse_push_gate(
+    raw_tbl: object,
+    *,
+    where: str,
+    host_classifiers: Mapping[str, ClassifierSpec],
+) -> PushGateConfig:
+    tbl = _as_table(raw_tbl, where)
+    _reject_unknown(tbl, {"checks"}, where)
+    raw_checks = tbl.get("checks", [])
+    if not isinstance(raw_checks, list):
+        raise ConfigError(f"{where}.checks: expected list of tables")
+    checks: list[PushGateCheck] = []
+    seen_classifiers: set[str] = set()
+    for idx, raw_item in enumerate(raw_checks):
+        item_where = f"{where}.checks[{idx}]"
+        item_tbl = _as_table(raw_item, item_where)
+        _reject_unknown(
+            item_tbl,
+            {"classifier", "block_choices", "allow_ack", "skip_repos"},
+            item_where,
+        )
+        classifier = _as_str(item_tbl.get("classifier"), f"{item_where}.classifier")
+        if classifier in seen_classifiers:
+            raise ConfigError(
+                f"{item_where}.classifier: duplicate push_gate check for {classifier!r}"
+            )
+        spec = host_classifiers.get(classifier)
+        if spec is None:
+            raise ConfigError(
+                f"{item_where}.classifier: unknown host classifier {classifier!r}"
+            )
+        raw_block = _as_str_list(
+            item_tbl.get("block_choices"),
+            f"{item_where}.block_choices",
+            non_empty=True,
+        )
+        valid_choices = {c.name for c in spec.choices}
+        for choice_name in raw_block:
+            if choice_name not in valid_choices:
+                raise ConfigError(
+                    f"{item_where}.block_choices: unknown choice {choice_name!r} "
+                    f"for classifier {classifier!r}"
+                )
+        allow_ack = _as_bool(
+            item_tbl.get("allow_ack", False), f"{item_where}.allow_ack"
+        )
+        skip_repos: set[str] = set()
+        for ridx, raw_pat in enumerate(
+            _as_str_list(item_tbl.get("skip_repos", []), f"{item_where}.skip_repos")
+        ):
+            try:
+                skip_repos.add(parse_repo_pattern(raw_pat))
+            except ValueError as exc:
+                raise ConfigError(f"{item_where}.skip_repos[{ridx}]: {exc}") from exc
+        seen_classifiers.add(classifier)
+        checks.append(
+            PushGateCheck(
+                classifier=classifier,
+                block_choices=frozenset(raw_block),
+                allow_ack=allow_ack,
+                skip_repos=frozenset(skip_repos),
+            )
+        )
+    return PushGateConfig(checks=tuple(checks))
