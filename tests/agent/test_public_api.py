@@ -269,7 +269,7 @@ def test_dataclass_fields_defaults_and_immutability(
         agentkit.agent.CallResult: "record ledger_error",
         agentkit.agent.SessionEvent: (
             "kind text line ts tool_name proxy_name args call_id"
-            " is_error status exit_code output item_id run_id"
+            " is_error status exit_code output item_id run_id from_voice"
         ),
         agentkit.agent.SessionView: "source view events provider thread error total_lines",
         agentkit.agent.SubscriptionScope: "kind scope_id token base_dir thread_id session_id",

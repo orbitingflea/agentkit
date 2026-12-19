@@ -86,6 +86,7 @@ class SessionEvent:
     output: str | None = None
     item_id: str | None = None
     run_id: str | None = None
+    from_voice: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,6 +104,7 @@ class SessionEvent:
             "output": self.output,
             "item_id": self.item_id,
             "run_id": self.run_id,
+            "from_voice": self.from_voice,
         }
 
 

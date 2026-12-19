@@ -106,6 +106,7 @@ def _parse_t3_item(raw: object) -> SessionEvent:
         output=output,
         item_id=_opt_str(raw.get("itemId")),
         run_id=_opt_str(raw.get("runId")),
+        from_voice=_opt_bool(raw.get("fromVoice")),
     )
 
 

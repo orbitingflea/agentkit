@@ -192,7 +192,7 @@ def project_messages(events: Sequence[SessionEvent]) -> tuple[SessionEvent, ...]
     pending: dict[str, SessionEvent] = {}
     for event in events:
         if event.kind == "user":
-            incoming = _incoming(event)
+            incoming = None if event.from_voice else _incoming(event)
             if incoming is None:
                 out.append(event)
                 continue
