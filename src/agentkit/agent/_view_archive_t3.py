@@ -137,6 +137,8 @@ def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
         parts = [("notice", text)]
     elif payload.get("createdBy") == "agent" or payload.get("senderThreadId"):
         parts = [("agent_message", text)]
+    elif payload.get("voiceTranscripts"):
+        parts = [("user", text)]
     else:
         parts = classify_user_text(text)
     for kind, body in parts:

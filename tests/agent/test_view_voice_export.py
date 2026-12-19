@@ -200,6 +200,45 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
     assert capsysbinary.readouterr().out == raw
 
 
+def test_archived_voice_messages_bypass_control_and_notice_classification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_archive(tmp_path, monkeypatch)
+    samples = [
+        "/compact 请解释这个命令。",
+        "<task-notification> 这个标签做什么用？",
+        f"<task-notification> 这个标签\n\n{PENDING}",
+        "    print(1)\n\n🎤 这段代码输出什么？",
+    ]
+    fixture = t3.fixture()
+    msg_rows, turn_rows = _user_rows(
+        [
+            (
+                body,
+                [
+                    {
+                        "attachmentId": f"a-{idx}",
+                        "fileName": "Voice.wav",
+                        "status": "pending" if PENDING in body else "completed",
+                        "start": 0,
+                        "end": len(body),
+                        "updatedAt": "2026-12-19T18:00:00Z",
+                    }
+                ],
+            )
+            for idx, body in enumerate(samples, start=1)
+        ]
+    )
+    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
+    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
+    t3.write(tmp_path, fixture)
+
+    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert [(e.kind, e.text) for e in view.events] == [
+        ("user", body) for body in samples
+    ]
+
+
 def test_archived_design_tree_renders_text_and_consolidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
