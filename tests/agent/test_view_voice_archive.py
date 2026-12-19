@@ -529,3 +529,79 @@ def test_t3_archive_rejects_invalid_voice_and_tree_fields(
     t3.write(tmp_path, data)
     with pytest.raises(agentkit.agent.SessionViewError):
         agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+
+
+def test_t3_archive_unmatched_bracket_and_non_voice_file_link_preserved(
+    tmp_path: Path,
+) -> None:
+    data = t3.fixture()
+    _set_user_message(
+        data,
+        text=(
+            "check array[0]\n"
+            "[spec.pdf](t3-context://v1/file/file_doc)\n"
+            "[Voice](t3-context://v1/file/file_v1)"
+        ),
+        voice_transcripts=[
+            {
+                "attachmentId": "att-1",
+                "fileName": "Voice.wav",
+                "status": "pending",
+                "updatedAt": t3.STAMP,
+            }
+        ],
+    )
+    t3.write(tmp_path, data)
+    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert view.events[0].text == (
+        "check array[0]\n"
+        "[spec.pdf](t3-context://v1/file/file_doc)\n"
+        "[Voice message: transcription pending]"
+    )
+
+
+def test_t3_archive_completed_transcript_with_empty_text(tmp_path: Path) -> None:
+    data = t3.fixture()
+    _set_user_message(
+        data,
+        text="",
+        voice_transcripts=[
+            {
+                "attachmentId": "att-1",
+                "fileName": "Voice.wav",
+                "status": "completed",
+                "text": "空文本兜底转写",
+                "updatedAt": t3.STAMP,
+            }
+        ],
+    )
+    t3.write(tmp_path, data)
+    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert view.events[0].text == "空文本兜底转写"
+
+
+def test_t3_archive_invalid_tree_does_not_block_trace_or_raw(tmp_path: Path) -> None:
+    data = t3.fixture()
+    data["tables"]["fork_tree_chat_nodes"] = [
+        _tree_row(t3.THREAD, "n1", 1, "user", "hi", voice={"status": "bogus"})
+    ]
+    t3.write(tmp_path, data)
+    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    assert trace.events[0].text == "问\n?"
+    with pytest.raises(agentkit.agent.SessionViewError):
+        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+
+
+def test_direct_native_lookup_ignores_ambiguous_t3_aliases_in_messages(
+    tmp_path: Path,
+) -> None:
+    t3.write(tmp_path, t3.fixture())
+    t3.write(tmp_path, t3.fixture("second"))
+    plain_codex = (
+        '{"type":"response_item","payload":{"type":"message","role":"user",'
+        '"content":[{"type":"input_text","text":"exact native"}]}}\n'
+    )
+    _write_native_codex(tmp_path, uid=t3.NATIVE, data=plain_codex)
+    view = agentkit.agent.read_session_view(thread_id=t3.NATIVE, view="messages")
+    assert view.provider == "codex"
+    assert [e.text for e in view.events] == ["exact native"]

@@ -320,14 +320,13 @@ def _read_thread_archive(
         else None
     )
 
-    primary_only = keys.mode != "direct"
     if view == "messages":
         archived = read_t3_archive(
             config,
             thread_id,
             view=view,
             limit=limit,
-            primary_only=primary_only,
+            primary_only=True,
             index=index,
         )
         if archived is not None:
@@ -337,13 +336,13 @@ def _read_thread_archive(
     )
     if native is not None:
         return native
-    if view != "messages":
+    if view != "messages" or keys.mode == "direct":
         archived = read_t3_archive(
             config,
             thread_id,
             view=view,
             limit=limit,
-            primary_only=primary_only,
+            primary_only=keys.mode != "direct",
             index=index,
         )
         if archived is not None:

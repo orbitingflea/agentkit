@@ -13,7 +13,8 @@ VOICE_FAILED = "[Voice message: transcription failed]"
 TREE_TABLE = "fork_tree_chat_nodes"
 
 _VOICE_STATUSES = frozenset({"pending", "completed", "failed"})
-_VOICE_TOKEN_RE = re.compile(r"\[[^\]]*\]\(t3-context://v1/file/([^)\s]+)\)")
+_VOICE_TOKEN_RE = re.compile(r"\[([^\[\]\n]*)\]\(t3-context://v1/file/([^)\s]+)\)")
+_VOICE_LABEL_RE = re.compile(r"^(?:Voice(?: [1-9]\d*)?|recording-\d{13}\.wav)$")
 _PairsHook = Callable[[list[tuple[str, Any]]], dict[str, Any]]
 
 
@@ -54,6 +55,12 @@ def _context_ids_by_attachment(payload: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+def _matches_voice_label(link_label: str, file_name: str | None) -> bool:
+    return bool(_VOICE_LABEL_RE.fullmatch(link_label)) or (
+        bool(file_name) and link_label == file_name
+    )
+
+
 def _apply_voice_entries(
     text: str,
     entries: Sequence[object],
@@ -61,7 +68,7 @@ def _apply_voice_entries(
 ) -> str:
     lookup = by_attachment or {}
     keyed: dict[str, tuple[str, str]] = {}
-    unkeyed: list[tuple[str, str]] = []
+    unkeyed: list[tuple[str, str, str | None]] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
             raise TypeError
@@ -69,6 +76,7 @@ def _apply_voice_entries(
         if status not in _VOICE_STATUSES:
             raise ValueError
         attachment_id = _maybe_str(entry.get("attachmentId"))
+        file_name = _maybe_str(entry.get("fileName"))
         context_id = _maybe_str(entry.get("contextId")) or (
             lookup.get(attachment_id) if attachment_id else None
         )
@@ -81,31 +89,36 @@ def _apply_voice_entries(
         if context_id:
             keyed[context_id] = (status, label)
         else:
-            unkeyed.append((status, label))
+            unkeyed.append((status, label, file_name))
 
     used_keys: set[str] = set()
-    unkeyed_idx = 0
+    used_unkeyed: set[int] = set()
 
     def _replace(match: re.Match[str]) -> str:
-        nonlocal unkeyed_idx
-        cid = match.group(1)
+        link_label, cid = match.group(1), match.group(2)
         if cid in keyed:
             used_keys.add(cid)
             return keyed[cid][1] or match.group(0)
-        if unkeyed_idx < len(unkeyed):
-            label = unkeyed[unkeyed_idx][1]
-            unkeyed_idx += 1
-            return label or match.group(0)
+        for idx, (_, label, file_name) in enumerate(unkeyed):
+            if idx not in used_unkeyed and _matches_voice_label(link_label, file_name):
+                used_unkeyed.add(idx)
+                return label or match.group(0)
         return match.group(0)
 
     resolved = _VOICE_TOKEN_RE.sub(_replace, text)
-    remaining = [item for cid, item in keyed.items() if cid not in used_keys] + unkeyed[
-        unkeyed_idx:
+    remaining = [item for cid, item in keyed.items() if cid not in used_keys] + [
+        (status, label)
+        for idx, (status, label, _) in enumerate(unkeyed)
+        if idx not in used_unkeyed
     ]
     extras = [
         label
         for status, label in remaining
-        if status in ("pending", "failed") and label not in resolved
+        if label
+        and (
+            (status in ("pending", "failed") and label not in resolved)
+            or (status == "completed" and not resolved.strip())
+        )
     ]
     if not extras:
         return resolved

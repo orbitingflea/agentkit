@@ -353,7 +353,6 @@ def _decode(
             ):
                 raise ValueError
         events = filter_session_events(tuple(_events(tables, view)), view)
-        tree = decode_t3_design_tree(tables.get(TREE_TABLE, []), _object)
         thread = {
             **metadata,
             "thread_id": src.uid,
@@ -364,8 +363,10 @@ def _decode(
             "sha256": src.digest,
             "rows": {name: len(rows) for name, rows in tables.items()},
         }
-        if view == "messages" and tree:
-            thread["design_tree_markdown"] = tree
+        if view == "messages":
+            tree = decode_t3_design_tree(tables.get(TREE_TABLE, []), _object)
+            if tree:
+                thread["design_tree_markdown"] = tree
         return ThreadArchive(
             raw,
             SessionView(
