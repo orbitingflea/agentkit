@@ -347,7 +347,12 @@ def _read_thread_archive(
         )
 
     if view == "messages" and keys.mode == "mapped":
-        t3 = read_t3()
+        try:
+            t3 = read_t3()
+        except SessionViewError:
+            if native := read_native():
+                return native
+            raise
         if t3 is not None and t3.events:
             return t3
         if native := read_native():

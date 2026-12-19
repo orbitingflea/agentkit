@@ -365,6 +365,28 @@ def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
     assert [e.text for e in direct.events] == ["direct native"]
 
 
+def test_unreadable_t3_pack_falls_back_to_readable_native_on_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_archive(tmp_path, monkeypatch)
+    t3.write(tmp_path, t3.fixture())
+    for pack in tmp_path.glob("*.gz"):
+        pack.unlink()
+    t3.public_view(
+        monkeypatch,
+        t3.THREAD,
+        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
+    )
+
+    with pytest.raises(SessionViewError):
+        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+
+    _write_native_codex(tmp_path, t3.NATIVE, "surviving native dialogue")
+    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert messages.provider == "codex"
+    assert [e.text for e in messages.events] == ["surviving native dialogue"]
+
+
 def test_live_t3_messages_pass_through_voice_text_and_design_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
