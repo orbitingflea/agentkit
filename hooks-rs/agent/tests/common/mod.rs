@@ -57,9 +57,7 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
 
 pub fn recorded_payloads() -> Value {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("hooks")
+        .join("../../src/agentkit/_sync/hooks")
         .join("fixtures")
         .join("recorded");
     let load = |agent: &str| {

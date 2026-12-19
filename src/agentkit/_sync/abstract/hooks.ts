@@ -327,8 +327,7 @@ export type RunHooks = (
  * files in each source's hooks/ folder, homeFolder/.agentkit/hooks/, and the nearest
  * .agentkit/hooks/ folder at or above event.cwd, inbox and Antigravity state under
  * homeFolder/.agentkit/state/, .gemini/ under homeFolder, the session transcript, the caller's
- * process tree and environment, and T3's read-only statev2.sqlite (for shared Codex thread lookup
- * and to skip scheduled fresh-context runs when setting inbox_target or draining a T3 inbox).
+ * process tree and environment, and the optional T3 session identity from the hook input.
  * Side-effect outputs: Runs matching HookRule commands, delivers unread messages under
  * homeFolder/.agentkit/state/inbox/ for non-subagent runs (using `t3-<sha256>/` for normal T3
  * threads and `s-<sha256>/` for non-T3 or scheduled fresh-context runs, on PostTool and

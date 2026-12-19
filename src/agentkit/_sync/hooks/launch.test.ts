@@ -22,108 +22,11 @@ afterAll(() => {
 
 const CODEX_SESSION = recorded.codex.preToolUseShell.session_id;
 
-interface T3DbData {
-  readonly providerThreads?: ReadonlyArray<{
-    readonly id: string;
-    readonly threadId: string;
-    readonly driver: string;
-    readonly nativeId: string | null;
-    readonly firstRunOrdinal?: number | null;
-    readonly updatedAt?: string;
-  }>;
-  readonly runs?: ReadonlyArray<{
-    readonly runId: string;
-    readonly threadId: string;
-    readonly ordinal: number;
-    readonly providerThreadId: string | null;
-    readonly status: string;
-    readonly freshContext?: boolean;
-    readonly userMessageId?: string;
-  }>;
-  readonly turnItems?: ReadonlyArray<{
-    readonly id: string;
-    readonly threadId: string;
-    readonly runId: string | null;
-    readonly ordinal: number;
-    readonly type: string;
-    readonly messageId?: string;
-    readonly scheduledTaskId?: string;
-  }>;
-}
-
-const writeT3State = (file: string, data: T3DbData): void => {
-  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-  NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec(`
-    CREATE TABLE orchestration_v2_projection_provider_threads (
-      provider_thread_id TEXT PRIMARY KEY,
-      thread_id TEXT,
-      driver TEXT,
-      status TEXT NOT NULL,
-      first_run_ordinal INTEGER,
-      updated_at TEXT NOT NULL,
-      payload_json TEXT NOT NULL
-    );
-    CREATE TABLE orchestration_v2_projection_runs (
-      run_id TEXT PRIMARY KEY,
-      thread_id TEXT NOT NULL,
-      ordinal INTEGER NOT NULL,
-      provider_thread_id TEXT,
-      status TEXT NOT NULL,
-      payload_json TEXT NOT NULL
-    );
-    CREATE TABLE orchestration_v2_projection_turn_items (
-      turn_item_id TEXT PRIMARY KEY,
-      thread_id TEXT NOT NULL,
-      run_id TEXT,
-      ordinal INTEGER NOT NULL,
-      type TEXT NOT NULL,
-      payload_json TEXT NOT NULL
-    );
-  `);
-  for (const row of data.providerThreads ?? []) {
-    db.prepare(
-      "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)",
-    ).run(
-      row.id,
-      row.threadId,
-      row.driver,
-      "active",
-      row.firstRunOrdinal ?? 1,
-      row.updatedAt ?? new Date().toISOString(),
-      JSON.stringify({
-        nativeThreadRef: row.nativeId === null ? null : { nativeId: row.nativeId },
-      }),
-    );
-  }
-  for (const row of data.runs ?? []) {
-    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?)").run(
-      row.runId,
-      row.threadId,
-      row.ordinal,
-      row.providerThreadId,
-      row.status,
-      JSON.stringify({
-        ...(row.freshContext ? { freshContext: true } : {}),
-        ...(row.userMessageId === undefined ? {} : { userMessageId: row.userMessageId }),
-      }),
-    );
-  }
-  for (const row of data.turnItems ?? []) {
-    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)").run(
-      row.id,
-      row.threadId,
-      row.runId,
-      row.ordinal,
-      row.type,
-      JSON.stringify({
-        ...(row.messageId === undefined ? {} : { messageId: row.messageId }),
-        ...(row.scheduledTaskId === undefined ? {} : { scheduledTaskId: row.scheduledTaskId }),
-      }),
-    );
-  }
-  db.close();
+const codexSession = {
+  v: 1,
+  threadId: "thread-c",
+  sessionId: CODEX_SESSION,
+  scheduledFresh: false,
 };
 
 // Each hop runs the next program of HOP_CHAIN, so the runner sees the chain as its ancestors.
@@ -182,6 +85,7 @@ const makeLaunchSandbox = () => {
     const cleanEnv: Record<string, string | undefined> = { ...process.env };
     delete cleanEnv.T3CODE_BASE_DIR;
     delete cleanEnv.T3CODE_THREAD_ID;
+    delete cleanEnv.T3CODE_SESSION;
     delete cleanEnv.AGENTKIT_AUTOMATED;
     const result = NodeChildProcess.spawnSync(first[0] ?? "", first.slice(1), {
       env: {
@@ -216,7 +120,6 @@ describe("the launch of a hook event, from a real process tree", () => {
     payload: object;
     chain: (sandbox: LaunchSandbox) => ReadonlyArray<ReadonlyArray<string>>;
     env?: (sandbox: LaunchSandbox) => Readonly<Record<string, string>>;
-    t3?: T3DbData;
     expected: { readonly launch: AgentLaunch; readonly t3_thread_id?: string };
   }>([
     {
@@ -244,7 +147,7 @@ describe("the launch of a hook event, from a real process tree", () => {
     {
       name: "spoofed codex app-server inside a T3 tool shell never claims T3 thread",
       agent: "codex",
-      payload: codexTool,
+      payload: { ...codexTool, t3Session: codexSession },
       chain: (s) => [
         s.t3Server,
         s.nodeProxy,
@@ -252,9 +155,6 @@ describe("the launch of a hook event, from a real process tree", () => {
         s.program("codex", "app-server"),
       ],
       env: (s) => ({ T3CODE_BASE_DIR: s.t3Base, T3CODE_THREAD_ID: "thread-outer" }),
-      t3: {
-        providerThreads: [{ id: "pt-c", threadId: "thread-c", driver: "codex", nativeId: CODEX_SESSION }],
-      },
       expected: { launch: "headless-cli" },
     },
     {
@@ -274,14 +174,11 @@ describe("the launch of a hook event, from a real process tree", () => {
       expected: { launch: "t3-delegate", t3_thread_id: "thread:delegated-task:1" },
     },
     {
-      name: "a T3 thread of codex via shared codex app-server and read-only DB lookup",
+      name: "Codex hook reports its own session under a shared app-server",
       agent: "codex",
-      payload: codexTool,
+      payload: { ...codexTool, t3Session: codexSession },
       chain: (s) => [s.t3Server, s.nodeProxy, s.program("codex", "app-server")],
       env: (s) => ({ T3CODE_BASE_DIR: s.t3Base }),
-      t3: {
-        providerThreads: [{ id: "pt-c", threadId: "thread-c", driver: "codex", nativeId: CODEX_SESSION }],
-      },
       expected: { launch: "t3-thread", t3_thread_id: "thread-c" },
     },
     {
@@ -356,12 +253,8 @@ describe("the launch of a hook event, from a real process tree", () => {
       expected: { launch: "subagent" },
     },
   ])("$name", (row) => {
-    const { agent, nativeEvent = "PreToolUse", payload, chain, env, t3, expected } = row;
+    const { agent, nativeEvent = "PreToolUse", payload, chain, env, expected } = row;
     const sandbox = makeLaunchSandbox();
-    if (t3 !== undefined) {
-      writeT3State(NodePath.join(sandbox.t3Base, "userdata", "statev2.sqlite"), t3);
-    }
-
     const event = sandbox.run(agent, nativeEvent, payload, chain(sandbox), env?.(sandbox) ?? {});
 
     expect(event).toMatchObject({ agent, launch: expected.launch });
@@ -389,6 +282,7 @@ describe("the launch of a hook event, from a real process tree", () => {
     const cleanEnv: Record<string, string | undefined> = { ...process.env };
     delete cleanEnv.T3CODE_BASE_DIR;
     delete cleanEnv.T3CODE_THREAD_ID;
+    delete cleanEnv.T3CODE_SESSION;
     delete cleanEnv.AGENTKIT_AUTOMATED;
     const result = NodeChildProcess.spawnSync(first[0] ?? "", first.slice(1), {
       env: {
@@ -411,30 +305,22 @@ describe("the launch of a hook event, from a real process tree", () => {
     });
   });
 
-  it("does not change the T3 state database", () => {
+  it("does not claim an inherited thread from another Codex session", () => {
     const sandbox = makeLaunchSandbox();
-    const file = NodePath.join(sandbox.t3Base, "userdata", "statev2.sqlite");
-    writeT3State(file, {
-      providerThreads: [{ id: "pt-c", threadId: "thread-c", driver: "codex", nativeId: CODEX_SESSION }],
-    });
-    const before = NodeFS.readdirSync(NodePath.dirname(file)).map((name) => {
-      const path = NodePath.join(NodePath.dirname(file), name);
-      return [name, NodeFS.readFileSync(path).toString("base64")];
-    });
-
-    sandbox.run(
+    const event = sandbox.run(
       "codex",
       "PreToolUse",
       codexTool,
       [sandbox.t3Server, sandbox.nodeProxy, sandbox.program("codex", "app-server")],
-      { T3CODE_BASE_DIR: sandbox.t3Base },
+      {
+        T3CODE_BASE_DIR: sandbox.t3Base,
+        T3CODE_THREAD_ID: "inherited",
+        T3CODE_SESSION: JSON.stringify({ ...codexSession, sessionId: "another-session" }),
+      },
     );
-
-    const after = NodeFS.readdirSync(NodePath.dirname(file)).map((name) => {
-      const path = NodePath.join(NodePath.dirname(file), name);
-      return [name, NodeFS.readFileSync(path).toString("base64")];
-    });
-    expect(after).toEqual(before);
+    expect(event?.launch).toBe("headless-cli");
+    expect(event?.t3_thread_id).toBeUndefined();
+    expect(event?.inbox_target).toBeUndefined();
   });
 
   it("keeps headless-cli launch distinct from AGENTKIT_AUTOMATED", () => {

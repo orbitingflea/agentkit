@@ -261,14 +261,11 @@ fn end_to_end_with_python_agentkit_restoration_and_exhaustion_fast_path() {
     let doc = home.join("guide.md");
     fs::write(&doc, "Read this entire guide before editing any files.\n").unwrap();
 
-    let repo_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("src");
+    let repo_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src");
     let wrapper = root.join("agentkit-wrap");
     let counter_log = root.join("calls.log");
     let script = format!(
-        "#!/usr/bin/env python3\nimport os, subprocess, sys\nwith open({log:?}, 'a') as f:\n    f.write('1\\n')\nenv = dict(os.environ, PYTHONPATH={src:?})\nproc = subprocess.run([sys.executable, '-m', 'agentkit', *sys.argv[1:]], env=env)\nsys.exit(proc.returncode)\n",
+        "#!/usr/bin/env python3\nimport os, subprocess, sys\nwith open({log:?}, 'a') as f:\n    f.write('1\\n')\nenv = dict(os.environ, PYTHONPATH={src:?})\nproc = subprocess.run([sys.executable, '-m', 'agentkit.agent', *sys.argv[1:]], env=env)\nsys.exit(proc.returncode)\n",
         log = counter_log.to_str().unwrap(),
         src = repo_src.to_str().unwrap(),
     );

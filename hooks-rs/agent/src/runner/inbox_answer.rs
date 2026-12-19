@@ -1,10 +1,10 @@
 use super::handoff::{fit_whole, inline_context_limit};
 use crate::adapters::{InboxEvent, SessionEvent};
 use crate::inbox::{
-    has_any_t3_inbox_folder, inbox_root, inbox_target_has_work, sync_inbox, InboxCallTarget,
-    InboxClaim, InboxDelivery, InboxFacts, InboxItem, InboxTargetInput,
+    inbox_root, inbox_target_has_work, sync_inbox, InboxCallTarget, InboxClaim, InboxDelivery,
+    InboxFacts, InboxItem, InboxTargetInput,
 };
-use crate::launch::{is_native_subagent, InboxRoute, LaunchContext};
+use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext};
 use crate::shapes::{
     js_trim, log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
@@ -35,10 +35,6 @@ pub(super) struct InboxAnswer {
     pub(super) record: JsonObject,
 }
 
-/// Lock-free pre-check for `answer_inbox` when `T3CODE_BASE_DIR` is set and launch has not yet
-/// been detected. Returns `false` when neither the raw session inbox nor any candidate T3 inbox
-/// has pending work, letting `answer_inbox` avoid `/proc` ancestry scans and Codex SQLite queries
-/// on empty-inbox hot-path calls.
 #[allow(clippy::too_many_arguments)]
 pub fn answer_inbox_needs_launch_detection(
     agent: Agent,
@@ -74,15 +70,6 @@ pub fn answer_inbox_needs_launch_detection(
     }
     if automated {
         return false;
-    }
-    if agent == Agent::Codex {
-        return or_logged(
-            paths,
-            record.clone(),
-            "inbox",
-            || has_any_t3_inbox_folder(paths),
-            false,
-        );
     }
     match (t3_base_dir, t3_thread_id) {
         (Some(base), Some(tid)) => {
@@ -160,10 +147,11 @@ pub(super) fn answer_inbox(
     let maybe_t3 = raw_base_dir.is_some() || launch_ctx.is_detected();
 
     if maybe_t3 && !launch_ctx.is_detected() {
-        let env_thread_id = std::env::var("T3CODE_THREAD_ID")
-            .ok()
-            .map(|v| js_trim(&v).to_string())
-            .filter(|v| !v.is_empty());
+        let session = t3_session(
+            raw,
+            &inbox.session_id,
+            std::env::var("T3CODE_SESSION").ok().as_deref(),
+        );
         let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
         if !answer_inbox_needs_launch_detection(
             agent,
@@ -171,7 +159,10 @@ pub(super) fn answer_inbox(
             raw,
             slot_kind,
             raw_base_dir.as_deref(),
-            env_thread_id.as_deref(),
+            session
+                .as_ref()
+                .filter(|s| !s.scheduled_fresh)
+                .map(|s| s.thread_id.as_str()),
             automated,
             paths,
             &record,

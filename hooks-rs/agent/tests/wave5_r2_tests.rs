@@ -7,46 +7,11 @@ use agentkit_hooks_runner::shapes::{
     AgentLaunch, JsonObject,
 };
 use common::{recorded_payloads, temp_dir, write_rule};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::Path;
 use std::process::{Command, Stdio};
-
-fn create_empty_t3_db(file: &Path) {
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let conn = Connection::open(file).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE orchestration_v2_projection_provider_threads (
-           provider_thread_id TEXT PRIMARY KEY,
-           thread_id TEXT,
-           driver TEXT,
-           status TEXT NOT NULL,
-           first_run_ordinal INTEGER,
-           updated_at TEXT NOT NULL,
-           payload_json TEXT NOT NULL
-         );
-         CREATE TABLE orchestration_v2_projection_runs (
-           run_id TEXT PRIMARY KEY,
-           thread_id TEXT NOT NULL,
-           ordinal INTEGER NOT NULL,
-           provider_thread_id TEXT,
-           status TEXT NOT NULL,
-           payload_json TEXT NOT NULL
-         );
-         CREATE TABLE orchestration_v2_projection_turn_items (
-           turn_item_id TEXT PRIMARY KEY,
-           thread_id TEXT NOT NULL,
-           run_id TEXT,
-           ordinal INTEGER NOT NULL,
-           type TEXT NOT NULL,
-           payload_json TEXT NOT NULL
-         );",
-    )
-    .unwrap();
-}
 
 #[test]
 fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
@@ -56,7 +21,7 @@ fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
     let t3_base = root.join("t3");
     let cap_file = root.join("cap.json");
     fs::create_dir_all(&cwd).unwrap();
-    create_empty_t3_db(&t3_base.join("userdata/statev2.sqlite"));
+    fs::create_dir_all(&t3_base).unwrap();
 
     write_rule(
         &home.join(".agentkit").join("hooks"),
@@ -104,7 +69,9 @@ fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
             "PreToolUse",
         ])
         .env("T3CODE_BASE_DIR", &t3_base)
-        .env("T3CODE_THREAD_ID", &oversized_thread)
+        .env("T3CODE_SESSION", json!({
+            "v": 1, "threadId": oversized_thread, "sessionId": payload["session_id"], "scheduledFresh": false
+        }).to_string())
         .env_remove("AGENTKIT_AUTOMATED")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -421,8 +388,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
     let root = temp_dir("agentkit-r2-launch-ctx");
     let home = root.join("home");
     let t3_base = root.join("t3");
-    let db_path = t3_base.join("userdata/statev2.sqlite");
-    create_empty_t3_db(&db_path);
+    fs::create_dir_all(&t3_base).unwrap();
     let paths = runner_paths(Some(home.to_str().unwrap()));
     let raw = JsonObject::new();
 
@@ -435,6 +401,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             launch: AgentLaunch::Subagent,
             t3_thread_id: None,
             t3_base_dir: None,
+            scheduled_fresh: Some(false),
         },
     );
     assert_eq!(sub.inbox_route("s1"), &InboxRoute::None);
@@ -449,6 +416,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             launch: AgentLaunch::InteractiveCli,
             t3_thread_id: None,
             t3_base_dir: None,
+            scheduled_fresh: Some(false),
         },
     );
     assert_eq!(cli.inbox_route("s1"), &InboxRoute::Session);
@@ -465,6 +433,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             launch: AgentLaunch::T3Thread,
             t3_thread_id: Some("thread-ok".to_string()),
             t3_base_dir: Some(base_str.clone()),
+            scheduled_fresh: Some(false),
         },
     );
     assert!(t3_ok.allows_session_start_sweep("s1"));
@@ -487,6 +456,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             launch: AgentLaunch::T3Thread,
             t3_thread_id: Some(bad_thread.clone()),
             t3_base_dir: Some(base_str.clone()),
+            scheduled_fresh: Some(false),
         },
     );
     let expected_bad = InboxRoute::T3 {
@@ -498,7 +468,6 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
     assert_eq!(t3_bad.inbox_route("s1"), &expected_bad);
     assert_eq!(error_log_lines(&paths).len(), 1);
 
-    // 5. Missing T3 sqlite fails closed as scheduled fresh -> Session route & no sweep.
     let missing_base = root.join("missing-t3");
     let mut fresh = LaunchContext::with_launch(
         Agent::Claude,
@@ -508,6 +477,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             launch: AgentLaunch::T3Thread,
             t3_thread_id: Some("thread-fresh".to_string()),
             t3_base_dir: Some(missing_base.to_str().unwrap().to_string()),
+            scheduled_fresh: None,
         },
     );
     assert!(!fresh.allows_session_start_sweep("s1"));

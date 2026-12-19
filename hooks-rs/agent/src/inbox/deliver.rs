@@ -5,8 +5,8 @@ use super::reconcile::{finish, reconcile_inbox_folder, FinishOutcome};
 use super::sweep::{cleanup_if_empty, sweep_inbox_folder};
 use super::target::{resolve_call_target, InboxCallTarget};
 use super::{
-    inbox_folder_for, inbox_root, list_folder, remove_quietly, write_json_atomic, FLIGHT, LEDGER,
-    LOCK_WAIT_MS, MAX_INBOX_RETRIES,
+    inbox_folder_for, list_folder, remove_quietly, write_json_atomic, FLIGHT, LEDGER, LOCK_WAIT_MS,
+    MAX_INBOX_RETRIES,
 };
 use crate::shapes::{
     epoch_ms, is_no_entry, open_regular_state_file, path_join, process_start, random_hex,
@@ -241,16 +241,6 @@ pub fn inbox_target_has_work(
     }
     let first = list_folder(&dir)?.unwrap_or_default();
     Ok(folder_has_sync_work(&first, facts, slot, epoch_ms()))
-}
-
-/// Lock-free pre-check: whether any `t3-*` inbox directory exists under `<stateDir>/inbox`.
-pub fn has_any_t3_inbox_folder(paths: &RunnerPaths) -> Result<bool, String> {
-    let root = inbox_root(paths);
-    if !state_folder_exists(paths, &root)? {
-        return Ok(false);
-    }
-    let entries = list_folder(&root)?.unwrap_or_default();
-    Ok(entries.iter().any(|name| name.starts_with("t3-")))
 }
 
 /// Reconciles any active inbox flight for a target and, when `claim` is provided and no batch is

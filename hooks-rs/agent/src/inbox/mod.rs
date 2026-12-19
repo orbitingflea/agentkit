@@ -14,8 +14,8 @@ use std::fs;
 use std::io;
 
 pub use deliver::{
-    has_any_t3_inbox_folder, inbox_target_has_work, sync_inbox, InboxClaim, InboxDelivery,
-    InboxFacts, InboxItem, InboxRenderFn,
+    inbox_target_has_work, sync_inbox, InboxClaim, InboxDelivery, InboxFacts, InboxItem,
+    InboxRenderFn,
 };
 pub use drain::{
     drain_inbox, drain_inbox_with_emit, drain_inbox_with_emit_and_stage, DrainEmitOutcome,

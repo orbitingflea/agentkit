@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -15,41 +13,30 @@ from agentkit.agent._proc import ProcOutcome
 
 
 @pytest.fixture
-def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
-    path = tmp_path / "userdata" / "statev2.sqlite"
-    path.parent.mkdir()
-    with closing(sqlite3.connect(path)) as db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_turn_items
-                (thread_id, turn_item_id, run_id, ordinal, type, status, payload_json);
-            CREATE TABLE fork_tree_chat_nodes
-                (thread_id, id, seq, role, text, quote, parents_json, consolidated_from_json,
-                 consolidated_by_id, created_at, done_override);
-            INSERT INTO fork_tree_chat_nodes VALUES
-                ('demo', 'a', 1, 'user', '## Title
-**original**', NULL, '[]', NULL, 'c', '2026-01-01', NULL),
-                ('demo', 'b', 2, 'assistant', 'first answer', NULL, '["a"]', NULL, 'c', '2026-01-02', NULL),
-                ('demo', 'c', 3, 'assistant', 'inner summary', NULL, '[]', '["a","b"]', 'e', '2026-01-03', NULL),
-                ('demo', 'd', 4, 'user', 'follow up', NULL, '["c"]', NULL, 'e', '2026-01-04', NULL),
-                ('demo', 'e', 5, 'assistant', 'outer summary', NULL, '[]', '["c","d"]', NULL, '2026-01-05', NULL),
-                ('other', 'x', 1, 'user', 'wrong tree', NULL, '[]', NULL, NULL, '2026-01-01', NULL);
-        """)
-    return path
 
 
 def _live(monkeypatch: pytest.MonkeyPatch, *items: dict[str, Any]) -> None:
-    payload = json.dumps({"thread": {"threadId": "demo"}, "items": items}).encode()
-    monkeypatch.setattr(
-        _view,
-        "run_process",
-        lambda *a, **kw: ProcOutcome(0, payload, b"", False, False),
-    )
+    def show(cmd: list[str], **kwargs: Any) -> ProcOutcome:
+        remote = "--environment" in cmd
+        response = {
+            "thread": {"threadId": "demo"},
+            "items": [
+                item for item in items if not remote or item["kind"] != "tool_call"
+            ],
+            "sessionViewV1": {
+                "designTreeMarkdown": "## Design Tree\n\n### User `a`\n\nA card"
+            },
+        }
+        return ProcOutcome(0, json.dumps(response).encode(), b"", False, False)
+
+    monkeypatch.setattr(_view, "run_process", show)
 
 
 def test_tree_only_messages(
-    state: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    state: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _live(monkeypatch)
     assert main(["view", "demo", "--view", "messages"]) == 0
@@ -66,43 +53,36 @@ def test_tree_only_messages(
 
 
 def test_merge_verified_replies_before_limit(
-    state: Path, monkeypatch: pytest.MonkeyPatch
+    state: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with closing(sqlite3.connect(state)) as db, db:
-        for ordinal, (thread, action, body, status) in enumerate(
-            [
-                ("demo", "post --after m-1-aabbcc", "early", "completed"),
-                ("demo", "edit --last", "final version", "completed"),
-                ("demo", "edit --last", "failed edit", "failed"),
-                ("other", "edit --last", "wrong reply", "completed"),
-            ],
-            start=1,
-        ):
-            command = f"agentkit chat t3 --socket /tmp/test.sock {action} - <<'MSG'\n{body}\nMSG"
-            raw = json.dumps(
-                {
-                    "type": "command_execution",
-                    "input": command,
-                    "output": "Command exited with code 0.\n\nCommand output:\nm-2-112233\n",
-                    "exitCode": 0,
-                    "startedAt": f"2026-01-02T00:00:0{ordinal}Z",
-                }
-            )
-            db.execute(
-                "INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)",
-                (
-                    thread,
-                    str(ordinal),
-                    "run",
-                    ordinal,
-                    "command_execution",
-                    status,
-                    raw,
-                ),
-            )
+    commands = []
+    for ordinal, (action, body, status, parent) in enumerate(
+        [
+            ("post --after m-1-aabbcc", "early", "completed", None),
+            ("edit --last", "final version", "completed", None),
+            ("edit --last", "failed edit", "failed", None),
+            ("edit --last", "wrong reply", "completed", "child"),
+        ],
+        start=1,
+    ):
+        command = (
+            f"agentkit chat t3 --socket /tmp/test.sock {action} - <<'MSG'\n{body}\nMSG"
+        )
+        commands.append(
+            {
+                "kind": "tool_call",
+                "toolName": "command_execution",
+                "args": {"command": command},
+                "output": "Command exited with code 0.\n\nCommand output:\nm-2-112233\n",
+                "status": status,
+                "parentItemId": parent,
+                "ts": f"2026-01-02T00:00:0{ordinal}Z",
+            }
+        )
     _live(
         monkeypatch,
         {"kind": "user", "ts": "2026-01-02T00:00:00Z", "text": "[m-1-aabbcc] question"},
+        *commands,
         {"kind": "assistant", "ts": "2026-01-02T00:00:06Z", "text": "ordinary"},
     )
     result = agentkit.agent.read_session_view(thread_id="demo", view="messages")
@@ -295,7 +275,7 @@ def test_old_transcript_without_random_message_suffix() -> None:
 
 
 def test_local_limit_after_repeated_deliveries(
-    state: Path, monkeypatch: pytest.MonkeyPatch
+    state: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def show(cmd: list[str], **kwargs: Any) -> ProcOutcome:
         items = [
@@ -315,24 +295,19 @@ def test_local_limit_after_repeated_deliveries(
 
 
 def test_local_delivery_after_command_start(
-    state: Path, monkeypatch: pytest.MonkeyPatch
+    state: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    command = json.dumps(
-        {
-            "type": "command_execution",
-            "input": "agentkit chat post --after none reply",
-            "output": "m-1-abcdef",
-            "startedAt": "2026-01-01T00:00:01Z",
-            "completedAt": "2026-01-01T00:00:03Z",
-        }
-    )
-    with closing(sqlite3.connect(state)) as db, db:
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_turn_items VALUES ('demo','t','r',1,'command_execution','completed',?)",
-            (command,),
-        )
     _live(
-        monkeypatch, {"kind": "user", "ts": "2026-01-01T00:00:02Z", "text": "incoming"}
+        monkeypatch,
+        {"kind": "user", "ts": "2026-01-01T00:00:02Z", "text": "incoming"},
+        {
+            "kind": "tool_call",
+            "toolName": "command_execution",
+            "args": {"command": "agentkit chat post --after none reply"},
+            "output": "m-1-abcdef",
+            "status": "completed",
+            "ts": "2026-01-01T00:00:03Z",
+        },
     )
     view = agentkit.agent.read_session_view(thread_id="demo", view="messages", limit=1)
     assert [e.text for e in view.events] == ["[agentkit chat m-1-abcdef] reply"]

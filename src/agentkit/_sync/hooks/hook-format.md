@@ -112,7 +112,15 @@ A `FileEdit` is `{ "file_path": ... }`, one file that the call's arguments name.
 | `t3-thread`       | in a T3 Code thread.                                                                               |
 | `t3-delegate`     | in a thread that a T3 Code agent delegated work to.                                                |
 
-`t3_thread_id` and `inbox_target` are set for verified T3-managed `t3-thread` and `t3-delegate` runs (`T3CODE_BASE_DIR` set, T3 protocol argv, and a direct T3 server ancestor). Claude Code and Antigravity read `T3CODE_THREAD_ID` from the environment; shared `codex app-server` resolves `t3_thread_id` solely read-only from `statev2.sqlite` once its native id is recorded (ignoring `T3CODE_THREAD_ID`). Delegates are identified by the `thread:delegated-task:` prefix. A native subagent inside a T3 thread keeps `launch` `"subagent"` and omits `inbox_target`. A scheduled fresh-context run also omits `inbox_target` so helpers address its own session inbox instead of the main thread. Any CLI or spoofed protocol process started inside a T3 tool shell never claims the outer T3 thread.
+Verified T3 launches have `T3CODE_BASE_DIR`, a T3 protocol command and a direct T3 server ancestor. A native hook can supply `t3Session` as a JSON object. When absent, the runner accepts the same object encoded in `T3CODE_SESSION`.
+
+```json
+{"v":1,"threadId":"thread-1","sessionId":"native-session-1","scheduledFresh":false}
+```
+
+`sessionId` must match the native hook session. `threadId` sets `t3_thread_id`. The `thread:delegated-task:` prefix identifies a delegate. Shared Codex servers require the session identity. Claude and Antigravity can use `T3CODE_THREAD_ID` for attribution alone when no identity was provided.
+
+Only a verified thread with `scheduledFresh` set to `false` gets an `inbox_target`. A fresh scheduled run or unknown schedule uses its own session inbox. A native subagent keeps `launch` set to `subagent` and gets no inbox. The version 1 T3 command check accepts `scheduledFresh` alongside its verified `threadId` and `sessionId`.
 
 ## What a hook command answers
 

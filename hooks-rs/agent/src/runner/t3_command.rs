@@ -23,6 +23,7 @@ struct Request {
     runtime_mode: String,
     interaction_mode: String,
     subagent: bool,
+    scheduled_fresh: Option<bool>,
     command: String,
     cwd: String,
 }
@@ -73,6 +74,7 @@ impl Request {
                 AgentLaunch::T3Thread
             },
             t3_thread_id: Some(self.thread_id),
+            scheduled_fresh: self.scheduled_fresh,
             t3_base_dir: std::env::var("T3CODE_BASE_DIR")
                 .ok()
                 .as_deref()

@@ -3,12 +3,11 @@ from __future__ import annotations
 import gzip
 import json
 import os
-import sqlite3
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import test_view_archive_t3 as t3
 
 import agentkit.agent
 from agentkit.agent._cli import main
@@ -103,43 +102,26 @@ def packed(
 
 
 @pytest.mark.parametrize(
-    "provider,driver,name,data",
+    "provider,name,data",
     [
-        ("claude", "claudeAgent", NAME, CLAUDE),
-        ("codex", "codex", f"rollout-2026-12-01-{NATIVE}.jsonl", CODEX),
-        ("antigravity", "antigravity", "transcript_full.jsonl", AGY),
+        ("claude", NAME, CLAUDE),
+        ("codex", f"rollout-2026-12-01-{NATIVE}.jsonl", CODEX),
+        ("antigravity", "transcript_full.jsonl", AGY),
     ],
 )
 def test_packed_cli(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     provider: str,
-    driver: str,
+    monkeypatch: pytest.MonkeyPatch,
     name: str,
     data: str,
 ) -> None:
-    (tmp_path / "userdata").mkdir()
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_threads(thread_id, deleted_at);
-            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,driver,payload_json);
-            CREATE TABLE orchestration_v2_projection_run_attempts(provider_thread_id,thread_id,payload_json);
-            """)
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_threads VALUES (?,?)",
-            (WORKER, STAMP),
-        )
-        ref = {
-            "nativeThreadRef": {
-                "nativeId": NATIVE.upper(),
-                "driver": driver,
-                "strength": "strong",
-            }
-        }
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p',?,?,?)",
-            (WORKER, driver, json.dumps(ref)),
-        )
+    t3.public_view(
+        monkeypatch,
+        WORKER,
+        {"nativeSessions": [{"provider": provider, "sessionId": NATIVE.upper()}]},
+    )
     origin = tmp_path / "subagents" / "旧" / provider / NATIVE / name
     packed(tmp_path, origin, provider=provider, data=data)
     for target in (NATIVE, WORKER, str(origin)):

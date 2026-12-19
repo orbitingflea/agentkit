@@ -309,9 +309,7 @@ def _view(args: argparse.Namespace) -> int:
                 return 0
             result = archive.view
         else:
-            result = _read_thread_archive(
-                uid, None, config, live=None, view=args.view, limit=args.limit
-            )
+            result = _read_thread_archive(uid, config, view=args.view, limit=args.limit)
             if result is None:
                 raise agentkit.agent.SessionViewError({"archive": uid})
     else:

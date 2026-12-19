@@ -21,6 +21,7 @@ def test_host_env_strips_outer_t3_and_memrun_vars(
 ) -> None:
     for key in (
         "T3CODE_THREAD_ID",
+        "T3CODE_SESSION",
         "T3_ACP_MCP_ENDPOINT",
         "T3_ACP_MCP_TOKEN",
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
@@ -30,6 +31,7 @@ def test_host_env_strips_outer_t3_and_memrun_vars(
     env = _host_env(LaunchConfig(runner="claude", model="m"))
     for key in (
         "T3CODE_THREAD_ID",
+        "T3CODE_SESSION",
         "T3_ACP_MCP_ENDPOINT",
         "T3_ACP_MCP_TOKEN",
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",

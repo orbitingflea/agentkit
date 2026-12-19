@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import gzip
 import json
-import sqlite3
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -24,6 +22,28 @@ PREFIX = "orchestration_v2_projection_"
 
 def encode(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def public_view(
+    monkeypatch: pytest.MonkeyPatch,
+    thread_id: str,
+    metadata: dict[str, Any],
+    *,
+    error: str | None = None,
+    response_id: str | None = None,
+) -> None:
+    def show(cmd: list[str], **kwargs: Any) -> ProcOutcome:
+        if cmd[-1] != thread_id:
+            return ProcOutcome(1, b"", b"unavailable", False, False)
+        response = {
+            "thread": {"threadId": response_id or thread_id},
+            "items": [],
+            "error": error,
+            "sessionViewV1": metadata,
+        }
+        return ProcOutcome(0, encode(response).encode(), b"", False, False)
+
+    monkeypatch.setattr(_view, "run_process", show)
 
 
 def fixture(uid: str = THREAD, version: int = 1) -> dict[str, Any]:
@@ -196,8 +216,6 @@ def test_archive_only_and_native_precedence(
     )
     monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
     assert agentkit.agent.read_session_view(thread_id=THREAD).events[0].text == "live"
-    (tmp_path / "userdata").mkdir()
-    (tmp_path / "userdata/statev2.sqlite").write_bytes(b"invalid")
     for key, flags, expected in (
         (NATIVE, ["--archive-only"], "original"),
         (NATIVE, ["--source", "t3"], "问"),
@@ -214,27 +232,8 @@ def test_deleted_thread_with_no_native_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str | None
 ) -> None:
     write(tmp_path, fixture())
-    (tmp_path / "userdata").mkdir()
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_threads(thread_id,deleted_at);
-            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,driver,payload_json);
-            CREATE TABLE orchestration_v2_projection_run_attempts(provider_thread_id,thread_id,payload_json);
-        """)
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_threads VALUES (?,?)",
-            (THREAD, STAMP),
-        )
-        ref = {"nativeId": native, "driver": "claudeAgent", "strength": "strong"}
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt',?,'claudeAgent',?)",
-            (THREAD, encode({"nativeThreadRef": ref})),
-        )
-    monkeypatch.setattr(
-        _view,
-        "run_process",
-        lambda *a, **kw: ProcOutcome(0, b'{"items":[]}', b"", False, False),
-    )
+    sessions = [{"provider": "claude", "sessionId": native}] if native else []
+    public_view(monkeypatch, THREAD, {"nativeSessions": sessions})
     assert agentkit.agent.read_session_view(thread_id=THREAD).events[0].text == "问\n?"
 
 

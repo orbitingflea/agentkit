@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +18,6 @@ NATIVE = "11111111-1111-4111-8111-111111111111"
 WORKER = "thread:delegated-task:sample"
 MAIN = "22222222-2222-4222-8222-222222222222"
 EARLIER = "33333333-3333-4333-8333-333333333333"
-EMPTY = ProcOutcome(0, b'{"items":[]}', b"", False, False)
 ABSENT = ProcOutcome(1, b"", b"unavailable", False, False)
 CLAUDE = (
     '{"type":"user","message":{"role":"user","content":"ask"}}\n'
@@ -44,57 +41,24 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
     monkeypatch.setenv(ARCHIVE_DIR_ENV, str(tmp_path / "archive"))
     monkeypatch.setenv(ARCHIVE_INDEX_ENV, str(tmp_path / "index.tsv"))
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: EMPTY)
+    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: ABSENT)
 
 
 def _thread(
-    base: Path,
+    monkeypatch: pytest.MonkeyPatch,
     thread: str = WORKER,
-    driver: str = "claudeAgent",
-    *,
-    active: bool = False,
-    current: str | None = NATIVE,
-    attempts: tuple[str, ...] = (),
+    provider: str = "claude",
+    sessions: tuple[str, ...] = (NATIVE,),
 ) -> None:
-    state = base / "userdata" / "statev2.sqlite"
-    state.parent.mkdir(parents=True)
-    stamp = "2026-01-01T00:00:00Z"
-    with closing(sqlite3.connect(state)) as db, db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_threads
-                (thread_id PRIMARY KEY, deleted_at, archived_at);
-            CREATE TABLE fork_pruned_worker_threads (thread_id PRIMARY KEY, pruned_at);
-            CREATE TABLE orchestration_v2_projection_provider_threads
-                (provider_thread_id PRIMARY KEY, thread_id, provider, driver, updated_at, payload_json);
-            CREATE TABLE orchestration_v2_projection_run_attempts
-                (provider_thread_id, thread_id, attempt_ordinal, payload_json);
-            """)
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL)",
-            (thread, stamp if thread == MAIN and not active else None),
-        )
-        if thread == WORKER and not active:
-            db.execute(
-                "INSERT INTO fork_pruned_worker_threads VALUES (?, ?)", (thread, stamp)
-            )
-        ref = {"driver": driver, "nativeId": current, "strength": "strong"}
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt',?,?,?,?,?)",
-            (
-                thread,
-                driver,
-                driver,
-                stamp,
-                json.dumps({"nativeThreadRef": ref if current else None}),
-            ),
-        )
-        db.executemany(
-            "INSERT INTO orchestration_v2_projection_run_attempts VALUES ('pt',?,?,?)",
-            [
-                (thread, n, json.dumps({"nativeThreadId": uid}))
-                for n, uid in enumerate(attempts, 1)
-            ],
-        )
+    t3.public_view(
+        monkeypatch,
+        thread,
+        {
+            "nativeSessions": [
+                {"provider": provider, "sessionId": uid} for uid in sessions
+            ]
+        },
+    )
 
 
 def _archive(
@@ -117,13 +81,12 @@ def _archive(
 
 
 @pytest.mark.parametrize("thread", [WORKER, MAIN], ids=["sealed", "deleted"])
-@pytest.mark.parametrize("blank", [True, False], ids=["empty", "unavailable"])
 @pytest.mark.parametrize(
-    "driver,provider,data",
+    "provider,data",
     [
-        ("claudeAgent", "claude", CLAUDE),
-        ("codex", "codex", CODEX),
-        ("antigravity", "antigravity", AGY),
+        ("claude", CLAUDE),
+        ("codex", CODEX),
+        ("antigravity", AGY),
     ],
     ids=["claude", "codex", "antigravity"],
 )
@@ -132,19 +95,12 @@ def test_archived_thread_matches_native_view(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     thread: str,
-    blank: bool,
-    driver: str,
     provider: str,
     data: str,
 ) -> None:
     base = tmp_path / "selected"
-    _thread(base, thread, driver, attempts=(NATIVE, NATIVE) if thread == WORKER else ())
+    _thread(monkeypatch, thread, provider, (NATIVE, NATIVE))
     _archive(tmp_path, NATIVE, provider, data)
-    monkeypatch.setattr(
-        _view,
-        "run_process",
-        lambda cmd, **kw: EMPTY if blank and cmd[-1] == thread else ABSENT,
-    )
     args = ["view", "--view", "messages", "--json", "--base-dir", str(base)]
     for target in (NATIVE, thread):
         assert main([*args, target]) == 0
@@ -153,8 +109,10 @@ def test_archived_thread_matches_native_view(
         assert payload["source"] == "archive"
 
 
-def test_only_run_attempt_has_native_id(tmp_path: Path) -> None:
-    _thread(tmp_path, current=None, attempts=(EARLIER,))
+def test_mapped_session_honors_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _thread(monkeypatch, sessions=(EARLIER,))
     _archive(tmp_path, EARLIER)
     result = agentkit.agent.read_session_view(thread_id=WORKER, limit=1)
     assert [e.text for e in result.events] == ["reply"]
@@ -162,9 +120,9 @@ def test_only_run_attempt_has_native_id(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("partial", [True, False])
 def test_distinct_sessions_are_not_silently_selected(
-    tmp_path: Path, partial: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, partial: bool
 ) -> None:
-    _thread(tmp_path, attempts=(EARLIER, NATIVE))
+    _thread(monkeypatch, sessions=(EARLIER, NATIVE))
     _archive(tmp_path)
     if not partial:
         _archive(tmp_path, EARLIER, data=CLAUDE.replace("ask", "earlier"))
@@ -177,8 +135,10 @@ def test_distinct_sessions_are_not_silently_selected(
         assert str(error.value).split("missing")[-1].count(EARLIER) == 1
 
 
-def test_wrong_provider_is_not_a_match(tmp_path: Path) -> None:
-    _thread(tmp_path)
+def test_wrong_provider_is_not_a_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _thread(monkeypatch)
     _archive(tmp_path, NATIVE, "codex", CODEX)
     with pytest.raises(agentkit.agent.SessionViewError):
         agentkit.agent.read_session_view(thread_id=WORKER)
@@ -187,9 +147,8 @@ def test_wrong_provider_is_not_a_match(tmp_path: Path) -> None:
 def test_t3_id_collision_cannot_return_unrelated_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _thread(tmp_path, MAIN)
+    _thread(monkeypatch, MAIN)
     _archive(tmp_path, MAIN, data=CLAUDE.replace("ask", "unrelated"))
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: ABSENT)
     with pytest.raises(agentkit.agent.SessionViewError) as error:
         agentkit.agent.read_session_view(thread_id=MAIN)
     assert NATIVE in str(error.value)
@@ -198,7 +157,7 @@ def test_t3_id_collision_cannot_return_unrelated_archive(
 def test_unreadable_transcript_is_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _thread(tmp_path)
+    _thread(monkeypatch)
     path = _archive(tmp_path)
     real_open = os.open
 
@@ -215,7 +174,7 @@ def test_unreadable_transcript_is_reported(
 def test_live_view_never_reads_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _thread(tmp_path)
+    _thread(monkeypatch)
     path = _archive(tmp_path)
     real_open = os.open
     reads = []
@@ -238,23 +197,24 @@ def test_live_view_never_reads_archive(
     assert path in reads and tmp_path / "index.tsv" in reads
 
 
-def test_empty_active_thread_stays_empty(tmp_path: Path) -> None:
-    _thread(tmp_path, active=True)
+def test_empty_active_thread_stays_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    t3.public_view(monkeypatch, WORKER, {})
     _archive(tmp_path)
     result = agentkit.agent.read_session_view(thread_id=WORKER)
     assert result.source == "t3" and not result.events
 
 
-def _empty_projection(home: Path, thread: str, *, active: bool = True) -> None:
-    _thread(home, thread, active=active)
+def _empty_thread(
+    home: Path, monkeypatch: pytest.MonkeyPatch, thread: str, *, active: bool = True
+) -> None:
+    if active:
+        t3.public_view(monkeypatch, thread, {"empty": True})
+    else:
+        _thread(monkeypatch, thread)
     (home / ".agentkit").mkdir()
     (home / ".agentkit/config.json").write_text('{"transcriptArchive":{"packDir":"~"}}')
-    with closing(sqlite3.connect(home / "userdata/statev2.sqlite")) as db, db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_messages(thread_id);
-            CREATE TABLE orchestration_v2_projection_turn_items(thread_id);
-            INSERT INTO orchestration_v2_projection_messages VALUES ('neighbor');
-        """)
 
 
 @pytest.mark.parametrize(
@@ -263,9 +223,13 @@ def _empty_projection(home: Path, thread: str, *, active: bool = True) -> None:
     ids=["sealed", "deleted", "unsealed"],
 )
 def test_empty_thread_shows_archived_gaps(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], thread: str, active: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    thread: str,
+    active: bool,
 ) -> None:
-    _empty_projection(tmp_path, thread, active=active)
+    _empty_thread(tmp_path, monkeypatch, thread, active=active)
     data = t3.fixture(thread)
     data["tables"][t3.PREFIX + "messages"] = []
     data["tables"][t3.PREFIX + "turn_items"] = []
@@ -276,8 +240,10 @@ def test_empty_thread_shows_archived_gaps(
     assert result["gaps"] == ["native", "attachments"]
 
 
-def test_unsealed_thread_only_uses_its_own_t3_archive(tmp_path: Path) -> None:
-    _empty_projection(tmp_path, t3.NATIVE)
+def test_unsealed_thread_only_uses_its_own_t3_archive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _empty_thread(tmp_path, monkeypatch, t3.NATIVE)
     _archive(tmp_path)
     t3.write(tmp_path, t3.fixture())
     assert agentkit.agent.read_session_view(thread_id=t3.NATIVE).source == "t3"
@@ -288,12 +254,28 @@ def test_unsealed_thread_only_uses_its_own_t3_archive(tmp_path: Path) -> None:
     assert result.provider == "t3" and [e.text for e in result.events] == ["ok"]
 
 
-@pytest.mark.parametrize("table", ["messages", "turn_items"])
-def test_filtered_thread_keeps_live_view(tmp_path: Path, table: str) -> None:
-    _empty_projection(tmp_path, WORKER)
+def test_filtered_thread_keeps_live_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _empty_thread(tmp_path, monkeypatch, WORKER)
     t3.write(tmp_path, t3.fixture(WORKER))
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.execute(f"INSERT INTO {t3.PREFIX}{table} VALUES (?)", (WORKER,))
+    t3.public_view(monkeypatch, WORKER, {"empty": False})
+    result = agentkit.agent.read_session_view(thread_id=WORKER, view="messages")
+    assert result.source == "t3" and not result.events
+
+
+def test_hidden_tool_items_cannot_trigger_archive_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _empty_thread(tmp_path, monkeypatch, WORKER)
+    t3.write(tmp_path, t3.fixture(WORKER))
+    payload = {
+        "thread": {"threadId": WORKER},
+        "items": [{"kind": "tool_call", "status": "failed"}],
+        "sessionViewV1": {"empty": True},
+    }
+    live = ProcOutcome(0, json.dumps(payload).encode(), b"", False, False)
+    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
     result = agentkit.agent.read_session_view(thread_id=WORKER, view="messages")
     assert result.source == "t3" and not result.events
 
@@ -301,35 +283,38 @@ def test_filtered_thread_keeps_live_view(tmp_path: Path, table: str) -> None:
 def test_unsealed_thread_keeps_t3_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _empty_projection(tmp_path, WORKER)
+    _empty_thread(tmp_path, monkeypatch, WORKER)
     t3.write(tmp_path, t3.fixture(WORKER))
     failure = ProcOutcome(0, b'{"items":[],"error":"failed"}', b"", False, False)
     monkeypatch.setattr(_view, "run_process", lambda *a, **kw: failure)
     assert agentkit.agent.read_session_view(thread_id=WORKER).error == "failed"
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: ABSENT)
-    with pytest.raises(agentkit.agent.SessionViewError, match="unavailable"):
-        agentkit.agent.read_session_view(thread_id=WORKER)
+    t3.public_view(monkeypatch, WORKER, {"empty": True}, error="unavailable")
+    assert agentkit.agent.read_session_view(thread_id=WORKER).error == "unavailable"
 
 
 def test_disabled_archive_keeps_empty_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _thread(tmp_path)
+    _thread(monkeypatch)
     monkeypatch.delenv(ARCHIVE_DIR_ENV)
     monkeypatch.delenv(ARCHIVE_INDEX_ENV)
     result = agentkit.agent.read_session_view(thread_id=WORKER)
     assert result.source == "t3" and not result.events
 
 
-def test_remote_thread_does_not_use_local_mapping(tmp_path: Path) -> None:
-    _thread(tmp_path)
+def test_remote_thread_does_not_use_local_mapping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _thread(monkeypatch)
     _archive(tmp_path)
     result = agentkit.agent.read_session_view(thread_id=WORKER, environment_id="remote")
     assert result.source == "t3" and not result.events
 
 
-def test_only_subagent_archive_does_not_replace_thread(tmp_path: Path) -> None:
-    _thread(tmp_path)
+def test_only_subagent_archive_does_not_replace_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _thread(monkeypatch)
     path = _archive(tmp_path)
     sub = path.parent / "subagents" / "agent-child.jsonl"
     sub.parent.mkdir()
@@ -346,37 +331,52 @@ def test_only_subagent_archive_does_not_replace_thread(tmp_path: Path) -> None:
     assert [event.text for event in result.events] == ["ask", "reply"]
 
 
-@pytest.mark.parametrize("confirmed", [True, False])
-def test_incomplete_ref_requires_matching_attempt(
-    tmp_path: Path, confirmed: bool
+@pytest.mark.parametrize(
+    "refs",
+    [
+        None,
+        [{}],
+        [{"provider": "unknown", "sessionId": NATIVE}],
+        [{"provider": "claude", "sessionId": " "}],
+    ],
+)
+def test_invalid_native_session_cannot_select_an_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refs: object
 ) -> None:
-    _thread(tmp_path, attempts=(NATIVE if confirmed else EARLIER,))
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.execute(
-            "UPDATE orchestration_v2_projection_provider_threads SET payload_json = ?",
-            (json.dumps({"nativeThreadRef": {"nativeId": NATIVE}}),),
-        )
     _archive(tmp_path)
-    if confirmed:
-        assert agentkit.agent.read_session_view(thread_id=WORKER).source == "archive"
-    else:
-        _archive(tmp_path, EARLIER)
-        with pytest.raises(agentkit.agent.SessionViewError):
-            agentkit.agent.read_session_view(thread_id=WORKER)
+    t3.public_view(monkeypatch, WORKER, {"nativeSessions": refs})
+    with pytest.raises(agentkit.agent.SessionViewError):
+        agentkit.agent.read_session_view(thread_id=WORKER)
+
+
+def test_mismatched_thread_cannot_select_an_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _archive(tmp_path)
+    t3.public_view(
+        monkeypatch,
+        WORKER,
+        {"nativeSessions": [{"provider": "claude", "sessionId": NATIVE}]},
+        response_id=MAIN,
+    )
+    with pytest.raises(agentkit.agent.SessionViewError):
+        agentkit.agent.read_session_view(thread_id=WORKER)
 
 
 def test_thread_preserves_directory_name_case(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uid = "AAAAAAAA-1111-4111-8111-111111111111"
-    _thread(tmp_path, current=uid)
+    _thread(monkeypatch, sessions=(uid,))
     _archive(tmp_path, uid)
     monkeypatch.delenv(ARCHIVE_INDEX_ENV)
     assert agentkit.agent.read_session_view(thread_id=WORKER).source == "archive"
 
 
-def test_direct_subagent_key_cannot_replace_thread(tmp_path: Path) -> None:
-    _thread(tmp_path)
+def test_direct_subagent_key_cannot_replace_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _thread(monkeypatch)
     path = _archive(tmp_path)
     sub = path.parent / "subagents" / "agent-child.jsonl"
     sub.parent.mkdir()
@@ -389,39 +389,10 @@ def test_direct_subagent_key_cannot_replace_thread(tmp_path: Path) -> None:
         agentkit.agent.read_session_view(thread_id=WORKER)
 
 
-@pytest.mark.parametrize("table", ["runs", "run_attempts", "nodes"])
-def test_failure_only_thread_keeps_live_view(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], table: str
-) -> None:
-    _empty_projection(tmp_path, WORKER)
-    t3.write(tmp_path, t3.fixture(WORKER))
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.executescript("""
-            CREATE TABLE orchestration_v2_projection_runs(thread_id, status);
-            CREATE TABLE orchestration_v2_projection_nodes(thread_id, status);
-            ALTER TABLE orchestration_v2_projection_run_attempts ADD COLUMN status;
-        """)
-        db.executemany(
-            f"INSERT INTO {t3.PREFIX}{table}(thread_id, status) VALUES (?, ?)",
-            [(WORKER, "completed"), ("neighbor", "failed")],
-        )
-        db.commit()
-        flags = ["view", WORKER, "--view", "messages", "--json"]
-        assert main(flags) == 0
-        assert json.loads(capsys.readouterr().out)["source"] == "archive"
-        db.execute(
-            f"UPDATE {t3.PREFIX}{table} SET status = 'failed' WHERE thread_id = ?",
-            (WORKER,),
-        )
-    assert main(flags) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["source"] == "t3" and result["events"] == []
-
-
 def test_live_empty_thread_skips_unreadable_alias(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _empty_projection(tmp_path, t3.CHILD)
+    _empty_thread(tmp_path, monkeypatch, t3.CHILD)
     t3.write(tmp_path, t3.fixture())
     batch = next(tmp_path.glob("*.batch"))
     batch.write_bytes(b"[]")
@@ -441,21 +412,18 @@ def test_live_empty_thread_skips_unreadable_alias(
     assert not opened
 
 
-@pytest.mark.parametrize("live", [EMPTY, ABSENT])
 def test_archived_dialogue_with_surviving_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: ProcOutcome
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _thread(tmp_path)
     _archive(tmp_path)
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
-    with closing(sqlite3.connect(tmp_path / "userdata/statev2.sqlite")) as db, db:
-        db.execute(
-            "CREATE TABLE fork_tree_chat_nodes (thread_id,id,role,text,quote,parents_json,seq)"
-        )
-        db.execute(
-            "INSERT INTO fork_tree_chat_nodes VALUES (?, 'a', 'user', '**card**', NULL, '[]', 1)",
-            (WORKER,),
-        )
+    t3.public_view(
+        monkeypatch,
+        WORKER,
+        {
+            "nativeSessions": [{"provider": "claude", "sessionId": NATIVE}],
+            "designTreeMarkdown": "## Design Tree\n\n**card**",
+        },
+    )
     view = agentkit.agent.read_session_view(thread_id=WORKER, view="messages")
     assert view.source == "archive"
     assert [e.text for e in view.events] == ["ask", "reply"]

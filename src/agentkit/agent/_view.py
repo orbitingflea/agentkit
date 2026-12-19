@@ -6,10 +6,9 @@ import errno
 import json
 import math
 import os
-import sqlite3
 import stat
 from collections.abc import Mapping
-from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -24,13 +23,12 @@ from agentkit.agent._view_archive import (
     validate_archive_inputs,
 )
 from agentkit.agent._view_archive_index import read_index
-from agentkit.agent._view_archive_t3 import FAILURE_TABLES, read_t3_archive
+from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import (
     decode_transcript_bytes_with_meta,
     filter_session_events,
 )
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_t3_messages import local_state, read_local_messages
 from agentkit.agent._view_text import clean_json_value, compact_text
 from agentkit.agent._view_types import (
     SessionEvent,
@@ -115,6 +113,34 @@ class _T3UnavailableError(SessionViewError):
     """Internal marker for T3 start/non-zero failures eligible for archive fallback."""
 
 
+class _ArchiveKeys(NamedTuple):
+    mode: Literal["direct", "mapped", "primary"]
+    sessions: tuple[tuple[str | None, str], ...] = ()
+
+
+def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
+    if "nativeSessions" not in metadata:
+        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
+    refs = metadata["nativeSessions"]
+    if not isinstance(refs, list):
+        raise SessionViewError("t3 returned invalid nativeSessions")
+    sessions: set[tuple[str, str]] = set()
+    for ref in refs:
+        if not isinstance(ref, Mapping):
+            raise SessionViewError("t3 returned an invalid native session")
+        provider, uid = ref.get("provider"), ref.get("sessionId")
+        if (
+            provider not in ("claude", "codex", "antigravity")
+            or not isinstance(uid, str)
+            or not uid
+            or uid.strip() != uid
+            or "\0" in uid
+        ):
+            raise SessionViewError("t3 returned an invalid native session")
+        sessions.add((provider, uid))
+    return _ArchiveKeys("mapped", tuple(sorted(sessions)))
+
+
 def _read_t3_session_view(
     thread_id: str,
     *,
@@ -124,7 +150,7 @@ def _read_t3_session_view(
     limit: int | None,
     all_items: bool,
     timeout_seconds: float,
-) -> SessionView:
+) -> tuple[SessionView, _ArchiveKeys | None]:
     clean_env = (
         _check_clean_str(environment_id, "environment_id")
         if environment_id is not None
@@ -146,7 +172,8 @@ def _read_t3_session_view(
     if clean_env is not None:
         cmd.extend(["--environment", clean_env])
     cmd.extend(["--view", view])
-    if limit is not None:
+    local_messages = view == "messages" and clean_env is None
+    if limit is not None and not local_messages:
         cmd.extend(["--messages", str(limit)])
     elif all_items:
         cmd.append("--all")
@@ -199,143 +226,51 @@ def _read_t3_session_view(
     raw_items = payload["items"]
     if not isinstance(raw_items, list):
         raise SessionViewError("t3 response 'items' field is not a list")
-    events = tuple(_parse_t3_item(item) for item in raw_items)
-
-    return SessionView(
-        source="t3",
-        view=view,
-        events=events,
-        provider=provider,
-        thread=thread,
-        error=error,
-        total_lines=None,
-    )
-
-
-def _is_sealed_worker(db: sqlite3.Connection, thread_id: str) -> bool:
-    if not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fork_pruned_worker_threads'"
-    ).fetchone():
-        return False
-    sealed = db.execute(
-        "SELECT 1 FROM fork_pruned_worker_threads WHERE thread_id = ?", (thread_id,)
-    ).fetchone()
-    return sealed is not None
-
-
-def _native_sessions(
-    db: sqlite3.Connection, thread_id: str
-) -> tuple[tuple[str, str], ...]:
-    rows = db.execute(
-        """
-        SELECT driver, json_extract(payload_json, '$.nativeThreadRef.nativeId'),
-               json_extract(payload_json, '$.nativeThreadRef.driver') = driver
-               AND json_extract(payload_json, '$.nativeThreadRef.strength') = 'strong'
-        FROM orchestration_v2_projection_provider_threads
-        WHERE thread_id = ?
-        UNION ALL
-        SELECT pt.driver, json_extract(ra.payload_json, '$.nativeThreadId'), 1
-        FROM orchestration_v2_projection_run_attempts ra
-        LEFT JOIN orchestration_v2_projection_provider_threads pt
-          ON pt.provider_thread_id = ra.provider_thread_id AND pt.thread_id = ra.thread_id
-        WHERE ra.thread_id = ?
-        """,
-        (thread_id, thread_id),
-    )
-    sessions: set[tuple[str, str]] = set()
-    unconfirmed: set[tuple[str, str]] = set()
-    for driver, uid, confirmed in rows:
-        if uid is None:
-            continue
-        provider = "claude" if driver == "claudeAgent" else driver
-        if (
-            provider not in ("claude", "codex", "antigravity")
-            or not isinstance(uid, str)
-            or not uid.strip()
-        ):
-            raise SessionViewError({"thread_id": thread_id, "nativeThreadId": uid})
-        (sessions if confirmed else unconfirmed).add((provider, uid))
-    unconfirmed -= sessions
-    if unconfirmed:
-        raise SessionViewError(
-            {"thread_id": thread_id, "unconfirmed": sorted(unconfirmed)}
+    metadata = payload.get("sessionViewV1", {}) if clean_env is None else {}
+    if not isinstance(metadata, Mapping) or (
+        metadata and (not thread or thread.get("threadId") != thread_id)
+    ):
+        raise SessionViewError("t3 returned invalid sessionViewV1 metadata")
+    events = tuple(
+        _parse_t3_item(item)
+        for item in raw_items
+        if not (
+            local_messages and isinstance(item, Mapping) and item.get("parentItemId")
         )
-    return tuple(sorted(sessions))
-
-
-def _empty_projection(db: sqlite3.Connection, thread_id: str) -> bool:
-    required = (
-        "orchestration_v2_projection_messages",
-        "orchestration_v2_projection_turn_items",
     )
-    for table in (*required, *FAILURE_TABLES):
-        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-        if table in required:
-            if not columns:
-                return False
-            condition = ""
-        elif "status" in columns:
-            condition = " AND status = 'failed'"
-        else:
-            continue
-        if db.execute(
-            f"SELECT 1 FROM {table} WHERE thread_id = ?{condition} LIMIT 1",
-            (thread_id,),
-        ).fetchone():
-            return False
-    return True
-
-
-class _ArchiveKeys(NamedTuple):
-    mode: Literal["direct", "mapped", "primary"]
-    sessions: tuple[tuple[str | None, str], ...] = ()
-
-
-def _thread_archive_keys(
-    thread_id: str, base_dir: str | None, live: SessionView | None
-) -> _ArchiveKeys | None:
-    direct = _ArchiveKeys("direct", ((None, thread_id),)) if live is None else None
-    if base_dir is None:
-        return direct
-    state = Path(base_dir).expanduser() / "userdata" / "statev2.sqlite"
-    try:
-        if not stat.S_ISREG(state.stat().st_mode):
-            raise SessionViewError(state)
-        uri = state.absolute().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            db.execute("BEGIN")
-            thread = db.execute(
-                """SELECT deleted_at FROM orchestration_v2_projection_threads
-                   WHERE thread_id = ?""",
-                (thread_id,),
-            ).fetchone()
-            if thread is None:
-                return direct
-            if thread[0] is not None or _is_sealed_worker(db, thread_id):
-                return _ArchiveKeys("mapped", _native_sessions(db, thread_id))
-            if live is None or live.error is not None:
-                return None
-            return _ArchiveKeys("primary") if _empty_projection(db, thread_id) else None
-    except FileNotFoundError:
-        return direct
-    except (OSError, sqlite3.Error) as exc:
-        raise SessionViewError(str(exc)) from exc
+    if local_messages:
+        events = filter_session_events(events, view)
+        if limit is not None:
+            events = events[-limit:]
+        if tree := _opt_str(metadata.get("designTreeMarkdown")):
+            thread = {**(thread or {}), "design_tree_markdown": tree}
+    keys = _archive_keys(metadata) if not raw_items and error is None else None
+    return (
+        SessionView(
+            source="t3",
+            view=view,
+            events=events,
+            provider=provider,
+            thread=thread,
+            error=error,
+            total_lines=None,
+        ),
+        keys,
+    )
 
 
 def _read_thread_archive(
     thread_id: str,
-    base_dir: str | None,
     config: ArchiveConfig,
     *,
-    live: SessionView | None,
+    keys: _ArchiveKeys | None = None,
     view: SessionViewKind,
     limit: int | None,
 ) -> SessionView | None:
     if not config.enabled:
         return None
-    keys = _thread_archive_keys(thread_id, base_dir, live)
     if keys is None:
-        return None
+        keys = _ArchiveKeys("direct", ((None, thread_id),))
     sessions = keys.sessions
     index = (
         read_index(config.archive_index, tuple(uid for _, uid in sessions), thread_id)
@@ -523,37 +458,32 @@ def read_session_view(
             )
         _check_clean_str(thread_id, "thread_id")
         base_dir = _resolve_t3_base_dir(base_dir)
-        state = (
-            local_state(base_dir)
-            if resolved_view == "messages" and environment_id is None
-            else None
-        )
         result: SessionView | _T3UnavailableError
         try:
-            result = _read_t3_session_view(
+            result, keys = _read_t3_session_view(
                 thread_id,
                 base_dir=base_dir,
                 environment_id=environment_id,
                 view=resolved_view,
-                limit=None if state else limit,
+                limit=limit,
                 all_items=all_items or limit is not None,
                 timeout_seconds=timeout_seconds,
             )
-            if result.events or environment_id is not None or base_dir is None:
-                return read_local_messages(state, thread_id, result, limit)
+            if keys is None:
+                return result
         except _T3UnavailableError as exc:
             if environment_id is not None:
                 raise
             result = exc
+            keys = None
         try:
             cfg = resolve_archive_config(
                 archive_dir=archive_dir, archive_index=archive_index
             )
             archived = _read_thread_archive(
                 thread_id,
-                base_dir,
                 cfg,
-                live=result if isinstance(result, SessionView) else None,
+                keys=keys,
                 view=resolved_view,
                 limit=limit,
             )
@@ -564,10 +494,18 @@ def read_session_view(
                 f"{result} (archive fallback: {archive_exc})"
             ) from archive_exc
         if archived is not None:
-            result = archived
+            if isinstance(result, SessionView) and result.design_tree_markdown:
+                return replace(
+                    archived,
+                    thread={
+                        **(archived.thread or {}),
+                        "design_tree_markdown": result.design_tree_markdown,
+                    },
+                )
+            return archived
         if isinstance(result, _T3UnavailableError):
             raise result
-        return read_local_messages(state, thread_id, result, limit)
+        return result
 
     assert path is not None
     if base_dir is not None:

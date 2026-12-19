@@ -231,28 +231,20 @@ fn a_project_shell_rule_suffices_through_a_symlink_but_unrelated_rules_do_not() 
 fn inbox_target_uses_the_verified_thread_and_omits_fresh_scheduled_runs() {
     let sb = Sandbox::new();
     sb.user_rule("capture", shell("cat > event.json"));
-    let data = sb.root.join("userdata");
-    fs::create_dir(&data).unwrap();
-    let db = rusqlite::Connection::open(data.join("statev2.sqlite")).unwrap();
-    db.execute_batch(
-        "CREATE TABLE orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider_thread_id,status,payload_json);
-         CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,first_run_ordinal);
-         CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,ordinal,type,payload_json);",
-    ).unwrap();
-    let capture = |delegated| {
+    let capture = |delegated, scheduled_fresh: Option<bool>| {
         let mut req = sb.request();
         req["subagent"] = json!(delegated);
+        if let Some(fresh) = scheduled_fresh {
+            req["scheduledFresh"] = json!(fresh);
+        }
         assert_eq!(sb.decision(&req), json!({"decision":"allow"}));
         serde_json::from_slice::<Value>(&fs::read(sb.work.join("event.json")).unwrap()).unwrap()
     };
     let target = encode_t3_inbox_target(sb.root.to_str().unwrap(), "thread-1").unwrap();
     for delegated in [false, true] {
-        assert_eq!(capture(delegated)["inbox_target"], target);
+        assert_eq!(capture(delegated, Some(false))["inbox_target"], target);
+        for fresh in [None, Some(true)] {
+            assert!(capture(delegated, fresh).get("inbox_target").is_none());
+        }
     }
-    db.execute_batch(
-        r#"INSERT INTO orchestration_v2_projection_runs VALUES ('run','thread-1',1,'pt','running','{"freshContext":true}');
-           INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt','thread-1',1);
-           INSERT INTO orchestration_v2_projection_turn_items VALUES ('thread-1','run',1,'user_message','{"scheduledTaskId":"task"}');"#,
-    ).unwrap();
-    assert!(capture(false).get("inbox_target").is_none());
 }

@@ -392,8 +392,7 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
     )
     .unwrap();
 
-    // 2. Claude and Agy skip launch detection even when OTHER threads have unread t3-* messages.
-    for agent in [Agent::Claude, Agent::Agy] {
+    for agent in [Agent::Claude, Agent::Agy, Agent::Codex] {
         assert!(!answer_inbox_needs_launch_detection(
             agent,
             &inbox_ev,
@@ -432,20 +431,7 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
         &record,
     ));
 
-    // 4. Codex non-automated proceeds when a t3-* folder exists.
-    assert!(answer_inbox_needs_launch_detection(
-        Agent::Codex,
-        &inbox_ev,
-        &empty_raw,
-        Some(InboxSlot::PostTool),
-        Some(t3_base_str),
-        None,
-        false,
-        &paths,
-        &record,
-    ));
-
-    // 5. Posting a future-deadline message to th-self triggers PostTool, NOT Stop (not overdue),
+    // Posting a future-deadline message to th-self triggers PostTool, NOT Stop (not overdue),
     // and never triggers for a native subagent.
     post_inbox(
         &InboxTargetInput::T3 {
@@ -461,7 +447,7 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
     )
     .unwrap();
     assert!(answer_inbox_needs_launch_detection(
-        Agent::Claude,
+        Agent::Codex,
         &inbox_ev,
         &empty_raw,
         Some(InboxSlot::PostTool),

@@ -26,6 +26,7 @@ from agentkit.agent._types import (
 
 _STRIPPED_HOST_ENV = (
     "T3CODE_THREAD_ID",
+    "T3CODE_SESSION",
     "T3_ACP_MCP_ENDPOINT",
     "T3_ACP_MCP_TOKEN",
     "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
