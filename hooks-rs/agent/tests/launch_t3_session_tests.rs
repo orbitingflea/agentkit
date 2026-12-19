@@ -1,7 +1,10 @@
 use agentkit_hooks_runner::launch::{classify_launch, InboxRoute, LaunchContext, LaunchFacts};
-use agentkit_hooks_runner::shapes::{runner_paths, Agent, AgentLaunch, JsonObject};
+use agentkit_hooks_runner::shapes::{
+    random_hex, runner_paths, sha256_hex, Agent, AgentLaunch, JsonObject,
+};
 use serde_json::json;
 use std::collections::HashMap;
+use std::fs;
 
 #[test]
 fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
@@ -52,4 +55,103 @@ fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
     assert!(!context.allows_session_start_sweep("native"));
     env.insert("AGENTKIT_AUTOMATED".into(), "1".into());
     assert_eq!(classify(&raw, &env, true).t3_thread_id, None);
+}
+
+#[test]
+fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
+    let base = std::env::temp_dir().join(format!("agentkit-t3-pub-sessions-{}", random_hex(12)));
+    fs::create_dir(&base).unwrap();
+    let sessions_dir = base.join("public").join("sessions");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    let base_str = fs::canonicalize(&base)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let env = HashMap::from([("T3CODE_BASE_DIR".to_owned(), base_str.clone())]);
+    let raw = JsonObject::new();
+
+    for (agent, argv, sid, tid, fresh) in [
+        (
+            Agent::Codex,
+            vec!["codex".into(), "app-server".into()],
+            "codex-sid-1",
+            "thread-codex",
+            false,
+        ),
+        (
+            Agent::Claude,
+            vec![
+                "claude".into(),
+                "--input-format".into(),
+                "stream-json".into(),
+            ],
+            "claude-sid-1",
+            "thread:delegated-task:42",
+            true,
+        ),
+        (
+            Agent::Agy,
+            vec!["agy".into(), "acp".into()],
+            "agy-sid-1",
+            "thread-agy",
+            false,
+        ),
+    ] {
+        let file = sessions_dir.join(format!(
+            "{}-{}.json",
+            agent.as_str(),
+            sha256_hex(sid.as_bytes())
+        ));
+        fs::write(
+            &file,
+            json!({"v": 1, "sessionId": sid, "threadId": tid, "scheduledFresh": fresh}).to_string(),
+        )
+        .unwrap();
+        let launch = classify_launch(&LaunchFacts {
+            agent,
+            raw: &raw,
+            env: &env,
+            session_id: sid,
+            agent_argv: Some(argv),
+            parent_argv: None,
+            t3_server_verified: true,
+            canonical_base_dir: Some(base_str.clone()),
+        });
+        assert_eq!(launch.t3_main(), Some((base_str.as_str(), tid)));
+        assert_eq!(launch.scheduled_fresh, Some(fresh));
+    }
+
+    let bad_file = sessions_dir.join(format!("codex-{}.json", sha256_hex(b"codex-bad")));
+    fs::write(
+        &bad_file,
+        json!({"v": 1, "sessionId": "other", "threadId": "thread-x", "scheduledFresh": false})
+            .to_string(),
+    )
+    .unwrap();
+    let bad_launch = classify_launch(&LaunchFacts {
+        agent: Agent::Codex,
+        raw: &raw,
+        env: &env,
+        session_id: "codex-bad",
+        agent_argv: Some(vec!["codex".into(), "app-server".into()]),
+        parent_argv: None,
+        t3_server_verified: true,
+        canonical_base_dir: Some(base_str.clone()),
+    });
+    assert_eq!(bad_launch.t3_thread_id, None);
+
+    let mut invalid_env = env.clone();
+    invalid_env.insert("T3CODE_SESSION".into(), "{not-json".into());
+    let fail_closed = classify_launch(&LaunchFacts {
+        agent: Agent::Codex,
+        raw: &raw,
+        env: &invalid_env,
+        session_id: "codex-sid-1",
+        agent_argv: Some(vec!["codex".into(), "app-server".into()]),
+        parent_argv: None,
+        t3_server_verified: true,
+        canonical_base_dir: Some(base_str),
+    });
+    assert_eq!(fail_closed.t3_thread_id, None);
+    let _ = fs::remove_dir_all(&base);
 }

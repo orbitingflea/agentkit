@@ -145,12 +145,16 @@ pub(super) fn answer_inbox(
         .map(|v| js_trim(&v).to_string())
         .filter(|v| !v.is_empty());
     let maybe_t3 = raw_base_dir.is_some() || launch_ctx.is_detected();
-
-    if maybe_t3 && !launch_ctx.is_detected() {
+    if let Some(base_dir) = raw_base_dir
+        .as_deref()
+        .filter(|_| !launch_ctx.is_detected())
+    {
         let session = t3_session(
+            agent,
             raw,
             &inbox.session_id,
             std::env::var("T3CODE_SESSION").ok().as_deref(),
+            base_dir,
         );
         let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
         if !answer_inbox_needs_launch_detection(
@@ -158,7 +162,7 @@ pub(super) fn answer_inbox(
             inbox,
             raw,
             slot_kind,
-            raw_base_dir.as_deref(),
+            Some(base_dir),
             session
                 .as_ref()
                 .filter(|s| !s.scheduled_fresh)
