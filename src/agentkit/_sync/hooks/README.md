@@ -7,7 +7,7 @@ The same hooks run in T3 Code threads, in the threads that agents start through 
 The module runs on Linux and macOS. Agents invoke the native `agentkit-hooks-runner` binary directly; `setup`, `teardown`, `check`, and the TypeScript API need Node 22.18 or newer, and building from a checkout needs Rust (`cargo`).
 
 - This page says how to set the hooks up, where things live, how project hooks work, and the limits.
-- [hook-format.md](hook-format.md) says how to write a hook. It gives the rule file, the events, what a hook command reads and answers, and what happens when it fails.
+- [hook-format.md](../../assets/agent/skills/unify-agent-config/hook-format.md) says how to write a hook. It gives the rule file, the events, what a hook command reads and answers, and what happens when it fails.
 - [`abstract/hooks.ts`](../abstract/hooks.ts) is the interface of the module, as types and seven functions. The two pages say the same in words.
 
 ## Set up
@@ -15,7 +15,7 @@ The module runs on Linux and macOS. Agents invoke the native `agentkit-hooks-run
 Run this from a checkout of this repository:
 
 ```bash
-cargo build --release --manifest-path hooks-rs/Cargo.toml
+cargo install --locked --path hooks-rs/agent
 agentkit hooks setup
 agentkit hooks check
 ```
@@ -46,7 +46,7 @@ Each entry gives the runner 600 seconds, which covers the hooks of one event at 
 
 Each command works on your home folder. `--home <dir>` names another one, and the runner in `<dir>/.agentkit/hooks-runner/` then reads the rules and writes the state under `<dir>`. The commands do not read `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 
-`agentkit sync global` writes the same runner and entries, and also links the shared skills and instruction files. It can wire more than one config folder per agent; see [Sync](../README.md#sync-skills-instructions-and-hooks). `teardown` does not know those other folders: it takes the entries out of the three default folders only, and deletes the runner that the other folders still start. Take the runner's entries out of the other folders before you run `teardown`.
+`agentkit sync global` writes the same runner and entries, and also links the shared skills and instruction files. It can wire more than one config folder per agent; see [Sync](../../../../docs/agent.md#sync-skills-instructions-and-hooks). `teardown` does not know those other folders: it takes the entries out of the three default folders only, and deletes the runner that the other folders still start. Take the runner's entries out of the other folders before you run `teardown`.
 
 You do not touch the agents' files again. To add or change a hook, edit a rule file. The next hook call uses it, with no new setup and no new Codex trust.
 
@@ -119,7 +119,7 @@ Options (`--deadline-seconds <n>`, `--deadline-at <iso>`, `--no-deadline`, `--wa
 
 - **Addressing:** T3 targets (`--t3-thread` or an opaque `agentkit:t3:v1:...` token from `HookEvent.inbox_target`) hash canonical `(baseDir, threadId)` to `t3-<sha256>/`, so messages survive native session rotations such as `/clear` or provider restarts. Raw session ids (which forbid `:`) hash to `s-<sha256>/` and are never woken automatically.
 - **Storage and deduplication:** Each post writes one private `0600` message file (up to 64 KiB) under `~/.agentkit/state/inbox/` serialized by the permanent `~/.agentkit/state/inbox.lock` SQLite file. `--key` deduplicates repeated posts for the same target for 24 hours (even after the message is drained), inserting and committing the key row after renaming the message file into place under the same lock (and unlinking the file if commit fails).
-- **Delivery:** For non-subagent runs, the runner delivers eligible unread messages oldest first on `PostTool` and `PromptSubmit` (Claude Code and Codex), on `PreInvocation` skipping `/compact` (Antigravity), and on `Stop` once at least one unread message is overdue (default deadline: 60 seconds; on Antigravity, only when `terminationReason` is `NO_TOOL_CALL`). Thread delivery requires a matching [T3 session identity](hook-format.md) with `scheduledFresh` set to `false`.
+- **Delivery:** For non-subagent runs, the runner delivers eligible unread messages oldest first on `PostTool` and `PromptSubmit` (Claude Code and Codex), on `PreInvocation` skipping `/compact` (Antigravity), and on `Stop` once at least one unread message is overdue (default deadline: 60 seconds; on Antigravity, only when `terminationReason` is `NO_TOOL_CALL`). Thread delivery requires a matching [T3 session identity](../../assets/agent/skills/unify-agent-config/hook-format.md) with `scheduledFresh` set to `false`.
 - **Confirmation and inline handoff:** When a hook rule blocks an event, inbox messages stay unread. Messages that fit the remaining inline limit (10,000 characters on Claude Code, 64,000 on Codex and Antigravity) are injected inline; larger ones are hard-linked to a 24-hour delivered `.txt` file in the same folder and injected as a file-path pointer. Message files remain at their posted paths until the agent's transcript confirms the batch for the expected hook event (or until stdout finishes when no transcript exists).
 - **Periodic wake scan (`inbox wake-scan`):** Cross-platform scanner meant to run on a periodic timer (such as a 60-second systemd user timer or cron). Empty or future-only ticks return immediately without opening any SQLite lock file. When a `t3-*` inbox has a due unread message (`--wake-after-seconds`, up to 7 days), `wake-scan` verifies `target.json` against the folder hash, invokes `ResumeSession` with `idleOnly: true` and `silent: true` outside `inbox.lock`, and records bounded per-message backoff in `wake.json` (`1m`..`1h` up to 10 attempts for transient states, `15m`/`1h`/`6h` up to 4 attempts for `settled`, and immediate stop for `deleted`/`archived`/`thread_not_found`). Unread messages expire after `max(7 days, wakeAt + 24 hours)`.
 
@@ -160,14 +160,8 @@ import type { HookEvent, HookReply, HookRule, InboxTargetInput, ResumeResult } f
 - **Other config folders.** `setup` wires only the three default config folders. A Claude Code that starts with `CLAUDE_CONFIG_DIR`, or a Codex that starts with `CODEX_HOME`, set to another folder runs the hooks only when `sync global` names that folder with `--claude` or `--codex`. This includes a T3 Code provider instance that is set up with its own home folder.
 - **Working folder.** `cwd` is the folder the agent reports. On Claude Code it follows a `cd` in a shell call, so the project whose rules run can change within a session.
 - **PermissionRequest.** Claude Code and Codex fire it. Antigravity has no such hook.
-- **Launch.** The runner finds the agent through `/proc`, or through `ps` where there is no `/proc`, such as on macOS. `ps` joins the arguments with spaces, so an argument with a space in it reads as two. A program that stands between the agent and the runner and is not a shell, `env`, `timeout`, `nice` or `nohup` hides the agent. T3 attribution requires explicit `T3CODE_BASE_DIR` (never guessing `~/.t3` or `T3CODE_HOME`), a T3-managed protocol argv (`claude --input-format stream-json`, `codex app-server`, or `agy acp`), and a direct T3 server ancestor (optionally through T3's launcher proxy, never across a shell or outer agent). The [hook format](hook-format.md) defines the session identity and inbox rules.
+- **Launch.** The runner finds the agent through `/proc`, or through `ps` where there is no `/proc`, such as on macOS. `ps` joins the arguments with spaces, so an argument with a space in it reads as two. A program that stands between the agent and the runner and is not a shell, `env`, `timeout`, `nice` or `nohup` hides the agent. T3 attribution requires explicit `T3CODE_BASE_DIR` (never guessing `~/.t3` or `T3CODE_HOME`), a T3-managed protocol argv (`claude --input-format stream-json`, `codex app-server`, or `agy acp`), and a direct T3 server ancestor (optionally through T3's launcher proxy, never across a shell or outer agent). The [hook format](../../assets/agent/skills/unify-agent-config/hook-format.md) defines the session identity and inbox rules.
 
 ## Tests
 
-The TypeScript contract suites live in `hooks/*.test.ts` and `hooks/tests/*.test.ts`, and native Rust tests live in `hooks-rs/tests/*.rs`. They need the release `agentkit-hooks-runner` binary and the packages in `package.json`, use folders in `/tmp` in place of your home folder, and make no model call.
-
-```bash
-cargo build --release --manifest-path hooks-rs/Cargo.toml
-npm ci && npm test
-cargo test --manifest-path hooks-rs/Cargo.toml
-```
+Follow the [development instructions](../../../../docs/development.md) to build the release runner and run the TypeScript and Rust tests. The tests use temporary homes and make no model calls.

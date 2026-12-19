@@ -34,7 +34,14 @@ def enabled(home: Path) -> frozenset[str]:
 def helper_config(config: Mapping[str, Any], active: frozenset[str]) -> dict[str, Any]:
     disabled = MODULES.keys() - active
     entries = tuple(f"agentkit.{name}." for name in disabled)
-    commands = {("agentkit", name) for name in disabled}
+
+    def keep_command(command: list[str]) -> bool:
+        return not (
+            len(command) >= 2
+            and Path(command[0]).name == "agentkit"
+            and command[1] in disabled
+        )
+
     return {
         **config,
         "plugin": {
@@ -45,6 +52,6 @@ def helper_config(config: Mapping[str, Any], active: frozenset[str]) -> dict[str
         "mcp": {
             name: row
             for name, row in config.get("mcp", {}).items()
-            if tuple(row.get("command", [])[:2]) not in commands
+            if keep_command(row.get("command", []))
         },
     }

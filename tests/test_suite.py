@@ -72,12 +72,16 @@ def test_helpers_follow_the_module_switch(home: Path) -> None:
             "tracker": {"entry": "agentkit.task.helper_plugin"},
             "notes": {"entry": "agentkit.memory.helper_plugin"},
         },
-        "mcp": {"tracker": {"command": ["agentkit", "task", "state-mcp"]}},
+        "mcp": {
+            "tracker": {"command": ["agentkit", "task", "state-mcp"]},
+            "absolute": {"command": ["/opt/bin/agentkit", "task", "state-mcp"]},
+            "local": {"command": ["my-agentkit", "task"]},
+        },
     }
     switch(home, task=False)
     filtered = helper_config(config, enabled(home))
     assert set(filtered["plugin"]) == {"local", "notes"}
-    assert not filtered["mcp"]
+    assert set(filtered["mcp"]) == {"local"}
     switch(home, task=True)
     assert helper_config(config, enabled(home)) == config
 

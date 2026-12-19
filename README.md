@@ -24,7 +24,7 @@ cargo install --locked --path hooks-rs/agent
 agentkit check
 ```
 
-`agentkit sync` applies the changes to the agent homes listed by `check`. Use `--home DIR` on both commands to target a separate home. [Sync and hooks](docs/agent.md) explains project settings and custom sources.
+Put shared instructions in `~/.agents/AGENTS.md`. If this file is missing, `check` reports it and exits with status 1. `agentkit sync` applies the changes to the agent homes listed by `check`. Use `--home DIR` on both commands to target a separate home. [Sync and hooks](docs/agent.md) explains project settings and custom sources.
 
 All modules start enabled. Set switches in `~/.agentkit/config.json` and run `agentkit sync` to update managed skills and hooks.
 

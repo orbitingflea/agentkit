@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agentkit import __version__
+import agentkit
 from agentkit.memory._types import (
     BUILT_IN_RUNNERS,
     CHANNEL_SLUG_RE,
@@ -73,6 +73,8 @@ from agentkit.memory._types import (
 from agentkit.memory._types import (
     _BuiltInRunner as _BuiltInRunner,
 )
+
+__version__ = agentkit.__version__
 
 from agentkit.memory._compactor import (
     CompactorMode,

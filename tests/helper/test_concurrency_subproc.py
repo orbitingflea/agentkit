@@ -85,7 +85,8 @@ def _setup_subproc_fixture(
     package = pkg_dir / "agentkit"
     package.mkdir()
     (package / "__init__.py").write_text(
-        "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+        (REPO_ROOT / "src/agentkit/__init__.py").read_text(encoding="utf-8")
+        + "\nfrom pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
         encoding="utf-8",
     )
     (package / "agent.py").write_text(
