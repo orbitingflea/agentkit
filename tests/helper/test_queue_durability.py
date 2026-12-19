@@ -15,7 +15,7 @@ import pytest
 from agentkit.helper import Plugin, _cli, _config, _fs
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_a3_dekker_late_event_barrier(tree: Any, fake_agent: Any, plugin: Any) -> None:
@@ -87,7 +87,7 @@ def test_a6_nonblocking_lock_and_zero_blocking_flock_in_source(tree: Any) -> Non
         elapsed = time.monotonic() - t0
     assert elapsed < 0.1
 
-    for py_file in (REPO_ROOT / "src" / "agentkit-helper").rglob("*.py"):
+    for py_file in (REPO_ROOT / "src" / "agentkit" / "helper").rglob("*.py"):
         parsed = ast.parse(py_file.read_text("utf-8"), filename=str(py_file))
         for node in ast.walk(parsed):
             if (

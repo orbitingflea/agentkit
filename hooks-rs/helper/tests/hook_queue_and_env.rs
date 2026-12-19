@@ -16,11 +16,11 @@ fn idle_zero_io_due_queueing_lock_check_and_fallback_spawn() {
     fs::create_dir_all(&xdg_state).unwrap();
     fs::create_dir_all(&fake_bin).unwrap();
 
-    // Fake `systemd-run` that fails so fallback detached spawn executes our stub `agentkit-helper`.
+    // Fake `systemd-run` that fails so fallback detached spawn executes our stub `agentkit`.
     write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexit 1\n");
 
     let spawn_log = tmp.join("spawned.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -50,11 +50,7 @@ helper = "light"
     fs::write(&transcript, "x".repeat(100)).unwrap();
 
     let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
-    let worker_str = fake_worker.display().to_string();
-    let env_common = [
-        ("PATH", path_env.as_str()),
-        ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-    ];
+    let env_common = [("PATH", path_env.as_str()), ("AGENTKIT_HELPER_BIN", "")];
 
     // 1. AGENTKIT_AUTOMATED=1 -> immediate exit 0, zero state dir created.
     let ev_stop = serde_json::json!({
@@ -109,7 +105,7 @@ helper = "light"
 
     let logged = wait_for_file(&spawn_log, |s| !s.trim().is_empty());
     assert!(
-        logged.contains(&format!("run {}", root.display())),
+        logged.contains(&format!("helper run {}", root.display())),
         "expected worker spawn log, got: {logged:?}"
     );
 
@@ -178,7 +174,7 @@ helper = "light"
     );
 
     let fallback_log = tmp.join("fallback_env.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -277,7 +273,7 @@ helper = "light"
     );
 
     let fallback_log = tmp.join("fallback_hook_env.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -395,7 +391,10 @@ helper = "light"
     .unwrap();
     let ev = r#"{"event":"PostTool","launch":"t3-thread","session_id":"s","transcript_path":"session.jsonl"}"#;
     assert_eq!(run_hook(&cfg, &state, ev, &[("PATH", "/nonexistent")]), 0);
-    let root = state.join("agentkit-helper").join(hex_encode("s")).join("light");
+    let root = state
+        .join("agentkit-helper")
+        .join(hex_encode("s"))
+        .join("light");
     assert_eq!(fs::read_dir(root.join("queue")).unwrap().count(), 1);
     assert!(!root.join("lock").exists());
     fs::remove_dir_all(tmp).unwrap();

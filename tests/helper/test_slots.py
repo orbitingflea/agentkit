@@ -20,7 +20,7 @@ import pytest
 
 from agentkit.helper import _config, _slots
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_max_concurrency_validation(caplog: pytest.LogCaptureFixture) -> None:
@@ -37,7 +37,7 @@ def test_max_concurrency_validation(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_config_example_toml_documents_max_concurrency() -> None:
-    conf = tomllib.loads((REPO_ROOT / "config.example.toml").read_text("utf-8"))
+    conf = tomllib.loads((REPO_ROOT / "examples/helper.toml").read_text("utf-8"))
     assert conf["max_concurrency"] == 4
 
 

@@ -265,7 +265,7 @@ def test_parse_merged_reply_handles_inner_backticks_quad_fences_and_trailing_pro
 ):
     """Merged reply parser decodes nested backticks, 4-backtick fences, and trailing prose."""
     obj = {
-        "alpha": "Run this:\n```bash\nagentkit-task update t-1 --state done\n```",
+        "alpha": "Run this:\n```bash\nagentkit task update t-1 --state done\n```",
         "beta": "OK",
     }
     raw = json.dumps(obj)

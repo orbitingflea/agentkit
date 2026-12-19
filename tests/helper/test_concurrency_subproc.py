@@ -15,7 +15,7 @@ from typing import Any
 from agentkit.helper import _cli, _slots
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 
 
@@ -82,7 +82,13 @@ def _setup_subproc_fixture(
         "PLUGIN = Plugin(lambda ctx: 'pre', lambda ctx: 'go', lambda ctx, rec: ())\n",
         "utf-8",
     )
-    (pkg_dir / "agentkit.agent.py").write_text(
+    package = pkg_dir / "agentkit"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+        encoding="utf-8",
+    )
+    (package / "agent.py").write_text(
         "import fcntl, json, os, time\n"
         "from types import SimpleNamespace\n"
         "class _O:\n"

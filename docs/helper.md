@@ -1,21 +1,23 @@
-# agentkit-helper
+# Background helpers
 
-Domain-free background helper runtime with a small plugin contract for coding agents.
+`agentkit helper hook` reads a session event from standard input. It queues work for each matching helper and starts a worker. Plugins share that helper's workspace, launch settings and allowed tools.
 
-## Architecture
+## Setup
 
-`agentkit-helper` runs one hook command and one detached worker per session and helper. Each `[helper.<name>]` owns its workspace mode, launch config (one table or a weighted list with optional `weight`, default `1`), `launches`, `when` cadence, optional `max_context` rotation cap, and optional `stateless = true` mode. The hook evaluates triggers without importing plugins or `agentkit`, queues every due helper atomically (`fsync` + rename) under `$XDG_STATE_HOME/agentkit-helper/` before spawning, and spawns each worker whose non-blocking lock probe succeeds.
+1. Copy [the example](../examples/helper.toml) to `$XDG_CONFIG_HOME/agentkit-helper/config.toml`. The default is `~/.config/agentkit-helper/config.toml`.
+2. Set the model, launch types and event rules in `[helper.<name>]`. Replace the example tracker with an installed plugin. Set `entry` to its Python module and `helper` to the helper name in `[plugin.<name>]`. The package includes `agentkit.task.helper_plugin` and `agentkit.memory.helper_plugin`.
+3. Run `agentkit sync` to install [the hook](../src/agentkit/assets/helper/hooks/agentkit-helper.json) for enabled helpers. Run `agentkit helper sweep` every minute with cron, or install the [service](../systemd/agentkit-helper-sweep.service) and [timer](../systemd/agentkit-helper-sweep.timer) as user units and enable `agentkit-helper-sweep.timer`. Include `agentkit` and the agent CLIs in the service's `PATH`.
 
-Worker spawning uses `systemd-run --user --no-block` so each worker runs in its own user service cgroup. When `systemd-run --user` is unavailable, spawning falls back to a detached `setsid` (`start_new_session`) child. A `setsid` fallback stays inside the caller cgroup, so cgroup teardown (`KillMode=control-group`) can `SIGKILL` it mid-batch; the periodic sweep recovers retained queue files.
+For a native hook, build `cargo build --release --manifest-path hooks-rs/Cargo.toml -p agentkit-helper-hook`. Use `agentkit-helper-hook` in place of `agentkit helper hook` in the hook command. It starts `agentkit helper run <dir>`. Set `AGENTKIT_HELPER_BIN` to the path of the `agentkit` executable to override lookup.
 
-External plugins bind via `[plugin.<name>]` (`entry`, `helper`, optional `options`) and export `PLUGIN` (`preamble`, `prompt`, `handle`, `mcp_tools`, optional `requests`) without importing `agentkit-helper`. `Ctx` exposes `events`, `cursor`, `options`, `max_input_tokens`, up to 32 recent keyed `delivered_receipts`, and `final_round`. Stateful helpers share one trigger mark, resumable `agentkit.Session` (reusing the chosen launch, forwarding `context_tokens`, and rotating on `max_context` or `input_too_large`), workspace, and MCP allowlist. Stateless helpers (`stateless = true`) skip resume, sample per call, run `agentkit.run(..., system_prompt=..., store_prompt=False)`, and advance from `mark["committed_line"]`. A stateless plugin with `requests(ctx)` runs `(key, system_prompt, prompt)` items across up to `max_rounds` waves (default `1`) using its held slot plus up to `request_parallelism - 1` spare slots (default `1`), passes `tuple[BatchResult, ...]` to `handle(ctx, results)`, and supports `agentkit_helper_control` returns (`"more_requests"`, `"retry_batch"`). Zero active prompts or requests skip at zero model cost; one runs directly; two or more merge into one JSON-routed turn. Workers commit state before unlinking queued files, retain failures under 60 s backoff, and dead-letter poison files (`*.dead`).
+## Work and recovery
 
-## Setup and CLI
+The hook checks `launches` and `when` before loading plugins or the agent launcher. It writes each event under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`) before starting workers. Only one worker can drain a given session and helper at a time.
 
-Copy `config.example.toml` to `~/.config/agentkit-helper/config.toml`, configure `[helper.<name>]` and `[plugin.<name>]`, and load `hooks/agentkit-helper.json` in `agentkit`. Enable `systemd/agentkit-helper-sweep.service` and `systemd/agentkit-helper-sweep.timer` (set `Environment=PATH=...` in a user drop-in so `agentkit-helper` and agent CLIs resolve), or run `agentkit helper sweep` every minute from cron for retry wakeups and stale artifact pruning. For lower idle hook latency, build `hooks-rs` (`cargo build --release --manifest-path hooks-rs/Cargo.toml`), put `agentkit-helper-hook` on `PATH` (set `AGENTKIT_HELPER_BIN` if needed), and set `hooks/agentkit-helper.json` `command` to `["agentkit-helper-hook"]`.
+Workers use `systemd-run --user` for an independent service. The detached `setsid` fallback stays in the caller's cgroup and can stop with it. Workers save progress before removing queued events. The sweep retries pending work after a failure or interruption and prunes stale files.
 
-- `agentkit helper hook` (or `agentkit-helper-hook`) reads event JSON from stdin, queues due helpers before spawning workers, prints nothing, and exits 0.
-- `agentkit helper run <dir>` drains queued batches for `<dir>` under a non-blocking lock.
-- `agentkit helper sweep` spawns due queued roots across `$XDG_STATE_HOME/agentkit-helper/` and prunes stale artifacts.
+## Plugins
 
-No domain plugins are bundled. Apache 2.0.
+A plugin exports `PLUGIN` with `preamble`, `prompt`, `handle`, `mcp_tools` and optional `requests`. `Ctx` supplies events, transcript position, options, input budget, recent delivery receipts and `final_round`.
+
+Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` or `input_too_large`. Stateless helpers set `stateless = true` and use `agentkit.agent.run` for each turn. `requests(ctx)` can produce keyed requests for up to `max_rounds` rounds with `request_parallelism` concurrent calls. Both limits default to one. `handle(ctx, results)` can return an object with `agentkit_helper_control` set to `more_requests` or `retry_batch`.

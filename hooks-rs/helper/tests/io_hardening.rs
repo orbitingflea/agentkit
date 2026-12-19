@@ -5,7 +5,9 @@ use std::os::unix::fs::symlink;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
-use agentkit_helper_hook::{atomic_write_bytes, enqueue_bytes, load_state, open_regular, try_probe_lock};
+use agentkit_helper_hook::{
+    atomic_write_bytes, enqueue_bytes, load_state, open_regular, try_probe_lock,
+};
 use common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
 
 fn mkfifo(path: &std::path::Path) {
@@ -104,7 +106,7 @@ fn hook_does_not_hang_on_fifo_or_symlink_state_lock_and_worker_log() {
 
     write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexit 1\n");
     let spawn_log = tmp.join("spawned.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -198,7 +200,7 @@ helper = "light"
         0
     );
     let spawned = wait_for_file(&spawn_log, |s| !s.trim().is_empty());
-    assert!(spawned.contains(&format!("run {}", root.display())));
+    assert!(spawned.contains(&format!("helper run {}", root.display())));
 
     let _ = fs::remove_dir_all(&tmp);
 }

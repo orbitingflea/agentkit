@@ -190,7 +190,7 @@ class FakeTree:
 
 
 class FakeAgent:
-    """Fake agentkit module installed at sys.modules['agentkit']."""
+    """Fake launcher for agentkit.agent."""
 
     def __init__(self) -> None:
         self._turn_steps: list[dict[str, Any]] = []
@@ -253,7 +253,7 @@ class FakeAgent:
         import agentkit.agent as real_agentkit
 
         agent = self
-        mod: Any = types.ModuleType("agentkit")
+        mod: Any = types.ModuleType("agentkit.agent")
         mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
         mod.estimate_event_work_tokens = real_agentkit.estimate_event_work_tokens
         mod.render_session_view = real_agentkit.render_session_view
@@ -464,7 +464,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTree:
 @pytest.fixture
 def fake_agent(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
     agent = FakeAgent()
-    monkeypatch.setitem(sys.modules, "agentkit", agent.module)
+    monkeypatch.setattr("agentkit.agent", agent.module)
     return agent
 
 

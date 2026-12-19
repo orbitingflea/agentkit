@@ -40,7 +40,7 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
     write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexec sleep 30\n");
 
     let spawn_log = tmp.join("spawned.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -48,7 +48,11 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
             spawn_log.display()
         ),
     );
-    fs::write(xdg_cfg.join("agentkit-helper/config.toml"), TWO_HELPER_CONFIG).unwrap();
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        TWO_HELPER_CONFIG,
+    )
+    .unwrap();
 
     let ev_stop = serde_json::json!({
         "event": "Stop",
@@ -77,7 +81,9 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
         .write_all(ev_stop.as_bytes())
         .unwrap();
 
-    let sess_dir = xdg_state.join("agentkit-helper").join(hex_encode("sess-stall"));
+    let sess_dir = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("sess-stall"));
     let root_a = sess_dir.join("alpha");
     let root_b = sess_dir.join("beta");
     let has_json = |dir: &Path| {
@@ -118,12 +124,12 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
     );
 
     let logged = wait_for_file(&spawn_log, |s| {
-        s.contains(&format!("run {}", root_a.display()))
-            && s.contains(&format!("run {}", root_b.display()))
+        s.contains(&format!("helper run {}", root_a.display()))
+            && s.contains(&format!("helper run {}", root_b.display()))
     });
     assert!(
-        logged.contains(&format!("run {}", root_a.display()))
-            && logged.contains(&format!("run {}", root_b.display())),
+        logged.contains(&format!("helper run {}", root_a.display()))
+            && logged.contains(&format!("helper run {}", root_b.display())),
         "both helpers must launch via detached fallback, got: {logged:?}"
     );
 
@@ -150,7 +156,7 @@ fn partial_systemd_run_stall_keeps_healthy_helper_on_systemd() {
     );
 
     let fallback_log = tmp.join("fallback.txt");
-    let fake_worker = fake_bin.join("agentkit-helper");
+    let fake_worker = fake_bin.join("agentkit");
     write_exec_script(
         &fake_worker,
         &format!(
@@ -158,7 +164,11 @@ fn partial_systemd_run_stall_keeps_healthy_helper_on_systemd() {
             fallback_log.display()
         ),
     );
-    fs::write(xdg_cfg.join("agentkit-helper/config.toml"), TWO_HELPER_CONFIG).unwrap();
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        TWO_HELPER_CONFIG,
+    )
+    .unwrap();
 
     let ev_stop = serde_json::json!({
         "event": "Stop",
@@ -184,25 +194,27 @@ fn partial_systemd_run_stall_keeps_healthy_helper_on_systemd() {
     );
     assert!(started.elapsed() < Duration::from_millis(4000));
 
-    let sess_dir = xdg_state.join("agentkit-helper").join(hex_encode("sess-partial"));
+    let sess_dir = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("sess-partial"));
     let root_a = sess_dir.join("alpha");
     let root_b = sess_dir.join("beta");
 
     let systemd_out = fs::read_to_string(&systemd_log).unwrap_or_default();
     assert!(
-        systemd_out.contains(&format!("run {}", root_b.display())),
+        systemd_out.contains(&format!("helper run {}", root_b.display())),
         "healthy beta helper should complete via systemd-run, got: {systemd_out:?}"
     );
 
     let fallback_out = wait_for_file(&fallback_log, |s| {
-        s.contains(&format!("run {}", root_a.display()))
+        s.contains(&format!("helper run {}", root_a.display()))
     });
     assert!(
-        fallback_out.contains(&format!("run {}", root_a.display())),
+        fallback_out.contains(&format!("helper run {}", root_a.display())),
         "stalled alpha helper should fall back to detached spawn, got: {fallback_out:?}"
     );
     assert!(
-        !fallback_out.contains(&format!("run {}", root_b.display())),
+        !fallback_out.contains(&format!("helper run {}", root_b.display())),
         "healthy beta helper must not double-spawn via fallback, got: {fallback_out:?}"
     );
 

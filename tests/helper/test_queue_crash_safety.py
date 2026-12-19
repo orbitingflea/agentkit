@@ -17,8 +17,8 @@ from typing import Any
 
 from agentkit.helper import _cli, _config
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-KILL_SITE = REPO_ROOT / "tests" / "kill_sweep_site"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+KILL_SITE = REPO_ROOT / "tests" / "helper" / "kill_sweep_site"
 
 
 def _make_script(path: Path, body: str) -> Path:
@@ -39,7 +39,13 @@ def _event(**overrides: Any) -> dict[str, Any]:
 
 
 def _write_fake_agentkit(pkg_dir: Path, reply: str = "OK") -> None:
-    (pkg_dir / "agentkit.agent.py").write_text(
+    package = pkg_dir / "agentkit"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+        encoding="utf-8",
+    )
+    (package / "agent.py").write_text(
         textwrap.dedent(f"""\
             from pathlib import Path
             from types import SimpleNamespace

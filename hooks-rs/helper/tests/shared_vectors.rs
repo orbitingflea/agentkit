@@ -37,7 +37,9 @@ impl Drop for TempDirGuard {
 fn parity_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
+        .join("..")
         .join("tests")
+        .join("helper")
         .join("parity")
 }
 

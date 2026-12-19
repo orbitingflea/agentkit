@@ -193,7 +193,13 @@ def test_spawn_systemd_escaping_env_allowlist_and_fallback(
     assert run_kw["stdin"] == subprocess.DEVNULL
     assert run_kw["stdout"] == subprocess.DEVNULL
     assert run_kw["stderr"] == subprocess.DEVNULL
-    assert payload[:5] == ["/opt/$bin/python3", "-P", "-m", "agentkit.helper._cli", "run"]
+    assert payload[:5] == [
+        "/opt/$bin/python3",
+        "-P",
+        "-m",
+        "agentkit.helper._cli",
+        "run",
+    ]
     assert payload[5] == str(root).replace("$", "$$")
 
     def _fail_run(cmd: list[str], **kw: Any) -> SimpleNamespace:
@@ -281,19 +287,19 @@ def test_hook_queues_all_due_helpers_before_first_spawn(
     assert len(tree.queue_files(root_fail_b)) == 1
 
 
-def test_hook_entrypoint_does_not_import_agentkit(tmp_path: Path) -> None:
+def test_hook_entrypoint_does_not_import_launcher(tmp_path: Path) -> None:
     env = {
         "HOME": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
     }
     code = (
         "import io, json, sys\n"
         "from agentkit.helper import _cli\n"
         "sys.stdin = io.StringIO(json.dumps({'event': 'Stop', 'session_id': 's1'}))\n"
         "assert _cli.entrypoint(['hook']) == 0\n"
-        "assert 'agentkit' not in sys.modules\n"
+        "assert 'agentkit.agent' not in sys.modules\n"
     )
     res = subprocess.run(
         [sys.executable, "-c", code],

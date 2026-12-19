@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import types
 from pathlib import Path
 from typing import Any
@@ -70,14 +69,14 @@ def test_open_session_passes_store_prompt_false(
         run_captured.update(kw)
         return run_captured
 
-    fake_aa: Any = types.ModuleType("agentkit")
+    fake_aa: Any = types.ModuleType("agentkit.agent")
     fake_aa.HostWorkspace = FakeHostWorkspace
     fake_aa.McpServer = FakeMcpServer
     fake_aa.AllowlistTools = FakeAllowlistTools
     fake_aa.LaunchConfig = FakeLaunchConfig
     fake_aa.Session = FakeSession
     fake_aa.run = fake_run
-    monkeypatch.setitem(sys.modules, "agentkit", fake_aa)
+    monkeypatch.setattr("agentkit.agent", fake_aa, raising=False)
 
     helper = {"workspace": "empty", "launch": {"model": "test-model"}}
     session = _agent.open_session(helper, {}, tmp_path, [], "prev-sid")
@@ -167,89 +166,3 @@ def test_allow_read_files_and_sanitize_prompt() -> None:
         == "ok \ufffd \ufffd \ufffd café"
     )
     assert _agent.sanitize_prompt("plain text\nline 2") == "plain text\nline 2"
-
-
-def test_open_session_and_run_once_report_incompatible_agentkit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class _Obj:
-        def __init__(self, *_a: Any, **_kw: Any) -> None:
-            pass
-
-    class LegacySession:
-        def __init__(
-            self,
-            lc: Any,
-            w: Any,
-            allow: Any,
-            *,
-            resume_id: Any = None,
-            source: str = "",
-        ) -> None:
-            pass
-
-    class MidSession:
-        def __init__(
-            self,
-            lc: Any,
-            w: Any,
-            allow: Any,
-            *,
-            resume_id: Any = None,
-            source: str = "",
-            store_prompt: bool = True,
-            lane: str | None = None,
-        ) -> None:
-            pass
-
-    class NoLaneSession:
-        def __init__(
-            self,
-            lc: Any,
-            w: Any,
-            allow: Any,
-            *,
-            resume_id: Any = None,
-            source: str = "",
-            store_prompt: bool = True,
-            prior_context_tokens: int = 0,
-        ) -> None:
-            pass
-
-    def legacy_run(
-        prompt: str,
-        *,
-        config: Any,
-        workspace: Any,
-        tools: Any,
-        source: str = "",
-    ) -> Any:
-        return None
-
-    fake_aa: Any = types.ModuleType("agentkit")
-    fake_aa.HostWorkspace = _Obj
-    fake_aa.McpServer = _Obj
-    fake_aa.AllowlistTools = _Obj
-    fake_aa.LaunchConfig = _Obj
-    fake_aa.Session = LegacySession
-    fake_aa.run = legacy_run
-    monkeypatch.setitem(sys.modules, "agentkit", fake_aa)
-
-    helper = {"workspace": "empty", "launch": {"model": "test-model"}}
-
-    with pytest.raises(RuntimeError, match=r"store_prompt.*lane.*598570c7"):
-        _agent.open_session(helper, {}, tmp_path, [], None)
-
-    fake_aa.Session = NoLaneSession
-    with pytest.raises(RuntimeError, match=r"lane.*598570c7"):
-        _agent.open_session(helper, {}, tmp_path, [], None)
-
-    fake_aa.Session = MidSession
-    assert isinstance(_agent.open_session(helper, {}, tmp_path, [], None), MidSession)
-    with pytest.raises(RuntimeError, match=r"prior_context_tokens.*598570c7"):
-        _agent.open_session(
-            helper, {}, tmp_path, [], "prev-sid", prior_context_tokens=50
-        )
-
-    with pytest.raises(RuntimeError, match=r"store_prompt.*system_prompt.*598570c7"):
-        _agent.run_once(helper, {}, tmp_path, [], "hello", system_prompt="sys")

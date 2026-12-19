@@ -279,14 +279,14 @@ def test_open_session_and_run_once_strip_weight_and_sample_list(
     ) -> None:
         return None
 
-    fake_aa: Any = types.ModuleType("agentkit")
+    fake_aa: Any = types.ModuleType("agentkit.agent")
     fake_aa.HostWorkspace = _Obj
     fake_aa.McpServer = _Obj
     fake_aa.AllowlistTools = _Obj
     fake_aa.LaunchConfig = _LaunchConfig
     fake_aa.Session = _Session
     fake_aa.run = _run
-    monkeypatch.setitem(sys.modules, "agentkit", fake_aa)
+    monkeypatch.setattr("agentkit.agent", fake_aa, raising=False)
 
     helper = {
         "workspace": "empty",

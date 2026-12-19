@@ -16,7 +16,7 @@ import pytest
 from agentkit.helper import Plugin, _agent, _cli, _config, _slots
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _event(
@@ -373,10 +373,10 @@ def test_post_wait_clock_refresh_rotates_idle_talk(
 
 def test_src_and_new_test_files_under_20kib_cap() -> None:
     targets = [
-        *sorted((REPO_ROOT / "src" / "agentkit-helper").glob("*.py")),
-        REPO_ROOT / "tests" / "test_slots.py",
-        REPO_ROOT / "tests" / "test_concurrency_slots.py",
-        REPO_ROOT / "tests" / "test_concurrency_subproc.py",
+        *sorted((REPO_ROOT / "src" / "agentkit" / "helper").glob("*.py")),
+        REPO_ROOT / "tests" / "helper" / "test_slots.py",
+        REPO_ROOT / "tests" / "helper" / "test_concurrency_slots.py",
+        REPO_ROOT / "tests" / "helper" / "test_concurrency_subproc.py",
     ]
     for path in targets:
         assert path.stat().st_size <= 20_480, f"{path.name} exceeds 20,480 bytes"

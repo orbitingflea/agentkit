@@ -11,20 +11,21 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
-FAMILY: frozenset[str] = frozenset(
-    {"agentkit", "agentkit-helper", "agentkit-task", "agentkit-chat", "agentkit-memory", "agentkit-review"}
+FORBIDDEN_IMPORTS = frozenset(
+    {"agentkit.task", "agentkit.chat", "agentkit.memory", "agentkit.review"}
 )
-ALLOWED_IMPORTS: frozenset[str] = frozenset({"agentkit-helper", "agentkit"})
-ALLOWED_NAMES: frozenset[str] = frozenset({"agentkit-helper", "agentkit"})
-FORBIDDEN_IMPORTS: frozenset[str] = FAMILY - ALLOWED_IMPORTS
-FORBIDDEN_NAMES: frozenset[str] = FAMILY - ALLOWED_NAMES
+FORBIDDEN_NAMES = frozenset(name.replace(".", "-") for name in FORBIDDEN_IMPORTS)
 
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 
-_SHIPPED_DIRS = ("src", "hooks", "hooks-rs", "skills", "plugins", "systemd")
-_SHIPPED_FILES = ("config.example.toml",)
+_SHIPPED_DIRS = ("src/agentkit/helper", "src/agentkit/assets/helper", "hooks-rs/helper")
+_SHIPPED_FILES = (
+    "examples/helper.toml",
+    "systemd/agentkit-helper-sweep.service",
+    "systemd/agentkit-helper-sweep.timer",
+)
 _SKIP_DIRS_ANYWHERE = frozenset(
     {
         "__pycache__",
@@ -59,7 +60,9 @@ _BINARY_SUFFIXES = frozenset(
 _DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _NAME_RE = re.compile(
     r"(?<![A-Za-z0-9])("
-    + "|".join(re.escape(name) for name in sorted(FORBIDDEN_NAMES))
+    + "|".join(
+        re.escape(name).replace(r"\-", r"[-_. ]") for name in sorted(FORBIDDEN_NAMES)
+    )
     + r")(?![A-Za-z0-9])",
     re.IGNORECASE | re.ASCII,
 )
@@ -157,6 +160,10 @@ def _collect_dynamic_aliases(tree: ast.AST) -> set[str]:
     return aliases
 
 
+def _module(name: str) -> str:
+    return ".".join(name.split(".", 2)[:2])
+
+
 def _dynamic_import_targets(node: ast.Call, aliases: set[str]) -> list[str]:
     if not _is_dyn_expr(node.func, aliases):
         return []
@@ -168,7 +175,7 @@ def _dynamic_import_targets(node: ast.Call, aliases: set[str]) -> list[str]:
     ):
         first = node.args[0].value
         if first and not first.startswith("."):
-            targets.append(first.split(".", 1)[0])
+            targets.append(_module(first))
         elif (
             first.startswith(".")
             and len(node.args) >= 2
@@ -176,7 +183,7 @@ def _dynamic_import_targets(node: ast.Call, aliases: set[str]) -> list[str]:
             and isinstance(node.args[1].value, str)
             and node.args[1].value
         ):
-            targets.append(node.args[1].value.split(".", 1)[0])
+            targets.append(_module(node.args[1].value))
     for kw in node.keywords:
         if (
             kw.arg in {"name", "package"}
@@ -185,12 +192,12 @@ def _dynamic_import_targets(node: ast.Call, aliases: set[str]) -> list[str]:
             and kw.value.value
             and not kw.value.value.startswith(".")
         ):
-            targets.append(kw.value.value.split(".", 1)[0])
+            targets.append(_module(kw.value.value))
     return targets
 
 
 def _scan_ast_imports(root: Path) -> dict[str, set[str]]:
-    src_dir = root / "src"
+    src_dir = root / "src" / "agentkit" / "helper"
     if not src_dir.is_dir():
         return {}
     found: dict[str, set[str]] = {}
@@ -204,12 +211,18 @@ def _scan_ast_imports(root: Path) -> dict[str, set[str]]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    pkg = alias.name.split(".", 1)[0]
+                    pkg = _module(alias.name)
                     if pkg in FORBIDDEN_IMPORTS:
                         hits.add(f"import:{pkg}")
             elif isinstance(node, ast.ImportFrom):
-                if node.level == 0 and node.module:
-                    pkg = node.module.split(".", 1)[0]
+                if node.module == "agentkit" or (node.level == 2 and not node.module):
+                    for alias in node.names:
+                        if (pkg := f"agentkit.{alias.name}") in FORBIDDEN_IMPORTS:
+                            hits.add(f"import:{pkg}")
+                elif node.module and node.level in (0, 2):
+                    pkg = _module(
+                        f"agentkit.{node.module}" if node.level else node.module
+                    )
                     if pkg in FORBIDDEN_IMPORTS:
                         hits.add(f"import:{pkg}")
             elif isinstance(node, ast.Call):
@@ -236,7 +249,7 @@ def _scan_pyproject_deps(root: Path) -> dict[str, set[str]]:
         if not match:
             continue
         pkg = re.sub(r"[-_.]+", "-", match.group(1)).lower()
-        if pkg in FORBIDDEN_IMPORTS:
+        if pkg in FORBIDDEN_NAMES:
             hits.add(f"dep:{pkg}")
     return {"pyproject.toml": hits} if hits else {}
 
@@ -257,12 +270,12 @@ def _scan_cargo_dep_table(table: object, hits: set[str]) -> None:
             if not match:
                 continue
             pkg = re.sub(r"[-_.]+", "-", match.group(1)).lower()
-            if pkg in FORBIDDEN_IMPORTS:
+            if pkg in FORBIDDEN_NAMES:
                 hits.add(f"dep:{pkg}")
 
 
 def _scan_cargo_deps(root: Path) -> dict[str, set[str]]:
-    cargo_toml = root / "hooks-rs" / "Cargo.toml"
+    cargo_toml = root / "hooks-rs" / "helper" / "Cargo.toml"
     if not cargo_toml.is_file():
         return {}
     data = tomllib.loads(cargo_toml.read_text("utf-8"))
@@ -281,16 +294,14 @@ def _scan_cargo_deps(root: Path) -> dict[str, set[str]]:
             if isinstance(cfg_table, Mapping):
                 for section in sections:
                     _scan_cargo_dep_table(cfg_table.get(section), hits)
-    return {"hooks-rs/Cargo.toml": hits} if hits else {}
+    return {"hooks-rs/helper/Cargo.toml": hits} if hits else {}
 
 
 def _iter_shipped_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for rel_dir in _SHIPPED_DIRS:
         base = root / rel_dir
-        for path in _walk_files(
-            root, base, follow_symlinks=(rel_dir in {"src", "hooks-rs"})
-        ):
+        for path in _walk_files(root, base, follow_symlinks=True):
             if path.suffix.lower() in _BINARY_SUFFIXES:
                 continue
             files.append(path)
@@ -308,7 +319,10 @@ def _scan_shipped_names(root: Path) -> dict[str, set[str]]:
         if b"\x00" in raw:
             continue
         text = raw.decode("utf-8", errors="replace")
-        hits = {f"name:{match.group(1).lower()}" for match in _NAME_RE.finditer(text)}
+        hits = {
+            "name:" + re.sub(r"[_. ]", "-", match.group(1).lower())
+            for match in _NAME_RE.finditer(text)
+        }
         if hits:
             found[path.relative_to(root).as_posix()] = hits
     return found
@@ -348,25 +362,31 @@ def test_repo_layering_matches_known_violations() -> None:
 
 
 def test_rejects_static_dynamic_and_aliased_imports(tmp_path: Path) -> None:
-    src = tmp_path / "src" / "agentkit-helper"
+    src = tmp_path / "src" / "agentkit" / "helper"
     src.mkdir(parents=True)
     (src / "ok.py").write_text(
-        "import agentkit.agent\nfrom agentkit helper import Plugin\n",
+        "import agentkit.agent\nfrom agentkit.helper import Plugin\n",
         encoding="utf-8",
     )
     assert_layering(tmp_path, {})
 
-    (src / "static_imp.py").write_bytes(b"\xef\xbb\xbfimport agentkit-task\n")
-    assert scan_repo(tmp_path)["src/agentkit-helper/static_imp.py"] == frozenset(
-        {"import:agentkit-task", "name:agentkit-task"}
+    (src / "static_imp.py").write_bytes(b"\xef\xbb\xbfimport agentkit.task\n")
+    assert scan_repo(tmp_path)["src/agentkit/helper/static_imp.py"] == frozenset(
+        {"import:agentkit.task", "name:agentkit-task"}
+    )
+    (src / "static_imp.py").write_text(
+        "from agentkit import chat\nfrom .. import task\nfrom ..memory import tools\n"
+    )
+    assert scan_repo(tmp_path)["src/agentkit/helper/static_imp.py"] == frozenset(
+        {"import:agentkit.task", "import:agentkit.chat", "import:agentkit.memory"}
     )
     (src / "static_imp.py").unlink()
 
     (src / "latin1_imp.py").write_bytes(
         b"# -*- coding: latin-1 -*-\n# caf\xe9\nfrom agentkit.review.cli import main\n"
     )
-    assert scan_repo(tmp_path)["src/agentkit-helper/latin1_imp.py"] == frozenset(
-        {"import:agentkit-review", "name:agentkit-review"}
+    assert scan_repo(tmp_path)["src/agentkit/helper/latin1_imp.py"] == frozenset(
+        {"import:agentkit.review", "name:agentkit-review"}
     )
     (src / "latin1_imp.py").unlink()
 
@@ -374,18 +394,18 @@ def test_rejects_static_dynamic_and_aliased_imports(tmp_path: Path) -> None:
         "import importlib as il\n"
         "from importlib import import_module as im\n"
         "imp = il.import_module\n"
-        'im(".sub", "agentkit-task")\n'
+        'im(".sub", "agentkit.task")\n'
         'imp("agentkit.chat.bot")\n'
-        'getattr(il, "import_module")(name=".x", package="agentkit-memory")\n'
+        'getattr(il, "import_module")(name=".x", package="agentkit.memory")\n'
         '__import__("agentkit.review.cli")\n',
         encoding="utf-8",
     )
-    assert scan_repo(tmp_path)["src/agentkit-helper/dyn_imp.py"] == frozenset(
+    assert scan_repo(tmp_path)["src/agentkit/helper/dyn_imp.py"] == frozenset(
         {
-            "import:agentkit-task",
-            "import:agentkit-chat",
-            "import:agentkit-memory",
-            "import:agentkit-review",
+            "import:agentkit.task",
+            "import:agentkit.chat",
+            "import:agentkit.memory",
+            "import:agentkit.review",
             "name:agentkit-task",
             "name:agentkit-chat",
             "name:agentkit-memory",
@@ -417,73 +437,84 @@ def test_underscore_boundaries_skip_rules_symlinks_and_example_config(
     tmp_path: Path,
 ) -> None:
     for skipped in (
-        tmp_path / "src" / "agentkit-helper" / "__pycache__" / "x.py",
+        tmp_path / "src" / "agentkit" / "helper" / "__pycache__" / "x.py",
         tmp_path / "src" / "agentkit.helper.egg-info" / "PKG-INFO",
-        tmp_path / "src" / "agentkit-helper" / ".git" / "x.py",
-        tmp_path / "src" / "agentkit-helper" / ".venv" / "x.py",
-        tmp_path / "src" / "agentkit-helper" / "node_modules" / "x.js",
+        tmp_path / "src" / "agentkit" / "helper" / ".git" / "x.py",
+        tmp_path / "src" / "agentkit" / "helper" / ".venv" / "x.py",
+        tmp_path / "src" / "agentkit" / "helper" / "node_modules" / "x.js",
         tmp_path / "build" / "x.py",
         tmp_path / "dist" / "x.py",
         tmp_path / "tests" / "test_x.py",
     ):
         skipped.parent.mkdir(parents=True, exist_ok=True)
         skipped.write_text("import agentkit.task\nagentkit-chat\n", encoding="utf-8")
-    (tmp_path / "src" / "agentkit-helper" / "bin.dat").write_bytes(b"\x00agentkit-chat\x00")
-    (tmp_path / "src" / "agentkit-helper" / "ok.py").write_text(
+    (tmp_path / "src" / "agentkit" / "helper" / "bin.dat").write_bytes(
+        b"\x00agentkit-chat\x00"
+    )
+    (tmp_path / "src" / "agentkit" / "helper" / "ok.py").write_text(
         'MSG = "magentkit-tasks allowed"\n', encoding="utf-8"
     )
     assert_layering(tmp_path, {})
 
     # build/tests inside src/ are NOT skipped, and underscore-adjacent names ARE caught.
-    (tmp_path / "src" / "agentkit-helper" / "build").mkdir(parents=True)
-    (tmp_path / "src" / "agentkit-helper" / "build" / "mod.py").write_text(
+    (tmp_path / "src" / "agentkit" / "helper" / "build").mkdir(parents=True)
+    (tmp_path / "src" / "agentkit" / "helper" / "build" / "mod.py").write_text(
         'ENV = "AGENTKIT_TASK_ROOT"\n', encoding="utf-8"
     )
     # Symlinked module inside src/ is followed, and symlink cycles terminate safely.
     ext = tmp_path / "external_pkg"
     ext.mkdir()
     (ext / "linked.py").write_text("import agentkit.memory\n", encoding="utf-8")
-    (tmp_path / "src" / "agentkit-helper" / "linked_dir").symlink_to(ext)
+    (tmp_path / "src" / "agentkit" / "helper" / "linked_dir").symlink_to(ext)
     (ext / "loop").symlink_to(ext)
-    # config.example.toml at repo root is checked.
-    (tmp_path / "config.example.toml").write_text(
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples/helper.toml").write_text(
         'entry = "my_agentkit_chat_plugin"\n', encoding="utf-8"
     )
 
     assert scan_repo(tmp_path) == {
-        "config.example.toml": frozenset({"name:agentkit-chat"}),
-        "src/agentkit-helper/build/mod.py": frozenset({"name:agentkit-task"}),
-        "src/agentkit-helper/linked_dir/linked.py": frozenset(
-            {"import:agentkit-memory", "name:agentkit-memory"}
+        "examples/helper.toml": frozenset({"name:agentkit-chat"}),
+        "src/agentkit/helper/build/mod.py": frozenset({"name:agentkit-task"}),
+        "src/agentkit/helper/linked_dir/linked.py": frozenset(
+            {"import:agentkit.memory", "name:agentkit-memory"}
         ),
     }
 
 
 def test_rejects_stale_known_violations(tmp_path: Path) -> None:
-    stale = {"src/agentkit-helper/plugins/agentkit.task.py": frozenset({"name:agentkit-task"})}
+    stale = {
+        "src/agentkit/helper/plugins/agentkit.task.py": frozenset(
+            {"name:agentkit-task"}
+        )
+    }
     with pytest.raises(AssertionError, match="stale KNOWN_VIOLATIONS"):
         assert_layering(tmp_path, stale)
 
 
 def test_scans_hooks_rs_and_cargo_deps_skipping_target(tmp_path: Path) -> None:
-    (tmp_path / "hooks-rs" / "src").mkdir(parents=True)
+    (tmp_path / "hooks-rs" / "helper" / "src").mkdir(parents=True)
     (tmp_path / "hooks-rs" / "target" / "debug").mkdir(parents=True)
     (tmp_path / "hooks-rs" / "target" / "debug" / "gen.rs").write_text(
         "// agentkit task ignored inside target\n", encoding="utf-8"
     )
-    (tmp_path / "hooks-rs" / "Cargo.toml").write_text(
+    (tmp_path / "hooks-rs" / "helper" / "Cargo.toml").write_text(
         '[package]\nname = "h"\n[dependencies]\n'
         'alias = { package = "agentkit-task", version = "0.1" }\n'
         '[target."cfg(unix)".dev-dependencies]\nagentkit-review = "0.1"\n',
         encoding="utf-8",
     )
-    (tmp_path / "hooks-rs" / "src" / "main.rs").write_text(
+    (tmp_path / "hooks-rs" / "helper" / "src" / "main.rs").write_text(
         "// touches agentkit-memory\n", encoding="utf-8"
     )
 
     assert scan_repo(tmp_path) == {
-        "hooks-rs/Cargo.toml": frozenset(
-            {"dep:agentkit-review", "dep:agentkit-task", "name:agentkit-review", "name:agentkit-task"}
+        "hooks-rs/helper/Cargo.toml": frozenset(
+            {
+                "dep:agentkit-review",
+                "dep:agentkit-task",
+                "name:agentkit-review",
+                "name:agentkit-task",
+            }
         ),
-        "hooks-rs/src/main.rs": frozenset({"name:agentkit-memory"}),
+        "hooks-rs/helper/src/main.rs": frozenset({"name:agentkit-memory"}),
     }

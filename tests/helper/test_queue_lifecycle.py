@@ -11,7 +11,7 @@ from typing import Any
 from agentkit.helper import Plugin, _cli, _config
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_m1_admit_once_no_batch_due_drop_and_hook_wakes_retained_queue(
@@ -228,7 +228,7 @@ def test_m2_sweep_nonblocking_pruning_and_systemd_units(
     # Verify systemd unit templates and README stay portable and document timer + setsid limits.
     svc = (REPO_ROOT / "systemd" / "agentkit-helper-sweep.service").read_text("utf-8")
     tmr = (REPO_ROOT / "systemd" / "agentkit-helper-sweep.timer").read_text("utf-8")
-    readme = (REPO_ROOT / "README.md").read_text("utf-8")
+    readme = (REPO_ROOT / "docs/helper.md").read_text("utf-8")
     assert "agentkit helper sweep" in svc and "/home/" not in svc
     assert "%h/.local/bin/agentkit-helper" not in svc
     assert "[Timer]" in tmr and "OnUnitActiveSec=" in tmr

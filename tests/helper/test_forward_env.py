@@ -287,13 +287,13 @@ def test_batch_and_open_session_propagate_xdg_data_home_and_forward_env_to_mcp(
                 record=SimpleNamespace(status="ok", reply="ok", usage=usage)
             )
 
-    fake_aa: Any = types.ModuleType("agentkit")
+    fake_aa: Any = types.ModuleType("agentkit.agent")
     fake_aa.HostWorkspace = FakeHostWorkspace
     fake_aa.McpServer = FakeMcpServer
     fake_aa.AllowlistTools = FakeAllowlistTools
     fake_aa.LaunchConfig = FakeLaunchConfig
     fake_aa.Session = FakeSession
-    monkeypatch.setitem(sys.modules, "agentkit", fake_aa)
+    monkeypatch.setattr("agentkit.agent", fake_aa, raising=False)
 
     mod = ModuleType("fake_fwd_plug")
     mod.PLUGIN = Plugin(  # type: ignore[attr-defined]

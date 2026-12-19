@@ -120,7 +120,7 @@ def _install_fake_agentkit(
 ) -> None:
     import agentkit.agent as real_agentkit
 
-    mod: Any = types.ModuleType("agentkit")
+    mod: Any = types.ModuleType("agentkit.agent")
     mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
     mod.render_session_view = real_agentkit.render_session_view
     mod.HostWorkspace = lambda cwd, writable: SimpleNamespace(
@@ -165,7 +165,7 @@ def _install_fake_agentkit(
 
     mod.Session = _Session
     mod.run = _run
-    monkeypatch.setitem(sys.modules, "agentkit", mod)
+    monkeypatch.setattr("agentkit.agent", mod)
 
 
 def _make_inbox(tmp_path: Path) -> tuple[Path, Path, list[str]]:

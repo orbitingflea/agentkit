@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 20_480
 
 # Temporary pre-W0b/W2b allowlist for the 5 existing oversized test files.
@@ -45,7 +45,12 @@ _S2_ALLOWED_OWNERS: frozenset[tuple[str, str]] = frozenset(
 )
 KNOWN_S2_VIOLATIONS: frozenset[tuple[str, str]] = frozenset()
 
-_SIZE_SCAN_DIRS = ("src", "tests", "hooks-rs")
+_SIZE_SCAN_DIRS = (
+    "src/agentkit/helper",
+    "tests/helper",
+    "hooks-rs/helper",
+    "src/agentkit/assets/helper",
+)
 _SIZE_SUFFIXES = frozenset(
     {".py", ".rs", ".json", ".toml", ".md", ".service", ".timer"}
 )
@@ -124,10 +129,10 @@ def _internal_imports(
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "agentkit-helper":
+                if alias.name == "agentkit.helper":
                     targets.add("__init__")
-                elif alias.name.startswith("agentkit-helper."):
-                    targets.add(alias.name.split(".", 2)[1])
+                elif alias.name.startswith("agentkit.helper."):
+                    targets.add(alias.name.split(".", 3)[2])
         elif isinstance(node, ast.ImportFrom):
             if node.level > 0:
                 if node.module:
@@ -138,14 +143,14 @@ def _internal_imports(
                             targets.add(alias.name)
                         else:
                             targets.add("__init__")
-            elif node.module == "agentkit-helper":
+            elif node.module == "agentkit.helper":
                 for alias in node.names:
                     if alias.name in present_modules:
                         targets.add(alias.name)
                     else:
                         targets.add("__init__")
-            elif node.module and node.module.startswith("agentkit-helper."):
-                targets.add(node.module.split(".", 2)[1])
+            elif node.module and node.module.startswith("agentkit.helper."):
+                targets.add(node.module.split(".", 3)[2])
     return targets
 
 
@@ -273,31 +278,33 @@ def test_file_sizes_within_20k_cap() -> None:
 
 
 def test_module_layers_acyclic_and_downward() -> None:
-    violations = find_layer_violations(REPO_ROOT / "src" / "agentkit-helper")
+    violations = find_layer_violations(REPO_ROOT / "src" / "agentkit" / "helper")
     assert not violations, "\n".join(violations)
 
 
 def test_s2_single_state_writer_guard() -> None:
-    violations = find_s2_violations(REPO_ROOT / "src" / "agentkit-helper")
+    violations = find_s2_violations(REPO_ROOT / "src" / "agentkit" / "helper")
     assert not violations, "S2 state-write violations:\n" + "\n".join(violations)
 
 
 def test_file_size_guard_rejects_oversized_file(tmp_path: Path) -> None:
-    src = tmp_path / "src" / "agentkit-helper"
+    src = tmp_path / "src" / "agentkit" / "helper"
     src.mkdir(parents=True)
     (src / "small.py").write_bytes(b"x" * 100)
     (src / "big.py").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
     assert find_oversized_files(tmp_path, allowed=frozenset()) == {
-        "src/agentkit-helper/big.py": MAX_FILE_BYTES + 1
+        "src/agentkit/helper/big.py": MAX_FILE_BYTES + 1
     }
 
 
 def test_layer_guard_rejects_upward_cycle_and_unknown_module(tmp_path: Path) -> None:
-    pkg = tmp_path / "agentkit-helper"
+    pkg = tmp_path / "helper"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "_fs.py").write_text("from agentkit.helper import _cli\n", encoding="utf-8")
-    (pkg / "_cli.py").write_text("from agentkit.helper._fs import x\n", encoding="utf-8")
+    (pkg / "_cli.py").write_text(
+        "from agentkit.helper._fs import x\n", encoding="utf-8"
+    )
     (pkg / "_rogue.py").write_text("", encoding="utf-8")
     violations = find_layer_violations(pkg, allowed=frozenset())
     assert any("_fs(L1) -> _cli(L5)" in v for v in violations)
@@ -305,7 +312,7 @@ def test_layer_guard_rejects_upward_cycle_and_unknown_module(tmp_path: Path) -> 
 
 
 def test_s2_guard_rejects_unauthorized_state_writes(tmp_path: Path) -> None:
-    pkg = tmp_path / "agentkit-helper"
+    pkg = tmp_path / "helper"
     pkg.mkdir()
     (pkg / "_batch.py").write_text(
         "class Batch:\n    def commit(self):\n        self.root.save(self._state)\n",

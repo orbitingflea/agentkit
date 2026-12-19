@@ -95,7 +95,7 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
             mcp_tools=("tracker/list",),
         )
         """)
-    assert "agentkit-helper" not in plugin_src
+    assert "agentkit" not in plugin_src
     plugin_dir = tmp_path / "ext_plugins"
     plugin_dir.mkdir()
     (plugin_dir / f"{mod_name}.py").write_text(plugin_src, encoding="utf-8")
@@ -199,8 +199,8 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
 
 
 def test_config_example_and_hook_rule_parse() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    conf = tomllib.loads((repo_root / "config.example.toml").read_text("utf-8"))
+    repo_root = Path(__file__).resolve().parents[2]
+    conf = tomllib.loads((repo_root / "examples/helper.toml").read_text("utf-8"))
     assert set(conf["helper"]) >= {"light", "heavy"}
     for helper in conf["helper"].values():
         assert helper["workspace"] in ("transcript", "empty")
@@ -223,10 +223,14 @@ def test_config_example_and_hook_rule_parse() -> None:
     assert _cli.due(light, ev_tool, {}, 100) is False
     assert _cli.due(light, ev_tool, {"ran_at": 0.0, "size_bytes": 0}, 500_000) is True
 
-    hook_rule = json.loads((repo_root / "hooks/agentkit.helper.json").read_text("utf-8"))
+    hook_rule = json.loads(
+        (repo_root / "src/agentkit/assets/helper/hooks/agentkit-helper.json").read_text(
+            "utf-8"
+        )
+    )
     assert hook_rule == {
         "events": ["PromptSubmit", "PostTool", "Stop"],
-        "command": ["agentkit-helper", "hook"],
+        "command": ["agentkit", "helper", "hook"],
         "automated": False,
         "timeoutSeconds": 5,
     }

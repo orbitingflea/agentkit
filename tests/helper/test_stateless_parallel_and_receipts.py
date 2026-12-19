@@ -13,7 +13,16 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import BatchRequest, Ctx, Plugin, Post, _agent, _cli, _config, _slots
+from agentkit.helper import (
+    BatchRequest,
+    Ctx,
+    Plugin,
+    Post,
+    _agent,
+    _cli,
+    _config,
+    _slots,
+)
 from agentkit.helper._reply import delivered_receipts_for
 from agentkit.helper._root import Root
 

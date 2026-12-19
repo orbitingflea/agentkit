@@ -9,8 +9,7 @@ from typing import Any
 
 import pytest
 
-aa = pytest.importorskip("agentkit")
-
+import agentkit.agent as aa
 from agentkit.helper import _agent
 from agentkit.helper._transcript import extract_delta_bytes
 
@@ -43,7 +42,7 @@ def test_open_session_transcript_workspace_and_mcp_home(
         },
     }
     mcp = {
-        "agentkit-task": {"command": ["agentkit-task", "state-mcp"]},
+        "agentkit-task": {"command": ["agentkit", "task", "state-mcp"]},
         "override": {
             "command": ["custom-mcp"],
             "env": {"HOME": "/custom/home", "K": "V"},
@@ -309,7 +308,9 @@ def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_ag
     None
 ):
     long_brief = "B" * 350 + " tail-marker"
-    chat_cmd = "agentkit chat post --thread t-1 <<'EOF'\n" + ("M" * 350) + " end-post\nEOF"
+    chat_cmd = (
+        "agentkit chat post --thread t-1 <<'EOF'\n" + ("M" * 350) + " end-post\nEOF"
+    )
     data = (
         json.dumps(
             {

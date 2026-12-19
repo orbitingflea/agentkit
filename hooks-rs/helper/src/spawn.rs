@@ -50,11 +50,6 @@ fn absolutize(path: PathBuf) -> OsString {
     }
 }
 
-/// Resolve the `agentkit-helper` worker CLI:
-/// 1. `AGENTKIT_HELPER_BIN` if set and non-empty.
-/// 2. Sibling `agentkit-helper` next to the current executable if executable.
-/// 3. `agentkit-helper` on `PATH` if executable by the current user (absolutized before `chdir("/")`).
-/// 4. `~/.local/bin/agentkit-helper` if executable, else bare `"agentkit-helper"`.
 pub fn resolve_worker_bin() -> OsString {
     if let Some(val) = std::env::var_os("AGENTKIT_HELPER_BIN") {
         if !val.is_empty() {
@@ -68,7 +63,7 @@ pub fn resolve_worker_bin() -> OsString {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("agentkit-helper");
+            let sibling = dir.join("agentkit");
             if is_executable_file(&sibling) {
                 return absolutize(sibling);
             }
@@ -76,19 +71,19 @@ pub fn resolve_worker_bin() -> OsString {
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("agentkit-helper");
+            let cand = dir.join("agentkit");
             if is_executable_file(&cand) {
                 return absolutize(cand);
             }
         }
     }
     if let Some(home) = current_home() {
-        let local_bin = home.join(".local/bin/agentkit-helper");
+        let local_bin = home.join(".local/bin/agentkit");
         if is_executable_file(&local_bin) {
             return local_bin.into_os_string();
         }
     }
-    OsString::from("agentkit-helper")
+    OsString::from("agentkit")
 }
 
 fn allowlisted_env(extra_env: &[String]) -> Vec<(String, OsString)> {
@@ -142,7 +137,7 @@ fn start_systemd_run(
     }
     cmd.arg("--")
         .arg(worker_bin)
-        .arg("run")
+        .args(["helper", "run"])
         .arg(escape_systemd_dollars_os(root.as_os_str()))
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v)))
@@ -167,7 +162,7 @@ fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, O
         Err(_) => return,
     };
     let mut cmd = Command::new(worker_bin);
-    cmd.arg("run")
+    cmd.args(["helper", "run"])
         .arg(root)
         .current_dir("/")
         .env_clear()

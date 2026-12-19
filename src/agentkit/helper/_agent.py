@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import os
 import re
 from pathlib import Path
@@ -17,7 +16,6 @@ from agentkit.helper._config import (
 from agentkit.helper._launch import LaunchDistribution, resolve_launch
 
 _BAD_PROMPT_RE = re.compile(r"[\x00\ud800-\udfff]")
-_MIN_AGENTKIT_COMMIT = "598570c7"
 
 
 def sanitize_prompt(text: str) -> str:
@@ -27,7 +25,7 @@ def sanitize_prompt(text: str) -> str:
 def _build_launch(
     h: Config, mcp: Config, cwd: Path, tools: Any
 ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
-    import agentkit.agent as aa
+    from agentkit import agent as aa
 
     d = {"HOME": str(Path.home())}
     if (xd := os.environ.get("XDG_DATA_HOME")) is not None and safe_mcp_env_val(xd):
@@ -74,25 +72,6 @@ def resolve_max_input_tokens(
     return None if explicit_disabled else helper_max_input_tokens(helper_cfg)
 
 
-def _require_kwargs(target: Any, label: str, *names: str) -> None:
-    try:
-        params = inspect.signature(target).parameters
-    except (TypeError, ValueError):
-        return
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return
-    kw_kinds = (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    )
-    missing = [n for n in names if n not in params or params[n].kind not in kw_kinds]
-    if missing:
-        raise RuntimeError(
-            f"installed agentkit ({label}) does not support {', '.join(missing)}; "
-            f"upgrade agentkit to commit {_MIN_AGENTKIT_COMMIT} or newer"
-        )
-
-
 def open_session(
     h: Config,
     mcp: Config,
@@ -112,7 +91,6 @@ def open_session(
         kw["lane"] = "short"
     if old is not None and prior_context_tokens > 0:
         kw["prior_context_tokens"] = prior_context_tokens
-    _require_kwargs(aa.Session, "Session", *kw)
     return aa.Session(lc, w, allow, **kw)
 
 
@@ -126,13 +104,12 @@ def run_once(
     system_prompt: str | None = None,
 ) -> Any:
     aa, lc, w, allow, _ = _build_launch(h, mcp, cwd, tools)
-    kw: dict[str, Any] = {
-        "config": lc,
-        "workspace": w,
-        "tools": allow,
-        "source": "agentkit-helper",
-        "store_prompt": False,
-        "system_prompt": system_prompt,
-    }
-    _require_kwargs(aa.run, "run", *kw)
-    return aa.run(prompt, **kw)
+    return aa.run(
+        prompt,
+        config=lc,
+        workspace=w,
+        tools=allow,
+        source="agentkit-helper",
+        store_prompt=False,
+        system_prompt=system_prompt,
+    )
