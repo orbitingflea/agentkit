@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote
 
+from agentkit._markdown import render
 from agentkit.chat._subprocess import clip_text, terminate_async_group
 from agentkit.chat._validate import command as validate_command
 from agentkit.chat._validate import positive_int, seconds
@@ -456,7 +457,7 @@ def safe_title(title: str, limit: int = 120) -> str:
 
 
 def format_header(page: BoardPage) -> str:
-    head = "**任务看板**"
+    head = render("chat/board#title")
     if page.state.project:
         head += f" · [{clip_text(page.state.project, 60)}]"
     elif page.state.project_hash:
@@ -475,7 +476,7 @@ def format_details(
     resolve: Callable[[str | None], str | None] | None,
     now: datetime | None,
 ) -> str:
-    meta = [f"`{clip_text(task.id, 60)}`"]
+    meta = [render("chat/board#id", value=clip_text(task.id, 60))]
     if task.projects:
         meta.append(f"[{clip_text(', '.join(task.projects), 80)}]")
     if age := rel_age(task.updated_at, now):
@@ -485,7 +486,9 @@ def format_details(
 
     def _quote(text: str, prefix: str = "") -> str:
         ls = text.splitlines() or [text]
-        return "\n".join([f"> {prefix}{ls[0]}", *(f"> {ln}" for ln in ls[1:])])
+        return "\n".join(
+            render("chat/board#quote", text=line) for line in [prefix + ls[0], *ls[1:]]
+        )
 
     lines = [" · ".join(meta)]
     if task.state == "blocked" and task.ask:

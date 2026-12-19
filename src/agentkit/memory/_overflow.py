@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import ValidationError
 from agentkit.memory._locks import (
     atomic_write_json,
@@ -122,9 +123,11 @@ def format_overflow_batch(
         else "agentkit memory read <id>"
     )
     lines = [
-        (
-            f"[agentkit-memory] Overflow batch {batch.token} "
-            f"(session `{batch.session}`; read via `{read_cmd}`):"
+        render(
+            "memory/catalog#overflow",
+            token=batch.token,
+            session=batch.session,
+            command=read_cmd,
         )
     ]
     for entry in (*batch.conflict_groups, *batch.items):

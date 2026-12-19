@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.review import GitTarget, InputError, PathTarget
 from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import (
@@ -385,10 +386,10 @@ def _format_push_meta(
     commit_messages: str,
     tag_text: str | None,
 ) -> str:
-    parts = [f"Target ref: {remote_ref}"]
+    parts = [render("review/push#ref", remote_ref=remote_ref)]
     if tag_text is not None:
-        parts.append(f"## Annotated tag\n\n{tag_text.strip()}")
-    parts.append(f"## Full commit messages\n\n{commit_messages}")
+        parts.append(render("review/push#tag", tag=tag_text.strip()))
+    parts.append(render("review/push#commits", body=commit_messages))
     return "\n\n".join(parts) + "\n"
 
 

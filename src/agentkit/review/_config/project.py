@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     ConfigError,
@@ -48,13 +49,7 @@ BUILTIN_PRIVACY_COMMANDS = frozenset(
     {BUILTIN_PRIVACY_COMMAND, BUILTIN_PRIVACY_RECHECK_COMMAND}
 )
 DEFAULT_VERDICTS: tuple[str, ...] = ("not_real", "pre_existing", "nit", "important")
-DEFAULT_REVIEW_RULE = (
-    "Review the change for bugs, regressions, security issues, mismatches with "
-    "repository behavior, unnecessary complexity when a simpler change or deletion "
-    "works, and unnecessary annotations or comments that bypass static or lint "
-    "checks. The repository must stay self-contained, without undeclared "
-    "dependencies on other repositories or local environments."
-)
+DEFAULT_REVIEW_RULE = render("review/rules#default")
 
 
 @dataclass(frozen=True, slots=True)

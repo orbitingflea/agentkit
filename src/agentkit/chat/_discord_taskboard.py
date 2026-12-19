@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
+from agentkit._markdown import render
 from agentkit.chat._discord_names import type_value
 from agentkit.chat._discord_wire import is_snowflake
 from agentkit.chat._taskboard import (
@@ -116,7 +117,10 @@ def build_board_view(
     ui, bs = discord.ui, discord.ButtonStyle
     page = prepare_board(tasks, state, page_size=page_size)
     eff, header = page.state, format_header(page)
-    titles = [f"{ICONS[t.state]} **{safe_title(t.title)}**" for t in page.items]
+    titles = [
+        render("chat/board#task", icon=ICONS[t.state], title=safe_title(t.title))
+        for t in page.items
+    ]
     exp_i = next((i for i, t in enumerate(page.items) if t.id == eff.expanded), None)
     detail = (
         format_details(page.items[exp_i], resolve_thread_mention, now)
@@ -133,7 +137,10 @@ def build_board_view(
             12, (MAX_CONTENT_LEN - len(header) - len(detail or "")) // len(titles) - 8
         )
         titles = [
-            f"{ICONS[t.state]} **{safe_title(t.title, cap)}**" for t in page.items
+            render(
+                "chat/board#task", icon=ICONS[t.state], title=safe_title(t.title, cap)
+            )
+            for t in page.items
         ]
 
     def _btn(

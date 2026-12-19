@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 
+from agentkit._markdown import render
 from agentkit.review import ATTACHMENTS_ROOT, CODE_MOUNT
 from agentkit.review._pr.models import PrMetadata
 
@@ -206,7 +207,11 @@ def format_verdict_label(verdict: str) -> str:
 
 def format_inline_comment(verdict: str, problem: str) -> str:
     """Format a clean public inline PR review comment with no internal tool metadata."""
-    return f"**{format_verdict_label(verdict)}:** {problem.strip()}"
+    return render(
+        "review/comment#inline",
+        label=format_verdict_label(verdict),
+        problem=problem.strip(),
+    )
 
 
 def format_pr_comment(verdict: str, location: str, problem: str) -> str:
@@ -214,8 +219,10 @@ def format_pr_comment(verdict: str, location: str, problem: str) -> str:
     label = format_verdict_label(verdict)
     loc = normalize_repo_location(location)
     if loc:
-        return f"**{label}** (`{loc}`): {problem.strip()}"
-    return f"**{label}:** {problem.strip()}"
+        return render(
+            "review/comment#located", label=label, location=loc, problem=problem.strip()
+        )
+    return render("review/comment#inline", label=label, problem=problem.strip())
 
 
 def format_issue_title(location: str, problem: str) -> str:
@@ -238,29 +245,40 @@ def format_issue_title(location: str, problem: str) -> str:
 
 def format_issue_body(verdict: str, location: str, problem: str, pr_number: int) -> str:
     """Format a clean public GitHub issue body linked to the source PR."""
-    lines = [f"**Severity:** {format_verdict_label(verdict)}"]
     loc = normalize_repo_location(location)
-    if loc:
-        lines.append(f"**Location:** `{loc}`")
-    lines.append(f"**Source PR:** #{pr_number}")
-    lines.append("")
-    lines.append(problem.strip())
-    return "\n".join(lines)
+    return render(
+        "review/issue",
+        severity=format_verdict_label(verdict),
+        location=render("review/issue#location", location=loc) + "\n" if loc else "",
+        number=pr_number,
+        problem=problem.strip(),
+    )
 
 
 def format_pr_attachment(pr: PrMetadata) -> str:
     """Render pull request metadata as a reference attachment for code review."""
-    lines = [
-        f"# Pull Request #{pr.number}: {pr.title}",
-        "",
-        f"- Repository: `{pr.repo_slug}`",
-        f"- URL: {pr.url}",
-        f"- Base: `{pr.base_ref}` (`{pr.base_sha}`)",
-        f"- Head: `{pr.head_ref}` (`{pr.head_sha}`)",
-    ]
-    if pr.author:
-        lines.append(f"- Author: `{pr.author}`")
     body = pr.body.strip()
-    if body:
-        lines.extend(["", "## Description", "", body])
-    return "\n".join(lines) + "\n"
+    return (
+        render(
+            "review/attachment",
+            number=pr.number,
+            title=pr.title,
+            repo=pr.repo_slug,
+            url=pr.url,
+            base=pr.base_ref,
+            base_sha=pr.base_sha,
+            head=pr.head_ref,
+            head_sha=pr.head_sha,
+            author=(
+                "\n" + render("review/attachment#author", author=pr.author)
+                if pr.author
+                else ""
+            ),
+            description=(
+                "\n\n" + render("review/attachment#description", body=body)
+                if body
+                else ""
+            ),
+        )
+        + "\n"
+    )

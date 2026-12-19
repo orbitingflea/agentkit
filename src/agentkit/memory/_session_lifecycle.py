@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
@@ -62,28 +63,30 @@ def _freshness_sections(
     read_cmd = format_read_cmd(session, host_config=host_config)
     return (
         (
-            (
-                "[agentkit-memory] Previously read items changed "
-                f"(prior in-context copy is superseded; re-read via `{read_cmd}` if still needed):"
-            ),
-            [(e, f"- {e.id}: {e.catalog_line}") for e in updated_read],
+            render("memory/freshness#updated", command=read_cmd),
+            [
+                (e, render("memory/selector#entry", id=e.id, line=e.catalog_line))
+                for e in updated_read
+            ],
         ),
         (
-            (
-                "[agentkit-memory] Previously read items were redirected "
-                f"(re-read target via `{read_cmd}` if still needed):"
-            ),
+            render("memory/freshness#redirected", command=read_cmd),
             [
-                ((oid, tgts), f"- {oid} -> {', '.join(tgts)}")
+                (
+                    (oid, tgts),
+                    render(
+                        "memory/freshness#redirect", id=oid, targets=", ".join(tgts)
+                    ),
+                )
                 for oid, tgts in redirected_read
             ],
         ),
         (
-            (
-                "[agentkit-memory] Previously read items were deleted "
-                "(prior in-context copy no longer applies):"
-            ),
-            [(iid, f"- {iid}") for iid in deleted_read],
+            render("memory/freshness#deleted"),
+            [
+                (iid, render("memory/freshness#deleted_id", id=iid))
+                for iid in deleted_read
+            ],
         ),
     )
 

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import (
     AgentKitMemoryError,
     HostConfig,
@@ -192,7 +193,13 @@ def cluster_legacy_taxonomy(
 
     seat = select_strong_seat(config)
     catalog_lines = [
-        f"- {item.id} [{item.pool.value}]: {item.catalog_line}" for item in items
+        render(
+            "memory/rebuild_cluster#entry",
+            id=item.id,
+            pool=item.pool.value,
+            line=item.catalog_line,
+        )
+        for item in items
     ]
     accumulated: dict[str, TaxonomyChannel] = {}
 
@@ -250,25 +257,30 @@ def cluster_legacy_taxonomy(
 
 def format_taxonomy_markdown(taxonomy: ChannelTaxonomy) -> str:
     """Format a concise Markdown summary of `taxonomy.json` for Human Checkpoint 1."""
-    lines = [
-        "# Seed Channel Taxonomy (Human Checkpoint 1)",
-        "",
-        f"- Generated at: `{taxonomy.generated_at}`",
-        f"- Total channels: `{len(taxonomy.channels)}` (naturally clustered, no preset count)",
-        (
-            f"- Legacy items: synced={taxonomy.pool_counts.get('synced', 0)}, "
-            f"local={taxonomy.pool_counts.get('local', 0)}"
-        ),
-        "",
-    ]
+    header = render(
+        "memory/rebuild_taxonomy#header",
+        generated_at=taxonomy.generated_at,
+        count=len(taxonomy.channels),
+        synced=taxonomy.pool_counts.get("synced", 0),
+        local=taxonomy.pool_counts.get("local", 0),
+    )
+    lines = [header, ""]
     for ch in taxonomy.channels:
         samples = ", ".join(ch.sample_legacy_ids[:5])
-        sample_suffix = f" (samples: {samples})" if samples else ""
+        suffix = (
+            render("memory/rebuild_taxonomy#samples", ids=samples) if samples else ""
+        )
         lines.append(
-            f"- **`{ch.slug}`** (`scan: {ch.scan}`): {ch.label}{sample_suffix}"
+            render(
+                "memory/rebuild_taxonomy#channel",
+                slug=ch.slug,
+                scan=ch.scan,
+                label=ch.label,
+                samples=suffix,
+            )
         )
         if ch.rationale:
-            lines.append(f"  - Rationale: {ch.rationale}")
+            lines.append(render("memory/rebuild_taxonomy#reason", reason=ch.rationale))
     return "\n".join(lines) + "\n"
 
 

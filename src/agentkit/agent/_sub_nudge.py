@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from agentkit._markdown import render
 from agentkit.agent._errors import SubscriptionError
 from agentkit.agent._sub_scope import SubscriptionScope, filter_paths, resolve_home
 from agentkit.agent._sub_state import ReadTracker, SubscriptionState
@@ -212,11 +213,11 @@ def format_entry_line(path: str) -> str:
     try:
         st = os.stat(path)
     except OSError:
-        return f"- {path} (MISSING)"
+        return render("agent/reminder#missing", path=path)
     return (
-        f"- {path} ({st.st_size} bytes)"
+        render("agent/reminder#entry", path=path, size=st.st_size)
         if stat.S_ISREG(st.st_mode)
-        else f"- {path} (MISSING)"
+        else render("agent/reminder#missing", path=path)
     )
 
 
@@ -229,11 +230,12 @@ def nudge_text(
 ) -> str:
     q = shlex.quote(scope.token)
     files = "\n".join(format_entry_line(p) for p in pending)
-    return (
-        f"[subscriptions] Unread subscribed files (reminder {nudge_num}/{max_nudges};"
-        " read in full so their content enters your context, or run"
-        f" `agentkit unsubscribe --to {q} <item>`):\n"
-        f"{files}"
+    return render(
+        "agent/reminder#reminder",
+        number=nudge_num,
+        maximum=max_nudges,
+        target=q,
+        files=files,
     )
 
 

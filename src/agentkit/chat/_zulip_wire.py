@@ -7,6 +7,7 @@ import urllib.parse
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
+from agentkit._markdown import render
 from agentkit.chat._validate import require_str
 
 ZULIP_DEFAULT_MAX_CONTENT = 10_000
@@ -148,7 +149,7 @@ def format_speaker_header(full_name: str, user_id: int, *, is_bot: bool = False)
     """Format an unforgeable speaker prefix with Zulip's immutable-ID mention token."""
     clean = sanitize_display_name(full_name) or f"User {user_id}"
     suffix = " (bot)" if is_bot else ""
-    return f"[@**{clean}|{user_id}**{suffix}]"
+    return render("chat/zulip#speaker", display=clean, id=user_id, suffix=suffix)
 
 
 def format_inbound(
@@ -180,7 +181,9 @@ def absolutize_upload_urls(content: str, site: str) -> str:
     base = site.strip().rstrip("/")
     if not base or "/user_uploads/" not in content:
         return content
-    return _REL_UPLOAD_LINK_RE.sub(lambda m: f"]({base}{m.group(1)})", content)
+    return _REL_UPLOAD_LINK_RE.sub(
+        lambda m: render("chat/zulip#destination", url=base + m.group(1)), content
+    )
 
 
 def encode_hash_component(text: str) -> str:
@@ -207,8 +210,14 @@ def format_reply_prefix(
     """Format an outbound Zulip quote-reply header line with a silent mention and link."""
     if sender_id is not None and sender_id > 0:
         clean = sanitize_display_name(sender_name) or f"User {sender_id}"
-        return f"@_**{clean}|{sender_id}** [{REPLY_ARROW}]({permalink})"
-    return f"[{REPLY_ARROW}]({permalink})"
+        return render(
+            "chat/zulip#reply",
+            display=clean,
+            id=sender_id,
+            arrow=REPLY_ARROW,
+            url=permalink,
+        )
+    return render("chat/zulip#arrow", arrow=REPLY_ARROW, url=permalink)
 
 
 def extract_reply_prefix(content: str) -> str | None:
@@ -222,14 +231,14 @@ def extract_reply_prefix(content: str) -> str | None:
 def format_user_mention(user_id: int, full_name: str = "") -> str:
     """Format an active Zulip user mention `@**Full Name|user_id**`."""
     clean = sanitize_display_name(full_name) or f"User {user_id}"
-    return f"@**{clean}|{user_id}**"
+    return render("chat/zulip#mention", display=clean, id=user_id)
 
 
 def format_upload_link(filename: str, url: str) -> str:
     """Format a Markdown link `[filename](url)` for a Zulip `/user_uploads` upload."""
     safe_name = filename.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
     safe_url = url.replace("\r", "").replace("\n", "").strip()
-    return f"[{safe_name}]({safe_url})"
+    return render("chat/zulip#upload", filename=safe_name, url=safe_url)
 
 
 def extract_upload_links(content: str) -> tuple[str, ...]:
@@ -316,7 +325,9 @@ def is_direct_bot_mention(
 
 
 def _neutralize_plain_segment(text: str) -> str:
-    text = _WILDCARD_MENTION_RE.sub(lambda m: f"@_**{m.group(1)}**", text)
+    text = _WILDCARD_MENTION_RE.sub(
+        lambda m: render("chat/zulip#silent", name=m.group(1)), text
+    )
     return _GROUP_MENTION_RE.sub(lambda m: f"@_*{m.group(1)}*", text)
 
 

@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
+from agentkit._markdown import render
 from agentkit.review._git import BlobTooLargeError, read_blob
 
 REVIEW_MD_CAP_BYTES = 20_480
@@ -101,7 +102,7 @@ def collect_review_md(
     folders.sort(
         key=lambda d: (len(d.parts) if d != PurePosixPath(".") else 0, d.as_posix())
     )
-    heading = "### Repository REVIEW.md files from the base commit"
+    heading = render("review/repository#heading")
     parts: list[str] = [heading]
     budget = len(heading.encode("utf-8"))
     omitted = False
@@ -124,9 +125,13 @@ def collect_review_md(
         if not body:
             continue
         lead = (
-            f"From {json.dumps(rel)} (applies to every change):"
+            render("review/repository#root", file=json.dumps(rel))
             if folder == PurePosixPath(".")
-            else f"From {json.dumps(rel)} (applies under {json.dumps(folder.as_posix() + '/')}):"
+            else render(
+                "review/repository#folder",
+                file=json.dumps(rel),
+                prefix=json.dumps(folder.as_posix() + "/"),
+            )
         )
         chunk = f"\n\n{lead}\n\n{body}"
         cost = len(chunk.encode("utf-8"))
@@ -135,7 +140,7 @@ def collect_review_md(
             continue
         parts.append(chunk)
         budget += cost
-    notice = f"\n\nSome REVIEW.md files were omitted because text is limited to {REVIEW_MD_CAP_BYTES} bytes."
+    notice = "\n\n" + render("review/repository#omission", limit=REVIEW_MD_CAP_BYTES)
     if omitted:
         while budget + len(notice) > REVIEW_MD_CAP_BYTES:
             budget -= len(parts.pop().encode("utf-8"))

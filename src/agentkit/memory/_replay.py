@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory._delivery import (
     DeliveredItemMeta,
     _extract_delivered,
@@ -140,10 +141,7 @@ def plan_replay(
             )
 
     read_cmd = format_read_cmd(session_id, host_config=host_config)
-    header = (
-        f"[agentkit-memory] Replayed catalog after compaction "
-        f"(session `{session_id}`; read via `{read_cmd}`):"
-    )
+    header = render("memory/catalog#replay", session=session_id, command=read_cmd)
     text, fitted, overflowed = _pack_units_with_footer(
         header,
         all_units,
