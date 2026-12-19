@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import Pool, StoreLayout, ValidationError
 from agentkit.memory._conflicts import ConflictRecord, PartnerSnapshot, resolve_redirect
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
@@ -278,9 +279,13 @@ def _compact_sources(sources: Sequence[str]) -> str:
 
 
 def _format_snapshot_partner(snap: PartnerSnapshot, *, tag: str) -> str:
-    return (
-        f"  * {snap.id} [{snap.as_of}; {tag}]: {snap.catalog_line} "
-        f"(sources: {_compact_sources(snap.sources)})"
+    return render(
+        "memory/catalog#snapshot",
+        id=snap.id,
+        date=snap.as_of,
+        tag=tag,
+        line=snap.catalog_line,
+        sources=_compact_sources(snap.sources),
     )
 
 
@@ -289,9 +294,7 @@ def format_conflict_group(
     items: Mapping[str, SnapshotItem],
 ) -> str:
     """Render one indivisible conflict group with dates, summaries, sources, and R3 warnings."""
-    lines = [
-        "- [CONFLICT — verify both sources via `agentkit memory source show <id>` before acting]"
-    ]
+    lines = [render("memory/catalog#conflict")]
     recs_by_partner: dict[str, list[ConflictRecord]] = {}
     for rec in group.records:
         if rec.partner_snapshot is not None:
@@ -343,7 +346,12 @@ def format_conflict_group(
         if live_item is not None:
             if rendered_warning:
                 lines.append(
-                    f"    (current live {live_item.id} [{live_item.as_of}]: {live_item.summary})"
+                    render(
+                        "memory/catalog#current",
+                        id=live_item.id,
+                        date=live_item.as_of,
+                        summary=live_item.summary,
+                    )
                 )
             else:
                 line = format_catalog_line(
@@ -352,9 +360,15 @@ def format_conflict_group(
                     live_item.keywords,
                     live_item.summary,
                     is_buffer=live_item.is_buffer,
-                    prefix="  * ",
+                    prefix="",
                 )
-                lines.append(f"{line} (sources: {_compact_sources(live_item.sources)})")
+                lines.append(
+                    render(
+                        "memory/catalog#nested",
+                        line=line,
+                        sources=_compact_sources(live_item.sources),
+                    )
+                )
         elif not rendered_warning:
             seen_revs: set[str] = set()
             for rec in partner_recs:
@@ -368,9 +382,7 @@ def format_conflict_group(
                         )
                     )
             if not seen_revs:
-                lines.append(
-                    f"  * {mid} [unavailable — verify via `agentkit memory source show {mid}`]"
-                )
+                lines.append(render("memory/catalog#unavailable", id=mid))
     return "\n".join(lines)
 
 

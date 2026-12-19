@@ -9,13 +9,14 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.chat._ipc import IPCError, close_fds, open_regular_file_fd, send_command
 from agentkit.chat._listing import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, parse_list_query
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 
 _FRONTENDS = {"t3": "t3code", "discord": "discord", "web": "web", "zulip": "zulip"}
-_QUOTE = "Avoid double-quoted shell arguments containing backticks or `$()`."
-_STDIN = "(prefer `- <<'MSG'`; avoid double-quoted args with backticks or `$()`)."
+_QUOTE = render("chat/cli#quote")
+_STDIN = render("chat/cli#stdin")
 _CH_TH = "Channel ID that holds the thread, when the ID or key is in several channels."
 _CH_OPT = "Channel ID that holds --thread, when the ID or key is in several channels."
 _LIST_F = ("channel", "all", "status", "limit", "search", "since", "until")

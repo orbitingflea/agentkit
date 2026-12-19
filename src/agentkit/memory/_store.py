@@ -9,6 +9,7 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.memory import (
     CHANNELS_DIRNAME,
     CONFLICTS_FILENAME,
@@ -152,7 +153,9 @@ def parse_store_toml_bytes(raw: bytes, *, label: str = "store.toml") -> int:
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ValidationError(f"invalid {label}: {exc}") from exc
     if not isinstance(data, dict) or set(data.keys()) != {"version"}:
-        raise ValidationError(f"{label} must contain only `version = {STORE_VERSION}`")
+        raise ValidationError(
+            render("memory/feedback#version", label=label, version=STORE_VERSION)
+        )
     ver = data.get("version")
     if isinstance(ver, bool) or ver != STORE_VERSION:
         raise ValidationError(
@@ -236,13 +239,8 @@ def init_v3_pool(
         )
     global_md = pool_channels_dir(pool_root, pool) / "global.md"
     if not global_md.exists():
-        global_text = (
-            "---\n"
-            "channel: global\n"
-            f"label: {format_yaml_scalar(global_label)}\n"
-            "scan: always\n"
-            f"checked: {format_yaml_scalar(checked_date)}\n"
-            "---\n"
+        global_text = format_channel_header(
+            "global", global_label, "always", checked_date
         )
         atomic_write_bytes(global_md, global_text.encode(), tmp_dir=tmp_dir, mode=0o644)
     conflicts = pool_conflicts_path(pool_root, pool)
@@ -440,25 +438,41 @@ def format_item(
         raise ValidationError(
             f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit"
         )
-    lines = [
-        "---",
-        f"id: {item_id}",
-        f"keywords: {format_yaml_scalar(keywords)}",
-        f"summary: {format_yaml_scalar(summary)}",
-        f"as_of: {format_yaml_scalar(as_of)}",
-        f"recorded_at: {format_yaml_scalar(stamped_at)}",
-        "sources:",
-        *(f"  - {format_yaml_scalar(src)}" for src in sources),
-        "---",
-        "",
-        clean_body,
-        "",
-    ]
-    return "\n".join(lines)
+    sources_yaml = "\n".join(
+        render("memory/documents#source", value=format_yaml_scalar(src))
+        for src in sources
+    )
+    return (
+        render(
+            "memory/documents#item",
+            id=item_id,
+            keywords=format_yaml_scalar(keywords),
+            summary=format_yaml_scalar(summary),
+            as_of=format_yaml_scalar(as_of),
+            recorded_at=format_yaml_scalar(stamped_at),
+            sources=sources_yaml,
+            body=clean_body,
+        )
+        + "\n"
+    )
+
+
+def format_channel_header(slug: str, label: str, scan: str, checked: str) -> str:
+    return (
+        render(
+            "memory/documents#channel",
+            slug=slug,
+            label=format_yaml_scalar(label),
+            scan=scan,
+            checked=format_yaml_scalar(checked),
+        )
+        + "\n"
+    )
 
 
 __all__ = [
     "DEFAULT_GLOBAL_LABEL",
+    "format_channel_header",
     "format_item",
     "has_initialized_pool",
     "init_v3_pool",

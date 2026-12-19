@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 
+from agentkit._markdown import render
 from agentkit.task._types import Task, ValidationError, make_task
 
 _ALLOWED_KEYS: frozenset[str] = frozenset(
@@ -89,7 +90,6 @@ def _parse_revision(raw: str) -> int:
 
 def format_task(task: Task) -> str:
     lines = [
-        "---",
         f"id: {_dump_scalar(task.id)}",
         f"title: {_dump_scalar(task.title)}",
     ]
@@ -109,8 +109,7 @@ def format_task(task: Task) -> str:
     lines.append(f"created_at: {_dump_scalar(task.created_at)}")
     lines.append(f"updated_at: {_dump_scalar(task.updated_at)}")
     lines.append(f"revision: {task.revision}")
-    lines.append("---")
-    return "\n".join(lines) + "\n" + task.body
+    return render("task/document", metadata="\n".join(lines), body=task.body)
 
 
 def _split_frontmatter(text: str) -> tuple[list[str], str]:

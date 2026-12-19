@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.memory import HostConfig, RunnerFn, SeatProfile
 from agentkit.memory._compactor_context import (
     RunAccumulator,
@@ -63,7 +64,12 @@ def run_channel_wake(
             slc, _ = paginate_next_channel_slice(
                 cur_snap,
                 slug=slug,
-                wake_header=f"Wake: {unit.kind} on channel `{slug}` ({unit.reason})",
+                wake_header=render(
+                    "memory/wake#patrol",
+                    kind=unit.kind,
+                    channel=slug,
+                    reason=unit.reason,
+                ),
                 guide_tokens=guide_tok,
                 state=state,
                 state_dir=state_dir,

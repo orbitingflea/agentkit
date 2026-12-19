@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
@@ -45,7 +46,10 @@ from agentkit.memory._store import resolve_target_pools
 
 def _print_issues(issues: Iterable[LintIssue]) -> None:
     for issue in issues:
-        print(f"- {issue.file}: {issue.message}", file=sys.stderr)
+        print(
+            render("memory/catalog#issue", file=issue.file, message=issue.message),
+            file=sys.stderr,
+        )
 
 
 def _entry_dict(entry: CatalogEntry) -> dict[str, str]:
@@ -188,7 +192,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 }
             )
             return 0
-        print(f"# {ch.slug} ({ch.scan}, {len(entries)} items): {ch.label}")
+        print(
+            render(
+                "memory/catalog#channel",
+                slug=ch.slug,
+                scan=ch.scan,
+                count=len(entries),
+                label=ch.label,
+            )
+        )
         for e in entries:
             print(format_catalog_line(e.id, e.as_of, e.keywords, e.summary))
         _print_warnings(snap.warnings)
@@ -256,7 +268,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
     else:
         print(f"Channels ({len(routing.channels)}):")
         for ch in routing.channels.values():
-            print(f"- {ch.slug} ({ch.scan}, {len(ch.all_members)}): {ch.label}")
+            print(
+                render(
+                    "memory/catalog#channel_listing",
+                    slug=ch.slug,
+                    scan=ch.scan,
+                    count=len(ch.all_members),
+                    label=ch.label,
+                )
+            )
     _print_warnings(snap.warnings)
     return 0
 
@@ -324,8 +344,12 @@ def _cmd_read(args: argparse.Namespace) -> int:
             partner = c.id_a
             extra = f" (via redirect from {c.id_b})"
         print(
-            f"conflict: partner={partner}{extra} status={c.status} "
-            f"(verify both via `agentkit memory source show <id>`)"
+            render(
+                "memory/catalog#verification",
+                partner=partner,
+                extra=extra,
+                status=c.status,
+            )
         )
         if c.partner_snapshot is not None and c.status != "open":
             snap = c.partner_snapshot

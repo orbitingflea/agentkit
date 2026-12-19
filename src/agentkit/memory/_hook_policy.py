@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import ORGANIZER_ENV_VAR, HostPaths
 from agentkit.memory._prompts import ORGANIZER_PROMPT_PREFIX
 
@@ -29,10 +30,7 @@ def _write_deny_reason(session: object) -> str:
         )
     else:
         nudge_target = "--transcript <path>"
-    return (
-        "Memory items are read-only; do not write directly to live memory stores. "
-        f'Use `agentkit memory nudge {nudge_target} --reason "..."` instead.'
-    )
+    return render("memory/read_only", target=nudge_target)
 
 
 def safe_realpath(raw: str, *, base_dir: Path | None = None) -> Path | None:

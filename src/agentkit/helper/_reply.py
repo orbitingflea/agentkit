@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Collection
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.helper import Config, Ctx, Cursor, HookEvent, Plugin, Post, State
 
 _LoadedItem = tuple[str, Config, Plugin, str]
@@ -229,15 +230,13 @@ def route_reply(
 
 
 def _merged_preamble(items: list[_LoadedItem]) -> str:
-    sections = [f"[plugin:{name}]\n{pre}" for name, _, _, pre in items]
+    sections = [
+        render("helper/shared#section", name=name, text=pre)
+        for name, _, _, pre in items
+    ]
     example = json.dumps({name: "..." for name, _, _, _ in items})
-    wrapper = (
-        "Multiple plugins share this session. Follow each [plugin:<name>] section "
-        "above. When a turn requests one plugin, reply directly in that plugin's "
-        "required format. When a turn requests multiple plugins, reply with ONE "
-        f"JSON object mapping each requested plugin name to its output, e.g. {example}."
-    )
-    return "\n\n".join([*sections, wrapper])
+    sections.append(render("helper/shared#preamble", example=example))
+    return "\n\n".join(sections)
 
 
 def _turn_prompt(items: list[_ActiveItem], multi_session: bool) -> str:
@@ -245,13 +244,13 @@ def _turn_prompt(items: list[_ActiveItem], multi_session: bool) -> str:
         name, _, _, _, text, _ = items[0]
         if not multi_session:
             return text
-        return (
-            f"[plugin:{name}]\n{text}\n\n"
-            f"Answer only [plugin:{name}] in its required format."
-        )
-    sections = [f"[plugin:{name}]\n{text}" for name, _, _, _, text, _ in items]
+        return render("helper/shared#single", name=name, text=text)
+    sections = [
+        render("helper/shared#section", name=name, text=text)
+        for name, _, _, _, text, _ in items
+    ]
     keys = ", ".join(json.dumps(name) for name, _, _, _, _, _ in items)
-    sections.append(f"Reply with one JSON object containing keys: {keys}.")
+    sections.append(render("helper/shared#reply", keys=keys))
     return "\n\n".join(sections)
 
 

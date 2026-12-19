@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-_STATE_HELP = (
-    "Host-local state directory (defaults to `~/.local/state/agentkit-memory`)."
-)
-_HOST_HELP = "Path to `host.toml` (defaults to `~/.config/agentkit-memory/host.toml`)."
+from agentkit._markdown import render
+
+_STATE_HELP = render("memory/cli#state")
+_HOST_HELP = render("memory/cli#host")
 
 
 def _flag(cmd: argparse.ArgumentParser, name: str, help: str) -> None:
@@ -27,12 +27,12 @@ def _add_pool_store_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument(
         "--synced",
         type=Path,
-        help="Synced memory pool directory containing `v3/` (defaults from `host.toml`).",
+        help=render("memory/cli#synced"),
     )
     cmd.add_argument(
         "--local",
         type=Path,
-        help="Local-only memory pool directory containing `v3/` (defaults from `host.toml`).",
+        help=render("memory/cli#local"),
     )
     _add_host_arg(cmd)
 
@@ -44,7 +44,7 @@ def _add_pool_filter(cmd: argparse.ArgumentParser) -> None:
         choices=("synced", "local"),
         default=[],
         dest="pools",
-        help="Restrict to specific pool(s): `synced` or `local` (repeatable).",
+        help=render("memory/cli#pool"),
     )
 
 
@@ -69,7 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     init_cmd = sub.add_parser(
         "init",
-        help="Initialize empty v3 pool layout(s) (`v3/store.toml`, `items/`, `channels/global.md`).",
+        help=render("memory/cli#init"),
     )
     _add_pool_store_args(init_cmd)
     _add_pool_filter(init_cmd)
@@ -113,7 +113,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     read_cmd.add_argument(
         "item_id",
-        help="Host-namespaced v3 item identifier (`s-<11b32>` or `l-<11b32>`).",
+        help=render("memory/cli#identifier"),
     )
     _add_pool_store_args(read_cmd)
     read_cmd.add_argument(
@@ -121,11 +121,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Session identifier used to track read freshness.",
     )
     _add_state_dir(read_cmd)
-    _flag(read_cmd, "--no-log", "Skip appending to `telemetry.jsonl`.")
+    _flag(read_cmd, "--no-log", render("memory/cli#telemetry"))
 
     overflow_cmd = sub.add_parser(
         "overflow",
-        help="Show overflow conflict groups and items for an `<8hex>` overflow batch token.",
+        help=render("memory/cli#overflow"),
     )
     overflow_cmd.add_argument(
         "batch_token",
@@ -186,7 +186,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_state_dir(drain_cmd, "Override host-local state directory.")
     _add_host_arg(
         drain_cmd,
-        "Fallback path to `host.toml` when a queued key does not specify one.",
+        render("memory/cli#fallback"),
     )
 
     nudge_cmd = sub.add_parser(
@@ -238,7 +238,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=("auto", "flush", "patrol"),
         default="auto",
-        help="Scheduling mode: heuristic `auto`, forced L0 `flush`, or channel `patrol`.",
+        help=render("memory/cli#mode"),
     )
     compact_cmd.add_argument(
         "--channel",
@@ -247,12 +247,12 @@ def _build_parser() -> argparse.ArgumentParser:
     compact_cmd.add_argument(
         "--repo-root",
         type=Path,
-        help="Repository root for verifying `repo:` source citations during conflict checks.",
+        help=render("memory/cli#repo"),
     )
     _flag(
         compact_cmd,
         "--enforce-min-gap",
-        "Honor `compactor.min_gap_minutes` scheduling gap (used by scheduled background runs).",
+        render("memory/cli#interval"),
     )
     _flag(
         compact_cmd,
@@ -286,7 +286,7 @@ def _build_parser() -> argparse.ArgumentParser:
     hook_cmd.add_argument(
         "harness",
         choices=("agentkit",),
-        help="Target hook protocol (`agentkit` for Claude Code, Codex, and `agy`).",
+        help=render("memory/cli#protocol"),
     )
     _add_host_arg(hook_cmd)
     _flag(

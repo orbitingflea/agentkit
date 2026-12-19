@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from agentkit._markdown import render
 from agentkit.memory import AgentKitMemoryError, StoreLayout, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
@@ -88,9 +89,7 @@ def resolve_session_transcripts(
             raw = [ctx.transcript]
     validated = validate_transcripts(raw)
     if not validated:
-        raise ValidationError(
-            f"{command_name} requires `--transcript <path>` or a `--session` with a recorded transcript"
-        )
+        raise ValidationError(render("memory/cli#transcript", command=command_name))
     return validated
 
 

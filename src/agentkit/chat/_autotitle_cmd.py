@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.chat._subprocess import kill_process_tree
 from agentkit.chat._types import Message
 from agentkit.chat._validate import positive_int, seconds
@@ -36,27 +37,6 @@ class NoResult:
 TitleOutcome = SetTitle | KeepTitle | NoResult
 
 _DEFAULT_MAX_TITLE_CHARS = 24
-_INITIAL_PROMPT = (
-    "Write a compact sidebar label for this chat thread, matching the conversation's main language.\n"
-    "Rules:\n"
-    "- Output ONLY the title on a single line (no quotes, no markdown, no emoji prefix, no explanation).\n"
-    "- Keep it ultra-brief: 2 to 4 words, or 4 to 8 Chinese characters, max {max_title_chars} half-width units (each Chinese or full-width character counts as 2).\n"
-    "- Name only the core topic; drop filler verbs and extra details.\n"
-    "- If the current title is already a clear, accurate short label, output UNCHANGED.\n\n"
-    "Current title: {current_title}\n\n"
-    "Conversation:\n{transcript}\n"
-)
-_REFINE_PROMPT = (
-    "Review the current title of this chat thread against the conversation and update it only if the topic has clearly shifted or clarified.\n"
-    "Rules:\n"
-    "- Match the conversation's main language.\n"
-    "- If the current title still summarizes the thread well, output UNCHANGED.\n"
-    "- Otherwise output ONLY the new compact sidebar label on a single line (no quotes, no markdown, no emoji prefix, no explanation).\n"
-    "- Keep it ultra-brief: 2 to 4 words, or 4 to 8 Chinese characters, max {max_title_chars} half-width units (each Chinese or full-width character counts as 2).\n"
-    "- Name only the core topic; drop filler verbs and extra details.\n\n"
-    "Current title: {current_title}\n\n"
-    "Conversation:\n{transcript}\n"
-)
 _WRAPPERS = ('""', "''", "``", "“”", "「」", "《》")
 _POLL_STEP = 0.1
 
@@ -118,11 +98,14 @@ def build_title_prompt(
     positive_int(max_title_chars, "max_title_chars")
     lines = [_format_message(msg) for msg in list(messages)[-max_messages:]]
     transcript = _fit_lines(lines, max_chars) if lines else "(empty)"
-    template = _INITIAL_PROMPT if is_initial else _REFINE_PROMPT
-    return template.format(
-        current_title=" ".join(current_title.split()),
-        transcript=transcript,
-        max_title_chars=max_title_chars,
+    return (
+        render(
+            "chat/titles#initial" if is_initial else "chat/titles#refine",
+            current_title=" ".join(current_title.split()),
+            transcript=transcript,
+            max_title_chars=max_title_chars,
+        )
+        + "\n"
     )
 
 

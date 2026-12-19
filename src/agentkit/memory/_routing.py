@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast, get_args
 
+from agentkit._markdown import render
 from agentkit.memory import (
     ITEM_ID_RE,
     MAX_CHANNEL_LABEL_CHARS,
@@ -29,6 +30,7 @@ from agentkit.memory._ids import item_sort_key, validate_channel_slug, validate_
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._locks import read_regular_bytes
 from agentkit.memory._store import (
+    format_channel_header,
     pool_channels_dir,
     pool_conflicts_path,
     pool_items_dir,
@@ -39,7 +41,6 @@ from agentkit.memory._store import (
     verify_v3_store,
 )
 from agentkit.memory._yaml import (
-    format_yaml_scalar,
     parse_frontmatter_fields,
     split_frontmatter,
     validate_iso_date,
@@ -139,7 +140,7 @@ def _validate_channel_meta(
             f"invalid channel scan {scan!r}; expected 'always' or 'matched'"
         )
     if slug == "global" and scan != "always":
-        raise ValidationError("channel 'global' must declare `scan: always`")
+        raise ValidationError(render("memory/feedback#global"))
     if checked is not None:
         validate_iso_date(checked, field="checked")
     return cast(ChannelScan, scan)
@@ -236,16 +237,8 @@ def format_channel(
     validated = sorted(
         {validate_item_id(m, pool=pool) for m in members}, key=item_sort_key
     )
-    lines = [
-        "---",
-        f"channel: {slug}",
-        f"label: {format_yaml_scalar(label)}",
-        f"scan: {scan}",
-        f"checked: {format_yaml_scalar(checked)}",
-        "---",
-        *validated,
-    ]
-    return "\n".join(lines) + "\n"
+    header = format_channel_header(slug, label, scan, checked)
+    return header + "".join(mid + "\n" for mid in validated)
 
 
 def _scan_valid_item_ids(items_dir: Path, pool: Pool) -> tuple[str, ...]:

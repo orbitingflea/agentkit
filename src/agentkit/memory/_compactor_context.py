@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import HostConfig, Item, Pool, ValidationError
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
 from agentkit.memory._compactor_scheduler import CompactorState
@@ -161,13 +162,16 @@ def format_compactor_commit_message(
     pool: Pool, unit_kind: str, acc: RunAccumulator
 ) -> str:
     """Build snapshot commit message with per-item deletion reasons (and local-only notes)."""
-    parts = [f"agentkit-memory: compact {pool.value} ({unit_kind})"]
+    parts = [render("memory/commit#title", pool=pool.value, unit=unit_kind)]
     if acc.deleted_reasons:
-        del_lines = [f"- {iid} ({reason})" for iid, reason in acc.deleted_reasons]
-        parts.append("Deleted:\n" + "\n".join(del_lines))
+        rows = [
+            render("memory/commit#reason", id=iid, reason=reason)
+            for iid, reason in acc.deleted_reasons
+        ]
+        parts.append(render("memory/commit#deleted", rows="\n".join(rows)))
     if pool is Pool.LOCAL and acc.notes:
-        note_lines = [f"- {note}" for note in acc.notes]
-        parts.append("Notes:\n" + "\n".join(note_lines))
+        rows = [render("memory/selector#bullet", text=note) for note in acc.notes]
+        parts.append(render("memory/commit#notes", rows="\n".join(rows)))
     return "\n\n".join(parts)
 
 

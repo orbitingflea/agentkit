@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from agentkit._markdown import render
 from agentkit.memory import CompactorConfig, Item, ValidationError
 from agentkit.memory._conflicts import ConflictRecord
 from agentkit.memory._ids import item_sort_key
@@ -17,16 +18,20 @@ from agentkit.memory._selector_format import (
 
 DEFAULT_COMPACTOR_MAX_INPUT_TOKENS: int = 120_000
 
+
+def _heading(section: str) -> str:
+    return "\n" + render(f"memory/slice#{section}") + "\n"
+
+
+_LABELS = _heading("labels")
+_GLOBAL_LINES = _heading("global_lines")
+_CONFLICTS = _heading("conflicts")
+_SIGNALS = _heading("signals")
+_ITEMS = _heading("items")
+_EXTRA = _heading("extra")
 _SECTION_HEADERS_OVERHEAD = sum(
-    _est_tokens(h)
-    for h in (
-        "\n\n## Channel labels\n",
-        "\n\n## Global channel lines\n",
-        "\n\n## Open conflicts\n",
-        "\n\n## Maintenance signals\n",
-        "\n\n## Items on this page\n",
-        "\n\n## Additional context\n",
-    )
+    _est_tokens("\n" + heading)
+    for heading in (_LABELS, _GLOBAL_LINES, _CONFLICTS, _SIGNALS, _ITEMS, _EXTRA)
 )
 
 
@@ -53,35 +58,49 @@ def format_item_card(
     loc = f"channels={','.join(channels)}" if channels else "L0-buffer"
     if triage_channels:
         loc = f"{loc}; triage_suggested={','.join(triage_channels)}"
-    src_lines = "\n".join(f"  - {s}" for s in item.sources)
-    return (
-        f"### {item.id} [{loc}] as_of={item.as_of} recorded_at={item.recorded_at}\n"
-        f"keywords: {item.keywords}\n"
-        f"summary: {item.summary}\n"
-        f"sources:\n{src_lines}\n"
-        f"body:\n{item.body}"
+    src_lines = "\n".join(render("memory/slice#source", value=s) for s in item.sources)
+    return render(
+        "memory/slice#item",
+        id=item.id,
+        location=loc,
+        as_of=item.as_of,
+        recorded_at=item.recorded_at,
+        keywords=item.keywords,
+        summary=item.summary,
+        sources=src_lines,
+        body=item.body,
     )
 
 
 def format_channel_label_line(ch: Channel, *, small_streak: int = 0) -> str:
     """Render one channel summary line for Compactor routing decisions."""
     streak_note = f", small_streak={small_streak}" if small_streak > 0 else ""
-    return (
-        f"- {ch.slug} (scan={ch.scan}, count={len(ch.members)}, "
-        f"checked={ch.checked}{streak_note}): {ch.label}"
+    return render(
+        "memory/slice#label",
+        slug=ch.slug,
+        scan=ch.scan,
+        count=len(ch.members),
+        checked=ch.checked,
+        streak=streak_note,
+        label=ch.label,
     )
 
 
 def format_conflict_line(rec: ConflictRecord) -> str:
     """Render one open conflict entry for Compactor inspection."""
-    parts = [f"- ({rec.id_a}, {rec.id_b}) status={rec.status} noted_at={rec.noted_at}"]
+    parts = [
+        render(
+            "memory/slice#conflict",
+            first=rec.id_a,
+            second=rec.id_b,
+            status=rec.status,
+            noted=rec.noted_at,
+        )
+    ]
     if rec.resolved_partner_ids and rec.id_b not in rec.resolved_partner_ids:
         parts.append(f"redirected_to={','.join(rec.resolved_partner_ids)}")
     if rec.status == "orphaned_synced_partner":
-        parts.append(
-            "[synced partner deleted without redirect; verify local source, check against "
-            "live channel cards, then resolve_conflict action=dismiss (or delete_item + resolve_conflict)]"
-        )
+        parts.append(render("memory/slice#orphan"))
     if rec.partner_snapshot is not None:
         snap = rec.partner_snapshot
         parts.append(f"partner_snapshot=[{snap.id} as_of={snap.as_of}: {snap.summary}]")
@@ -111,17 +130,17 @@ def _render_section_block(
 ) -> str:
     parts = [f"{header} (page {page_num}/{total_pages})"]
     if label_lines:
-        parts.append("\n## Channel labels\n" + "\n".join(label_lines))
+        parts.append(_LABELS + "\n".join(label_lines))
     if global_lines:
-        parts.append("\n## Global channel lines\n" + "\n".join(global_lines))
+        parts.append(_GLOBAL_LINES + "\n".join(global_lines))
     if conflict_lines:
-        parts.append("\n## Open conflicts\n" + "\n".join(conflict_lines))
+        parts.append(_CONFLICTS + "\n".join(conflict_lines))
     if signal_lines:
-        parts.append("\n## Maintenance signals\n" + "\n".join(signal_lines))
+        parts.append(_SIGNALS + "\n".join(signal_lines))
     if item_blocks:
-        parts.append("\n## Items on this page\n" + "\n\n".join(item_blocks))
+        parts.append(_ITEMS + "\n\n".join(item_blocks))
     if extra_blocks:
-        parts.append("\n## Additional context\n" + "\n\n".join(extra_blocks))
+        parts.append(_EXTRA + "\n\n".join(extra_blocks))
     return "\n".join(parts)
 
 
@@ -173,8 +192,8 @@ def paginate_compactor_slices(
     full_item_cap = (
         max_section_tok
         - header_tok
-        - _est_tokens("\n\n## Items on this page\n")
-        - _est_tokens("\n\n## Additional context\n")
+        - _est_tokens("\n" + _ITEMS)
+        - _est_tokens("\n" + _EXTRA)
     )
     for iid, blk in (*filtered_primary, *extra_items):
         card_tok = _est_tokens("\n\n" + blk)
@@ -264,10 +283,10 @@ def paginate_compactor_slices(
 
         used_tok = (
             header_tok
-            + _aux_block_tokens(lbls, "\n## Channel labels\n")
-            + _aux_block_tokens(glbs, "\n## Global channel lines\n")
-            + _aux_block_tokens(cnfs, "\n## Open conflicts\n")
-            + _aux_block_tokens(sigs, "\n## Maintenance signals\n")
+            + _aux_block_tokens(lbls, _LABELS)
+            + _aux_block_tokens(glbs, _GLOBAL_LINES)
+            + _aux_block_tokens(cnfs, _CONFLICTS)
+            + _aux_block_tokens(sigs, _SIGNALS)
         )
         rem = max_section_tok - used_tok
 
@@ -277,12 +296,12 @@ def paginate_compactor_slices(
         ex_ids: list[str] = []
 
         if prim_idx < len(filtered_primary):
-            hdr_p = _est_tokens("\n\n## Items on this page\n")
+            hdr_p = _est_tokens("\n" + _ITEMS)
             p_rem = rem - hdr_p
             if extra_idx < len(extra_items) and p_rem > 0:
                 extra_reserve = min(
                     p_rem // 3,
-                    _est_tokens("\n\n## Additional context\n")
+                    _est_tokens("\n" + _EXTRA)
                     + _est_tokens("\n\n" + extra_items[extra_idx][1]),
                 )
                 p_budget = max(0, p_rem - extra_reserve)
@@ -305,7 +324,7 @@ def paginate_compactor_slices(
                 rem -= hdr_p + p_used
 
         if extra_idx < len(extra_items):
-            hdr_e = _est_tokens("\n\n## Additional context\n")
+            hdr_e = _est_tokens("\n" + _EXTRA)
             e_budget = max(0, rem - hdr_e)
             e_used = 0
             while extra_idx < len(extra_items):
@@ -392,36 +411,52 @@ def build_channel_signal_lines(
 ) -> list[str]:
     """Build deterministic code-computed maintenance signal lines for one channel."""
     span_note = (
-        f"- telemetry_span_days={telemetry_span_days}"
+        render("memory/slice#span", telemetry_span_days=telemetry_span_days)
         if telemetry_span_days >= 14
-        else f"- telemetry_span_days={telemetry_span_days} (zero_read_items gated until >= 14d)"
+        else render("memory/slice#short_span", telemetry_span_days=telemetry_span_days)
     )
     lines = [
         (
-            f"- target_channel={slug} members={member_count} "
-            f"soft_band={policy.drawer_soft_min}..{policy.drawer_soft_max}"
+            render(
+                "memory/slice#target",
+                slug=slug,
+                count=member_count,
+                minimum=policy.drawer_soft_min,
+                maximum=policy.drawer_soft_max,
+            )
         ),
-        f"- 14d_undelivered_read_misses={miss_count_14d}",
+        render("memory/slice#misses", count=miss_count_14d),
         span_note,
     ]
     if small_streak > 0:
         lines.append(
-            f"- small_channel_streak={small_streak} "
-            f"(below drawer_soft_min={policy.drawer_soft_min}; consider merging if >= 2)"
+            render(
+                "memory/slice#small",
+                streak=small_streak,
+                minimum=policy.drawer_soft_min,
+            )
         )
     if is_channel_oversized(member_count, policy.drawer_soft_max):
         lines.append(
-            f"- oversized_alert: {member_count} > {policy.drawer_soft_max} "
-            "(prune obsolete/no_longer_useful/duplicates first, then split by co-usage if still oversized)"
+            render(
+                "memory/slice#large", count=member_count, maximum=policy.drawer_soft_max
+            )
         )
     if zero_read_ids:
         lines.append(
-            f"- zero_read_items ({len(zero_read_ids)}): {', '.join(zero_read_ids)}"
+            render(
+                "memory/slice#unread",
+                count=len(zero_read_ids),
+                items=", ".join(zero_read_ids),
+            )
         )
     if rediscovery_ids:
         lines.append(
-            f"- recent_rediscovery_merges ({len(rediscovery_ids)}): "
-            f"{', '.join(rediscovery_ids)}"
+            render(
+                "memory/slice#rediscovered",
+                count=len(rediscovery_ids),
+                items=", ".join(rediscovery_ids),
+            )
         )
     return lines
 

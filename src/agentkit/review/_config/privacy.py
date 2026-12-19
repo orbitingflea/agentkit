@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from agentkit._markdown import render
 from agentkit.review import ConfigError, ConfigFileDigest, SeatProfile
 from agentkit.review._config.project import (
     BUILTIN_PRIVACY_COMMAND,
@@ -38,14 +39,8 @@ DEFAULT_GIT_GATED_HOSTS: tuple[str, ...] = ("github.com",)
 PrivacyMode = Literal["sandbox", "inline"]
 _HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
-_BUILTIN_PRIVACY_QUESTION = (
-    "Does this input expose secrets, credentials, personal paths, "
-    "or private information?"
-)
-_BUILTIN_PRIVACY_TEXT = (
-    "Flag any exposed secret, credential, private personal information, "
-    "local machine path, internal hostname or URL, or confidential internal detail."
-)
+_BUILTIN_PRIVACY_QUESTION = render("review/privacy_rules#question")
+_BUILTIN_PRIVACY_TEXT = render("review/privacy_rules#rules")
 
 
 @dataclass(frozen=True, slots=True)

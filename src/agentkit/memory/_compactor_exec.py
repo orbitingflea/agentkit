@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import (
     AgentKitMemoryError,
     ConflictError,
@@ -116,9 +117,7 @@ def verify_requested_sources(
         if pool is Pool.SYNCED:
             try:
                 if pool_for_item_id(tid) is Pool.LOCAL:
-                    lines.append(
-                        f"- {tid}: [blocked: H5 synced compactor cannot inspect local items]"
-                    )
+                    lines.append(render("memory/wake#blocked", id=tid))
                     unverified_count += 1
                     continue
             except ValidationError:
@@ -134,22 +133,28 @@ def verify_requested_sources(
                 state_dir=state_dir,
             )
         except AgentKitMemoryError as exc:
-            lines.append(f"- {tid}: [unverified: {exc}]")
+            lines.append(render("memory/wake#unverified", id=tid, error=exc))
             unverified_count += 1
             continue
         if not any(r.verified for r in results):
             reasons = ", ".join(r.reason or "unverified" for r in results) or "none"
-            lines.append(f"- {tid}: [unverified: {reasons}]")
+            lines.append(render("memory/wake#unverified", id=tid, error=reasons))
             unverified_count += 1
             continue
         for r in results:
             if r.verified:
                 lines.append(
-                    f"- {tid} ({r.ref}) [verified, receipt issued]:\n"
-                    f"{_scrub_secret_text(r.excerpt, secrets)}"
+                    render(
+                        "memory/wake#verified",
+                        id=tid,
+                        ref=r.ref,
+                        excerpt=_scrub_secret_text(r.excerpt, secrets),
+                    )
                 )
             else:
-                lines.append(f"- {tid} ({r.ref}) [unverified: {r.reason}]")
+                lines.append(
+                    render("memory/wake#unchecked", id=tid, ref=r.ref, reason=r.reason)
+                )
     return "\n".join(lines), unverified_count
 
 
@@ -271,10 +276,7 @@ def run_verified_compactor_turn(
                 )
                 ts.feedback_error = ""
                 continue
-            msg = (
-                "verify_sources round limit reached; return final JSON without "
-                "another `verify_sources` request"
-            )
+            msg = render("memory/feedback#limit")
             if not ts.correction_used:
                 ts.correction_used = True
                 ts.feedback_error = msg
@@ -407,10 +409,7 @@ def execute_slice_commit(
             except GateError as exc:
                 if not turn_state.correction_used:
                     turn_state.correction_used = True
-                    turn_state.feedback_error = (
-                        f"{exc}. Request `verify_sources` for both sides, or keep both "
-                        "unmodified in `conflicts.json` (Path A) if a source is unverifiable."
-                    )
+                    turn_state.feedback_error = render("memory/wake#gate", error=exc)
                     continue
                 return SliceCommitResult(
                     ok=False,

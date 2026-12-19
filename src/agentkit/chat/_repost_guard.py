@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 
+from agentkit._markdown import render
 from agentkit.chat._types import Message
 
 _MENTION_RE = re.compile(r"<@!?\d+>|@_?\*\*[^*\r\n]+\*\*")
@@ -72,19 +73,8 @@ def format_repost_error(
     pct = round(similarity * 100)
     thread_flag = f" --thread {thread_id}" if thread_id is not None else ""
     if is_latest:
-        return (
-            f"post rejected: new message heavily overlaps your latest message "
-            f"({msg_id}, {pct}% match). Edit it in place with "
-            f"`edit --last{thread_flag} - <<'MSG'` (or "
-            f"`edit{thread_flag} {msg_id} - <<'MSG'`) instead of reposting, "
-            "or pass `--force-no-edit` if a separate message is needed."
-        )
-    return (
-        f"post rejected: new message heavily overlaps your recent message "
-        f"({msg_id}, {pct}% match). Edit it in place with "
-        f"`edit{thread_flag} {msg_id} - <<'MSG'` instead of reposting, "
-        "or pass `--force-no-edit` if a separate message is needed."
-    )
+        return render("chat/repost#latest", id=msg_id, percent=pct, flag=thread_flag)
+    return render("chat/repost#recent", id=msg_id, percent=pct, flag=thread_flag)
 
 
 def select_last_agent_record(

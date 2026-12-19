@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentkit._markdown import render
 from agentkit.memory import (
     DEFAULT_DRAWER_SOFT_MAX,
     DEFAULT_DRAWER_SOFT_MIN,
@@ -38,7 +39,7 @@ from agentkit.memory._config import default_transcript_roots
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
 
-_NO_STORE_MESSAGE = "pass `--synced` / `--local` or configure `[paths].synced` / `[paths].local` in host.toml"
+_NO_STORE_MESSAGE = render("memory/cli#paths")
 
 
 def _parse_pool_filters(raw_pools: Sequence[str]) -> tuple[Pool, ...]:

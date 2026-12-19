@@ -1,0 +1,5 @@
+- `not_real`: the reported problem does not exist, no legitimate use triggers it, or the rules do not forbid or advise against it. A true claim that code can be simplified is a `nit`, not `not_real`.
+- `pre_existing`: the reported problem is real, and the input includes a base that shows the problem was already present before the change. When those conditions hold, choose `pre_existing` over `nit` and `important`, whatever the severity.
+- `nit`: the reported problem is real and does not qualify as `important`, including a problem that only a rare or extreme legitimate case triggers with harm that can be undone. A true claim that code can be simplified is also a `nit`, even when no use triggers a problem and no rule forbids the current code.
+- `important`: normal use triggers the reported problem, or a rare or extreme legitimate case triggers it with severe harm that cannot be undone, such as corrupted data, leaked private information, or deleted records.
+- `unsure`: you cannot judge the finding, so you cannot choose one of the other verdicts. Choose `unsure` to abstain from the vote.

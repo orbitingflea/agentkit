@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
+from agentkit._markdown import render
 from agentkit.agent import AllowlistTools, SecretScrubber, check_input_limit
 from agentkit.review import (
     ATTACHMENTS_ROOT,
@@ -48,15 +49,14 @@ def _utf8_len(text: str) -> int:
 
 
 def _inline_static_header(spec: ClassifierSpec) -> str:
-    choices_txt = "\n".join(f"- `{c.name}`: {c.meaning}" for c in spec.choices)
+    choices_txt = "\n".join(
+        render("review/change#choice", name=c.name, meaning=c.meaning)
+        for c in spec.choices
+    )
     parts = [spec.question]
     if spec.rules_text:
-        parts.append(f"## Rules\n\n{spec.rules_text}")
-    parts.append(
-        f"## Allowed choices\n\n{choices_txt}\n\n"
-        "## Reply format (JSON only)\n\n"
-        'Return one JSON object: {"choice": "<name>", "reason": "..."}'
-    )
+        parts.append(render("review/change#rules", text=spec.rules_text))
+    parts.append(render("review/change#choices", entries=choices_txt))
     return "\n\n".join(parts)
 
 
@@ -64,35 +64,45 @@ def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
     sections: list[str] = []
     if ws.loader == "git":
         commit_body = (
-            "\n".join(f"- {c}" for c in ws.commits) if ws.commits else "(none)"
+            "\n".join(render("review/change#bullet", value=c) for c in ws.commits)
+            if ws.commits
+            else "(none)"
         )
-        sections.append(f"### Commits, oldest first\n\n```text\n{commit_body}\n```")
+        sections.append(render("review/privacy#commits", body=commit_body))
         path_body = (
-            "\n".join(f"- {json.dumps(p)}" for p in ws.changed_paths)
+            "\n".join(
+                render("review/change#bullet", value=json.dumps(p))
+                for p in ws.changed_paths
+            )
             if ws.changed_paths
             else "(none)"
         )
-        sections.append(f"### Changed files\n\n```text\n{path_body}\n```")
+        sections.append(render("review/privacy#paths", body=path_body))
         added_diff = (
             extract_added_diff(ws.diff_bytes.decode("utf-8", "replace"))
             if ws.diff_bytes
             else ""
         )
         diff_body = added_diff if added_diff else "(no added lines)"
-        sections.append(f"### Added diff lines\n\n```diff\n{diff_body}\n```")
+        sections.append(render("review/privacy#diff", body=diff_body))
     else:
         path_body = (
-            "\n".join(f"- {json.dumps(p)}" for p in ws.changed_paths)
+            "\n".join(
+                render("review/change#bullet", value=json.dumps(p))
+                for p in ws.changed_paths
+            )
             if ws.changed_paths
             else "(none)"
         )
-        sections.append(f"### Files\n\n```text\n{path_body}\n```")
+        sections.append(render("review/privacy#files", body=path_body))
         file_texts = iter_path_texts(ws.mounts[CODE_MOUNT])
         if not file_texts:
-            sections.append("### File contents\n\n(empty)")
+            sections.append(render("review/privacy#empty"))
         else:
             for rel, content in file_texts:
-                sections.append(f"#### {rel}\n\n```\n{content}\n```")
+                sections.append(
+                    render("review/privacy#content", label=rel, content=content)
+                )
 
     for att_name in sorted(ws.inspected_attachments):
         mount = ws.attachments.get(att_name)
@@ -101,7 +111,9 @@ def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
         for label, content in iter_path_texts(
             ws.mounts[mount], prefix=f"{ATTACHMENTS_ROOT}/{att_name}"
         ):
-            sections.append(f"#### {label}\n\n```\n{content}\n```")
+            sections.append(
+                render("review/privacy#content", label=label, content=content)
+            )
 
     ref_atts = [
         (name, ws.attachments[name])
@@ -110,11 +122,18 @@ def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
     ]
     if ref_atts:
         ref_lines = [
-            "### Reference attachments",
+            render("review/change#reference"),
             "",
-            "Context only. Do not check these paths against Rules unless Rules ask to check them.",
+            render("review/change#reference_note"),
             "",
-            *(f"- {json.dumps(n)}: {json.dumps(str(mp))}" for n, mp in ref_atts),
+            *(
+                render(
+                    "review/change#attachment",
+                    filename=json.dumps(n),
+                    path=json.dumps(str(mp)),
+                )
+                for n, mp in ref_atts
+            ),
         ]
         sections.append("\n".join(ref_lines))
     return sections
@@ -132,16 +151,17 @@ def build_inline_privacy_prompt(
     if repo_slug is not None:
         _, _, repo_name = repo_slug.partition("/")
         repo_block = (
-            "### Target repository\n\n"
-            f"- Repository: `{repo_slug}`\n"
-            f"- Name: `{repo_name}`\n\n"
+            render("review/change#repository", slug=repo_slug, name=repo_name) + "\n\n"
         )
-    footer = (
-        "## Reply format (JSON only)\n\n"
-        'Return one JSON object: {"choice": "<name>", "reason": "..."}'
-    )
+    footer = render("review/privacy#footer")
     body = "\n\n".join(_build_change_sections(ws)) or "(empty)"
-    return f"{header}\n\n{repo_block}## The change\n\n{body}\n\n{footer}"
+    return render(
+        "review/privacy#prompt",
+        header=header,
+        repository=repo_block,
+        body=body,
+        footer=footer,
+    )
 
 
 def _fits_inline_window(

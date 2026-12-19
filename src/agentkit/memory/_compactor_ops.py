@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import Item, Pool, ValidationError
 from agentkit.memory._compactor_plan import (
     CompiledCompactorPlan,
@@ -42,10 +43,7 @@ def validate_triage_reply(parsed: dict[str, Any]) -> str | None:
         parsed.get(k) is not None
         for k in ("operations", "channel_assignments", "discard_ids", "new_channels")
     ):
-        return (
-            "triage reply must include `channel_assignments`, `discard_ids`, "
-            "`new_channels`, or `operations`"
-        )
+        return render("memory/feedback#triage")
     for nc in parsed.get("new_channels") or ():
         if not isinstance(nc, Mapping):
             return "new_channels entries must be JSON objects"
@@ -54,7 +52,7 @@ def validate_triage_reply(parsed: dict[str, Any]) -> str | None:
             return "new_channels entry must include a non-empty string slug"
         slug = raw_slug.strip()
         if slug == "cold":
-            return "new_channels: `cold` archive drawer is forbidden"
+            return render("memory/feedback#cold")
         try:
             validate_channel_slug(slug)
         except ValidationError as exc:

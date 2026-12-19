@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from agentkit._markdown import render
 from agentkit.memory import (
     DEFAULT_DRAWER_SOFT_MAX,
     DEFAULT_DRAWER_SOFT_MIN,
@@ -489,74 +490,83 @@ def generate_dry_run_report(
 
 def format_report_markdown(report: DryRunReport) -> str:
     """Format Human Checkpoint 2 dry-run report as Markdown."""
-    bl = report.before_lengths
-    al = report.after_lengths
-    lines = [
-        "# v2-to-v3 Dry-Run Rebuild Report (Human Checkpoint 2)",
-        "",
-        f"- Generated at: `{report.generated_at}`",
-        f"- Ready for cutover: `{'yes' if report.ready_for_cutover else 'no'}`",
-        f"- Refs rewritten: `{'yes' if report.refs_rewritten else 'no'}`",
-        f"- In-flight batch: `{'yes' if report.has_in_flight_batch else 'no'}`",
-        f"- Lint issues: `{len(report.lint_report.issues)}`",
-        f"- Missing dispositions: `{len(report.missing_dispositions)}`",
-        f"- Unresolved dispositions: `{len(report.unresolved_dispositions)}`",
-        f"- Ref overflow items: `{len(report.ref_overflow_items)}`",
-        "",
-        "## Counts & Dispositions",
-        (
-            f"- Legacy items: total={report.legacy_counts.get('total', 0)} "
-            f"(synced={report.legacy_counts.get('synced', 0)}, "
-            f"local={report.legacy_counts.get('local', 0)})"
+    header = render(
+        "memory/rebuild_report#header",
+        generated_at=report.generated_at,
+        ready="yes" if report.ready_for_cutover else "no",
+        rewritten="yes" if report.refs_rewritten else "no",
+        in_flight="yes" if report.has_in_flight_batch else "no",
+        lint=len(report.lint_report.issues),
+        missing=len(report.missing_dispositions),
+        unresolved=len(report.unresolved_dispositions),
+        overflow=len(report.ref_overflow_items),
+        legacy_total=report.legacy_counts.get("total", 0),
+        legacy_synced=report.legacy_counts.get("synced", 0),
+        legacy_local=report.legacy_counts.get("local", 0),
+        total=report.v3_counts.get("total", 0),
+        synced=report.v3_counts.get("synced", 0),
+        local=report.v3_counts.get("local", 0),
+        buffer=report.buffer_count,
+        dispositions=dict(report.dispositions_summary),
+        anchored=report.anchored_sources,
+        legacy=report.legacy_sources,
+        verified=report.verified_as_of_items,
+        before=render(
+            "memory/rebuild_report#lengths", **report.before_lengths.to_dict()
         ),
-        (
-            f"- v3 items: total={report.v3_counts.get('total', 0)} "
-            f"(synced={report.v3_counts.get('synced', 0)}, "
-            f"local={report.v3_counts.get('local', 0)}, buffer={report.buffer_count})"
-        ),
-        f"- Dispositions: `{dict(report.dispositions_summary)}`",
-        (
-            f"- Sources: anchored={report.anchored_sources}, "
-            f"legacy={report.legacy_sources}, verified_as_of={report.verified_as_of_items}"
-        ),
-        "",
-        "## Body Length Quantiles (chars)",
-        (
-            f"- Before (v2): count={bl.count}, min={bl.min}, p10={bl.p10}, "
-            f"p50={bl.p50}, p90={bl.p90}, p95={bl.p95}, max={bl.max}"
-        ),
-        (
-            f"- After (v3): count={al.count}, min={al.min}, p10={al.p10}, "
-            f"p50={al.p50}, p90={al.p90}, p95={al.p95}, max={al.max}"
-        ),
-        "",
-        "## Channels",
-    ]
+        after=render("memory/rebuild_report#lengths", **report.after_lengths.to_dict()),
+    )
+    lines = [header]
     for row in report.channels:
         lines.append(
-            f"- `{row.slug}` ({row.scan}): total={row.total} "
-            f"(synced={row.synced_count}, local={row.local_count}) [{row.status}]"
+            render(
+                "memory/rebuild_report#channel",
+                slug=row.slug,
+                scan=row.scan,
+                total=row.total,
+                synced=row.synced_count,
+                local=row.local_count,
+                status=row.status,
+            )
         )
     lines.extend(
         [
             "",
-            f"## Random Side-by-Side Sample ({report.sample_size} items, seed={report.seed})",
+            render(
+                "memory/rebuild_report#samples",
+                size=report.sample_size,
+                seed=report.seed,
+            ),
         ]
     )
     for idx, sample in enumerate(report.samples, start=1):
         lines.append(
-            f"### {idx}. `{sample.legacy_id}` ({sample.pool}, {sample.old_body_len} chars) -> `{sample.action}`"
+            render(
+                "memory/rebuild_report#sample",
+                index=idx,
+                legacy_id=sample.legacy_id,
+                pool=sample.pool,
+                length=sample.old_body_len,
+                action=sample.action,
+                summary=sample.old_summary,
+                excerpt=sample.old_body_excerpt,
+            )
         )
-        lines.append(f"- Old summary: {sample.old_summary}")
-        lines.append(f"- Old excerpt: {sample.old_body_excerpt}")
         if sample.action == "dropped":
-            lines.append(f"- Drop reason: {sample.drop_reason}")
+            lines.append(
+                render("memory/rebuild_report#dropped", reason=sample.drop_reason)
+            )
         else:
-            for item_d in sample.new_items:
-                chs = ", ".join(item_d["channels"])
+            for item in sample.new_items:
                 lines.append(
-                    f"- New `{item_d['id']}` ({item_d['body_len']} chars, channels=[{chs}], "
-                    f"as_of={item_d['as_of']}): {item_d['summary']}"
+                    render(
+                        "memory/rebuild_report#item",
+                        id=item["id"],
+                        body_len=item["body_len"],
+                        channels=", ".join(item["channels"]),
+                        as_of=item["as_of"],
+                        summary=item["summary"],
+                    )
                 )
     return "\n".join(lines) + "\n"
 

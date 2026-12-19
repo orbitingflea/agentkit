@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import (
     ConflictError,
     HostConfig,
@@ -139,15 +140,12 @@ def run_buffer_wake(
         if rec.id_a in buf_set or rec.id_b in buf_set
     ]
     triage_slices = paginate_compactor_slices(
-        wake_header=(
-            f"Wake: L0 buffer triage ({unit.reason}) — map buffered items to target "
-            "channels (`channel_assignments`), or return direct `operations`"
-        ),
+        wake_header=(render("memory/wake#triage", reason=unit.reason)),
         guide_tokens=guide_tok,
         channel_labels=labels,
         global_lines=global_lines,
         conflict_lines=conflict_lines,
-        signal_lines=[f"- buffered_batch_count={len(target_buf_ids)}"],
+        signal_lines=[render("memory/wake#buffer", count=len(target_buf_ids))],
         primary_items=buf_cards,
         max_input_tokens=max_input_tokens,
     )
@@ -362,8 +360,12 @@ def run_buffer_wake(
                 page_snap,
                 slug=target_slug,
                 wake_header=(
-                    f"Wake: L0 buffer absorption into `{target_slug}` "
-                    f"({len(page_bids)} buffered card(s); {unit.reason})"
+                    render(
+                        "memory/wake#absorb",
+                        channel=target_slug,
+                        count=len(page_bids),
+                        reason=unit.reason,
+                    )
                 ),
                 guide_tokens=guide_tok,
                 state=state,

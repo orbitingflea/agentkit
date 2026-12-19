@@ -10,6 +10,7 @@ from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.agent._agy_home import (
     acquire_agy_session_dir,
     agy_allowlist_base,
@@ -29,9 +30,6 @@ _CODEX_ALWAYS_DISABLED = (
 )
 _CODEX_NO_BUILTIN_DISABLED = ("shell_tool", "view_image")
 _AGY_AGENT_NAME = "agentkit_allowlist"
-_AGY_AGENT_BODY = (
-    "Follow the user prompt using only the tools provided in this session.\n"
-)
 
 
 def toml_str(value: str) -> str:
@@ -109,17 +107,9 @@ def _agy_mcp_payload(
 
 
 def _agy_agent_markdown(allow_readonly_builtins: bool) -> str:
-    tools_yaml = "tools:\n  - read_file\n" if allow_readonly_builtins else "tools: []\n"
-    return (
-        "---\n"
-        f"name: {_AGY_AGENT_NAME}\n"
-        "description: Allowlist-restricted agent\n"
-        f"{tools_yaml}"
-        "mainAgent: true\n"
-        "subagent: false\n"
-        "---\n"
-        f"{_AGY_AGENT_BODY}"
-    )
+    section = "readonly" if allow_readonly_builtins else "empty"
+    tools = render(f"agent/allowlist#{section}")
+    return render("agent/allowlist", name=_AGY_AGENT_NAME, tools=tools) + "\n"
 
 
 def _agy_settings_payload(

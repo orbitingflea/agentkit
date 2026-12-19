@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit._markdown import render
 from agentkit.memory import CatalogEntry
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import MergedChannel
@@ -17,35 +18,8 @@ _MAX_PROMPTS_CHARS = 4000
 _MAX_INBOX_CHARS = 8500
 _OVERFLOW_FOOTER_RESERVE = 120
 
-_PREAMBLE_HEADER = (
-    "You select relevant memory catalog IDs for a coding-agent session.\n"
-    "Review the catalog below and pick every ID that could help with the session's\n"
-    "workspace, repository, user request, tools, or errors.\n"
-    "Prefer broad recall over missing a relevant rule or fact.\n"
-    'Reply with JSON only: {"picks": [["s-...", 3], ["l-...", 2]]} '
-    '(grades 1-3; or {"picks": []} if none apply).\n'
-    "\n"
-    "Catalog:"
-)
-
-_ROOT_SYSTEM_HEADER = (
-    "Route a coding-agent turn to 0-2 relevant `channels` below and score relevant L0 buffer items\n"
-    "as `[id, grade]` (3=required, 2=relevant, 1=background; prefer broad recall).\n"
-    'Reply JSON only: {"channels": ["slug1", "slug2"], "picks": [["s-...", 3]]}.\n'
-    "\n"
-    "Matched channels:"
-)
-
-_CHANNEL_SYSTEM_TEMPLATE = (
-    "You select relevant memory items from channel `{slug}` ({label}) for a coding-agent turn.\n"
-    "Pick every item ID below that could help with the workspace, repository, user prompt,\n"
-    "tools, or errors. Score each pick `[id, grade]` where grade 3 = directly required,\n"
-    "2 = strongly relevant, 1 = useful background. Prefer broad recall over missing a rule.\n"
-    'Reply with JSON only: {{"picks": [["s-...", 3], ["l-...", 2]]}} '
-    '(or {{"picks": []}} if none apply).\n'
-    "\n"
-    "Channel `{slug}` items:"
-)
+_PREAMBLE_HEADER = render("memory/selector#preamble")
+_ROOT_SYSTEM_HEADER = render("memory/selector#root")
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,18 +60,27 @@ def format_catalog_line(
     summary: str,
     *,
     is_buffer: bool = False,
-    prefix: str = "- ",
+    prefix: str = render("memory/selector#bullet", text=""),
 ) -> str:
     """Render one canonical v3 catalog/delivery item line."""
     date_tag = f"new {as_of}" if is_buffer else as_of
-    return f"{prefix}{item_id} [{date_tag}]: {keywords} | {summary}"
+    return render(
+        "memory/selector#catalog",
+        prefix=prefix,
+        id=item_id,
+        date=date_tag,
+        keywords=keywords,
+        summary=summary,
+    )
 
 
 def format_catalog_system(entries: Sequence[CatalogEntry]) -> str:
     """Format full sorted catalog for single-turn `preamble()` fallback."""
     lines = [_PREAMBLE_HEADER]
     for entry in sorted(entries, key=lambda e: item_sort_key(e.id)):
-        lines.append(f"- {entry.id}: {entry.catalog_line}")
+        lines.append(
+            render("memory/selector#entry", id=entry.id, line=entry.catalog_line)
+        )
     return "\n".join(lines)
 
 
@@ -109,13 +92,13 @@ def format_turn_context(
 ) -> str:
     """Format stateless turn context with zero `already_injected` list."""
     sections = [
-        f"Workspace cwd: {cwd or '(unknown)'}",
-        f"Git repo: {repo or '(none)'}",
+        render("memory/selector#workspace", cwd=cwd or "(unknown)"),
+        render("memory/selector#repository", repo=repo or "(none)"),
     ]
     if prompts_text:
-        sections.append(f"\nUser prompt(s):\n{prompts_text}")
+        sections.append("\n" + render("memory/selector#requests", text=prompts_text))
     if delta_text:
-        sections.append(f"\nRecent session activity:\n{delta_text}")
+        sections.append("\n" + render("memory/selector#activity", text=delta_text))
     return "\n".join(sections)
 
 
@@ -127,7 +110,7 @@ def format_turn_prompt(
 ) -> str:
     """Format user prompt for `global`, matched channels, or single-turn fallback."""
     base = format_turn_context(cwd, repo, prompts_text, delta_text)
-    return base + '\n\nReply with JSON only: {"picks": [["<id>", <1-3>], ...]}.'
+    return base + "\n\n" + render("memory/selector#reply")
 
 
 def _truncate_to_tokens(
@@ -196,11 +179,8 @@ def paginate_root_requests(
     if not matched_channels and not buffer_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    footer = (
-        '\n\nReply with JSON only: {"channels": ["slug1", "slug2"], '
-        '"picks": [["<id>", <1-3>], ...]}.'
-    )
-    buf_hdr = "\n\nNewly buffered items (L0):\n"
+    footer = "\n\n" + render("memory/selector#router_reply")
+    buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
     none_tok = _est_tokens("\n(none on this page)")
     static_tok = (
         _est_tokens(_ROOT_SYSTEM_HEADER)
@@ -227,7 +207,7 @@ def paginate_root_requests(
         return []
 
     label_entries: list[tuple[str | None, str]] = [
-        (None, f"- {ch.slug}: {ch.label}")
+        (None, render("memory/selector#label", slug=ch.slug, label=ch.label))
         for ch in sorted(matched_channels, key=lambda c: c.slug)
     ]
     buf_entries: list[tuple[str | None, str]] = [(iid, ln) for iid, ln in buffer_items]
@@ -305,8 +285,8 @@ def paginate_channel_requests(
     if not channel_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    header = _CHANNEL_SYSTEM_TEMPLATE.format(slug=slug, label=label)
-    footer = '\n\nReply with JSON only: {"picks": [["<id>", <1-3>], ...]}.'
+    header = render("memory/selector#channel", slug=slug, label=label)
+    footer = "\n\n" + render("memory/selector#reply")
     static_tok = _est_tokens(header) + _est_tokens(footer) + 4
     if static_tok >= budget:
         return []
@@ -338,7 +318,8 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
             parts.append(raw.strip())
     if not parts:
         return ""
-    combined = "\n---\n".join(parts)
+    separator = "\n" + render("memory/selector#separator") + "\n"
+    combined = separator.join(parts)
     if len(combined) <= _MAX_PROMPTS_CHARS:
         return combined
     return combined[-_MAX_PROMPTS_CHARS:]
@@ -350,11 +331,8 @@ def delivery_header(
     """Format the top header line of a selector inbox delivery."""
     read_cmd = format_read_cmd(session, host_config=host_config)
     if is_first:
-        return (
-            f"[agentkit-memory] Relevant memory catalog "
-            f"(session `{session}`; read via `{read_cmd}`):"
-        )
-    return f"[agentkit-memory] Additional memory items (read via `{read_cmd}`):"
+        return render("memory/selector#session", session=session, command=read_cmd)
+    return render("memory/selector#additional", command=read_cmd)
 
 
 def format_overflow_footer(

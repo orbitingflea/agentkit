@@ -1,0 +1,1 @@
+../../src/agentkit/templates/memory/read_only.md

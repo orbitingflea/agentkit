@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import Mapping
 
+from agentkit._markdown import render
 from agentkit.agent import SecretScrubber
 from agentkit.review import (
     AttachmentInput,
@@ -26,11 +27,7 @@ from agentkit.review._workflow.seats import Ok, SeatRunner
 from agentkit.review._workspace import freeze_workspace, resolve_inputs
 
 # User-approved verbatim redaction prompt (do not alter or append extra rule prose).
-PRIVACY_REDACTION_PROMPT = (
-    "This review finding for the attached repository and diff was blocked by "
-    "the privacy policy (reason attached). Rewrite it to remove the private "
-    "details while keeping the technical issue."
-)
+PRIVACY_REDACTION_PROMPT = render("review/redact#instructions")
 
 
 def _parse_redacted_finding(raw: str, default_location: str) -> tuple[str, str]:
@@ -103,11 +100,7 @@ def redact_finding(
             [
                 PRIVACY_REDACTION_PROMPT,
                 _build_change_block(ws),
-                (
-                    "## Reply format (JSON only)\n\n"
-                    "Return a single JSON object:\n"
-                    '{"location": "<path>:<line>", "problem": "..."}'
-                ),
+                (render("review/redact#reply")),
             ]
         )
         reports = runner.ask_first(

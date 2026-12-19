@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 
+from agentkit._markdown import render
 from agentkit.chat._types import Channel, ListedThread, Message
 from agentkit.chat._validate import opt_bool, opt_str
 
@@ -158,7 +159,7 @@ def format_age(active_at: float, now: float) -> str:
 
 
 def _row_line(r: ListedThread, now: float | None) -> str:
-    parts = [f"- {_one_line(r.id)}"]
+    parts = [_one_line(r.id)]
     if now is not None and (age := format_age(r.active_at, now)):
         parts.append(age)
     if r.key and r.key != r.id:
@@ -172,7 +173,7 @@ def _row_line(r: ListedThread, now: float | None) -> str:
         t = t[: _MAX_TITLE_CHARS - 1] + "\u2026"
     if t and t != r.key and (now is None or t != r.id):
         parts.append(t)
-    return " ".join(parts)
+    return render("chat/prompts#listing", text=" ".join(parts))
 
 
 def render_list(
