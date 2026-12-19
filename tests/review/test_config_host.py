@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import default_ledger_path
 
+from agentkit.agent import default_ledger_path
 from agentkit.review import ConfigError, RefusalError
 from agentkit.review._config import (
     DEFAULT_REVIEW_RULE,
@@ -205,7 +205,9 @@ def test_tilde_home_relative_boundary_and_unreadable_rules(
     inner_repo = rel_parent / "repo"
     inner_repo.mkdir(parents=True)
     host_config_writer("parent_ctx/host.toml", retries=None)
-    (rel_parent / "agentkit.review.toml").write_text("[code_review]\n", encoding="utf-8")
+    (rel_parent / "agentkit.review.toml").write_text(
+        "[code_review]\n", encoding="utf-8"
+    )
     monkeypatch.chdir(inner_repo)
     check_boundaries(
         load_host_config(Path("../host.toml")),

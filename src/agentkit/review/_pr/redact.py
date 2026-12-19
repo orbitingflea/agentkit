@@ -7,7 +7,6 @@ import uuid
 from collections.abc import Mapping
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     AttachmentInput,
     GitTarget,

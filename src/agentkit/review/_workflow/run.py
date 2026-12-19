@@ -10,7 +10,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any, TypeAlias, TypeVar
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AttachmentInput,
@@ -50,7 +49,12 @@ from agentkit.review._config import (
 )
 from agentkit.review._git import is_ancestor, resolve_commit
 from agentkit.review._runner import initial_scrubber, preflight_runners
-from agentkit.review._store import RunRecord, now_utc_iso, read_latest_ok_review, save_run
+from agentkit.review._store import (
+    RunRecord,
+    now_utc_iso,
+    read_latest_ok_review,
+    save_run,
+)
 from agentkit.review._workflow.flows import _run_classify, _run_find_vote
 from agentkit.review._workflow.seats import SeatRunner
 from agentkit.review._workspace import (

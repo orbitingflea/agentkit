@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import read_call
 
+from agentkit.agent import read_call
 from agentkit.review import CODE_MOUNT, ConfigError, SeatRequest, SeatResult, review
 from agentkit.review._workspace import StageBusy
 

@@ -150,11 +150,19 @@ def test_topic_merge_uses_printable_tombstone_and_notifies_source_once(
             rt,
         ):
             m_src = srv.add_message(
-                10, "dup", "@**AgentKitChat Bot|5** src", sender_id=11, flags=["mentioned"]
+                10,
+                "dup",
+                "@**AgentKitChat Bot|5** src",
+                sender_id=11,
+                flags=["mentioned"],
             )
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             srv.add_message(
-                10, "main", "@**AgentKitChat Bot|5** main", sender_id=11, flags=["mentioned"]
+                10,
+                "main",
+                "@**AgentKitChat Bot|5** main",
+                sender_id=11,
+                flags=["mentioned"],
             )
             assert srv.wait_for(lambda: len(rt.calls) == 2)
 
@@ -233,7 +241,11 @@ def test_queue_expiry_gap_catchup_and_batch_vs_single_offline_rename(
         data_dir = tmp_path / "old"
         with _running(data_dir, srv_old, streams=[10]) as (core_old, _, _, rt_old):
             m_old = srv_old.add_message(
-                10, "legacy", "@**AgentKitChat Bot|5** hi", sender_id=11, flags=["mentioned"]
+                10,
+                "legacy",
+                "@**AgentKitChat Bot|5** hi",
+                sender_id=11,
+                flags=["mentioned"],
             )
             assert srv_old.wait_for(lambda: len(rt_old.calls) == 1)
             srv_old.expire_queues()
@@ -263,7 +275,11 @@ def test_empty_topic_split_stream_rename_and_batch_400_fallback(
         with _running(tmp_path, srv, streams=[10]) as (core, _, adapter, rt):
             # Empty topic normalizes to `general chat`.
             srv.add_message(
-                10, "", "@**AgentKitChat Bot|5** hello", sender_id=11, flags=["mentioned"]
+                10,
+                "",
+                "@**AgentKitChat Bot|5** hello",
+                sender_id=11,
+                flags=["mentioned"],
             )
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             assert core.find_thread_by_key("zulip-10", "general chat") is not None

@@ -21,7 +21,11 @@ from agentkit.chat._lifecycle import gated
 from agentkit.chat._prompts import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat._repost_guard import DuplicateRepostError
 from agentkit.chat._router_automaton import Row
-from agentkit.chat._router_engine import DeliveryEngine, post_check_anchor, post_cursor_pos
+from agentkit.chat._router_engine import (
+    DeliveryEngine,
+    post_check_anchor,
+    post_cursor_pos,
+)
 from agentkit.chat._session import SessionActions
 from agentkit.chat._validate import check_str, require_str
 

@@ -19,7 +19,7 @@ from agentkit.chat._names_ledger import Ledger, gather_tasks
 
 BELL = STATUS_PREFIXES["blocked"]
 DONE = STATUS_PREFIXES["done"]
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_second_process_lock_fails_with_clear_error(tmp_path: Path) -> None:

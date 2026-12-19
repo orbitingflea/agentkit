@@ -12,7 +12,6 @@ from types import MappingProxyType
 from typing import Any
 
 from agentkit.agent import default_ledger_path
-
 from agentkit.review import (
     BUILT_IN_RUNNERS,
     ConfigError,

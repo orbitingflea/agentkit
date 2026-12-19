@@ -281,7 +281,7 @@ def test_reply_hint_reaches_prepopulated_bound_thread_once(
     fake: FakeT3, tmp_path: Path
 ) -> None:
     hint = t3_reply_hint("/tmp/b.sock")
-    assert "agentkit-chat-t3 --socket /tmp/b.sock post --after <msg_id|none>" in hint
+    assert "agentkit chat t3 --socket /tmp/b.sock post --after <msg_id|none>" in hint
     runtime = make_t3_runtime(fake, system_prompt="SYS", reply_hint=hint)
     fake.threads["t3-x"] = {"id": "t3-x", "deletedAt": None, "archivedAt": None}
     fake.messages["t3-x"] = [{"id": "u0", "text": "earlier T3 work"}]

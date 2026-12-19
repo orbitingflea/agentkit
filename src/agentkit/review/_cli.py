@@ -1,4 +1,4 @@
-"""Command-line entry point for agentkit-review."""
+"""Command-line entry point for agentkit.review."""
 
 from __future__ import annotations
 
@@ -32,7 +32,10 @@ from agentkit.review._egress import (
     serve_privacy_proxy,
 )
 from agentkit.review._pr import PrReviewResult, serialize_pr_outcome
-from agentkit.review._workflow import BUILTIN_PRIVACY_RECHECK_COMMAND, _serialize_outcome
+from agentkit.review._workflow import (
+    BUILTIN_PRIVACY_RECHECK_COMMAND,
+    _serialize_outcome,
+)
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -70,7 +73,9 @@ def _add_attachment_flags(p: argparse.ArgumentParser) -> None:
 
 def _add_project_flags(p: argparse.ArgumentParser) -> None:
     proj = p.add_mutually_exclusive_group()
-    proj.add_argument("--project", metavar="FILE", help="host path to agentkit.review.toml")
+    proj.add_argument(
+        "--project", metavar="FILE", help="host path to agentkit.review.toml"
+    )
     proj.add_argument(
         "--project-git",
         nargs=2,
@@ -469,15 +474,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     return exit_code_for(result)
 
 
-def entrypoint() -> None:
+def entrypoint(argv: Sequence[str] | None = None) -> int:
     """Console script entry point with main-thread SIGTERM handling."""
 
     def _on_sigterm(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt()
 
-    with contextlib.suppress(ValueError):
-        signal.signal(signal.SIGTERM, _on_sigterm)
-    try:
-        raise SystemExit(main(sys.argv[1:]))
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None
+    with contextlib.ExitStack() as cleanup:
+        with contextlib.suppress(ValueError):
+            previous = signal.signal(signal.SIGTERM, _on_sigterm)
+            cleanup.callback(signal.signal, signal.SIGTERM, previous)
+        try:
+            return main(argv)
+        except KeyboardInterrupt:
+            return 130

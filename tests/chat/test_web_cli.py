@@ -267,7 +267,7 @@ def test_cli_requires_websockets_before_binding(
     monkeypatch.setattr(_web_cli, "WebServer", no_server)
     assert cli_entrypoint(["--config", str(_write_config(tmp_path))]) == 2
     err = capsys.readouterr().err
-    assert "agentkit-chat-web requires agentkit-chat[t3code] (websockets>=15)" in err
+    assert "agentkit chat web requires agentkit[t3code] (websockets>=15)" in err
     assert "listening" not in err
 
 
@@ -278,9 +278,7 @@ def test_cli_serves_until_sigterm(tmp_path: Path) -> None:
         "PYTHONPATH": SRC_DIR,
         "AGENTKIT_CHAT_WEB_TOKEN": "tok",
     }
-    code = (
-        "import sys; from agentkit.chat.web import cli_entrypoint; sys.exit(cli_entrypoint())"
-    )
+    code = "import sys; from agentkit.chat.web import cli_entrypoint; sys.exit(cli_entrypoint())"
     proc = subprocess.Popen(
         [sys.executable, "-c", code, "--config", str(config)],
         env=proc_env,
@@ -307,7 +305,7 @@ def test_cli_serves_until_sigterm(tmp_path: Path) -> None:
 
 
 def test_core_package_does_not_import_web() -> None:
-    code = "import sys, agentkit-chat; print('agentkit.chat.web' in sys.modules)"
+    code = "import sys, agentkit.chat; print('agentkit.chat.web' in sys.modules)"
     out = subprocess.run(
         [sys.executable, "-c", code],
         env={**os.environ, "PYTHONPATH": SRC_DIR},

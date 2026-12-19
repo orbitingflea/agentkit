@@ -1,4 +1,4 @@
-"""Optional Discord frontend adapter (`DiscordAdapter`) and `agentkit-chat-discord` runner."""
+"""Optional Discord frontend adapter (`DiscordAdapter`) and `agentkit chat discord` runner."""
 
 from __future__ import annotations
 
@@ -453,7 +453,7 @@ class DiscordAdapter:
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
-    """Run the `agentkit-chat-discord` bridge connecting Discord threads to T3 Code."""
+    """Run the `agentkit chat discord` bridge connecting Discord threads to T3 Code."""
     from agentkit.chat._discord_cli import run
 
     return run(argv)

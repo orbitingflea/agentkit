@@ -279,7 +279,12 @@ def _branch_target(
     repo, _ = probe
 
     def join(tree: str, left: str, right: str) -> str:
-        identity = ("-c", "user.name=agentkit-review", "-c", "user.email=agentkit-review@localhost")
+        identity = (
+            "-c",
+            "user.name=agentkit-review",
+            "-c",
+            "user.email=agentkit-review@localhost",
+        )
         commit = run_git(repo, *identity, "commit-tree", tree, "-p", left, "-p", right)
         return commit.stdout.decode("ascii").strip()
 

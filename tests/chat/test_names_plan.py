@@ -28,7 +28,7 @@ from agentkit.chat._names_model import (
 BELL = STATUS_PREFIXES["blocked"]
 RUN = STATUS_PREFIXES["in_progress"]
 DONE = STATUS_PREFIXES["done"]
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @asynccontextmanager
@@ -76,10 +76,10 @@ def test_limits_validates_reserve_type_and_negative_values() -> None:
 @pytest.mark.parametrize(
     "rel",
     [
-        "src/agentkit-chat/_names.py",
-        "src/agentkit-chat/_names_ledger.py",
-        "src/agentkit-chat/_names_model.py",
-        "src/agentkit-chat/_names_thread.py",
+        "src/agentkit/chat/_names.py",
+        "src/agentkit/chat/_names_ledger.py",
+        "src/agentkit/chat/_names_model.py",
+        "src/agentkit/chat/_names_thread.py",
     ],
 )
 def test_names_modules_import_nothing_from_discord(rel: str) -> None:

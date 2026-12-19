@@ -1,4 +1,4 @@
-"""Shared argument and value validators for agentkit-chat boundaries."""
+"""Shared argument and value validators for agentkit chat boundaries."""
 
 from __future__ import annotations
 

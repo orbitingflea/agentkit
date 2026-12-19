@@ -8,8 +8,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from agentkit.agent import SecretScrubber
 
+from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
 from agentkit.review._runner import BuiltinHarnessOptions, initial_scrubber
 from agentkit.review._store import SCHEMA_VERSION, RunRecord, read_run, save_run

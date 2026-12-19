@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import SecretScrubber
 
+from agentkit.agent import SecretScrubber
 from agentkit.review import (
     ConfigError,
     ConfigFileDigest,
@@ -23,7 +23,10 @@ from agentkit.review._config import (
     load_host_config,
     load_project_config,
 )
-from agentkit.review._config.privacy import _BUILTIN_PRIVACY_QUESTION, _BUILTIN_PRIVACY_TEXT
+from agentkit.review._config.privacy import (
+    _BUILTIN_PRIVACY_QUESTION,
+    _BUILTIN_PRIVACY_TEXT,
+)
 from agentkit.review._git import infer_github_repo_slug, parse_repo_slug
 from agentkit.review._store import (
     SCHEMA_VERSION,

@@ -1,4 +1,4 @@
-"""Portable POSIX sh thin git wrapper delegating git push to agentkit-review git-push-gate."""
+"""Portable POSIX sh thin git wrapper delegating git push to agentkit review git-push-gate."""
 
 from __future__ import annotations
 
@@ -84,11 +84,11 @@ REAL_GIT=$(_find_real_git) || {
 
 SUBCMD=$(_find_subcmd "$@")
 if [ "$SUBCMD" = "push" ]; then
-  if ! command -v __AGENTKIT_REVIEW_BIN__ >/dev/null 2>&1; then
-    printf 'error: git push blocked: agentkit review binary not found in PATH\\n' >&2
+  if ! command -v __AGENTKIT_BIN__ >/dev/null 2>&1; then
+    printf 'error: git push blocked: agentkit binary not found in PATH\\n' >&2
     exit 1
   fi
-  exec __AGENTKIT_REVIEW_BIN__ git-push-gate__HOST_ARG__ --real-git "$REAL_GIT" --exec -- "$@"
+  exec __AGENTKIT_BIN__ review git-push-gate__HOST_ARG__ --real-git "$REAL_GIT" --exec -- "$@"
 fi
 
 exec "$REAL_GIT" "$@"
@@ -98,20 +98,20 @@ exec "$REAL_GIT" "$@"
 def render_git_wrapper(
     *,
     host_config: Path | None = None,
-    agentkit_review_bin: str = "agentkit-review",
+    agentkit_bin: str = "agentkit",
 ) -> str:
     """Render the portable POSIX sh thin git wrapper script."""
     resolved_host = None if host_config is None else host_config.expanduser().resolve()
     resolved_bin = (
-        str(Path(agentkit_review_bin).expanduser().resolve())
-        if "/" in agentkit_review_bin
-        else agentkit_review_bin
+        str(Path(agentkit_bin).expanduser().resolve())
+        if "/" in agentkit_bin
+        else agentkit_bin
     )
     host_arg = (
         "" if resolved_host is None else f" --host {shlex.quote(str(resolved_host))}"
     )
     return _WRAPPER_TEMPLATE.replace(
-        "__AGENTKIT_REVIEW_BIN__", shlex.quote(resolved_bin)
+        "__AGENTKIT_BIN__", shlex.quote(resolved_bin)
     ).replace("__HOST_ARG__", host_arg)
 
 

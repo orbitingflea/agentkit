@@ -1,4 +1,4 @@
-"""Module entrypoint for `python -m agentkit-chat`."""
+"""Module entrypoint for `python -m agentkit.chat`."""
 
 from agentkit.chat._cli import entrypoint
 

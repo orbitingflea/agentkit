@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from agentkit.agent import AllowlistTools, SecretScrubber, check_input_limit
-
 from agentkit.review import (
     ATTACHMENTS_ROOT,
     CODE_MOUNT,

@@ -11,7 +11,7 @@ import pytest
 
 from agentkit.chat import Core, Router
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 20_480
 _IMPORT_CALL_NAMES = frozenset({"import_module", "__import__"})
 
@@ -103,20 +103,20 @@ def _is_skipped_path(path: Path) -> bool:
 
 
 def _iter_sized_files(repo_root: Path) -> Iterator[Path]:
-    for dirname in ("src", "tests"):
+    for dirname in ("src/agentkit/chat", "tests/chat"):
         base = repo_root / dirname
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*.py")):
             if path.is_file() and not _is_skipped_path(path):
                 yield path
-    readme = repo_root / "README.md"
+    readme = repo_root / "docs/chat.md"
     if readme.is_file():
         yield readme
 
 
 def _iter_test_files(repo_root: Path) -> Iterator[Path]:
-    tests_dir = repo_root / "tests"
+    tests_dir = repo_root / "tests/chat"
     if not tests_dir.is_dir():
         return
     for path in sorted(tests_dir.rglob("*.py")):
@@ -125,9 +125,7 @@ def _iter_test_files(repo_root: Path) -> Iterator[Path]:
 
 
 def _test_module_name(target: str) -> str | None:
-    parts = target.split(".")
-    mod = parts[1] if parts[0] == "tests" and len(parts) > 1 else parts[0]
-    return mod if mod.startswith("test_") else None
+    return next((p for p in target.split(".") if p.startswith("test_")), None)
 
 
 def _string_arg(call: ast.Call, pos: int, kw_name: str) -> str | None:
@@ -195,7 +193,9 @@ def collect_cross_test_imports(repo_root: Path) -> dict[str, frozenset[str]]:
                     mod = _test_module_name(node.module)
                     if mod is not None:
                         targets.add(mod)
-                if node.module == "tests" or (node.level > 0 and not node.module):
+                if node.module in ("tests", "tests.chat") or (
+                    node.level > 0 and not node.module
+                ):
                     for alias in node.names:
                         mod = _test_module_name(alias.name)
                         if mod is not None:
@@ -310,7 +310,7 @@ def assert_private_attr_budget(repo_root: Path, budgets: Mapping[str, int]) -> N
 
 
 def _runtime_internal_imports(source: str) -> set[str]:
-    """Return `agentkit-chat.<mod>` targets imported outside `if TYPE_CHECKING:` blocks."""
+    """Return `agentkit.chat.<mod>` targets imported outside `if TYPE_CHECKING:` blocks."""
     tree = ast.parse(source)
     deps: set[str] = set()
     for top in tree.body:
@@ -323,15 +323,15 @@ def _runtime_internal_imports(source: str) -> set[str]:
         for node in ast.walk(top):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name.startswith("agentkit-chat."):
-                        deps.add(alias.name.split(".")[1])
+                    if alias.name.startswith("agentkit.chat."):
+                        deps.add(alias.name.split(".")[2])
             elif (
                 isinstance(node, ast.ImportFrom)
                 and node.level == 0
                 and node.module
-                and node.module.startswith("agentkit-chat.")
+                and node.module.startswith("agentkit.chat.")
             ):
-                deps.add(node.module.split(".")[1])
+                deps.add(node.module.split(".")[2])
     return deps
 
 
@@ -377,7 +377,7 @@ def assert_import_layer_order(
     *,
     lazy_exceptions: frozenset[tuple[str, str]] = LAZY_ENTRYPOINT_IMPORTS,
 ) -> None:
-    pkg_dir = repo_root / "src" / "agentkit-chat"
+    pkg_dir = repo_root / "src" / "agentkit" / "chat"
     modules = {
         path.stem: path
         for path in sorted(pkg_dir.glob("*.py"))
@@ -439,29 +439,32 @@ def test_repo_public_core_and_router_methods_are_gated() -> None:
 def test_file_size_cap_rejects_unlisted_growth_and_stale_entries(
     tmp_path: Path,
 ) -> None:
-    _write(tmp_path, "src/agentkit-chat/big.py", "x = 1\n" * 4000)
-    _write(tmp_path, "src/agentkit-chat/small.py", "x = 1\n")
-    big_size = (tmp_path / "src/agentkit-chat/big.py").stat().st_size
-    with pytest.raises(AssertionError, match="src/agentkit-chat/big.py"):
+    _write(tmp_path, "src/agentkit/chat/big.py", "x = 1\n" * 4000)
+    _write(tmp_path, "src/agentkit/chat/small.py", "x = 1\n")
+    big_size = (tmp_path / "src/agentkit/chat/big.py").stat().st_size
+    with pytest.raises(AssertionError, match="src/agentkit/chat/big.py"):
         assert_file_size_cap(tmp_path, {})
     with pytest.raises(AssertionError, match="allowlist cap"):
-        assert_file_size_cap(tmp_path, {"src/agentkit-chat/big.py": big_size - 1})
+        assert_file_size_cap(tmp_path, {"src/agentkit/chat/big.py": big_size - 1})
     with pytest.raises(AssertionError, match="stale OVERSIZED_ALLOWLIST"):
         assert_file_size_cap(
             tmp_path,
-            {"src/agentkit-chat/big.py": big_size, "src/agentkit-chat/small.py": 25_000},
+            {
+                "src/agentkit/chat/big.py": big_size,
+                "src/agentkit/chat/small.py": 25_000,
+            },
         )
-    assert_file_size_cap(tmp_path, {"src/agentkit-chat/big.py": big_size})
+    assert_file_size_cap(tmp_path, {"src/agentkit/chat/big.py": big_size})
 
 
 def test_cross_test_import_ratchet_rejects_static_and_dynamic(tmp_path: Path) -> None:
     _write(
         tmp_path,
-        "tests/test_a.py",
+        "tests/chat/test_a.py",
         (
             "import importlib\n"
             "from test_b import helper\n"
-            "from tests import test_d\n"
+            "from tests.chat import test_d\n"
             "from . import test_e\n"
             "from .test_f import x\n"
             'importlib.import_module("tests.test_c")\n'
@@ -470,25 +473,26 @@ def test_cross_test_import_ratchet_rejects_static_and_dynamic(tmp_path: Path) ->
             'importlib.import_module("..test_bad", package="tests")\n'
         ),
     )
-    _write(tmp_path, "tests/test_ok.py", "from support.chat import chat\n")
+    _write(tmp_path, "tests/chat/test_ok.py", "from support.chat import chat\n")
     expected = frozenset(
         {"test_b", "test_c", "test_d", "test_e", "test_f", "test_g", "test_h"}
     )
-    assert collect_cross_test_imports(tmp_path) == {"tests/test_a.py": expected}
+    assert collect_cross_test_imports(tmp_path) == {"tests/chat/test_a.py": expected}
     with pytest.raises(
         AssertionError,
-        match="tests/test_a.py: test_b, test_c, test_d, test_e, test_f, test_g, test_h",
+        match="tests/chat/test_a.py: test_b, test_c, test_d, test_e, test_f, test_g, test_h",
     ):
         assert_cross_test_imports(tmp_path, {})
     with pytest.raises(AssertionError, match="stale CROSS_TEST_IMPORT_ALLOWLIST"):
         assert_cross_test_imports(
-            tmp_path, {"tests/test_a.py": expected | {"test_stale"}}
+            tmp_path, {"tests/chat/test_a.py": expected | {"test_stale"}}
         )
     with pytest.raises(AssertionError, match="empty set"):
         assert_cross_test_imports(
-            tmp_path, {"tests/test_a.py": expected, "tests/test_ok.py": frozenset()}
+            tmp_path,
+            {"tests/chat/test_a.py": expected, "tests/chat/test_ok.py": frozenset()},
         )
-    assert_cross_test_imports(tmp_path, {"tests/test_a.py": expected})
+    assert_cross_test_imports(tmp_path, {"tests/chat/test_a.py": expected})
 
 
 def test_private_attr_ratchet_counts_non_self_and_enforces_budget(
@@ -496,7 +500,7 @@ def test_private_attr_ratchet_counts_non_self_and_enforces_budget(
 ) -> None:
     _write(
         tmp_path,
-        "tests/test_sample.py",
+        "tests/chat/test_sample.py",
         (
             "class C:\n"
             "    def m(self, cls, other):\n"
@@ -506,25 +510,25 @@ def test_private_attr_ratchet_counts_non_self_and_enforces_budget(
             "        return (other._one, other._two)\n"
         ),
     )
-    assert collect_private_attrs(tmp_path) == {"tests/test_sample.py": 2}
+    assert collect_private_attrs(tmp_path) == {"tests/chat/test_sample.py": 2}
     with pytest.raises(AssertionError, match="2 private attrs > budget 1"):
-        assert_private_attr_budget(tmp_path, {"tests/test_sample.py": 1})
+        assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 1})
     with pytest.raises(AssertionError, match="stale PRIVATE_ATTR_BUDGET"):
-        assert_private_attr_budget(tmp_path, {"tests/test_sample.py": 3})
+        assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 3})
     with pytest.raises(AssertionError, match="budget 0 <= 0"):
         assert_private_attr_budget(
-            tmp_path, {"tests/test_sample.py": 2, "tests/test_clean.py": 0}
+            tmp_path, {"tests/chat/test_sample.py": 2, "tests/chat/test_clean.py": 0}
         )
     with pytest.raises(AssertionError, match="budget -1 <= 0"):
         assert_private_attr_budget(
-            tmp_path, {"tests/test_sample.py": 2, "tests/test_clean.py": -1}
+            tmp_path, {"tests/chat/test_sample.py": 2, "tests/chat/test_clean.py": -1}
         )
-    assert_private_attr_budget(tmp_path, {"tests/test_sample.py": 2})
+    assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 2})
 
 
 def test_import_layer_order_rejects_upward_and_unmapped(tmp_path: Path) -> None:
-    _write(tmp_path, "src/agentkit-chat/_leaf.py", "from agentkit.chat._top import X\n")
-    _write(tmp_path, "src/agentkit-chat/_top.py", "X = 1\n")
+    _write(tmp_path, "src/agentkit/chat/_leaf.py", "from agentkit.chat._top import X\n")
+    _write(tmp_path, "src/agentkit/chat/_top.py", "X = 1\n")
     with pytest.raises(AssertionError, match="upward import: _leaf"):
         assert_import_layer_order(
             tmp_path, {"_leaf": 0, "_top": 1}, lazy_exceptions=frozenset()
@@ -534,11 +538,15 @@ def test_import_layer_order_rejects_upward_and_unmapped(tmp_path: Path) -> None:
 
 
 def test_import_layer_order_prefix_rules_and_overrides(tmp_path: Path) -> None:
-    _write(tmp_path, "src/agentkit-chat/_core_a.py", "X = 1\n")
-    _write(tmp_path, "src/agentkit-chat/_discord_io.py", "from agentkit.chat._core_a import X\n")
+    _write(tmp_path, "src/agentkit/chat/_core_a.py", "X = 1\n")
     _write(
         tmp_path,
-        "src/agentkit-chat/_discord_cli.py",
+        "src/agentkit/chat/_discord_io.py",
+        "from agentkit.chat._core_a import X\n",
+    )
+    _write(
+        tmp_path,
+        "src/agentkit/chat/_discord_cli.py",
         "from agentkit.chat._discord_io import X\n",
     )
     rules = {"_core_*": 3, "_discord_*": 5, "_discord_cli": 6}
@@ -551,7 +559,7 @@ def test_import_layer_order_prefix_rules_and_overrides(tmp_path: Path) -> None:
 
     _write(
         tmp_path,
-        "src/agentkit-chat/_discord_io.py",
+        "src/agentkit/chat/_discord_io.py",
         "from agentkit.chat._discord_cli import X\n",
     )
     with pytest.raises(

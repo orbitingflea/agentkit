@@ -11,7 +11,6 @@ from types import TracebackType
 from typing import Any, Generic, Literal, Self, TypeVar
 
 from agentkit.agent import LedgerError, SecretScrubber, save_call
-
 from agentkit.review import (
     CODE_MOUNT,
     MAX_PROMPT_BYTES,

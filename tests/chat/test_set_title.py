@@ -93,7 +93,7 @@ def test_core_title_changed_exception_does_not_revert_commit(
     adapter = _TitleAdapter()
     adapter.fail = RuntimeError("poke boom")
     with (
-        caplog.at_level(logging.WARNING, logger="agentkit-chat"),
+        caplog.at_level(logging.WARNING, logger="agentkit.chat"),
         _core(tmp_path, adapter) as core,
     ):
         tid = _tid(core)

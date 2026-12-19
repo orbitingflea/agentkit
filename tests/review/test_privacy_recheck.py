@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import SecretScrubber
 
+from agentkit.agent import SecretScrubber
 from agentkit.review import (
     Attachment,
     ConfigError,
@@ -439,7 +439,10 @@ def test_cli_hides_privacy_recheck_from_help_and_runs_end_to_end(
     out_blk = json.loads(cap.out)
     vid = out_blk["verdict_id"]
     assert out_blk["choice"] == "leak" and out_blk["verdict_stage"] == "fast"
-    assert f"agentkit review privacy-recheck {vid} --host {host}" in out_blk["recheck_hint"]
+    assert (
+        f"agentkit review privacy-recheck {vid} --host {host}"
+        in out_blk["recheck_hint"]
+    )
     assert f"agentkit review privacy-recheck {vid} --host {host}" in cap.err
     assert "--host" not in format_recheck_hint(vid)
 

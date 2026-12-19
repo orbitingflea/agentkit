@@ -10,7 +10,6 @@ from pathlib import Path
 from types import MappingProxyType
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     AgentKitReviewError,
     GitTarget,

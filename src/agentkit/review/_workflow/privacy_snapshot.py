@@ -13,7 +13,6 @@ import uuid
 from pathlib import Path
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     CODE_MOUNT,
     Attachment,

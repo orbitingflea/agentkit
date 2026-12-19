@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import SecretScrubber, read_call
 
+from agentkit.agent import SecretScrubber, read_call
 from agentkit.review import SeatRequest, SeatResult, classify, review
 from agentkit.review._cli import EXIT_FAILED, main
 from agentkit.review._store import read_run

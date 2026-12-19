@@ -311,7 +311,7 @@ def test_runtime_ws_1009_fails_fast_without_retry_or_reason_leak(
 
 def test_core_import_stays_free_of_t3_and_websockets() -> None:
     code = (
-        "import sys, agentkit-chat\n"
+        "import sys, agentkit.chat\n"
         "print(sorted(m for m in ('websockets', 'agentkit.chat.t3code') if m in sys.modules))\n"
         "import agentkit.chat.t3code\n"
         "print('websockets' in sys.modules)\n"

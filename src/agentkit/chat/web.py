@@ -1,4 +1,4 @@
-"""Optional local HTTP/SSE web frontend (`WebAdapter`, `WebServer`) and `agentkit-chat-web` runner."""
+"""Optional local HTTP/SSE web frontend (`WebAdapter`, `WebServer`) and `agentkit chat web` runner."""
 
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ class WebServer:
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
-    """Run `agentkit-chat-web`, serving Core threads over local HTTP/SSE for T3 Code."""
+    """Run `agentkit chat web`, serving Core threads over local HTTP/SSE for T3 Code."""
     from agentkit.chat._web_cli import run
 
     return run(argv)

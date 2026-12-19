@@ -157,7 +157,10 @@ def test_blocks_shell_env_dumps_without_echoing(
 _HEX32 = _tok("9f8e7d6c5b4a3210", "fedcba9876543210")
 _SECRETS: list[tuple[str, str]] = [
     (_HEX32, 'T3_ACP_MCP_AUTHORIZATION="Bearer {}"'),
-    (_tok("aB3dE5fG7hI9jK1l", "M3nO5pQ7rS9tU1vW"), 'declare -x AGENTKIT_CHAT_TOKEN="{}"'),
+    (
+        _tok("aB3dE5fG7hI9jK1l", "M3nO5pQ7rS9tU1vW"),
+        'declare -x AGENTKIT_CHAT_TOKEN="{}"',
+    ),
     (_tok("zY9xW8vU7tS6rQ5p", "O4nM3lK2jI1hG0fE"), "AGENTKIT_CHAT_T3_TOKEN={}"),
     (
         _tok("550e8400-e29b-41d4-", "a716-446655440000"),
@@ -429,7 +432,7 @@ def test_prompts_and_cli_help_default_to_heredoc_and_warn_double_quotes(
         for needle in ("- <<'MSG'", "double-quoted", "backticks", "$()"):
             assert needle in prompt
 
-    for prog in ("agentkit-chat", "agentkit-chat-t3"):
+    for prog in ("agentkit chat", "agentkit chat t3"):
         parser = build_parser(prog)
         helps = [parser.format_help()]
         for cmd in ("post", "edit", "open-thread"):

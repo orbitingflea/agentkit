@@ -224,7 +224,7 @@ def test_on_change_errors_are_logged_and_do_not_abort(
     adapter = _change_adapter(core_ref, fail=True)
     runtime = MockRuntime()
     with (
-        caplog.at_level(logging.WARNING, logger="agentkit-chat"),
+        caplog.at_level(logging.WARNING, logger="agentkit.chat"),
         _chat(tmp_path, adapter, runtime, core_ref) as (core, router),
     ):
         router.on_message("p1", "k1", "hi")

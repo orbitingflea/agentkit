@@ -1,4 +1,4 @@
-"""`agentkit-chat-discord` config loading and CLI runner on `_app_config` and `_app`."""
+"""`agentkit chat discord` config loading and CLI runner on `_app_config` and `_app`."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ class DiscordConfig:
 
 
 def load_config(path: str | Path) -> DiscordConfig:
-    """Load and validate an `agentkit-chat-discord` JSON config file."""
+    """Load and validate an `agentkit chat discord` JSON config file."""
     data = load_object(path)
     reject_unknown_keys(data, _CONFIG_KEYS, "config")
     t3code = parse_t3code(data.get("t3code"), attach_only=False)
@@ -113,10 +113,10 @@ def load_config(path: str | Path) -> DiscordConfig:
 
 
 def run(argv: Sequence[str] | None = None) -> int:
-    """Run the `agentkit-chat-discord` bridge connecting Discord threads to T3 Code."""
+    """Run the `agentkit chat discord` bridge connecting Discord threads to T3 Code."""
     parser = argparse.ArgumentParser(
-        prog="agentkit-chat-discord",
-        description="Run the agentkit-chat Discord-to-T3-Code bridge.",
+        prog="agentkit chat discord",
+        description="Run the agentkit chat Discord-to-T3-Code bridge.",
     )
     parser.add_argument(
         "--config",
@@ -127,12 +127,14 @@ def run(argv: Sequence[str] | None = None) -> int:
     token = os.environ.get(ENV_DISCORD_TOKEN, "")
     if not config_path:
         print(
-            f"agentkit-chat-discord: pass --config or set {ENV_DISCORD_CONFIG}",
+            f"agentkit chat discord: pass --config or set {ENV_DISCORD_CONFIG}",
             file=sys.stderr,
         )
         return 2
     if not token:
-        print(f"agentkit-chat-discord: {ENV_DISCORD_TOKEN} must be set", file=sys.stderr)
+        print(
+            f"agentkit chat discord: {ENV_DISCORD_TOKEN} must be set", file=sys.stderr
+        )
         return 2
     try:
         config = load_config(config_path)
@@ -182,7 +184,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             taskboard=taskboard_cfg,
         )
     except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit-chat-discord: {exc}", file=sys.stderr)
+        print(f"agentkit chat discord: {exc}", file=sys.stderr)
         return 2
     logging.basicConfig(
         level=logging.INFO,
@@ -217,7 +219,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 # Load the first valid snapshot before `on_ready` reconciles prefixes.
                 feed.start()
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
-                print(f"agentkit-chat-discord: {exc}", file=sys.stderr)
+                print(f"agentkit chat discord: {exc}", file=sys.stderr)
                 return 2
         if config.autotitle is not None:
             try:
@@ -229,13 +231,13 @@ def run(argv: Sequence[str] | None = None) -> int:
                     project_filter=adapter.owns_project,
                 )
             except (OSError, TypeError, ValueError) as exc:
-                print(f"agentkit-chat-discord: {exc}", file=sys.stderr)
+                print(f"agentkit chat discord: {exc}", file=sys.stderr)
                 return 2
         # asyncio.run turns Ctrl-C into a clean client close, then re-raises.
         try:
             with contextlib.suppress(KeyboardInterrupt):
                 adapter.run()
         except RuntimeError as exc:
-            print(f"agentkit-chat-discord: {exc}", file=sys.stderr)
+            print(f"agentkit chat discord: {exc}", file=sys.stderr)
             return 2
     return 0

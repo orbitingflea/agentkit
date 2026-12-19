@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Core, DuplicateRepostError, MockRuntime, PartialDelivery, Router
+from agentkit.chat import (
+    Core,
+    DuplicateRepostError,
+    MockRuntime,
+    PartialDelivery,
+    Router,
+)
 from agentkit.chat.zulip import ZulipAdapter
 
 _LONG_BODY = (

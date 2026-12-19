@@ -343,7 +343,7 @@ def test_cli_and_t3_bridge_post_conflict_format_files_and_after_flag(
         rejected, bad_flag, ok = results
         assert (rejected.returncode, rejected.stdout) == (1, "")
         assert rejected.stderr == (
-            "agentkit-chat: post rejected: 2 newer messages arrived; "
+            "agentkit chat: post rejected: 2 newer messages arrived; "
             "your draft is now stale and must NOT be re-sent unchanged.\n"
             f"[{m2_id} -> {m1_id}] user: line 1\n  line 2\n"
             f"[{m3_id}] agent: [attachment] note.txt\n"
@@ -378,7 +378,7 @@ def test_cli_and_t3_bridge_post_conflict_format_files_and_after_flag(
         )
         assert (t3_rej.returncode, t3_rej.stdout) == (1, "")
         assert t3_rej.stderr == (
-            "agentkit-chat-t3: post rejected: 1 newer message arrived; "
+            "agentkit chat t3: post rejected: 1 newer message arrived; "
             "your draft is now stale and must NOT be re-sent unchanged.\n"
             f"[{m5_id}] user: human via bridge\n"
             "Read the new message above and compose a fresh reply addressing it, "

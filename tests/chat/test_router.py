@@ -256,7 +256,7 @@ def test_t3_cli_external_session_subscribes_posts_and_unsubscribes(
         assert run("post", "--after", k1_m1, "x") == (
             1,
             "",
-            "agentkit-chat-t3: unknown T3 thread: 't3-ext'\n",
+            "agentkit chat t3: unknown T3 thread: 't3-ext'\n",
         )
         assert run("subscribe", "k1") == (0, f"{_tid(core, 'k1')}\n", "")
         code, out, err = run("post", "--after", k1_m1, "from ext")

@@ -302,7 +302,9 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
             assert len(forwarded) == 1
 
             # Extract verdict_id, run strong recheck -> retry exact same POST -> forwards!
-            after_cmd = err_doc["message"].split("agentkit review privacy-recheck ", 1)[1]
+            after_cmd = err_doc["message"].split("agentkit review privacy-recheck ", 1)[
+                1
+            ]
             verdict_id = after_cmd.split()[0]
             re = privacy_recheck(
                 verdict_id=verdict_id,

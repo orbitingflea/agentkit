@@ -19,16 +19,16 @@ _INPLACE_EDIT_RULE = " After the user's latest message, keep one consistent, cur
 def _sys_prompt(
     cli: str, intro: str, post: str, reset: str = "", tail: str = ""
 ) -> str:
-    return f"You are communicating through agentkit-chat. Your raw output stays private; {intro} `{post}` (pass the latest `[msg_id]` you read in this thread, or `none` if no other messages exist), `{cli} edit <msg_id|--last> - <<'MSG'`, and `{cli} delete <msg_id>` to talk to humans (avoid double-quoted shell arguments containing backticks or `$()`).{_INPLACE_EDIT_RULE} Use `{cli} list [--all] [--channel <id>]` to list threads in this channel (or in all channels), `{cli} read [--thread <id_or_key>] [--limit <N>]` to read this thread{reset} or any listed thread, `{cli} thread-id` to print this thread's agentkit chat thread ID, and `{cli} update-thread --status open|done` to update this thread's status.{tail}"
+    return f"You are communicating through agentkit chat. Your raw output stays private; {intro} `{post}` (pass the latest `[msg_id]` you read in this thread, or `none` if no other messages exist), `{cli} edit <msg_id|--last> - <<'MSG'`, and `{cli} delete <msg_id>` to talk to humans (avoid double-quoted shell arguments containing backticks or `$()`).{_INPLACE_EDIT_RULE} Use `{cli} list [--all] [--channel <id>]` to list threads in this channel (or in all channels), `{cli} read [--thread <id_or_key>] [--limit <N>]` to read this thread{reset} or any listed thread, `{cli} thread-id` to print this thread's agentkit chat thread ID, and `{cli} update-thread --status open|done` to update this thread's status.{tail}"
 
 
 DEFAULT_SYSTEM_PROMPT = _sys_prompt(
-    "agentkit-chat", "use", "agentkit chat post --after <msg_id|none> - <<'MSG'"
+    "agentkit chat", "use", "agentkit chat post --after <msg_id|none> - <<'MSG'"
 )
 
 
 def _t3_cli(socket_path: str | Path) -> str:
-    return f"agentkit-chat-t3 --socket {shlex.quote(str(Path(socket_path).absolute()))}"
+    return f"agentkit chat t3 --socket {shlex.quote(str(Path(socket_path).absolute()))}"
 
 
 def t3_system_prompt(
@@ -51,7 +51,7 @@ def t3_system_prompt(
         if supports_open_thread
         else ""
     )
-    intro = f"always use `{cli} ...` (never plain `agentkit-chat`). Use"
+    intro = f"always use `{cli} ...` (never plain `agentkit chat`). Use"
     return _sys_prompt(
         cli, intro, " ".join(post), " (including after a session reset)", tail
     )
@@ -59,7 +59,7 @@ def t3_system_prompt(
 
 def t3_reply_hint(socket_path: str | Path) -> str:
     cli = _t3_cli(socket_path)
-    return f"This message came from a chat thread via agentkit-chat. Your raw output stays private; reply with `{cli} post --after <msg_id|none> - <<'MSG'` using the latest `[msg_id]` you read, or update an existing message in place with `{cli} edit <msg_id|--last> - <<'MSG'`.{_INPLACE_EDIT_RULE} (Avoid double-quoted shell arguments containing backticks or `$()`; run `{cli} --help` for options.)"
+    return f"This message came from a chat thread via agentkit chat. Your raw output stays private; reply with `{cli} post --after <msg_id|none> - <<'MSG'` using the latest `[msg_id]` you read, or update an existing message in place with `{cli} edit <msg_id|--last> - <<'MSG'`.{_INPLACE_EDIT_RULE} (Avoid double-quoted shell arguments containing backticks or `$()`; run `{cli} --help` for options.)"
 
 
 def discord_system_prompt(socket_path: str | Path) -> str:

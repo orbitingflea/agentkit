@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import inspect
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -28,7 +27,6 @@ from agentkit.agent import (
     SecretScrubber,
     auth_file_secrets,
 )
-
 from agentkit.review import (
     BUILT_IN_RUNNERS,
     MAX_PROMPT_BYTES,
@@ -244,20 +242,6 @@ _BUILTIN_RUNNER_MAP: Mapping[str, RunnerKind] = {
 _SEAT_LAUNCH_LANE: Final = "short"
 
 
-def _accepts_kwarg(fn: Callable[..., object], name: str) -> bool:
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
-    param = params.get(name)
-    if param is not None and param.kind in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    ):
-        return True
-    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-
 def run_attempt(
     *,
     seat: SeatProfile,
@@ -320,23 +304,14 @@ def run_attempt(
     # Built-in CLIs always start in empty /work so they never auto-load repo configs from cwd.
     sandbox_cwd = cwd if custom_fn is not None else DEFAULT_SANDBOX_CWD
     try:
-        if _accepts_kwarg(LaunchConfig, "lane"):
-            config = LaunchConfig(
-                runner=runner,
-                model=seat.model,
-                effort=seat.effort,
-                timeout_seconds=timeout_seconds,
-                secret_env=opts.secret_env,
-                lane=_SEAT_LAUNCH_LANE,
-            )
-        else:
-            config = LaunchConfig(
-                runner=runner,
-                model=seat.model,
-                effort=seat.effort,
-                timeout_seconds=timeout_seconds,
-                secret_env=opts.secret_env,
-            )
+        config = LaunchConfig(
+            runner=runner,
+            model=seat.model,
+            effort=seat.effort,
+            timeout_seconds=timeout_seconds,
+            secret_env=opts.secret_env,
+            lane=_SEAT_LAUNCH_LANE,
+        )
         # Inline tool-free runs stay in the bwrap sandbox with empty mounts and no tools.
         ws_mounts = {} if (tool_free and custom_fn is None) else validated_mounts
         tools = (

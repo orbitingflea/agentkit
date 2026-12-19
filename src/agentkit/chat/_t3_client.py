@@ -181,7 +181,7 @@ class T3Client:
             from websockets.sync.client import connect
         except ImportError as exc:
             raise RuntimeError(
-                "T3Runtime needs the websockets package (agentkit-chat[t3code])"
+                "T3Runtime needs the websockets package (agentkit[t3code])"
             ) from exc
         limit = time.monotonic() + self._timeout if deadline is None else deadline
         ticket = self.fetch_ws_ticket(limit)

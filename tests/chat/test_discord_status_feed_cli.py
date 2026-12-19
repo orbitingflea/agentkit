@@ -1,4 +1,4 @@
-"""Tests for status options, `status_feed`/`autotitle` config, and `agentkit-chat-discord` wiring."""
+"""Tests for status options, `status_feed`/`autotitle` config, and `agentkit chat discord` wiring."""
 
 from __future__ import annotations
 
@@ -131,9 +131,9 @@ def test_load_config_rejects_invalid_status_feed(
         load_config(_write(tmp_path, config))
 
 
-def test_load_config_rejects_removed_legacy_key(tmp_path: Path) -> None:
-    config = _base_config(tmp_path, agentkit-task=True)
-    with pytest.raises(ValueError, match="unknown keys: agentkit-task"):
+def test_load_config_rejects_unknown_task_key(tmp_path: Path) -> None:
+    config = _base_config(tmp_path, agentkit_task=True)
+    with pytest.raises(ValueError, match="unknown keys: agentkit_task"):
         load_config(_write(tmp_path, config))
 
 
@@ -258,7 +258,7 @@ def test_cli_reports_status_feed_startup_failure(
 
 def test_discord_import_stays_free_of_status_feed_and_discord() -> None:
     code = (
-        "import sys, agentkit-chat, agentkit.chat.discord\n"
+        "import sys, agentkit.chat, agentkit.chat.discord\n"
         "print(sorted(m for m in sys.modules if m in {'agentkit.chat._status_feed', 'discord'}))\n"
     )
     env = {**os.environ, "PYTHONPATH": SRC_DIR}
@@ -380,7 +380,7 @@ def test_load_config_rejects_invalid_autotitle(
 
 
 def test_discord_import_stays_free_of_autotitle() -> None:
-    code = "import sys, agentkit-chat, agentkit.chat.discord\nprint('agentkit.chat.autotitle' in sys.modules)\n"
+    code = "import sys, agentkit.chat, agentkit.chat.discord\nprint('agentkit.chat.autotitle' in sys.modules)\n"
     env = {**os.environ, "PYTHONPATH": SRC_DIR}
     result = subprocess.run(
         [sys.executable, "-c", code],

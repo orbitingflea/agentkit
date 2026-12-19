@@ -1,4 +1,4 @@
-"""Optional T3 Code runtime adapter (`T3Runtime`), local thread bridge (`T3Bridge`), and `agentkit-chat-t3` CLI."""
+"""Optional T3 Code runtime adapter (`T3Runtime`), local thread bridge (`T3Bridge`), and `agentkit chat t3` CLI."""
 
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ _SENT_PROMPTS_CAP = 4096
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
-    """Run `agentkit-chat-t3`, routing by `T3CODE_THREAD_ID` over a `T3Bridge` socket."""
-    parser = build_parser("agentkit-chat-t3")
+    """Run `agentkit chat t3`, routing by `T3CODE_THREAD_ID` over a `T3Bridge` socket."""
+    parser = build_parser("agentkit chat t3")
     parser.add_argument(
         "--socket",
         help=f"Path to the T3Bridge Unix socket (defaults to {ENV_T3_SOCKET}).",
@@ -55,12 +55,14 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     if not t3_thread_id and (
         (args.cmd not in _ANONYMOUS_COMMANDS and not explicit_target) or subscribe
     ):
-        print(f"agentkit-chat-t3: {ENV_T3_THREAD_ID} must be set", file=sys.stderr)
+        print(f"agentkit chat t3: {ENV_T3_THREAD_ID} must be set", file=sys.stderr)
         return 2
     if not socket_path:
         print(
-            f"agentkit-chat-t3: pass --socket or set {ENV_T3_SOCKET}",
+            f"agentkit chat t3: pass --socket or set {ENV_T3_SOCKET}",
             file=sys.stderr,
         )
         return 2
-    return run_cli(args, socket_path=socket_path, token=t3_thread_id, prog="agentkit-chat-t3")
+    return run_cli(
+        args, socket_path=socket_path, token=t3_thread_id, prog="agentkit chat t3"
+    )

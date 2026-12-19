@@ -168,7 +168,7 @@ def test_cli_usage_errors() -> None:
 
     no_body = run_cli(["post"], {ENV_SOCKET: "/tmp/unused.sock", ENV_TOKEN: "tok"})
     assert no_body.returncode == 2
-    assert no_body.stderr == "agentkit-chat post: pass message text or --file\n"
+    assert no_body.stderr == "agentkit chat post: pass message text or --file\n"
 
     bad_limit = run_cli(
         ["read", "--limit", "0"],
@@ -464,3 +464,10 @@ def test_cli_post_files_resolve_against_cli_cwd_and_symlinks(tmp_path: Path) -> 
         (("target.txt", b"real"),),
     ]
     assert [m.text for m in adapter.messages] == ["", "caption", ""]
+
+
+@pytest.mark.parametrize("bridge", ["t3", "discord", "web", "zulip"])
+def test_chat_dispatches_bridge_help(bridge: str) -> None:
+    result = run_cli([bridge, "--help"], {})
+    assert result.returncode == 0, result.stderr
+    assert f"usage: agentkit chat {bridge} " in result.stdout

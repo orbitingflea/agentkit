@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agentkit.agent import SecretScrubber
 
+from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigError, InputError
 from agentkit.review._config import PrPublishConfig, load_host_config
 from agentkit.review._pr import (

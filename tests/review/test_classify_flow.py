@@ -7,8 +7,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
-from agentkit.agent import read_call
 
+from agentkit.agent import read_call
 from agentkit.review import (
     Attachment,
     ConfigError,
@@ -66,7 +66,11 @@ def test_single_outer_retry_loop_handles_error_then_bad_json_then_ok(
     assert b"return 2" in saved_run.diff_bytes and len(saved_run.call_ids) == 3
 
     first, second, third = archived
-    assert first is not None and first.source == "agentkit-review" and first.status == "error"
+    assert (
+        first is not None
+        and first.source == "agentkit-review"
+        and first.status == "error"
+    )
     assert first.tags == {
         "run_id": res.run_id,
         "command": "risk",

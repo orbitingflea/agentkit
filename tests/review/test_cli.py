@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from agentkit.review._cli import (
     EXIT_OK,
     EXIT_PARTIAL,
     EXIT_USAGE_OR_ERROR,
+    entrypoint,
     main,
 )
 
@@ -317,3 +319,12 @@ def test_partial_classifier_overrides(
     assert main(["classify", "gate", *args]) == EXIT_OK
     assert json.loads(capsys.readouterr().out)["reminder"] == "Passed"
     assert main(["code-review", *args]) == EXIT_OK
+
+
+def test_entrypoint_accepts_dispatched_arguments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    previous = signal.getsignal(signal.SIGTERM)
+    assert entrypoint(["git-push-gate", "--print-wrapper"]) == EXIT_OK
+    assert "exec agentkit review git-push-gate " in capsys.readouterr().out
+    assert signal.getsignal(signal.SIGTERM) == previous

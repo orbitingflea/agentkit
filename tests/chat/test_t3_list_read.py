@@ -1,4 +1,4 @@
-"""Tests for `agentkit-chat-t3 list` and cross-channel `read` from bound and unbound callers."""
+"""Tests for `agentkit chat t3 list` and cross-channel `read` from bound and unbound callers."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def test_bound_and_external_callers_list_and_read(tmp_path: Path, sock: Path) ->
             assert run(["list", "--all", "--channel", "p2"], thread_id) == (
                 2,
                 "",
-                "agentkit-chat-t3 list: --all cannot be combined with --channel\n",
+                "agentkit chat t3 list: --all cannot be combined with --channel\n",
             )
             assert run(["read", "--thread", ids["k2"]], thread_id)[1] == (
                 f"[{k2_m1}] user: over there\n"
@@ -86,12 +86,12 @@ def test_bound_and_external_callers_list_and_read(tmp_path: Path, sock: Path) ->
             assert run(args, None) == (
                 2,
                 "",
-                "agentkit-chat-t3: T3CODE_THREAD_ID must be set\n",
+                "agentkit chat t3: T3CODE_THREAD_ID must be set\n",
             )
             assert run(args, "t3-free") == (
                 1,
                 "",
-                "agentkit-chat-t3: unknown T3 thread: 't3-free'\n",
+                "agentkit chat t3: unknown T3 thread: 't3-free'\n",
             )
         assert [t.status for _, t in core.list_all_threads()] == ["open", "open"]
 

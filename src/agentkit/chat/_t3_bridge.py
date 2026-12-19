@@ -1,4 +1,4 @@
-"""Local `0o600` Unix socket bridge for `agentkit-chat-t3` commands."""
+"""Local `0o600` Unix socket bridge for `agentkit chat t3` commands."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ _EXTERNAL_COMMANDS = frozenset(
 
 
 class T3Bridge:
-    """Local `0o600` Unix socket bridge running `agentkit-chat-t3` commands on a `Router`.
+    """Local `0o600` Unix socket bridge running `agentkit chat t3` commands on a `Router`.
 
     `T3CODE_THREAD_ID` is the caller's session ID.
 

@@ -29,11 +29,11 @@ from agentkit.chat._names_thread import Effect, NameAutomaton, NameState
 
 BELL = STATUS_PREFIXES["blocked"]
 RUN = STATUS_PREFIXES["in_progress"]
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_names_thread_module_is_pure_zero_io_zero_threads() -> None:
-    path = REPO_ROOT / "src" / "agentkit-chat" / "_names_thread.py"
+    path = REPO_ROOT / "src" / "agentkit" / "chat" / "_names_thread.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     forbidden = {
         "asyncio",

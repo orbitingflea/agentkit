@@ -1,8 +1,9 @@
-"""Platform-neutral agent CLI for reading and writing agentkit-chat threads."""
+"""Platform-neutral agent CLI for reading and writing agentkit chat threads."""
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 from collections.abc import Sequence
@@ -12,6 +13,7 @@ from agentkit.chat._ipc import IPCError, close_fds, open_regular_file_fd, send_c
 from agentkit.chat._listing import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, parse_list_query
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 
+_FRONTENDS = {"t3": "t3code", "discord": "discord", "web": "web", "zulip": "zulip"}
 _QUOTE = "Avoid double-quoted shell arguments containing backticks or `$()`."
 _STDIN = "(prefer `- <<'MSG'`; avoid double-quoted args with backticks or `$()`)."
 _CH_TH = "Channel ID that holds the thread, when the ID or key is in several channels."
@@ -124,10 +126,15 @@ class _SubParser(argparse.ArgumentParser):
 
 
 def build_parser(prog: str = "agentkit chat") -> argparse.ArgumentParser:
-    ep = lambda u: f"Default example: {prog} {u}. {_QUOTE}"
+    def ep(u: str) -> str:
+        return f"Default example: {prog} {u}. {_QUOTE}"
+
+    description = "Platform-neutral agent CLI for agentkit chat threads."
+    if prog == "agentkit chat":
+        description += f" Bridges: {', '.join(_FRONTENDS)}. Run {prog} <bridge> --help."
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Platform-neutral agent CLI for agentkit-chat threads.",
+        description=description,
         epilog=ep(_EPILOGS["post"]),
     )
     sub = parser.add_subparsers(dest="cmd", required=True, parser_class=_SubParser)
@@ -192,10 +199,16 @@ def _check_args(a: argparse.Namespace) -> str:
 
 
 def entrypoint(argv: Sequence[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and (module := _FRONTENDS.get(argv[0])):
+        frontend = importlib.import_module(f"agentkit.chat.{module}")
+        return frontend.cli_entrypoint(argv[1:])
     args = build_parser().parse_args(argv)
     sock, tok = os.environ.get(ENV_SOCKET, ""), os.environ.get(ENV_TOKEN, "")
     if not sock or not tok:
-        print(f"agentkit-chat: {ENV_SOCKET} and {ENV_TOKEN} must be set", file=sys.stderr)
+        print(
+            f"agentkit chat: {ENV_SOCKET} and {ENV_TOKEN} must be set", file=sys.stderr
+        )
         return 2
     return run_cli(args, socket_path=sock, token=tok)
 
@@ -245,7 +258,11 @@ def _build_payload(a: argparse.Namespace) -> dict[str, Any]:
 
 
 def run_cli(
-    args: argparse.Namespace, *, socket_path: str, token: str, prog: str = "agentkit chat"
+    args: argparse.Namespace,
+    *,
+    socket_path: str,
+    token: str,
+    prog: str = "agentkit chat",
 ) -> int:
     if err := _check_args(args):
         print(f"{prog} {args.cmd}: {err}", file=sys.stderr)

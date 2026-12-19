@@ -9,8 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import agentkit.agent
 import pytest
+
+import agentkit.agent
 from agentkit.agent import (
     DEFAULT_SANDBOX_CWD,
     FULL_TOOLS,
@@ -20,7 +21,6 @@ from agentkit.agent import (
     SandboxWorkspace,
     TokenUsage,
 )
-
 from agentkit.review import (
     CODE_MOUNT,
     Attachment,
@@ -185,7 +185,7 @@ def test_inline_mode_builtin_runner_uses_tool_free_sandbox_and_escalates_oversiz
         )
         return CallResult(record=rec)
 
-    monkeypatch.setattr(agentkit, "run", _fake_agentkit_run)
+    monkeypatch.setattr(agentkit.agent, "run", _fake_agentkit_run)
     res = privacy_check(PathTarget(payload), host_config=host_toml)
     assert res.status == "ok" and res.choice == "clean"
     assert res.verdict_stage == "fast"

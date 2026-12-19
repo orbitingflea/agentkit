@@ -56,7 +56,7 @@ def _join(worker: threading.Thread, *, timeout: float = 30.0) -> None:
 def test_web_cli_passes_reply_hint_to_t3_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Issue #192: agentkit-chat-web configures T3Runtime with reply_hint=t3_reply_hint(...).
+    # Issue #192: agentkit chat web configures T3Runtime with reply_hint=t3_reply_hint(...).
     fake = FakeT3(token="")
     try:
         sock = tmp_path / "bridge.sock"

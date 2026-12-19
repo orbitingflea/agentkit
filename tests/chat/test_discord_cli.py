@@ -1,4 +1,4 @@
-"""Tests for `agentkit-chat-discord` config loading, CLI wiring, and lazy imports."""
+"""Tests for `agentkit chat discord` config loading, CLI wiring, and lazy imports."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from agentkit.chat.discord import (
 )
 from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint, t3_system_prompt
 
-_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
 
 @pytest.fixture
@@ -383,7 +383,7 @@ def test_cli_wires_core_bridge_and_adapter(
 
 def test_import_stays_free_of_discord() -> None:
     code = (
-        "import sys, agentkit-chat\n"
+        "import sys, agentkit.chat\n"
         "print('discord' in sys.modules, 'agentkit.chat.discord' in sys.modules)\n"
         "import agentkit.chat.discord\n"
         "print('discord' in sys.modules)\n"

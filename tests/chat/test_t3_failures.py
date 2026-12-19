@@ -22,7 +22,7 @@ from agentkit.chat._t3_failures import (
     thread_id,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 _FORBIDDEN_IMPORTS = frozenset(
     {
         "asyncio",
@@ -61,7 +61,7 @@ def _thread(
 
 
 def test_t3_failures_module_has_no_io_or_concurrency_imports() -> None:
-    source = (REPO_ROOT / "src" / "agentkit-chat" / "_t3_failures.py").read_text(
+    source = (REPO_ROOT / "src" / "agentkit" / "chat" / "_t3_failures.py").read_text(
         encoding="utf-8"
     )
     tree = ast.parse(source)
@@ -72,7 +72,7 @@ def test_t3_failures_module_has_no_io_or_concurrency_imports() -> None:
                 imported.add(alias.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".")[0])
-            if node.module.startswith("agentkit-chat."):
+            if node.module.startswith("agentkit.chat."):
                 assert node.module == "agentkit.chat._bounded"
     assert imported.isdisjoint(_FORBIDDEN_IMPORTS)
 

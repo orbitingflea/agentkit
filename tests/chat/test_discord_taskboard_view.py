@@ -179,7 +179,9 @@ def test_build_board_view_collapsed_and_expanded_and_unique_ids() -> None:
 
     # Expanded task with no ask/overview/status/body shows fallback placeholder.
     expanded_empty = build_board_view(
-        tasks, BoardState(filter="done", expanded="t-3", project="agentkit-chat"), now=now
+        tasks,
+        BoardState(filter="done", expanded="t-3", project="agentkit-chat"),
+        now=now,
     )
     empty_detail = walk_texts(expanded_empty)[2]
     assert "`t-3` · [agentkit-chat] · 2d" in empty_detail
@@ -260,7 +262,7 @@ def test_setup_taskboard_fails_fast_without_components_v2(
 
 
 def test_discord_extra_requires_discord_py_2_6_or_newer() -> None:
-    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     extras = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
         "optional-dependencies"
     ]
@@ -270,9 +272,9 @@ def test_discord_extra_requires_discord_py_2_6_or_newer() -> None:
 
 
 def test_discord_import_stays_free_of_taskboard() -> None:
-    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
     code = (
-        "import sys, agentkit-chat, agentkit.chat.discord\n"
+        "import sys, agentkit.chat, agentkit.chat.discord\n"
         "print(sorted(m for m in sys.modules if m in {'agentkit.chat._discord_taskboard', 'discord'}))\n"
     )
     res = subprocess.run(

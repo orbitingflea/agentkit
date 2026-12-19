@@ -1,4 +1,4 @@
-"""`agentkit-chat-zulip` config loading and CLI runner on `_app_config` and `_app`."""
+"""`agentkit chat zulip` config loading and CLI runner on `_app_config` and `_app`."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def _check_config_keys(data: dict[str, Any]) -> None:
 
 
 def load_config(path: str | Path) -> ZulipConfig:
-    """Load and validate an `agentkit-chat-zulip` JSON config file."""
+    """Load and validate an `agentkit chat zulip` JSON config file."""
     data = load_object(path)
     _check_config_keys(data)
     t3code = parse_t3code(
@@ -180,10 +180,10 @@ def _install_stop_signals(stack: contextlib.ExitStack, stop_fn: Any) -> None:
 
 
 def run(argv: Sequence[str] | None = None) -> int:
-    """Run the `agentkit-chat-zulip` bridge connecting Zulip topics to T3 Code."""
+    """Run the `agentkit chat zulip` bridge connecting Zulip topics to T3 Code."""
     parser = argparse.ArgumentParser(
-        prog="agentkit-chat-zulip",
-        description="Run the agentkit-chat Zulip-to-T3-Code bridge.",
+        prog="agentkit chat zulip",
+        description="Run the agentkit chat Zulip-to-T3-Code bridge.",
     )
     parser.add_argument(
         "--config",
@@ -194,16 +194,16 @@ def run(argv: Sequence[str] | None = None) -> int:
     zuliprc_path = os.environ.get(ENV_ZULIP_RC, "")
     if not config_path:
         print(
-            f"agentkit-chat-zulip: pass --config or set {ENV_ZULIP_CONFIG}",
+            f"agentkit chat zulip: pass --config or set {ENV_ZULIP_CONFIG}",
             file=sys.stderr,
         )
         return 2
     if not zuliprc_path:
-        print(f"agentkit-chat-zulip: {ENV_ZULIP_RC} must be set", file=sys.stderr)
+        print(f"agentkit chat zulip: {ENV_ZULIP_RC} must be set", file=sys.stderr)
         return 2
     if importlib.util.find_spec("websockets") is None:
         print(
-            "agentkit-chat-zulip requires agentkit-chat[t3code] (websockets>=15)",
+            "agentkit chat zulip requires agentkit[t3code] (websockets>=15)",
             file=sys.stderr,
         )
         return 2
@@ -255,7 +255,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             externals_list.append(adapter.read_backend)
         externals: tuple[ExternalBackend, ...] = tuple(externals_list)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit-chat-zulip: {exc}", file=sys.stderr)
+        print(f"agentkit chat zulip: {exc}", file=sys.stderr)
         return 2
 
     logging.basicConfig(
@@ -285,6 +285,6 @@ def run(argv: Sequence[str] | None = None) -> int:
             with contextlib.suppress(KeyboardInterrupt):
                 adapter.run()
         except RuntimeError as exc:
-            print(f"agentkit-chat-zulip: {exc}", file=sys.stderr)
+            print(f"agentkit chat zulip: {exc}", file=sys.stderr)
             return 2
     return 0

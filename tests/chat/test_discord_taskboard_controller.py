@@ -248,18 +248,18 @@ def test_controller_command_button_autocomplete_auth_and_thread_links(
             # 6. Autocomplete auth and results.
             assert (
                 await controller.on_autocomplete(
-                    _FakeInteraction(guild_id=999, user_id=7), "any"
+                    _FakeInteraction(guild_id=999, user_id=7), "agent"
                 )
                 == []
             )
             assert (
                 await controller.on_autocomplete(
-                    _FakeInteraction(guild_id=1, user_id=99), "any"
+                    _FakeInteraction(guild_id=1, user_id=99), "agent"
                 )
                 == []
             )
             assert await controller.on_autocomplete(
-                _FakeInteraction(guild_id=1, user_id=7), "any"
+                _FakeInteraction(guild_id=1, user_id=7), "agent"
             ) == ["agentkit-chat"]
 
             # 7. Provider failure returns ephemeral error notice & autocomplete returns [].
@@ -324,21 +324,25 @@ def test_autocomplete_caches_and_coalesces_concurrent_keystrokes() -> None:
         provider.entered, provider.release = asyncio.Event(), asyncio.Event()
         tasks = [
             asyncio.create_task(controller.on_autocomplete(ix, q))
-            for q in ("a", "an", "op")
+            for q in ("a", "ag", "op")
         ]
         await provider.entered.wait()
         await asyncio.sleep(0)
         assert calls == 1
         provider.release.set()
         assert await asyncio.gather(*tasks) == [
-            ["alpha", "agentkit-chat"],
+            ["agentkit-chat", "alpha"],
             ["agentkit-chat"],
             ["ops"],
         ]
         assert calls == 1
 
-        assert await controller.on_autocomplete(ix, "any") == ["agentkit-chat"]
-        assert await controller.on_autocomplete(ix, "") == ["alpha", "agentkit-chat", "ops"]
+        assert await controller.on_autocomplete(ix, "agent") == ["agentkit-chat"]
+        assert await controller.on_autocomplete(ix, "") == [
+            "agentkit-chat",
+            "alpha",
+            "ops",
+        ]
         assert calls == 1
 
         await asyncio.sleep(0.1)
@@ -387,12 +391,15 @@ def test_autocomplete_bounds_slow_provider_and_serves_stale_on_timeout() -> None
     async def scenario() -> None:
         provider.gates = [asyncio.Event(), asyncio.Event()]
         t0 = time.monotonic()
-        assert await controller.on_autocomplete(ix, "any") == []
+        assert await controller.on_autocomplete(ix, "agent") == []
         assert time.monotonic() - t0 < 0.5 and calls == 1
 
         provider.gates[0].set()
         await asyncio.sleep(0.02)
-        assert await controller.on_autocomplete(ix, "any") == ["agentkit-chat"] and calls == 1
+        assert (
+            await controller.on_autocomplete(ix, "agent") == ["agentkit-chat"]
+            and calls == 1
+        )
 
         await asyncio.sleep(0.1)
         t1 = time.monotonic()
@@ -455,7 +462,7 @@ def test_adapter_shutdown_cancels_inflight_autocomplete_fetch(
         try:
             (ctrl,) = captured
             res = asyncio.run_coroutine_threadsafe(
-                ctrl.on_autocomplete(_FakeInteraction(guild_id=1, user_id=7), "any"),
+                ctrl.on_autocomplete(_FakeInteraction(guild_id=1, user_id=7), "agent"),
                 active.run_loop,
             ).result(timeout=5)
             assert res == []

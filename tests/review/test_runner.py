@@ -9,11 +9,10 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import agentkit.agent
 import pytest
-from agentkit.agent import LaunchConfig, SecretScrubber, TokenUsage, read_call
 
-import agentkit.review._runner as runner_mod
+import agentkit.agent
+from agentkit.agent import LaunchConfig, SecretScrubber, TokenUsage, read_call
 from agentkit.review import (
     CODE_MOUNT,
     MAX_PROMPT_BYTES,
@@ -264,7 +263,8 @@ def test_builtin_bwrap_sandbox_runs_git_diff_records_usage_and_scrubs_secrets(
             custom_runners={},
             harness_options={
                 "codex": BuiltinHarnessOptions(
-                    secret_env=("AGENTKIT_REVIEW_CODEX_SECRET",), auth_files=(auth_file,)
+                    secret_env=("AGENTKIT_REVIEW_CODEX_SECRET",),
+                    auth_files=(auth_file,),
                 )
             },
             tags=tags,
@@ -370,13 +370,13 @@ def test_initial_scrubber_loads_secret_env_and_auth_files(
     assert all(tok not in out for tok in (env_tok, json_tok, kv_tok))
 
 
-def test_run_attempt_sets_short_lane_and_falls_back_for_legacy_agentkit(
+def test_run_attempt_sets_short_lane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scripted_runner: Any
 ) -> None:
     code = tmp_path / "code"
     code.mkdir()
     seat = SeatProfile("opus", "claude", "claude-opus-5-5", "high")
-    override = scripted_runner(["first-ok", "legacy-ok"]).override("claude")
+    override = scripted_runner(["first-ok"]).override("claude")
 
     seen_configs: list[LaunchConfig] = []
     real_run = agentkit.agent.run
@@ -385,39 +385,10 @@ def test_run_attempt_sets_short_lane_and_falls_back_for_legacy_agentkit(
         seen_configs.append(kwargs["config"])
         return real_run(*args, **kwargs)
 
-    monkeypatch.setattr(agentkit, "run", spy_run)
+    monkeypatch.setattr(agentkit.agent, "run", spy_run)
     res = _run_code(code, seat, custom={}, scratch=tmp_path, override=override)
     assert res.record.ok and res.record.reply == "first-ok"
     assert len(seen_configs) == 1 and seen_configs[0].lane == "short"
-
-    real_launch_config = LaunchConfig
-    legacy_calls: list[str] = []
-
-    def legacy_launch_config(
-        runner: Any,
-        model: str,
-        effort: str = "high",
-        timeout_seconds: float = 300.0,
-        binary_path: Path | None = None,
-        secret_env: Any = (),
-        extra_env: Any = None,
-        max_input_tokens: int | None = None,
-    ) -> LaunchConfig:
-        legacy_calls.append(model)
-        return real_launch_config(
-            runner=runner,
-            model=model,
-            effort=effort,
-            timeout_seconds=timeout_seconds,
-            binary_path=binary_path,
-            secret_env=secret_env,
-        )
-
-    monkeypatch.setattr(runner_mod, "LaunchConfig", legacy_launch_config)
-    res_legacy = _run_code(code, seat, custom={}, scratch=tmp_path, override=override)
-    assert res_legacy.record.ok and res_legacy.record.reply == "legacy-ok"
-    assert legacy_calls == ["claude-opus-5-5"]
-    assert len(seen_configs) == 2 and seen_configs[1].lane is None
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="bwrap unavailable")

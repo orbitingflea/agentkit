@@ -1,4 +1,4 @@
-"""Tests for `agentkit-chat-zulip` config loading, CLI wiring, and zero-dep imports."""
+"""Tests for `agentkit chat zulip` config loading, CLI wiring, and zero-dep imports."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from agentkit.chat.zulip import (
     cli_entrypoint,
 )
 
-_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
 
 @pytest.fixture
@@ -240,7 +240,7 @@ def test_cli_errors_and_no_secret_leak(
     # Missing websockets fails cleanly before startup.
     monkeypatch.setitem(sys.modules, "websockets", None)
     assert cli_entrypoint(["--config", str(cfg)]) == 2
-    assert "agentkit-chat-zulip requires agentkit-chat[t3code]" in capsys.readouterr().err
+    assert "agentkit chat zulip requires agentkit[t3code]" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -361,7 +361,7 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
 
 def test_import_stays_zero_dependency() -> None:
     code = (
-        "import sys, agentkit-chat\n"
+        "import sys, agentkit.chat\n"
         "print('agentkit.chat.zulip' in sys.modules)\n"
         "import agentkit.chat.zulip\n"
         "print('websockets' in sys.modules, 'discord' in sys.modules)\n"

@@ -18,10 +18,23 @@ from agentkit.chat._bounded import BoundedDict
 from agentkit.chat._discord_backfill import run_catchup
 from agentkit.chat._discord_create import ThreadCreator
 from agentkit.chat._discord_directory import ThreadIndex
-from agentkit.chat._discord_loop import DispatchQueue, LoopBridge, TypingLoops, drain_futures
-from agentkit.chat._discord_names import has_status_prefix, strip_status_prefix, type_value
+from agentkit.chat._discord_loop import (
+    DispatchQueue,
+    LoopBridge,
+    TypingLoops,
+    drain_futures,
+)
+from agentkit.chat._discord_names import (
+    has_status_prefix,
+    strip_status_prefix,
+    type_value,
+)
 from agentkit.chat._discord_settings import DiscordSettings
-from agentkit.chat._discord_wire import Inbound, close_thread_if_older, is_reply_to_agent
+from agentkit.chat._discord_wire import (
+    Inbound,
+    close_thread_if_older,
+    is_reply_to_agent,
+)
 from agentkit.chat._names import NameSync
 from agentkit.chat._router import Ingested
 

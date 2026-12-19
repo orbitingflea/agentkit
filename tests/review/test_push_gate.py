@@ -591,19 +591,20 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    agentkit_review_shim = bin_dir / "agentkit-review"
-    src_root = Path(__file__).resolve().parents[1] / "src"
-    agentkit_review_shim.write_text(
+    agentkit_shim = bin_dir / "agentkit"
+    src_root = Path(__file__).resolve().parents[2] / "src"
+    agentkit_shim.write_text(
         f"#!/bin/sh\n"
+        '[ "$1" = review ] || exit 2\nshift\n'
         f'PYTHONPATH="{src_root}${{PYTHONPATH:+:$PYTHONPATH}}" '
-        f'exec "{sys.executable}" -m agentkit-review "$@"\n',
+        f'exec "{sys.executable}" -m agentkit.review "$@"\n',
         encoding="utf-8",
     )
-    os.chmod(agentkit_review_shim, 0o755)
+    os.chmod(agentkit_shim, 0o755)
 
     git_wrapper = bin_dir / "git"
     git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml, agentkit_review_bin=str(agentkit_review_shim)),
+        render_git_wrapper(host_config=host_toml, agentkit_bin=str(agentkit_shim)),
         encoding="utf-8",
     )
     os.chmod(git_wrapper, 0o755)

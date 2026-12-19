@@ -51,7 +51,9 @@ def _base_discord_config(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
         ("t", BoardState(filter="active", page=0, expanded="t-12"), "t-12"),
         (
             "t",
-            BoardState(filter="blocked", page=2, expanded=None, project="agentkit-chat"),
+            BoardState(
+                filter="blocked", page=2, expanded=None, project="agentkit-chat"
+            ),
             "t-12",
         ),
         (

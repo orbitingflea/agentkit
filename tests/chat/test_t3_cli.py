@@ -1,4 +1,4 @@
-"""Tests for the `agentkit-chat-t3` CLI commands, errors, replies, and system prompt."""
+"""Tests for the `agentkit chat t3` CLI commands, errors, replies, and system prompt."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def test_bridge_cli_reports_errors(tmp_path: Path, sock_dir: Path) -> None:
 
         unknown = run_t3_cli([*socket_args, "post", "x"], thread_id="t3-unknown")
         assert unknown.returncode == 1
-        assert unknown.stderr == "agentkit-chat-t3: unknown T3 thread: 't3-unknown'\n"
+        assert unknown.stderr == "agentkit chat t3: unknown T3 thread: 't3-unknown'\n"
 
         bad_edit = run_t3_cli([*socket_args, "edit", "m-9", "x"], thread_id="sess-1")
         assert bad_edit.returncode == 1
@@ -132,19 +132,19 @@ def test_bridge_cli_reports_errors(tmp_path: Path, sock_dir: Path) -> None:
 
         bad_limit = run_t3_cli([*socket_args, "read", "--limit", "0"], thread_id="x")
         assert bad_limit.returncode == 2
-        assert bad_limit.stderr == "agentkit-chat-t3 read: --limit must be >= 1\n"
+        assert bad_limit.stderr == "agentkit chat t3 read: --limit must be >= 1\n"
 
         core_socket_only = run_t3_cli(
             ["read"], thread_id="sess-1", env_extra={ENV_SOCKET: str(sock)}
         )
         assert core_socket_only.returncode == 2
         assert core_socket_only.stderr == (
-            f"agentkit-chat-t3: pass --socket or set {ENV_T3_SOCKET}\n"
+            f"agentkit chat t3: pass --socket or set {ENV_T3_SOCKET}\n"
         )
 
     no_thread = run_t3_cli(["--socket", str(sock), "post", "x"], thread_id=None)
     assert no_thread.returncode == 2
-    assert no_thread.stderr == f"agentkit-chat-t3: {ENV_T3_THREAD_ID} must be set\n"
+    assert no_thread.stderr == f"agentkit chat t3: {ENV_T3_THREAD_ID} must be set\n"
 
 
 def test_bridge_cli_post_reply_to(tmp_path: Path, sock_dir: Path) -> None:
@@ -181,5 +181,5 @@ def test_bridge_cli_post_reply_to(tmp_path: Path, sock_dir: Path) -> None:
 def test_t3_system_prompt_resolves_relative_socket_path() -> None:
     rel = Path("relative/bridge.sock")
     prompt = t3_system_prompt(rel)
-    assert f"agentkit-chat-t3 --socket {rel.absolute()}" in prompt
-    assert "never plain `agentkit-chat`" in prompt
+    assert f"agentkit chat t3 --socket {rel.absolute()}" in prompt
+    assert "never plain `agentkit chat`" in prompt

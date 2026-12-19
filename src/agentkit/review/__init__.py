@@ -1,4 +1,4 @@
-"""Public API and shared domain types for agentkit-review."""
+"""Public API and shared domain types for agentkit.review."""
 
 from __future__ import annotations
 

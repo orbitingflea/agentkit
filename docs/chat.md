@@ -1,6 +1,8 @@
-# agentkit-chat
+# agentkit chat
 
-Minimal headless chat core (`project` / `channel` + `threads`) bridging human chat frontends (Discord, custom web UIs, Zulip, Slack) and AI coding-agent harnesses.
+`agentkit chat` connects chat threads to agent sessions. Run `agentkit chat --help` for session commands and `agentkit chat t3 --help` for the T3 Code bridge. The Python API lives in `agentkit.chat`.
+
+The core needs only Python 3.11 or later. From the repository root, install `pip install '.[t3code]'` for the T3 Code, web, or Zulip bridge. Use `pip install '.[discord]'` for Discord.
 
 ## Architecture
 
@@ -36,7 +38,7 @@ Minimal headless chat core (`project` / `channel` + `threads`) bridging human ch
 
 - **Core API:** `ensure_thread`, `post` / `post_by_id` (with `expected_last_msg_id` raising `PostConflict(unread)`), `edit` / `edit_by_id` / `edit_last`, `delete`, `read`, `list_channels`, `list_all_threads`, `list_thread_rows`, `resolve_thread`, `read_thread`, `format_thread_list`, `open_thread`, `update_thread`, `set_display_status`, `sync_display_statuses`, and `set_title`.
 - **Router API:** `subscribe`, `unsubscribe`, `subscriptions_for`, `subscribers_of`, `bind_thread`, `open_thread`, `session(session_id) -> SessionActions | None`, `notify_session`, `set_session_busy`, and `dispatch_command`.
-- **Neutral CLI (`agentkit-chat`, authenticated via per-turn token over a local Unix socket):**
+- **Neutral CLI (`agentkit chat`, authenticated via per-turn token over a local Unix socket):**
   - `agentkit chat post --after <msg_id|none> [--reply-to <msg_id>] [--file <path>] [--force-no-edit] [--thread <id_or_key>] [--channel <id>] [text | -]` — delivers text and optional local attachments (passed as file descriptors), checks causal read proof `--after` on local threads, rejects overlapping duplicate reposts unless `--force-no-edit` is set, and prints `msg_id`.
   - `agentkit chat edit [<msg_id> | --last] <text | -> [--thread <id_or_key>] [--channel <id>]` — edits a previous agent message in place (or the latest agent message with `--last`).
   - `agentkit chat delete <msg_id> [--thread <id_or_key>] [--channel <id>]` — deletes a previously posted agent message.
@@ -52,34 +54,34 @@ Minimal headless chat core (`project` / `channel` + `threads`) bridging human ch
 
 ## Optional Integrations
 
-### T3 Code (`agentkit-chat[t3code]`)
+### T3 Code (`agentkit[t3code]`)
 
 - `T3Runtime(base_url=..., project_id=..., provider=..., model=..., token=..., system_prompt=..., reply_hint=...)` creates T3 Code threads and dispatches turns with `deliveryIntent: "auto"`, raising `SessionInvalidError` on missing, deleted, or archived threads.
 - `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run read-only `list` and `read --thread ...` across allowed channels and `open-thread` when `resolve_open_project` is configured.
 - `T3ChatBackend(base_url=..., token=..., prefix="t3")` bridges T3 Code chat threads into `Router` as a structured `ExternalBackend` returning `ThreadPage`.
-- `agentkit-chat-t3 [--socket <path>] <subcommand> ...` forwards CLI commands to `T3Bridge` (`--socket` or `AGENTKIT_CHAT_T3_SOCKET`).
+- `agentkit chat t3 [--socket <path>] <subcommand> ...` forwards CLI commands to `T3Bridge` (`--socket` or `AGENTKIT_CHAT_T3_SOCKET`).
 
-### Discord (`agentkit-chat[discord]`)
+### Discord (`agentkit[discord]`)
 
 - `DiscordAdapter(token=..., guild_ids=..., allowed_user_ids=None, respond="all", project=..., default_channel_id=None, title_hold=0.0, taskboard=None)` bridges Discord Gateway events (requires the **Message Content** privileged intent) to `Router` and `Core` via `adapter.bind(router)`. `guild_ids` defines the visibility boundary (`owns_project`); each parent channel maps to `<project>-<guild_id>-<channel_id>` and private threads are ignored.
 - `@mention` in a text or announcement channel opens a public thread; in tracked threads, `respond="all"` (default) routes every follow-up in arrival order without re-mentioning, whereas `respond="mention"` stores plain follow-ups as passive context (`addressed=False`) and wakes the agent only on `@bot` mentions or direct replies to bot messages. Startup and reconnect reconciliation catches up missed messages above each thread's `adoption_floor`, reconciles active thread titles via `NameSync`, and closes offline-archived threads; live renames and archive/unarchive events arrive through `on_raw_thread_update`. Outbound `send` splits messages past 2000 characters, allows user pings, disables `@everyone` and role pings, and preserves reply targets and attachment chunks during multi-chunk edits (with tail-append support and `PartialDelivery` / `DeliveryUnknown` recovery).
 - `NameSync` serializes title and status renames through a single-loop REST reconciler backed by `<data_dir>/names.json` (version 2 ledger, guarded by `names.lock`) within Discord's 2-renames-per-10-minutes limit. `set_status` renders `blocked` (`🔔`), `in_progress` (`⏩`), and `done` (`✅`) prefixes after stillness delays whereas Core titles stay free of bot prefixes.
-- `agentkit-chat-discord --config <path>` (or `AGENTKIT_CHAT_DISCORD_CONFIG`) runs `DiscordAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge`, `T3FailureWatcher`, and optional `status_feed`, `autotitle`, and `taskboard` (guild slash command rendering a read-only Components V2 card) in one process using `AGENTKIT_CHAT_DISCORD_TOKEN` and optional `AGENTKIT_CHAT_T3_TOKEN`.
+- `agentkit chat discord --config <path>` (or `AGENTKIT_CHAT_DISCORD_CONFIG`) runs `DiscordAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge`, `T3FailureWatcher`, and optional `status_feed`, `autotitle`, and `taskboard` (guild slash command rendering a read-only Components V2 card) in one process using `AGENTKIT_CHAT_DISCORD_TOKEN` and optional `AGENTKIT_CHAT_T3_TOKEN`.
 
-### Web UI (`agentkit-chat-web`)
+### Web UI (`agentkit chat web`)
 
 - `WebAdapter` and `WebServer` provide a zero-dependency HTTP/SSE chat frontend with bearer-token authentication, DNS-rebinding origin checks, attachment streaming, and in-memory notices.
-- `agentkit-chat-web --config <path>` (or `AGENTKIT_CHAT_WEB_CONFIG`) runs the web server wired to `Core`, `Router`, `T3Runtime`, `T3Bridge`, and optional `autotitle`.
+- `agentkit chat web --config <path>` (or `AGENTKIT_CHAT_WEB_CONFIG`) runs the web server wired to `Core`, `Router`, `T3Runtime`, `T3Bridge`, and optional `autotitle`.
 
-### Zulip (`agentkit-chat-zulip`)
+### Zulip (`agentkit chat zulip`)
 
 - `ZulipAdapter(credentials=..., streams=(), listen_public_streams=False, listen_private_streams=False, blocked_stream_ids=(), read_public_streams=False, read_private_streams=False, read_streams=(), blocked_read_stream_ids=(), allowed_user_ids=None, allow_guests=False, project="zulip", adopt_history=30, operator_user_id=None)` bridges allowed Zulip channels over stdlib HTTP (`urllib.request`, no redirect forwarding, zero extra runtime dependencies) to `Router` and `Core` via `adapter.bind(router)`. `listen_public_streams` and `listen_private_streams` control whether bot-subscribed public and private (`invite_only`) streams are listened to by default (`respond="all"`, `all_topics=False`); `streams` acts as the allowlist and per-stream override list for both public and private streams (optional when either default switch is `True`), and `blocked_stream_ids` excludes streams from default listening (overlapping `streams` and `blocked_stream_ids`, or empty `streams` with both switches `False`, fails fast). Subscriptions and stream privacy stay live from `/register` and `subscription`/`stream` events; each allowed stream maps to `<project>-<stream_id>`, and DMs remain ignored.
-- Orthogonal read-only scope (`read_public_streams`, `read_private_streams`, `read_streams`, `blocked_read_stream_ids`, validated with no overlap between `read_streams` and `blocked_read_stream_ids`) exposes `ZulipAdapter.read_backend` (`ZulipReadBackend`, prefix `<project>-ro`, sub-channels `<project>-ro:<stream_id>`, labels `#<name> (read-only)`) as an `ExternalBackend` wired into `Router.externals` by `agentkit-chat-zulip`. Read-only streams exclude active listen streams, never wake sessions or write Core JSONL, enforce live policy on `list_channels`/`list_threads`/`read_thread`, read topic history via stream+topic `narrow` with speaker attribution and absolutized `/user_uploads/` links, map `✔ ` topics to `done`, and reject `open_thread`/`post`.
-- Each Zulip topic maps to one human-owned `agentkit-chat` `Thread` (`title_fixed=True`, exact topic key including `✔ ` when resolved), adopted on the first direct `@mention` or quote-reply to the bot with up to `adopt_history` preceding messages stored as passive context (`addressed=False`). Inbound messages carry sanitized `[@**Full Name|user_id**]` speaker headers (and `(bot)` for other bots), absolutized `/user_uploads/` links, and `/near/<id>` reply references (`supports_reply=True`). Streams default to `respond: "all"` (`all_topics: false`), while `respond: "mention"` keeps a stream strictly mention-only and `all_topics: true` auto-adopts new named topics. The realm's empty/default topic (`empty_topic_display_name`, case-insensitive, including its resolved `✔ ` form) always requires a direct `@mention` or quote-reply to adopt or wake, even when `respond: "all"` or `all_topics: true`. Joined named topics in `respond: "all"` streams follow subsequent eligible human messages while `status == "open"` and `follow` is `True` (suppressing typing indicators on non-mention wakes). Agents mute or resume a topic with `update-thread --follow off|on` (not `unsubscribe` or `--status done`); muted topics log non-mention messages passively (`addressed=False`, no wake) and automatically re-enable `follow=True` on the next eligible `@mention` or quote-reply.
+- Orthogonal read-only scope (`read_public_streams`, `read_private_streams`, `read_streams`, `blocked_read_stream_ids`, validated with no overlap between `read_streams` and `blocked_read_stream_ids`) exposes `ZulipAdapter.read_backend` (`ZulipReadBackend`, prefix `<project>-ro`, sub-channels `<project>-ro:<stream_id>`, labels `#<name> (read-only)`) as an `ExternalBackend` wired into `Router.externals` by `agentkit chat zulip`. Read-only streams exclude active listen streams, never wake sessions or write Core JSONL, enforce live policy on `list_channels`/`list_threads`/`read_thread`, read topic history via stream+topic `narrow` with speaker attribution and absolutized `/user_uploads/` links, map `✔ ` topics to `done`, and reject `open_thread`/`post`.
+- Each Zulip topic maps to one human-owned `agentkit chat` `Thread` (`title_fixed=True`, exact topic key including `✔ ` when resolved), adopted on the first direct `@mention` or quote-reply to the bot with up to `adopt_history` preceding messages stored as passive context (`addressed=False`). Inbound messages carry sanitized `[@**Full Name|user_id**]` speaker headers (and `(bot)` for other bots), absolutized `/user_uploads/` links, and `/near/<id>` reply references (`supports_reply=True`). Streams default to `respond: "all"` (`all_topics: false`), while `respond: "mention"` keeps a stream strictly mention-only and `all_topics: true` auto-adopts new named topics. The realm's empty/default topic (`empty_topic_display_name`, case-insensitive, including its resolved `✔ ` form) always requires a direct `@mention` or quote-reply to adopt or wake, even when `respond: "all"` or `all_topics: true`. Joined named topics in `respond: "all"` streams follow subsequent eligible human messages while `status == "open"` and `follow` is `True` (suppressing typing indicators on non-mention wakes). Agents mute or resume a topic with `update-thread --follow off|on` (not `unsubscribe` or `--status done`); muted topics log non-mention messages passively (`addressed=False`, no wake) and automatically re-enable `follow=True` on the next eligible `@mention` or quote-reply.
 - A single ordered event consumer runs `register -> offline rename check (batch message_ids on Zulip 10+ with single-ID fallback) -> per-stream catch-up from the highest inbound user ext_id -> live /events poll`, handling same-stream renames, topic merges (printable `<old> [merged-<msg_id>]` tombstone), partial splits, cross-stream closes, `local_message_id` send echoes, and `BAD_EVENT_QUEUE_ID` recovery. Outbound `send`/`edit`/`delete` support quote-reply prefixes (`@_**Name|id** [↪](...)`), file uploads via `POST /api/v1/user_uploads` (`supports_files=True`), `open-thread` via `create_thread` (deduplicated against existing stream topics, with optional `operator_user_id` mention on the first post), wildcard/group mention neutralization, `max_message_length` splitting, single HTTP 429 retry within `send_timeout`, `local_id` reconciliation before raising `DeliveryUnknown` on 5xx/transport errors, and edit-window enforcement in `can_edit` (preserving reply prefixes and upload links on edit).
-- `agentkit-chat-zulip --config <path>` (or `AGENTKIT_CHAT_ZULIP_CONFIG`) runs `ZulipAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge` (with `resolve_open_project=adapter.resolve_channel_project`), and `T3FailureWatcher` using `AGENTKIT_CHAT_ZULIP_RC` (path to a dedicated bot `.zuliprc`) and optional `AGENTKIT_CHAT_T3_TOKEN` (requires `agentkit-chat[t3code]` for T3 Code).
+- `agentkit chat zulip --config <path>` (or `AGENTKIT_CHAT_ZULIP_CONFIG`) runs `ZulipAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge` (with `resolve_open_project=adapter.resolve_channel_project`), and `T3FailureWatcher` using `AGENTKIT_CHAT_ZULIP_RC` (path to a dedicated bot `.zuliprc`) and optional `AGENTKIT_CHAT_T3_TOKEN` (requires `agentkit[t3code]` for T3 Code).
 
-### Auto-Title (`agentkit-chat.autotitle`) and Status Feed (`status_feed`)
+### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)
 
 - `AutoTitleWatcher(core, ..., generate=..., milestones=(1, 5), quiet_seconds=25.0)` polls thread logs via `Core` and titles open bot-owned threads (`Thread.title_auto is not None`) using `core.set_title`. Generators return `SetTitle(title)`, `KeepTitle()`, or `NoResult()`. `CommandTitleGenerator` runs a local CLI over stdin without a shell and terminates its process group on timeout or shutdown.
 - `StatusFeedWatcher(core, command, *, startup_timeout=10.0, restart_delay=1.0, max_restart_delay=30.0)` supervises a command that emits one complete JSON map `{thread_id: status}` per stdout line and reconciles prefixes via `core.sync_display_statuses`.
@@ -94,8 +96,8 @@ Minimal headless chat core (`project` / `channel` + `threads`) bridging human ch
 
 ```bash
 pip install -e ".[dev]"
-black --check src tests
-ruff check src tests
-pyrefly check
-pytest -q
+black --check src/agentkit/chat tests/chat
+ruff check src/agentkit/chat tests/chat
+pyrefly check src/agentkit/chat tests/chat
+pytest -q tests/chat
 ```

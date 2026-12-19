@@ -9,18 +9,25 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FAMILY = frozenset(
-    {"agentkit", "agentkit-helper", "agentkit-task", "agentkit-chat", "agentkit-memory", "agentkit-review"}
+    {
+        "agentkit-agent",
+        "agentkit-helper",
+        "agentkit-task",
+        "agentkit-chat",
+        "agentkit-memory",
+        "agentkit-review",
+    }
 )
-ALLOWED_IMPORTS = frozenset({"agentkit-review", "agentkit"})
-ALLOWED_NAMES = frozenset({"agentkit-review", "agentkit"})
+ALLOWED_IMPORTS = frozenset({"agentkit-review", "agentkit-agent"})
+ALLOWED_NAMES = frozenset({"agentkit-review", "agentkit-agent"})
 
 FORBIDDEN_IMPORTS = FAMILY - ALLOWED_IMPORTS
 FORBIDDEN_NAMES = FAMILY - ALLOWED_NAMES
 
-SHIPPED_DIRS = ("src", "skills", "plugins", "hooks")
+SHIPPED_DIRS = ("src/agentkit/review", "src/agentkit/assets/review")
 SKIP_DIR_NAMES = frozenset({"__pycache__", ".git"})
 
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
@@ -28,7 +35,9 @@ KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _FORBIDDEN_NAME_RE = (
     re.compile(
-        r"\b(" + "|".join(re.escape(n) for n in sorted(FORBIDDEN_NAMES)) + r")\b",
+        r"\b("
+        + "|".join(n.replace("-", r"[-. ]") for n in sorted(FORBIDDEN_NAMES))
+        + r")\b",
         re.IGNORECASE,
     )
     if FORBIDDEN_NAMES
@@ -43,7 +52,7 @@ def _is_skipped(rel: Path) -> bool:
 
 
 def _root_pkg(name: str) -> str:
-    return name.split(".", 1)[0]
+    return "-".join(name.split(".")[:2])
 
 
 def _normalize_pkg(name: str) -> str:
@@ -76,6 +85,11 @@ def _scan_python_imports(py_file: Path) -> set[str]:
                     hits.add(f"import:{pkg}")
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
+                if node.module == "agentkit":
+                    for alias in node.names:
+                        pkg = _root_pkg(f"agentkit.{alias.name}")
+                        if pkg in FORBIDDEN_IMPORTS:
+                            hits.add(f"import:{pkg}")
                 pkg = _root_pkg(node.module)
                 if pkg in FORBIDDEN_IMPORTS:
                     hits.add(f"import:{pkg}")
@@ -135,7 +149,10 @@ def _scan_shipped_names(file_path: Path) -> set[str]:
         text = file_path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         return set()
-    return {f"name:{match.lower()}" for match in _FORBIDDEN_NAME_RE.findall(text)}
+    return {
+        "name:" + re.sub(r"[. ]", "-", match.lower())
+        for match in _FORBIDDEN_NAME_RE.findall(text)
+    }
 
 
 def collect_violations(repo_root: Path) -> dict[str, frozenset[str]]:
@@ -145,7 +162,7 @@ def collect_violations(repo_root: Path) -> dict[str, frozenset[str]]:
         if hits:
             found.setdefault(rel_path, set()).update(hits)
 
-    src_dir = repo_root / "src"
+    src_dir = repo_root / "src/agentkit/review"
     if src_dir.is_dir():
         for py_file in sorted(src_dir.rglob("*.py")):
             if not py_file.is_file():
@@ -202,18 +219,22 @@ def test_repo_layering() -> None:
 
 
 def test_rejects_static_import(tmp_path: Path) -> None:
-    bad = tmp_path / "src" / "agentkit-review" / "bad.py"
+    bad = tmp_path / "src/agentkit/review" / "bad.py"
     bad.parent.mkdir(parents=True)
-    bad.write_text("import agentkit.task\nfrom agentkit.chat.api import ping\n", encoding="utf-8")
+    bad.write_text(
+        "import agentkit.task\nfrom agentkit.chat.api import ping\n", encoding="utf-8"
+    )
 
     violations = collect_violations(tmp_path)
-    assert {"import:agentkit-task", "import:agentkit-chat"} <= violations["src/agentkit-review/bad.py"]
+    assert {"import:agentkit-task", "import:agentkit-chat"} <= violations[
+        "src/agentkit/review/bad.py"
+    ]
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
 
 
 def test_rejects_dynamic_imports(tmp_path: Path) -> None:
-    dyn = tmp_path / "src" / "agentkit-review" / "dyn.py"
+    dyn = tmp_path / "src/agentkit/review" / "dyn.py"
     dyn.parent.mkdir(parents=True)
     dyn.write_text(
         "import importlib\n"
@@ -224,7 +245,7 @@ def test_rejects_dynamic_imports(tmp_path: Path) -> None:
 
     violations = collect_violations(tmp_path)
     assert {"import:agentkit-helper", "import:agentkit-memory"} <= violations[
-        "src/agentkit-review/dyn.py"
+        "src/agentkit/review/dyn.py"
     ]
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
@@ -236,18 +257,20 @@ def test_rejects_pyproject_dependency(tmp_path: Path) -> None:
         'name = "agentkit-review"\n'
         'dependencies = ["agentkit>=0.1", "agentkit-task>=0.1"]\n'
         "[project.optional-dependencies]\n"
-        'extra = ["AgentKitHelper @ git+https://example.com/agentkit.helper.git"]\n',
+        'extra = ["AgentKit-Helper @ git+https://example.com/agentkit.helper.git"]\n',
         encoding="utf-8",
     )
 
     violations = collect_violations(tmp_path)
-    assert violations == {"pyproject.toml": frozenset({"dep:agentkit-task", "dep:agentkit-helper"})}
+    assert violations == {
+        "pyproject.toml": frozenset({"dep:agentkit-task", "dep:agentkit-helper"})
+    }
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
 
 
 def test_rejects_forbidden_name_in_shipped_files(tmp_path: Path) -> None:
-    skill = tmp_path / "skills" / "review" / "SKILL.md"
+    skill = tmp_path / "src/agentkit/assets/review" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text(
         "Uses agentkit and agentkit-review. Do not call agentkit-task. Ignore myagentkit-chatx.\n",
@@ -255,18 +278,20 @@ def test_rejects_forbidden_name_in_shipped_files(tmp_path: Path) -> None:
     )
 
     violations = collect_violations(tmp_path)
-    assert violations == {"skills/review/SKILL.md": frozenset({"name:agentkit-task"})}
+    assert violations == {
+        "src/agentkit/assets/review/SKILL.md": frozenset({"name:agentkit-task"})
+    }
     with pytest.raises(AssertionError, match="unexpected layering violations"):
         assert_layering(tmp_path, {})
 
 
 def test_rejects_stale_allowlist_entry(tmp_path: Path) -> None:
-    ok = tmp_path / "src" / "agentkit-review" / "ok.py"
+    ok = tmp_path / "src/agentkit/review" / "ok.py"
     ok.parent.mkdir(parents=True)
     ok.write_text("import agentkit.agent\n", encoding="utf-8")
 
     with pytest.raises(AssertionError, match="stale KNOWN_VIOLATIONS entries"):
         assert_layering(
             tmp_path,
-            {"src/agentkit-review/ok.py": frozenset({"name:agentkit-task"})},
+            {"src/agentkit/review/ok.py": frozenset({"name:agentkit-task"})},
         )

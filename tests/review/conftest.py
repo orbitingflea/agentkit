@@ -1,4 +1,4 @@
-"""Shared behavioral test helpers and fixtures for agentkit-review."""
+"""Shared behavioral test helpers and fixtures for agentkit.review."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from agentkit.review import BUILT_IN_RUNNERS, GitTarget, RunnerFn, SeatRequest, SeatResult
+from agentkit.review import (
+    BUILT_IN_RUNNERS,
+    GitTarget,
+    RunnerFn,
+    SeatRequest,
+    SeatResult,
+)
 from agentkit.review._git import clean_env
 
 SAMPLE_PROJECT = (
@@ -237,7 +243,9 @@ class HostConfigWriter:
 
     def write_plugin(self, name: str, body: str) -> Path:
         path = self.root / name
-        path.write_text(f"from agentkit.review import SeatResult\n{body}\n", encoding="utf-8")
+        path.write_text(
+            f"from agentkit.review import SeatResult\n{body}\n", encoding="utf-8"
+        )
         return path
 
     def __call__(

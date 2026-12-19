@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AttachmentInput,
@@ -108,7 +107,7 @@ def _policy_for_slug(
 
 def format_recheck_hint(verdict_id: str, *, host_config: Path | None = None) -> str:
     """Return the hidden strong-model recheck command hint for a fast-blocked verdict."""
-    cmd = f"agentkit-review {BUILTIN_PRIVACY_RECHECK_COMMAND} {verdict_id}"
+    cmd = f"agentkit review {BUILTIN_PRIVACY_RECHECK_COMMAND} {verdict_id}"
     if host_config is not None:
         cmd = f"{cmd} --host {shlex.quote(str(host_config))}"
     return (

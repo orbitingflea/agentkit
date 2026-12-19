@@ -21,7 +21,12 @@ from agentkit.chat._names_model import (
     WriteUnclear,
 )
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.autotitle import AutoTitleWatcher, KeepTitle, SetTitle, count_agent_blocks
+from agentkit.chat.autotitle import (
+    AutoTitleWatcher,
+    KeepTitle,
+    SetTitle,
+    count_agent_blocks,
+)
 
 
 class FakeClock:

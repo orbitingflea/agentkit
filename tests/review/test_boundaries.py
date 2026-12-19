@@ -1,4 +1,4 @@
-"""Boundary and isolation checks for the agentkit-review package."""
+"""Boundary and isolation checks for the agentkit.review package."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "agentkit-review"
+SRC = Path(__file__).resolve().parents[2] / "src" / "agentkit" / "review"
 
 
 def _source_files() -> list[Path]:
@@ -48,11 +48,11 @@ def _assert_no_subprocess_import(py: Path) -> None:
 
 def test_public_root_imports_cleanly_without_external_deps() -> None:
     code = (
-        f"import sys; sys.path = [{str(SRC.parent)!r}] + sys.path; "
+        f"import sys; sys.path = [{str(SRC.parents[1])!r}] + sys.path; "
         "import agentkit.review; "
-        "assert hasattr(agentkit-review, 'review'); "
-        "assert hasattr(agentkit-review, 'classify'); "
-        "assert hasattr(agentkit-review, 'privacy_check'); "
+        "assert hasattr(agentkit.review, 'review'); "
+        "assert hasattr(agentkit.review, 'classify'); "
+        "assert hasattr(agentkit.review, 'privacy_check'); "
         "assert str(agentkit.review.CODE_MOUNT) == '/code'; "
         "assert str(agentkit.review.ATTACHMENTS_ROOT) == '/attachments'; "
         "assert agentkit.review.MAX_PROMPT_BYTES == 102400"

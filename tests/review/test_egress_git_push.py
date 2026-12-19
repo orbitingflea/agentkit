@@ -346,22 +346,23 @@ def test_portable_git_wrapper_fast_path_and_end_to_end_push_gate(
     assert printed.startswith("#!/bin/sh\n")
     assert "git-push-gate" in printed
 
-    # Install wrapper and a minimal `agentkit-review` shim in an isolated bin dir.
+    # Install wrapper and a minimal `agentkit` shim in an isolated bin dir.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    agentkit_review_shim = bin_dir / "agentkit-review"
-    src_root = Path(__file__).resolve().parents[1] / "src"
-    agentkit_review_shim.write_text(
+    agentkit_shim = bin_dir / "agentkit"
+    src_root = Path(__file__).resolve().parents[2] / "src"
+    agentkit_shim.write_text(
         f"#!/bin/sh\n"
+        '[ "$1" = review ] || exit 2\nshift\n'
         f'PYTHONPATH="{src_root}${{PYTHONPATH:+:$PYTHONPATH}}" '
-        f'exec "{sys.executable}" -m agentkit-review "$@"\n',
+        f'exec "{sys.executable}" -m agentkit.review "$@"\n',
         encoding="utf-8",
     )
-    os.chmod(agentkit_review_shim, 0o755)
+    os.chmod(agentkit_shim, 0o755)
 
     git_wrapper = bin_dir / "git"
     git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml, agentkit_review_bin=str(agentkit_review_shim)),
+        render_git_wrapper(host_config=host_toml, agentkit_bin=str(agentkit_shim)),
         encoding="utf-8",
     )
     os.chmod(git_wrapper, 0o755)
@@ -406,10 +407,10 @@ def test_portable_git_wrapper_fast_path_and_end_to_end_push_gate(
     assert "blocked by privacy gate" in blocked_push.stderr
     assert _git(bare, "rev-parse", "refs/heads/main") == pushed_sha
 
-    # 4. Wrapper fails closed when agentkit review binary is absent.
+    # 4. Wrapper fails closed when agentkit binary is absent.
     broken_wrapper = bin_dir / "git-broken"
     broken_wrapper.write_text(
-        render_git_wrapper(agentkit_review_bin="nonexistent-agentkit-review-xyz"),
+        render_git_wrapper(agentkit_bin="nonexistent-agentkit-xyz"),
         encoding="utf-8",
     )
     os.chmod(broken_wrapper, 0o755)
@@ -806,7 +807,15 @@ def test_git_push_gate_chained_hook_uses_worktree_root_and_git_env(
     # 1. `git -C work -c agentkit.review.testval=ok push` runs chained hook at worktree root without temp hooksPath (I11).
     assert (
         run_git_push_gate(
-            ["-C", str(work), "-c", "agentkit.review.testval=ok", "push", "origin", "main"],
+            [
+                "-C",
+                str(work),
+                "-c",
+                "agentkit.review.testval=ok",
+                "push",
+                "origin",
+                "main",
+            ],
             host_config=host_toml,
             cwd=other_cwd,
             runner_override={"fake": _runner},

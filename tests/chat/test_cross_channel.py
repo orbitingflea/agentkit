@@ -323,9 +323,9 @@ def test_cli_list_and_read_cross_channels(tmp_path: Path) -> None:
     assert ok("p2") == f"#two (p2)\n- {ids['k2']} now key=k2\n"
     assert ok("read") == f"[{k2_m1}] user: over there\n"
     for name, err in (
-        ("both", "agentkit-chat list: --all cannot be combined with --channel\n"),
-        ("limit", "agentkit-chat list: --limit must be >= 1\n"),
-        ("orphan", "agentkit-chat read: --channel needs --thread\n"),
+        ("both", "agentkit chat list: --all cannot be combined with --channel\n"),
+        ("limit", "agentkit chat list: --limit must be >= 1\n"),
+        ("orphan", "agentkit chat read: --channel needs --thread\n"),
     ):
         assert (outputs[name].returncode, outputs[name].stderr) == (2, err)
     assert outputs["bad"].returncode == 1

@@ -8,7 +8,6 @@ from types import MappingProxyType
 from typing import Literal
 
 from agentkit.agent import SecretScrubber
-
 from agentkit.review import (
     AgentKitReviewError,
     Finding,

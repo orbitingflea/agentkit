@@ -21,7 +21,13 @@ from agentkit.chat._router_automaton import (
     unread,
     vacant_row,
 )
-from agentkit.chat._types import LogEntry, Message, Subscription, ThreadLog, ThreadStatus
+from agentkit.chat._types import (
+    LogEntry,
+    Message,
+    Subscription,
+    ThreadLog,
+    ThreadStatus,
+)
 
 
 def _msg(

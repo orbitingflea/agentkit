@@ -1,4 +1,4 @@
-"""`agentkit-chat-web` runner wiring `WebServer` to attach-only T3 Code sessions."""
+"""`agentkit chat web` runner wiring `WebServer` to attach-only T3 Code sessions."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ class WebConfig:
 
 
 def load_config(path: str | Path) -> WebConfig:
-    """Parse and validate an `agentkit-chat-web` JSON config file."""
+    """Parse and validate an `agentkit chat web` JSON config file."""
     data = load_object(path)
     reject_unknown_keys(data, _CONFIG_KEYS, "config", secret_hint=_SECRET_HINT)
     t3code = parse_t3code(
@@ -94,9 +94,9 @@ def load_config(path: str | Path) -> WebConfig:
 
 
 def run(argv: Sequence[str] | None = None) -> int:
-    """Run the `agentkit-chat-web` server until SIGINT or SIGTERM."""
+    """Run the `agentkit chat web` server until SIGINT or SIGTERM."""
     parser = argparse.ArgumentParser(
-        prog="agentkit-chat-web",
+        prog="agentkit chat web",
         description="Serve agentkit chat threads over local HTTP/SSE for T3 Code sessions.",
     )
     parser.add_argument(
@@ -106,11 +106,13 @@ def run(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config_path = args.config or os.environ.get(ENV_WEB_CONFIG, "")
     if not config_path:
-        print(f"agentkit-chat-web: pass --config or set {ENV_WEB_CONFIG}", file=sys.stderr)
+        print(
+            f"agentkit chat web: pass --config or set {ENV_WEB_CONFIG}", file=sys.stderr
+        )
         return 2
     if importlib.util.find_spec("websockets") is None:
         print(
-            "agentkit-chat-web requires agentkit-chat[t3code] (websockets>=15)",
+            "agentkit chat web requires agentkit[t3code] (websockets>=15)",
             file=sys.stderr,
         )
         return 2
@@ -129,7 +131,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         )
         adapter = WebAdapter(config.data_dir)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit-chat-web: {exc}", file=sys.stderr)
+        print(f"agentkit chat web: {exc}", file=sys.stderr)
         return 2
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
@@ -158,9 +160,11 @@ def run(argv: Sequence[str] | None = None) -> int:
                 )
             )
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            print(f"agentkit-chat-web: {exc}", file=sys.stderr)
+            print(f"agentkit chat web: {exc}", file=sys.stderr)
             return 2
-        print(f"agentkit-chat-web: listening on {server.url}", file=sys.stderr, flush=True)
+        print(
+            f"agentkit chat web: listening on {server.url}", file=sys.stderr, flush=True
+        )
         while not stop.wait(0.5):
             pass
     return 0

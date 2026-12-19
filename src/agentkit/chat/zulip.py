@@ -1,4 +1,4 @@
-"""Zulip frontend adapter (`ZulipAdapter`) and `agentkit-chat-zulip` runner facade."""
+"""Zulip frontend adapter (`ZulipAdapter`) and `agentkit chat zulip` runner facade."""
 
 from __future__ import annotations
 
@@ -495,7 +495,7 @@ class ZulipAdapter:
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
-    """Run the `agentkit-chat-zulip` bridge connecting Zulip topics to T3 Code."""
+    """Run the `agentkit chat zulip` bridge connecting Zulip topics to T3 Code."""
     from agentkit.chat._zulip_cli import run
 
     return run(argv)

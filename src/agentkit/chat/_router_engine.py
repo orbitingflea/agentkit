@@ -77,7 +77,9 @@ class DeliveryEngine:
         )
         self.life = Lifecycle(self._cond, "Router", idle=self.auto.is_idle)
         self._ipc = IPCServer(dispatch_command)
-        self._executor = ThreadPoolExecutor(32, thread_name_prefix="agentkit-chat-router")
+        self._executor = ThreadPoolExecutor(
+            32, thread_name_prefix="agentkit-chat-router"
+        )
 
     def start_recovery(self) -> None:
         due, self._startup_due = self._startup_due, ()

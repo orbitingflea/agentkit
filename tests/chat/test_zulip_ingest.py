@@ -160,7 +160,11 @@ def test_follow_mode_wakes_without_typing_flash_and_all_topics(tmp_path: Path) -
             srv.add_message(10, "chat", "humans only", sender_id=11)
             # Explicit mention adopts `chat`; typing is allowed on mention wakes.
             srv.add_message(
-                10, "chat", "@**AgentKitChat Bot|5** join", sender_id=11, flags=["mentioned"]
+                10,
+                "chat",
+                "@**AgentKitChat Bot|5** join",
+                sender_id=11,
+                flags=["mentioned"],
             )
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             adapter.set_busy("zulip-10", "chat", True)
@@ -228,7 +232,11 @@ def test_guests_allowlist_dms_and_private_streams_enforced(tmp_path: Path) -> No
             )
             # Non-guest member triggers cleanly (and proves previous events were processed).
             srv.add_message(
-                10, "ok-t", "@**AgentKitChat Bot|5** go", sender_id=21, flags=["mentioned"]
+                10,
+                "ok-t",
+                "@**AgentKitChat Bot|5** go",
+                sender_id=21,
+                flags=["mentioned"],
             )
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert core.find_thread_by_key("zulip-12", "unlisted") is None
