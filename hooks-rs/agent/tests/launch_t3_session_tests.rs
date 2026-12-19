@@ -1,5 +1,7 @@
 use agentkit_hooks_runner::launch::{classify_launch, InboxRoute, LaunchContext, LaunchFacts};
-use agentkit_hooks_runner::shapes::{runner_paths, sha256_hex, Agent, AgentLaunch, JsonObject};
+use agentkit_hooks_runner::shapes::{
+    random_hex, runner_paths, sha256_hex, Agent, AgentLaunch, JsonObject,
+};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -57,8 +59,8 @@ fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
 
 #[test]
 fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
-    let base =
-        std::env::temp_dir().join(format!("agentkit-t3-pub-sessions-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("agentkit-t3-pub-sessions-{}", random_hex(12)));
+    fs::create_dir(&base).unwrap();
     let sessions_dir = base.join("public").join("sessions");
     fs::create_dir_all(&sessions_dir).unwrap();
     let base_str = fs::canonicalize(&base)
