@@ -7,6 +7,7 @@ import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from agentkit._markdown import literal_prefix
 from agentkit.agent._view_types import SessionEvent
 
 CHAT_COMMAND = "agentkit chat"
@@ -15,10 +16,21 @@ _INCOMING = re.compile(
     rf'^(?:\[thread [^\]\n]+\] )?\[({_ID})( -> {_ID}(?: ".*?")?| reply .*?)?\] ',
     re.MULTILINE,
 )
+# Saved transcripts may predate the current chat templates.
+_OLD_THREADS = "Other open threads in this project:"
+_THREAD_LISTS = (
+    literal_prefix("chat/prompts#threads") + literal_prefix("chat/prompts#thread"),
+    _OLD_THREADS + "\n- [",
+)
+_CURRENT_HEADERS = (
+    literal_prefix(f"chat/prompts#{key}")
+    for key in ("threads", "history", "reset", "system", "reply")
+)
 _PREAMBLES = (
+    *filter(None, _CURRENT_HEADERS),
+    _OLD_THREADS,
     f"You are communicating through {CHAT_COMMAND}.",
     f"This message came from a chat thread via {CHAT_COMMAND}.",
-    "Other open threads in this project:",
     "Messages already in this thread:",
     "[Session rebuilt after reset.",
 )
@@ -54,9 +66,7 @@ def _incoming(event: SessionEvent) -> list[tuple[str, SessionEvent]] | None:
         return None
     messages: list[tuple[str, SessionEvent]] = []
     headers = list(_INCOMING.finditer(event.text))
-    if not headers and not (
-        prefix and content.startswith("Other open threads in this project:\n- [")
-    ):
+    if not headers and not (prefix and content.startswith(_THREAD_LISTS)):
         return None
     for i, match in enumerate(headers):
         mid, reply = match.groups()

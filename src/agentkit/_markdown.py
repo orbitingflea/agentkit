@@ -19,7 +19,18 @@ def _templates(path: str) -> dict[str, Template]:
     return result
 
 
+def _template(name: str) -> Template:
+    path, _, section = name.partition("#")
+    return _templates(path)[section]
+
+
+def literal_prefix(name: str) -> str:
+    """Read the fixed text before the first field for transcript recognition."""
+    template = _template(name)
+    match = template.pattern.search(template.template)
+    return template.template[: match.start()] if match else template.template
+
+
 def render(name: str, /, **values: object) -> str:
     """Substitute placeholders once, leaving inserted user text untouched."""
-    path, _, section = name.partition("#")
-    return _templates(path)[section].substitute(values)
+    return _template(name).substitute(values)

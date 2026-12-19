@@ -318,7 +318,8 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
             parts.append(raw.strip())
     if not parts:
         return ""
-    combined = "\n---\n".join(parts)
+    separator = "\n" + render("memory/selector#separator") + "\n"
+    combined = separator.join(parts)
     if len(combined) <= _MAX_PROMPTS_CHARS:
         return combined
     return combined[-_MAX_PROMPTS_CHARS:]

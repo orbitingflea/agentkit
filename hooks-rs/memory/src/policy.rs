@@ -43,7 +43,7 @@ pub fn write_deny_reason(session: Option<&str>) -> String {
         }
         _ => "--transcript <path>".to_string(),
     };
-    include_str!("../../../src/agentkit/templates/memory/read_only.md")
+    include_str!("../read_only.md")
         .trim_end_matches(['\r', '\n'])
         .replace("${target}", &nudge_target)
 }

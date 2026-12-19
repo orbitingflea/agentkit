@@ -63,3 +63,6 @@ Newly buffered items (L0):
 
 <!-- additional -->
 [agentkit-memory] Additional memory items (read via `${command}`):
+
+<!-- separator -->
+---
