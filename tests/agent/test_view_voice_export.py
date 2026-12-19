@@ -337,7 +337,56 @@ def test_messages_prefers_primary_t3_archive_over_native_and_keeps_trace_native(
 ) -> None:
     _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
-    msg_rows, turn_rows = _user_rows([("语音转写内容", None)])
+    msg_rows, turn_rows = _user_rows(
+        [
+            (
+                "语音转写内容",
+                [
+                    {
+                        "attachmentId": "a1",
+                        "fileName": "Voice.wav",
+                        "status": "completed",
+                        "start": 0,
+                        "end": 6,
+                        "updatedAt": "2026-12-19T18:00:01Z",
+                    }
+                ],
+            )
+        ]
+    )
+    msg_rows.append(
+        {
+            "thread_id": t3.THREAD,
+            "message_id": "m-2",
+            "role": "assistant",
+            "created_at": "2026-12-19T18:00:02Z",
+            "payload_json": json.dumps(
+                {
+                    "id": "m-2",
+                    "threadId": t3.THREAD,
+                    "role": "assistant",
+                    "text": "收到",
+                },
+                ensure_ascii=False,
+            ),
+        }
+    )
+    turn_rows.append(
+        {
+            "thread_id": t3.THREAD,
+            "turn_item_id": "ti-2",
+            "type": "assistant_message",
+            "ordinal": 2,
+            "payload_json": json.dumps(
+                {
+                    "type": "assistant_message",
+                    "messageId": "m-2",
+                    "text": "收到",
+                },
+                ensure_ascii=False,
+            ),
+        }
+    )
     fixture["tables"][t3.PREFIX + "messages"] = msg_rows
     fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
     fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text="树语音")]
@@ -351,12 +400,81 @@ def test_messages_prefers_primary_t3_archive_over_native_and_keeps_trace_native(
 
     messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
     assert messages.provider == "t3"
-    assert [e.text for e in messages.events] == ["语音转写内容"]
+    assert [e.text for e in messages.events] == ["语音转写内容", "收到"]
     assert messages.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\n树语音"
+
+    limited = agentkit.agent.read_session_view(
+        thread_id=t3.THREAD, view="messages", limit=1
+    )
+    assert limited.provider == "t3"
+    assert [e.text for e in limited.events] == ["收到"]
 
     trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
     assert trace.provider == "codex"
     assert [e.text for e in trace.events] == ["raw provider prompt"]
+
+
+def test_non_voice_stale_t3_snapshot_uses_newer_native_with_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_archive(tmp_path, monkeypatch)
+    fixture = t3.fixture()
+    msg_rows, turn_rows = _user_rows([("First question", None)])
+    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
+    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
+    fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text="tree note")]
+    t3.write(tmp_path, fixture)
+    native_path = tmp_path / f"rollout-2026-12-19-{t3.NATIVE}.jsonl"
+    native_rows = [
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "First question"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "First answer"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Follow up"}],
+            },
+        },
+    ]
+    native_path.write_text("".join(json.dumps(r) + "\n" for r in native_rows))
+    with (tmp_path / "index.tsv").open("a") as fh:
+        fh.write(f"{native_path}\tcodex\t{t3.NATIVE}\towner\tverified\t\n")
+    t3.public_view(
+        monkeypatch,
+        t3.THREAD,
+        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
+    )
+
+    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert messages.provider == "codex"
+    assert [e.text for e in messages.events] == [
+        "First question",
+        "First answer",
+        "Follow up",
+    ]
+    assert (
+        messages.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\ntree note"
+    )
+    limited = agentkit.agent.read_session_view(
+        thread_id=t3.THREAD, view="messages", limit=1
+    )
+    assert limited.provider == "codex"
+    assert [e.text for e in limited.events] == ["Follow up"]
 
 
 def test_tree_only_t3_archive_falls_back_to_native_dialogue_with_tree(

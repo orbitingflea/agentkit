@@ -336,7 +336,7 @@ def _read_thread_archive(
             config,
             thread_id,
             view=view,
-            limit=limit,
+            limit=None if view == "messages" and keys.mode == "mapped" else limit,
             primary_only=keys.mode != "direct",
             index=index,
         )
@@ -354,7 +354,10 @@ def _read_thread_archive(
             if native := read_native():
                 return native
             raise
-        if t3 is not None and t3.events:
+        has_voice = t3 is not None and any(event.from_voice for event in t3.events)
+        if t3 is not None and limit is not None:
+            t3 = replace(t3, events=t3.events[-limit:])
+        if has_voice:
             return t3
         if native := read_native():
             return _with_design_tree(native, t3.design_tree_markdown if t3 else None)
