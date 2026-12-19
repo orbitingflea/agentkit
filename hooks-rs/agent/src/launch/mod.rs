@@ -2,8 +2,8 @@ mod argv;
 mod process;
 
 use crate::shapes::{
-    canonicalize_base_dir, encode_t3_inbox_target, js_trim, or_logged, path_basename, string_or,
-    Agent, AgentLaunch, JsonObject, RunnerPaths,
+    canonicalize_base_dir, encode_t3_inbox_target, js_trim, or_logged, path_basename, path_join3,
+    sha256_hex, string_or, Agent, AgentLaunch, JsonObject, RunnerPaths,
 };
 use argv::{is_acp, is_headless};
 use process::agent_process;
@@ -246,14 +246,32 @@ pub(crate) struct T3Session {
     pub scheduled_fresh: bool,
 }
 
+fn read_public_t3_session(agent: Agent, session_id: &str, base_dir: &str) -> Option<Value> {
+    let file = path_join3(
+        base_dir,
+        "public/sessions",
+        &format!(
+            "{}-{}.json",
+            agent.as_str(),
+            sha256_hex(session_id.as_bytes())
+        ),
+    );
+    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+}
+
 pub(crate) fn t3_session(
+    agent: Agent,
     raw: &JsonObject,
     session_id: &str,
     encoded: Option<&str>,
+    base_dir: &str,
 ) -> Option<T3Session> {
     let value = match raw.get("t3Session") {
         Some(payload) => payload.clone(),
-        None => serde_json::from_str(encoded?).ok()?,
+        None => match encoded {
+            Some(text) => serde_json::from_str(text).ok()?,
+            None => read_public_t3_session(agent, session_id, base_dir)?,
+        },
     };
     if !value.is_object() {
         return None;
@@ -268,13 +286,12 @@ pub(crate) fn t3_session(
     .then_some(session)
 }
 
-fn t3_identity(facts: &LaunchFacts<'_>) -> Option<(String, Option<bool>)> {
-    let encoded = facts.env.get("T3CODE_SESSION");
-    if facts.raw.contains_key("t3Session") || encoded.is_some() {
-        let session = t3_session(facts.raw, facts.session_id, encoded.map(String::as_str))?;
+fn t3_identity(facts: &LaunchFacts<'_>, base_dir: &str) -> Option<(String, Option<bool>)> {
+    let encoded = facts.env.get("T3CODE_SESSION").map(String::as_str);
+    if let Some(session) = t3_session(facts.agent, facts.raw, facts.session_id, encoded, base_dir) {
         return Some((session.thread_id, Some(session.scheduled_fresh)));
     }
-    if facts.agent == Agent::Codex {
+    if facts.raw.contains_key("t3Session") || encoded.is_some() || facts.agent == Agent::Codex {
         return None;
     }
     let thread = js_trim(facts.env.get("T3CODE_THREAD_ID")?);
@@ -302,7 +319,7 @@ pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
             .canonical_base_dir
             .clone()
             .unwrap_or_else(|| canonicalize_base_dir(raw_base_dir.unwrap_or("")));
-        if let Some((tid, scheduled_fresh)) = t3_identity(facts) {
+        if let Some((tid, scheduled_fresh)) = t3_identity(facts, &base_dir) {
             let launch = if subagent {
                 AgentLaunch::Subagent
             } else if tid.starts_with(DELEGATED_THREAD_PREFIX) {
