@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -114,6 +115,16 @@ def test_unarchived_blob_is_never_evicted(tmp_path: Path) -> None:
     assert store.blob_path(sha_unarchived).is_file()
 
 
+def test_sync_fails_loud_on_missing_unarchived_blob(tmp_path: Path) -> None:
+    cold = _DirColdArchive(tmp_path / "cold")
+    store = LocalStore(tmp_path / "data", cold_archive=cold)
+    sha = _put(store, "e" * 32, b"vanished")
+    store.blob_path(sha).unlink()
+    with pytest.raises(StoreError, match="local blob missing"):
+        store.sync_cold()
+    assert not cold.catalog_path().exists()
+
+
 def test_http_cold_read_through_corruption_and_restore(tmp_path: Path) -> None:
     cold = _DirColdArchive(tmp_path / "cold")
     tokens_path = tmp_path / "tokens.json"
@@ -156,11 +167,32 @@ def test_http_cold_read_through_corruption_and_restore(tmp_path: Path) -> None:
 
     recovered_dir = tmp_path / "recovered"
     restore_catalog(recovered_dir, cold)
+    with pytest.raises(StoreError, match="refusing to overwrite"):
+        restore_catalog(recovered_dir, cold)
+
     recovered_store = LocalStore(recovered_dir, cold_archive=cold)
     opened = recovered_store.open_artifact(art1.artifact_id)
     assert opened is not None
     with opened[1] as handle:
         assert handle.read() == b"cold payload one"
+
+
+def test_restore_rejects_corrupt_or_incomplete_catalog(tmp_path: Path) -> None:
+    cold = _DirColdArchive(tmp_path / "cold")
+    cold.catalog_path().parent.mkdir(parents=True, exist_ok=True)
+    cold.catalog_path().write_bytes(b"not a sqlite file")
+    with pytest.raises(StoreError, match="invalid catalog backup"):
+        restore_catalog(tmp_path / "bad1", cold)
+
+    cold.catalog_path().unlink()
+    conn = sqlite3.connect(cold.catalog_path())
+    try:
+        conn.execute("CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY)")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(StoreError, match="invalid catalog backup"):
+        restore_catalog(tmp_path / "bad2", cold)
 
 
 def test_rclone_archive_and_cli_commands(tmp_path: Path) -> None:

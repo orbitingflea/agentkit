@@ -78,22 +78,26 @@ class ColdSyncReport:
 
 
 def restore_catalog(data_dir: Path, cold_archive: ColdArchive) -> Path:
-    """Download and verify catalog.sqlite3 from cold_archive into data_dir."""
+    """Download and verify catalog.sqlite3 from cold_archive into a clean data_dir."""
+    dest = data_dir / "catalog.sqlite3"
+    if dest.exists():
+        raise StoreError(f"refusing to overwrite existing catalog: {dest}")
     with _temp_file(data_dir / "tmp", ".catalog-restore-") as tmp_path:
         cold_archive.get_catalog(tmp_path)
-        conn = sqlite3.connect(tmp_path)
         try:
-            row = conn.execute(
-                "SELECT name FROM sqlite_master "
-                "WHERE type = 'table' AND name = 'artifacts'"
-            ).fetchone()
-        finally:
-            conn.close()
-        if row is None:
-            raise StoreError("restored catalog is missing artifacts table")
-        dest = data_dir / "catalog.sqlite3"
-        dest.with_name("catalog.sqlite3-wal").unlink(missing_ok=True)
-        dest.with_name("catalog.sqlite3-shm").unlink(missing_ok=True)
+            conn = sqlite3.connect(tmp_path)
+            try:
+                integrity = conn.execute("PRAGMA integrity_check").fetchone()
+                if integrity is None or integrity[0] != "ok":
+                    raise StoreError("restored catalog failed SQLite integrity check")
+                conn.execute(
+                    "SELECT artifact_id, owner, size, sha256, content_type, created_at "
+                    "FROM artifacts LIMIT 0"
+                )
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError as exc:
+            raise StoreError(f"invalid catalog backup: {exc}") from exc
         os.replace(tmp_path, dest)
         return dest
 
@@ -291,7 +295,7 @@ class LocalStore:
                 }
             entries: list[tuple[int, int, str, Path]] = []
             total = 0
-            for path in self.blobs_dir.rglob("*"):
+            for path in self.blobs_dir.glob("*/*"):
                 if not path.is_file():
                     continue
                 try:
@@ -315,33 +319,9 @@ class LocalStore:
         return evicted, evicted_bytes
 
     def sync_cold(self) -> ColdSyncReport:
-        """Upload unarchived blobs, back up catalog.sqlite3, and enforce cache_max_bytes."""
+        """Snapshot catalog, upload all unarchived snapshot blobs, back up snapshot, and trim cache."""
         if self.cold_archive is None:
             raise StoreError("cold archive is not configured")
-        with self._connect() as conn:
-            pending = [
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT a.sha256 FROM artifacts a "
-                    "LEFT JOIN archived_blobs b ON b.sha256 = a.sha256 "
-                    "WHERE b.sha256 IS NULL ORDER BY a.sha256"
-                )
-            ]
-        uploaded = 0
-        for sha256 in pending:
-            local_path = self.blob_path(sha256)
-            if not local_path.is_file():
-                continue
-            self.cold_archive.put_blob(sha256, local_path)
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT OR IGNORE INTO archived_blobs (sha256, archived_at) "
-                    "VALUES (?, ?)",
-                    (sha256, _utc_now()),
-                )
-                conn.commit()
-            uploaded += 1
-
         with _temp_file(self.tmp_dir, ".catalog-backup-") as backup_path:
             with self._connect() as src:
                 dst = sqlite3.connect(backup_path)
@@ -349,8 +329,38 @@ class LocalStore:
                     src.backup(dst)
                 finally:
                     dst.close()
-            self.cold_archive.put_catalog(backup_path)
 
+            snap = sqlite3.connect(backup_path)
+            try:
+                pending = [
+                    row[0]
+                    for row in snap.execute(
+                        "SELECT DISTINCT a.sha256 FROM artifacts a "
+                        "LEFT JOIN archived_blobs b ON b.sha256 = a.sha256 "
+                        "WHERE b.sha256 IS NULL ORDER BY a.sha256"
+                    )
+                ]
+            finally:
+                snap.close()
+
+            uploaded = 0
+            for sha256 in pending:
+                local_path = self.blob_path(sha256)
+                if not local_path.is_file():
+                    raise StoreError(
+                        f"cannot sync catalog: local blob missing for {sha256}"
+                    )
+                self.cold_archive.put_blob(sha256, local_path)
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO archived_blobs (sha256, archived_at) "
+                        "VALUES (?, ?)",
+                        (sha256, _utc_now()),
+                    )
+                    conn.commit()
+                uploaded += 1
+
+            self.cold_archive.put_catalog(backup_path)
         evicted, evicted_bytes = self._evict_hot_cache()
         return ColdSyncReport(
             uploaded=uploaded,
