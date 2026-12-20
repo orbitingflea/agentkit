@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.review import ConfigError
+from agentkit.review import ConfigError, SeatRequest, SeatResult, review
 from agentkit.review._cli import EXIT_OK, EXIT_PARTIAL, main
 from agentkit.review._config import load_host_config
 
@@ -234,3 +234,71 @@ def test_classify_quorum(
         "clean",
     )
     assert sorted(f["seat"] for f in out["step_failures"]) == list(failing)
+
+
+@pytest.mark.parametrize(
+    ("panel", "fail_find", "expected_failures"),
+    [
+        pytest.param(
+            {"finders": ["a"], "dedupers": ["a", "b"], "voters": ["a"]},
+            set(),
+            [],
+            id="single-configured-finder",
+        ),
+        pytest.param(
+            {
+                "finders": ["a", "b"],
+                "min_finders": 1,
+                "dedupers": ["a", "b"],
+                "voters": ["a"],
+            },
+            {"a"},
+            [("find", "a")],
+            id="single-succeeding-finder",
+        ),
+    ],
+)
+def test_dedupe_skipped_when_at_most_one_finder_succeeds(
+    git_repo: Any,
+    host_config_writer: Any,
+    scripted_runner: Any,
+    panel: dict[str, object],
+    fail_find: set[str],
+    expected_failures: list[tuple[str, str]],
+) -> None:
+    git_repo.seed_sample()
+    host_toml = host_config_writer.sample(panel=panel, retries=())
+    dedupe_called = False
+
+    def find_reply(req: SeatRequest) -> SeatResult | dict[str, object]:
+        if req.seat.name in fail_find:
+            return SeatResult(error_kind="cli_exit_nonzero", error_message="boom")
+        return {
+            "issues": [
+                {"location": "hello.py:1", "problem": "first"},
+                {"location": "hello.py:2", "problem": "second"},
+            ]
+        }
+
+    def dedupe_reply(_req: SeatRequest) -> dict[str, object]:
+        nonlocal dedupe_called
+        dedupe_called = True
+        return {"duplicates": []}
+
+    def vote_reply(req: SeatRequest) -> dict[str, object]:
+        votes = [
+            {"id": item["id"], "verdict": "nit", "reason": "ok"}
+            for item in scripted_runner.finding_lines(req.prompt)
+        ]
+        return {"votes": votes}
+
+    runner = scripted_runner(
+        by_stage={"find": find_reply, "dedupe": dedupe_reply, "vote": vote_reply}
+    )
+    res = review(
+        git_repo.target(), host_config=host_toml, runner_override=runner.override()
+    )
+    assert res.status == "ok"
+    assert not dedupe_called
+    assert len(res.findings) == 2
+    assert [(f.stage, f.seat) for f in res.step_failures] == expected_failures

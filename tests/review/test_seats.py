@@ -149,7 +149,7 @@ def test_signal_during_main_thread_dedupe_interrupts_immediately(
     staging = tmp_path / "staging"
     host_toml = host_config_writer.sample(
         limits={"staging_dir": staging},
-        panel={"finders": ["a"], "dedupers": ["a", "b"], "voters": ["a"]},
+        panel={"finders": ["a", "b"], "dedupers": ["a", "b"], "voters": ["a"]},
         retries=(30.0,),
     )
     dedupe_entered = threading.Event()
