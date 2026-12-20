@@ -6,7 +6,7 @@ import glob
 import hashlib
 import os
 import stat
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -235,14 +235,25 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+def _glob_anchor(path: Path) -> Path:
+    for idx, part in enumerate(path.parts):
+        if glob.has_magic(part):
+            return Path(*path.parts[:idx]) if idx else Path(".")
+    return path
+
+
 def _iter_transcript_paths(root: Path) -> Iterator[Path]:
     expanded = root.expanduser()
     raw = str(expanded)
-    targets = (
-        sorted(Path(p) for p in glob.iglob(raw))
-        if glob.has_magic(raw) and not expanded.exists()
-        else [expanded]
-    )
+    if glob.has_magic(raw) and not expanded.exists():
+        real_anchor = Path(os.path.realpath(_glob_anchor(expanded)))
+        targets = [
+            cand
+            for p in sorted(glob.iglob(raw))
+            if Path(os.path.realpath(cand := Path(p))).is_relative_to(real_anchor)
+        ]
+    else:
+        targets = [expanded]
     for target in targets:
         if target.is_file():
             yield target
@@ -287,28 +298,57 @@ def _read_archive_match_bytes(match: ArchiveMatch) -> bytes | None:
 
 
 def _resolve_excerpt_from_sources(
-    sources: Sequence[tuple[str, bytes]],
+    sources: Iterable[tuple[str, bytes]],
     *,
     file_hash8: str,
     line_start: int,
     line_end: int,
 ) -> ResolvedSessionExcerpt:
-    matched = [
-        (label, raw) for label, raw in sources if header_hash8_bytes(raw) == file_hash8
-    ]
-    if not matched:
+    found_hash = False
+    excerpts: list[tuple[str, str, str]] = []
+    for label, raw in sources:
+        if header_hash8_bytes(raw) != file_hash8:
+            continue
+        found_hash = True
+        if (sliced := slice_bytes_lines(raw, line_start, line_end)) is not None:
+            excerpts.append((label, sliced, full_excerpt_sha256(sliced)))
+    if not found_hash:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    excerpts = [
-        (label, sliced, full_excerpt_sha256(sliced))
-        for label, raw in matched
-        if (sliced := slice_bytes_lines(raw, line_start, line_end)) is not None
-    ]
     if not excerpts:
         return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
     if len({sha for _, _, sha in excerpts}) > 1:
         return ResolvedSessionExcerpt(found=False, reason="ambiguous_source")
     label, sliced, _ = excerpts[0]
     return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=label)
+
+
+def _iter_file_sources(
+    file_hash8: str,
+    *,
+    transcript_roots: Sequence[Path],
+    session_id: str | None,
+    archive_dir: Path | str | None,
+    archive_index: Path | str | None,
+) -> Iterator[tuple[str, bytes]]:
+    yielded = False
+    for cand in find_transcript_candidates(transcript_roots, file_hash8=file_hash8):
+        if (raw := read_regular_file_bytes(cand)) is not None:
+            yielded = True
+            yield str(cand), raw
+    if yielded or session_id is None:
+        return
+    try:
+        cfg = resolve_archive_config(
+            archive_dir=archive_dir, archive_index=archive_index
+        )
+        match = (
+            resolve_archived_for_session_id(session_id, cfg) if cfg.enabled else None
+        )
+        raw = _read_archive_match_bytes(match) if match is not None else None
+    except (ConfigError, SessionViewError):
+        return
+    if match is not None and raw is not None:
+        yield f"archive:{match.path}", raw
 
 
 def _resolve_file_source_excerpt(
@@ -321,30 +361,14 @@ def _resolve_file_source_excerpt(
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
-    candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
-    sources: list[tuple[str, bytes]] = [
-        (str(cand), raw)
-        for cand in candidates
-        if (raw := read_regular_file_bytes(cand)) is not None
-    ]
-    if not sources and session_id is not None:
-        try:
-            cfg = resolve_archive_config(
-                archive_dir=archive_dir, archive_index=archive_index
-            )
-            match = (
-                resolve_archived_for_session_id(session_id, cfg)
-                if cfg.enabled
-                else None
-            )
-            raw = _read_archive_match_bytes(match) if match is not None else None
-        except (ConfigError, SessionViewError):
-            match = None
-            raw = None
-        if match is not None and raw is not None:
-            sources.append((f"archive:{match.path}", raw))
     return _resolve_excerpt_from_sources(
-        sources,
+        _iter_file_sources(
+            file_hash8,
+            transcript_roots=transcript_roots,
+            session_id=session_id,
+            archive_dir=archive_dir,
+            archive_index=archive_index,
+        ),
         file_hash8=file_hash8,
         line_start=line_start,
         line_end=line_end,

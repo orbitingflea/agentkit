@@ -90,10 +90,27 @@ def test_glob_transcript_roots_match_explicit_files_and_container_dirs(
         escaped
     )
 
+    outside_dir = tmp_path / "outside-tree"
+    (outside_dir / "logs").mkdir(parents=True)
+    (outside_dir / "logs" / "transcript_full.jsonl").write_text(
+        full_file.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    sym_dir_sess = brain / "33333333-3333-4333-8333-333333333333"
+    sym_dir_sess.mkdir(parents=True)
+    (sym_dir_sess / ".system_generated").symlink_to(outside_dir)
+
     h8 = file_header_hash8(full_file)
     agy_glob = brain / "*" / ".system_generated" / "logs" / "transcript_full.jsonl"
     found = find_transcript_candidates((agy_glob,), file_hash8=h8)
     assert found == [full_file]
+
+    outside_container = tmp_path / "outside-container"
+    (outside_container / "claude" / "projects" / "p").mkdir(parents=True)
+    (outside_container / "claude" / "projects" / "p" / "leak.jsonl").write_text(
+        _claude_lines("ask", "ans"), encoding="utf-8"
+    )
+    (tmp_path / ".agent-containers").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".agent-containers" / "c-sym").symlink_to(outside_container)
 
     claude_glob = tmp_path / ".agent-containers" / "*" / "claude" / "projects"
     claude_nested = (
