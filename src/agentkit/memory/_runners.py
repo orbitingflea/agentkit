@@ -214,6 +214,7 @@ def _invoke_runner(
     tmp_prefix: str = "agentkit-memory-run-",
     exc_error_kind: str = "runner_error",
     mcp_server: OrganizerMcpServer | None = None,
+    prompt_caching: bool = True,
 ) -> OrganizerResult:
     """Invoke a runner in an isolated empty temp dir and scrub error text."""
     with tempfile.TemporaryDirectory(prefix=tmp_prefix) as tmp:
@@ -224,6 +225,7 @@ def _invoke_runner(
             timeout_seconds=timeout_seconds,
             session=session,
             mcp_server=mcp_server,
+            prompt_caching=prompt_caching,
         )
         try:
             res = runner(req)
@@ -253,7 +255,14 @@ def _open_runner_session(
     timeout = config.extractor.timeout_seconds
     if isinstance(runner, _WindowRunner):
         with tempfile.TemporaryDirectory(prefix="agentkit-memory-ext-") as tmp:
-            req = OrganizerRequest(seat, Path(tmp), context, timeout, session)
+            req = OrganizerRequest(
+                seat,
+                Path(tmp),
+                context,
+                timeout,
+                session,
+                prompt_caching=False,
+            )
             yield runner.open_window(req)
         return
 
@@ -265,6 +274,7 @@ def _open_runner_session(
             timeout_seconds=timeout,
             session=session,
             tmp_prefix="agentkit-memory-ext-",
+            prompt_caching=False,
         )
 
     yield custom_turn

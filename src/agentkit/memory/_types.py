@@ -340,6 +340,7 @@ class OrganizerRequest:
     timeout_seconds: float
     session: str | None = None
     mcp_server: OrganizerMcpServer | None = None
+    prompt_caching: bool = True
 
 
 @dataclass(frozen=True, slots=True)

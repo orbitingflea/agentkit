@@ -74,6 +74,7 @@ def _launch_config(req: OrganizerRequest) -> LaunchConfig:
         effort=req.seat.effort,
         timeout_seconds=req.timeout_seconds,
         extra_env={ORGANIZER_ENV_VAR: "1"},
+        prompt_caching=req.prompt_caching,
     )
 
 

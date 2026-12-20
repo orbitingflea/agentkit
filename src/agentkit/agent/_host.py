@@ -66,6 +66,8 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
         # Allow nested headless claude runs when invoked from inside Claude Code.
         env.pop("CLAUDECODE", None)
         env.setdefault("CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+        if not config.prompt_caching:
+            env["DISABLE_PROMPT_CACHING"] = "1"
     elif effective_runner == "agy":
         env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
     env.update(config.extra_env)
