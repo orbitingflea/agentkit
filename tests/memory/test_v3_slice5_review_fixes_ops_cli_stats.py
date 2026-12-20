@@ -35,6 +35,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._locks import _LOCKS_DIRNAME, _trylock_run, _unlock_and_unlink
+from tests.memory._compactor_mcp_client import mcp_test_env, noop_compactor_runner
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -89,9 +90,19 @@ def test_i02_compact_channel_targets_only_matching_pool(
         encoding="utf-8",
     )
     runner_py = tmp_path / "stub.py"
+    src_dir = mcp_test_env()["PYTHONPATH"]
     runner_py.write_text(
-        "import json\nfrom agentkit.memory import OrganizerResult\n"
-        'def run(req):\n    return OrganizerResult(reply=json.dumps({"operations": []}))\n',
+        "import json, os, subprocess\n"
+        "from agentkit.memory import OrganizerResult\n"
+        "def run(req):\n"
+        "    msgs = [\n"
+        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
+        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply_operations", "arguments": {"operations": []}}},\n'
+        "    ]\n"
+        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
+        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
+        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
+        '    return OrganizerResult(reply="No changes needed.")\n',
         encoding="utf-8",
     )
     host_toml = tmp_path / "host.toml"
@@ -184,7 +195,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
     def _noop_runner(req: OrganizerRequest) -> OrganizerResult:
         nonlocal seen_prompt
         seen_prompt = req.prompt
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+        return noop_compactor_runner(req)
 
     out = run_compactor(
         host_b,
@@ -244,9 +255,19 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         body="Should fail loud on push.",
     )
     runner_py = tmp_path / "stub2.py"
+    src_dir = mcp_test_env()["PYTHONPATH"]
     runner_py.write_text(
-        "import json\nfrom agentkit.memory import OrganizerResult\n"
-        'def run(req):\n    return OrganizerResult(reply=json.dumps({"operations": []}))\n',
+        "import json, os, subprocess\n"
+        "from agentkit.memory import OrganizerResult\n"
+        "def run(req):\n"
+        "    msgs = [\n"
+        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
+        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply_operations", "arguments": {"operations": []}}},\n'
+        "    ]\n"
+        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
+        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
+        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
+        '    return OrganizerResult(reply="No changes needed.")\n',
         encoding="utf-8",
     )
     host_toml = tmp_path / "host_b.toml"

@@ -10,7 +10,7 @@ Flag unrecorded contradictions. For conflicts, call `verify_source` for BOTH IDs
 Non-global soft_band (default 10..100): prune obsolete, useless or duplicate cards before splitting oversized channels into fewest balanced groups (~40-80, avoid <25). Merge at small_streak >= 2. Never drop useful facts mechanically.
 Keep home paths, l-* IDs and relative .md links out of synced. Never edit synced from local.
 
-Use the provided `memory` tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`). Compare target channel cards via `read_channel` before filing or merging. Commit changes with `apply_operations` (multiple calls allowed; retry on gate/CAS errors). Reply briefly when done.
+Use the `memory` tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`). Read target channels with `read_channel` before filing or merging. Always call `apply_operations` to finish (pass `[]` for no-op; retry on gate/CAS errors).
 
 Ops ([] = array):
  {"op":"file","id":"...","channels":["slug"]}

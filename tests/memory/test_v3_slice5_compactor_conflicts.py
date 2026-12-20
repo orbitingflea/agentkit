@@ -266,6 +266,8 @@ def test_unverifiable_source_preserves_conflict_and_logs_event(tmp_path: Path) -
             v_res = mcp.call("verify_source", {"ids": [id_a, id_b]})
             assert "legacy_unverifiable" in v_res.text
             assert "source_not_found" in v_res.text
+            done = mcp.call("apply_operations", {"operations": []})
+            assert not done.is_error
         return OrganizerResult(reply="Preserved unverifiable conflict.")
 
     out = run_compactor(

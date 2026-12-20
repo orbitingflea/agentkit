@@ -81,6 +81,11 @@ class CompactorToolSession:
         self.commit_message = ctx.commit_message
         self.seen_revs: dict[str, str] = dict(ctx.initial_seen_revs)
         self.seen_synced_revs: dict[str, str] = {}
+        self.patrol_channel_rel = (
+            channel_rel_path(ctx.patrol_channel)
+            if ctx.patrol_channel is not None
+            else None
+        )
 
     def _snapshot(self) -> PoolSnapshot:
         return load_pool_snapshot(
@@ -396,7 +401,16 @@ class CompactorToolSession:
 
         if not plan.ops:
             append_telemetry_event(
-                self.telemetry_log, {"kind": "apply_noop", "notes": raw_notes or ""}
+                self.telemetry_log,
+                {
+                    "kind": "apply_noop",
+                    "notes": raw_notes or "",
+                    "patrol_channel_rev": (
+                        self.seen_revs.get(self.patrol_channel_rel)
+                        if self.patrol_channel_rel is not None
+                        else None
+                    ),
+                },
             )
             return _ok_json({"status": "noop"})
 
@@ -453,6 +467,11 @@ class CompactorToolSession:
                 deleted_paths=pub.deleted_paths,
                 notes=raw_notes,
                 warnings=pub.warnings,
+                patrol_channel_rev=(
+                    self.seen_revs.get(self.patrol_channel_rel)
+                    if self.patrol_channel_rel is not None
+                    else None
+                ),
             )
         )
 

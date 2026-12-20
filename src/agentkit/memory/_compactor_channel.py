@@ -100,6 +100,7 @@ def run_channel_wake(
             now=now,
             acc=acc,
             repo_root=repo_root,
+            patrol_channel=slug,
         )
         if not res.ok:
             if not is_outage_error_kind(res.error_kind):
@@ -113,6 +114,7 @@ def run_channel_wake(
         deleted_channel = slug in res.channels_deleted
         if slc.is_final_page or deleted_channel:
             if not deleted_channel:
+                assert res.patrol_channel_rev is not None
                 chk_ok, chk_kind, chk_msg = mark_channel_checked(
                     pool=unit.pool,
                     pool_root=pool_root,
@@ -123,6 +125,7 @@ def run_channel_wake(
                     commit_message=commit_msg,
                     now=now,
                     acc=acc,
+                    expected_channel_rev=res.patrol_channel_rev,
                 )
                 if not chk_ok:
                     record_channel_failure(

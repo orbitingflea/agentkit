@@ -384,17 +384,14 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
 
     def runner(req: OrganizerRequest) -> OrganizerResult:
         flush_prompts.append(req.prompt)
-        if f"### {bid} " in req.prompt:
-            with CompactorMcpClient(req.mcp_server) as mcp:
-                res = mcp.call(
-                    "apply_operations",
-                    {
-                        "operations": [
-                            {"op": "file", "id": bid, "channels": ["domain-00"]}
-                        ]
-                    },
-                )
-                assert not res.is_error, res.text
+        ops = (
+            [{"op": "file", "id": bid, "channels": ["domain-00"]}]
+            if f"### {bid} " in req.prompt
+            else []
+        )
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call("apply_operations", {"operations": ops})
+            assert not res.is_error, res.text
         return OrganizerResult(reply="Processed buffer flush slice.")
 
     out = run_compactor(
@@ -433,17 +430,14 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
 
     def runner_aux_only(req: OrganizerRequest) -> OrganizerResult:
         aux_only_prompts.append(req.prompt)
-        if f"### {bid2} " in req.prompt:
-            with CompactorMcpClient(req.mcp_server) as mcp:
-                res = mcp.call(
-                    "apply_operations",
-                    {
-                        "operations": [
-                            {"op": "file", "id": bid2, "channels": ["domain-00"]}
-                        ]
-                    },
-                )
-                assert not res.is_error, res.text
+        ops = (
+            [{"op": "file", "id": bid2, "channels": ["domain-00"]}]
+            if f"### {bid2} " in req.prompt
+            else []
+        )
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call("apply_operations", {"operations": ops})
+            assert not res.is_error, res.text
         return OrganizerResult(reply="Processed aux-only slice.")
 
     out2 = run_compactor(

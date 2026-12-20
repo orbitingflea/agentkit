@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-from agentkit.memory._types import OrganizerMcpServer
+from agentkit.memory._types import (
+    OrganizerMcpServer,
+    OrganizerRequest,
+    OrganizerResult,
+)
 
 _SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
@@ -108,3 +112,11 @@ class CompactorMcpClient:
             except ValueError:
                 pass
         return McpCallResult(text=text, is_error=is_error, data=data)
+
+
+def noop_compactor_runner(req: OrganizerRequest) -> OrganizerResult:
+    """Explicit no-op Compactor runner that calls `apply_operations([])` via MCP."""
+    with CompactorMcpClient(req.mcp_server) as mcp:
+        res = mcp.call("apply_operations", {"operations": []})
+        assert not res.is_error, res.text
+    return OrganizerResult(reply="No changes needed.")

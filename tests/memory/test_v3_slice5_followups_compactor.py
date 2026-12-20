@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import subprocess
 from pathlib import Path
 from types import MappingProxyType
@@ -39,7 +38,10 @@ from agentkit.memory._compactor_scheduler import (
     save_compactor_state,
 )
 from agentkit.memory._spawn import _compact_cmd
-from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._compactor_mcp_client import (
+    CompactorMcpClient,
+    noop_compactor_runner,
+)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -183,7 +185,7 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
 
     def _capture_runner(req: OrganizerRequest) -> OrganizerResult:
         prompts.append(req.prompt)
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+        return noop_compactor_runner(req)
 
     out = run_compactor(
         synced,
@@ -307,7 +309,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         config=cfg_b,
         state_dir=cfg_b.paths.state_dir,
         mode="auto",
-        runner_override={"fake": lambda _: OrganizerResult(reply='{"operations": []}')},
+        runner_override={"fake": noop_compactor_runner},
         auto_push=True,
         now_fn=lambda: t_fail,
     )
@@ -324,7 +326,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         config=cfg_b,
         state_dir=cfg_b.paths.state_dir,
         mode="auto",
-        runner_override={"fake": lambda _: OrganizerResult(reply='{"operations": []}')},
+        runner_override={"fake": noop_compactor_runner},
         auto_push=True,
         now_fn=lambda: t_fail + 60.0,
     )
@@ -497,6 +499,11 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         encoding="utf-8",
     )
     prompts: list[str] = []
+
+    def _capture_i07(req: OrganizerRequest) -> OrganizerResult:
+        prompts.append(req.prompt)
+        return noop_compactor_runner(req)
+
     out = run_compactor(
         synced,
         None,
@@ -505,12 +512,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="ch-00",
-        runner_override={
-            "fake": lambda req: (
-                prompts.append(req.prompt)
-                or OrganizerResult(reply='{"operations": []}')
-            )
-        },
+        runner_override={"fake": _capture_i07},
         enforce_min_gap=False,
         auto_commit=False,
         max_input_tokens=3400,

@@ -271,6 +271,23 @@ def test_builtin_runner_wires_compactor_mcp_allowlist_across_providers(
         captured.append({"prompt": prompt, **kwargs})
         from types import SimpleNamespace
 
+        tools_arg = kwargs["tools"]
+        srv = tools_arg.mcp_servers[COMPACTOR_MCP_SERVER_NAME]
+        _rpc_exchange(
+            srv.command,
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "apply_operations",
+                        "arguments": {"operations": []},
+                    },
+                },
+            ],
+        )
         return SimpleNamespace(
             ledger_error=None,
             record=SimpleNamespace(

@@ -27,8 +27,9 @@ from agentkit.memory._session import show_source
 class ToolTelemetrySummary:
     """Folded outcomes from all tool invocations during one Compactor run."""
 
-    applied: bool = False
+    completed_apply: bool = False
     channels_deleted: list[str] = field(default_factory=list)
+    patrol_channel_rev: str | None = None
     last_apply_error_kind: str | None = None
     last_apply_error_message: str = ""
 
@@ -51,6 +52,7 @@ class CompactorToolContext:
     now_epoch: float
     commit_message: str
     initial_seen_revs: dict[str, str] = field(default_factory=dict)
+    patrol_channel: str | None = None
 
     def write_private(self, path: Path) -> None:
         ensure_safe_dir(path.parent)
@@ -200,6 +202,7 @@ def record_apply_telemetry_event(
     deleted_paths: Sequence[str],
     notes: object,
     warnings: Sequence[str],
+    patrol_channel_rev: str | None = None,
 ) -> dict[str, Any]:
     """Fold one committed plan into a telemetry event, persist it, and return tool response data."""
     step_acc = RunAccumulator()
@@ -236,6 +239,7 @@ def record_apply_telemetry_event(
             "notes": step_acc.notes,
             "warnings": step_acc.warnings,
             "channels_deleted": list(plan.channels_deleted),
+            "patrol_channel_rev": patrol_channel_rev,
         },
     )
     return {
@@ -284,13 +288,18 @@ def fold_telemetry_events(
                 str(ev.get("error_message") or ""), secrets
             )
         elif kind == "apply_noop":
+            summary.completed_apply = True
             summary.last_apply_error_kind = None
             summary.last_apply_error_message = ""
+            if isinstance(ev.get("patrol_channel_rev"), str):
+                summary.patrol_channel_rev = ev["patrol_channel_rev"]
             record_compactor_notes(acc, ev.get("notes"), secrets=secrets)
         elif kind == "apply":
-            summary.applied = True
+            summary.completed_apply = True
             summary.last_apply_error_kind = None
             summary.last_apply_error_message = ""
+            if isinstance(ev.get("patrol_channel_rev"), str):
+                summary.patrol_channel_rev = ev["patrol_channel_rev"]
             acc.changed_files.extend(ev.get("changed_files") or ())
             acc.deleted_files.extend(ev.get("deleted_files") or ())
             acc.created_ids.extend(ev.get("created_ids") or ())

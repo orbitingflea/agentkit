@@ -31,11 +31,8 @@ from agentkit.memory._compactor_tool_state import (
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._prompts import build_compactor_prompt
 from agentkit.memory._publish import PublishRequest, publish
-from agentkit.memory._runners import (
-    _invoke_runner,
-    _parse_json_reply,
-    _scrub_secret_text,
-)
+from agentkit.memory._runners import _invoke_runner, _scrub_secret_text
+from agentkit.memory._store import channel_rel_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +41,7 @@ class AgenticSliceResult:
 
     ok: bool
     channels_deleted: tuple[str, ...] = ()
+    patrol_channel_rev: str | None = None
     error_kind: str | None = None
     error_message: str = ""
     retry_after_s: float | None = None
@@ -51,18 +49,6 @@ class AgenticSliceResult:
 
 def _resolve_abs_path(path: Path) -> str:
     return os.path.abspath(path.expanduser())
-
-
-def _has_unapplied_json_payload(reply: str) -> bool:
-    parsed, _ = _parse_json_reply(
-        reply, expected=dict, invalid_prefix="", wrong_type_msg=""
-    )
-    if parsed is None:
-        return False
-    return any(
-        bool(parsed.get(key))
-        for key in ("operations", "verify_sources", "channel_assignments")
-    )
 
 
 def run_agentic_compactor_slice(
@@ -81,6 +67,7 @@ def run_agentic_compactor_slice(
     now: float,
     acc: RunAccumulator,
     repo_root: Path | None = None,
+    patrol_channel: str | None = None,
 ) -> AgenticSliceResult:
     """Run one multi-step agentic Compactor turn with private MCP tools and fold telemetry."""
     prompt = build_compactor_prompt(pool=pool, slice_text=slice_text)
@@ -120,6 +107,7 @@ def run_agentic_compactor_slice(
             now_epoch=now,
             commit_message=commit_message,
             initial_seen_revs=initial_seen,
+            patrol_channel=patrol_channel,
         )
         ctx.write_private(ctx_path)
 
@@ -151,19 +139,17 @@ def run_agentic_compactor_slice(
                 error_message=summary.last_apply_error_message,
             )
 
-        if not summary.applied and _has_unapplied_json_payload(res.reply):
+        if not summary.completed_apply:
             return AgenticSliceResult(
                 ok=False,
                 error_kind="protocol_error",
-                error_message=(
-                    "runner returned unapplied compactor JSON in reply text "
-                    "instead of calling MCP tools"
-                ),
+                error_message="compactor finished without calling apply_operations",
             )
 
         return AgenticSliceResult(
             ok=True,
             channels_deleted=tuple(summary.channels_deleted),
+            patrol_channel_rev=summary.patrol_channel_rev,
         )
 
 
@@ -178,6 +164,7 @@ def mark_channel_checked(
     commit_message: str,
     now: float,
     acc: RunAccumulator,
+    expected_channel_rev: str,
 ) -> tuple[bool, str | None, str]:
     """Update `checked: YYYY-MM-DD` on `slug` via `publish()` if it still exists."""
     snap = load_pool_snapshot(
@@ -199,6 +186,7 @@ def mark_channel_checked(
     )
     if not plan.ops:
         return True, None, ""
+    read_deps = {**plan.read_deps, channel_rel_path(slug): expected_channel_rev}
     try:
         pub = publish(
             PublishRequest(
@@ -206,7 +194,7 @@ def mark_channel_checked(
                 pool_root=pool_root,
                 state_dir=state_dir,
                 ops=plan.ops,
-                read_deps=plan.read_deps,
+                read_deps=read_deps,
                 synced_read_deps=plan.synced_read_deps,
                 synced_root=synced_root,
                 commit_message=commit_message,

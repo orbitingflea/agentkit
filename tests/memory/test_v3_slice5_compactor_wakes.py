@@ -30,7 +30,10 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
-from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._compactor_mcp_client import (
+    CompactorMcpClient,
+    noop_compactor_runner,
+)
 
 
 def _make_config(tmp_path: Path, *, synced: Path) -> HostConfig:
@@ -236,11 +239,11 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
 
     calls = 0
 
-    def _fail_page_2(_req: OrganizerRequest) -> OrganizerResult:
+    def _fail_page_2(req: OrganizerRequest) -> OrganizerResult:
         nonlocal calls
         calls += 1
         if calls == 1:
-            return OrganizerResult(reply="Page 1 clean.")
+            return noop_compactor_runner(req)
         return OrganizerResult(
             error_kind="runner_error", error_message="boom on page 2"
         )
@@ -280,7 +283,7 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
-        runner_override={"fake": lambda _: OrganizerResult(reply="Page 2 clean.")},
+        runner_override={"fake": noop_compactor_runner},
         enforce_min_gap=False,
         max_input_tokens=3600,
     )

@@ -31,7 +31,7 @@ from agentkit.memory import (
     mint_repo_source,
     run_compactor,
 )
-from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
 
 
 def _make_cfg(
@@ -123,7 +123,7 @@ def test_i04_mark_channel_checked_gate_error_returns_failure_outcome(
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
-        runner_override={"fake": lambda _: OrganizerResult(reply="No changes needed.")},
+        runner_override={"fake": noop_compactor_runner},
         enforce_min_gap=False,
         auto_commit=False,
     )
@@ -342,6 +342,8 @@ def test_i07_verify_source_rejects_direct_source_locators(tmp_path: Path) -> Non
             res = mcp.call("verify_source", {"ids": [locator]})
             assert secret_line not in res.text
             assert "unverified" in res.text.lower() or "invalid" in res.text.lower()
+            done = mcp.call("apply_operations", {"operations": []})
+            assert not done.is_error
         return OrganizerResult(reply="Checked locator rejection.")
 
     out = run_compactor(
@@ -412,6 +414,106 @@ def test_i08_later_unrecovered_apply_error_fails_slice_even_after_earlier_apply(
     )
     assert out.status == "runner_failed"
     assert out.error_kind == "validation_error"
+    assert (
+        load_routing(synced, None, state_dir=cfg.paths.state_dir)
+        .channels["global"]
+        .checked_synced
+        == "1970-01-01"
+    )
+
+
+def test_concurrent_channel_addition_blocks_mark_checked_cas(tmp_path: Path) -> None:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    cfg = _make_cfg(tmp_path, synced=synced)
+    i1, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="k1",
+        summary="Item 1",
+        sources=("repo:a.md#L1#sha:0123456789ab",),
+        body="Body 1.",
+        auto_commit=False,
+    )
+    i2, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="k2",
+        summary="Item 2",
+        sources=("repo:b.md#L1#sha:abcdef012345",),
+        body="Body 2.",
+        auto_commit=False,
+    )
+    (synced / "v3" / "channels" / "alpha.md").write_text(
+        format_channel(
+            "alpha", "Alpha", "matched", "1970-01-01", (i1,), pool=Pool.SYNCED
+        ),
+        encoding="utf-8",
+    )
+
+    def _runner(req: OrganizerRequest) -> OrganizerResult:
+        assert i1 in req.prompt and i2 not in req.prompt
+        (synced / "v3" / "channels" / "alpha.md").write_text(
+            format_channel(
+                "alpha", "Alpha", "matched", "1970-01-01", (i1, i2), pool=Pool.SYNCED
+            ),
+            encoding="utf-8",
+        )
+        return noop_compactor_runner(req)
+
+    out = run_compactor(
+        synced,
+        None,
+        pool=Pool.SYNCED,
+        config=cfg,
+        state_dir=cfg.paths.state_dir,
+        mode="patrol",
+        channel="alpha",
+        runner_override={"fake": _runner},
+        enforce_min_gap=False,
+        auto_commit=False,
+    )
+    assert out.status == "runner_failed"
+    assert out.error_kind == "conflict"
+    assert (
+        load_routing(synced, None, state_dir=cfg.paths.state_dir)
+        .channels["alpha"]
+        .checked_synced
+        == "1970-01-01"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I could not inspect this channel. The memory tools are unavailable.",
+        json.dumps({"discard_ids": ["s-03k9ma10001"]}),
+    ],
+)
+def test_toolless_or_legacy_reply_fails_without_advancing_checked(
+    tmp_path: Path, reply: str
+) -> None:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    cfg = _make_cfg(tmp_path, synced=synced)
+    out = run_compactor(
+        synced,
+        None,
+        pool=Pool.SYNCED,
+        config=cfg,
+        state_dir=cfg.paths.state_dir,
+        mode="patrol",
+        channel="global",
+        runner_override={"fake": lambda _: OrganizerResult(reply=reply)},
+        enforce_min_gap=False,
+        auto_commit=False,
+    )
+    assert out.status == "runner_failed"
+    assert out.error_kind == "protocol_error"
     assert (
         load_routing(synced, None, state_dir=cfg.paths.state_dir)
         .channels["global"]
