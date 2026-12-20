@@ -27,7 +27,6 @@ from agentkit.memory._compactor_slice import (
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._selector_format import _est_tokens
-from agentkit.memory._store import item_rel_path
 
 
 def _fail_buffer_items(
@@ -93,7 +92,6 @@ def run_buffer_wake(
             synced_root=synced_root,
             slice_text=slc.section_text,
             snap=snap,
-            initial_rel_paths=[item_rel_path(iid) for iid in slc.item_ids],
             config=config,
             seat=seat,
             runner=runner,

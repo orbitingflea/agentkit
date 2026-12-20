@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,7 +57,6 @@ def run_agentic_compactor_slice(
     synced_root: Path | None,
     slice_text: str,
     snap: PoolSnapshot,
-    initial_rel_paths: Sequence[str],
     config: HostConfig,
     seat: SeatProfile,
     runner: RunnerFn,
@@ -74,11 +72,11 @@ def run_agentic_compactor_slice(
     eff_repo_root = (
         repo_root if repo_root is not None else config.paths.sources.repo_root
     )
-    initial_seen: dict[str, str] = {}
-    for rel in initial_rel_paths:
-        raw = snap.before_files.get(rel)
-        if raw is not None and (digest := sha256_bytes(raw)) is not None:
-            initial_seen[rel] = digest
+    initial_seen = {
+        rel: digest
+        for rel, raw in snap.before_files.items()
+        if (digest := sha256_bytes(raw)) is not None
+    }
 
     with tempfile.TemporaryDirectory(prefix="agentkit-memory-cmp-") as tmp:
         tmp_root = Path(os.path.realpath(tmp))
