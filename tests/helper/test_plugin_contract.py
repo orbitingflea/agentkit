@@ -116,7 +116,7 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
             "light": {
                 "workspace": "transcript",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -154,7 +154,7 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
     ev = {
         "event": "Stop",
         "agent": "claude",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "s-duck",
         "cwd": "/work",
         "transcript_path": str(tx),
@@ -221,7 +221,10 @@ def test_config_example_and_hook_rule_parse() -> None:
     ev_tool = {"event": "PostTool", "launch": "t3-thread"}
     assert _cli.due(light, ev_stop, {}, 0) is True
     assert _cli.due(light, ev_tool, {}, 100) is False
-    assert _cli.due(light, ev_tool, {"ran_at": 0.0, "size_bytes": 0}, 500_000) is True
+    assert (
+        _cli.due(light, ev_tool, {"ran_at": 0.0, "cursor": {"byte_offset": 0}}, 500_000)
+        is True
+    )
 
     hook_rule = json.loads(
         (repo_root / "src/agentkit/assets/helper/hooks/agentkit-helper.json").read_text(

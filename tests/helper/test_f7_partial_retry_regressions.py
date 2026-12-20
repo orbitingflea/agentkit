@@ -32,14 +32,18 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     r = Root(root)
     seeded: dict[str, Any] = {
         "talk": None,
-        "mark": {"committed_line": 1, "line": 1},
+        "mark": {"line": 1},
         "posted": {},
         "delivered": [],
         "delivered_for": [],
         "handled_plugins": ["p2"],
         "partial_tries": 2,
         "handled_for": ["1.json"],
-        "handled_tx": {"path": "/tmp/tx.jsonl", "ino": 7, "lines": 2, "size_bytes": 20},
+        "handled_tx": {
+            "stream_key": "/tmp/tx.jsonl",
+            "cursor": {"kind": "file", "byte_offset": 20, "prefix_sha256": "abc"},
+            "seq": 2,
+        },
         "partial_turn": {
             "ran_at": 999_900.0,
             "talk": {
@@ -50,8 +54,7 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
                 "context_tokens": 120,
             },
             "line": 2,
-            "path": "/tmp/tx.jsonl",
-            "ino": 7,
+            "stream_key": "/tmp/tx.jsonl",
         },
         "crashes": {},
         "first_fail": {},
@@ -241,7 +244,8 @@ def test_i03_not_loaded_on_partial_exhaustion_preserves_mark_line_and_load_reaso
     st3 = tree.read_state(root)
     assert st3 is not None and st3["talk"] is not None
     assert st3["talk"]["resume_id"] == "sid-i03"
-    assert st3["mark"]["line"] == 1 and st3["mark"]["committed_line"] == 2
+    assert st3["mark"]["line"] == 1
+    assert st3["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # When handled_plugins is empty and all plugins fail to load, retain logs load failure.
     root_all = tree.root_for("s-i03-all", "light")
@@ -306,7 +310,8 @@ def test_i04_partial_retry_preserves_talk_ran_at_and_mark_line_on_exhaustion_and
     st_exh = tree.read_state(root)
     assert st_exh is not None and st_exh["talk"] is not None
     assert st_exh["mark"]["ran_at"] == t1
-    assert st_exh["mark"]["line"] == 2 and st_exh["mark"]["committed_line"] == 2
+    assert st_exh["mark"]["line"] == 2
+    assert st_exh["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert st_exh["talk"]["turns"] == 2 and st_exh["talk"]["at"] == t1
     assert st_exh["talk"]["context_tokens"] == 250
     assert "partial_turn" not in st_exh
@@ -497,15 +502,15 @@ def test_i08_prior_crash_resets_talk_and_mark_line_at_checkpoint_before_dead_let
 
     tree.append_transcript(tx, ["L3"])
     _enq(tree, "s-i08", "2.json", tx)
-    real_read = _batch.read_transcript
+    real_read = _batch.read_stream
     kill_active = [True]
 
-    def _maybe_kill(p: Path) -> Any:
+    def _maybe_kill(*args: Any, **kw: Any) -> Any:
         if kill_active[0]:
             raise _SimulatedKill("hard crash after checkpoint")
-        return real_read(p)
+        return real_read(*args, **kw)
 
-    monkeypatch.setattr(_batch, "read_transcript", _maybe_kill)
+    monkeypatch.setattr(_batch, "read_stream", _maybe_kill)
 
     with pytest.raises(_SimulatedKill):
         _cli.batch(root, conf)

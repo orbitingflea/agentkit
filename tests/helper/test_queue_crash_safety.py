@@ -51,6 +51,12 @@ def _write_fake_agentkit(pkg_dir: Path, reply: str = "OK") -> None:
             from pathlib import Path
             from types import SimpleNamespace
 
+            class AgentKitAgentError(Exception):
+                pass
+
+            def resolve_hook_session_target(*a, **kw):
+                return None
+
             class HostWorkspace:
                 def __init__(self, cwd, writable):
                     self.cwd = Path(cwd)

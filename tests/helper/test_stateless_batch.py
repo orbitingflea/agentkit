@@ -23,7 +23,7 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-sl", **extra}
+    return {"event": "Stop", "launch": "interactive-cli", "session_id": "s-sl", **extra}
 
 
 def _jsonl(text: str) -> str:
@@ -131,7 +131,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
                 "read_files": False,
                 "stateless": True,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -150,7 +150,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     }
     st1 = Root(root).load()
     assert st1["talk"] is None
-    assert st1["mark"]["committed_line"] == 2
+    assert st1["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert st1["mark"]["line"] == 0
     ran_at_1 = st1["mark"]["ran_at"]
     assert inbox_log.read_text("utf-8").splitlines() == ['"ok-reply"']
@@ -168,7 +168,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         "prompt": "DELTA:\ufffdUser: L3\nUser: L4",
     }
     assert Root(root).load()["talk"] is None
-    assert Root(root).load()["mark"]["committed_line"] == 4
+    assert Root(root).load()["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # Turn 3: skip (prompt returns None) -> zero cost, commits committed_line=5, preserves ran_at.
     ran_at_2 = Root(root).load()["mark"]["ran_at"]
@@ -182,7 +182,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     assert _cli.batch(root, conf) is True
     assert len(calls) == before_calls
     st3 = Root(root).load()
-    assert st3["mark"]["committed_line"] == 5
+    assert st3["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert st3["mark"]["ran_at"] == ran_at_2
     rows = _read_telemetry(state_root)
     assert [(r["call_id"], r["ts"]) for r in rows] == [
@@ -287,7 +287,7 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -425,7 +425,7 @@ def test_stateless_batch_commit_vs_retain_rules(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },

@@ -36,7 +36,7 @@ def test_hook_silence_exit_codes_recursion_guard_and_launches(
 ) -> None:
     tree.write_config(
         '[helper.light]\nworkspace = "transcript"\nlaunch = { model = "m" }\n'
-        'launches = ["t3-thread", "t3-delegate"]\nwhen = [{ events = ["Stop"] }]\n'
+        'launches = ["interactive-cli", "t3-thread", "t3-delegate"]\nwhen = [{ events = ["Stop"] }]\n'
         '[plugin.watch]\nentry = "unused"\nhelper = "light"\n'
     )
 
@@ -80,7 +80,7 @@ def test_dekker_lock_probe_coalesces_burst_and_redrains_late_event(
     )
     tree.write_config(
         '[helper.light]\nworkspace = "empty"\nlaunch = { model = "m" }\n'
-        'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
+        'launches = ["interactive-cli", "t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         f'[plugin.p]\nentry = "{mod}"\nhelper = "light"\n'
     )
 
@@ -241,13 +241,13 @@ def test_hook_queues_all_due_helpers_before_first_spawn(
             "alpha": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli", "t3-thread"],
                 "when": [{"events": ["Stop"]}],
             },
             "beta": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli", "t3-thread"],
                 "when": [{"events": ["Stop"]}],
             },
         },

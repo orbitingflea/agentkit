@@ -51,7 +51,7 @@ def test_load_state_parity_vector(
 
     expected = vec["expected"]
     assert state["mark"].get("ran_at", 0.0) == expected["ran_at"]
-    assert state["mark"].get("size_bytes", 0) == expected["size_bytes"]
+    assert _cli._mark_byte_offset(state["mark"]) == expected["size_bytes"]
     assert state["retry_at"] == expected["retry_at"]
 
 

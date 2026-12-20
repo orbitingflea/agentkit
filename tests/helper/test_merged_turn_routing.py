@@ -130,9 +130,8 @@ def test_merged_turn_zero_one_and_multi_plugin_routing(
     _cli.run(root, conf)
     assert fake_agent.session_turns == []
     st0 = tree.read_state(root)
-    assert st0["mark"]["size_bytes"] == 9
+    assert st0["mark"]["cursor"]["byte_offset"] == 9
     assert st0["mark"]["line"] == 0
-    assert st0["mark"]["committed_line"] == 3
     assert st0["mark"].get("ran_at", 0) == 0 and st0["retry_at"] == 0.0
     assert tree.queue_files(root) == []
 

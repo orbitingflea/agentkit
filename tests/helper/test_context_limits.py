@@ -26,7 +26,12 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-ctx", **extra}
+    return {
+        "event": "Stop",
+        "launch": "interactive-cli",
+        "session_id": "s-ctx",
+        **extra,
+    }
 
 
 def _jsonl(text: str) -> str:
@@ -119,7 +124,7 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
                 "read_files": False,
                 "max_context": 50_000,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -274,7 +279,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"runner": "codex", "model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -328,7 +333,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"runner": "claude", "model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },

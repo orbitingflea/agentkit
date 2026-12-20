@@ -36,12 +36,17 @@
         "delivered_for": [],
         "first_fail": {},
         "mark": {
-          "committed_line": 2,
-          "ino": "<INO:tx_a>",
+          "cursor": {
+            "byte_offset": 68,
+            "kind": "file",
+            "prefix_sha256": "<SHA:1>"
+          },
           "line": 2,
-          "path": "<TMP>/tx_a.jsonl",
           "ran_at": 1700000000.0,
-          "size_bytes": 68
+          "target": {
+            "kind": "file",
+            "path": "<TMP>/tx_a.jsonl"
+          }
         },
         "posted": {
           "watch:t2": 1700000000.0
@@ -107,12 +112,17 @@
         "delivered_for": [],
         "first_fail": {},
         "mark": {
-          "committed_line": 3,
-          "ino": "<INO:tx_a>",
+          "cursor": {
+            "byte_offset": 102,
+            "kind": "file",
+            "prefix_sha256": "<SHA:2>"
+          },
           "line": 0,
-          "path": "<TMP>/tx_a.jsonl",
           "ran_at": 1700000060.0,
-          "size_bytes": 102
+          "target": {
+            "kind": "file",
+            "path": "<TMP>/tx_a.jsonl"
+          }
         },
         "posted": {
           "watch:t2": 1700000000.0,
@@ -169,12 +179,17 @@
         "delivered_for": [],
         "first_fail": {},
         "mark": {
-          "committed_line": 1,
-          "ino": "<INO:tx_b>",
+          "cursor": {
+            "byte_offset": 34,
+            "kind": "file",
+            "prefix_sha256": "<SHA:3>"
+          },
           "line": 1,
-          "path": "<TMP>/tx_b.jsonl",
           "ran_at": 1700000120.0,
-          "size_bytes": 34
+          "target": {
+            "kind": "file",
+            "path": "<TMP>/tx_b.jsonl"
+          }
         },
         "posted": {
           "watch:t1": 1700000120.0,

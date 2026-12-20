@@ -15,6 +15,7 @@ from typing import Any, TypeGuard
 from agentkit.agent import (
     FileSessionTarget,
     SessionTarget,
+    T3SessionTarget,
     resolve_hook_session_target,
 )
 from agentkit.memory import (
@@ -158,9 +159,10 @@ def batch_fingerprint(
     ev_json = json.dumps(list(events), sort_keys=True, default=str, ensure_ascii=False)
     cur_sig = ""
     if cursor is not None:
+        cur_target = getattr(cursor, "target", None)
         cur_sig = json.dumps(
             {
-                "path": str(getattr(cursor, "path", "")),
+                "target": getattr(cur_target, "canonical_key", ""),
                 "total_lines": getattr(cursor, "total_lines", 0),
                 "committed_line": getattr(cursor, "committed_line", 0),
                 "delta": getattr(cursor, "delta", ""),
@@ -173,27 +175,19 @@ def batch_fingerprint(
 
 
 def target_from_ctx(events: Sequence[Any], cursor: Any) -> SessionTarget | None:
-    cur_path = getattr(cursor, "path", None)
-    raw_fallback: Path | str | None = (
-        cur_path
-        if isinstance(cur_path, (Path, str)) and str(cur_path).strip()
-        else next(
-            (
-                tp.strip()
-                for ev in reversed(events[:-1])
-                if isinstance(ev, Mapping)
-                and isinstance(tp := ev.get("transcript_path"), str)
-                and tp.strip()
-            ),
-            None,
-        )
+    cur_target = getattr(cursor, "target", None)
+    fallback: SessionTarget | None = (
+        cur_target
+        if isinstance(cur_target, (FileSessionTarget, T3SessionTarget))
+        else None
     )
-    fallback = (
-        FileSessionTarget.from_input(raw_fallback) if raw_fallback is not None else None
-    )
+    if fallback is None:
+        for ev in events[:-1]:
+            if isinstance(ev, Mapping):
+                fallback = resolve_hook_session_target(ev, fallback_target=fallback)
     if events and isinstance(events[-1], Mapping):
         return resolve_hook_session_target(events[-1], fallback_target=fallback)
-    return fallback if fallback is not None and fallback.check() == "live" else None
+    return fallback
 
 
 def load_catalog_entries(host_paths: HostPaths) -> tuple[CatalogEntry, ...]:
@@ -208,9 +202,14 @@ def load_catalog_entries(host_paths: HostPaths) -> tuple[CatalogEntry, ...]:
 def extract_turn_text(
     events: Sequence[Any], cursor: Any, last_ev: Mapping[str, Any]
 ) -> tuple[str, str, str, str] | None:
-    prompts_text = collect_prompts(events)
     raw_delta = getattr(cursor, "delta", "")
     delta_text = raw_delta.strip() if isinstance(raw_delta, str) else ""
+    target = target_from_ctx(events, cursor)
+    prompts_text = (
+        ""
+        if (target is not None and target.stream_authoritative)
+        else collect_prompts(events)
+    )
     if not prompts_text and not delta_text:
         return None
     raw_cwd = last_ev.get("cwd")

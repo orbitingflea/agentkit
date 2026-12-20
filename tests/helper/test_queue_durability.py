@@ -251,7 +251,7 @@ def test_g3_surviving_child_guard_drops_talk_and_resets_cursor(
                 "turns": 2,
                 "at": time.time(),
             },
-            "mark": {"ran_at": 0.0, "fail_at": 0.0, "size_bytes": 0, "line": 7},
+            "mark": {"ran_at": 0.0, "fail_at": 0.0, "line": 7},
             "posted": {},
             "crashes": {"1.1.deadbeef.json": 1},
         },
@@ -329,7 +329,6 @@ def test_i0_1_and_i0_2_future_timestamp_clamping_and_fsync(
             "mark": {
                 "ran_at": future,
                 "fail_at": future,
-                "size_bytes": 5,
                 "line": 2,
             },
             "posted": {"p:k": future},

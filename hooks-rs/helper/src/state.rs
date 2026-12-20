@@ -7,9 +7,15 @@ use crate::io::read_regular_to_string;
 pub const RETRY_S: f64 = 60.0;
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum MarkCursor {
+    FileBytes(i128),
+    T3,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct HelperState {
     pub ran_at: f64,
-    pub size_bytes: i128,
+    pub cursor: MarkCursor,
     pub retry_at: f64,
 }
 
@@ -17,7 +23,7 @@ impl Default for HelperState {
     fn default() -> Self {
         Self {
             ran_at: 0.0,
-            size_bytes: 0,
+            cursor: MarkCursor::FileBytes(0),
             retry_at: 0.0,
         }
     }
@@ -180,17 +186,23 @@ pub fn load_state(root: &Path, now: f64) -> HelperState {
     let Some(raw) = parsed.as_object() else {
         return HelperState::default();
     };
-    let (ran_at, size_bytes) = match raw.get("mark").and_then(Value::as_object) {
+    let (ran_at, cursor) = match raw.get("mark").and_then(Value::as_object) {
         Some(mark) => (
             clamp_deadline_ts(mark.get("ran_at"), now, 0.0),
-            extract_exact_int(mark.get("size_bytes")),
+            match mark.get("cursor").and_then(Value::as_object) {
+                Some(cur) if cur.get("kind").and_then(Value::as_str) == Some("t3") => {
+                    MarkCursor::T3
+                }
+                Some(cur) => MarkCursor::FileBytes(extract_exact_int(cur.get("byte_offset"))),
+                None => MarkCursor::FileBytes(0),
+            },
         ),
-        None => (0.0, 0),
+        None => (0.0, MarkCursor::FileBytes(0)),
     };
     let retry_at = clamp_deadline_ts(raw.get("retry_at"), now, RETRY_S);
     HelperState {
         ran_at,
-        size_bytes,
+        cursor,
         retry_at,
     }
 }
@@ -204,19 +216,26 @@ fn toml_as_f64(val: Option<&toml::Value>) -> f64 {
     }
 }
 
-fn growth_satisfied(growth: i128, min_growth: Option<&toml::Value>) -> bool {
-    match min_growth {
-        None => true,
-        Some(toml::Value::Boolean(true)) => growth >= 1,
-        Some(toml::Value::Boolean(false)) => true,
-        Some(toml::Value::Integer(i)) => *i <= 0 || growth >= i128::from(*i),
-        Some(toml::Value::Float(f)) => {
-            if f.is_nan() {
-                false
-            } else {
-                *f <= 0.0 || (growth as f64) >= *f
-            }
-        }
+fn growth_satisfied(
+    cursor: &MarkCursor,
+    transcript_size: u64,
+    min_growth: Option<&toml::Value>,
+) -> bool {
+    let positive = match min_growth {
+        None | Some(toml::Value::Boolean(false)) => return true,
+        Some(toml::Value::Integer(i)) if *i <= 0 => return true,
+        Some(toml::Value::Float(f)) if f.is_nan() => return false,
+        Some(toml::Value::Float(f)) if *f <= 0.0 => return true,
+        Some(v) => v,
+    };
+    let MarkCursor::FileBytes(base) = *cursor else {
+        return false;
+    };
+    let growth = i128::from(transcript_size) - base;
+    match positive {
+        toml::Value::Boolean(true) => growth >= 1,
+        toml::Value::Integer(i) => growth >= i128::from(*i),
+        toml::Value::Float(f) => (growth as f64) >= *f,
         _ => true,
     }
 }
@@ -243,7 +262,6 @@ pub fn due(
         return false;
     };
     let elapsed = now - state.ran_at;
-    let growth = i128::from(transcript_size) - state.size_bytes;
 
     let Some(when_arr) = helper_cfg.get("when").and_then(toml::Value::as_array) else {
         return false;
@@ -260,7 +278,9 @@ pub fn due(
             continue;
         }
         let every_s = toml_as_f64(rule.get("every_s"));
-        if elapsed >= every_s && growth_satisfied(growth, rule.get("growth_bytes")) {
+        if elapsed >= every_s
+            && growth_satisfied(&state.cursor, transcript_size, rule.get("growth_bytes"))
+        {
             return true;
         }
     }

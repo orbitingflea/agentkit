@@ -37,8 +37,7 @@
         "first_fail": {},
         "mark": {
           "line": 0,
-          "ran_at": 1700000000.0,
-          "size_bytes": 0
+          "ran_at": 1700000000.0
         },
         "posted": {
           "watch:same": 1700000000.0
@@ -97,8 +96,7 @@
         "first_fail": {},
         "mark": {
           "line": 0,
-          "ran_at": 1700000100.0,
-          "size_bytes": 0
+          "ran_at": 1700000100.0
         },
         "posted": {
           "watch:same": 1700000000.0
@@ -165,8 +163,7 @@
         "first_fail": {},
         "mark": {
           "line": 0,
-          "ran_at": 1700000305.0,
-          "size_bytes": 0
+          "ran_at": 1700000305.0
         },
         "posted": {
           "watch:same": 1700000305.0

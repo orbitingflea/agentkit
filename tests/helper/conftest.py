@@ -157,7 +157,7 @@ class FakeTree:
         return {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "sess-1",
             "cwd": "/work",
             **overrides,
@@ -178,7 +178,7 @@ class FakeTree:
                 helper: {
                     "workspace": workspace,
                     "launch": {"model": "m"},
-                    "launches": launches or ["t3-thread"],
+                    "launches": launches or ["interactive-cli", "t3-thread"],
                     "when": when or [{"events": ["Stop"]}],
                 }
             },
@@ -254,9 +254,8 @@ class FakeAgent:
 
         agent = self
         mod: Any = types.ModuleType("agentkit.agent")
-        mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
-        mod.estimate_event_work_tokens = real_agentkit.estimate_event_work_tokens
-        mod.render_session_view = real_agentkit.render_session_view
+        for attr in real_agentkit.__all__:
+            setattr(mod, attr, getattr(real_agentkit, attr))
 
         class HostWorkspace:
             def __init__(self, cwd: Path, writable: bool) -> None:

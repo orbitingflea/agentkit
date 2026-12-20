@@ -109,8 +109,7 @@
         "first_fail": {},
         "mark": {
           "line": 0,
-          "ran_at": 1700000065.0,
-          "size_bytes": 0
+          "ran_at": 1700000065.0
         },
         "posted": {
           "watch:r": 1700000065.0

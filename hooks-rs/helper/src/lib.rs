@@ -13,7 +13,7 @@ pub use io::{atomic_write_bytes, enqueue_bytes, open_regular, try_probe_lock};
 pub use spawn::{resolve_worker_bin, spawn_workers_with_env};
 pub use state::{
     clamp_deadline_ts, clamp_past_ts, due, load_state, normalize_json_nonfinite_numbers,
-    HelperState,
+    HelperState, MarkCursor,
 };
 
 pub(crate) fn current_home() -> Option<PathBuf> {

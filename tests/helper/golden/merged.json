@@ -46,12 +46,17 @@
         "delivered_for": [],
         "first_fail": {},
         "mark": {
-          "committed_line": 1,
-          "ino": "<INO:tx>",
+          "cursor": {
+            "byte_offset": 34,
+            "kind": "file",
+            "prefix_sha256": "<SHA:1>"
+          },
           "line": 1,
-          "path": "<TMP>/tx.jsonl",
           "ran_at": 1700000000.0,
-          "size_bytes": 34
+          "target": {
+            "kind": "file",
+            "path": "<TMP>/tx.jsonl"
+          }
         },
         "posted": {
           "alpha:ka": 1700000000.0,
@@ -121,12 +126,17 @@
         "delivered_for": [],
         "first_fail": {},
         "mark": {
-          "committed_line": 2,
-          "ino": "<INO:tx>",
+          "cursor": {
+            "byte_offset": 75,
+            "kind": "file",
+            "prefix_sha256": "<SHA:2>"
+          },
           "line": 2,
-          "path": "<TMP>/tx.jsonl",
           "ran_at": 1700000060.0,
-          "size_bytes": 75
+          "target": {
+            "kind": "file",
+            "path": "<TMP>/tx.jsonl"
+          }
         },
         "posted": {
           "alpha:ka": 1700000060.0,

@@ -277,14 +277,16 @@ def test_m3_complete_lines_committed_watermark_rotation_crash_and_inode_reset(
     tx.write_text("{}\n{}\n{partial", encoding="utf-8")
     st1 = run_once(1)
     assert seen[-1] == (2, 0, 0)
-    assert st1["mark"]["line"] == 2 and st1["mark"]["committed_line"] == 2
+    assert st1["mark"]["line"] == 2
+    assert st1["mark"]["cursor"]["byte_offset"] == len("{}\n{}\n")
 
     # Complete line 3 + line 4; skip turn (prompt=None) advances committed_line but keeps mark["line"].
     tx.write_text("{}\n{}\n{}\n{}\n", encoding="utf-8")
     emit_prompt[0] = False
     st2 = run_once(2)
     assert seen[-1] == (4, 2, 2)
-    assert st2["mark"]["line"] == 2 and st2["mark"]["committed_line"] == 4
+    assert st2["mark"]["line"] == 2
+    assert st2["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # Talk idle rotation resets last_seen_line to 0 but preserves committed_line=4.
     emit_prompt[0] = True
@@ -292,11 +294,12 @@ def test_m3_complete_lines_committed_watermark_rotation_crash_and_inode_reset(
     tx.write_text("{}\n" * 6, encoding="utf-8")
     st3 = run_once(3)
     assert seen[-1] == (6, 0, 4)
-    assert st3["mark"]["line"] == 6 and st3["mark"]["committed_line"] == 6
+    assert st3["mark"]["line"] == 6
+    assert st3["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # File replacement (new inode, MORE lines) resets both last_seen_line and committed_line.
     tx_new = tree.tmp / "tx.new"
-    tx_new.write_text("{}\n" * 10, encoding="utf-8")
+    tx_new.write_text('{"n":1}\n' * 10, encoding="utf-8")
     os.replace(tx_new, tx)
     run_once(4)
     assert seen[-1] == (10, 0, 0)

@@ -30,7 +30,7 @@ from agentkit.helper._root import Root
 def _ev(**extra: Any) -> dict[str, Any]:
     return {
         "event": "Stop",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "s-hardening",
         **extra,
     }
@@ -81,7 +81,7 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
             "light": {
                 "workspace": "transcript",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"], "every_s": 0}],
             }
         },
@@ -194,7 +194,7 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"], "every_s": 0}],
             }
         },

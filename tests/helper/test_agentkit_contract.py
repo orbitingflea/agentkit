@@ -11,7 +11,11 @@ import pytest
 
 import agentkit.agent as aa
 from agentkit.helper import _agent
-from agentkit.helper._transcript import extract_delta_bytes
+from agentkit.helper._stream import (
+    ASSISTANT_MAX_CHARS,
+    DEFAULT_MAX_CHARS,
+    USER_MAX_CHARS,
+)
 
 
 def test_open_session_transcript_workspace_and_mcp_home(
@@ -304,9 +308,9 @@ def test_open_session_uses_short_lane_and_run_once_uses_call_lane(
     assert _agent.run_once(helper, {}, work_dir, [], "nohook-once").record.ok
 
 
-def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_agy() -> (
-    None
-):
+def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_agy(
+    tmp_path: Path,
+) -> None:
     long_brief = "B" * 350 + " tail-marker"
     chat_cmd = (
         "agentkit chat post --thread t-1 <<'EOF'\n" + ("M" * 350) + " end-post\nEOF"
@@ -341,14 +345,25 @@ def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_ag
         )
         + "\n"
     ).encode("utf-8")
-    out = extract_delta_bytes(data)
+    full_path = tmp_path / "transcript_full.jsonl"
+    full_path.write_bytes(data)
+    batch = aa.FileSessionTarget.from_input(full_path).read_delta()
+    assert batch is not None
+    out = batch.render_delta(
+        max_chars=DEFAULT_MAX_CHARS,
+        user_max_chars=USER_MAX_CHARS,
+        assistant_max_chars=ASSISTANT_MAX_CHARS,
+        preserve_last_user=True,
+    )
     assert "Tool: delegate_task(" in out
     assert long_brief in out
     assert "Tool: run_command(" in out
     assert "end-post" in out
 
+    compact_path = tmp_path / "transcript.jsonl"
+    compact_path.write_bytes(data)
     with pytest.raises(aa.SessionViewError):
-        extract_delta_bytes(data, path=Path("/tmp/transcript.jsonl"))
+        aa.FileSessionTarget.from_input(compact_path).read_delta()
 
     truncated = (
         json.dumps(
@@ -360,5 +375,7 @@ def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_ag
         )
         + "\n"
     ).encode("utf-8")
+    trunc_path = tmp_path / "trunc_transcript_full.jsonl"
+    trunc_path.write_bytes(truncated)
     with pytest.raises(aa.SessionViewError):
-        extract_delta_bytes(truncated, path=Path("/tmp/transcript_full.jsonl"))
+        aa.FileSessionTarget.from_input(trunc_path).read_delta()

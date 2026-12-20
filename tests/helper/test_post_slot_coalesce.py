@@ -164,7 +164,7 @@ def test_event_arriving_during_slot_wait_coalesces_into_single_turn_and_cursor(
     assert len(seen_deltas) == 1
     assert "line-one" in seen_deltas[0] and "line-two" in seen_deltas[0]
     assert list((root / "queue").glob("*.json")) == []
-    assert Root(root).load()["mark"]["committed_line"] == 2
+    assert Root(root).load()["mark"]["cursor"]["byte_offset"] == tr.stat().st_size
     rows = _read_telemetry(state_root)
     assert len(rows) == 1
     assert rows[0]["slot"] == 0

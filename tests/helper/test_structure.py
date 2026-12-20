@@ -22,7 +22,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_config": 1,
     "_launch": 1,
     "_reply": 1,
-    "_transcript": 2,
+    "_stream": 2,
     "_root": 2,
     "_slots": 2,
     "_agent": 2,

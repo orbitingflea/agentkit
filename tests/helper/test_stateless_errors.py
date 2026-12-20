@@ -23,7 +23,12 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-perm", **extra}
+    return {
+        "event": "Stop",
+        "launch": "interactive-cli",
+        "session_id": "s-perm",
+        **extra,
+    }
 
 
 def _jsonl(text: str) -> str:
@@ -74,7 +79,7 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
             "read_files": False,
             "stateless": True,
             "launch": {"model": "m"},
-            "launches": ["t3-thread"],
+            "launches": ["interactive-cli"],
             "when": [{"events": ["Stop"]}],
         }
     }
@@ -96,7 +101,7 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
     assert list((root / "queue").glob("*.json")) == []
     st1 = Root(root).load()
     assert st1["retry_at"] == 0.0
-    assert st1["mark"]["committed_line"] == 2
+    assert st1["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert st1["mark"]["ran_at"] > 0
 
     tx.write_text(tx.read_text("utf-8") + _jsonl("L3"), encoding="utf-8")
@@ -183,7 +188,7 @@ def test_stateless_multi_plugin_merge_and_error_paths(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -252,7 +257,7 @@ def test_stateless_multi_plugin_merge_and_error_paths(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },

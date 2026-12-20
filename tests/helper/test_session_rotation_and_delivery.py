@@ -14,7 +14,7 @@ from agentkit.helper import Plugin, Post, State, _batch, _cli, _config
 def test_cursor_resets_on_fresh_idle_and_fingerprint_rotation(
     tree: Any, fake_agent: Any, plugin: Any
 ) -> None:
-    seen_cursors: list[tuple[int, int, int]] = []
+    seen_cursors: list[tuple[int, int]] = []
     preamble_ver = ["v1"]
     plugin_rot = Plugin(
         preamble=lambda ctx: preamble_ver[0],
@@ -23,7 +23,6 @@ def test_cursor_resets_on_fresh_idle_and_fingerprint_rotation(
                 seen_cursors.append(
                     (
                         ctx.cursor.total_lines,
-                        ctx.cursor.size_bytes,
                         ctx.cursor.last_seen_line,
                     )
                 ),
@@ -59,12 +58,12 @@ def test_cursor_resets_on_fresh_idle_and_fingerprint_rotation(
         return t["resume_id"], t["prompt"]
 
     enqueue_and_run(tx_a)
-    assert seen_cursors[-1] == (2, len("{}\n{}\n{}"), 0)
+    assert seen_cursors[-1] == (2, 0)
     assert last_turn() == (None, "v1\n\ncheck")
 
     tx_a.write_text("{}\n" * 10, encoding="utf-8")
     enqueue_and_run(tx_a)
-    assert seen_cursors[-1] == (10, 30, 2)
+    assert seen_cursors[-1] == (10, 2)
     assert last_turn() == ("native-1", "check")
 
     st = tree.read_state(root)
@@ -72,23 +71,23 @@ def test_cursor_resets_on_fresh_idle_and_fingerprint_rotation(
     st["talk"]["at"] -= _config.IDLE_S + 10
     tree.write_state(root, st)
     enqueue_and_run(tx_a)
-    assert seen_cursors[-1] == (10, 30, 0)
+    assert seen_cursors[-1] == (10, 0)
     assert last_turn() == (None, "v1\n\ncheck")
 
     preamble_ver[0] = "v2"
     enqueue_and_run(tx_a)
-    assert seen_cursors[-1] == (10, 30, 0)
+    assert seen_cursors[-1] == (10, 0)
     assert last_turn() == (None, "v2\n\ncheck")
 
     tx_b = dir_b / "s.jsonl"
     tx_b.write_text("{}\n" * 12, encoding="utf-8")
     enqueue_and_run(tx_b)
-    assert seen_cursors[-1] == (12, 36, 0)
+    assert seen_cursors[-1] == (12, 0)
     assert last_turn() == (None, "v2\n\ncheck")
 
     plugin.register(plugin_rot._replace(mcp_tools=("srv/b",)), name=mod)
     enqueue_and_run(tx_b)
-    assert seen_cursors[-1] == (12, 36, 0)
+    assert seen_cursors[-1] == (12, 0)
     assert last_turn() == (None, "v2\n\ncheck")
 
 
@@ -147,7 +146,7 @@ def test_codex_none_context_tokens_error_and_session_invalid_rotation(
         return st
 
     st1 = step(1)
-    assert st1["talk"] is None and st1["mark"]["size_bytes"] == 15
+    assert st1["talk"] is None and st1["mark"]["cursor"]["byte_offset"] == 15
 
     tx.write_text("{}\n" * 8, encoding="utf-8")
     st2 = step(2)

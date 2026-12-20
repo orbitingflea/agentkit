@@ -117,7 +117,7 @@ def test_defer_preserves_crashes_for_g3_and_max_tries(
                 "turns": 2,
                 "at": clock.now,
             },
-            "mark": {"ran_at": 0.0, "fail_at": 0.0, "size_bytes": 0, "line": 7},
+            "mark": {"ran_at": 0.0, "fail_at": 0.0, "line": 7},
             "posted": {},
             "crashes": {"100.1.aaaaaaaa.json": 1},
         },

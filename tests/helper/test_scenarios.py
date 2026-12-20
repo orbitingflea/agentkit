@@ -49,13 +49,11 @@ class _Scenario:
         self.spawner = spawner
         self.inbox = inbox
         self.plugin = plugin
-        self._inos: dict[int, str] = {}
         self._fps: dict[str, str] = {}
+        self._shas: dict[str, str] = {}
 
     def tx(self, name: str, entries: Sequence[str], label: str = "tx") -> Path:
-        path = self.tree.write_transcript(name, entries)
-        self._inos[path.stat().st_ino] = f"<INO:{label}>"
-        return path
+        return self.tree.write_transcript(name, entries)
 
     def enqueue(
         self,
@@ -69,7 +67,7 @@ class _Scenario:
         ev: dict[str, Any] = {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": session_id,
             **extra,
         }
@@ -94,7 +92,7 @@ class _Scenario:
             f"[helper.{helper}]",
             f'workspace = "{workspace}"',
             'launch = { runner = "claude", model = "m" }',
-            'launches = ["t3-thread"]',
+            'launches = ["interactive-cli"]',
             'when = [{ events = ["Stop"] }]',
         ]
         if workspace == "transcript":
@@ -117,6 +115,10 @@ class _Scenario:
         assert len(fp) == 64 and all(c in "0123456789abcdef" for c in fp)
         return self._fps.setdefault(fp, f"<FP:{len(self._fps) + 1}>")
 
+    def _norm_sha(self, sha: str) -> str:
+        assert len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
+        return self._shas.setdefault(sha, f"<SHA:{len(self._shas) + 1}>")
+
     def _norm_state(self, state: dict[str, Any] | None) -> dict[str, Any] | None:
         if state is None:
             return None
@@ -126,13 +128,14 @@ class _Scenario:
             talk["fingerprint"] = self._norm_fp(talk["fingerprint"])
         mark = out.get("mark")
         if isinstance(mark, dict):
-            if isinstance(mark.get("path"), str):
-                mark["path"] = self._norm_path(mark["path"])
-            if isinstance(mark.get("ino"), int):
-                assert mark["ino"] > 0
-                mark["ino"] = self._inos.get(
-                    mark["ino"], f"<INO:unknown:{len(self._inos)}>"
-                )
+            target = mark.get("target")
+            if isinstance(target, dict) and isinstance(target.get("path"), str):
+                target["path"] = self._norm_path(target["path"])
+            cursor = mark.get("cursor")
+            if isinstance(cursor, dict) and isinstance(
+                cursor.get("prefix_sha256"), str
+            ):
+                cursor["prefix_sha256"] = self._norm_sha(cursor["prefix_sha256"])
         return out
 
     @staticmethod

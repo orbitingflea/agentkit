@@ -86,19 +86,24 @@ def _parse_talk(raw_talk: Any, now: float) -> Talk | None:
     return talk
 
 
+def _str_dict(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict) and raw and all(isinstance(k, str) for k in raw):
+        return dict(raw)
+    return None
+
+
 def _parse_handled_tx(raw: Any) -> HandledTx | None:
     if (
         isinstance(raw, dict)
-        and isinstance(raw.get("path"), str)
-        and is_int(raw.get("ino"))
-        and is_int(raw.get("lines"))
-        and is_int(raw.get("size_bytes"))
+        and isinstance(raw.get("stream_key"), str)
+        and raw["stream_key"]
+        and (cursor := _str_dict(raw.get("cursor"))) is not None
+        and is_int(raw.get("seq"))
     ):
         return HandledTx(
-            path=raw["path"],
-            ino=raw["ino"],
-            lines=raw["lines"],
-            size_bytes=raw["size_bytes"],
+            stream_key=raw["stream_key"],
+            cursor=cursor,
+            seq=raw["seq"],
         )
     return None
 
@@ -113,10 +118,8 @@ def _parse_partial_turn(raw: Any, now: float) -> PartialTurn | None:
         talk=_parse_talk(raw.get("talk"), now),
         line=raw["line"],
     )
-    if isinstance(raw.get("path"), str):
-        pt["path"] = raw["path"]
-    if is_int(raw.get("ino")):
-        pt["ino"] = raw["ino"]
+    if isinstance(raw.get("stream_key"), str) and raw["stream_key"]:
+        pt["stream_key"] = raw["stream_key"]
     return pt
 
 
@@ -138,19 +141,16 @@ def copy_talk(talk: Talk | None) -> Talk | None:
 
 def copy_partial_turn(pt: PartialTurn) -> PartialTurn:
     cp = PartialTurn(ran_at=pt["ran_at"], talk=copy_talk(pt["talk"]), line=pt["line"])
-    if "path" in pt:
-        cp["path"] = pt["path"]
-    if "ino" in pt:
-        cp["ino"] = pt["ino"]
+    if "stream_key" in pt:
+        cp["stream_key"] = pt["stream_key"]
     return cp
 
 
 def _copy_handled_tx(tx: HandledTx) -> HandledTx:
     return HandledTx(
-        path=tx["path"],
-        ino=tx["ino"],
-        lines=tx["lines"],
-        size_bytes=tx["size_bytes"],
+        stream_key=tx["stream_key"],
+        cursor=dict(tx["cursor"]),
+        seq=tx["seq"],
     )
 
 
@@ -215,8 +215,7 @@ def make_partial_turn(
         line=line if talk is not None else 0,
     )
     if tx_sig is not None:
-        pt["path"] = tx_sig["path"]
-        pt["ino"] = tx_sig["ino"]
+        pt["stream_key"] = tx_sig["stream_key"]
     return pt
 
 
@@ -232,9 +231,8 @@ def partial_commit_fields(
         return ran_at, None
     if (
         tx_sig is not None
-        and pt.get("path") == tx_sig["path"]
-        and pt.get("ino") == tx_sig["ino"]
-        and 0 <= pt["line"] <= tx_sig["lines"]
+        and pt.get("stream_key") == tx_sig["stream_key"]
+        and 0 <= pt["line"] <= tx_sig["seq"]
     ):
         return ran_at, pt["line"]
     return ran_at, 0
@@ -355,16 +353,12 @@ class Root:
         if isinstance(raw_mark, dict):
             if is_num(raw_mark.get("ran_at")):
                 mark["ran_at"] = clamp_deadline_ts(raw_mark["ran_at"], now, 0.0)
-            if is_int(raw_mark.get("size_bytes")):
-                mark["size_bytes"] = raw_mark["size_bytes"]
             if is_int(raw_mark.get("line")):
                 mark["line"] = raw_mark["line"]
-            if is_int(raw_mark.get("committed_line")):
-                mark["committed_line"] = raw_mark["committed_line"]
-            if isinstance(raw_mark.get("path"), str):
-                mark["path"] = raw_mark["path"]
-            if is_int(raw_mark.get("ino")):
-                mark["ino"] = raw_mark["ino"]
+            if (raw_target := _str_dict(raw_mark.get("target"))) is not None:
+                mark["target"] = raw_target
+            if (raw_cursor := _str_dict(raw_mark.get("cursor"))) is not None:
+                mark["cursor"] = raw_cursor
         raw_delivered = raw.get("delivered")
         delivered = (
             [k for k in raw_delivered if isinstance(k, str)]

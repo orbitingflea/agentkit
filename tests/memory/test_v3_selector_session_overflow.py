@@ -49,7 +49,7 @@ def _sid(n: int) -> str:
 
 
 class _Cursor(NamedTuple):
-    path: Path | str | None
+    target: Any
     total_lines: int = 1
     committed_line: int = 0
     delta: str = "User: check"
@@ -139,10 +139,10 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
         {"event": "PostTool", "session_id": "s-154", "transcript_path": str(old_tr)},
         {"event": "PromptSubmit", "session_id": "s-154", "prompt": "Continue"},
     )
-    assert target_from_ctx(events_rotated, _Cursor(path=new_tr)) == (
-        FileSessionTarget.from_input(new_tr)
-    )
-    assert target_from_ctx(events_rotated, _Cursor(path=None)) == (
+    assert target_from_ctx(
+        events_rotated, _Cursor(target=FileSessionTarget.from_input(new_tr))
+    ) == FileSessionTarget.from_input(new_tr)
+    assert target_from_ctx(events_rotated, _Cursor(target=None)) == (
         FileSessionTarget.from_input(old_tr)
     )
     assert target_from_ctx(events_rotated, None) == FileSessionTarget.from_input(old_tr)
@@ -156,15 +156,20 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
             "transcript_path": str(newer_tr),
         },
     )
-    assert target_from_ctx(events_latest_explicit, _Cursor(path=old_tr)) == (
-        FileSessionTarget.from_input(newer_tr)
-    )
+    assert target_from_ctx(
+        events_latest_explicit, _Cursor(target=FileSessionTarget.from_input(old_tr))
+    ) == FileSessionTarget.from_input(newer_tr)
 
     events_t3_unresolved = (
         {"event": "PostTool", "session_id": "s-154", "transcript_path": str(old_tr)},
         {"event": "PromptSubmit", "session_id": "s-154", "launch": "t3-thread"},
     )
-    assert target_from_ctx(events_t3_unresolved, _Cursor(path=new_tr)) is None
+    assert (
+        target_from_ctx(
+            events_t3_unresolved, _Cursor(target=FileSessionTarget.from_input(new_tr))
+        )
+        is None
+    )
 
     cfg, synced, _, state = _make_cfg(tmp_path)
     s1 = _sid(1)
@@ -184,7 +189,9 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
                 "prompt": "After rotation",
             },
         ),
-        cursor=_Cursor(path=new_tr, delta="User: After rotation"),
+        cursor=_Cursor(
+            target=FileSessionTarget.from_input(new_tr), delta="User: After rotation"
+        ),
         options={"host_config": str(cfg)},
         final_round=True,
     )

@@ -34,13 +34,12 @@ from agentkit.helper._root import (
     set_partial,
 )
 from agentkit.helper._slots import SlotLease, run_timed_turn
-from agentkit.helper._transcript import (
-    Transcript,
-    Work,
-    extract_delta_bytes,
-    read_transcript,
-    read_work,
-    transcript_path,
+from agentkit.helper._stream import (
+    AfterCommit,
+    StreamRead,
+    StreamWait,
+    read_stream,
+    resolve_target,
 )
 
 
@@ -154,7 +153,7 @@ def _commit_state(
     files: list[Path],
     *,
     cur_val: Cursor | None = None,
-    snap: Transcript | None = None,
+    stream: StreamRead | None = None,
     talk: Talk | None = None,
     update_talk: bool = False,
     ran_at: float | None = None,
@@ -169,11 +168,9 @@ def _commit_state(
         if ran_at is not None:
             mark["ran_at"] = ran_at
         if cur_val is not None:
-            mark["size_bytes"] = cur_val.size_bytes
-            mark["committed_line"] = cur_val.total_lines
-            if snap is not None:
-                mark["path"] = snap.canon_path
-                mark["ino"] = snap.st_ino
+            if stream is not None:
+                mark["target"] = stream.batch.target.to_dict()
+                mark["cursor"] = stream.batch.end_cursor.to_dict()
             if not tk_active:
                 mark["line"] = 0
             elif mark_line is not None:
@@ -185,16 +182,16 @@ def _commit_state(
                     else cur_val.last_seen_line
                 )
         else:
-            mark["size_bytes"] = 0
             mark["line"] = 0
     state["crashes"] = {}
     state["first_fail"] = {}
     state["retry_at"] = 0.0
     clear_partial(state)
-    if snap and snap.more:
+    after = AfterCommit.UNLINK if stream is None else stream.after_commit
+    if after is not AfterCommit.UNLINK:
         _clear_delivered(state)
         root.save(state)
-        return True
+        return after is AfterCommit.DRAIN
     if not state["delivered"]:
         state["delivered_for"] = []
     root.save(state)
@@ -216,9 +213,7 @@ class Batch:
     cwd: Path
     files: list[Path]
     events: tuple[HookEvent, ...]
-    transcript: Transcript | None
-    committed_seen: int
-    continuing: bool
+    stream: StreamRead | None
     plugins: list[_LoadedItem]
     bound_count: int
     failed_plugins: list[str]
@@ -248,33 +243,33 @@ class Batch:
         return self._state["mark"].get("line", 0)
 
     @property
+    def continuing(self) -> bool:
+        return self.stream is not None and self.stream.continuing
+
+    @property
+    def committed_seen(self) -> int:
+        return 0 if self.stream is None else self.stream.committed_seen
+
+    @property
     def base_cursor(self) -> Cursor | None:
-        return (
-            None
-            if self.transcript is None
-            else self.transcript.cursor(0, self.committed_seen)
-        )
+        return None if self.stream is None else self.stream.cursor(0)
 
     def mark_failed(self, name: str) -> None:
         if name not in self.failed_plugins:
             self.failed_plugins.append(name)
 
     def cursor(self, seen: int) -> Cursor | None:
-        if self.transcript is None:
+        if self.stream is None:
             return None
         try:
-            delta = extract_delta_bytes(
-                self.transcript.tail,
-                start_line=seen + 1,
-                tail_start_line=self.transcript.tail_start_line,
-                path=self.transcript.path,
-            )
+            delta = self.stream.render_delta(seen)
         except Exception:
             self.log.exception(
-                "transcript delta extraction failed for %s", self.transcript.path
+                "session delta rendering failed for %s",
+                self.stream.batch.target.origin,
             )
             delta = ""
-        return self.transcript.cursor(seen, self.committed_seen, delta)
+        return self.stream.cursor(seen, delta)
 
     def tools_and_preamble(
         self, items: list[_LoadedItem] | None = None
@@ -348,7 +343,7 @@ class Batch:
     ) -> bool:
         if count_try:
             self.partial_tries += 1
-        sig = None if self.transcript is None else self.transcript.sig()
+        sig = None if self.stream is None else self.stream.sig()
         if count_try and self.partial_tries >= _config.MAX_TRIES:
             self.log.warning(
                 "exhausted partial plugin retries (%d/%d) for %s; skipping plugins: %s",
@@ -391,7 +386,7 @@ class Batch:
         fail_reason: str = "all plugin prompts failed",
     ) -> bool:
         if not self.failed_plugins:
-            sig = None if self.transcript is None else self.transcript.sig()
+            sig = None if self.stream is None else self.stream.sig()
             ran_at, mark_line = partial_commit_fields(self._partial_turn, talk, sig)
             return self.commit(
                 cur_val=cur_val, talk=talk, ran_at=ran_at, mark_line=mark_line
@@ -487,7 +482,7 @@ class Batch:
             self._state,
             self.files,
             cur_val=cur_val,
-            snap=self.transcript,
+            stream=self.stream,
             talk=talk,
             update_talk=True,
             ran_at=ran_at,
@@ -546,47 +541,59 @@ def admit(
     ws = h.get("workspace")
     if ws not in ("transcript", "empty"):
         return _early_retain(f"invalid or missing workspace {ws!r} for {root.helper}")
-    tp = transcript_path(evs)
-    tx = None
+    target = resolve_target(evs)
+    stream: StreamRead | None = None
     scheduled = "work_tokens" in h
-    required = ws == "transcript" or scheduled
-    if required and tp is None:
+    required = (
+        ws == "transcript"
+        or scheduled
+        or (target is not None and target.stream_authoritative)
+    )
+    if required and target is None:
         return _commit_state(root, state, files, update_mark=False)
-    try:
-        if tp and scheduled:
-            work = read_work(tp, mark, h, files[-1].stat().st_mtime, now)
-            if work is Work.WAIT:
+    if target is not None:
+        from agentkit.agent import AgentKitAgentError
+
+        try:
+            outcome = read_stream(
+                target,
+                mark,
+                h,
+                last_hook=files[-1].stat().st_mtime,
+                now=now,
+            )
+        except (OSError, ValueError, AgentKitAgentError) as exc:
+            if required:
+                return _early_retain(f"session stream unreadable: {exc}")
+            log.exception("session stream read failed for %s", target.origin)
+        else:
+            if outcome is StreamWait.WAIT:
                 state["crashes"] = old_crashes
                 root.save(state)
                 return False
-            if work is Work.EMPTY:
+            if outcome is StreamWait.EMPTY:
                 return _commit_state(root, state, files, update_mark=False)
-            tx = work
-        elif tp:
-            tx, err = read_transcript(tp)
-            if required and tx is None:
-                return _early_retain(err or f"transcript not ready: {tp}")
-    except (OSError, ValueError) as exc:
-        if required:
-            return _early_retain(f"transcript unreadable: {exc}")
+            stream = outcome
 
-    if hp and (None if tx is None else tx.sig()) != h_tx:
+    if hp and (None if stream is None else stream.sig()) != h_tx:
         hp = []
         h_tx = None
         set_partial(state, hp, pt, h_for, h_tx, p_turn)
 
-    continuing, committed_seen, base = False, 0, None
-    if tx is not None:
-        continuing = tx.continues(mark)
-        committed_seen = mark.get("committed_line", 0) if continuing else 0
-        if tx.work_start is not None and not continuing:
+    base = None
+    if stream is not None:
+        if scheduled and not stream.continuing:
             state["talk"] = None
             hp, pt, p_turn = [], 0, None
             clear_partial(state)
-        base = tx.cursor(0, committed_seen)
+        base = stream.cursor(0)
 
-    p = tp or root.path
-    cwd = p.parent if _config.allow_read_files(h) else root.state_root / "empty"
+    target_dir = target.local_dir if target is not None else None
+    cwd = (
+        target_dir
+        if (target_dir is not None and _config.allow_read_files(h))
+        else root.state_root / "empty"
+    )
     cwd.mkdir(parents=True, exist_ok=True)
     max_in = _agent.resolve_max_input_tokens(dist, h)
     loaded, bound_count, load_failed = _reply.load_plugins(
@@ -609,9 +616,7 @@ def admit(
         cwd,
         files,
         evs,
-        tx,
-        committed_seen,
-        continuing,
+        stream,
         loaded,
         bound_count,
         load_failed,
@@ -629,10 +634,9 @@ def admit(
     if not loaded:
         idle_cur = (
             None
-            if tx is None
-            else tx.cursor(
-                min(b.mark_line, committed_seen) if (b.talk and continuing) else 0,
-                committed_seen,
+            if stream is None
+            else stream.cursor(
+                min(b.mark_line, b.committed_seen) if (b.talk and b.continuing) else 0
             )
         )
         idle_talk = (

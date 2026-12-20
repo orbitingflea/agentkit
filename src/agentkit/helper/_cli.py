@@ -14,7 +14,7 @@ from typing import Any
 from agentkit.helper import Config, HookEvent, Mark, _slots
 from agentkit.helper._batch import admit
 from agentkit.helper._config import forward_env_names, max_concurrency, valid_env_name
-from agentkit.helper._fs import home, open_regular
+from agentkit.helper._fs import home, is_int, open_regular
 from agentkit.helper._root import Root
 from agentkit.helper._stateful import run_stateful
 from agentkit.helper._stateless import run_stateless
@@ -32,18 +32,28 @@ _ENV = (
 )
 
 
+def _mark_byte_offset(mark: Mark) -> int | None:
+    cur = mark.get("cursor")
+    if isinstance(cur, dict):
+        if cur.get("kind") == "t3":
+            return None
+        if is_int(offset := cur.get("byte_offset")):
+            return offset
+    return 0
+
+
 def due(helper_cfg: Config, ev: HookEvent, mark: Mark, size: int) -> bool:
     if ev.get("launch") not in helper_cfg.get("launches", ()):
         return False
     elapsed = time.time() - mark.get("ran_at", 0.0)
-    growth = size - mark.get("size_bytes", 0)
+    offset = _mark_byte_offset(mark)
     ev_name = ev.get("event")
     for rule in helper_cfg.get("when", ()):
         if ev_name not in rule.get("events", ()):
             continue
         min_growth = rule.get("growth_bytes", 0)
         if elapsed >= rule.get("every_s", 0) and (
-            min_growth <= 0 or growth >= min_growth
+            min_growth <= 0 or (offset is not None and size - offset >= min_growth)
         ):
             return True
     return False

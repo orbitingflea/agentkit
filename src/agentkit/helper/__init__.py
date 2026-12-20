@@ -1,21 +1,23 @@
 """Background helpers for coding-agent sessions with a small plugin contract."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
-from typing import Any, NamedTuple, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 from agentkit import __version__ as __version__
+
+if TYPE_CHECKING:
+    from agentkit.agent import SessionTarget
 
 HookEvent = Config = Mapping[str, Any]
 
 
 class Mark(TypedDict, total=False):
     ran_at: float
-    size_bytes: int
     line: int
-    committed_line: int
-    path: str
-    ino: int
+    target: dict[str, Any]
+    cursor: dict[str, Any]
 
 
 class Talk(TypedDict):
@@ -28,18 +30,16 @@ class Talk(TypedDict):
 
 
 class HandledTx(TypedDict):
-    path: str
-    ino: int
-    lines: int
-    size_bytes: int
+    stream_key: str
+    cursor: dict[str, Any]
+    seq: int
 
 
 class PartialTurn(TypedDict):
     ran_at: float
     talk: Talk | None
     line: int
-    path: NotRequired[str]
-    ino: NotRequired[int]
+    stream_key: NotRequired[str]
 
 
 class State(TypedDict):
@@ -59,9 +59,8 @@ class State(TypedDict):
 
 
 class Cursor(NamedTuple):
-    path: Path
+    target: SessionTarget
     total_lines: int
-    size_bytes: int
     last_seen_line: int
     committed_line: int = 0
     delta: str = ""

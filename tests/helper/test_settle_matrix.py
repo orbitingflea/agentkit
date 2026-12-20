@@ -121,8 +121,8 @@ def _install_fake_agentkit(
     import agentkit.agent as real_agentkit
 
     mod: Any = types.ModuleType("agentkit.agent")
-    mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
-    mod.render_session_view = real_agentkit.render_session_view
+    for attr in real_agentkit.__all__:
+        setattr(mod, attr, getattr(real_agentkit, attr))
     mod.HostWorkspace = lambda cwd, writable: SimpleNamespace(
         cwd=cwd, writable=writable
     )
@@ -207,7 +207,7 @@ def _write_config(
         'workspace = "transcript"',
         "read_files = false",
         f"stateless = {stateless}",
-        'launches = ["t3-thread"]',
+        'launches = ["interactive-cli"]',
         'when = [{ events = ["Stop"], every_s = 0 }]',
         "",
         "[helper.h.launch]",
@@ -349,7 +349,7 @@ def test_settle_matrix(
 
     ev_base = {
         "event": "Stop",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "sess-matrix",
         "transcript_path": str(tx),
     }
@@ -399,8 +399,13 @@ def test_settle_matrix(
     talk = state["talk"]
     actual_turns = talk["turns"] if isinstance(talk, dict) else None
 
+    expected_offset = (
+        len(_jsonl("L1"))
+        if case.committed_line == 1
+        else len(_jsonl("L1")) + len(_jsonl("L2"))
+    )
     assert len(remaining) == case.events_left
-    assert state["mark"].get("committed_line", 0) == case.committed_line
+    assert state["mark"].get("cursor", {}).get("byte_offset", 0) == expected_offset
     assert state["mark"].get("line", 0) == case.line
     assert actual_turns == case.talk_turns
     assert state["crashes"] == case.crashes

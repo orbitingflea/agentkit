@@ -214,17 +214,14 @@ def test_due_fires_when_transcript_shrinks_without_growth_bytes(
 ) -> None:
     """Rules without growth_bytes stay due when transcript shrinks (e.g. retry after compaction)."""
     cfg = {
-        "launches": ["t3-thread"],
+        "launches": ["interactive-cli"],
         "when": [{"events": ["Stop"]}, {"events": ["PostTool"], "growth_bytes": 100}],
     }
-    assert _cli.due(cfg, tree.event(event="Stop"), {"size_bytes": 5000}, 100) is True
-    assert _cli.due(cfg, tree.event(event="Stop"), {"size_bytes": 5000}, 0) is True
-    assert (
-        _cli.due(cfg, tree.event(event="PostTool"), {"size_bytes": 5000}, 5050) is False
-    )
-    assert (
-        _cli.due(cfg, tree.event(event="PostTool"), {"size_bytes": 5000}, 5100) is True
-    )
+    mark = {"cursor": {"byte_offset": 5000}}
+    assert _cli.due(cfg, tree.event(event="Stop"), mark, 100) is True
+    assert _cli.due(cfg, tree.event(event="Stop"), mark, 0) is True
+    assert _cli.due(cfg, tree.event(event="PostTool"), mark, 5050) is False
+    assert _cli.due(cfg, tree.event(event="PostTool"), mark, 5100) is True
 
     # Retained failed Stop event still retries after transcript shrinks during backoff.
     clock.set(1_000_000.0)

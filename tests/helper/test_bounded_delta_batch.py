@@ -25,7 +25,12 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-delta", **extra}
+    return {
+        "event": "Stop",
+        "launch": "interactive-cli",
+        "session_id": "s-delta",
+        **extra,
+    }
 
 
 def _jsonl_line(obj: dict[str, Any]) -> str:
@@ -94,7 +99,7 @@ def test_read_files_false_uses_empty_cwd_rotates_on_toggle_and_keeps_readiness(
                 "workspace": "transcript",
                 "read_files": False,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -172,7 +177,7 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
                 "workspace": "transcript",
                 "read_files": False,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -204,7 +209,8 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
     )
     st1 = step(1)
     assert seen[-1] == (0, 0, "User: L1\nUser: L2")
-    assert st1["mark"]["line"] == 2 and st1["mark"]["committed_line"] == 2
+    assert st1["mark"]["line"] == 2
+    assert st1["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # Turn 2 (skipped, prompt=None): 4 lines -> mark["line"] stays 2, committed_line = 4.
     tx.write_text(
@@ -216,7 +222,8 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
     emit[0] = False
     st2 = step(2)
     assert seen[-1] == (2, 2, "User: L3\nUser: L4")
-    assert st2["mark"]["line"] == 2 and st2["mark"]["committed_line"] == 4
+    assert st2["mark"]["line"] == 2
+    assert st2["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # Turn 3 (active): 5 lines -> starts from line 3 (no blind spot over L3/L4!).
     tx.write_text(
@@ -226,13 +233,15 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
     emit[0] = True
     st3 = step(3)
     assert seen[-1] == (2, 4, "User: L3\nUser: L4\nUser: L5")
-    assert st3["mark"]["line"] == 5 and st3["mark"]["committed_line"] == 5
+    assert st3["mark"]["line"] == 5
+    assert st3["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # In-place shrink (same inode, fewer lines than committed_line=5) resets BOTH watermarks to 0.
     tx.write_text(_jsonl_line({"role": "user", "content": "Shrunk"}), encoding="utf-8")
     st4 = step(4)
     assert seen[-1] == (0, 0, "User: Shrunk")
-    assert st4["mark"]["line"] == 1 and st4["mark"]["committed_line"] == 1
+    assert st4["mark"]["line"] == 1
+    assert st4["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
     # No loaded plugins clears state["talk"] and sets mark["line"]=0 while advancing committed_line.
     tx.write_text(
@@ -242,7 +251,8 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
     conf_no_plugins = {"helper": conf["helper"], "plugin": {}}
     st5 = step(5, conf_no_plugins)
     assert st5["talk"] is None
-    assert st5["mark"]["line"] == 0 and st5["mark"]["committed_line"] == 2
+    assert st5["mark"]["line"] == 0
+    assert st5["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
 
 
 def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
@@ -264,7 +274,7 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
+                "launches": ["interactive-cli"],
                 "when": [{"events": ["Stop"]}],
             }
         },
@@ -284,21 +294,19 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
     assert seen_deltas[-1] == "User: EmptyWS"
     assert calls[-1]["prompt"] == "pre\ufffd\n\nraw \ufffd \ufffd end"
 
-    # I6: extract_delta_bytes exception fails open to delta="".
+    # I6: render_delta exception fails open to delta="".
     def _boom(*_a: Any, **_kw: Any) -> str:
         raise RuntimeError("extractor boom")
 
     with monkeypatch.context() as mp:
-        mp.setattr(_batch, "extract_delta_bytes", _boom)
+        mp.setattr(_batch.StreamRead, "render_delta", _boom)
         (root / "queue" / "2.json").write_text(
             json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
         )
         with caplog.at_level(logging.ERROR):
             assert _cli.batch(root, conf_empty) is True
     assert seen_deltas[-1] == ""
-    assert any(
-        "transcript delta extraction failed" in r.message for r in caplog.records
-    )
+    assert any("session delta rendering failed" in r.message for r in caplog.records)
 
     # I2 / migrated from slot hardening: FIFO and directory do not block or leak FDs.
     fifo = tmp_path / "pipe.jsonl"
@@ -329,7 +337,7 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
         assert _cli.batch(root, conf_empty) is True
     assert seen_deltas[-1] == ""
     assert any(
-        "transcript delta extraction failed" in r.message
+        "session stream read failed" in r.message
         and isinstance(r.exc_info, tuple)
         and "transcript_full.jsonl" in str(r.exc_info[1])
         for r in caplog.records

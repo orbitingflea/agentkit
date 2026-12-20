@@ -7,7 +7,6 @@ import logging
 import os
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -32,11 +31,15 @@ def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_bef
 
     # 1. Missing or invalid workspace retains cleanly with backoff (never raises KeyError).
     for bad_helper in (
-        {"launch": {"model": "m"}, "launches": ["t3-thread"], "when": []},
+        {
+            "launch": {"model": "m"},
+            "launches": ["interactive-cli", "t3-thread"],
+            "when": [],
+        },
         {
             "workspace": "bogus",
             "launch": {"model": "m"},
-            "launches": ["t3-thread"],
+            "launches": ["interactive-cli", "t3-thread"],
             "when": [],
         },
     ):
@@ -67,10 +70,10 @@ def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_bef
     )
     conf_ok = tree.conf({"p": mod}, workspace="transcript")
 
-    def _kill_read(_p: Path) -> Any:
-        raise _SimulatedKill("sigkill during read_transcript")
+    def _kill_read(*_a: Any, **_kw: Any) -> Any:
+        raise _SimulatedKill("sigkill during read_stream")
 
-    monkeypatch.setattr(_batch, "read_transcript", _kill_read)
+    monkeypatch.setattr(_batch, "read_stream", _kill_read)
     for expected in range(1, _config.MAX_TRIES + 1):
         with pytest.raises(_SimulatedKill):
             _cli.batch(root_k, conf_ok)
@@ -240,7 +243,9 @@ def test_d4b_partial_sibling_recovery_skips_handled_and_commits_on_retry(
     assert _cli.batch(root, conf) is False
     st1 = tree.read_state(root)
     assert st1 is not None
-    assert st1["mark"]["committed_line"] == 1
+    assert st1["mark"]["cursor"]["byte_offset"] == len(
+        tx.read_bytes().splitlines(keepends=True)[0]
+    )
     assert st1["talk"]["turns"] == 1
     assert st1["handled_plugins"] == ["p2"]
     assert st1["partial_tries"] == 1
@@ -258,7 +263,7 @@ def test_d4b_partial_sibling_recovery_skips_handled_and_commits_on_retry(
     assert tree.queue_files(root) == []
     st2 = tree.read_state(root)
     assert st2 is not None
-    assert st2["mark"]["committed_line"] == 2
+    assert st2["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert "handled_plugins" not in st2
     assert "partial_tries" not in st2
     assert "handled_for" not in st2
@@ -340,7 +345,7 @@ def test_d4b_permanent_partial_failure_exhausts_at_max_tries_and_logs_skipped(
     assert tree.queue_files(root) == []
     st3 = tree.read_state(root)
     assert st3 is not None
-    assert st3["mark"]["committed_line"] == 2
+    assert st3["mark"]["cursor"]["byte_offset"] == tx.stat().st_size
     assert "handled_plugins" not in st3
     assert "partial_tries" not in st3
     assert "handled_for" not in st3

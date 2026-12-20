@@ -27,7 +27,7 @@ def work(tree: Any, plugin: Any, clock: Any, spawner: Any) -> Any:
 [helper.light]
 workspace = "transcript"
 launch = {{ model = "m" }}
-launches = ["t3-thread"]
+launches = ["interactive-cli"]
 when = [{{ events = ["PostTool", "Stop"] }}]
 work_tokens = 30000
 idle_s = 600
@@ -67,7 +67,7 @@ def test_idle_restarts_on_activity_and_checks_once(
     hook()
     clock.advance(599)
     sweep(False)
-    assert not Root(root).load()["mark"].get("committed_line")
+    assert not Root(root).load()["mark"].get("cursor")
     assert not Root(root).load()["crashes"]
     tree.append_transcript(tx, ["more"])
     hook("PostTool")
@@ -124,12 +124,18 @@ def test_drain_whole_lines_and_retry_without_advancing(
     hook()
     sweep(True)
     assert seen == [(0, 1, 0), (1, 2, 1)]
-    assert Root(root).load()["mark"]["committed_line"] == 1
+    assert Root(root).load()["mark"]["line"] == 1
+    assert Root(root).load()["mark"]["cursor"]["byte_offset"] == len(
+        tx.read_bytes().splitlines(keepends=True)[0]
+    )
     sweep(False)
     clock.advance(61)
     sweep(True)
     assert seen[-1] == (1, 2, 1)
-    assert Root(root).load()["mark"]["committed_line"] == 2
+    assert Root(root).load()["mark"]["line"] == 2
+    assert Root(root).load()["mark"]["cursor"]["byte_offset"] == sum(
+        len(line) for line in tx.read_bytes().splitlines(keepends=True)[:2]
+    )
     assert tree.queue_files(root)
     clock.advance(539)
     sweep(True)
