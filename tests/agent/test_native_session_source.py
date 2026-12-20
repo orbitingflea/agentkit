@@ -246,3 +246,64 @@ def test_native_session_source_falls_back_to_direct_and_pack1_archives(
     )
     assert res_broken.found is False
     assert res_broken.reason == "source_not_found"
+
+
+@pytest.mark.parametrize("variant", ["antigravity", "antigravity-cli"])
+def test_unrelated_live_session_with_same_header_hash_does_not_block_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    home = tmp_path / variant
+    (home / "packs").mkdir(parents=True)
+    (home / ".agentkit").mkdir(parents=True)
+    (home / ".agentkit" / "config.json").write_text(
+        json.dumps(
+            {
+                "transcriptArchive": {
+                    "dir": "~/direct",
+                    "index": "~/index",
+                    "packDir": "~/packs",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+
+    uid_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    uid_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    text_a = _agy_lines("same opening prompt", "reply for session A")
+    text_b = _agy_lines("same opening prompt", "reply for session B")
+
+    brain = home / ".gemini" / variant / "brain"
+    file_a = brain / uid_a / ".system_generated" / "logs" / "transcript_full.jsonl"
+    file_b = brain / uid_b / ".system_generated" / "logs" / "transcript_full.jsonl"
+    file_a.parent.mkdir(parents=True)
+    file_b.parent.mkdir(parents=True)
+    file_a.write_text(text_a, encoding="utf-8")
+    file_b.write_text(text_b, encoding="utf-8")
+
+    batch_a = FileSessionTarget.from_input(file_a).read()
+    assert batch_a is not None
+    excerpt_a = batch_a.source_excerpt(2, 2)
+    assert excerpt_a is not None
+    loc_a = batch_a.source_locator(2, 2, excerpt_a, session_id=uid_a)
+    agy_glob = brain / "*" / ".system_generated" / "logs" / "transcript_full.jsonl"
+
+    both_live = resolve_session_source_excerpt(
+        parse_source_locator(loc_a),
+        transcript_roots=(agy_glob,),
+    )
+    assert both_live.found is True
+    assert both_live.excerpt == excerpt_a
+    assert both_live.resolved_path == str(file_a)
+
+    packs.packed(home, file_a, provider="antigravity", uid=uid_a, data=text_a)
+    file_a.unlink()
+
+    archived_with_live_b = resolve_session_source_excerpt(
+        parse_source_locator(loc_a),
+        transcript_roots=(agy_glob,),
+    )
+    assert archived_with_live_b.found is True
+    assert archived_with_live_b.excerpt == excerpt_a
+    assert archived_with_live_b.resolved_path == f"archive:{file_a}"

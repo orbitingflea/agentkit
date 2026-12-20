@@ -35,6 +35,7 @@ from agentkit.agent._view_archive import (
     resolve_archive_config,
     resolve_archived_for_session_id,
 )
+from agentkit.agent._view_archive_config import UUID_RE, extract_path_query
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_work import estimate_event_work_tokens
@@ -263,18 +264,26 @@ def _iter_transcript_paths(root: Path) -> Iterator[Path]:
                     yield Path(dirpath) / fname
 
 
+def _matches_session_owner(path: Path, session_id: str | None) -> bool:
+    if session_id is None or not UUID_RE.fullmatch(session_id):
+        return True
+    owner, _, _ = extract_path_query(path)
+    return owner is not None and owner.lower() == session_id.lower()
+
+
 def find_transcript_candidates(
     transcript_roots: Sequence[Path],
     *,
     file_hash8: str | None = None,
     filename_contains: str | None = None,
+    session_id: str | None = None,
 ) -> list[Path]:
     """Scan non-symlink transcript files under `transcript_roots` matching hash or name."""
     seen: set[str] = set()
     matches: list[Path] = []
     for root in transcript_roots:
         for fpath in _iter_transcript_paths(root):
-            if fpath.is_symlink():
+            if fpath.is_symlink() or not _matches_session_owner(fpath, session_id):
                 continue
             real = os.path.realpath(fpath)
             if real in seen:
@@ -331,7 +340,9 @@ def _iter_file_sources(
     archive_index: Path | str | None,
 ) -> Iterator[tuple[str, bytes]]:
     yielded = False
-    for cand in find_transcript_candidates(transcript_roots, file_hash8=file_hash8):
+    for cand in find_transcript_candidates(
+        transcript_roots, file_hash8=file_hash8, session_id=session_id
+    ):
         if (raw := read_regular_file_bytes(cand)) is not None:
             yielded = True
             yield str(cand), raw
