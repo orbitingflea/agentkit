@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -14,7 +15,8 @@ from agentkit._source_hash import (
     file_header_hash8,
     full_excerpt_sha256,
     header_hash8_bytes,
-    slice_regular_file_lines,
+    read_regular_file_bytes,
+    slice_bytes_lines,
 )
 from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_types import (
@@ -27,6 +29,10 @@ from agentkit.agent._session_stream_types import (
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
+)
+from agentkit.agent._view_archive import (
+    resolve_archive_config,
+    resolve_archived_for_session_id,
 )
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
@@ -228,6 +234,22 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+def _iter_transcript_files(root: Path) -> Iterator[Path]:
+    expanded = os.fspath(root.expanduser())
+    entries = sorted(glob.iglob(expanded)) if glob.has_magic(expanded) else [expanded]
+    for raw_entry in entries:
+        entry = Path(raw_entry)
+        if entry.is_file() and not entry.is_symlink():
+            yield entry
+        elif entry.is_dir():
+            for dirpath, dirnames, filenames in os.walk(entry):
+                dirnames.sort()
+                for fname in sorted(filenames):
+                    fpath = Path(dirpath) / fname
+                    if not fpath.is_symlink():
+                        yield fpath
+
+
 def find_transcript_candidates(
     transcript_roots: Sequence[Path],
     *,
@@ -238,26 +260,19 @@ def find_transcript_candidates(
     seen: set[str] = set()
     matches: list[Path] = []
     for root in transcript_roots:
-        expanded = root.expanduser()
-        if not expanded.is_dir():
-            continue
-        for dirpath, _dirnames, filenames in os.walk(expanded):
-            for fname in sorted(filenames):
-                fpath = Path(dirpath) / fname
-                if fpath.is_symlink():
+        for fpath in _iter_transcript_files(root):
+            real = os.path.realpath(fpath)
+            if real in seen:
+                continue
+            seen.add(real)
+            if file_hash8 is not None:
+                try:
+                    if file_header_hash8(fpath) == file_hash8:
+                        matches.append(fpath)
+                except OSError:
                     continue
-                real = os.path.realpath(fpath)
-                if real in seen:
-                    continue
-                seen.add(real)
-                if file_hash8 is not None:
-                    try:
-                        if file_header_hash8(fpath) == file_hash8:
-                            matches.append(fpath)
-                    except OSError:
-                        continue
-                elif filename_contains is not None and filename_contains in fname:
-                    matches.append(fpath)
+            elif filename_contains is not None and filename_contains in fpath.name:
+                matches.append(fpath)
     return matches
 
 
@@ -266,19 +281,49 @@ def _resolve_file_source_excerpt(
     line_start: int,
     line_end: int,
     *,
+    session_id: str | None = None,
     transcript_roots: Sequence[Path] = (),
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
-    candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+    candidates = [
+        (str(path), raw)
+        for path in find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+        if (raw := read_regular_file_bytes(path)) is not None
+    ]
+    if not candidates and session_id:
+        try:
+            cfg = resolve_archive_config(
+                archive_dir=archive_dir, archive_index=archive_index
+            )
+            match = (
+                resolve_archived_for_session_id(session_id, cfg)
+                if cfg.enabled
+                else None
+            )
+            raw = (
+                None
+                if match is None
+                else (
+                    match.read()
+                    if match.read is not None
+                    else read_regular_file_bytes(match.path)
+                )
+            )
+        except (ConfigError, SessionViewError):
+            return ResolvedSessionExcerpt(found=False, reason="source_error")
+        if raw is not None and header_hash8_bytes(raw) == file_hash8:
+            candidates = [(f"archive:session:{session_id}", raw)]
     if not candidates:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
     excerpts = [
-        (cand, sliced, full_excerpt_sha256(sliced))
-        for cand in candidates
-        if (sliced := slice_regular_file_lines(cand, line_start, line_end)) is not None
+        (label, sliced, full_excerpt_sha256(sliced))
+        for label, raw in candidates
+        if (sliced := slice_bytes_lines(raw, line_start, line_end)) is not None
     ]
     if not excerpts:
         return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
     if len({sha for _, _, sha in excerpts}) > 1:
         return ResolvedSessionExcerpt(found=False, reason="ambiguous_source")
-    cand, sliced, _ = excerpts[0]
-    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=str(cand))
+    label, sliced, _ = excerpts[0]
+    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=label)
