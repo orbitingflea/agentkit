@@ -12,12 +12,16 @@ from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_types import (
     ResolvedSessionExcerpt,
     SessionCursor,
+    SessionDelta,
     SessionStreamBatch,
     SessionStreamEvent,
     SessionTargetStatus,
+    StreamTail,
     T3SessionCursor,
     _clean_nonempty,
     _nonneg_int,
+    _validate_max_work_tokens,
+    extract_epoch_ts,
     extract_iso_date,
 )
 from agentkit.agent._view import (
@@ -33,6 +37,8 @@ from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_types import SessionEvent
 from agentkit.agent._view_work import estimate_event_work_tokens
+
+_TAIL_MAX_ITEMS = 500
 
 
 def _show_t3_items(
@@ -129,6 +135,7 @@ class T3SessionTarget:
     thread_id: str
     base_dir: str | None = None
     kind: ClassVar[Literal["t3"]] = "t3"
+    stream_authoritative: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         tid = _clean_nonempty(self.thread_id, "thread_id")
@@ -148,6 +155,10 @@ class T3SessionTarget:
     @property
     def origin(self) -> str:
         return f"t3:{self.thread_id}"
+
+    @property
+    def local_dir(self) -> Path | None:
+        return None
 
     def initial_cursor(self) -> T3SessionCursor:
         return T3SessionCursor()
@@ -207,6 +218,75 @@ class T3SessionTarget:
             all_items=True,
         )
         return _build_t3_batch(self, raw_items, cur_pos=cur_pos)
+
+    def read_delta(
+        self,
+        *,
+        cursor: SessionCursor | None = None,
+        max_work_tokens: int | None = None,
+    ) -> SessionDelta:
+        if cursor is not None and not isinstance(cursor, T3SessionCursor):
+            raise ConfigError("t3 session target requires a t3 cursor")
+        limit = _validate_max_work_tokens(max_work_tokens)
+        cur_pos = cursor.position if cursor is not None else -1
+        if cur_pos >= 0:
+            raw_items = _show_t3_items(
+                self.thread_id,
+                base_dir=self.base_dir,
+                after_position=cur_pos,
+            )
+        elif limit is None:
+            raw_items = _show_t3_items(
+                self.thread_id,
+                base_dir=self.base_dir,
+                limit=_TAIL_MAX_ITEMS,
+            )
+        else:
+            raw_items = _show_t3_items(
+                self.thread_id,
+                base_dir=self.base_dir,
+                after_position=-1,
+            )
+        ordered = sorted(
+            (_parse_t3_stream_item(item) for item in raw_items),
+            key=lambda entry: entry[1],
+        )
+        through_seq = max(0, cur_pos + 1)
+        events: list[tuple[int, SessionEvent]] = []
+        tail_state = StreamTail.COMPLETE
+        last_finalized_pos = cur_pos
+        last_activity_at: float | None = None
+        unread_work = 0
+        for idx, (ev, pos, finalized) in enumerate(ordered):
+            if not finalized:
+                tail_state = StreamTail.PENDING
+                break
+            last_finalized_pos = max(last_finalized_pos, pos)
+            ts = extract_epoch_ts(ev.ts)
+            if ts is not None and (last_activity_at is None or ts > last_activity_at):
+                last_activity_at = ts
+            seq = pos + 1
+            if seq > through_seq:
+                unread_work += estimate_event_work_tokens(ev)
+            if render_session_view((ev,), view="trace"):
+                events.append((seq, ev))
+            if limit is not None and seq > through_seq and unread_work >= limit:
+                if idx + 1 < len(ordered):
+                    tail_state = (
+                        StreamTail.MORE if ordered[idx + 1][2] else StreamTail.PENDING
+                    )
+                break
+        return SessionDelta(
+            target=self,
+            events=tuple(events),
+            through_seq=through_seq,
+            end_seq=max(0, last_finalized_pos + 1),
+            end_cursor=T3SessionCursor(position=last_finalized_pos),
+            unread_work_tokens=unread_work,
+            tail=tail_state,
+            source_id=self.thread_id,
+            last_activity_at=last_activity_at,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": "t3", "thread_id": self.thread_id}

@@ -98,6 +98,32 @@ def _parse_json_record(raw: bytes) -> tuple[Mapping[str, Any] | None, bool]:
     return (parsed if isinstance(parsed, Mapping) else None), True
 
 
+def decode_transcript_line(
+    raw: bytes,
+    *,
+    line: int | None = None,
+    pending_agy_calls: deque[str] | None = None,
+    path: Path | None = None,
+) -> list[SessionEvent]:
+    """Decode one complete JSONL transcript line into normalized SessionEvent objects."""
+    if not raw.strip():
+        return []
+    pending = pending_agy_calls if pending_agy_calls is not None else deque()
+    parsed, ok = _parse_json_record(raw)
+    if not ok:
+        pending.clear()
+        return []
+    if parsed is None:
+        return []
+    decoded, _ = _decode_record(
+        parsed,
+        line=line,
+        pending_agy_calls=pending,
+        path=path,
+    )
+    return decoded
+
+
 def decode_tool_outputs(raw_line: bytes) -> list[str]:
     """Decode one JSONL transcript record and return non-error tool_result outputs."""
     if not raw_line.strip():

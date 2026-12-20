@@ -65,14 +65,10 @@ def resolve_hook_session_target(
     raw_transcript = payload.get("transcript_path")
     if isinstance(raw_transcript, str) and raw_transcript.strip():
         try:
-            target = FileSessionTarget.from_input(raw_transcript.strip())
+            return FileSessionTarget.from_input(raw_transcript.strip())
         except ConfigError:
-            target = None
-        if target is not None and target.check() == "live":
-            return target
-    if fallback_target is not None and fallback_target.check() == "live":
-        return fallback_target
-    return None
+            return None
+    return fallback_target
 
 
 def resolve_session_source_excerpt(

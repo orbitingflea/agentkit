@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeAlias
 
 from agentkit._source_hash import (
@@ -16,6 +17,8 @@ from agentkit._source_hash import (
     sanitize_source_session_id,
 )
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._view_render import render_session_view
+from agentkit.agent._view_types import SessionEvent
 
 if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
@@ -35,6 +38,32 @@ def _nonneg_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return default
     return value
+
+
+def _validate_max_work_tokens(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"max_work_tokens must be a positive int: {value!r}")
+    return value
+
+
+def extract_epoch_ts(raw: object) -> float | None:
+    """Parse an ISO-8601 timestamp string into Unix epoch seconds."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return dt.timestamp()
 
 
 def extract_iso_date(raw: object) -> str | None:
@@ -223,6 +252,49 @@ class SessionStreamBatch:
         else:
             loc_part = f"pos:{seq_start - 1}-{seq_end - 1}"
         return f"t3:{self.source_id}#{loc_part}#sha:{excerpt_digest(excerpt_text)}"
+
+
+class StreamTail(Enum):
+    """State of the stream immediately after a bounded delta's `end_cursor`."""
+
+    COMPLETE = auto()
+    MORE = auto()
+    INCOMPLETE = auto()
+    PENDING = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDelta:
+    """Bounded finalized stream progress for background helpers."""
+
+    target: SessionTarget
+    events: tuple[tuple[int, SessionEvent], ...]
+    through_seq: int
+    end_seq: int
+    end_cursor: SessionCursor
+    unread_work_tokens: int
+    tail: StreamTail
+    source_id: str
+    last_activity_at: float | None = None
+
+    def render_delta(
+        self,
+        *,
+        after_seq: int = 0,
+        max_chars: int | None = None,
+        user_max_chars: int | None = None,
+        assistant_max_chars: int | None = None,
+        preserve_last_user: bool = False,
+    ) -> str:
+        """Render finalized trace events strictly after `after_seq` with optional char caps."""
+        return render_session_view(
+            [ev for seq, ev in self.events if seq > after_seq],
+            view="trace",
+            max_chars=max_chars,
+            user_max_chars=user_max_chars,
+            assistant_max_chars=assistant_max_chars,
+            preserve_last_user=preserve_last_user,
+        )
 
 
 @dataclass(frozen=True, slots=True)
