@@ -122,11 +122,15 @@ _TOOL_INPUTS = {
 }
 
 
+def _message_id(row: _Row, payload: _Row) -> object:
+    return row.get("message_id") or payload.get("messageId")
+
+
 def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
     text = _text(payload["text"])
     from_voice: bool | None = None
     parts: list[tuple[SessionEventKind, str]]
-    msg_id = row.get("message_id") or payload.get("id") or payload.get("messageId")
+    msg_id = _message_id(row, payload)
     if role == "assistant":
         parts = [("assistant", text)]
     elif role == "system" or payload.get("createdBy") == "system":
@@ -331,14 +335,16 @@ def _events(tables: _Tables, view: SessionViewKind) -> Iterator[SessionEvent]:
     yield from merge_t3_events(turns, extra)
 
 
-def _tree_voices(message_rows: list[_Row]) -> dict[str, _Row]:
+def _tree_voices(tables: _Tables) -> dict[str, _Row]:
     voices: dict[str, _Row] = {}
-    for mrow in message_rows:
-        mid = mrow.get("message_id")
-        if isinstance(mid, str) and mid.startswith(TREE_VOICE_MESSAGE_PREFIX):
-            vt = _payload(mrow).get("voiceTranscripts")
-            if isinstance(vt, dict):
-                voices[mid.removeprefix(TREE_VOICE_MESSAGE_PREFIX)] = vt
+    for table in (_PREFIX + "turn_items", _PREFIX + "messages"):
+        for row in tables[table]:
+            payload = _payload(row)
+            mid = _message_id(row, payload)
+            if isinstance(mid, str) and mid.startswith(TREE_VOICE_MESSAGE_PREFIX):
+                vt = payload.get("voiceTranscripts")
+                if isinstance(vt, dict):
+                    voices[mid.removeprefix(TREE_VOICE_MESSAGE_PREFIX)] = vt
     return voices
 
 
@@ -388,9 +394,7 @@ def _decode(
         }
         tree_rows = tables.get(_TREE_TABLE, [])
         if view == "messages" and (
-            tree := decode_t3_design_tree(
-                tree_rows, _tree_voices(tables[_PREFIX + "messages"])
-            )
+            tree := decode_t3_design_tree(tree_rows, _tree_voices(tables))
         ):
             thread["design_tree_markdown"] = tree
         return ThreadArchive(

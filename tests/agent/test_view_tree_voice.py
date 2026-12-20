@@ -293,3 +293,50 @@ def test_render_t3_tree_voice_text_cases() -> None:
     assert (
         render_t3_tree_voice_text("", {"status": "completed", "transcript": ""}) == ""
     )
+
+
+def test_turn_only_silent_tree_trigger_is_hidden_and_hydrates_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_archive(tmp_path, monkeypatch)
+    fixture = t3.fixture()
+    fixture["tables"][t3.PREFIX + "messages"] = []
+    fixture["tables"][t3.PREFIX + "turn_items"] = [
+        {
+            "thread_id": t3.THREAD,
+            "turn_item_id": "turn-item:message:message:silent:tree-chat:card-123",
+            "type": "user_message",
+            "ordinal": 1,
+            "payload_json": json.dumps(
+                {
+                    "id": "turn-item:message:message:silent:tree-chat:card-123",
+                    "type": "user_message",
+                    "messageId": "message:silent:tree-chat:card-123",
+                    "text": "[Tree Chat] User added card card-123",
+                    "voiceTranscripts": {
+                        "att-123": {
+                            "status": "completed",
+                            "transcript": "Spoken from turn item",
+                        }
+                    },
+                }
+            ),
+        }
+    ]
+    fixture["tables"][TREE_TABLE] = [
+        _tree_row(
+            "card-123",
+            1,
+            text="typed caption",
+            voice_attachment=_voice_meta("att-123"),
+        )
+    ]
+    t3.write(tmp_path, fixture)
+
+    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    assert messages.events == ()
+    assert messages.design_tree_markdown == (
+        "## Design Tree\n\n### User `card-123`\n\ntyped caption\n\nSpoken from turn item"
+    )
+    activity = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
+    assert [e.kind for e in activity.events] == ["control"]
