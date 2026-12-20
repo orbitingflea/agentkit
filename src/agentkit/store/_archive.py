@@ -73,6 +73,10 @@ class RcloneArchive:
         """Download one content-addressed blob from cold storage into dest_path."""
         self._run("copyto", self._blob_remote(sha256), str(dest_path))
 
-    def put_catalog(self, src_path: Path) -> None:
-        """Upload a SQLite catalog snapshot to cold storage."""
-        self._run("copyto", str(src_path), self._remote_path("catalog.sqlite3"))
+    def put_catalog(self, src_path: Path, snapshot_name: str) -> None:
+        """Upload an immutable SQLite catalog snapshot to cold storage."""
+        self._run(
+            "copyto",
+            str(src_path),
+            self._remote_path(f"catalogs/{snapshot_name}"),
+        )

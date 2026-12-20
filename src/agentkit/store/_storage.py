@@ -122,7 +122,8 @@ class LocalStore:
                     raise
         return artifact, self._fetch_cold_blob(artifact.sha256)
 
-    def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
+    @contextlib.contextmanager
+    def _download_cold_blob(self, sha256: str) -> Generator[Path]:
         assert self.cold_archive is not None
         fd, tmp_name = tempfile.mkstemp(prefix=".cold-", dir=self.tmp_dir)
         os.close(fd)
@@ -131,6 +132,12 @@ class LocalStore:
             self.cold_archive.get_blob(sha256, tmp_path)
             if _sha256_file(tmp_path) != sha256:
                 raise StoreError(f"cold blob integrity mismatch for {sha256}")
+            yield tmp_path
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
+        with self._download_cold_blob(sha256) as tmp_path:
             dest = self.blob_path(sha256)
             dest.parent.mkdir(parents=True, exist_ok=True)
             handle = tmp_path.open("rb")
@@ -140,9 +147,6 @@ class LocalStore:
                 handle.close()
                 raise
             return handle
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
 
     @contextlib.contextmanager
     def _sync_lock(self) -> Generator[None]:
@@ -206,9 +210,11 @@ class LocalStore:
         candidates.sort()
         evicted_blobs = 0
         evicted_bytes = 0
-        for _mtime_ns, _sha256, size, path in candidates:
+        for _mtime_ns, sha256, size, path in candidates:
             if total_bytes <= max_cache_bytes:
                 break
+            with self._download_cold_blob(sha256):
+                pass
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -240,7 +246,12 @@ class LocalStore:
                     self.cold_archive.put_blob(sha256, local_blob)
                     archived[sha256] = size
                     uploaded += 1
-                self.cold_archive.put_catalog(snapshot_path)
+                snap_hash = _sha256_file(snapshot_path)[:12]
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+                self.cold_archive.put_catalog(
+                    snapshot_path,
+                    f"{stamp}-{snap_hash}.sqlite3",
+                )
             evicted_blobs, evicted_bytes = self._evict_hot_cache(
                 archived,
                 max_cache_bytes,

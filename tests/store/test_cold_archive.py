@@ -128,9 +128,9 @@ def test_sync_cold_uploads_blobs_catalog_and_is_idempotent(
     assert (remote_dir / "blobs" / sha_a[:2] / sha_a).read_bytes() == b"alpha payload"
     assert (remote_dir / "blobs" / sha_b[:2] / sha_b).read_bytes() == b"beta payload"
 
-    remote_catalog = remote_dir / "catalog.sqlite3"
-    assert remote_catalog.is_file()
-    conn = sqlite3.connect(remote_catalog)
+    catalogs = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
+    assert len(catalogs) == 1
+    conn = sqlite3.connect(catalogs[-1])
     try:
         rows = conn.execute(
             "SELECT artifact_id, sha256 FROM artifacts ORDER BY artifact_id"
@@ -145,7 +145,7 @@ def test_sync_cold_uploads_blobs_catalog_and_is_idempotent(
     assert second.evicted_blobs == 0
 
 
-def test_sync_cold_reuploads_size_mismatched_remote_blob(
+def test_sync_cold_reuploads_size_mismatch_and_blocks_eviction_on_corruption(
     tmp_path: Path,
     rclone_bin: str,
 ) -> None:
@@ -159,11 +159,48 @@ def test_sync_cold_reuploads_size_mismatched_remote_blob(
 
     remote_blob = remote_dir / "blobs" / sha[:2] / sha
     remote_blob.write_bytes(b"short")
-
     resync = store.sync_cold()
     assert resync.uploaded_blobs == 1
     assert resync.skipped_blobs == 0
     assert remote_blob.read_bytes() == b"full payload content"
+
+    remote_blob.write_bytes(b"Xull payload content")
+    with pytest.raises(StoreError, match="integrity mismatch"):
+        store.sync_cold(max_cache_bytes=0)
+    assert store.blob_path(sha).read_bytes() == b"full payload content"
+    opened = store.open_artifact("1" * 32)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"full payload content"
+
+
+def test_sync_after_local_loss_preserves_prior_catalog_snapshots(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    remote_dir = tmp_path / "remote"
+    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
+    store = LocalStore(data_dir, cold_archive=archive)
+
+    sha = _put_bytes(store, "e" * 32, b"preserved record")
+    assert store.sync_cold().uploaded_blobs == 1
+    before = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
+    assert len(before) == 1
+
+    shutil.rmtree(data_dir)
+    empty_store = LocalStore(data_dir, cold_archive=archive)
+    assert empty_store.sync_cold().uploaded_blobs == 0
+    after = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
+    assert len(after) == 2
+    assert before[0] in after
+
+    conn = sqlite3.connect(before[0])
+    try:
+        rows = conn.execute("SELECT artifact_id, sha256 FROM artifacts").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("e" * 32, sha)]
 
 
 def test_eviction_and_cold_read_through_over_http(
@@ -280,7 +317,7 @@ def test_missing_local_blob_and_corrupt_cold_blob_fail_loudly(
     store.blob_path(sha).unlink()
     with pytest.raises(StoreError, match="missing local blob"):
         store.sync_cold()
-    assert not (remote_dir / "catalog.sqlite3").exists()
+    assert not (remote_dir / "catalogs").exists()
 
     sha2 = _put_bytes(store, "c" * 32, b"good data")
     assert store.sync_cold().uploaded_blobs == 1
