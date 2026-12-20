@@ -141,8 +141,10 @@ def test_requests_builds_wave0_root_and_global_without_already_injected(
     assert root_req.system_prompt is not None
     assert "- backend: Backend services and APIs" in root_req.system_prompt
     assert s2 not in root_req.system_prompt
-    assert f"- {s3} [new 2026-12-13]" in root_req.prompt
-    assert f"- {l1} [new 2026-12-13]" in root_req.prompt
+    assert f"- {s3} [new 2026-12-13]" in root_req.system_prompt
+    assert f"- {l1} [new 2026-12-13]" in root_req.system_prompt
+    assert s3 not in root_req.prompt
+    assert l1 not in root_req.prompt
     assert "Already injected" not in root_req.prompt
 
     assert global_req.system_prompt is not None

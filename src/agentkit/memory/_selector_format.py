@@ -263,12 +263,9 @@ def paginate_root_requests(
             sys_lines.append("(none on this page)")
         sys_prompt = "\n".join(sys_lines)
         if bufs:
-            prefix = (ctx_text + buf_hdr) if ctx_text else buf_hdr.lstrip("\n")
-            user_prompt = prefix + "\n".join(bufs) + footer
-        else:
-            user_prompt = user_base
+            sys_prompt += buf_hdr + "\n".join(bufs)
         key = "root" if total_pages == 1 else f"root#{idx + 1}"
-        out.append(PageSpec(key, sys_prompt, user_prompt, bids))
+        out.append(PageSpec(key, sys_prompt, user_base, bids))
     return out
 
 
