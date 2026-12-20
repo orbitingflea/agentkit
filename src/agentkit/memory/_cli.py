@@ -372,6 +372,7 @@ def _cmd_source(args: argparse.Namespace) -> int:
         args.target,
         transcript_roots=roots,
         repo_root=repo_root,
+        t3_base_dir=args.t3_base_dir,
         receipt_log=args.receipt_log,
         state_dir=store.state_dir,
     )

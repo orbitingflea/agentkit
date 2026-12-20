@@ -22,7 +22,10 @@ import json
 import sys
 from pathlib import Path
 
-sys.modules["agentkit.agent"] = None
+import agentkit.agent as _agent
+
+_agent.run = None
+_agent.Session = None
 
 from agentkit.memory import Pool, format_item, init_v3_pool
 from agentkit.memory._cli import main
@@ -91,7 +94,7 @@ event = {
 }
 assert f"{item_id}: test | Updated item." in cli("hook", "agentkit", *hook, stdin=json.dumps(event))[1]
 tr = Path("t.jsonl").resolve()
-tr.write_text('{"role":"user","text":"hello"}\n', encoding="utf-8")
+tr.write_text('{"role":"user","content":"hello"}\n', encoding="utf-8")
 assert cli("nudge", "--session", "s", "--transcript", str(tr), "--reason", "x", "--no-spawn", *host)[0] == 0
 assert list((state / "bookmarks").glob("*.json"))
 """

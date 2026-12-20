@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import MappingProxyType
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -27,12 +28,10 @@ from agentkit.memory import (
     init_v3_pool,
     load_item,
     load_routing,
-    mint_session_source,
     publish,
     run_compactor,
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
-from agentkit.memory._source import file_header_hash8
 
 
 def _make_cfg(
@@ -142,12 +141,11 @@ def test_i08_i15_i37_buffer_verify_cas_and_untouched_backoff(tmp_path: Path) -> 
     t1, t2 = tr_dir / "s1.jsonl", tr_dir / "s2.jsonl"
     t1.write_text('{"m": "old rule 111"}\n', encoding="utf-8")
     t2.write_text('{"m": "new rule 222"}\n', encoding="utf-8")
-    src1 = mint_session_source(
-        "s1", file_header_hash8(t1), 1, 1, '{"m": "old rule 111"}'
-    )
-    src2 = mint_session_source(
-        "s2", file_header_hash8(t2), 1, 1, '{"m": "new rule 222"}'
-    )
+    b1 = FileSessionTarget.from_input(t1).read()
+    b2 = FileSessionTarget.from_input(t2).read()
+    assert b1 is not None and b2 is not None
+    src1 = b1.source_locator(1, 1, '{"m": "old rule 111"}', session_id="s1")
+    src2 = b2.source_locator(1, 1, '{"m": "new rule 222"}', session_id="s2")
     cfg = _make_cfg(tmp_path, synced=synced, transcript_roots=(tr_dir,))
 
     id1, _ = append_item(

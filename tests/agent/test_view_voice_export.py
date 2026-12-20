@@ -558,3 +558,37 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
         ("user", "[m-2] agent: Can we ship on Tuesday?", True),
     ]
     assert view.design_tree_markdown == f"## Design Tree\n\n### User `t1`\n\n{FAILED}"
+
+
+def test_render_t3_voice_text_skips_fenced_code_blocks() -> None:
+    from agentkit.agent._view_text import render_t3_voice_text
+
+    payload = {
+        "context": {
+            "records": [
+                {"kind": "file", "contextId": "file_1", "attachmentId": "att-1"}
+            ]
+        },
+        "attachments": [{"id": "att-1"}],
+        "voiceTranscripts": {
+            "att-1": {"status": "completed", "transcript": "Ship Friday."}
+        },
+    }
+    mixed = (
+        "Example:\n"
+        "```markdown\n"
+        "[Voice](t3-context://v1/file/file_1)\n"
+        "```\n"
+        "Real: [Voice](t3-context://v1/file/file_1)"
+    )
+    assert render_t3_voice_text(mixed, payload) == (
+        "Example:\n"
+        "```markdown\n"
+        "[Voice](t3-context://v1/file/file_1)\n"
+        "```\n"
+        "Real: Ship Friday."
+    )
+    tilde_only = "~~~\n[Voice](t3-context://v1/file/file_1)\n~~~"
+    assert render_t3_voice_text(tilde_only, payload) == (
+        "~~~\n[Voice](t3-context://v1/file/file_1)\n~~~\n\nShip Friday."
+    )

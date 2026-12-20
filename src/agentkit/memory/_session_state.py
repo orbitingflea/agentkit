@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import parse_session_target
 from agentkit.memory import (
     ITEM_ID_RE,
     AgentKitMemoryError,
@@ -245,7 +246,7 @@ class _SessionState:
     seen_conflicts: dict[str, dict[str, Any]] = field(default_factory=dict)
     deferred: dict[str, Any] = field(default_factory=dict)
     pending_deliveries: dict[str, dict[str, Any]] = field(default_factory=dict)
-    transcript: str | None = None
+    target: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
     def apply_delivery(self, rec: Mapping[str, Any]) -> list[str]:
@@ -471,9 +472,9 @@ def _load_session_state(state_path: Path) -> _SessionState:
                 "created_at": created if isinstance(created, str) else "",
             }
 
-    raw_transcript = data.get("transcript")
-    if isinstance(raw_transcript, str) and raw_transcript.strip():
-        state.transcript = raw_transcript.strip()
+    raw_target = data.get("target")
+    if isinstance(raw_target, dict):
+        state.target = dict(raw_target)
 
     read_raw = data.get("read", {})
     if isinstance(read_raw, dict):
@@ -525,18 +526,19 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
             payload["deferred"] = state.deferred
         if state.pending_deliveries:
             payload["pending_deliveries"] = state.pending_deliveries
-        if state.transcript is not None:
-            payload["transcript"] = state.transcript
+        if state.target is not None:
+            payload["target"] = state.target
         atomic_write_json(state_path, payload)
 
 
 def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
-    """Return injected/read item IDs and transcript path saved for `session`, if any."""
+    """Return injected/read item IDs and session target saved for `session`, if any."""
     _validate_session_id(session)
     state = _load_session_state(_session_path(state_dir, session))
+    target = parse_session_target(state.target) if state.target is not None else None
     return SessionContext(
         injected=_ordered_seq_ids(state.injected, "seq"),
-        transcript=Path(state.transcript) if state.transcript is not None else None,
+        target=target,
         read=_ordered_seq_ids(state.read, "read_seq"),
     )
 

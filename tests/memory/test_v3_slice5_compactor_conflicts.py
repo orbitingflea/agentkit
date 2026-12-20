@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from types import MappingProxyType
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -24,11 +25,9 @@ from agentkit.memory import (
     init_v3_pool,
     lint_store,
     load_routing,
-    mint_session_source,
     run_compactor,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
-from agentkit.memory._source import file_header_hash8
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -75,10 +74,10 @@ def _make_config(
     )
 
 
-def _write_transcript(path: Path, lines: list[str]) -> str:
+def _write_transcript(path: Path, lines: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return file_header_hash8(path)
+    return path
 
 
 def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
@@ -88,17 +87,26 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
     _init_git_repo(synced)
     init_v3_pool(synced, Pool.SYNCED)
     tr_dir = tmp_path / "transcripts"
-    h1 = _write_transcript(
+    p1 = _write_transcript(
         tr_dir / "s1.jsonl", ['{"msg": "Old rule: use port 8080 for dev server"}']
     )
-    h2 = _write_transcript(
+    p2 = _write_transcript(
         tr_dir / "s2.jsonl", ['{"msg": "New rule: use port 9090 for dev server"}']
     )
-    src1 = mint_session_source(
-        "sess-1", h1, 1, 1, '{"msg": "Old rule: use port 8080 for dev server"}'
+    b1 = FileSessionTarget.from_input(p1).read()
+    b2 = FileSessionTarget.from_input(p2).read()
+    assert b1 is not None and b2 is not None
+    src1 = b1.source_locator(
+        1,
+        1,
+        '{"msg": "Old rule: use port 8080 for dev server"}',
+        session_id="sess-1",
     )
-    src2 = mint_session_source(
-        "sess-2", h2, 1, 1, '{"msg": "New rule: use port 9090 for dev server"}'
+    src2 = b2.source_locator(
+        1,
+        1,
+        '{"msg": "New rule: use port 9090 for dev server"}',
+        session_id="sess-2",
     )
     cfg = _make_config(tmp_path, synced=synced, local=None, transcript_roots=(tr_dir,))
 

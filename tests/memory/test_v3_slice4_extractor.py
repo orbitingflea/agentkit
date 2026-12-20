@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from agentkit._source_hash import file_header_hash8
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -36,10 +38,9 @@ from agentkit.memory._bookmarks import (
     REVIEW_NEEDED_FILENAME,
     bookmark_path,
     load_bookmark,
-    transcript_key,
+    target_key,
 )
 from agentkit.memory._cli import main as cli_main
-from agentkit.memory._source import file_header_hash8
 from tests.memory.conftest import record_injected
 
 
@@ -90,19 +91,19 @@ def test_sliding_window_overlap_and_verified_source_minting(tmp_path: Path) -> N
             {
                 "role": "user",
                 "ts": "2026-12-10T10:00:00Z",
-                "text": "Rule alpha: always set timeout=30s on billing API calls. "
+                "content": "Rule alpha: always set timeout=30s on billing API calls. "
                 + "x " * 900,
             },
             {
                 "role": "assistant",
                 "ts": "2026-12-10T10:01:00Z",
-                "text": "Understood, applying timeout=30s on billing API calls. "
+                "content": "Understood, applying timeout=30s on billing API calls. "
                 + "y " * 900,
             },
             {
                 "role": "user",
                 "ts": "2026-12-12T15:30:00Z",
-                "text": "Rule beta: use NVMe /var/tmp/cache on this workstation only. "
+                "content": "Rule beta: use NVMe /var/tmp/cache on this workstation only. "
                 + "z " * 900,
             },
         ],
@@ -159,7 +160,7 @@ def test_sliding_window_overlap_and_verified_source_minting(tmp_path: Path) -> N
     out = extract_session(
         synced,
         local,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-win",
         config=cfg,
         state_dir=state,
@@ -193,7 +194,7 @@ def test_sliding_window_overlap_and_verified_source_minting(tmp_path: Path) -> N
     out2 = extract_session(
         synced,
         local,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-win",
         config=cfg,
         state_dir=state,
@@ -213,7 +214,7 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
     tail_fact = "CRITICAL_TAIL_RULE: always pass --locked to cargo clippy in CI."
     huge_line = {
         "role": "user",
-        "text": head_fact + (" filler" * 800) + " " + tail_fact,
+        "content": head_fact + (" filler" * 800) + " " + tail_fact,
     }
     tr = _write_transcript(tmp_path / "huge.jsonl", [huge_line])
     cfg = _make_cfg(synced, None, state, step_tokens=300, overlap_tokens=0)
@@ -245,7 +246,7 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-huge",
         config=cfg,
         state_dir=state,
@@ -258,9 +259,16 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
     assert head_fact in seen_prompts[0] and tail_fact in seen_prompts[0]
     assert "[... truncated ...]" in seen_prompts[0]
     bm = load_bookmark(
-        bookmark_path(state, transcript_key(StoreLayout(synced=synced), tr))
+        bookmark_path(
+            state,
+            target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr)),
+        )
     )
-    assert bm is not None and bm.extracted_through_byte == tr.stat().st_size
+    assert (
+        bm is not None
+        and isinstance(bm.cursor, FileSessionCursor)
+        and bm.cursor.byte_offset == tr.stat().st_size
+    )
 
     # #264 / B3.8: input_too_large fails cleanly in one attempt without step-halving loops.
     tr2 = _write_transcript(tmp_path / "huge2.jsonl", [huge_line])
@@ -276,7 +284,7 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
     out2 = extract_session(
         synced,
         None,
-        transcripts=[tr2],
+        targets=[FileSessionTarget.from_input(tr2)],
         session="sess-huge2",
         config=cfg,
         state_dir=state,
@@ -316,7 +324,7 @@ def test_hard_validation_800_char_split_revises_and_mixed_batch_review_needed(
             {
                 "role": "user",
                 "ts": "2026-12-13T09:00:00Z",
-                "text": f"Replace {old_id}: use exponential backoff instead. Token {secret}",
+                "content": f"Replace {old_id}: use exponential backoff instead. Token {secret}",
             }
         ],
     )
@@ -402,7 +410,7 @@ def test_hard_validation_800_char_split_revises_and_mixed_batch_review_needed(
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-mix",
         config=cfg,
         state_dir=state,
@@ -504,7 +512,7 @@ def test_cli_extract_command_foreground_json(
             {
                 "role": "user",
                 "ts": "2026-12-13T12:00:00Z",
-                "text": "Always run pytest with PYTHONPATH=src on cloud VM.",
+                "content": "Always run pytest with PYTHONPATH=src on cloud VM.",
             }
         ],
     )

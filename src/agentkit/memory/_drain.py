@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import AgentKitAgentError
 from agentkit.memory import (
     AgentKitMemoryError,
     ConfigError,
@@ -152,19 +153,18 @@ def _drain_transcript(
                 return ExtractOutcome(
                     status="noop", session=bm.session, duration_ms=elapsed_ms()
                 )
-            batch = _due_batch(
-                bm,
-                bm_file,
-                extractor.delta_tokens_threshold,
-                extractor.idle_fallback_seconds,
-                clock(),
-            )
-            if batch is None:
-                return ExtractOutcome(
-                    status="noop", session=bm.session, duration_ms=elapsed_ms()
-                )
-
             try:
+                batch = _due_batch(
+                    bm,
+                    bm_file,
+                    extractor.delta_tokens_threshold,
+                    extractor.idle_fallback_seconds,
+                    clock(),
+                )
+                if batch is None:
+                    return ExtractOutcome(
+                        status="noop", session=bm.session, duration_ms=elapsed_ms()
+                    )
                 ext = extract_batches(
                     layout,
                     real_state,
@@ -257,6 +257,9 @@ def drain_all(
                 continue
             if _due_batch(bm, bm_file, delta_thresh, idle_s, cur_now) is None:
                 continue
+        except (OSError, AgentKitMemoryError, AgentKitAgentError) as exc:
+            warnings.append(f"stream read failed for {key}: {exc}")
+            continue
         finally:
             _unlock_and_unlink(lock_path, fd)
         if spawn:

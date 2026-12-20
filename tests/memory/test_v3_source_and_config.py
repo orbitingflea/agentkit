@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     RECEIPT_LOG_ENV_VAR,
     ConfigError,
@@ -21,7 +22,6 @@ from agentkit.memory import (
     load_host_paths,
     load_receipts,
     mint_repo_source,
-    mint_session_source,
     parse_source_ref,
     resolve_source,
 )
@@ -42,7 +42,9 @@ def test_anchored_source_resolution_ambiguity_guard_and_receipts(
     )
     h8 = file_header_hash8(tr1)
     excerpt = '{"role":"assistant","text":"exact verified rule line"}'
-    ref = mint_session_source("sess-abc", h8, 2, 2, excerpt)
+    b1 = FileSessionTarget.from_input(tr1).read()
+    assert b1 is not None
+    ref = b1.source_locator(2, 2, excerpt, session_id="sess-abc")
     parsed = parse_source_ref(ref)
     assert (
         parsed.kind == "session" and parsed.file_hash8 == h8 and parsed.line_start == 2
@@ -64,7 +66,9 @@ def test_anchored_source_resolution_ambiguity_guard_and_receipts(
     tr2.write_text(pad_header + "beta diverged line\n", encoding="utf-8")
     h8_pad = file_header_hash8(tr1)
     assert file_header_hash8(tr2) == h8_pad
-    ref_ambig = mint_session_source("sess-abc", h8_pad, 2, 2, "alpha verified line")
+    b_pad = FileSessionTarget.from_input(tr1).read()
+    assert b_pad is not None
+    ref_ambig = b_pad.source_locator(2, 2, "alpha verified line", session_id="sess-abc")
     ambig_res = resolve_source(ref_ambig, transcript_roots=[roots_dir])
     assert not ambig_res.verified and ambig_res.reason == "ambiguous_source"
 

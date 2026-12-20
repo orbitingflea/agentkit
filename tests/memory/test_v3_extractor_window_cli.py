@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -108,14 +109,14 @@ def test_real_agentkit_session_resumes_in_window_and_resets_next_window(
                     {
                         "role": "user",
                         "ts": "2026-12-17T10:00:00Z",
-                        "text": q1 + " x" * 900,
+                        "content": q1 + " x" * 900,
                     }
                 ),
                 json.dumps(
                     {
                         "role": "user",
                         "ts": "2026-12-17T10:01:00Z",
-                        "text": q2 + " y" * 900,
+                        "content": q2 + " y" * 900,
                     }
                 ),
             ]
@@ -157,7 +158,7 @@ def test_real_agentkit_session_resumes_in_window_and_resets_next_window(
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session=f"sess-cli-{runner}",
         config=cfg,
         state_dir=state,

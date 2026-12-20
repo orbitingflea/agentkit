@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -29,7 +30,7 @@ from agentkit.memory import (
     init_v3_pool,
     nudge_organizer,
 )
-from agentkit.memory._bookmarks import transcript_key
+from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._slots import acquire_slot_blocking
 
@@ -46,7 +47,8 @@ def _seed(root: Path) -> Path:
 def _tr(tmp_path: Path, name: str, text: str = "Durable memory note.") -> Path:
     p = tmp_path / f"{name}.jsonl"
     p.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "text": text}) + "\n",
+        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
+        + "\n",
         encoding="utf-8",
     )
     return p.resolve()
@@ -100,12 +102,12 @@ def test_concurrency_slots_and_foreground_bypass(tmp_path: Path) -> None:
     nudge_organizer(
         synced,
         session="s-slot",
-        transcripts=[t1],
+        targets=[FileSessionTarget.from_input(t1)],
         state_dir=state,
         spawn=False,
         now=10.0,
     )
-    key = transcript_key(StoreLayout(synced=synced), t1)
+    key = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(t1))
     lease = acquire_slot_blocking(state / "slots", cap=1, poll_interval=0.01)
     bg_out: list[Any] = []
     bg_seen: list[str] = []
@@ -129,7 +131,7 @@ def test_concurrency_slots_and_foreground_bypass(tmp_path: Path) -> None:
         fg = extract_session(
             synced,
             None,
-            transcripts=[t2],
+            targets=[FileSessionTarget.from_input(t2)],
             session="s-fg",
             config=cfg,
             state_dir=state,
@@ -181,13 +183,16 @@ def test_drain_all_sweep_and_portable_systemd_units(tmp_path: Path) -> None:
     nudge_organizer(
         synced,
         session="s-rec",
-        transcripts=[tr2],
+        targets=[FileSessionTarget.from_input(tr2)],
         state_dir=state,
         spawn=False,
         now=500.0,
     )
     summary = drain_all(state, spawn=False, now=500.0)
-    assert transcript_key(StoreLayout(synced=synced), tr2) in summary["spawned"]
+    assert (
+        target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr2))
+        in summary["spawned"]
+    )
 
     svc = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.service").read_text(
         encoding="utf-8"

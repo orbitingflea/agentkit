@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from agentkit._source_hash import sanitize_source_session_id
+from agentkit.agent import ConfigError as AgentConfigError
 from agentkit.memory import (
     MAX_BODY_CHARS,
     MAX_KEYWORDS_CHARS,
@@ -28,7 +30,6 @@ from agentkit.memory._prompts import (
     build_soft_correction_prompt,
 )
 from agentkit.memory._runners import _parse_json_reply
-from agentkit.memory._source import mint_session_source, sanitize_source_session_id
 from agentkit.memory._transcript_window import (
     TranscriptWindow,
     derive_as_of_date,
@@ -205,10 +206,10 @@ def _validate_single_draft(
         if evidence_touches_new_content(window, line_start=ls, line_end=le, quote=qt):
             touches_new = True
         try:
-            src_ref = mint_session_source(
-                source_session, window.source.file_hash8, ls, le, raw_slice
+            src_ref = window.stream.source_locator(
+                ls, le, raw_slice, session_id=source_session
             )
-        except ValidationError as exc:
+        except AgentConfigError as exc:
             return None, str(exc)
         if src_ref not in sources:
             sources.append(src_ref)

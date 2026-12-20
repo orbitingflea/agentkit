@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     ConflictRecord,
     Pool,
@@ -34,7 +35,7 @@ from agentkit.memory._selector_runtime import (
     cache_get,
     cache_pop,
     cache_put,
-    transcript_from_ctx,
+    target_from_ctx,
 )
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import handle, requests
@@ -138,9 +139,13 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
         {"event": "PostTool", "session_id": "s-154", "transcript_path": str(old_tr)},
         {"event": "PromptSubmit", "session_id": "s-154", "prompt": "Continue"},
     )
-    assert transcript_from_ctx(events_rotated, _Cursor(path=new_tr)) == new_tr
-    assert transcript_from_ctx(events_rotated, _Cursor(path=None)) == old_tr
-    assert transcript_from_ctx(events_rotated, None) == old_tr
+    assert target_from_ctx(events_rotated, _Cursor(path=new_tr)) == (
+        FileSessionTarget.from_input(new_tr)
+    )
+    assert target_from_ctx(events_rotated, _Cursor(path=None)) == (
+        FileSessionTarget.from_input(old_tr)
+    )
+    assert target_from_ctx(events_rotated, None) == FileSessionTarget.from_input(old_tr)
 
     events_latest_explicit = (
         {"event": "PostTool", "session_id": "s-154", "transcript_path": str(old_tr)},
@@ -151,7 +156,15 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
             "transcript_path": str(newer_tr),
         },
     )
-    assert transcript_from_ctx(events_latest_explicit, _Cursor(path=old_tr)) == newer_tr
+    assert target_from_ctx(events_latest_explicit, _Cursor(path=old_tr)) == (
+        FileSessionTarget.from_input(newer_tr)
+    )
+
+    events_t3_unresolved = (
+        {"event": "PostTool", "session_id": "s-154", "transcript_path": str(old_tr)},
+        {"event": "PromptSubmit", "session_id": "s-154", "launch": "t3-thread"},
+    )
+    assert target_from_ctx(events_t3_unresolved, _Cursor(path=new_tr)) is None
 
     cfg, synced, _, state = _make_cfg(tmp_path)
     s1 = _sid(1)
@@ -178,8 +191,8 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
     posts = handle(ctx, _ok(json.dumps({"picks": [[s1, 3]]})))
     assert len(posts) == 1
     posts[0].on_delivered()
-    assert (
-        load_session_context("sess-154", state_dir=state).transcript == new_tr.resolve()
+    assert load_session_context("sess-154", state_dir=state).target == (
+        FileSessionTarget.from_input(new_tr)
     )
 
 

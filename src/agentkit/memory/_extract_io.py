@@ -40,8 +40,8 @@ def append_window_review_needed(
     append_review_needed(
         state_dir,
         session=session,
-        file_hash8=window.source.file_hash8,
-        orig_path=window.source.orig_path,
+        file_hash8=window.stream.source_id,
+        orig_path=window.stream.target.origin,
         chunk_start_line=window.chunk_start_line,
         chunk_end_line=window.new_end_line,
         raw_draft=raw_draft,

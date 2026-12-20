@@ -9,13 +9,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import SessionTarget, resolve_hook_session_target
 from agentkit.memory import ConfigError, HostPaths, StoreLayout
-from agentkit.memory._bookmarks import record_transcript_trigger
+from agentkit.memory._bookmarks import record_target_trigger
 from agentkit.memory._config import load_host_paths
 from agentkit.memory._hook_policy import (
     _blocked_write_reason,
     is_organizer_payload,
-    safe_realpath,
 )
 from agentkit.memory._session_lifecycle import (
     check_read_freshness,
@@ -76,20 +76,12 @@ def _stop_eligible(payload: Mapping[str, Any], host_paths: HostPaths) -> bool:
 def _record_hook_trigger(
     event: str,
     session: str,
-    transcript: Path | None,
+    target: SessionTarget | None,
     host_paths: HostPaths,
     host_config: Path | None,
     spawn: bool,
 ) -> bool:
-    ctx = load_session_context(session, state_dir=host_paths.state_dir)
-    resolved = next(
-        (t for t in (transcript, ctx.transcript) if t is not None and t.is_file()),
-        None,
-    )
-    if resolved is None:
-        return False
-
-    if not has_initialized_pool(host_paths.layout):
+    if target is None or not has_initialized_pool(host_paths.layout):
         return False
 
     now = time.time()
@@ -98,10 +90,10 @@ def _record_hook_trigger(
         if event == "PostCompact"
         else ("session stop" if event == "Stop" else "")
     )
-    key = record_transcript_trigger(
+    key = record_target_trigger(
         host_paths.state_dir,
         host_paths.layout,
-        resolved,
+        target,
         session=session,
         host_config=host_config,
         reason=reason,
@@ -153,12 +145,8 @@ def _dispatch(
             _log_stop_skip(host_paths.state_dir, session, "unconfigured_store")
         return None
 
-    raw_transcript = payload.get("transcript_path")
-    transcript = (
-        safe_realpath(raw_transcript)
-        if isinstance(raw_transcript, str) and raw_transcript.strip()
-        else None
-    )
+    ctx = load_session_context(session, state_dir=host_paths.state_dir)
+    session_target = resolve_hook_session_target(payload, fallback_target=ctx.target)
 
     if event != "Stop":
         if event == "PostCompact":
@@ -167,7 +155,7 @@ def _dispatch(
                 layout.local,
                 session=session,
                 state_dir=host_paths.state_dir,
-                transcript=transcript,
+                target=session_target,
                 host_config=host_config,
             )
             rendered = plan.text
@@ -177,7 +165,7 @@ def _dispatch(
                 layout.local,
                 session=session,
                 state_dir=host_paths.state_dir,
-                transcript=transcript,
+                target=session_target,
                 host_config=host_config,
             )
             rendered = format_read_freshness(freshness, host_config=host_config)
@@ -187,7 +175,7 @@ def _dispatch(
                 _record_hook_trigger(
                     event,
                     session,
-                    transcript,
+                    session_target,
                     host_paths,
                     host_config,
                     spawn_on_stop,
@@ -203,7 +191,7 @@ def _dispatch(
         return {"context": rendered} if rendered else None
 
     triggered = _record_hook_trigger(
-        "Stop", session, transcript, host_paths, host_config, spawn_on_stop
+        "Stop", session, session_target, host_paths, host_config, spawn_on_stop
     )
     if not triggered:
         _log_stop_skip(host_paths.state_dir, session, "missing_transcript")

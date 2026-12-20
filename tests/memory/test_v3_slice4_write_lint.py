@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -56,7 +57,8 @@ def _cfg(
 
 def _tr(path: Path, text: str) -> Path:
     path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "text": text}) + "\n",
+        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
+        + "\n",
         encoding="utf-8",
     )
     return path
@@ -166,7 +168,7 @@ def test_soft_write_lint_model_single_card_force_and_split(tmp_path: Path) -> No
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-wl-force",
         config=cfg,
         state_dir=state,
@@ -214,7 +216,7 @@ def test_soft_write_lint_model_error_fails_open_and_logs(tmp_path: Path) -> None
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-wl-open",
         config=cfg,
         state_dir=state,

@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit.agent import SessionTarget
 from agentkit.memory import (
     DEFAULT_DELTA_TOKENS_THRESHOLD,
     DEFAULT_IDLE_FALLBACK_SECONDS,
@@ -18,8 +19,8 @@ from agentkit.memory import (
     ValidationError,
 )
 from agentkit.memory._bookmarks import (
-    record_transcript_trigger,
-    resolve_session_transcripts,
+    record_target_trigger,
+    resolve_session_targets,
     validate_key,
 )
 from agentkit.memory._config import default_host_config_path, load_host_config
@@ -247,14 +248,14 @@ def nudge_organizer(
     local: Path | None = None,
     *,
     session: str | None = None,
-    transcripts: Sequence[Path] = (),
+    targets: Sequence[SessionTarget] = (),
     reason: str = "",
     host_config: Path | None = None,
     state_dir: Path | None = None,
     spawn: bool = True,
     now: float | None = None,
 ) -> NudgeOutcome:
-    """Mark transcript(s) for immediate extraction and spawn a detached drainer if idle."""
+    """Mark session target(s) for immediate extraction and spawn a detached drainer if idle."""
     if is_organizer_env():
         raise ValidationError("organizer sessions cannot nudge the maintainer")
     if session is not None:
@@ -266,17 +267,20 @@ def nudge_organizer(
     effective_state = ensure_real_state_dir(
         state_dir if state_dir is not None else default_state_dir()
     )
-    validated_transcripts = resolve_session_transcripts(
-        transcripts, session=session, state_dir=effective_state, command_name="nudge"
+    validated_targets = resolve_session_targets(
+        targets,
+        session=session,
+        state_dir=effective_state,
+        command_name="nudge",
     )
 
     keys: list[str] = []
-    for tr in validated_transcripts:
+    for target in validated_targets:
         keys.append(
-            record_transcript_trigger(
+            record_target_trigger(
                 effective_state,
                 layout,
-                tr,
+                target,
                 session=session,
                 host_config=host_config,
                 reason=reason,

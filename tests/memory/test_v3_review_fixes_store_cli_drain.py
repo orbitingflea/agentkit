@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     ConflictError,
     FileOp,
@@ -36,7 +37,7 @@ from agentkit.memory import (
     repair_routing,
     verify_v3_store,
 )
-from agentkit.memory._bookmarks import bookmark_path, load_bookmark, transcript_key
+from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._ops import _plan_routing_repairs_with_deps
@@ -448,13 +449,13 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
     nudge_organizer(
         synced,
         session="s-miss",
-        transcripts=[tr_missing],
+        targets=[FileSessionTarget.from_input(tr_missing)],
         host_config=cfg_path,
         state_dir=state,
         spawn=False,
         now=100.0,
     )
-    k_miss = transcript_key(layout, tr_missing)
+    k_miss = target_key(layout, FileSessionTarget.from_input(tr_missing))
     tr_missing.unlink()
     out_miss = _drain_transcript(
         k_miss, state_dir=state, host_config=cfg_path, now_fn=lambda: 100.0
@@ -470,13 +471,13 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
     nudge_organizer(
         synced,
         session="s-err",
-        transcripts=[tr_ok],
+        targets=[FileSessionTarget.from_input(tr_ok)],
         host_config=bad_cfg,
         state_dir=state,
         spawn=False,
         now=100.0,
     )
-    k_err = transcript_key(layout, tr_ok)
+    k_err = target_key(layout, FileSessionTarget.from_input(tr_ok))
     out_err = _drain_transcript(
         k_err, state_dir=state, host_config=bad_cfg, now_fn=lambda: 100.0
     )
@@ -487,19 +488,19 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
     # I36: runner failure preserves bookmark trigger for retry (not silently cleared).
     tr_real = tmp_path / "real.jsonl"
     tr_real.write_text(
-        '{"role": "user", "text": "Remember to use exponential backoff on HTTP 503."}\n',
+        '{"role": "user", "content": "Remember to use exponential backoff on HTTP 503."}\n',
         encoding="utf-8",
     )
     nudge_organizer(
         synced,
         session="s-ready",
-        transcripts=[tr_real],
+        targets=[FileSessionTarget.from_input(tr_real)],
         host_config=cfg_path,
         state_dir=state,
         spawn=False,
         now=100.0,
     )
-    k_ready = transcript_key(layout, tr_real)
+    k_ready = target_key(layout, FileSessionTarget.from_input(tr_real))
     out_ready = _drain_transcript(
         k_ready,
         state_dir=state,
@@ -514,7 +515,10 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
     assert out_ready.status == "runner_failed"
     bm_ready = load_bookmark(bookmark_path(state, k_ready))
     assert bm_ready is not None and bm_ready.force_extract is True
-    assert bm_ready.extracted_through_byte == 0
+    assert (
+        isinstance(bm_ready.cursor, FileSessionCursor)
+        and bm_ready.cursor.byte_offset == 0
+    )
 
     # I43: drain_all does NOT commit a repo with invalid store.toml or failing lint.
     git_repo = tmp_path / "git_bad"

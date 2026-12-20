@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from agentkit.agent import (
+    FileSessionTarget,
+    SessionTarget,
+    resolve_hook_session_target,
+)
 from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
@@ -167,18 +172,28 @@ def batch_fingerprint(
     return digest[:8], digest
 
 
-def transcript_from_ctx(events: Sequence[Any], cursor: Any) -> Path | None:
+def target_from_ctx(events: Sequence[Any], cursor: Any) -> SessionTarget | None:
     cur_path = getattr(cursor, "path", None)
-    for idx, ev in enumerate(reversed(events)):
-        if idx == 1 and cur_path is not None:
-            return Path(cur_path)
-        if (
-            isinstance(ev, Mapping)
-            and isinstance(raw_t := ev.get("transcript_path"), str)
-            and raw_t.strip()
-        ):
-            return Path(raw_t.strip())
-    return Path(cur_path) if cur_path is not None else None
+    raw_fallback: Path | str | None = (
+        cur_path
+        if isinstance(cur_path, (Path, str)) and str(cur_path).strip()
+        else next(
+            (
+                tp.strip()
+                for ev in reversed(events[:-1])
+                if isinstance(ev, Mapping)
+                and isinstance(tp := ev.get("transcript_path"), str)
+                and tp.strip()
+            ),
+            None,
+        )
+    )
+    fallback = (
+        FileSessionTarget.from_input(raw_fallback) if raw_fallback is not None else None
+    )
+    if events and isinstance(events[-1], Mapping):
+        return resolve_hook_session_target(events[-1], fallback_target=fallback)
+    return fallback if fallback is not None and fallback.check() == "live" else None
 
 
 def load_catalog_entries(host_paths: HostPaths) -> tuple[CatalogEntry, ...]:
@@ -428,7 +443,7 @@ def finalize_delivery(
     session_id: str,
     batch_token: str,
     turn_digest: str,
-    transcript_path: Path | None,
+    session_target: SessionTarget | None,
     host_config: Path | None,
 ) -> tuple[DeliveryPlan, list[dict[str, Any]]]:
     """Run `plan_delivery`, persist overflow/pending delivery state, and prepare log rows."""
@@ -502,7 +517,7 @@ def finalize_delivery(
                 host_paths.state_dir,
                 session_id,
                 plan.next_round,
-                transcript=transcript_path,
+                target=session_target,
             )
         except (AgentKitMemoryError, OSError):
             pass
@@ -522,7 +537,7 @@ def finalize_delivery(
             ],
             seen_conflicts=plan.delivered_conflicts,
             deferred=[{"id": did, "grade": g} for did, g in plan.deferred_items],
-            transcript=transcript_path,
+            target=session_target,
         )
     except (AgentKitMemoryError, OSError):
         pass

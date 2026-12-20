@@ -57,6 +57,19 @@ def _add_wake_args(cmd: argparse.ArgumentParser, *, reason_help: str) -> None:
         default=[],
         help="Read-only transcript file path (repeatable).",
     )
+    cmd.add_argument(
+        "--t3-thread",
+        action="append",
+        default=[],
+        dest="t3_threads",
+        help="Live T3 thread ID to extract from (repeatable).",
+    )
+    cmd.add_argument(
+        "--t3-base-dir",
+        type=Path,
+        default=None,
+        help="T3 Code base directory override for T3 thread reads.",
+    )
     cmd.add_argument("--reason", default="", help=reason_help)
 
 
@@ -158,6 +171,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         dest="transcript_roots",
         help="Additional transcript root directory (repeatable).",
+    )
+    source_show.add_argument(
+        "--t3-base-dir",
+        type=Path,
+        default=None,
+        help="T3 Code base directory override for resolving t3: source locators.",
     )
     source_show.add_argument(
         "--receipt-log",

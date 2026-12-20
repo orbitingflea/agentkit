@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -130,7 +131,7 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     quote = "Raise local cache floor from 8 GiB to 12 GiB after today's spill."
     tr = _write_transcript(
         tmp_path / "read_revise.jsonl",
-        [{"role": "user", "ts": "2026-12-17T05:00:00Z", "text": quote}],
+        [{"role": "user", "ts": "2026-12-17T05:00:00Z", "content": quote}],
     )
     seen_prompts: list[str] = []
 
@@ -154,7 +155,7 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     out = extract_session(
         synced,
         local,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-read-only",
         config=_make_cfg(synced, local, state),
         state_dir=state,

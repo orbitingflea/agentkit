@@ -142,21 +142,18 @@ def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
     return _ArchiveKeys("mapped", tuple(sorted(sessions)))
 
 
-def _read_t3_session_view(
+def _run_t3_show_json(
     thread_id: str,
     *,
     base_dir: str | None,
-    environment_id: str | None,
-    view: SessionViewKind,
-    limit: int | None,
-    all_items: bool,
-    timeout_seconds: float,
-) -> tuple[SessionView, _ArchiveKeys | None]:
-    clean_env = (
-        _check_clean_str(environment_id, "environment_id")
-        if environment_id is not None
-        else None
-    )
+    environment_id: str | None = None,
+    view: SessionViewKind = "trace",
+    limit: int | None = None,
+    all_items: bool = False,
+    after_position: int | None = None,
+    item_id: str | None = None,
+    timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
+) -> Mapping[str, Any]:
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -170,11 +167,22 @@ def _read_t3_session_view(
     cmd = ["t3", "thread", "show"]
     if base_dir is not None:
         cmd.extend(["--base-dir", base_dir])
-    if clean_env is not None:
-        cmd.extend(["--environment", clean_env])
+    if environment_id is not None:
+        cmd.extend(["--environment", environment_id])
     cmd.extend(["--view", view])
-    local_messages = view == "messages" and clean_env is None
-    if limit is not None and not local_messages:
+    if item_id is not None:
+        cmd.extend(["--item-id", _check_clean_str(item_id, "item_id")])
+    elif after_position is not None:
+        if (
+            isinstance(after_position, bool)
+            or not isinstance(after_position, int)
+            or after_position < -1
+        ):
+            raise ConfigError(
+                f"after_position must be an int >= -1: {after_position!r}"
+            )
+        cmd.extend(["--after-position", str(after_position)])
+    elif limit is not None:
         cmd.extend(["--messages", str(limit)])
     elif all_items:
         cmd.append("--all")
@@ -213,7 +221,49 @@ def _read_t3_session_view(
 
     if not isinstance(payload, Mapping):
         raise SessionViewError("t3 returned a non-object JSON payload")
+    if "items" not in payload:
+        raise SessionViewError(f"t3 response missing 'items' list for view {view!r}")
+    if not isinstance(payload["items"], list):
+        raise SessionViewError("t3 response 'items' field is not a list")
+    thread = payload.get("thread")
+    if isinstance(thread, Mapping):
+        returned = thread.get("threadId")
+        if (
+            isinstance(returned, str)
+            and returned.strip()
+            and returned.strip() != thread_id
+        ):
+            raise SessionViewError(
+                f"t3 returned mismatched threadId: {returned.strip()!r}"
+            )
+    return payload
 
+
+def _read_t3_session_view(
+    thread_id: str,
+    *,
+    base_dir: str | None,
+    environment_id: str | None,
+    view: SessionViewKind,
+    limit: int | None,
+    all_items: bool,
+    timeout_seconds: float,
+) -> tuple[SessionView, _ArchiveKeys | None]:
+    clean_env = (
+        _check_clean_str(environment_id, "environment_id")
+        if environment_id is not None
+        else None
+    )
+    local_messages = view == "messages" and clean_env is None
+    payload = _run_t3_show_json(
+        thread_id,
+        base_dir=base_dir,
+        environment_id=clean_env,
+        view=view,
+        limit=None if local_messages else limit,
+        all_items=all_items,
+        timeout_seconds=timeout_seconds,
+    )
     thread_obj = payload.get("thread")
     thread = thread_obj if isinstance(thread_obj, Mapping) else None
     err_obj = payload.get("error")
@@ -221,15 +271,10 @@ def _read_t3_session_view(
     provider = (
         _opt_str(thread.get("providerInstanceId")) if thread is not None else None
     )
-
-    if "items" not in payload:
-        raise SessionViewError(f"t3 response missing 'items' list for view {view!r}")
     raw_items = payload["items"]
-    if not isinstance(raw_items, list):
-        raise SessionViewError("t3 response 'items' field is not a list")
     metadata = payload.get("sessionViewV1", {}) if clean_env is None else {}
     if not isinstance(metadata, Mapping) or (
-        metadata and (not thread or thread.get("threadId") != thread_id)
+        metadata and (not thread or not _opt_str(thread.get("threadId")))
     ):
         raise SessionViewError("t3 returned invalid sessionViewV1 metadata")
     events = tuple(

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     Pool,
     StoreLayout,
@@ -174,7 +175,7 @@ def test_one_shot_read_freshness_updates_deletes_and_rearms_on_reread(
     assert "deleted" in format_read_freshness(f4)
     ctx = load_session_context("sess-1", state_dir=state)
     assert ctx.injected == (S1,)
-    assert ctx.transcript == transcript.resolve()
+    assert ctx.target == FileSessionTarget.from_input(transcript)
 
     assert not check_read_freshness(
         synced, local, session="sess-1", state_dir=state
