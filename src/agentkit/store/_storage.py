@@ -132,9 +132,14 @@ class LocalStore:
         return artifact, self._fetch_cold_blob(artifact.sha256)
 
     @contextlib.contextmanager
-    def _download_cold_blob(self, sha256: str) -> Generator[Path]:
+    def _download_cold_blob(
+        self,
+        sha256: str,
+        *,
+        tmp_dir: Path | None = None,
+    ) -> Generator[Path]:
         assert self.cold_archive is not None
-        fd, tmp_name = tempfile.mkstemp(prefix=".cold-", dir=self.tmp_dir)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cold-", dir=tmp_dir or self.tmp_dir)
         os.close(fd)
         tmp_path = Path(tmp_name)
         try:
@@ -158,41 +163,45 @@ class LocalStore:
             return handle
 
     @contextlib.contextmanager
+    def _sync_workspace(self) -> Generator[Path]:
+        sync_dir = self.tmp_dir / ".sync"
+        shutil.rmtree(sync_dir, ignore_errors=True)
+        sync_dir.mkdir()
+        try:
+            yield sync_dir
+        finally:
+            shutil.rmtree(sync_dir, ignore_errors=True)
+
     def _snapshot_for_sync(
         self,
+        sync_dir: Path,
         archived: Mapping[str, int],
-    ) -> Generator[tuple[Path, dict[str, Path], int]]:
-        snap_dir = self.tmp_dir / ".sync"
-        shutil.rmtree(snap_dir, ignore_errors=True)
-        snap_dir.mkdir()
-        snap_path = snap_dir / "catalog.sqlite3"
-        try:
-            with self._file_lock(".store.lock"):
-                with self._connect() as src:
-                    dst = sqlite3.connect(snap_path)
-                    try:
-                        src.backup(dst)
-                    finally:
-                        dst.close()
-                expected = self._read_snapshot_blobs(snap_path)
-                pending: dict[str, Path] = {}
-                skipped = 0
-                for sha256, size in sorted(expected.items()):
-                    if archived.get(f"{sha256[:2]}/{sha256}") == size:
-                        skipped += 1
-                        continue
-                    local_blob = self.blob_path(sha256)
-                    pinned = snap_dir / sha256
-                    try:
-                        os.link(local_blob, pinned)
-                    except FileNotFoundError as exc:
-                        raise StoreError(
-                            f"missing local blob for snapshot: {sha256}"
-                        ) from exc
-                    pending[sha256] = pinned
-            yield snap_path, pending, skipped
-        finally:
-            shutil.rmtree(snap_dir, ignore_errors=True)
+    ) -> tuple[Path, dict[str, Path], int]:
+        snap_path = sync_dir / "catalog.sqlite3"
+        with self._file_lock(".store.lock"):
+            with self._connect() as src:
+                dst = sqlite3.connect(snap_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            expected = self._read_snapshot_blobs(snap_path)
+            pending: dict[str, Path] = {}
+            skipped = 0
+            for sha256, size in sorted(expected.items()):
+                if archived.get(f"{sha256[:2]}/{sha256}") == size:
+                    skipped += 1
+                    continue
+                local_blob = self.blob_path(sha256)
+                pinned = sync_dir / sha256
+                try:
+                    os.link(local_blob, pinned)
+                except FileNotFoundError as exc:
+                    raise StoreError(
+                        f"missing local blob for snapshot: {sha256}"
+                    ) from exc
+                pending[sha256] = pinned
+        return snap_path, pending, skipped
 
     def _read_snapshot_blobs(self, snapshot_path: Path) -> dict[str, int]:
         conn = sqlite3.connect(snapshot_path)
@@ -208,6 +217,7 @@ class LocalStore:
         self,
         archived: Mapping[str, int],
         max_cache_bytes: int | None,
+        sync_dir: Path,
     ) -> tuple[int, int]:
         if max_cache_bytes is None:
             return 0, 0
@@ -233,18 +243,12 @@ class LocalStore:
         for _mtime_ns, sha256, size, path in candidates:
             if total_bytes <= max_cache_bytes:
                 break
-            staged = self.tmp_dir / f".evict-{sha256}"
+            with self._download_cold_blob(sha256, tmp_dir=sync_dir):
+                pass
             try:
-                os.replace(path, staged)
+                path.unlink()
             except FileNotFoundError:
                 continue
-            try:
-                with self._download_cold_blob(sha256):
-                    pass
-            except BaseException:
-                os.replace(staged, path)
-                raise
-            staged.unlink(missing_ok=True)
             total_bytes -= size
             evicted_blobs += 1
             evicted_bytes += size
@@ -256,27 +260,34 @@ class LocalStore:
             raise StoreError("cold archive is not configured")
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
-        with self._file_lock(".sync.lock"):
-            archived = self.cold_archive.list_blobs()
-            with self._snapshot_for_sync(archived) as (
+        with self._file_lock(".sync.lock"), self._sync_workspace() as sync_dir:
+            probe = self.blobs_dir / ".sync-probe"
+            probe.touch()
+            try:
+                archived = self.cold_archive.list_blobs()
+            finally:
+                probe.unlink(missing_ok=True)
+            if probe.name in archived:
+                raise StoreError("cold archive must not alias local blobs directory")
+            snapshot_path, pending, skipped = self._snapshot_for_sync(
+                sync_dir,
+                archived,
+            )
+            uploaded = 0
+            for sha256, pinned in pending.items():
+                self.cold_archive.put_blob(sha256, pinned)
+                archived[f"{sha256[:2]}/{sha256}"] = pinned.stat().st_size
+                uploaded += 1
+            snap_hash = _sha256_file(snapshot_path)[:12]
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            self.cold_archive.put_catalog(
                 snapshot_path,
-                pending,
-                skipped,
-            ):
-                uploaded = 0
-                for sha256, pinned in pending.items():
-                    self.cold_archive.put_blob(sha256, pinned)
-                    archived[f"{sha256[:2]}/{sha256}"] = pinned.stat().st_size
-                    uploaded += 1
-                snap_hash = _sha256_file(snapshot_path)[:12]
-                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-                self.cold_archive.put_catalog(
-                    snapshot_path,
-                    f"{stamp}-{snap_hash}.sqlite3",
-                )
+                f"{stamp}-{snap_hash}.sqlite3",
+            )
             evicted_blobs, evicted_bytes = self._evict_hot_cache(
                 archived,
                 max_cache_bytes,
+                sync_dir,
             )
         return SyncResult(
             uploaded_blobs=uploaded,

@@ -488,10 +488,12 @@ def test_eviction_preserves_blob_when_archive_shares_data_dir(
     )
     sha = _put_bytes(store, "3" * 32, b"only-copy")
 
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError, match="alias local blobs"):
         store.sync_cold(max_cache_bytes=0)
 
     assert store.blob_path(sha).read_bytes() == b"only-copy"
+    assert not (data_dir / "catalogs").exists()
+    assert not (data_dir / "blobs" / ".sync-probe").exists()
     assert list((data_dir / "tmp").iterdir()) == []
 
 
