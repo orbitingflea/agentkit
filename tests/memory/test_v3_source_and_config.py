@@ -26,6 +26,7 @@ from agentkit.memory import (
     resolve_source,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._config import default_transcript_roots
 
 
 def test_anchored_source_resolution_ambiguity_guard_and_receipts(
@@ -311,3 +312,71 @@ def test_v3_cli_list_views_and_read_redirect(
     redir_json = json.loads(capsys.readouterr().out)
     assert redir_json["state"] == "redirected"
     assert redir_json["redirected_to"] == [id1]
+
+
+def test_default_transcript_roots_and_resolve_source_container_and_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    roots = default_transcript_roots()
+    assert roots == (
+        tmp_path / ".claude" / "projects",
+        tmp_path / ".codex" / "sessions",
+        tmp_path
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "*"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl",
+        tmp_path / ".agent-containers" / "[!_]*" / "claude" / "projects",
+        tmp_path / ".agent-containers" / "[!_]*" / "codex" / "sessions",
+        tmp_path
+        / ".agent-containers"
+        / "[!_]*"
+        / "gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "*"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl",
+    )
+
+    sid = "77777777-7777-4777-8777-777777777777"
+    tr = (
+        tmp_path
+        / ".agent-containers"
+        / "provider-session-test"
+        / "codex"
+        / "sessions"
+        / "2026"
+        / "12"
+        / "19"
+        / f"rollout-2026-12-19T12-00-00-{sid}.jsonl"
+    )
+    tr.parent.mkdir(parents=True)
+    tr.write_text('{"h":1}\n{"msg":"verified container rule"}\n', encoding="utf-8")
+    batch = FileSessionTarget.from_input(tr).read()
+    assert batch is not None
+    excerpt = batch.source_excerpt(2, 2)
+    assert excerpt is not None
+    ref = batch.source_locator(2, 2, excerpt, session_id=sid)
+
+    live_res = resolve_source(ref, transcript_roots=roots)
+    assert live_res.verified is True
+    assert live_res.excerpt == excerpt
+    assert live_res.resolved_path == str(tr)
+
+    archive_dir = tmp_path / "cold-archive"
+    archived_file = archive_dir / "codex" / "2026-12-01" / f"{sid}.jsonl"
+    archived_file.parent.mkdir(parents=True)
+    archived_file.write_text(tr.read_text(encoding="utf-8"), encoding="utf-8")
+    tr.unlink()
+    monkeypatch.setenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", str(archive_dir))
+
+    arch_res = resolve_source(ref, transcript_roots=roots)
+    assert arch_res.verified is True
+    assert arch_res.excerpt == excerpt
+    assert arch_res.resolved_path == f"archive:session:{sid}"
