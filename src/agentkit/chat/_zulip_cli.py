@@ -27,7 +27,6 @@ from agentkit.chat._core import Core
 from agentkit.chat._external import ExternalBackend
 from agentkit.chat._prompts import t3_reply_hint, zulip_system_prompt
 from agentkit.chat._router import Router
-from agentkit.chat._t3_backend import T3ChatBackend
 from agentkit.chat._validate import check_seconds
 from agentkit.chat._zulip_settings import (
     DEFAULT_ADOPT_HISTORY,
@@ -242,18 +241,9 @@ def run(argv: Sequence[str] | None = None) -> int:
             send_timeout=config.send_timeout,
             operator_user_id=config.operator_user_id,
         )
-        externals_list: list[ExternalBackend] = []
-        if t3_token.strip():
-            externals_list.append(
-                T3ChatBackend(
-                    base_url=config.t3code["base_url"],
-                    token=t3_token,
-                    timeout=config.t3code.get("timeout", 30.0),
-                )
-            )
-        if adapter.read_backend is not None:
-            externals_list.append(adapter.read_backend)
-        externals: tuple[ExternalBackend, ...] = tuple(externals_list)
+        externals: tuple[ExternalBackend, ...] = (
+            () if adapter.read_backend is None else (adapter.read_backend,)
+        )
     except (OSError, TypeError, ValueError) as exc:
         print(f"agentkit chat zulip: {exc}", file=sys.stderr)
         return 2

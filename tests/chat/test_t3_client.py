@@ -326,3 +326,14 @@ def test_core_import_stays_free_of_t3_and_websockets() -> None:
         check=True,
     )
     assert result.stdout == "[]\nFalse\n"
+
+
+@pytest.mark.parametrize(
+    "bad_token", ["secret-val\nnext", "secret-val\r\nX-Inject: 1", "secret-val\x00"]
+)
+def test_t3_client_rejects_control_chars_in_token_without_leaking(
+    bad_token: str,
+) -> None:
+    with pytest.raises(ValueError, match="control characters") as excinfo:
+        t3_client_mod.T3Client(base_url="http://127.0.0.1:8787", token=bad_token)
+    assert "secret-val" not in str(excinfo.value)

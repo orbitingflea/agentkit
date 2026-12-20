@@ -1,4 +1,4 @@
-"""Regression tests for W3-C invariants (I5, I6, I7, I9) and `T3ChatBackend.list_threads`."""
+"""Regression tests for W3-C invariants (I5, I6, I7, I9)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,11 @@ import socket
 import tempfile
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from support.chat import chat
-from support.t3_chat_server import FakeT3ChatServer
 from support.t3_server import (
     DISPATCH_TAG,
     FAILED_NOTICE,
@@ -33,12 +31,9 @@ from support.t3_server import (
 from agentkit.chat import (
     MockAdapter,
     MockRuntime,
-    OutboundLeakError,
-    T3ChatBackend,
     _t3_client,
 )
 from agentkit.chat._ipc import IPCServer, open_regular_file_fd
-from agentkit.chat._types import ListedThread, ThreadPage
 from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
 from agentkit.chat.testing import RecordingAdapter
 
@@ -46,13 +41,6 @@ from agentkit.chat.testing import RecordingAdapter
 @pytest.fixture
 def fake() -> Iterator[FakeT3]:
     server = FakeT3()
-    yield server
-    server.close()
-
-
-@pytest.fixture
-def t3_server() -> Iterator[FakeT3ChatServer]:
-    server = FakeT3ChatServer()
     yield server
     server.close()
 
@@ -322,108 +310,3 @@ def test_watcher_early_seed_failure_reseeds_without_spamming_stale_failures(
                 )
             )
             assert _notices(adapter, 1) == [("k3", FAILED_NOTICE)]
-
-
-def test_t3_backend_blocks_outbound_leaks_in_title_text_and_author(
-    t3_server: FakeT3ChatServer,
-) -> None:
-    t3_server.seed_thread("thr-1", project_id="proj-a", title="Clean")
-    backend = T3ChatBackend(base_url=t3_server.base_url, token=t3_server.token)
-    secret = "ghp_" + "9aB8cD7eF6gH5iJ4kL3mN2oP1qR0sT9uV8wX"
-    env_dump = (
-        'declare -x HOME="/root"\ndeclare -x PATH="/usr/bin"\ndeclare -x USER="root"'
-    )
-
-    with pytest.raises(OutboundLeakError) as title_exc:
-        backend.open_thread("t3:proj-a", title=f"Title {secret}", text="clean")
-    assert secret not in str(title_exc.value)
-
-    with pytest.raises(OutboundLeakError) as open_text_exc:
-        backend.open_thread("t3:proj-a", title="Clean", text=f"body {secret}")
-    assert secret not in str(open_text_exc.value)
-
-    with pytest.raises(OutboundLeakError) as post_text_exc:
-        backend.post("thr-1", "t3", text=f"body {secret}")
-    assert secret not in str(post_text_exc.value)
-
-    with pytest.raises(OutboundLeakError) as author_secret_exc:
-        backend.post("thr-1", "t3", text="clean", author=f"Bot {secret}")
-    assert secret not in str(author_secret_exc.value)
-
-    with pytest.raises(OutboundLeakError) as author_env_exc:
-        backend.post("thr-1", "t3", text="clean", author=env_dump)
-    assert "/root" not in str(author_env_exc.value)
-
-    assert t3_server.requests == []
-
-
-def test_t3_backend_list_threads_requests_200_parses_updated_at_and_marks_complete(
-    t3_server: FakeT3ChatServer,
-) -> None:
-    t3_server.seed_thread(
-        "thr-1",
-        project_id="proj-a",
-        project_name="Backend",
-        title="Release train",
-        busy=True,
-    )
-    t3_server.threads["thr-1"]["updatedAt"] = "2026-12-07T18:30:00.000Z"
-    t3_server.seed_thread(
-        "thr-2",
-        project_id="proj-b",
-        project_name="proj-b",
-        title="Archived",
-        status="done",
-    )
-    t3_server.threads["thr-2"]["updatedAt"] = "invalid-timestamp"
-
-    backend = T3ChatBackend(base_url=t3_server.base_url, token=t3_server.token)
-    page = backend.list_threads("t3", status="all")
-    assert t3_server.requests[-1]["query"] == {"status": ["all"], "limit": ["200"]}
-    expected_ts = datetime(2026, 12, 7, 18, 30, 0, tzinfo=UTC).timestamp()
-    assert page == ThreadPage(
-        threads=(
-            ListedThread(
-                channel_id="t3:proj-a",
-                channel_label="Backend",
-                id="thr-1",
-                key="thr-1",
-                status="open",
-                title="Release train",
-                active_at=expected_ts,
-                busy=True,
-            ),
-            ListedThread(
-                channel_id="t3:proj-b",
-                channel_label="",
-                id="thr-2",
-                key="thr-2",
-                status="done",
-                title="Archived",
-                active_at=0.0,
-                busy=False,
-            ),
-        ),
-        complete=True,
-    )
-
-    scoped = backend.list_threads("t3:proj-a", status="open")
-    assert t3_server.requests[-1]["query"] == {
-        "status": ["open"],
-        "limit": ["200"],
-        "projectId": ["proj-a"],
-    }
-    assert len(scoped.threads) == 1 and scoped.complete is True
-
-    # 200 returned threads mark complete=False (source API cap reached).
-    for idx in range(200):
-        t3_server.seed_thread(f"bulk-{idx}", project_id="proj-bulk", title=f"T {idx}")
-    capped = backend.list_threads("t3:proj-bulk", status="open")
-    assert len(capped.threads) == 200
-    assert capped.complete is False
-
-    # Caller limit slices rows while still reporting source-cap completeness accurately.
-    sliced = backend.list_threads("t3:proj-bulk", status="open", limit=5)
-    assert t3_server.requests[-1]["query"]["limit"] == ["200"]
-    assert len(sliced.threads) == 5
-    assert sliced.complete is False

@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from support.chat import chat, is_msg_id, last_prompt_id
 from support.names_fakes import AutoTitleEnv, TitleGen
-from support.t3_chat_server import FakeT3ChatServer
 from support.t3_server import FakeT3, make_t3_runtime
 
 from agentkit.chat import Channel, Core, MockRuntime
@@ -181,13 +180,6 @@ def test_support_servers_and_autotitle_env_smoke(tmp_path: Path) -> None:
         assert sid in fake.threads
     finally:
         fake.close()
-
-    chat_srv = FakeT3ChatServer()
-    try:
-        chat_srv.seed_thread("t3-1", title="Smoke")
-        assert "t3-1" in chat_srv.threads
-    finally:
-        chat_srv.close()
 
     env = AutoTitleEnv(tmp_path)
     try:

@@ -5,7 +5,6 @@ from agentkit.chat._external import ExternalBackend, ExternalNotFoundError
 from agentkit.chat._leak_guard import OutboundLeakError
 from agentkit.chat._repost_guard import DuplicateRepostError
 from agentkit.chat._router import Router, SessionActions
-from agentkit.chat._t3_backend import T3ChatBackend
 from agentkit.chat._types import (
     Adapter,
     Channel,
@@ -43,7 +42,6 @@ __all__ = [
     "SessionActions",
     "SessionInvalidError",
     "Subscription",
-    "T3ChatBackend",
     "Thread",
     "ThreadStatus",
     "ThreadSummary",
