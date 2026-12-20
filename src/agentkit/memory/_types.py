@@ -322,6 +322,15 @@ class HostConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class OrganizerMcpServer:
+    """Stdio MCP server configuration exposed to one organizer run."""
+
+    name: str
+    command: tuple[str, ...]
+    tool_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class OrganizerRequest:
     """Single-attempt runner input passed to built-in or custom runners."""
 
@@ -330,6 +339,7 @@ class OrganizerRequest:
     prompt: str
     timeout_seconds: float
     session: str | None = None
+    mcp_server: OrganizerMcpServer | None = None
 
 
 @dataclass(frozen=True, slots=True)

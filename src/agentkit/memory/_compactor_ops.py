@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agentkit._markdown import render
 from agentkit.memory import Item, Pool, ValidationError
 from agentkit.memory._compactor_plan import (
     CompiledCompactorPlan,
@@ -25,97 +24,6 @@ from agentkit.memory._store import item_rel_path
 DELETE_ITEM_REASONS: frozenset[str] = frozenset(
     {"obsolete", "progress_log", "superseded", "no_longer_useful"}
 )
-
-
-def validate_triage_reply(parsed: dict[str, Any]) -> str | None:
-    """Validate buffer triage reply structure, channel slugs, and discard reasons."""
-    for key, kind, desc in (
-        ("operations", list, "a JSON list"),
-        ("channel_assignments", Mapping, "a JSON object"),
-        ("new_channels", list, "a JSON list"),
-        ("discard_ids", list, "a JSON list"),
-        ("discard_reasons", Mapping, "a JSON object"),
-    ):
-        val = parsed.get(key)
-        if val is not None and not isinstance(val, kind):
-            return f"{key} must be {desc}"
-    if not any(
-        parsed.get(k) is not None
-        for k in ("operations", "channel_assignments", "discard_ids", "new_channels")
-    ):
-        return render("memory/feedback#triage")
-    for nc in parsed.get("new_channels") or ():
-        if not isinstance(nc, Mapping):
-            return "new_channels entries must be JSON objects"
-        raw_slug = nc.get("slug")
-        if not isinstance(raw_slug, str) or not raw_slug.strip():
-            return "new_channels entry must include a non-empty string slug"
-        slug = raw_slug.strip()
-        if slug == "cold":
-            return render("memory/feedback#cold")
-        try:
-            validate_channel_slug(slug)
-        except ValidationError as exc:
-            return f"new_channels: {exc}"
-    reason_map: Mapping[str, Any] = parsed.get("discard_reasons") or {}
-    allowed = ", ".join(sorted(DELETE_ITEM_REASONS))
-    for entry in parsed.get("discard_ids") or ():
-        if isinstance(entry, str):
-            did = entry.strip()
-            if did in reason_map:
-                raw_r = reason_map[did]
-                if (
-                    not isinstance(raw_r, str)
-                    or raw_r.strip() not in DELETE_ITEM_REASONS
-                ):
-                    return f"discard_reasons[{did!r}] must be one of: {allowed}"
-        elif isinstance(entry, Mapping):
-            raw_id = entry.get("id")
-            if not isinstance(raw_id, str) or not raw_id.strip():
-                return "discard_ids object must include a non-empty string id"
-            did = raw_id.strip()
-            raw_r = entry.get("reason")
-            if raw_r is None and did in reason_map:
-                raw_r = reason_map[did]
-            if not isinstance(raw_r, str) or raw_r.strip() not in DELETE_ITEM_REASONS:
-                return f"discard_ids[{did!r}].reason must be one of: {allowed}"
-        else:
-            return "discard_ids entries must be item IDs or {id, reason} objects"
-    return None
-
-
-def parse_triage_discard(
-    entry: Any,
-    buf_set: set[str],
-    reason_map: Mapping[str, Any],
-) -> tuple[str, str] | None:
-    """Parse a buffer triage `discard_ids` string or `{id, reason}` object."""
-    if isinstance(entry, str):
-        did = entry.strip()
-        if did not in buf_set:
-            return None
-        raw_r = reason_map.get(did)
-        if raw_r is None:
-            return did, "progress_log"
-        if not isinstance(raw_r, str) or not raw_r.strip():
-            raise ValidationError(
-                f"discard_reasons[{did!r}] must be a non-empty string"
-            )
-        return did, raw_r.strip()
-    if isinstance(entry, Mapping):
-        raw_id = entry.get("id")
-        if not isinstance(raw_id, str) or raw_id.strip() not in buf_set:
-            return None
-        did = raw_id.strip()
-        raw_r = entry.get("reason")
-        if raw_r is None:
-            raw_r = reason_map.get(did)
-        if not isinstance(raw_r, str) or not raw_r.strip():
-            raise ValidationError(
-                f"discard_ids[{did!r}].reason must be a non-empty string"
-            )
-        return did, raw_r.strip()
-    return None
 
 
 def _validate_no_new_legacy_sources(
@@ -384,6 +292,4 @@ def compile_compactor_operations(
 __all__ = [
     "DELETE_ITEM_REASONS",
     "compile_compactor_operations",
-    "parse_triage_discard",
-    "validate_triage_reply",
 ]

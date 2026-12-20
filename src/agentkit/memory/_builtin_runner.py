@@ -77,11 +77,23 @@ def _launch_config(req: OrganizerRequest) -> LaunchConfig:
     )
 
 
-def _no_tools() -> agent.AllowlistTools:
+def _tools_for_request(req: OrganizerRequest) -> agent.AllowlistTools:
     allowlist = getattr(agent, "AllowlistTools", None)
     if not callable(allowlist):
         raise AgentKitAgentConfigError(
             "toolless execution requires agentkit.agent.AllowlistTools"
+        )
+    if req.mcp_server is not None:
+        mcp_server_cls = getattr(agent, "McpServer", None)
+        if not callable(mcp_server_cls):
+            raise AgentKitAgentConfigError(
+                "MCP tool execution requires agentkit.agent.McpServer"
+            )
+        srv = req.mcp_server
+        return allowlist(
+            mcp_servers={srv.name: mcp_server_cls(srv.command)},
+            allowed_mcp_tools=tuple(f"{srv.name}/{tool}" for tool in srv.tool_names),
+            allow_readonly_builtins=False,
         )
     return allowlist(allow_readonly_builtins=False)
 
@@ -120,7 +132,7 @@ class _BuiltinPassRunner(_WindowRunner):
                 native = agent.Session(
                     _launch_config(req),
                     HostWorkspace(cwd=req.stage_dir, writable=False),
-                    tools=_no_tools(),
+                    tools=_tools_for_request(req),
                     source="agentkit-memory",
                     ledger_path=_default_ledger_path(),
                     lane="short",
@@ -155,7 +167,7 @@ class _BuiltinPassRunner(_WindowRunner):
                 source="agentkit-memory",
                 tags=tags,
                 ledger_path=resolved_ledger,
-                tools=_no_tools(),
+                tools=_tools_for_request(req),
             )
             return _to_organizer_result(call_res, warnings=self._warnings)
         except AgentKitAgentConfigError as exc:

@@ -13,7 +13,7 @@ Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `record
 - Worker agents fetch full bodies with `agentkit memory read`, inspect overflow batches with `agentkit memory overflow`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
 - `agentkit memory hook agentkit` blocks direct edits anywhere under configured `synced` and `local` pool roots on `PreTool`, reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window. Each new window starts a fresh session.
-- An offline Compactor absorbs the L0 buffer, deduplicates, verifies contradictions against primary sources before resolution, prunes obsolete facts, and keeps channels balanced via `agentkit memory compact` or `agentkit memory drain --all`.
+- An offline agentic Compactor runs with pool-isolated MCP tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`) to absorb the L0 buffer, deduplicate, verify contradictions against primary sources with unforgeable receipts, prune obsolete facts, and commit changes through transactional `publish()` via `agentkit memory compact` or `agentkit memory drain --all`.
 
 ## Configuration (`~/.config/agentkit-memory/host.toml`)
 

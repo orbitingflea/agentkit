@@ -124,22 +124,15 @@ def build_compactor_prompt(
     *,
     pool: Pool,
     slice_text: str,
-    verified_sources_text: str = "",
-    feedback_error: str = "",
 ) -> str:
     """Build one Compactor wake prompt using the single general operating guide."""
-    parts = [
-        COMPACTOR_OPERATING_GUIDE,
-        render("memory/context#pool", pool=pool.value),
-        slice_text,
-    ]
-    if verified_sources_text.strip():
-        parts.append(
-            render("memory/context#sources", sources=verified_sources_text.strip())
+    return "\n\n".join(
+        (
+            COMPACTOR_OPERATING_GUIDE,
+            render("memory/context#pool", pool=pool.value),
+            slice_text,
         )
-    if feedback_error.strip():
-        parts.append(render("memory/context#feedback", error=feedback_error.strip()))
-    return "\n\n".join(parts)
+    )
 
 
 __all__ = [

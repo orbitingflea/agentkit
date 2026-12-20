@@ -1,11 +1,8 @@
-<!-- triage -->
-Wake: L0 buffer triage (${reason}) — map buffered items to target channels (`channel_assignments`), or return direct `operations`
+<!-- flush -->
+Wake: L0 buffer flush (${reason}) — inspect target channels with `read_channel`, verify conflicts with `verify_source`, and commit changes with `apply_operations`
 
 <!-- buffer -->
 - buffered_batch_count=${count}
-
-<!-- absorb -->
-Wake: L0 buffer absorption into `${channel}` (${count} buffered card(s); ${reason})
 
 <!-- patrol -->
 Wake: ${kind} on channel `${channel}` (${reason})
@@ -24,4 +21,4 @@ ${excerpt}
 - ${id} (${ref}) [unverified: ${reason}]
 
 <!-- gate -->
-${error}. Request `verify_sources` for both sides, or keep both unmodified in `conflicts.json` (Path A) if a source is unverifiable.
+${error}. Call `verify_source` for both sides, or keep both unmodified in `conflicts.json` (Path A) if a source is unverifiable.
