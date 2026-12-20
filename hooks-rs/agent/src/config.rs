@@ -340,6 +340,7 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
             && key != "disabledHooks"
             && key != "modelMaxInputTokens"
             && key != "transcriptArchive"
+            && key != "store"
         {
             problems.push(ConfigProblem {
                 path: file.clone(),

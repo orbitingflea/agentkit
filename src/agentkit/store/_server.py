@@ -54,9 +54,16 @@ def _decode_json_header(raw: str | None, label: str) -> Any:
         raise StoreConfigError(f"invalid header {label}") from exc
 
 
-def _parse_aliases_payload(raw: Any) -> list[tuple[str, str]]:
-    if raw is None:
-        return []
+def _decode_filename_header(raw: str | None) -> str | None:
+    value = _decode_json_header(raw, "X-Artifact-Filename")
+    if value is not None and not isinstance(value, str):
+        raise StoreConfigError("X-Artifact-Filename must be a string")
+    return value
+
+
+def _parse_aliases_payload(raw: Any, caller: TokenRecord) -> list[tuple[str, str]]:
+    if caller.role != "trusted":
+        raise StoreForbiddenError("only trusted principals may bind aliases")
     if not isinstance(raw, list):
         raise StoreConfigError("aliases must be a JSON array")
     pairs: list[tuple[str, str]] = []
@@ -115,13 +122,25 @@ class StoreHTTPServer(ThreadingHTTPServer):
             self._rotator.join(timeout=5.0)
         super().server_close()
 
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._sem.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._sem.release()
+            raise
+
     def process_request_thread(self, request: Any, client_address: Any) -> None:
-        with self._sem:
+        try:
             try:
                 request.settimeout(_REQUEST_TIMEOUT_SECONDS)
             except OSError:
                 pass
             super().process_request_thread(request, client_address)
+        finally:
+            self._sem.release()
 
 
 class _StoreRequestHandler(BaseHTTPRequestHandler):
@@ -284,13 +303,20 @@ class _StoreRequestHandler(BaseHTTPRequestHandler):
             if segs == ["v1", "artifacts"]:
                 length = self._require_content_length()
                 kind = self.headers.get("X-Artifact-Kind", "blob")
-                filename = self.headers.get("X-Artifact-Filename")
+                filename = _decode_filename_header(
+                    self.headers.get("X-Artifact-Filename")
+                )
                 ctype = self.headers.get("X-Artifact-Content-Type")
                 meta = _decode_json_header(
                     self.headers.get("X-Artifact-Meta"), "X-Artifact-Meta"
                 )
                 aliases_raw = _decode_json_header(
                     self.headers.get("X-Artifact-Aliases"), "X-Artifact-Aliases"
+                )
+                aliases = (
+                    _parse_aliases_payload(aliases_raw, caller)
+                    if aliases_raw is not None
+                    else []
                 )
                 artifact = self._storage.create_artifact(
                     caller,
@@ -300,7 +326,7 @@ class _StoreRequestHandler(BaseHTTPRequestHandler):
                     content_type=ctype,
                     filename=filename,
                     meta=meta,
-                    aliases=_parse_aliases_payload(aliases_raw),
+                    aliases=aliases,
                 )
                 self._send_json(HTTPStatus.CREATED, artifact.to_dict())
                 return
@@ -315,13 +341,20 @@ class _StoreRequestHandler(BaseHTTPRequestHandler):
             if len(segs) == 3 and segs[:2] == ["v1", "artifacts"]:
                 aid = segs[2]
                 length = self._require_content_length()
-                filename = self.headers.get("X-Artifact-Filename")
+                filename = _decode_filename_header(
+                    self.headers.get("X-Artifact-Filename")
+                )
                 ctype = self.headers.get("X-Artifact-Content-Type")
                 meta = _decode_json_header(
                     self.headers.get("X-Artifact-Meta"), "X-Artifact-Meta"
                 )
                 aliases_raw = _decode_json_header(
                     self.headers.get("X-Artifact-Aliases"), "X-Artifact-Aliases"
+                )
+                aliases = (
+                    _parse_aliases_payload(aliases_raw, caller)
+                    if aliases_raw is not None
+                    else []
                 )
                 artifact = self._storage.update_artifact(
                     caller,
@@ -331,7 +364,7 @@ class _StoreRequestHandler(BaseHTTPRequestHandler):
                     content_type=ctype,
                     filename=filename,
                     meta=meta,
-                    aliases=_parse_aliases_payload(aliases_raw),
+                    aliases=aliases,
                 )
                 self._send_json(HTTPStatus.OK, artifact.to_dict())
                 return
@@ -344,7 +377,7 @@ class _StoreRequestHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 if not isinstance(body, dict) or "aliases" not in body:
                     raise StoreConfigError("body must be {'aliases': [...]}")
-                aliases = _parse_aliases_payload(body["aliases"])
+                aliases = _parse_aliases_payload(body["aliases"], caller)
                 artifact = self._db.bind_aliases(aid, caller.principal, aliases)
                 self._send_json(HTTPStatus.OK, artifact.to_dict())
                 return

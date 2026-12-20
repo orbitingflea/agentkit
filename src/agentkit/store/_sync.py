@@ -156,9 +156,19 @@ def _open_t3_snapshot(
             yield db, _t3_tables_for_db(db)
 
 
-def _t3_content_hash(thread_id: str, tables: dict[str, list[dict[str, Any]]]) -> str:
+def _t3_content_hash(
+    thread_id: str,
+    tables: dict[str, list[dict[str, Any]]],
+    extra_aliases: Sequence[tuple[AliasNamespace, str]] = (),
+) -> str:
     return hashlib.sha256(
-        _encode_json_bytes({"thread_id": thread_id, "tables": tables})
+        _encode_json_bytes(
+            {
+                "thread_id": thread_id,
+                "tables": tables,
+                "extra_aliases": [list(pair) for pair in extra_aliases],
+            }
+        )
     ).hexdigest()
 
 
@@ -239,11 +249,13 @@ def _pack_jsonl_bytes(
     h8 = header_hash8_bytes(raw)
     aliases: list[tuple[AliasNamespace, str]] = [("file_hash8", h8), *extra_aliases]
     sid: str | None = None
-    for part in reversed(resolved.parts):
-        match = _UUID_RE.search(part)
-        if match:
-            sid = match.group(1)
-            break
+    stem_match = _UUID_RE.search(resolved.stem)
+    if stem_match:
+        sid = stem_match.group(1)
+    elif provider == "antigravity" and len(resolved.parents) >= 3:
+        dir_match = _UUID_RE.fullmatch(resolved.parents[2].name)
+        if dir_match:
+            sid = dir_match.group(1)
     provider_ns = _DRIVER_TO_NAMESPACE.get(provider or "")
     if provider_ns is not None and sid:
         aliases.append((provider_ns, sid))
@@ -331,7 +343,8 @@ def _sync_entry(
     content_hash: str,
     build_packed: Callable[[], PackedSession],
 ) -> str:
-    prev = ledger.get(local_key)
+    scoped_key = f"{client.scope_key}|{local_key}"
+    prev = ledger.get(scoped_key)
     if prev is not None and prev.get("sha256") == content_hash:
         return "unchanged"
     packed = build_packed()
@@ -345,7 +358,7 @@ def _sync_entry(
         aliases=packed.aliases,
         artifact_id=prev_id,
     )
-    ledger.set(local_key, artifact_id=resp["id"], sha256=content_hash)
+    ledger.set(scoped_key, artifact_id=resp["id"], sha256=content_hash)
     return "updated" if prev_id else "uploaded"
 
 
@@ -382,7 +395,7 @@ def sync_local_sessions(
                         client,
                         ledger,
                         f"t3:{tid}",
-                        _t3_content_hash(tid, tables),
+                        _t3_content_hash(tid, tables, extra),
                         partial(
                             _build_t3_packed,
                             tid,

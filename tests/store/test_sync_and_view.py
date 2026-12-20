@@ -290,6 +290,7 @@ def test_sync_resolve_view_excerpt_and_cli_roundtrip(
         out_file = tmp_path / "downloaded.txt"
         assert agentkit_main(["store", "get", blob_id, "-o", str(out_file)]) == 0
         assert out_file.read_text(encoding="utf-8") == "arbitrary artifact payload"
+        assert (out_file.stat().st_mode & 0o777) == 0o600
 
         (home / ".agentkit" / "config.json").write_text(
             json.dumps({"modules": {"store": False}}), encoding="utf-8"

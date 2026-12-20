@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -65,6 +66,14 @@ def _validate_base_url(raw: str) -> str:
         or any(ch.isspace() or ord(ch) < 0x20 for ch in cleaned)
     ):
         raise StoreConfigError(f"invalid store URL: {raw!r}")
+    if parsed.scheme == "http" and parsed.hostname not in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
+        raise StoreConfigError(
+            f"store URL must use https for non-loopback hosts: {raw!r}"
+        )
     return cleaned
 
 
@@ -183,6 +192,11 @@ class StoreClient:
     def __init__(self, config: StoreClientConfig) -> None:
         self._config = config
 
+    @property
+    def scope_key(self) -> str:
+        digest = hashlib.sha256(self._config.token.encode("utf-8")).hexdigest()[:12]
+        return f"{self._config.url}|{digest}"
+
     def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self._config.token}"}
         if extra:
@@ -249,7 +263,7 @@ class StoreClient:
     ) -> dict[str, Any]:
         headers: dict[str, str] = {"X-Artifact-Kind": kind}
         if filename:
-            headers["X-Artifact-Filename"] = filename
+            headers["X-Artifact-Filename"] = _encode_header_json(filename)
         if content_type:
             headers["X-Artifact-Content-Type"] = content_type
         if meta is not None:

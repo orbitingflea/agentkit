@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.store._errors import (
+    StoreConfigError,
     StoreConflictError,
     StoreForbiddenError,
     StoreNotFoundError,
@@ -64,7 +65,6 @@ CREATE TABLE IF NOT EXISTS artifact_aliases (
     namespace TEXT NOT NULL,
     external_id TEXT NOT NULL,
     artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-    owner TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (namespace, external_id, artifact_id)
 );
@@ -127,7 +127,6 @@ class StoreDB:
             namespace=row["namespace"],
             external_id=row["external_id"],
             artifact_id=row["artifact_id"],
-            owner=row["owner"],
             created_at=row["created_at"],
         )
 
@@ -135,7 +134,7 @@ class StoreDB:
         self, conn: sqlite3.Connection, artifact_id: str
     ) -> tuple[ArtifactAlias, ...]:
         rows = conn.execute(
-            "SELECT namespace, external_id, artifact_id, owner, created_at "
+            "SELECT namespace, external_id, artifact_id, created_at "
             "FROM artifact_aliases WHERE artifact_id = ? "
             "ORDER BY namespace ASC, external_id ASC",
             (artifact_id,),
@@ -174,25 +173,15 @@ class StoreDB:
         self,
         conn: sqlite3.Connection,
         artifact_id: str,
-        owner: str,
         aliases: Sequence[tuple[AliasNamespace, str]],
         now: str,
     ) -> None:
         for ns, ext in aliases:
-            conflict = conn.execute(
-                "SELECT owner FROM artifact_aliases "
-                "WHERE namespace = ? AND external_id = ? AND owner != ? LIMIT 1",
-                (ns, ext, owner),
-            ).fetchone()
-            if conflict is not None:
-                raise StoreConflictError(
-                    f"alias {ns}:{ext} is already owned by another principal"
-                )
             conn.execute(
                 "INSERT OR IGNORE INTO artifact_aliases "
-                "(namespace, external_id, artifact_id, owner, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (ns, ext, artifact_id, owner, now),
+                "(namespace, external_id, artifact_id, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (ns, ext, artifact_id, now),
             )
 
     def create_artifact(
@@ -242,7 +231,7 @@ class StoreDB:
                         now,
                     ),
                 )
-                self._bind_aliases_tx(conn, aid, aowner, clean_aliases, now)
+                self._bind_aliases_tx(conn, aid, clean_aliases, now)
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -253,7 +242,6 @@ class StoreDB:
         self,
         *,
         artifact_id: str,
-        owner: str,
         expected_version: int,
         size_bytes: int,
         sha256: str,
@@ -264,7 +252,6 @@ class StoreDB:
         aliases: Sequence[tuple[str, str]] = (),
     ) -> tuple[Artifact, str | None]:
         aid = validate_artifact_id(artifact_id)
-        aowner = validate_principal(owner)
         clean_aliases = validate_aliases(aliases)
         now = utc_now_iso()
         with self._connect() as conn:
@@ -291,9 +278,11 @@ class StoreDB:
                 )
                 if meta is not None:
                     merged_meta = json.loads(existing["meta_json"])
-                    merged_meta.update(validate_meta(meta))
+                    if not isinstance(meta, Mapping):
+                        raise StoreConfigError("meta must be a JSON object")
+                    merged_meta.update(meta)
                     new_meta_json = json.dumps(
-                        merged_meta, ensure_ascii=False, sort_keys=True
+                        validate_meta(merged_meta), ensure_ascii=False, sort_keys=True
                     )
                 else:
                     new_meta_json = existing["meta_json"]
@@ -316,7 +305,7 @@ class StoreDB:
                         aid,
                     ),
                 )
-                self._bind_aliases_tx(conn, aid, aowner, clean_aliases, now)
+                self._bind_aliases_tx(conn, aid, clean_aliases, now)
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -343,7 +332,7 @@ class StoreDB:
                     raise StoreNotFoundError(f"artifact not found: {aid}")
                 if existing["owner"] != aowner:
                     raise StoreForbiddenError(f"caller does not own artifact {aid}")
-                self._bind_aliases_tx(conn, aid, aowner, clean_aliases, now)
+                self._bind_aliases_tx(conn, aid, clean_aliases, now)
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -435,19 +424,15 @@ class StoreDB:
         if ARTIFACT_ID_RE.match(target):
             found = self.get_artifact(target)
             return (found,) if found is not None else ()
-        owner_filter = None if caller.role == "trusted" else caller.principal
-        return self.resolve_alias(
-            target,
-            namespace=namespace,
-            owner_filter=owner_filter,
-        )
+        if caller.role != "trusted":
+            return ()
+        return self.resolve_alias(target, namespace=namespace)
 
     def resolve_alias(
         self,
         external_id: str,
         *,
         namespace: str | None = None,
-        owner_filter: str | None = None,
     ) -> tuple[Artifact, ...]:
         ext = validate_external_id(external_id)
         ns = validate_namespace(namespace) if namespace is not None else None
@@ -456,9 +441,6 @@ class StoreDB:
         if ns is not None:
             clauses.append("al.namespace = ?")
             params.append(ns)
-        if owner_filter is not None:
-            clauses.append("a.owner = ?")
-            params.append(validate_principal(owner_filter))
         sql = (
             "SELECT DISTINCT a.* FROM artifacts a "
             "JOIN artifact_aliases al ON al.artifact_id = a.id "

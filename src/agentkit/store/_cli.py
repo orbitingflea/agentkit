@@ -100,7 +100,7 @@ def _cmd_get(args: argparse.Namespace) -> int:
     client = _client_from_args(args)
     data, _headers = client.get_bytes(args.id)
     if args.output:
-        atomic_write_bytes(Path(args.output).expanduser(), data, mode=0o644)
+        atomic_write_bytes(Path(args.output).expanduser(), data)
     else:
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()

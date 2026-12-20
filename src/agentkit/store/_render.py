@@ -19,8 +19,13 @@ from agentkit.agent._view_types import (
     validate_session_view_kind,
 )
 from agentkit.store._db import StoreDB
-from agentkit.store._errors import StoreConfigError, StoreError, StoreNotFoundError
-from agentkit.store._models import Artifact, TokenRecord
+from agentkit.store._errors import (
+    StoreConfigError,
+    StoreError,
+    StoreLimitError,
+    StoreNotFoundError,
+)
+from agentkit.store._models import DEFAULT_MAX_VIEW_BYTES, Artifact, TokenRecord
 from agentkit.store._storage import BlobStorage
 
 
@@ -71,6 +76,12 @@ def decode_artifact_view(
         view_kind = validate_session_view_kind(view)
     except ConfigError as exc:
         raise StoreConfigError(str(exc)) from exc
+    if limit is not None and limit <= 0:
+        raise StoreConfigError("limit must be a positive integer")
+    if artifact.size_bytes > DEFAULT_MAX_VIEW_BYTES:
+        raise StoreLimitError(
+            f"transcript {artifact.id} exceeds view size limit ({DEFAULT_MAX_VIEW_BYTES} bytes)"
+        )
     raw = storage.read_bytes(artifact)
     fmt = artifact.meta.get("format")
     if fmt == "t3thread1":

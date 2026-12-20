@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import os
+import secrets
 import stat
 import tempfile
 import threading
@@ -64,11 +65,16 @@ def _open_regular_readonly(path: Path) -> BinaryIO:
         raise
 
 
-def _object_relpath(artifact_id: str, version: int, suffix: str) -> str:
+def _cache_relpath(artifact_id: str) -> str:
+    aid = validate_artifact_id(artifact_id)
+    return f"objects/{aid[4:6]}/{aid}/{secrets.token_hex(16)}.bin"
+
+
+def _cold_relpath(artifact_id: str, version: int) -> str:
     aid = validate_artifact_id(artifact_id)
     if type(version) is not int or version < 1:
         raise StoreError(f"invalid version: {version!r}")
-    return f"objects/{aid[4:6]}/{aid}/v{version}.{suffix}"
+    return f"objects/{aid[4:6]}/{aid}/v{version}.gz"
 
 
 class BlobStorage:
@@ -144,10 +150,10 @@ class BlobStorage:
             tmp_path.unlink(missing_ok=True)
             raise
 
-    def commit_staged(self, tmp_path: Path, artifact_id: str, version: int) -> str:
+    def commit_staged(self, tmp_path: Path, artifact_id: str) -> str:
         """Atomically move a staged file into the cache and return its relative path."""
         try:
-            rel = _object_relpath(artifact_id, version, "bin")
+            rel = _cache_relpath(artifact_id)
             dest = self._cache_dir / rel
             _ensure_private_dir(dest.parent)
             os.replace(tmp_path, dest)
@@ -181,7 +187,7 @@ class BlobStorage:
             stream, content_length=content_length
         )
         aid = mint_artifact_id()
-        cache_rel = self.commit_staged(tmp_path, aid, 1)
+        cache_rel = self.commit_staged(tmp_path, aid)
         try:
             return self._db.create_artifact(
                 artifact_id=aid,
@@ -220,11 +226,10 @@ class BlobStorage:
         tmp_path, size_bytes, digest = self.stage_stream(
             stream, content_length=content_length
         )
-        cache_rel = self.commit_staged(tmp_path, artifact_id, existing.version + 1)
+        cache_rel = self.commit_staged(tmp_path, artifact_id)
         try:
             updated, old_cache = self._db.update_artifact(
                 artifact_id=artifact_id,
-                owner=caller.principal,
                 expected_version=existing.version,
                 size_bytes=size_bytes,
                 sha256=digest,
@@ -241,7 +246,7 @@ class BlobStorage:
             self.remove_cache_rel(cache_rel)
             raise
 
-    def _restore_from_cold(self, artifact: Artifact) -> Path:
+    def _restore_from_cold(self, artifact: Artifact) -> BinaryIO:
         if self.cold_dir is None or not artifact.cold_key:
             raise StoreError(
                 f"artifact payload unavailable in cache or cold store: {artifact.id}"
@@ -275,28 +280,25 @@ class BlobStorage:
                 os.fsync(out.fileno())
             if total != artifact.size_bytes or hasher.hexdigest() != artifact.sha256:
                 raise StoreError(f"cold archive integrity mismatch for {artifact.id}")
-            rel = self.commit_staged(tmp_path, artifact.id, artifact.version)
+            rel = self.commit_staged(tmp_path, artifact.id)
             self._db.mark_restored(artifact.id, artifact.version, rel)
-            return self._cache_dir / rel
+            return _open_regular_readonly(self._cache_dir / rel)
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
 
     def open_payload(self, artifact: Artifact) -> BinaryIO:
         """Open a read-only handle to the payload, restoring from cold storage on miss."""
-        path: Path | None = None
         if artifact.cache_path:
             local = self._cache_dir / artifact.cache_path
             try:
                 st = os.lstat(local)
                 if stat.S_ISREG(st.st_mode) and st.st_size == artifact.size_bytes:
                     self._db.touch_accessed(artifact.id)
-                    path = local
+                    return _open_regular_readonly(local)
             except OSError:
                 pass
-        if path is None:
-            path = self._restore_from_cold(artifact)
-        return _open_regular_readonly(path)
+        return self._restore_from_cold(artifact)
 
     def read_bytes(self, artifact: Artifact) -> bytes:
         """Read full payload bytes for an artifact from cache or cold read-through."""
@@ -338,20 +340,19 @@ class BlobStorage:
     def _archive_one(self, cold_dir: Path, artifact: Artifact) -> bool:
         assert artifact.cache_path is not None
         local = self._cache_dir / artifact.cache_path
-        cold_key = _object_relpath(artifact.id, artifact.version, "gz")
+        cold_key = _cold_relpath(artifact.id, artifact.version)
         dest = cold_dir / cold_key
         _ensure_private_dir(dest.parent)
-        if not dest.exists():
-            tmp_path, size, digest = self._write_gzip_tmp(cold_dir, local, "cold-")
-            try:
-                if size != artifact.size_bytes or digest != artifact.sha256:
-                    raise StoreError(
-                        f"cache integrity mismatch while archiving {artifact.id}"
-                    )
-                os.replace(tmp_path, dest)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
+        tmp_path, size, digest = self._write_gzip_tmp(cold_dir, local, "cold-")
+        try:
+            if size != artifact.size_bytes or digest != artifact.sha256:
+                raise StoreError(
+                    f"cache integrity mismatch while archiving {artifact.id}"
+                )
+            os.replace(tmp_path, dest)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return self._db.mark_archived(artifact.id, artifact.version, cold_key)
 
     def _backup_catalog(self, cold_dir: Path) -> None:

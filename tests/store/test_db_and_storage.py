@@ -51,6 +51,9 @@ def test_token_lifecycle_never_persists_plaintext(tmp_path: Path) -> None:
 
 def test_alias_ownership_and_resolution(tmp_path: Path) -> None:
     db = StoreDB(tmp_path / "catalog.sqlite")
+    _, host_rec = db.tokens.mint_token("host", "trusted")
+    _, sbx_rec = db.tokens.mint_token("sandbox-a", "sandbox")
+
     aid_a = mint_artifact_id()
     art_a = db.create_artifact(
         artifact_id=aid_a,
@@ -66,32 +69,15 @@ def test_alias_ownership_and_resolution(tmp_path: Path) -> None:
     )
     assert len(art_a.aliases) == 3
 
-    aid_b = mint_artifact_id()
-    db.create_artifact(
-        artifact_id=aid_b,
-        kind="transcript",
-        owner="sandbox-a",
-        content_type="application/json",
-        filename="t2.t3thread1.json",
-        size_bytes=10,
-        sha256="b" * 64,
-        meta={"format": "t3thread1"},
-        cache_path=f"objects/{aid_b[4:6]}/{aid_b}/v1.bin",
-        aliases=[("t3", "tid-2")],
-    )
-
-    with pytest.raises(StoreConflictError):
-        db.bind_aliases(aid_b, "sandbox-a", [("t3", "tid-1")])
-
     with pytest.raises(StoreForbiddenError):
         db.bind_aliases(aid_a, "sandbox-a", [("chat", "hijack")])
 
-    assert [a.id for a in db.resolve_alias("chat-1")] == [aid_a]
-    assert [a.id for a in db.resolve_alias("native-1", namespace="codex")] == [aid_a]
-    assert db.resolve_alias("tid-1", owner_filter="sandbox-a") == ()
-    assert [a.id for a in db.resolve_alias("tid-2", owner_filter="sandbox-a")] == [
-        aid_b
-    ]
+    assert [a.id for a in db.resolve_target(host_rec, "chat-1")] == [aid_a]
+    assert [
+        a.id for a in db.resolve_target(host_rec, "native-1", namespace="codex")
+    ] == [aid_a]
+    assert [a.id for a in db.resolve_target(sbx_rec, aid_a)] == [aid_a]
+    assert db.resolve_target(sbx_rec, "tid-1") == ()
 
 
 def test_hot_cold_rotation_lru_eviction_and_read_through(tmp_path: Path) -> None:
@@ -107,7 +93,7 @@ def test_hot_cold_rotation_lru_eviction_and_read_through(tmp_path: Path) -> None
 
     aid1 = mint_artifact_id()
     tmp1, sz1, sha1 = storage.stage_stream(io.BytesIO(p1), content_length=len(p1))
-    rel1 = storage.commit_staged(tmp1, aid1, 1)
+    rel1 = storage.commit_staged(tmp1, aid1)
     art1 = db.create_artifact(
         artifact_id=aid1,
         kind="blob",
@@ -122,7 +108,7 @@ def test_hot_cold_rotation_lru_eviction_and_read_through(tmp_path: Path) -> None
 
     aid2 = mint_artifact_id()
     tmp2, sz2, sha2 = storage.stage_stream(io.BytesIO(p2), content_length=len(p2))
-    rel2 = storage.commit_staged(tmp2, aid2, 1)
+    rel2 = storage.commit_staged(tmp2, aid2)
     art2 = db.create_artifact(
         artifact_id=aid2,
         kind="blob",
@@ -198,7 +184,7 @@ def test_storage_limits_and_cold_tamper_detection(tmp_path: Path) -> None:
     tmp, sz, sha = storage.stage_stream(
         io.BytesIO(payload), content_length=len(payload)
     )
-    rel = storage.commit_staged(tmp, aid, 1)
+    rel = storage.commit_staged(tmp, aid)
     db.create_artifact(
         artifact_id=aid,
         kind="blob",

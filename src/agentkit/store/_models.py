@@ -41,6 +41,7 @@ CONTENT_TYPE_RE = re.compile(
 
 DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 DEFAULT_CACHE_MAX_BYTES = 5 * 1024 * 1024 * 1024
+DEFAULT_MAX_VIEW_BYTES = 32 * 1024 * 1024
 DEFAULT_ROTATE_INTERVAL_SECONDS = 300.0
 
 
@@ -187,7 +188,6 @@ class ArtifactAlias:
     namespace: AliasNamespace
     external_id: str
     artifact_id: str
-    owner: str
     created_at: str
 
 

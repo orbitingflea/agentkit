@@ -6,7 +6,7 @@
 
 - **Gateway and full catalog**: `agentkit store serve` maintains one SQLite catalog of artifact metadata, external session aliases (`t3`, `claude`, `codex`, `antigravity`, `chat`, `file_hash8`), and hashed principal tokens.
 - **Hot cache with cold rotation**: uploads land in a bounded local cache and rotate to a compressed append-only cold archive directory (such as a mounted cloud drive). Reads hit the hot cache first and restore transparently from cold storage on cache miss.
-- **Two access roles**: `trusted` principals can read by artifact ID or resolve any external session alias; `sandbox` principals can write only their own artifacts, read any artifact by its 128-bit random `art_<32hex>` ID, and cannot enumerate other principals' records.
+- **Two access roles**: `trusted` principals can bind and resolve external session aliases (`t3`, `claude`, `codex`, `antigravity`, `chat`, `file_hash8`); `sandbox` principals can write only their own artifacts and read any artifact by its 128-bit random `art_<32hex>` ID without binding or enumerating external aliases.
 
 ## Configuration
 

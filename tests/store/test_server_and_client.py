@@ -17,7 +17,6 @@ from agentkit.store._db import StoreDB
 from agentkit.store._errors import (
     StoreAuthError,
     StoreConfigError,
-    StoreConflictError,
     StoreForbiddenError,
     StoreLimitError,
 )
@@ -72,15 +71,18 @@ def test_auth_isolation_cross_sandbox_read_and_revocation(tmp_path: Path) -> Non
             urllib.request.urlopen(f"{url}/v1/resolve?id=anything")
         assert exc_info.value.code == 401
 
+        with pytest.raises(StoreForbiddenError):
+            c_a.put_bytes(b"squat", aliases=[("t3", "host-thread")])
+
         created = c_a.put_bytes(
             b"sandbox-a-secret-report-" * 4,
-            filename="report.txt",
+            filename="报告.txt",
             content_type="text/html",
-            aliases=[("t3", "sb-a-thread")],
         )
         aid = created["id"]
         assert aid.startswith("art_")
         assert created["owner"] == "sandbox-a"
+        assert created["filename"] == "报告.txt"
         assert created["version"] == 1
 
         data, headers = c_b.get_bytes(aid)
@@ -96,12 +98,14 @@ def test_auth_isolation_cross_sandbox_read_and_revocation(tmp_path: Path) -> Non
         with pytest.raises(StoreForbiddenError):
             c_b.bind_aliases(aid, [("chat", "hijack")])
 
-        assert c_b.resolve("sb-a-thread") == []
-        assert [m["id"] for m in c_a.resolve("sb-a-thread")] == [aid]
-        assert [m["id"] for m in c_host.resolve("sb-a-thread")] == [aid]
-
-        with pytest.raises(StoreConflictError):
-            c_b.put_bytes(b"other", aliases=[("t3", "sb-a-thread")])
+        host_art = c_host.put_bytes(
+            b"host-thread-body",
+            aliases=[("t3", "host-thread")],
+        )
+        assert [m["id"] for m in c_host.resolve("host-thread")] == [host_art["id"]]
+        assert c_a.resolve("host-thread") == []
+        assert c_b.resolve("host-thread") == []
+        assert [m["id"] for m in c_b.resolve(aid)] == [aid]
 
         updated = c_a.put_bytes(b"v2-payload-" * 8, artifact_id=aid)
         assert updated["version"] == 2
@@ -146,6 +150,14 @@ def test_config_resolution_and_symlink_rejection(tmp_path: Path) -> None:
         resolve_client_config(
             url="https://store.example.test",
             token_file=link,
+            env={},
+            config_path=tmp_path / "missing.json",
+        )
+
+    with pytest.raises(StoreConfigError, match="https"):
+        resolve_client_config(
+            url="http://store.example.test",
+            token_file=token_file,
             env={},
             config_path=tmp_path / "missing.json",
         )
