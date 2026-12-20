@@ -389,6 +389,10 @@ def _read_regular_file_bytes(path: Path) -> bytes:
         os.close(fd)
 
 
+def _read_archive_match_bytes(match: ArchiveMatch) -> bytes:
+    return match.read() if match.read else _read_regular_file_bytes(match.path)
+
+
 def _read_file_session_view(
     file: Path | ArchiveMatch,
     *,
@@ -399,7 +403,7 @@ def _read_file_session_view(
     limit: int | None,
 ) -> SessionView:
     match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
-    data = match.read() if match.read else _read_regular_file_bytes(match.path)
+    data = _read_archive_match_bytes(match)
     decoded, provider, total_lines = decode_transcript_bytes_with_meta(
         data,
         start_line=start_line,

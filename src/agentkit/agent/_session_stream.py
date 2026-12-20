@@ -96,6 +96,9 @@ def resolve_session_source_excerpt(
             ref.line_start,
             ref.line_end,
             transcript_roots=transcript_roots,
+            session_id=ref.session_id,
+            archive_dir=archive_dir,
+            archive_index=archive_index,
         )
 
     if ref.kind == "t3":

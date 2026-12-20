@@ -115,7 +115,24 @@ _COMPACTOR_SCHEMA: dict[str, _Validator] = {
 
 def default_transcript_roots() -> tuple[Path, ...]:
     """Return expanded default transcript root directories."""
-    return tuple(Path(p).expanduser() for p in _t.DEFAULT_TRANSCRIPT_ROOTS)
+    roots = [Path(p).expanduser() for p in _t.DEFAULT_TRANSCRIPT_ROOTS]
+    containers = Path.home() / ".agent-containers"
+    if containers.is_dir():
+        rel_subdirs = tuple(p.removeprefix("~/.") for p in _t.DEFAULT_TRANSCRIPT_ROOTS)
+        try:
+            with os.scandir(containers) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            base = Path(entry.path)
+            for rel in rel_subdirs:
+                sub = base / rel
+                if sub.is_dir() and not sub.is_symlink():
+                    roots.append(sub)
+    return tuple(roots)
 
 
 def default_host_config_path() -> Path:

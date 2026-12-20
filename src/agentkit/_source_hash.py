@@ -177,6 +177,20 @@ def parse_source_locator(raw: str) -> SourceRef:
     )
 
 
+def slice_bytes_lines(
+    data: bytes, line_start: int | None, line_end: int | None
+) -> str | None:
+    """Decode UTF-8 bytes and slice 1-based inclusive lines."""
+    text = data.decode("utf-8", errors="replace")
+    if line_start is None:
+        return text
+    lines = text.splitlines()
+    end = line_end if line_end is not None else line_start
+    if line_start < 1 or end < line_start or end > len(lines):
+        return None
+    return "\n".join(lines[line_start - 1 : end])
+
+
 def slice_regular_file_lines(
     path: Path, line_start: int | None, line_end: int | None
 ) -> str | None:
@@ -198,14 +212,7 @@ def slice_regular_file_lines(
             raw = fh.read()
     except OSError:
         return None
-    text = raw.decode("utf-8", errors="replace")
-    if line_start is None:
-        return text
-    lines = text.splitlines()
-    end = line_end if line_end is not None else line_start
-    if line_start < 1 or end < line_start or end > len(lines):
-        return None
-    return "\n".join(lines[line_start - 1 : end])
+    return slice_bytes_lines(raw, line_start, line_end)
 
 
 def header_hash8_bytes(data: bytes) -> str:

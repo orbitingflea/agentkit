@@ -42,7 +42,12 @@ DEFAULT_DRAWER_SOFT_MAX: int = 100
 DEFAULT_PATROL_INTERVAL_HOURS: float = 4.0
 DEFAULT_MIN_GAP_MINUTES: float = 10.0
 DEFAULT_NUDGE_LAUNCHES: tuple[str, ...] = ("interactive-cli", "acp", "t3-thread")
-DEFAULT_TRANSCRIPT_ROOTS: tuple[str, ...] = ("~/.claude/projects", "~/.codex/sessions")
+DEFAULT_TRANSCRIPT_ROOTS: tuple[str, ...] = (
+    "~/.claude/projects",
+    "~/.codex/sessions",
+    "~/.gemini/antigravity-cli/brain",
+    "~/.gemini/antigravity/brain",
+)
 
 ORGANIZER_ENV_VAR: str = "AGENTKIT_MEMORY_ORGANIZER"
 _BuiltInRunner: TypeAlias = Literal["claude", "codex", "agy"]

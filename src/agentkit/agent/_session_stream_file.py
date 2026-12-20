@@ -14,6 +14,7 @@ from agentkit._source_hash import (
     file_header_hash8,
     full_excerpt_sha256,
     header_hash8_bytes,
+    slice_bytes_lines,
     slice_regular_file_lines,
 )
 from agentkit.agent._errors import ConfigError, SessionViewError
@@ -27,6 +28,11 @@ from agentkit.agent._session_stream_types import (
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
+)
+from agentkit.agent._view import _read_archive_match_bytes
+from agentkit.agent._view_archive import (
+    resolve_archive_config,
+    resolve_archived_for_session_id,
 )
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
@@ -267,10 +273,36 @@ def _resolve_file_source_excerpt(
     line_end: int,
     *,
     transcript_roots: Sequence[Path] = (),
+    session_id: str | None = None,
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
     candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
     if not candidates:
-        return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        if not session_id:
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        try:
+            cfg = resolve_archive_config(
+                archive_dir=archive_dir, archive_index=archive_index
+            )
+            match = resolve_archived_for_session_id(session_id, cfg)
+            if match is None:
+                return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+            data = _read_archive_match_bytes(match)
+        except (ConfigError, SessionViewError):
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        if header_hash8_bytes(data) != file_hash8:
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        sliced = slice_bytes_lines(data, line_start, line_end)
+        if sliced is None:
+            return ResolvedSessionExcerpt(
+                found=False, reason="line_range_out_of_bounds"
+            )
+        return ResolvedSessionExcerpt(
+            found=True,
+            excerpt=sliced,
+            resolved_path=f"archive:{match.path}",
+        )
     excerpts = [
         (cand, sliced, full_excerpt_sha256(sliced))
         for cand in candidates
