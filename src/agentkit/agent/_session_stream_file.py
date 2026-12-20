@@ -34,6 +34,7 @@ from agentkit.agent._view_archive import (
     resolve_archive_config,
     resolve_archived_for_session_id,
 )
+from agentkit.agent._view_archive_config import provider_path
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_work import estimate_event_work_tokens
@@ -277,7 +278,12 @@ def _resolve_file_source_excerpt(
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
-    candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+    candidates = [
+        cand
+        for cand in find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+        if provider_path(cand.parts)[0] != "antigravity"
+        or cand.name == "transcript_full.jsonl"
+    ]
     if not candidates:
         if not session_id:
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")

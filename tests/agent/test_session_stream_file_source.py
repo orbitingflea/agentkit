@@ -108,3 +108,32 @@ def test_session_source_archive_fallback_direct_pack1_and_guards(
     assert pack_ok.found is True
     assert pack_ok.excerpt == excerpt
     assert pack_ok.resolved_path == f"archive:{origin}"
+
+
+def test_antigravity_compact_and_chunk_copies_do_not_cause_ambiguity(
+    tmp_path: Path,
+) -> None:
+    brain = tmp_path / ".gemini" / "antigravity-cli" / "brain"
+    logs = brain / _UID / ".system_generated" / "logs"
+    chunks = logs / "chunks" / "transcript"
+    chunks.mkdir(parents=True)
+    header = '{"type":"USER_INPUT","step_index":0,"content":"same header"}\n'
+    full_line2 = '{"type":"PLANNER_RESPONSE","step_index":1,"content":"full reply"}'
+    compact_line2 = '{"type":"PLANNER_RESPONSE","step_index":1,"content":"compact"}'
+    full_path = logs / "transcript_full.jsonl"
+    full_path.write_text(header + full_line2 + "\n", encoding="utf-8")
+    (logs / "transcript.jsonl").write_text(
+        header + compact_line2 + "\n", encoding="utf-8"
+    )
+    (chunks / "00000000.jsonl").write_text(
+        header + compact_line2 + "\n", encoding="utf-8"
+    )
+
+    h8 = header_hash8_bytes(header.encode("utf-8"))
+    ref = parse_source_locator(
+        format_file_source_locator(h8, 2, 2, full_line2, session_id=_UID)
+    )
+    res = resolve_session_source_excerpt(ref, transcript_roots=(brain,))
+    assert res.found is True
+    assert res.excerpt == full_line2
+    assert res.resolved_path == str(full_path)

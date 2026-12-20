@@ -117,21 +117,24 @@ def default_transcript_roots() -> tuple[Path, ...]:
     """Return expanded default transcript root directories."""
     roots = [Path(p).expanduser() for p in _t.DEFAULT_TRANSCRIPT_ROOTS]
     containers = Path.home() / ".agent-containers"
-    if containers.is_dir():
-        rel_subdirs = tuple(p.removeprefix("~/.") for p in _t.DEFAULT_TRANSCRIPT_ROOTS)
+    try:
+        with os.scandir(containers) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return tuple(roots)
+    rel_subdirs = tuple(p.removeprefix("~/.") for p in _t.DEFAULT_TRANSCRIPT_ROOTS)
+    for entry in entries:
         try:
-            with os.scandir(containers) as it:
-                entries = sorted(it, key=lambda e: e.name)
-        except OSError:
-            entries = []
-        for entry in entries:
             if not entry.is_dir(follow_symlinks=False):
                 continue
             base = Path(entry.path)
+            real_base = Path(os.path.realpath(base))
             for rel in rel_subdirs:
                 sub = base / rel
-                if sub.is_dir() and not sub.is_symlink():
+                if sub.is_dir() and Path(os.path.realpath(sub)) == real_base / rel:
                     roots.append(sub)
+        except OSError:
+            continue
     return tuple(roots)
 
 

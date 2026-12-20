@@ -318,6 +318,8 @@ def test_default_transcript_roots_expands_providers_containers_and_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", raising=False)
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX", raising=False)
     from agentkit.memory._config import default_transcript_roots
 
     home_claude = tmp_path / ".claude" / "projects" / "proj-a" / "home-claude.jsonl"
@@ -392,6 +394,9 @@ def test_default_transcript_roots_expands_providers_containers_and_archive(
     sym_c = tmp_path / ".agent-containers" / "c5" / "claude"
     sym_c.mkdir(parents=True)
     (sym_c / "projects").symlink_to(outside)
+    sym_mid = tmp_path / ".agent-containers" / "c6"
+    sym_mid.mkdir(parents=True)
+    (sym_mid / "claude").symlink_to(outside.parent)
 
     samples = [
         ("home-claude", home_claude),
@@ -439,6 +444,7 @@ def test_default_transcript_roots_expands_providers_containers_and_archive(
         not in roots
     )
     assert tmp_path / ".agent-containers" / "c5" / "claude" / "projects" not in roots
+    assert tmp_path / ".agent-containers" / "c6" / "claude" / "projects" not in roots
 
     cfg_path = tmp_path / "host-defaults.toml"
     cfg_path.write_text(f'[paths]\nsynced = "{tmp_path / "s"}"\n', encoding="utf-8")
