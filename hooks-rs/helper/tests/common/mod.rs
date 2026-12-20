@@ -53,6 +53,11 @@ pub fn run_hook(
     cmd.env("XDG_CONFIG_HOME", xdg_cfg)
         .env("XDG_STATE_HOME", xdg_state)
         .env_remove("AGENTKIT_AUTOMATED");
+    if !extra_env.iter().any(|(k, _)| *k == "HOME") {
+        if let Some(parent) = xdg_cfg.parent() {
+            cmd.env("HOME", parent);
+        }
+    }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }

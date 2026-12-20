@@ -1,10 +1,11 @@
 use super::codec::random_hex;
 use super::model::{JsonObject, RunnerPaths};
 use super::paths::{
-    getuid, is_missing_file, is_no_entry, path_basename, path_dirname, path_join, path_relative,
+    getuid, is_no_entry, path_basename, path_dirname, path_join, path_relative,
 };
 use super::text::js_trim;
 use super::time::{epoch_ms, iso_time};
+use agentkit_hook_common::is_missing_file;
 use serde_json::Value;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};

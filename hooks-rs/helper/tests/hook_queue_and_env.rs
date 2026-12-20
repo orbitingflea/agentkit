@@ -399,3 +399,66 @@ helper = "light"
     assert!(!root.join("lock").exists());
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn module_switches_disable_helper_or_bound_module_plugins() {
+    let tmp = make_temp_dir("agentkit-helper-modules");
+    let cfg = tmp.join("cfg");
+    let state = tmp.join("state");
+    fs::create_dir_all(cfg.join("agentkit-helper")).unwrap();
+    fs::create_dir_all(tmp.join(".agentkit")).unwrap();
+    fs::write(
+        cfg.join("agentkit-helper/config.toml"),
+        r#"
+[helper.memory]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 0 }]
+work_tokens = 1
+
+[helper.custom]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 0 }]
+work_tokens = 1
+
+[plugin.mem]
+entry = "agentkit.memory.helper_plugin"
+helper = "memory"
+
+[plugin.local]
+entry = "custom.plugin"
+helper = "custom"
+"#,
+    )
+    .unwrap();
+
+    let ev = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-mod"}"#;
+    let home_str = tmp.display().to_string();
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"helper":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&cfg, &state, ev, &[("HOME", &home_str)]), 0);
+    assert!(!state.join("agentkit-helper").exists());
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"typo":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&cfg, &state, ev, &[("HOME", &home_str)]), 0);
+    assert!(!state.join("agentkit-helper").exists());
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"memory":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&cfg, &state, ev, &[("HOME", &home_str)]), 0);
+    let sess = state.join("agentkit-helper").join(hex_encode("s-mod"));
+    assert!(!sess.join("memory").exists());
+    assert_eq!(fs::read_dir(sess.join("custom/queue")).unwrap().count(), 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agentkit_hook_common::{current_home, load_disabled_modules};
 use serde_json::Value;
 
 pub use io::{atomic_write_bytes, enqueue_bytes, open_regular, try_probe_lock};
@@ -15,49 +16,6 @@ pub use state::{
     clamp_deadline_ts, clamp_past_ts, due, load_state, normalize_json_nonfinite_numbers,
     HelperState,
 };
-
-pub(crate) fn current_home() -> Option<PathBuf> {
-    if let Some(h) = std::env::var_os("HOME") {
-        if !h.is_empty() {
-            return Some(PathBuf::from(h));
-        }
-    }
-    let uid = unsafe { libc::getuid() };
-    let mut buf_len = 1024usize;
-    loop {
-        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
-        let mut buf = vec![0u8; buf_len];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: getpwuid_r is thread-safe and writes into caller-owned pwd/buf.
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                pwd.as_mut_ptr(),
-                buf.as_mut_ptr().cast::<libc::c_char>(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf_len < 65_536 {
-            buf_len *= 2;
-            continue;
-        }
-        if rc != 0 || result.is_null() {
-            return None;
-        }
-        // SAFETY: result is non-null and points to initialized pwd backed by buf.
-        let dir_ptr = unsafe { (*result).pw_dir };
-        if dir_ptr.is_null() {
-            return None;
-        }
-        let cstr = unsafe { std::ffi::CStr::from_ptr(dir_ptr) };
-        if cstr.to_bytes().is_empty() {
-            return None;
-        }
-        use std::os::unix::ffi::OsStrExt;
-        return Some(PathBuf::from(std::ffi::OsStr::from_bytes(cstr.to_bytes())));
-    }
-}
 
 pub fn agentkit_helper_home(env_var: &str, default_rel: &str) -> Option<PathBuf> {
     if let Some(val) = std::env::var_os(env_var) {
@@ -129,6 +87,16 @@ pub fn run_hook_stdin(raw: &str) {
         return;
     };
 
+    let Some(home) = current_home() else {
+        return;
+    };
+    let Ok(disabled) = load_disabled_modules(&home) else {
+        return;
+    };
+    if disabled.contains("helper") {
+        return;
+    }
+
     let Some(cfg_dir) = agentkit_helper_home("XDG_CONFIG_HOME", ".config") else {
         return;
     };
@@ -142,14 +110,27 @@ pub fn run_hook_stdin(raw: &str) {
         Err(_) => return,
     };
 
+    let disabled_prefixes: Vec<String> = disabled
+        .iter()
+        .map(|name| format!("agentkit.{name}."))
+        .collect();
     let mut bound: HashSet<&str> = HashSet::new();
     if let Some(plugins) = conf.get("plugin").and_then(toml::Value::as_table) {
         for plugin_val in plugins.values() {
-            if let Some(helper) = plugin_val
-                .as_table()
-                .and_then(|t| t.get("helper"))
+            let Some(plugin_tbl) = plugin_val.as_table() else {
+                continue;
+            };
+            let entry = plugin_tbl
+                .get("entry")
                 .and_then(toml::Value::as_str)
+                .unwrap_or("");
+            if disabled_prefixes
+                .iter()
+                .any(|prefix| entry.starts_with(prefix))
             {
+                continue;
+            }
+            if let Some(helper) = plugin_tbl.get("helper").and_then(toml::Value::as_str) {
                 bound.insert(helper);
             }
         }

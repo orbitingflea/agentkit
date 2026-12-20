@@ -3,10 +3,6 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 
-pub fn is_missing_file(err: &io::Error) -> bool {
-    matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ENOTDIR))
-}
-
 pub fn is_no_entry(err: &io::Error) -> bool {
     err.raw_os_error() == Some(libc::ENOENT)
 }
@@ -210,44 +206,10 @@ pub fn getuid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-fn passwd_home_dir() -> Option<String> {
-    let uid = unsafe { libc::geteuid() };
-    let mut buf_len = 1024usize;
-    loop {
-        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
-        let mut buf = vec![0u8; buf_len];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                pwd.as_mut_ptr(),
-                buf.as_mut_ptr().cast::<libc::c_char>(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf_len < 1024 * 1024 {
-            buf_len *= 2;
-            continue;
-        }
-        if rc != 0 || result.is_null() {
-            return None;
-        }
-        let pwd = unsafe { pwd.assume_init() };
-        if pwd.pw_dir.is_null() {
-            return None;
-        }
-        let cstr = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
-        let home = String::from_utf8_lossy(cstr.to_bytes()).into_owned();
-        return if home.is_empty() { None } else { Some(home) };
-    }
-}
-
 fn raw_default_home_dir() -> String {
-    match std::env::var("HOME") {
-        Ok(val) if !val.is_empty() => val,
-        _ => passwd_home_dir().unwrap_or_else(|| "/".to_string()),
-    }
+    agentkit_hook_common::current_home()
+        .map(|p| String::from_utf8_lossy(p.as_os_str().as_bytes()).into_owned())
+        .unwrap_or_else(|| "/".to_string())
 }
 
 fn expand_home_prefix(raw: &str) -> String {
