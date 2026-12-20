@@ -120,7 +120,10 @@ class T3Client:
         ws_scheme = "wss" if parts.scheme == "https" else "ws"
         self._ticket_url = cleaned_url + _TICKET_PATH
         self._ws_url = f"{ws_scheme}://{parts.netloc}{parts.path}/ws"
-        self._token = _require_str(token, "token")
+        cleaned_token = _require_str(token, "token")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned_token):
+            raise ValueError("token must not contain control characters")
+        self._token = cleaned_token
         self._timeout = float(timeout)
         self._retry_delays = tuple(float(delay) for delay in retry_delays)
 
