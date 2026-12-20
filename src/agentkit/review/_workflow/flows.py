@@ -239,7 +239,7 @@ def _run_find_vote(
     by_id = {f.id: f for f in numbered}
     grouped: dict[str, list[Finding]] = {f.id: [] for f in numbered}
     dropped_ids: set[str] = set()
-    dedupe_ok = len(numbered) <= 1 or not panel.dedupers
+    dedupe_ok = ok_finders <= 1 or len(numbered) <= 1 or not panel.dedupers
     if not dedupe_ok:
         dp = _dedupe_prompt(ws, numbered)
         for rep in seats.ask_first(
