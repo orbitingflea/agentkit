@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
 import tempfile
+from collections.abc import Generator
 from pathlib import Path
 
 from agentkit.store._types import ClientConfig, StoreError
@@ -15,6 +18,18 @@ from agentkit.store._types import ClientConfig, StoreError
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@contextlib.contextmanager
+def _tokens_lock(tokens_path: Path) -> Generator[None]:
+    tokens_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = tokens_path.with_name(f".{tokens_path.name}.lock")
+    with lock_path.open("a+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _write_private_json(path: Path, payload: object) -> None:
@@ -52,21 +67,23 @@ def _load_tokens(tokens_path: Path) -> dict[str, str]:
 
 def issue_token(tokens_path: Path, name: str) -> str:
     """Generate a new bearer token for name, store its hash, and return the plaintext token."""
-    tokens = _load_tokens(tokens_path)
-    token = secrets.token_urlsafe(32)
-    tokens[name] = _hash_token(token)
-    _write_private_json(tokens_path, {"tokens": tokens})
-    return token
+    with _tokens_lock(tokens_path):
+        tokens = _load_tokens(tokens_path)
+        token = secrets.token_urlsafe(32)
+        tokens[name] = _hash_token(token)
+        _write_private_json(tokens_path, {"tokens": tokens})
+        return token
 
 
 def revoke_token(tokens_path: Path, name: str) -> bool:
     """Remove name from the token file and return whether it existed."""
-    tokens = _load_tokens(tokens_path)
-    if name not in tokens:
-        return False
-    del tokens[name]
-    _write_private_json(tokens_path, {"tokens": tokens})
-    return True
+    with _tokens_lock(tokens_path):
+        tokens = _load_tokens(tokens_path)
+        if name not in tokens:
+            return False
+        del tokens[name]
+        _write_private_json(tokens_path, {"tokens": tokens})
+        return True
 
 
 def list_tokens(tokens_path: Path) -> list[str]:

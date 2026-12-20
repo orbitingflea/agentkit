@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -9,7 +10,6 @@ import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
-from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO, BinaryIO
 
@@ -26,7 +26,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         fp: IO[bytes],
         code: int,
         msg: str,
-        headers: HTTPMessage,
+        headers: http.client.HTTPMessage,
         newurl: str,
     ) -> urllib.request.Request | None:
         return None
@@ -113,7 +113,12 @@ class StoreClient:
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ) as exc:
             raise StoreError(f"store request failed: {exc}") from exc
         if not isinstance(payload, dict):
             raise StoreError("invalid JSON response from store server")
@@ -189,7 +194,7 @@ class StoreClient:
                 return resp.read()
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store download failed: {exc}") from exc
 
     def download_file(self, artifact_id: str, out_path: Path) -> int:
@@ -201,6 +206,12 @@ class StoreClient:
         )
         try:
             with self._opener.open(req, timeout=self._timeout) as resp:
+                raw_length = resp.headers.get("Content-Length")
+                expected = (
+                    int(raw_length)
+                    if raw_length is not None and raw_length.isdigit()
+                    else None
+                )
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 fd, tmp_name = tempfile.mkstemp(
                     prefix=".download-",
@@ -212,6 +223,10 @@ class StoreClient:
                         shutil.copyfileobj(resp, handle, _CHUNK_SIZE)
                         handle.flush()
                         written = handle.tell()
+                    if expected is not None and written != expected:
+                        raise StoreError(
+                            f"incomplete download: expected {expected} bytes, got {written}"
+                        )
                     os.replace(tmp_path, out_path)
                     return written
                 except BaseException:
@@ -219,5 +234,5 @@ class StoreClient:
                     raise
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store download failed: {exc}") from exc

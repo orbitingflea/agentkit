@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -13,7 +15,9 @@ from pathlib import Path
 import pytest
 
 from agentkit.store import (
+    LocalStore,
     StoreClient,
+    StoreError,
     StoreHttpError,
     StoreServer,
     issue_token,
@@ -223,9 +227,12 @@ def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> No
     tokens_path = Path(str(running_server["tokens_path"]))
     cfg_path = tmp_path / "client.json"
 
+    env = {**os.environ, "HOME": str(tmp_path)}
+
     def run_cli(*args: str, code: int = 0) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
             [sys.executable, "-m", "agentkit", "store", *args],
+            env=env,
             text=True,
             capture_output=True,
             check=False,
@@ -287,3 +294,65 @@ def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> No
 
     run_cli("token", "revoke", "sandbox-1", "--tokens", str(tokens_path))
     run_cli("get", artifact_id, "--config", str(cfg_path), code=1)
+
+
+def test_download_file_rejects_truncated_body(tmp_path: Path) -> None:
+    class TruncatedHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"partial")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    httpd = HTTPServer(("127.0.0.1", 0), TruncatedHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    host, port = httpd.server_address[:2]
+    try:
+        dest = tmp_path / "existing.bin"
+        dest.write_bytes(b"original")
+        client = StoreClient(f"http://{host}:{port}", "secret-token")
+        with pytest.raises(StoreError, match="incomplete download"):
+            client.download_file("a" * 32, dest)
+        assert dest.read_bytes() == b"original"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5.0)
+
+
+def test_put_artifact_preserves_existing_blob_on_db_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = LocalStore(tmp_path / "data")
+    artifact_id = "1" * 32
+
+    chunks = iter([b"original content"])
+    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+        created = store.put_artifact(artifact_id, "alice", "text/plain", staged)
+
+    chunks_owner = iter([b"updated content"])
+    with store.stage_upload(lambda _n: next(chunks_owner, b"")) as staged:
+        updated = store.put_artifact(artifact_id, "bob", "text/plain", staged)
+    assert updated.owner == "alice"
+    assert not store.blob_path(created.sha256).exists()
+    assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
+
+    def fail_connect() -> object:
+        raise sqlite3.OperationalError("simulated failure")
+
+    monkeypatch.setattr(store, "_connect", fail_connect)
+    chunks_fail = iter([b"failed replacement"])
+    with (
+        pytest.raises(sqlite3.OperationalError),
+        store.stage_upload(lambda _n: next(chunks_fail, b"")) as staged,
+    ):
+        failed_sha = staged.sha256
+        store.put_artifact(artifact_id, "alice", "text/plain", staged)
+    assert not store.blob_path(failed_sha).exists()
+    assert store.blob_path(updated.sha256).read_bytes() == b"updated content"

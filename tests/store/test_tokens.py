@@ -85,3 +85,16 @@ def test_invalid_client_config_raises_store_error(tmp_path: Path) -> None:
     bad.write_text(json.dumps({"url": "http://localhost"}), encoding="utf-8")
     with pytest.raises(StoreError):
         load_client_config(bad)
+
+
+def test_concurrent_issue_token_preserves_all_entries(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    tokens_path = tmp_path / "tokens.json"
+    names = [f"worker-{i}" for i in range(16)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        tokens = list(pool.map(lambda n: issue_token(tokens_path, n), names))
+    issued = dict(zip(names, tokens, strict=True))
+    assert list_tokens(tokens_path) == sorted(names)
+    for name, token in issued.items():
+        assert authenticate(tokens_path, token) == name

@@ -174,10 +174,11 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
             raise StoreHttpError(404, "not found")
         self._authenticate()
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
-        artifact = self._store_server.store.get_artifact(artifact_id)
-        if artifact is None:
+        opened = self._store_server.store.open_artifact(artifact_id)
+        if opened is None:
             raise StoreHttpError(404, "artifact not found")
-        with self._store_server.store.blob_path(artifact_id).open("rb") as handle:
+        artifact, handle = opened
+        with handle:
             size = os.fstat(handle.fileno()).st_size
             self.send_response(200)
             self.send_header("Content-Type", artifact.content_type)

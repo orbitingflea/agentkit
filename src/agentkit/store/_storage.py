@@ -1,4 +1,4 @@
-"""Local SQLite catalog and filesystem blob storage primitive."""
+"""Local SQLite catalog and content-addressed filesystem blob storage primitive."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from agentkit.store._types import Artifact
 
@@ -43,14 +44,14 @@ class StagedBlob:
 
 
 class LocalStore:
-    """Thread-safe local artifact catalog backed by SQLite and filesystem blobs."""
+    """Thread-safe local artifact catalog backed by SQLite and content-addressed blobs."""
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
         self.blobs_dir = data_dir / "blobs"
         self.tmp_dir = data_dir / "tmp"
         self.db_path = data_dir / "catalog.sqlite3"
-        self._write_lock = threading.Lock()
+        self._lock = threading.Lock()
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
@@ -66,9 +67,9 @@ class LocalStore:
         finally:
             conn.close()
 
-    def blob_path(self, artifact_id: str) -> Path:
-        """Return the on-disk path for artifact_id."""
-        return self.blobs_dir / artifact_id[:2] / artifact_id
+    def blob_path(self, sha256: str) -> Path:
+        """Return the on-disk content-addressed path for sha256."""
+        return self.blobs_dir / sha256[:2] / sha256
 
     def get_artifact(self, artifact_id: str) -> Artifact | None:
         """Fetch artifact metadata by ID, or return None if absent."""
@@ -88,6 +89,14 @@ class LocalStore:
             content_type=row[4],
             created_at=row[5],
         )
+
+    def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
+        """Atomically fetch metadata and open the matching blob handle for artifact_id."""
+        with self._lock:
+            artifact = self.get_artifact(artifact_id)
+            if artifact is None:
+                return None
+            return artifact, self.blob_path(artifact.sha256).open("rb")
 
     @contextlib.contextmanager
     def stage_upload(
@@ -120,38 +129,61 @@ class LocalStore:
         content_type: str,
         staged: StagedBlob,
     ) -> Artifact:
-        """Move staged into the blob tree and upsert its catalog row atomically."""
-        dest = self.blob_path(artifact_id)
+        """Store staged by content hash, commit the catalog row, and prune unreferenced blobs."""
+        dest = self.blob_path(staged.sha256)
         now = _utc_now()
-        with self._write_lock:
+        with self._lock:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged.path, dest)
-            with self._connect() as conn:
-                row = conn.execute(
-                    "INSERT INTO artifacts "
-                    "(artifact_id, owner, size, sha256, content_type, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(artifact_id) DO UPDATE SET "
-                    "size = excluded.size, "
-                    "sha256 = excluded.sha256, "
-                    "content_type = excluded.content_type "
-                    "RETURNING created_at",
-                    (
-                        artifact_id,
-                        owner,
-                        staged.size,
-                        staged.sha256,
-                        content_type,
-                        now,
-                    ),
-                ).fetchone()
-                conn.commit()
-        created_at = row[0] if row is not None else now
+            created_blob = not dest.exists()
+            if created_blob:
+                os.replace(staged.path, dest)
+            try:
+                with self._connect() as conn:
+                    prev = conn.execute(
+                        "SELECT sha256 FROM artifacts WHERE artifact_id = ?",
+                        (artifact_id,),
+                    ).fetchone()
+                    old_sha256 = prev[0] if prev is not None else None
+                    row = conn.execute(
+                        "INSERT INTO artifacts "
+                        "(artifact_id, owner, size, sha256, content_type, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(artifact_id) DO UPDATE SET "
+                        "size = excluded.size, "
+                        "sha256 = excluded.sha256, "
+                        "content_type = excluded.content_type "
+                        "RETURNING owner, created_at",
+                        (
+                            artifact_id,
+                            owner,
+                            staged.size,
+                            staged.sha256,
+                            content_type,
+                            now,
+                        ),
+                    ).fetchone()
+                    stale = (
+                        old_sha256 is not None
+                        and old_sha256 != staged.sha256
+                        and conn.execute(
+                            "SELECT 1 FROM artifacts WHERE sha256 = ? LIMIT 1",
+                            (old_sha256,),
+                        ).fetchone()
+                        is None
+                    )
+                    conn.commit()
+            except BaseException:
+                if created_blob:
+                    dest.unlink(missing_ok=True)
+                raise
+            if stale and old_sha256 is not None:
+                self.blob_path(old_sha256).unlink(missing_ok=True)
+        assert row is not None
         return Artifact(
             artifact_id=artifact_id,
-            owner=owner,
+            owner=row[0],
             size=staged.size,
             sha256=staged.sha256,
             content_type=content_type,
-            created_at=created_at,
+            created_at=row[1],
         )
