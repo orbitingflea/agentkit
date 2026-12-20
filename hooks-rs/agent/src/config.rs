@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-const MODULES: &[&str] = &["chat", "helper", "memory", "review", "task"];
+const MODULES: &[&str] = &["chat", "helper", "memory", "review", "store", "task"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigProblem {
