@@ -14,7 +14,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FORBIDDEN_IMPORTS = frozenset(
-    {"agentkit.task", "agentkit.chat", "agentkit.memory", "agentkit.review"}
+    {
+        "agentkit.task",
+        "agentkit.chat",
+        "agentkit.memory",
+        "agentkit.review",
+        "agentkit.store",
+    }
 )
 FORBIDDEN_NAMES = frozenset(name.replace(".", "-") for name in FORBIDDEN_IMPORTS)
 

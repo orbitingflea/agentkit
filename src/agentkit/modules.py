@@ -11,11 +11,13 @@ MODULES = {
     "review": "Review changes.",
     "chat": "Read and send messages.",
     "helper": "Run background helpers.",
+    "store": "Store and retrieve artifacts and transcripts.",
 }
 
 BACKGROUND_COMMANDS = {
     "helper": frozenset({"hook", "sweep", "run"}),
     "memory": frozenset({"hook", "drain", "compact"}),
+    "store": frozenset({"sync", "rotate"}),
 }
 
 
