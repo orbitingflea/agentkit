@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import closing
@@ -10,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from agentkit.agent import AgentKitAgentError, SessionTarget
 from agentkit.memory import (
     AgentKitMemoryError,
     HostConfig,
@@ -24,7 +24,7 @@ from agentkit.memory._bookmarks import (
     bookmark_path,
     capture_batch,
     record_request,
-    transcript_key,
+    target_key,
 )
 from agentkit.memory._extract_io import (
     _commit_window_drafts,
@@ -76,7 +76,7 @@ def extract_session(
     synced: Path | None,
     local: Path | None,
     *,
-    transcripts: Sequence[Path] = (),
+    targets: Sequence[SessionTarget] = (),
     session: str | None = None,
     config: HostConfig,
     state_dir: Path,
@@ -85,7 +85,7 @@ def extract_session(
     auto_commit: bool = True,
     host_config: Path | None = None,
 ) -> ExtractOutcome:
-    """Run sliding-window extraction over unread transcript windows."""
+    """Run sliding-window extraction over unread session stream windows."""
     layout = validate_pool_roots(synced, local)
     real_state = ensure_real_state_dir(state_dir)
 
@@ -93,9 +93,8 @@ def extract_session(
 
     def capture() -> Generator[TranscriptBatch]:
         nonlocal busy_count
-        for item in transcripts:
-            real_tr = os.path.realpath(item)
-            key = transcript_key(layout, real_tr)
+        for target in targets:
+            key = target_key(layout, target)
             lock_path = _run_lock_path(real_state, key)
             fd = _trylock_run(lock_path)
             if fd is None:
@@ -106,7 +105,7 @@ def extract_session(
                 bm = record_request(
                     bm_file,
                     layout,
-                    real_tr,
+                    target,
                     session=session,
                     host_config=host_config,
                     reason=reason,
@@ -128,7 +127,7 @@ def extract_session(
             runner_override=runner_override,
             auto_commit=auto_commit,
         )
-    if transcripts and busy_count == len(transcripts):
+    if targets and busy_count == len(targets):
         return ExtractOutcome(
             status="busy", session=session, duration_ms=result.duration_ms
         )
@@ -222,12 +221,11 @@ def extract_batches(
 
     try:
         for batch in batches:
-            source = batch.source
+            through_line = batch.stream.through_seq
             while True:
                 window = build_next_window(
-                    source,
-                    batch.events,
-                    through_line=batch.line,
+                    batch.stream,
+                    through_line=through_line,
                     step_tokens=config.extractor.chunk_step_tokens,
                     overlap_tokens=config.extractor.chunk_overlap_tokens,
                 )
@@ -327,13 +325,16 @@ def extract_batches(
                             )
                             review_needed_count += 1
 
+                through_line = window.new_end_line
                 batch.publish(
-                    window.new_end_line if window.has_more else len(source.raw_lines),
+                    through_line if window.has_more else None,
                     new_summaries,
                 )
                 windows_processed += 1
                 if not window.has_more:
                     break
+    except AgentKitAgentError as exc:
+        return _fail("stream_error", str(exc))
     except (AgentKitMemoryError, OSError) as exc:
         return _fail("store_error", str(exc))
 

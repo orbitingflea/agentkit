@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeAlias, get_args
 
+from agentkit.agent import SessionTarget
+
 STORE_VERSION: int = 3
 V3_DIRNAME: str = "v3"
 STORE_TOML_FILENAME: str = "store.toml"
@@ -292,7 +294,7 @@ class SessionContext:
     """Ephemeral session metadata saved for freshness checks, replay, and nudges."""
 
     injected: tuple[str, ...] = ()
-    transcript: Path | None = None
+    target: SessionTarget | None = None
     read: tuple[str, ...] = ()
 
 

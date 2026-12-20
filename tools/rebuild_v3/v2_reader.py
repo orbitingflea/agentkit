@@ -9,23 +9,25 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit._source_hash import (
+    LINE_RANGE_RE,
+    file_header_hash8,
+    format_file_source_locator,
+    normalize_excerpt,
+    slice_regular_file_lines,
+    validate_repo_rel_path,
+)
+from agentkit.agent._session_stream_file import find_transcript_candidates
+from agentkit.agent._session_stream_types import extract_latest_iso_date
 from agentkit.memory import ITEMS_DIRNAME, Pool, ValidationError
 from agentkit.memory._lint import _DEFAULT_FORBIDDEN_PATTERNS
 from agentkit.memory._locks import read_regular_bytes
 from agentkit.memory._source import (
-    _LINE_RANGE_RE,
-    _find_transcript_candidates,
     _resolve_repo_file,
-    _slice_lines,
-    _validate_repo_rel_path,
-    file_header_hash8,
     mint_repo_source,
-    mint_session_source,
-    normalize_excerpt,
     parse_source_ref,
     resolve_source,
 )
-from agentkit.memory._transcript_io import extract_latest_iso_date
 from agentkit.memory._yaml import parse_frontmatter_fields, split_frontmatter
 from tools.rebuild_v3 import LegacyItem
 
@@ -286,22 +288,24 @@ def anchor_legacy_source(
         fh8 = sess_m.group(2)
         start = int(sess_m.group(3))
         end = int(sess_m.group(4)) if sess_m.group(4) else start
-        cands = _find_transcript_candidates(
+        cands = find_transcript_candidates(
             transcript_roots, file_hash8=fh8, filename_contains=sid
         )
         if len(cands) == 1:
             tr_path = cands[0]
-            excerpt = _slice_lines(tr_path, start, end)
+            excerpt = slice_regular_file_lines(tr_path, start, end)
             if excerpt is not None and normalize_excerpt(excerpt):
                 resolved_fh8 = fh8 if fh8 is not None else file_header_hash8(tr_path)
-                anchored = mint_session_source(sid, resolved_fh8, start, end, excerpt)
+                anchored = format_file_source_locator(
+                    resolved_fh8, start, end, excerpt, session_id=sid
+                )
                 return anchored, extract_latest_iso_date(excerpt), True
 
     if repo_root is not None:
         head = text
         line_start: int | None = None
         line_end: int | None = None
-        line_m = _LINE_RANGE_RE.search(head)
+        line_m = LINE_RANGE_RE.search(head)
         if line_m is not None:
             line_start = int(line_m.group(1))
             line_end = int(line_m.group(2)) if line_m.group(2) else line_start
@@ -309,13 +313,13 @@ def anchor_legacy_source(
         rel = head.removeprefix("repo:")
         if not rel.startswith("session:"):
             try:
-                rel = _validate_repo_rel_path(rel, error_msg="invalid repo path")
-            except ValidationError:
+                rel = validate_repo_rel_path(rel, error_msg="invalid repo path")
+            except ValueError:
                 rel = ""
         if rel:
             candidate, _ = _resolve_repo_file(repo_root, rel)
             if candidate is not None:
-                excerpt = _slice_lines(candidate, line_start, line_end)
+                excerpt = slice_regular_file_lines(candidate, line_start, line_end)
                 if excerpt is not None and normalize_excerpt(excerpt):
                     return (
                         mint_repo_source(rel, line_start, line_end, excerpt),

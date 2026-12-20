@@ -1,4 +1,4 @@
-"""Per-transcript extraction bookmarks and review_needed log."""
+"""Per-session extraction bookmarks, snapshot capture, and review_needed log."""
 
 from __future__ import annotations
 
@@ -6,15 +6,20 @@ import hashlib
 import json
 import math
 import os
-import stat
 import time
 from collections.abc import Mapping, Sequence
-from contextlib import closing
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from agentkit._markdown import render
+from agentkit.agent import (
+    SessionCursor,
+    SessionStreamBatch,
+    SessionTarget,
+    parse_session_cursor,
+    parse_session_target,
+)
 from agentkit.memory import AgentKitMemoryError, StoreLayout, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
@@ -26,18 +31,11 @@ from agentkit.memory._locks import (
     read_regular_bytes,
 )
 from agentkit.memory._session_state import _append_jsonl, load_session_context
-from agentkit.memory._transcript_io import (
-    RenderedEvent,
-    TranscriptSource,
-    transcript_sources,
-    transcript_stamp,
-    transcript_view,
-)
 from agentkit.memory._yaml import utc_now_rfc3339
 
 BOOKMARKS_DIRNAME = "bookmarks"
 REVIEW_NEEDED_FILENAME = "review_needed.jsonl"
-_BOOKMARK_VERSION = 2
+_BOOKMARK_VERSION = 3
 _MAX_EXTRACTED_SUMMARIES = 100
 
 
@@ -53,41 +51,39 @@ def validate_key(key: str) -> str:
     return key
 
 
-def transcript_key(layout: StoreLayout, transcript: Path | str) -> str:
-    """Compute the single key space digest from `(layout, realpath(transcript))`."""
-    real_tr = os.path.realpath(os.fspath(transcript))
-    raw = f"{layout.key()}\0{real_tr}".encode("utf-8", "surrogateescape")
+def target_key(layout: StoreLayout, target: SessionTarget) -> str:
+    """Compute the single key space digest from `(layout, target.canonical_key)`."""
+    raw = f"{layout.key()}\0{target.canonical_key}".encode("utf-8", "surrogateescape")
     return hashlib.sha256(raw).hexdigest()
 
 
-def validate_transcripts(transcripts: Sequence[Path]) -> tuple[Path, ...]:
-    """Resolve and verify existing regular transcript files, deduplicating by realpath."""
-    resolved: list[Path] = []
-    seen: set[Path] = set()
-    for raw in transcripts:
-        path = Path(os.path.realpath(raw.expanduser()))
-        if path.is_symlink() or not path.is_file():
-            raise ValidationError(f"transcript file not found: {raw}")
-        if path not in seen:
-            seen.add(path)
-            resolved.append(path)
+def validate_targets(targets: Sequence[SessionTarget]) -> tuple[SessionTarget, ...]:
+    """Verify live targets and deduplicate them by canonical key."""
+    resolved: list[SessionTarget] = []
+    seen: set[str] = set()
+    for target in targets:
+        if target.check() != "live":
+            raise ValidationError(f"session source not readable: {target.origin}")
+        if target.canonical_key not in seen:
+            seen.add(target.canonical_key)
+            resolved.append(target)
     return tuple(resolved)
 
 
-def resolve_session_transcripts(
-    transcripts: Sequence[Path],
+def resolve_session_targets(
+    targets: Sequence[SessionTarget],
     *,
     session: str | None,
     state_dir: Path,
     command_name: str,
-) -> tuple[Path, ...]:
-    """Resolve CLI/API transcripts, falling back to the session's recorded transcript."""
-    raw: list[Path] = list(transcripts)
+) -> tuple[SessionTarget, ...]:
+    """Resolve explicit CLI/API targets or fall back to the session's recorded target."""
+    raw: list[SessionTarget] = list(targets)
     if not raw and session is not None:
         ctx = load_session_context(session, state_dir=state_dir)
-        if ctx.transcript is not None and ctx.transcript.is_file():
-            raw = [ctx.transcript]
-    validated = validate_transcripts(raw)
+        if ctx.target is not None and ctx.target.check() == "live":
+            raw = [ctx.target]
+    validated = validate_targets(raw)
     if not validated:
         raise ValidationError(render("memory/cli#transcript", command=command_name))
     return validated
@@ -95,16 +91,15 @@ def resolve_session_transcripts(
 
 @dataclass(slots=True)
 class TranscriptBookmark:
-    """Per-transcript whole-line extraction cursor, trigger anchor, and summary history."""
+    """Per-session extraction cursor, trigger state, and extracted summary history."""
 
-    path: str
+    target: SessionTarget
+    cursor: SessionCursor
     layout: StoreLayout = field(default_factory=StoreLayout)
     host_config: str | None = None
     session: str | None = None
     request_id: int = 0
     quiet_stamp: tuple[int, ...] = ()
-    extracted_through_byte: int = 0
-    prefix_sha256: str = ""
     extracted_summaries: list[dict[str, str]] = field(default_factory=list)
     stop_at: float | None = None
     force_extract: bool = False
@@ -116,26 +111,18 @@ class TranscriptBookmark:
         return Path(self.host_config) if self.host_config is not None else None
 
     def is_quiet(self) -> bool:
-        if not self.quiet_stamp:
-            return False
-        try:
-            return self.quiet_stamp == transcript_stamp(os.lstat(self.path))
-        except OSError:
-            return False
+        return self.target.is_quiet(self.quiet_stamp)
 
     def claim(self, path: Path, now: float) -> Literal["pending", "removed", "skip"]:
-        """Under run ownership, discover silent writes and prune confirmed removals."""
+        """Under run ownership, arm silent writes and prune confirmed missing targets."""
+        status = self.target.check()
         with file_lock(path.with_suffix(".lock")):
             if load_bookmark(path) != self:
                 return "skip"
-            try:
-                st = os.lstat(self.path)
-            except FileNotFoundError:
+            if status == "missing":
                 path.unlink()
                 return "removed"
-            except OSError:
-                return "skip"
-            if not stat.S_ISREG(st.st_mode):
+            if status != "live":
                 return "skip"
             if self.stop_at is None and not self.force_extract:
                 self.stop_at = now
@@ -144,14 +131,26 @@ class TranscriptBookmark:
             return "pending"
 
     def to_dict(self) -> dict[str, Any]:
-        out = asdict(self)
-        out["v"] = _BOOKMARK_VERSION
-        for pool, root in out.pop("layout").items():
-            out[pool] = str(root) if root is not None else None
-        if self.stop_at is None:
-            del out["stop_at"]
-        if self.updated_at <= 0:
-            del out["updated_at"]
+        out: dict[str, Any] = {
+            "v": _BOOKMARK_VERSION,
+            "target": self.target.to_dict(),
+            "cursor": self.cursor.to_dict(),
+            "synced": (
+                str(self.layout.synced) if self.layout.synced is not None else None
+            ),
+            "local": str(self.layout.local) if self.layout.local is not None else None,
+            "host_config": self.host_config,
+            "session": self.session,
+            "request_id": self.request_id,
+            "quiet_stamp": list(self.quiet_stamp),
+            "extracted_summaries": self.extracted_summaries,
+            "force_extract": self.force_extract,
+            "reason": self.reason,
+        }
+        if self.stop_at is not None:
+            out["stop_at"] = self.stop_at
+        if self.updated_at > 0:
+            out["updated_at"] = self.updated_at
         return out
 
 
@@ -181,9 +180,15 @@ def _opt_str(raw: object) -> str | None:
 
 
 def _parse_bookmark(raw: Mapping[str, Any]) -> TranscriptBookmark | None:
-    path = _opt_str(raw.get("path"))
-    if path is None:
+    raw_target = raw.get("target")
+    raw_cursor = raw.get("cursor")
+    if not isinstance(raw_target, Mapping) or not isinstance(raw_cursor, Mapping):
         return None
+    target = parse_session_target(raw_target)
+    cursor = parse_session_cursor(raw_cursor)
+    if target is None or cursor is None or cursor.kind != target.kind:
+        return None
+
     raw_sums = raw.get("extracted_summaries", [])
     summaries: list[dict[str, str]] = []
     if isinstance(raw_sums, list):
@@ -199,11 +204,10 @@ def _parse_bookmark(raw: Mapping[str, Any]) -> TranscriptBookmark | None:
     raw_local = _opt_str(raw.get("local"))
     stamp = raw.get("quiet_stamp")
     return TranscriptBookmark(
-        path=path,
+        target=target,
+        cursor=cursor,
         request_id=nonneg_int(raw.get("request_id")),
         quiet_stamp=tuple(stamp) if isinstance(stamp, list) else (),
-        extracted_through_byte=nonneg_int(raw.get("extracted_through_byte")),
-        prefix_sha256=_opt_str(raw.get("prefix_sha256")) or "",
         layout=StoreLayout(
             synced=Path(raw_synced) if raw_synced is not None else None,
             local=Path(raw_local) if raw_local is not None else None,
@@ -249,10 +253,10 @@ def _merge_summaries(
     return out[-_MAX_EXTRACTED_SUMMARIES:]
 
 
-def record_transcript_trigger(
+def record_target_trigger(
     state_dir: Path,
     layout: StoreLayout,
-    transcript: Path,
+    target: SessionTarget,
     *,
     session: str | None = None,
     host_config: Path | None = None,
@@ -261,13 +265,12 @@ def record_transcript_trigger(
     force_extract: bool = False,
     now: float | None = None,
 ) -> str:
-    """Create or update a transcript's bookmark trigger metadata under file lock."""
-    real_tr = os.path.realpath(transcript)
-    key = transcript_key(layout, real_tr)
+    """Create or update a target's bookmark trigger metadata under file lock."""
+    key = target_key(layout, target)
     record_request(
         bookmark_path(state_dir, key),
         layout,
-        real_tr,
+        target,
         session=session,
         host_config=host_config,
         reason=reason,
@@ -281,7 +284,7 @@ def record_transcript_trigger(
 def record_request(
     bm_file: Path,
     layout: StoreLayout,
-    real_tr: str,
+    target: SessionTarget,
     *,
     session: str | None,
     host_config: Path | None,
@@ -292,7 +295,10 @@ def record_request(
 ) -> TranscriptBookmark:
     """Persist routing and return exactly the request this caller registered."""
     with file_lock(bm_file.with_suffix(".lock")):
-        bm = load_bookmark(bm_file) or TranscriptBookmark(path=real_tr)
+        bm = load_bookmark(bm_file) or TranscriptBookmark(
+            target=target, cursor=target.initial_cursor()
+        )
+        bm.target = target
         bm.layout = StoreLayout(
             synced=layout.synced.resolve() if layout.synced is not None else None,
             local=layout.local.resolve() if layout.local is not None else None,
@@ -314,79 +320,65 @@ def record_request(
 
 
 class TranscriptBatch:
-    """One immutable input and its request, held under the transcript run lock."""
+    """One captured stream snapshot and its bookmark request under run lock."""
 
-    events: tuple[RenderedEvent, ...]
-
-    def __init__(self, path: Path, bm: TranscriptBookmark, source: TranscriptSource):
+    def __init__(
+        self, path: Path, bm: TranscriptBookmark, stream: SessionStreamBatch
+    ) -> None:
         self.path = path
         self.request = bm
-        self.source = source
-        self.offset = bm.extracted_through_byte
-        raw = source.raw_bytes
-        self.digest = hashlib.sha256(memoryview(raw)[: self.offset])
-        self.line = raw.count(b"\n", 0, self.offset)
-        if self.offset and self.digest.hexdigest() != bm.prefix_sha256:
-            self.line = self.offset = 0
-            self.digest = hashlib.sha256()
-        self.summaries = bm.extracted_summaries if self.offset else []
-
-    def _advance(self, line: int) -> None:
-        raw = self.source.raw_bytes
-        start = self.offset
-        if line == len(self.source.raw_lines):
-            self.offset = len(raw)
-        else:
-            for _ in range(self.line, line):
-                self.offset = raw.index(b"\n", self.offset) + 1
-        self.digest.update(memoryview(raw)[start : self.offset])
-        self.line = line
+        self.stream = stream
+        self.summaries = list(bm.extracted_summaries) if stream.through_seq > 0 else []
 
     def publish(
         self,
         through_line: int | None = None,
         summaries: Sequence[Mapping[str, str]] = (),
     ) -> None:
-        """Commit the processed prefix and acknowledge only the request it covers."""
-        if through_line is not None:
-            self._advance(through_line)
+        """Commit finalized cursor progress and acknowledge only the covered request."""
+        if summaries:
             self.summaries = _merge_summaries(self.summaries, summaries)
+        last_seq = self.stream.events[-1].seq if self.stream.events else 0
+        settled = through_line is None or through_line >= last_seq
+        if settled:
+            new_cursor = self.stream.end_cursor
+        else:
+            passed = [ev for ev in self.stream.events if ev.seq <= through_line]
+            new_cursor = passed[-1].cursor_after if passed else self.request.cursor
+
         with file_lock(self.path.with_suffix(".lock")):
             current = load_bookmark(self.path) or self.request
-            if through_line is not None:
-                current.extracted_through_byte = self.offset
-                current.prefix_sha256 = self.digest.hexdigest()
-                current.extracted_summaries = self.summaries
-            settled = through_line is None or through_line == len(self.source.raw_lines)
+            current.cursor = new_cursor
+            current.extracted_summaries = self.summaries
             if settled and current.request_id == self.request.request_id:
-                current.quiet_stamp = self.source.stamp
-                if self.source.complete:
+                current.quiet_stamp = self.stream.quiet_stamp
+                if not self.stream.has_pending:
                     current.stop_at = None
                     current.force_extract = False
             atomic_write_json(self.path, current.to_dict())
 
 
 def capture_batch(
-    bm_file: Path, bm: TranscriptBookmark, *, threshold: int = 0
+    bm_file: Path,
+    bm: TranscriptBookmark,
+    *,
+    threshold: int = 0,
 ) -> TranscriptBatch | None:
-    start = bm.extracted_through_byte if threshold > 1 else 0
-    with closing(transcript_sources(Path(bm.path), start)) as inputs:
-        for source in inputs:
-            if not source.start:
-                break
-            _, work = transcript_view(source, 0)
-            if 0 < work < threshold:
-                return None
-        else:
+    """Capture a stream snapshot when unread work meets `threshold`."""
+    if threshold > 1 and bm.cursor != bm.target.initial_cursor():
+        unread = bm.target.unread_work(bm.cursor)
+        if unread is not None and 0 < unread < threshold:
             return None
+    stream = bm.target.read(cursor=bm.cursor)
+    if stream is None:
+        return None
     current = load_bookmark(bm_file)
     if current is None or current.request_id != bm.request_id:
         return None
-    batch = TranscriptBatch(bm_file, bm, source)
-    batch.events, work = transcript_view(source, batch.line)
-    if work >= threshold:
+    batch = TranscriptBatch(bm_file, bm, stream)
+    if stream.has_unread and stream.unread_work_tokens >= threshold:
         return batch
-    if not work:
+    if not stream.has_unread:
         batch.publish()
     return None
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import Pool, format_item, init_v3_pool, nudge_organizer
 from agentkit.memory._spawn import _spawn_via_systemd_user
 
@@ -58,8 +59,13 @@ def test_drainer_uses_systemd_user_unit_with_env_allowlist_and_escapes_dollars(
     state = tmp_path / "state-$HOME"
     synced = _seed_synced(tmp_path)
     tr = tmp_path / "s1.jsonl"
-    tr.write_text('{"role":"user","text":"fact"}\n', encoding="utf-8")
-    out = nudge_organizer(synced, session="s1", transcripts=[tr], state_dir=state)
+    tr.write_text('{"role":"user","content":"fact"}\n', encoding="utf-8")
+    out = nudge_organizer(
+        synced,
+        session="s1",
+        targets=[FileSessionTarget.from_input(tr)],
+        state_dir=state,
+    )
     assert out.status == "spawned" and out.pid is None
     assert len(ran) == 1
     cmd = ran[0]
@@ -102,11 +108,11 @@ def test_drainer_falls_back_to_popen_with_allowlist_env_when_systemd_fails(
 
     monkeypatch.setattr("subprocess.Popen", _fake_popen)
     tr = tmp_path / "s2.jsonl"
-    tr.write_text('{"role":"user","text":"fact"}\n', encoding="utf-8")
+    tr.write_text('{"role":"user","content":"fact"}\n', encoding="utf-8")
     out = nudge_organizer(
         _seed_synced(tmp_path),
         session="s2",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=tmp_path / "st",
     )
     assert out.status == "spawned" and out.pid == 31415

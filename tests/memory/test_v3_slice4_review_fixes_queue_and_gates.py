@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -35,7 +36,7 @@ from agentkit.memory import (
     publish,
     show_source,
 )
-from agentkit.memory._bookmarks import bookmark_path, transcript_key
+from agentkit.memory._bookmarks import bookmark_path, target_key
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock
 from agentkit.memory._slots import acquire_slot_blocking
@@ -81,7 +82,8 @@ def _cfg(
 
 def _write_tr(path: Path, text: str) -> Path:
     path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "text": text}) + "\n",
+        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
+        + "\n",
         encoding="utf-8",
     )
     return path
@@ -96,12 +98,12 @@ def test_181_slot_acquisition_oserror_returns_runner_failed_and_releases_run_loc
     nudge_organizer(
         synced,
         session="s-slot",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=state,
         spawn=False,
         now=10.0,
     )
-    key = transcript_key(StoreLayout(synced=synced), tr)
+    key = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
 
     monkeypatch.setattr(
         "agentkit.memory._drain.acquire_slot_blocking",
@@ -127,12 +129,12 @@ def test_slot_released_on_extract_exception(
     nudge_organizer(
         synced,
         session="s-slot-rel",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=state,
         spawn=False,
         now=10.0,
     )
-    key = transcript_key(StoreLayout(synced=synced), tr)
+    key = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
 
     monkeypatch.setattr(
         "agentkit.memory._drain.extract_batches",
@@ -165,21 +167,21 @@ def test_i28_partial_window_commit_on_failure(tmp_path: Path) -> None:
     q1 = "Window one fact persisted before window two fails."
     tr = tmp_path / "multi.jsonl"
     tr.write_text(
-        json.dumps({"role": "user", "text": q1 + " " + "x " * 400})
+        json.dumps({"role": "user", "content": q1 + " " + "x " * 400})
         + "\n"
-        + json.dumps({"role": "user", "text": "Window two fact " + "y " * 400})
+        + json.dumps({"role": "user", "content": "Window two fact " + "y " * 400})
         + "\n",
         encoding="utf-8",
     )
     nudge_organizer(
         synced,
         session="s-part",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=state,
         spawn=False,
         now=10.0,
     )
-    key = transcript_key(StoreLayout(synced=synced), tr)
+    key = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
     calls = 0
 
     def partial_fail(_req: OrganizerRequest) -> OrganizerResult:
@@ -237,7 +239,7 @@ def test_i36_hostpaths_and_stop_records_bookmark(
         {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "s-i33",
             "stop_hook_active": False,
             "transcript_path": str(tr),
@@ -247,7 +249,7 @@ def test_i36_hostpaths_and_stop_records_bookmark(
     )
     assert res is None
     assert bookmark_path(
-        state, transcript_key(StoreLayout(synced=synced), tr)
+        state, target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
     ).is_file()
 
 

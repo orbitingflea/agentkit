@@ -90,7 +90,7 @@ agentkit memory source show <id-or-ref> [--json]
 agentkit memory overflow <8hex-token> [--json]
 agentkit memory lint [--repair-routing] [--json]
 agentkit memory nudge --session <session_id> --reason "explicit request"
-agentkit memory extract --session <session_id> --transcript ./session.jsonl
+agentkit memory extract --session <session_id> (--transcript ./session.jsonl | --t3-thread-id <thread_id>)
 agentkit memory compact [--pool synced|local] [--mode auto|flush|patrol] [--channel <slug>] [--push]
 agentkit memory drain --all
 agentkit memory stats [--days 7] [--json]

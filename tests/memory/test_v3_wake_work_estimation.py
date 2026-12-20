@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionCursor, FileSessionTarget, SessionEvent
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -31,15 +30,11 @@ from agentkit.memory._bookmarks import (
     bookmark_path,
     capture_batch,
     load_bookmark,
-    record_transcript_trigger,
-    transcript_key,
+    record_target_trigger,
+    target_key,
 )
 from agentkit.memory._drain import _drain_transcript
-from agentkit.memory._transcript_io import (
-    transcript_sources,
-    transcript_view,
-)
-from agentkit.memory._transcript_window import unextracted_readable_tokens
+from agentkit.memory._transcript_window import estimate_tokens
 
 
 def _cfg(
@@ -147,18 +142,18 @@ def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
         tmp_path / "claude.jsonl",
         _claude_rows(f"{marker} " + "x" * 2_000),
     )
-    src = next(transcript_sources(tr))
-    assert src is not None
-    events, work_tokens = transcript_view(src, 0)
-    trace_tokens = unextracted_readable_tokens(events, 0)
+    tgt = FileSessionTarget.from_input(tr)
+    batch0 = tgt.read()
+    assert batch0 is not None
+    trace_tokens = sum(estimate_tokens(ev.text) for ev in batch0.events)
     assert trace_tokens < 50
-    assert work_tokens >= 500
+    assert batch0.unread_work_tokens >= 500
 
     handle_agentkit_hook_payload(
         {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "s-claude",
             "stop_hook_active": False,
             "transcript_path": str(tr),
@@ -166,7 +161,7 @@ def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
         paths,
         spawn_on_stop=False,
     )
-    key = transcript_key(layout, tr)
+    key = target_key(layout, tgt)
     bm = load_bookmark(bookmark_path(state, key))
     assert bm is not None and bm.stop_at is not None
 
@@ -190,7 +185,11 @@ def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
     assert "Check file." in prompts[0]
 
     bm_after = load_bookmark(bookmark_path(state, key))
-    assert bm_after is not None and bm_after.extracted_through_byte == tr.stat().st_size
+    assert (
+        bm_after is not None
+        and isinstance(bm_after.cursor, FileSessionCursor)
+        and bm_after.cursor.byte_offset == tr.stat().st_size
+    )
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(
             json.dumps(
@@ -201,8 +200,8 @@ def test_wake_uses_prefiltered_work_while_keeping_trace_extraction_window(
             )
             + "\n"
         )
-    record_transcript_trigger(
-        state, layout, tr, session="s-claude", stop_at=2_000.0, now=2_000.0
+    record_target_trigger(
+        state, layout, tgt, session="s-claude", stop_at=2_000.0, now=2_000.0
     )
     out_small = _drain_transcript(
         key,
@@ -251,8 +250,13 @@ def test_codex_and_agy_control_excluded_and_tool_outputs_trigger_wake(
             },
         ],
     )
-    k_cx = record_transcript_trigger(
-        state, layout, codex_small, session="s-cx", stop_at=1_000.0, now=1_000.0
+    k_cx = record_target_trigger(
+        state,
+        layout,
+        FileSessionTarget.from_input(codex_small),
+        session="s-cx",
+        stop_at=1_000.0,
+        now=1_000.0,
     )
     out_defer = _drain_transcript(
         k_cx,
@@ -316,8 +320,13 @@ def test_codex_and_agy_control_excluded_and_tool_outputs_trigger_wake(
             },
         ],
     )
-    k_agy = record_transcript_trigger(
-        state, layout, agy_tr, session="s-agy", stop_at=1_000.0, now=1_000.0
+    k_agy = record_target_trigger(
+        state,
+        layout,
+        FileSessionTarget.from_input(agy_tr),
+        session="s-agy",
+        stop_at=1_000.0,
+        now=1_000.0,
     )
     ran_agy: list[bool] = []
     out_agy = _drain_transcript(
@@ -357,8 +366,13 @@ def test_no_unread_trace_events_clears_trigger_without_waking(tmp_path: Path) ->
             },
         ],
     )
-    key = record_transcript_trigger(
-        state, layout, tr, session="s-none", stop_at=100.0, now=100.0
+    key = record_target_trigger(
+        state,
+        layout,
+        FileSessionTarget.from_input(tr),
+        session="s-none",
+        stop_at=100.0,
+        now=100.0,
     )
     bm_file = bookmark_path(state, key)
     bm = load_bookmark(bm_file)
@@ -373,58 +387,11 @@ def test_no_unread_trace_events_clears_trigger_without_waking(tmp_path: Path) ->
     assert bm_cleared is not None and bm_cleared.stop_at is None
 
 
-def test_older_agentkit_without_estimate_event_work_tokens_and_no_agentkit_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agentkit import agent as real_agentkit
-
-    tr = _write_jsonl(tmp_path / "compat.jsonl", _claude_rows("z" * 2_000))
-    src = next(transcript_sources(tr))
-    assert src is not None
-
-    older = types.SimpleNamespace(
-        decode_transcript_bytes=real_agentkit.decode_transcript_bytes,
-        filter_session_events=real_agentkit.filter_session_events,
-    )
-    monkeypatch.setitem(sys.modules, "agentkit.agent", older)
-    _, work_old = transcript_view(src, 0)
-    assert work_old >= 500
-
-    monkeypatch.setitem(sys.modules, "agentkit.agent", None)
-    events_none, work_none = transcript_view(src, 0)
-    assert work_none >= 500
-    assert any("Check file." in ev.text for ev in events_none)
-
-
-def test_missing_agentkit_fallback_wakes_on_prefiltered_tool_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setitem(sys.modules, "agentkit.agent", None)
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    init_v3_pool(synced, Pool.SYNCED)
-    layout = StoreLayout(synced=synced)
-    cfg = _cfg(synced, state, delta_tokens_threshold=200, idle_fallback_seconds=600.0)
-
-    tr = _write_jsonl(tmp_path / "no_agentkit.jsonl", _claude_rows("z" * 2_000))
-    key = record_transcript_trigger(
-        state, layout, tr, session="s-no-aa", stop_at=1_000.0, now=1_000.0
-    )
-    ran: list[bool] = []
-    out = _drain_transcript(
-        key,
-        state_dir=state,
-        config=cfg,
-        runner_override={
-            "fake": lambda _r: (ran.append(True), OrganizerResult(reply="[]"))[1]
-        },
-        now_fn=lambda: 1_005.0,
-    )
-    assert ran == [True] and out.windows_processed == 1
-
-
 def test_successful_output_is_counted_once_across_drains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from agentkit.agent import _session_stream_file as stream_file
+
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _cfg(synced, state)
@@ -432,20 +399,26 @@ def test_successful_output_is_counted_once_across_drains(
     rows = _claude_rows(output)[:3]
     path = _write_jsonl(tmp_path / "work.jsonl", rows)
     events = [
-        types.SimpleNamespace(kind="user", text="Check file.", line=1),
-        types.SimpleNamespace(kind="tool_call", text="Read file", line=2),
-        types.SimpleNamespace(kind="tool_result", output=output, line=3),
+        SessionEvent(kind="user", text="Check file.", line=1),
+        SessionEvent(kind="tool_call", text="Read file", line=2),
+        SessionEvent(kind="tool_result", text="", output=output, line=3),
     ]
-    decoder = types.SimpleNamespace(
-        decode_transcript_bytes=lambda data, path: events,
-        filter_session_events=lambda data, view: [
-            e for e in data if e.kind != "tool_result"
-        ],
-        estimate_event_work_tokens=lambda e: 500 if e.kind == "tool_result" else 1,
+    monkeypatch.setattr(
+        stream_file, "decode_transcript_bytes", lambda _d, **_k: tuple(events)
     )
-    monkeypatch.setitem(sys.modules, "agentkit.agent", decoder)
-    key = record_transcript_trigger(
-        state, cfg.paths.layout, path, session="test", stop_at=1000, now=1000
+    monkeypatch.setattr(
+        stream_file,
+        "filter_session_events",
+        lambda data, _v: tuple(e for e in data if e.kind != "tool_result"),
+    )
+    monkeypatch.setattr(
+        stream_file,
+        "estimate_event_work_tokens",
+        lambda e: 500 if e.kind == "tool_result" else 1,
+    )
+    tgt = FileSessionTarget.from_input(path)
+    key = record_target_trigger(
+        state, cfg.paths.layout, tgt, session="test", stop_at=1000, now=1000
     )
     prompts: list[str] = []
 
@@ -466,30 +439,28 @@ def test_successful_output_is_counted_once_across_drains(
         and "Check file." in prompts[0]
         and "x" * 2000 not in prompts[0]
     )
-    events.append(types.SimpleNamespace(kind="assistant", text="Done.", line=4))
+    events.append(SessionEvent(kind="assistant", text="Done.", line=4))
     _write_jsonl(path, _claude_rows(output))
-    source = next(transcript_sources(path))
     bm = load_bookmark(bookmark_path(state, key))
-    assert source is not None and bm is not None
-    line = source.raw_bytes.count(b"\n", 0, bm.extracted_through_byte)
-    assert len(source.raw_lines) == 4 and line == 3
-    _, work = transcript_view(source, line)
-    assert work == 1
+    assert bm is not None and isinstance(bm.cursor, FileSessionCursor)
+    next_batch = tgt.read(cursor=bm.cursor)
+    assert next_batch is not None and next_batch.through_seq == 3
+    assert next_batch.unread_work_tokens == 1
 
 
 @pytest.mark.parametrize("line,text", [(1, "  "), (3, "out of range")])
 def test_wake_requires_a_renderable_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: int, text: str
 ) -> None:
-    source = next(transcript_sources(_write_jsonl(tmp_path / "t.jsonl", [{}, {}])))
-    assert source is not None
-    trace = types.SimpleNamespace(line=line, kind="user", text=text)
-    output = types.SimpleNamespace(line=2, kind="tool_result", output="x" * 2000)
-    decoder = types.SimpleNamespace(
-        decode_transcript_bytes=lambda data, path: [trace, output],
-        filter_session_events=lambda events, view: [trace],
-        estimate_event_work_tokens=lambda event: 500,
+    from agentkit.agent import _session_stream_file as stream_file
+
+    path = _write_jsonl(tmp_path / "t.jsonl", [{}, {}])
+    trace = SessionEvent(line=line, kind="user", text=text)
+    output = SessionEvent(line=2, kind="tool_result", text="", output="x" * 2000)
+    monkeypatch.setattr(
+        stream_file, "decode_transcript_bytes", lambda _d, **_k: (trace, output)
     )
-    monkeypatch.setitem(sys.modules, "agentkit.agent", decoder)
-    events, work = transcript_view(source, 0)
-    assert not events and not work
+    monkeypatch.setattr(stream_file, "filter_session_events", lambda _e, _v: (trace,))
+    monkeypatch.setattr(stream_file, "estimate_event_work_tokens", lambda _e: 500)
+    batch = FileSessionTarget.from_input(path).read()
+    assert batch is not None and not batch.events and not batch.unread_work_tokens

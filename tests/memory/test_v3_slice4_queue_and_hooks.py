@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -29,7 +30,7 @@ from agentkit.memory import (
     init_v3_pool,
     nudge_organizer,
 )
-from agentkit.memory._bookmarks import bookmark_path, load_bookmark, transcript_key
+from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
 from agentkit.memory._quota import (
@@ -66,7 +67,8 @@ def _cfg(
 
 def _write_tr(path: Path, text: str) -> Path:
     path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "text": text}) + "\n",
+        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
+        + "\n",
         encoding="utf-8",
     )
     return path
@@ -85,7 +87,7 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
     nudge_organizer(
         synced,
         session="s-q1",
-        transcripts=[tr1],
+        targets=[FileSessionTarget.from_input(tr1)],
         state_dir=state,
         spawn=False,
         now=now[0],
@@ -93,13 +95,13 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
     nudge_organizer(
         synced,
         session="s-q2",
-        transcripts=[tr2],
+        targets=[FileSessionTarget.from_input(tr2)],
         state_dir=state,
         spawn=False,
         now=now[0],
     )
-    k1 = transcript_key(layout, tr1)
-    k2 = transcript_key(layout, tr2)
+    k1 = target_key(layout, FileSessionTarget.from_input(tr1))
+    k2 = target_key(layout, FileSessionTarget.from_input(tr2))
     cfg = _cfg(synced, state)
 
     calls = 0
@@ -177,12 +179,12 @@ def test_missing_transcript_bookmark_cleaned_up_on_drain_and_sweep(
     nudge_organizer(
         synced,
         session="s-del",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=state,
         spawn=False,
         now=100.0,
     )
-    key = transcript_key(layout, tr)
+    key = target_key(layout, FileSessionTarget.from_input(tr))
     assert bookmark_path(state, key).is_file()
     tr.unlink()
     summary = drain_all(state, spawn=False, now=200.0)
@@ -208,7 +210,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         "\n".join(
             [
                 *noise_lines,
-                json.dumps({"role": "user", "text": "Short chat about naming."}),
+                json.dumps({"role": "user", "content": "Short chat about naming."}),
             ]
         )
         + "\n",
@@ -218,7 +220,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "s-small",
             "stop_hook_active": False,
             "transcript_path": str(tr_small),
@@ -226,7 +228,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         paths,
         spawn_on_stop=False,
     )
-    k_small = transcript_key(layout, tr_small)
+    k_small = target_key(layout, FileSessionTarget.from_input(tr_small))
     bm_small = load_bookmark(bookmark_path(state, k_small))
     assert bm_small is not None and bm_small.force_extract is False
     assert bm_small.stop_at is not None
@@ -244,7 +246,11 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
     )
     assert out_early.status == "noop"
     bm_still = load_bookmark(bookmark_path(state, k_small))
-    assert bm_still is not None and bm_still.extracted_through_byte == 0
+    assert (
+        bm_still is not None
+        and isinstance(bm_still.cursor, FileSessionCursor)
+        and bm_still.cursor.byte_offset == 0
+    )
 
     # After idle_fallback_seconds: extracts!
     ran_small: list[bool] = []
@@ -268,7 +274,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "s-big",
             "stop_hook_active": False,
             "transcript_path": str(tr_big),
@@ -276,7 +282,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         paths,
         spawn_on_stop=False,
     )
-    k_big = transcript_key(layout, tr_big)
+    k_big = target_key(layout, FileSessionTarget.from_input(tr_big))
     bm_big = load_bookmark(bookmark_path(state, k_big))
     assert bm_big is not None and bm_big.stop_at is not None
     ran_big: list[bool] = []
@@ -300,14 +306,14 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
         {
             "event": "PostCompact",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": "s-compact",
             "transcript_path": str(tr_cmp),
         },
         paths,
         spawn_on_stop=False,
     )
-    k_cmp = transcript_key(layout, tr_cmp)
+    k_cmp = target_key(layout, FileSessionTarget.from_input(tr_cmp))
     bm_cmp = load_bookmark(bookmark_path(state, k_cmp))
     assert bm_cmp is not None and bm_cmp.force_extract is True
 
@@ -326,7 +332,7 @@ def test_161_162_organizer_env_flag_falsy_values_not_suppressed(
         res = nudge_organizer(
             synced,
             session="s-env",
-            transcripts=[tr],
+            targets=[FileSessionTarget.from_input(tr)],
             state_dir=state,
             spawn=False,
             now=10.0,
@@ -341,7 +347,7 @@ def test_161_162_organizer_env_flag_falsy_values_not_suppressed(
             nudge_organizer(
                 synced,
                 session="s-env",
-                transcripts=[tr],
+                targets=[FileSessionTarget.from_input(tr)],
                 state_dir=state,
                 spawn=False,
                 now=20.0,
@@ -360,12 +366,12 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
     nudge_organizer(
         synced,
         session="s-err",
-        transcripts=[tr_err],
+        targets=[FileSessionTarget.from_input(tr_err)],
         state_dir=state,
         spawn=False,
         now=100.0,
     )
-    k_err = transcript_key(layout, tr_err)
+    k_err = target_key(layout, FileSessionTarget.from_input(tr_err))
     os.chmod(tr_err, 0o000)
     try:
         out_err = _drain_transcript(
@@ -385,12 +391,12 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
     nudge_organizer(
         synced,
         session="s-ov",
-        transcripts=[tr_ok],
+        targets=[FileSessionTarget.from_input(tr_ok)],
         state_dir=state,
         spawn=False,
         now=1_000.0,
     )
-    k_ok = transcript_key(layout, tr_ok)
+    k_ok = target_key(layout, FileSessionTarget.from_input(tr_ok))
     clock = [1_000.0]
 
     def _overlap_runner(_req: OrganizerRequest) -> OrganizerResult:
@@ -424,13 +430,13 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
         nudge_organizer(
             synced,
             session=sid,
-            transcripts=[tr_item],
+            targets=[FileSessionTarget.from_input(tr_item)],
             state_dir=state,
             spawn=False,
             now=2_000.0,
         )
-    k_first = transcript_key(layout, tr_first)
-    k_wait = transcript_key(layout, tr_wait)
+    k_first = target_key(layout, FileSessionTarget.from_input(tr_first))
+    k_wait = target_key(layout, FileSessionTarget.from_input(tr_wait))
     entered = threading.Event()
     finish_first = threading.Event()
     wait_calls: list[int] = []

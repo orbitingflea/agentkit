@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -167,6 +166,7 @@ def record_injected(
     transcript: Path | None = None,
 ) -> tuple[str, ...]:
     """Seed net-new item IDs into `state.injected` for tests and return newly added IDs."""
+    from agentkit.agent import FileSessionTarget
     from agentkit.memory._ids import validate_item_id
     from agentkit.memory._session_state import (
         _locked_session,
@@ -176,8 +176,8 @@ def record_injected(
 
     _validate_session_id(session)
     validated = [validate_item_id(item_id) for item_id in item_ids]
-    resolved_transcript = (
-        os.path.realpath(transcript.expanduser()) if transcript is not None else None
+    target = (
+        FileSessionTarget.from_input(transcript) if transcript is not None else None
     )
     with _locked_session(state_dir, session) as state:
         newly_added: list[str] = []
@@ -190,6 +190,6 @@ def record_injected(
                     "seq": _next_injected_seq(state.injected),
                 }
                 newly_added.append(item_id)
-        if resolved_transcript is not None:
-            state.transcript = resolved_transcript
+        if target is not None:
+            state.target = target.to_dict()
     return tuple(newly_added)

@@ -276,6 +276,7 @@ def show_source(
     *,
     transcript_roots: Sequence[Path] = (),
     repo_root: Path | None = None,
+    t3_base_dir: Path | None = None,
     receipt_log: Path | None = None,
     state_dir: Path | None = None,
 ) -> tuple[ResolvedSource, ...]:
@@ -307,7 +308,10 @@ def show_source(
             for snap in snaps:
                 for src in snap.sources:
                     res = resolve_source(
-                        src, transcript_roots=transcript_roots, repo_root=repo_root
+                        src,
+                        transcript_roots=transcript_roots,
+                        repo_root=repo_root,
+                        t3_base_dir=t3_base_dir,
                     )
                     if res.verified and effective_receipt is not None:
                         append_receipt(
@@ -322,7 +326,10 @@ def show_source(
         results: list[ResolvedSource] = []
         for src in item.sources:
             res = resolve_source(
-                src, transcript_roots=transcript_roots, repo_root=repo_root
+                src,
+                transcript_roots=transcript_roots,
+                repo_root=repo_root,
+                t3_base_dir=t3_base_dir,
             )
             if res.verified and effective_receipt is not None:
                 append_receipt(
@@ -336,7 +343,12 @@ def show_source(
         return tuple(results)
 
     return (
-        resolve_source(target, transcript_roots=transcript_roots, repo_root=repo_root),
+        resolve_source(
+            target,
+            transcript_roots=transcript_roots,
+            repo_root=repo_root,
+            t3_base_dir=t3_base_dir,
+        ),
     )
 
 

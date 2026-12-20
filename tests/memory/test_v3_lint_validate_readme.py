@@ -13,6 +13,12 @@ from pathlib import Path
 import pytest
 
 import agentkit.memory._lint as lint_mod
+from agentkit.agent import (
+    FileSessionCursor,
+    FileSessionTarget,
+    SessionStreamBatch,
+    SessionStreamEvent,
+)
 from agentkit.memory import (
     Pool,
     format_item,
@@ -23,12 +29,7 @@ from agentkit.memory._cli import main as cli_main
 from agentkit.memory._extract_validate import _validate_single_draft
 from agentkit.memory._journal import committed_tx_path
 from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
-from agentkit.memory._transcript_window import (
-    RenderedEvent,
-    TranscriptSource,
-    TranscriptWindow,
-    build_next_window,
-)
+from agentkit.memory._transcript_window import TranscriptWindow, build_next_window
 
 S1 = "s-03k9ma10001"
 L1 = "l-03k9ma10001"
@@ -37,16 +38,28 @@ TS = "2026-12-13T20:15:00Z"
 
 
 def _make_window(quote: str) -> TranscriptWindow:
-    line = json.dumps({"role": "user", "text": quote})
-    src = TranscriptSource(
-        orig_path="/tmp/session.jsonl",
-        file_hash8="a1b2c3d4",
-        raw_lines=(line,),
-        raw_bytes=(line + "\n").encode("utf-8"),
+    line = json.dumps({"role": "user", "content": quote})
+    cur = FileSessionCursor(byte_offset=len(line) + 1)
+    stream = SessionStreamBatch(
+        target=FileSessionTarget("/tmp/session.jsonl"),
+        events=(
+            SessionStreamEvent(
+                seq=1,
+                text=quote,
+                as_of="2026-12-13",
+                cursor_after=cur,
+            ),
+        ),
+        through_seq=0,
+        unread_work_tokens=10,
+        has_pending=False,
+        end_cursor=cur,
+        quiet_stamp=(),
+        source_id="a1b2c3d4",
+        source_lines={1: line},
     )
     win = build_next_window(
-        src,
-        [RenderedEvent(line=1, text=quote, as_of="2026-12-13")],
+        stream,
         through_line=0,
         step_tokens=1000,
         overlap_tokens=0,

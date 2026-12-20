@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -26,14 +27,12 @@ from agentkit.memory._bookmarks import (
     REVIEW_NEEDED_FILENAME,
     bookmark_path,
     load_bookmark,
-    record_transcript_trigger,
-    transcript_key,
+    record_target_trigger,
+    target_key,
 )
-from agentkit.memory._transcript_io import transcript_sources, transcript_view
 from agentkit.memory._transcript_window import (
     build_next_window,
     estimate_tokens,
-    unextracted_readable_tokens,
     verify_quote_in_window,
 )
 
@@ -100,7 +99,7 @@ def test_262_428_codex_payload_metadata_fallback_and_zero_toctou_bytes_decode(
                     {
                         "timestamp": "2026-12-13T10:02:00Z",
                         "role": "user",
-                        "text": top_level_quote,
+                        "content": top_level_quote,
                         "payload": {"meta": "ignored-metadata-only-dict"},
                     }
                 ),
@@ -109,24 +108,21 @@ def test_262_428_codex_payload_metadata_fallback_and_zero_toctou_bytes_decode(
         + "\n",
         encoding="utf-8",
     )
-    src = next(transcript_sources(codex_tr))
-    assert src is not None and src.raw_bytes
+    stream = FileSessionTarget.from_input(codex_tr).read()
+    assert stream is not None and stream.events
 
-    # #428: Deleting/overwriting live file after transcript_sources does NOT affect decode!
     codex_tr.write_text(
-        '{"role":"user","text":"mutated after read"}\n', encoding="utf-8"
+        '{"role":"user","content":"mutated after read"}\n', encoding="utf-8"
     )
-    events, _ = transcript_view(src, 0)
+    events = stream.events
     assert len(events) == 2
     assert any(codex_quote in e.text for e in events)
     assert any(top_level_quote in e.text for e in events)
     assert all("mutated after read" not in e.text for e in events)
 
-    # Bookmark past end_line returns None cleanly.
     win_past = build_next_window(
-        src,
-        events,
-        through_line=len(src.raw_lines) + 5,
+        stream,
+        through_line=events[-1].seq + 5,
         step_tokens=1000,
         overlap_tokens=0,
     )
@@ -140,21 +136,21 @@ def test_i17_i21_i23_i30_i38_i41_window_cjk_overlap_and_evidence_guards(
     cjk_line = {
         "role": "user",
         "hidden_meta": "SECRET_METADATA_FIELD_NEVER_RENDERED",
-        "text": "开头" + "中" * 400 + "结尾",
+        "content": "开头" + "中" * 400 + "结尾",
     }
-    line2 = {"role": "assistant", "text": "Second line durable rule about timeouts..."}
+    line2 = {
+        "role": "assistant",
+        "content": "Second line durable rule about timeouts...",
+    }
     tr.write_text(
         json.dumps(cjk_line, ensure_ascii=False) + "\n" + json.dumps(line2) + "\n",
         encoding="utf-8",
     )
-    src = next(transcript_sources(tr))
-    assert src is not None
-    events, _ = transcript_view(src, 0)
+    stream = FileSessionTarget.from_input(tr).read()
+    assert stream is not None
 
-    # Oversized CJK line head+tail truncates rendered text (no hidden_meta) within budget.
     w1 = build_next_window(
-        src,
-        events,
+        stream,
         through_line=0,
         step_tokens=150,
         overlap_tokens=0,
@@ -170,24 +166,13 @@ def test_i17_i21_i23_i30_i38_i41_window_cjk_overlap_and_evidence_guards(
     for quote in ("开头", "结尾"):
         assert verify_quote_in_window(w1, line_start=1, line_end=1, quote=quote)[0]
 
-    # I30: quote present only in hidden raw JSON metadata fails verify_quote_in_window!
     ok_meta, _, _ = verify_quote_in_window(
         w1, line_start=1, line_end=1, quote="SECRET_METADATA_FIELD_NEVER_RENDERED"
     )
     assert ok_meta is False
 
-    # Whole-line unextracted_readable_tokens counts only events after through_line.
-    assert unextracted_readable_tokens(events, through_line=0) == (
-        estimate_tokens(events[0].text) + estimate_tokens(events[1].text)
-    )
-    assert unextracted_readable_tokens(events, through_line=1) == estimate_tokens(
-        events[1].text
-    )
-
-    # I21: overlap caps preceding oversized event to overlap_tokens.
     w2 = build_next_window(
-        src,
-        events,
+        stream,
         through_line=1,
         step_tokens=200,
         overlap_tokens=50,
@@ -196,16 +181,15 @@ def test_i17_i21_i23_i30_i38_i41_window_cjk_overlap_and_evidence_guards(
     assert estimate_tokens(w2.overlap_text.removeprefix("[L1] ")) <= 50
     assert verify_quote_in_window(w2, line_start=2, line_end=2, quote="...")[0]
 
-    # I23: draft grounded solely in read-only preceding overlap is rejected!
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     tr_ov = tmp_path / "ov.jsonl"
     old_quote = "Older window rule already extracted before."
     new_quote = "New window rule discovered just now."
     tr_ov.write_text(
-        json.dumps({"role": "user", "text": old_quote + " " + "x " * 250})
+        json.dumps({"role": "user", "content": old_quote + " " + "x " * 250})
         + "\n"
-        + json.dumps({"role": "user", "text": new_quote + " " + "y " * 250})
+        + json.dumps({"role": "user", "content": new_quote + " " + "y " * 250})
         + "\n",
         encoding="utf-8",
     )
@@ -223,7 +207,7 @@ def test_i17_i21_i23_i30_i38_i41_window_cjk_overlap_and_evidence_guards(
     out = extract_session(
         synced,
         None,
-        transcripts=[tr_ov],
+        targets=[FileSessionTarget.from_input(tr_ov)],
         session="s-ov",
         config=_cfg(synced, state, step_tokens=200, overlap_tokens=300),
         state_dir=state,
@@ -246,22 +230,21 @@ def test_incomplete_trailing_line_skipped_and_later_transcript_read_under_lock(
     cfg = _cfg(synced, state, step_tokens=2000, overlap_tokens=0)
 
     tr_partial = tmp_path / "partial.jsonl"
+    first_line = json.dumps({"role": "user", "content": "Complete line one."}) + "\n"
     tr_partial.write_text(
-        json.dumps({"role": "user", "text": "Complete line one."})
-        + '\n{"role":"user","text":"unfinished',
+        first_line + '{"role":"user","content":"unfinished',
         encoding="utf-8",
     )
-    src = next(transcript_sources(tr_partial))
-    assert src is not None
-    assert len(src.raw_lines) == 1
-    events, _ = transcript_view(src, 0)
-    assert len(events) == 1
+    part_tgt = FileSessionTarget.from_input(tr_partial)
+    part_stream = part_tgt.read()
+    assert part_stream is not None and part_stream.has_pending is True
+    assert len(part_stream.events) == 1
 
     prompts_partial: list[str] = []
     extract_session(
         synced,
         None,
-        transcripts=[tr_partial],
+        targets=[FileSessionTarget.from_input(tr_partial)],
         session="s-part",
         config=cfg,
         state_dir=state,
@@ -273,20 +256,23 @@ def test_incomplete_trailing_line_skipped_and_later_transcript_read_under_lock(
         },
         auto_commit=False,
     )
-    bm_part = load_bookmark(bookmark_path(state, transcript_key(layout, tr_partial)))
-    assert bm_part is not None and bm_part.extracted_through_byte == len(src.raw_bytes)
+    bm_part = load_bookmark(bookmark_path(state, target_key(layout, part_tgt)))
+    assert (
+        bm_part is not None
+        and isinstance(bm_part.cursor, FileSessionCursor)
+        and bm_part.cursor.byte_offset == len(first_line.encode("utf-8"))
+    )
 
     tr_partial.write_text(
-        json.dumps({"role": "user", "text": "Complete line one."})
-        + "\n"
-        + json.dumps({"role": "user", "text": "Finished line two."})
+        first_line
+        + json.dumps({"role": "user", "content": "Finished line two."})
         + "\n",
         encoding="utf-8",
     )
     extract_session(
         synced,
         None,
-        transcripts=[tr_partial],
+        targets=[FileSessionTarget.from_input(tr_partial)],
         session="s-part",
         config=cfg,
         state_dir=state,
@@ -303,15 +289,16 @@ def test_incomplete_trailing_line_skipped_and_later_transcript_read_under_lock(
     tr1 = tmp_path / "first.jsonl"
     tr2 = tmp_path / "second.jsonl"
     tr1.write_text(
-        json.dumps({"role": "user", "text": "First transcript line."}) + "\n",
+        json.dumps({"role": "user", "content": "First transcript line."}) + "\n",
         encoding="utf-8",
     )
     tr2.write_text(
-        json.dumps({"role": "user", "text": "Second transcript initial."}) + "\n",
+        json.dumps({"role": "user", "content": "Second transcript initial."}) + "\n",
         encoding="utf-8",
     )
-    k2 = record_transcript_trigger(
-        state, layout, tr2, session="s-multi", stop_at=100.0, now=100.0
+    t2 = FileSessionTarget.from_input(tr2)
+    k2 = record_target_trigger(
+        state, layout, t2, session="s-multi", stop_at=100.0, now=100.0
     )
     seen_multi: list[str] = []
 
@@ -320,18 +307,18 @@ def test_incomplete_trailing_line_skipped_and_later_transcript_read_under_lock(
         if "First transcript line." in req.prompt:
             with tr2.open("a", encoding="utf-8") as fh:
                 fh.write(
-                    json.dumps({"role": "user", "text": "Appended late to second."})
+                    json.dumps({"role": "user", "content": "Appended late to second."})
                     + "\n"
                 )
-            record_transcript_trigger(
-                state, layout, tr2, session="s-multi", stop_at=200.0, now=200.0
+            record_target_trigger(
+                state, layout, t2, session="s-multi", stop_at=200.0, now=200.0
             )
         return OrganizerResult(reply="[]")
 
     extract_session(
         synced,
         None,
-        transcripts=[tr1, tr2],
+        targets=[FileSessionTarget.from_input(tr1), FileSessionTarget.from_input(tr2)],
         session="s-multi",
         config=cfg,
         state_dir=state,
@@ -342,7 +329,8 @@ def test_incomplete_trailing_line_skipped_and_later_transcript_read_under_lock(
     bm2 = load_bookmark(bookmark_path(state, k2))
     assert (
         bm2 is not None
-        and bm2.extracted_through_byte == tr2.stat().st_size
+        and isinstance(bm2.cursor, FileSessionCursor)
+        and bm2.cursor.byte_offset == tr2.stat().st_size
         and bm2.stop_at is None
     )
 
@@ -357,14 +345,15 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
                 json.dumps(
                     {
                         "role": "user",
-                        "text": "暂时启用旧缓存，后面再看效果。 " + ("填充 " * 120),
+                        "content": "暂时启用旧缓存，后面再看效果。 " + ("填充 " * 120),
                     },
                     ensure_ascii=False,
                 ),
                 json.dumps(
                     {
                         "role": "user",
-                        "text": "这个开关暂时保留，等确认后再删。 " + ("细节 " * 120),
+                        "content": "这个开关暂时保留，等确认后再删。 "
+                        + ("细节 " * 120),
                     },
                     ensure_ascii=False,
                 ),
@@ -373,12 +362,9 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
         + "\n",
         encoding="utf-8",
     )
-    src = next(transcript_sources(tr))
-    assert src is not None
-    events, _ = transcript_view(src, 0)
-    win = build_next_window(
-        src, events, through_line=0, step_tokens=1000, overlap_tokens=0
-    )
+    stream = FileSessionTarget.from_input(tr).read()
+    assert stream is not None
+    win = build_next_window(stream, through_line=0, step_tokens=1000, overlap_tokens=0)
     assert win is not None
 
     ok_short, raw_slice, err_short = verify_quote_in_window(
@@ -425,7 +411,7 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-short",
         config=_cfg(synced, state, step_tokens=200, overlap_tokens=300),
         state_dir=state,
@@ -453,7 +439,7 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
     out2 = extract_session(
         synced2,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-short-ov",
         config=_cfg(synced2, state2, step_tokens=200, overlap_tokens=300),
         state_dir=state2,

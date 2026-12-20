@@ -40,42 +40,35 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
 
 
 def resolve_hook_session_target(
-    payload: Mapping[str, Any] | None = None,
+    payload: Mapping[str, Any],
     *,
-    fallback_path: Path | str | None = None,
     fallback_target: SessionTarget | None = None,
 ) -> SessionTarget | None:
     """Resolve the single authoritative session target from a hook event payload."""
-    candidates: list[Path | str] = []
-    if payload is not None:
-        if payload.get("launch") in T3_MAIN_LAUNCHES:
-            inbox_target = payload.get("inbox_target")
-            if isinstance(inbox_target, str) and inbox_target.strip().startswith(
-                T3_TOKEN_PREFIX
-            ):
-                try:
-                    scope = resolve_subscription_scope(inbox_target.strip())
-                except ConfigError:
-                    return None
-                if scope.kind == "t3" and scope.thread_id:
-                    return T3SessionTarget(
-                        thread_id=scope.thread_id, base_dir=scope.base_dir
-                    )
-            t3_tid = payload.get("t3_thread_id")
-            if isinstance(t3_tid, str) and t3_tid.strip():
-                return T3SessionTarget(thread_id=t3_tid.strip())
-            return None
-        raw_transcript = payload.get("transcript_path")
-        if isinstance(raw_transcript, str) and raw_transcript.strip():
-            candidates.append(raw_transcript.strip())
-    if fallback_path is not None:
-        candidates.append(fallback_path)
-    for raw_path in candidates:
+    if payload.get("launch") in T3_MAIN_LAUNCHES:
+        inbox_target = payload.get("inbox_target")
+        if isinstance(inbox_target, str) and inbox_target.strip().startswith(
+            T3_TOKEN_PREFIX
+        ):
+            try:
+                scope = resolve_subscription_scope(inbox_target.strip())
+            except ConfigError:
+                return None
+            if scope.kind == "t3" and scope.thread_id:
+                return T3SessionTarget(
+                    thread_id=scope.thread_id, base_dir=scope.base_dir
+                )
+        t3_tid = payload.get("t3_thread_id")
+        if isinstance(t3_tid, str) and t3_tid.strip():
+            return T3SessionTarget(thread_id=t3_tid.strip())
+        return None
+    raw_transcript = payload.get("transcript_path")
+    if isinstance(raw_transcript, str) and raw_transcript.strip():
         try:
-            target = FileSessionTarget.from_input(raw_path)
+            target = FileSessionTarget.from_input(raw_transcript.strip())
         except ConfigError:
-            continue
-        if target.check() == "live":
+            target = None
+        if target is not None and target.check() == "live":
             return target
     if fallback_target is not None and fallback_target.check() == "live":
         return fallback_target

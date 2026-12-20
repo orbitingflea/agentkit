@@ -76,6 +76,12 @@ from agentkit.memory._types import (
 
 __version__ = agentkit.__version__
 
+from agentkit._source_hash import (
+    excerpt_digest,
+    file_header_hash8,
+    full_excerpt_sha256,
+    normalize_excerpt,
+)
 from agentkit.memory._compactor import (
     CompactorMode,
     CompactorOutcome,
@@ -187,13 +193,8 @@ from agentkit.memory._source import (
     ResolvedSource,
     SourceReceipt,
     SourceRef,
-    excerpt_digest,
-    file_header_hash8,
-    full_excerpt_sha256,
     load_receipts,
     mint_repo_source,
-    mint_session_source,
-    normalize_excerpt,
     parse_source_ref,
     resolve_source,
 )
@@ -346,7 +347,6 @@ __all__ = [
     "merge_v3_snapshots",
     "mint_item_id",
     "mint_repo_source",
-    "mint_session_source",
     "next_unit",
     "normalize_excerpt",
     "nudge_organizer",

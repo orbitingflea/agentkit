@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     DEFAULT_NUDGE_LAUNCHES,
     ORGANIZER_ENV_VAR,
@@ -62,7 +63,7 @@ def _transcript(path: Path) -> Path:
 def _pending(state: Path) -> list[dict[str, Any]]:
     return [
         {
-            "transcripts": [bm.path],
+            "transcripts": [bm.target.origin],
             "reason": bm.reason,
             "force_extract": bm.force_extract,
             "stop_at": bm.stop_at,
@@ -86,7 +87,7 @@ def _any(
     session: str,
     *,
     agent: str = "claude",
-    launch: str = "t3-thread",
+    launch: str = "interactive-cli",
     **fields: Any,
 ) -> dict[str, Any] | None:
     payload = {
@@ -142,8 +143,8 @@ def test_agentkit_lifecycle_freshness_replay_and_stop(
 
     assert call("SessionStart", transcript_path=str(transcript)) is None
     assert call("PromptSubmit", transcript_path=str(transcript), prompt="Fix") is None
-    assert load_session_context(session, state_dir=env.state).transcript == (
-        transcript.resolve()
+    assert load_session_context(session, state_dir=env.state).target == (
+        FileSessionTarget.from_input(transcript)
     )
 
     record_injected(env.state, session, [S1, L1])
@@ -207,10 +208,13 @@ def test_custom_extractor_launches_in_host_toml_enable_t3_delegate(
         host_paths,
         "del-1",
         launch="t3-delegate",
+        t3_thread_id="thr-del-1",
         transcript_path=str(transcript),
         cwd=str(env.ws),
     )
-    assert len(_pending(env.state)) == 1
+    pending = _pending(env.state)
+    assert len(pending) == 1
+    assert pending[0]["transcripts"] == ["t3:thr-del-1"]
 
 
 def test_automated_and_organizer_signals_suppress_lifecycle_hooks(

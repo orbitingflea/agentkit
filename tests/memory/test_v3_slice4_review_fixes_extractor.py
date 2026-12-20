@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
     ConflictError,
@@ -34,7 +35,7 @@ from agentkit.memory import (
     init_v3_pool,
     show_source,
 )
-from agentkit.memory._bookmarks import bookmark_path, load_bookmark, transcript_key
+from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
 
 
@@ -92,34 +93,36 @@ def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
     fake_agentkit.default_ledger_path = lambda: None
     fake_agentkit.run = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
 
-    monkeypatch.setattr("agentkit.agent", fake_agentkit)
-    monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
-    sys.modules.pop("agentkit.memory._builtin_runner", None)
-    mod = importlib.import_module("agentkit.memory._builtin_runner")
-    try:
-        runner = mod._BuiltinPassRunner()
-        req = OrganizerRequest(
-            seat=SeatProfile("ext", "claude", "haiku", "low"),
-            stage_dir=tmp_path,
-            prompt="p",
-            timeout_seconds=5.0,
-        )
-        res_tl = runner(req)
-        assert res_tl.error_kind == "setup_failed"
-        assert "AllowlistTools" in res_tl.error_message
-
-        fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
-        res_err = runner(req)
-        assert res_err.error_kind == "runner_error"
-        assert "boom" in res_err.error_message
-    finally:
+    with monkeypatch.context() as mp:
+        mp.setattr("agentkit.agent", fake_agentkit)
+        mp.setitem(sys.modules, "agentkit.agent", fake_agentkit)
         sys.modules.pop("agentkit.memory._builtin_runner", None)
+        mod = importlib.import_module("agentkit.memory._builtin_runner")
+        try:
+            runner = mod._BuiltinPassRunner()
+            req = OrganizerRequest(
+                seat=SeatProfile("ext", "claude", "haiku", "low"),
+                stage_dir=tmp_path,
+                prompt="p",
+                timeout_seconds=5.0,
+            )
+            res_tl = runner(req)
+            assert res_tl.error_kind == "setup_failed"
+            assert "AllowlistTools" in res_tl.error_message
+
+            fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
+            res_err = runner(req)
+            assert res_err.error_kind == "runner_error"
+            assert "boom" in res_err.error_message
+        finally:
+            sys.modules.pop("agentkit.memory._builtin_runner", None)
 
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     tr = tmp_path / "t.jsonl"
     tr.write_text(
-        json.dumps({"role": "user", "text": "Important invariant for tests."}) + "\n",
+        json.dumps({"role": "user", "content": "Important invariant for tests."})
+        + "\n",
         encoding="utf-8",
     )
     missing_runner = _cfg(
@@ -131,7 +134,7 @@ def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
     out_missing = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-miss",
         config=missing_runner,
         state_dir=state,
@@ -145,7 +148,7 @@ def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
     out_crash = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-crash",
         config=_cfg(synced, state),
         state_dir=state,
@@ -160,12 +163,14 @@ def test_i04_i15_special_session_id_and_secret_scrubbing(tmp_path: Path) -> None
     init_v3_pool(synced, Pool.SYNCED)
     quote = "Session IDs with spaces and at-signs should still extract cleanly."
     tr = tmp_path / "s.jsonl"
-    tr.write_text(json.dumps({"role": "user", "text": quote}) + "\n", encoding="utf-8")
+    tr.write_text(
+        json.dumps({"role": "user", "content": quote}) + "\n", encoding="utf-8"
+    )
 
     out = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="alice@host #1",
         config=_cfg(synced, state),
         state_dir=state,
@@ -183,12 +188,12 @@ def test_i04_i15_special_session_id_and_secret_scrubbing(tmp_path: Path) -> None
     secret = "super-secret-runner-token-xyz987"
     tr_sec = tmp_path / "s_sec.jsonl"
     tr_sec.write_text(
-        json.dumps({"role": "user", "text": quote}) + "\n", encoding="utf-8"
+        json.dumps({"role": "user", "content": quote}) + "\n", encoding="utf-8"
     )
     out_fail = extract_session(
         synced,
         None,
-        transcripts=[tr_sec],
+        targets=[FileSessionTarget.from_input(tr_sec)],
         session="s-sec",
         config=_cfg(synced, state),
         state_dir=state,
@@ -213,13 +218,13 @@ def test_i14_short_transcript_append_preserves_hash_bookmark_and_source(
     q1 = "First short rule under 4096 bytes stays stable on append."
     q2 = "Second appended rule after short transcript grows."
     tr = tmp_path / "short.jsonl"
-    tr.write_text(json.dumps({"role": "user", "text": q1}) + "\n", encoding="utf-8")
+    tr.write_text(json.dumps({"role": "user", "content": q1}) + "\n", encoding="utf-8")
     fh8_before = file_header_hash8(tr)
 
     out1 = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-short",
         config=_cfg(synced, state),
         state_dir=state,
@@ -231,7 +236,7 @@ def test_i14_short_transcript_append_preserves_hash_bookmark_and_source(
     assert out1.status == "applied" and len(out1.created_ids) == 1
 
     with tr.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"role": "user", "text": q2}) + "\n")
+        fh.write(json.dumps({"role": "user", "content": q2}) + "\n")
     assert file_header_hash8(tr) == fh8_before
 
     seen_prompts: list[str] = []
@@ -243,7 +248,7 @@ def test_i14_short_transcript_append_preserves_hash_bookmark_and_source(
     out2 = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-short",
         config=_cfg(synced, state, overlap_tokens=0),
         state_dir=state,
@@ -265,7 +270,7 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
     init_v3_pool(synced, Pool.SYNCED)
     q = "Always verify invariants before advancing queue bookmarks."
     tr = tmp_path / "t.jsonl"
-    tr.write_text(json.dumps({"role": "user", "text": q}) + "\n", encoding="utf-8")
+    tr.write_text(json.dumps({"role": "user", "content": q}) + "\n", encoding="utf-8")
 
     # I12: invalid JSON during hard-correction retry preserves parse error and does not duplicate accepted.
     hard_prompts: list[str] = []
@@ -296,7 +301,7 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
     out12 = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-i12",
         config=cfg_wl,
         state_dir=state,
@@ -321,11 +326,11 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
         return OrganizerResult(reply=json.dumps([flagged_draft]))
 
     tr18 = tmp_path / "t18.jsonl"
-    tr18.write_text(json.dumps({"role": "user", "text": q}) + "\n", encoding="utf-8")
+    tr18.write_text(json.dumps({"role": "user", "content": q}) + "\n", encoding="utf-8")
     out18 = extract_session(
         synced,
         None,
-        transcripts=[tr18],
+        targets=[FileSessionTarget.from_input(tr18)],
         session="s-i18",
         config=_cfg(
             synced, state, write_lint=WriteLintConfig(enabled=True, model_enabled=False)
@@ -339,7 +344,7 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
 
     # I19: missing custom lint runner file fails open and logs setup_failed!
     tr19 = tmp_path / "t19.jsonl"
-    tr19.write_text(json.dumps({"role": "user", "text": q}) + "\n", encoding="utf-8")
+    tr19.write_text(json.dumps({"role": "user", "content": q}) + "\n", encoding="utf-8")
     bad_wl_cfg = _cfg(
         synced,
         state,
@@ -349,7 +354,7 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
     out19 = extract_session(
         synced,
         None,
-        transcripts=[tr19],
+        targets=[FileSessionTarget.from_input(tr19)],
         session="s-i19",
         config=bad_wl_cfg,
         state_dir=state,
@@ -395,7 +400,7 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
 
     q = "Durable rule committed cleanly before any later failure."
     tr = tmp_path / "t.jsonl"
-    tr.write_text(json.dumps({"role": "user", "text": q}) + "\n", encoding="utf-8")
+    tr.write_text(json.dumps({"role": "user", "content": q}) + "\n", encoding="utf-8")
 
     # I29: ExternalMutationError fails retryably without advancing bookmark!
     monkeypatch.setattr(
@@ -407,7 +412,7 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     out29 = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-i29",
         config=_cfg(synced, state),
         state_dir=state,
@@ -419,9 +424,14 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     assert out29.status == "runner_failed" and out29.error_kind == "store_error"
     assert out29.review_needed_count == 0
     bm29 = load_bookmark(
-        bookmark_path(state, transcript_key(StoreLayout(synced=synced), tr))
+        bookmark_path(
+            state,
+            target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr)),
+        )
     )
-    assert bm29 is None or bm29.extracted_through_byte == 0
+    assert bm29 is None or (
+        isinstance(bm29.cursor, FileSessionCursor) and bm29.cursor.byte_offset == 0
+    )
 
     # I29 retry on transient ConflictError: succeeds on 2nd attempt!
     monkeypatch.undo()
@@ -439,7 +449,7 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     out_retry = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="s-i29-ok",
         config=_cfg(synced, state),
         state_dir=state,
@@ -457,12 +467,14 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     q429 = (
         "First transcript rule must be git-committed despite second transcript error."
     )
-    tr1.write_text(json.dumps({"role": "user", "text": q429}) + "\n", encoding="utf-8")
+    tr1.write_text(
+        json.dumps({"role": "user", "content": q429}) + "\n", encoding="utf-8"
+    )
     tr2.write_text(
-        json.dumps({"role": "user", "text": "Second transcript."}) + "\n",
+        json.dumps({"role": "user", "content": "Second transcript."}) + "\n",
         encoding="utf-8",
     )
-    k2 = transcript_key(StoreLayout(synced=synced), tr2)
+    k2 = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr2))
     bm2_path = bookmark_path(state, k2)
     bm2_path.parent.mkdir(parents=True, exist_ok=True)
     bm2_path.symlink_to(tmp_path / "outside.json")
@@ -470,7 +482,7 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     out429 = extract_session(
         synced,
         None,
-        transcripts=[tr1, tr2],
+        targets=[FileSessionTarget.from_input(tr1), FileSessionTarget.from_input(tr2)],
         session="s-429",
         config=_cfg(synced, state),
         state_dir=state,

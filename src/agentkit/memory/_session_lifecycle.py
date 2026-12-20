@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent import SessionTarget
 from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
@@ -40,12 +40,6 @@ from agentkit.memory._store import (
     resolve_target_pools,
     validate_pool_roots,
 )
-
-
-def _resolve_transcript(transcript: Path | None) -> str | None:
-    if transcript is None:
-        return None
-    return os.path.realpath(transcript.expanduser())
 
 
 def _freshness_sections(
@@ -94,14 +88,14 @@ def check_read_freshness(
     *,
     session: str,
     state_dir: Path,
-    transcript: Path | None = None,
+    target: SessionTarget | None = None,
     max_chars: int = _MAX_INBOX_CHARS,
     host_config: Path | None = None,
 ) -> ReadFreshness:
     """Check previously read items within `max_chars`; unshown notices stay unacknowledged."""
     _validate_session_id(session)
     layout = validate_pool_roots(synced, local)
-    resolved_transcript = _resolve_transcript(transcript)
+    resolved_target = target.to_dict() if target is not None else None
 
     with (
         read_locked_pools(
@@ -112,8 +106,8 @@ def check_read_freshness(
         _locked_session(state_dir, session) as state,
     ):
         warnings = list(state.warnings)
-        if resolved_transcript is not None:
-            state.transcript = resolved_transcript
+        if resolved_target is not None:
+            state.target = resolved_target
 
         redir_cache: dict[Pool, dict[str, tuple[str, ...]]] = {}
         upd_cand: list[CatalogEntry] = []
@@ -224,7 +218,7 @@ def replay_session(
     *,
     session: str,
     state_dir: Path,
-    transcript: Path | None = None,
+    target: SessionTarget | None = None,
     host_config: Path | None = None,
     max_chars: int = _MAX_INBOX_CHARS,
 ) -> ReplayPlan:
@@ -232,7 +226,7 @@ def replay_session(
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
     target_pools = resolve_target_pools(layout)
-    resolved_t = _resolve_transcript(transcript)
+    resolved_target = target.to_dict() if target is not None else None
 
     with (
         read_locked_pools(
@@ -242,8 +236,8 @@ def replay_session(
         ),
         _locked_session(state_dir, session) as state,
     ):
-        if resolved_t is not None:
-            state.transcript = resolved_t
+        if resolved_target is not None:
+            state.target = resolved_target
         raw_ids: list[str] = sorted(state.read) + list(
             _ordered_seq_ids(state.injected, "seq")
         )

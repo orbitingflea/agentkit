@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     ORGANIZER_ENV_VAR,
     CompactorConfig,
@@ -164,19 +165,22 @@ class _FakeSessionHarness:
                 )
                 return SimpleNamespace(record=rec, ledger_error=None)
 
-        fake_agentkit: Any = ModuleType("agentkit.agent")
-        fake_agentkit.AllowlistTools = FakeAllowlistTools
-        fake_agentkit.CallResult = SimpleNamespace
-        fake_agentkit.ConfigError = RuntimeError
-        fake_agentkit.HostWorkspace = FakeHostWorkspace
-        fake_agentkit.LaunchConfig = FakeLaunchConfig
-        fake_agentkit.Session = FakeSession
-        fake_agentkit.default_ledger_path = lambda: None
-        fake_agentkit.run = lambda prompt, **kw: harness.stateless_runs.append(
-            {"prompt": prompt, **kw}
+        import agentkit.agent as real_agent
+
+        monkeypatch.setattr(real_agent, "AllowlistTools", FakeAllowlistTools)
+        monkeypatch.setattr(real_agent, "CallResult", SimpleNamespace)
+        monkeypatch.setattr(real_agent, "ConfigError", RuntimeError)
+        monkeypatch.setattr(real_agent, "HostWorkspace", FakeHostWorkspace)
+        monkeypatch.setattr(real_agent, "LaunchConfig", FakeLaunchConfig)
+        monkeypatch.setattr(real_agent, "Session", FakeSession)
+        monkeypatch.setattr(real_agent, "default_ledger_path", lambda: None)
+        monkeypatch.setattr(
+            real_agent,
+            "run",
+            lambda prompt, **kw: harness.stateless_runs.append(
+                {"prompt": prompt, **kw}
+            ),
         )
-        monkeypatch.setattr("agentkit.agent", fake_agentkit)
-        monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
         sys.modules.pop("agentkit.memory._builtin_runner", None)
 
 
@@ -218,8 +222,8 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
     tr = _tr(
         tmp_path / "reuse.jsonl",
         [
-            {"role": "user", "ts": "2026-12-17T10:00:00Z", "text": f"{q1} {marker}"},
-            {"role": "user", "ts": "2026-12-17T10:01:00Z", "text": q2},
+            {"role": "user", "ts": "2026-12-17T10:00:00Z", "content": f"{q1} {marker}"},
+            {"role": "user", "ts": "2026-12-17T10:01:00Z", "content": q2},
         ],
     )
     harness = _FakeSessionHarness(
@@ -281,7 +285,7 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
         harness,
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-reuse",
         config=_cfg(synced, state, write_lint=True),
         state_dir=state,
@@ -324,9 +328,9 @@ def test_new_window_opens_fresh_session_with_overlap_and_summaries(
     tr = _tr(
         tmp_path / "two_win.jsonl",
         [
-            {"role": "user", "ts": "2026-12-17T10:00:00Z", "text": q1 + " x" * 900},
-            {"role": "assistant", "ts": "2026-12-17T10:01:00Z", "text": "y " * 900},
-            {"role": "user", "ts": "2026-12-17T10:02:00Z", "text": q2 + " z" * 900},
+            {"role": "user", "ts": "2026-12-17T10:00:00Z", "content": q1 + " x" * 900},
+            {"role": "assistant", "ts": "2026-12-17T10:01:00Z", "content": "y " * 900},
+            {"role": "user", "ts": "2026-12-17T10:02:00Z", "content": q2 + " z" * 900},
         ],
     )
     harness = _FakeSessionHarness(
@@ -373,7 +377,7 @@ def test_new_window_opens_fresh_session_with_overlap_and_summaries(
         harness,
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="sess-2w",
         config=_cfg(
             synced, state, step_tokens=600, overlap_tokens=300, write_lint=True
@@ -405,7 +409,13 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
     def _one_tr(name: str) -> Path:
         return _tr(
             tmp_path / name,
-            [{"role": "user", "ts": "2026-12-17T10:00:00Z", "text": f"{q} {marker}"}],
+            [
+                {
+                    "role": "user",
+                    "ts": "2026-12-17T10:00:00Z",
+                    "content": f"{q} {marker}",
+                }
+            ],
         )
 
     # 1. session_invalid falls back once with full context, then resumes new session.
@@ -438,7 +448,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
         h1,
         synced,
         None,
-        transcripts=[_one_tr("fb1.jsonl")],
+        targets=[FileSessionTarget.from_input(_one_tr("fb1.jsonl"))],
         session="sess-fb1",
         config=_cfg(synced, state, write_lint=True),
         state_dir=state,
@@ -464,7 +474,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
         h_dbl,
         synced,
         None,
-        transcripts=[_one_tr("fb_dbl.jsonl")],
+        targets=[FileSessionTarget.from_input(_one_tr("fb_dbl.jsonl"))],
         session="sess-fb-dbl",
         config=_cfg(synced, state),
         state_dir=state,
@@ -485,7 +495,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
         h2,
         synced,
         None,
-        transcripts=[_one_tr("fb2.jsonl")],
+        targets=[FileSessionTarget.from_input(_one_tr("fb2.jsonl"))],
         session="sess-fb2",
         config=_cfg(synced, state),
         state_dir=state,
@@ -506,7 +516,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
         h3,
         synced,
         None,
-        transcripts=[_one_tr("fb3.jsonl")],
+        targets=[FileSessionTarget.from_input(_one_tr("fb3.jsonl"))],
         session="sess-fb3",
         config=_cfg(synced, state),
         state_dir=state,
@@ -530,7 +540,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
     out4 = extract_session(
         synced,
         None,
-        transcripts=[_one_tr("fb4.jsonl")],
+        targets=[FileSessionTarget.from_input(_one_tr("fb4.jsonl"))],
         session="sess-fb4",
         config=_cfg(synced, state, runner="fake"),
         state_dir=state,
@@ -550,11 +560,11 @@ def test_broken_builtin_reports_setup_failure(
     monkeypatch.setitem(
         sys.modules, "agentkit.memory._builtin_runner", ModuleType("broken")
     )
-    tr = _tr(tmp_path / "test.jsonl", [{"role": "user", "text": "Save this rule."}])
+    tr = _tr(tmp_path / "test.jsonl", [{"role": "user", "content": "Save this rule."}])
     result = extract_session(
         synced,
         None,
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         session="setup",
         config=_cfg(synced, state),
         state_dir=state,

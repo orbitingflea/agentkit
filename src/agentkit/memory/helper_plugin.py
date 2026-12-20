@@ -33,7 +33,7 @@ from agentkit.memory._selector_runtime import (
     make_fallback_turn_context,
     parse_wave_batch,
     safe_log_selector,
-    transcript_from_ctx,
+    target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import (
     extend_selector_snapshot,
@@ -376,7 +376,7 @@ def handle(ctx: Any, record: Any) -> Any:
         session_id=session_id,
         batch_token=batch_token,
         turn_digest=turn_digest,
-        transcript_path=transcript_from_ctx(events, cursor),
+        session_target=target_from_ctx(events, cursor),
         host_config=host_config,
     )
     if not plan.text:

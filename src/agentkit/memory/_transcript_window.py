@@ -1,40 +1,97 @@
-"""Sliding-window transcript chunker, unextracted token counter, and quote verifier."""
+"""Sliding-window stream chunker, CJK-aware token sizing, and quote verifier."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from agentkit.memory._source import normalize_excerpt
-from agentkit.memory._transcript_io import (
-    TRUNCATION_MARKER,
-    RenderedEvent,
-    TranscriptSource,
-    _parse_json_event,
-    estimate_tokens,
-    slice_tail_by_tokens,
-    unextracted_readable_tokens,
-    visible_text_parts,
-)
+from agentkit._source_hash import normalize_excerpt
+from agentkit.agent import SessionStreamBatch
+
+TRUNCATION_MARKER = "\n[... truncated ...]\n"
 
 __all__ = [
-    "RenderedEvent",
-    "TranscriptSource",
+    "TRUNCATION_MARKER",
     "TranscriptWindow",
     "build_next_window",
     "derive_as_of_date",
     "estimate_tokens",
     "evidence_touches_new_content",
-    "unextracted_readable_tokens",
+    "slice_head_by_tokens",
+    "slice_tail_by_tokens",
     "verify_quote_in_window",
+    "visible_text_parts",
 ]
+
+
+def estimate_tokens(text: str) -> int:
+    """Return a deterministic CJK-aware token estimate over readable text."""
+    if not text:
+        return 0
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii = len(text) - ascii_chars
+    return max(1, (ascii_chars + 3) // 4 + non_ascii)
+
+
+def slice_head_by_tokens(text: str, token_budget: int) -> str:
+    """Return the longest prefix of `text` fitting within `token_budget` tokens."""
+    if not text or token_budget <= 0:
+        return ""
+    if estimate_tokens(text) <= token_budget:
+        return text
+    hi = min(len(text), token_budget * 4)
+    if estimate_tokens(text[:hi]) <= token_budget:
+        return text[:hi]
+    lo = 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(text[:mid]) <= token_budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo]
+
+
+def slice_tail_by_tokens(text: str, token_budget: int) -> str:
+    """Return the longest suffix of `text` fitting within `token_budget` tokens."""
+    if not text or token_budget <= 0:
+        return ""
+    if estimate_tokens(text) <= token_budget:
+        return text
+    lo = max(0, len(text) - token_budget * 4)
+    if estimate_tokens(text[lo:]) <= token_budget:
+        return text[lo:]
+    hi = len(text) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if estimate_tokens(text[mid:]) <= token_budget:
+            hi = mid
+        else:
+            lo = mid + 1
+    return text[hi:]
+
+
+def visible_text_parts(text: str, token_budget: int) -> tuple[str, ...]:
+    """Return the visible source fragments, reserving space for the display marker."""
+    budget = max(1, token_budget)
+    if estimate_tokens(text) <= budget:
+        return (text,)
+    marker_tokens = estimate_tokens(TRUNCATION_MARKER)
+    if budget <= marker_tokens + 2:
+        return (slice_head_by_tokens(text, budget),)
+    rem = budget - marker_tokens
+    head_budget = rem // 2
+    tail_budget = rem - head_budget
+    head = slice_head_by_tokens(text, head_budget)
+    tail = slice_tail_by_tokens(text, tail_budget)
+    return head, tail
 
 
 @dataclass(frozen=True, slots=True)
 class TranscriptWindow:
     """One sliding extraction window: read-only preceding overlap + new whole-line chunk."""
 
-    source: TranscriptSource
+    stream: SessionStreamBatch
     overlap_text: str
     new_text: str
     chunk_start_line: int
@@ -70,33 +127,33 @@ def _format_numbered(line_no: int, parts: tuple[str, ...]) -> str:
     return f"[L{line_no}] {TRUNCATION_MARKER.join(parts)}"
 
 
-def _group_by_line(events: Sequence[RenderedEvent]) -> list[RenderedEvent]:
+def _group_by_seq(
+    stream: SessionStreamBatch,
+) -> list[tuple[int, str, str | None]]:
     grouped: dict[int, tuple[list[str], str | None]] = {}
-    for ev in events:
-        if ev.line not in grouped:
-            grouped[ev.line] = ([ev.text], ev.as_of)
+    for ev in stream.events:
+        if ev.seq not in grouped:
+            grouped[ev.seq] = ([ev.text], ev.as_of)
         else:
-            texts, day = grouped[ev.line]
+            texts, day = grouped[ev.seq]
             texts.append(ev.text)
             if ev.as_of is not None and (day is None or ev.as_of > day):
-                grouped[ev.line] = (texts, ev.as_of)
+                grouped[ev.seq] = (texts, ev.as_of)
     return [
-        RenderedEvent(line=ln, text="\n".join(texts), as_of=day)
-        for ln, (texts, day) in sorted(grouped.items())
+        (seq, "\n".join(texts), day) for seq, (texts, day) in sorted(grouped.items())
     ]
 
 
 def build_next_window(
-    source: TranscriptSource,
-    events: Sequence[RenderedEvent],
+    stream: SessionStreamBatch,
     *,
     through_line: int,
     step_tokens: int,
     overlap_tokens: int,
 ) -> TranscriptWindow | None:
     """Build the next `(overlap_tokens read-only + step_tokens new)` whole-line window."""
-    by_line = _group_by_line(events)
-    unread = [e for e in by_line if e.line > through_line]
+    by_seq = _group_by_seq(stream)
+    unread = [entry for entry in by_seq if entry[0] > through_line]
     if not unread:
         return None
 
@@ -104,19 +161,19 @@ def build_next_window(
     overlap_budget = max(0, overlap_tokens)
 
     new_entries: list[tuple[int, tuple[str, ...], str | None]] = []
-    first = unread[0]
-    if estimate_tokens(first.text) > step_budget:
-        clipped_parts = visible_text_parts(first.text, step_budget)
-        new_entries.append((first.line, clipped_parts, first.as_of))
+    first_seq, first_text, first_day = unread[0]
+    if estimate_tokens(first_text) > step_budget:
+        clipped_parts = visible_text_parts(first_text, step_budget)
+        new_entries.append((first_seq, clipped_parts, first_day))
         taken = 1
     else:
         used_tokens = 0
         taken = 0
-        for ev in unread:
-            toks = estimate_tokens(ev.text)
+        for seq, text, day in unread:
+            toks = estimate_tokens(text)
             if taken > 0 and used_tokens + toks > step_budget:
                 break
-            new_entries.append((ev.line, (ev.text,), ev.as_of))
+            new_entries.append((seq, (text,), day))
             used_tokens += toks
             taken += 1
 
@@ -124,20 +181,20 @@ def build_next_window(
     new_end_line = new_entries[-1][0]
     has_more = taken < len(unread)
 
+    prior = [entry for entry in by_seq if entry[0] < new_start_line]
     overlap_entries: list[tuple[int, tuple[str, ...], str | None]] = []
-    if overlap_budget > 0:
-        prior = [e for e in by_line if e.line < new_start_line]
+    if overlap_budget > 0 and prior:
         used_ov = 0
         rev_ov: list[tuple[int, tuple[str, ...], str | None]] = []
-        for ev in reversed(prior):
-            toks = estimate_tokens(ev.text)
+        for seq, text, day in reversed(prior):
+            toks = estimate_tokens(text)
             if used_ov + toks > overlap_budget:
                 if not rev_ov:
-                    tail = slice_tail_by_tokens(ev.text, overlap_budget)
+                    tail = slice_tail_by_tokens(text, overlap_budget)
                     if tail:
-                        rev_ov.append((ev.line, (tail,), ev.as_of))
+                        rev_ov.append((seq, (tail,), day))
                 break
-            rev_ov.append((ev.line, (ev.text,), ev.as_of))
+            rev_ov.append((seq, (text,), day))
             used_ov += toks
             if used_ov >= overlap_budget:
                 break
@@ -157,7 +214,7 @@ def build_next_window(
     chunk_start = overlap_entries[0][0] if overlap_entries else new_start_line
 
     return TranscriptWindow(
-        source=source,
+        stream=stream,
         overlap_text=overlap_text,
         new_text=new_text,
         chunk_start_line=chunk_start,
@@ -189,7 +246,7 @@ def verify_quote_in_window(
     if line_end < line_start:
         return False, "", f"invalid evidence line range L{line_start}-L{line_end}"
 
-    raw_slice = window.source.slice_raw(line_start, line_end)
+    raw_slice = window.stream.source_excerpt(line_start, line_end)
     if raw_slice is None or not normalize_excerpt(raw_slice):
         return False, "", f"evidence line range L{line_start}-L{line_end} is empty"
 
@@ -240,11 +297,4 @@ def derive_as_of_date(
             day = window.line_dates.get(ln)
             if day is not None:
                 dates.append(day)
-                continue
-            raw = window.source.raw_line(ln)
-            if raw is None:
-                continue
-            parsed = _parse_json_event(ln, raw)
-            if parsed is not None and parsed.as_of is not None:
-                dates.append(parsed.as_of)
     return max(dates) if dates else "unknown"

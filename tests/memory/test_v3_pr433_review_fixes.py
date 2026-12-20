@@ -12,6 +12,12 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from agentkit.agent import (
+    FileSessionCursor,
+    FileSessionTarget,
+    SessionStreamBatch,
+    SessionStreamEvent,
+)
 from agentkit.memory import (
     AgentKitMemoryError,
     CompactorConfig,
@@ -44,7 +50,6 @@ from agentkit.memory._quota import load_profile_quota_not_before
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._stats_signals import compute_channel_signals
 from agentkit.memory._sync_git_ops import read_git_v3_snapshot
-from agentkit.memory._transcript_io import RenderedEvent, TranscriptSource
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 from agentkit.memory.helper_plugin import handle, requests
@@ -414,37 +419,50 @@ def test_i10_window_groups_same_line_events_without_skipping_or_overwriting() ->
         "line two first event and second event combined",
         "line three trailing text",
     )
-    src = TranscriptSource(
-        orig_path="/tmp/t.jsonl",
-        file_hash8="12345678",
-        raw_lines=raw_lines,
-        raw_bytes=("\n".join(raw_lines) + "\n").encode("utf-8"),
+    rows = (
+        (1, "user: first line payload alpha beta", "2026-12-10", 20),
+        (
+            2,
+            "assistant: first event on line two unique_alpha_token",
+            "2026-12-11",
+            67,
+        ),
+        (
+            2,
+            "tool_use: second event on line two unique_beta_token",
+            "2026-12-12",
+            67,
+        ),
+        (3, "user: third line closing", "2026-12-13", 92),
     )
-    ev1 = RenderedEvent(
-        line=1, text="user: first line payload alpha beta", as_of="2026-12-10"
+    events = tuple(
+        SessionStreamEvent(
+            seq=seq,
+            text=text,
+            as_of=as_of,
+            cursor_after=FileSessionCursor(byte_offset=offset),
+        )
+        for seq, text, as_of, offset in rows
     )
-    ev2a = RenderedEvent(
-        line=2,
-        text="assistant: first event on line two unique_alpha_token",
-        as_of="2026-12-11",
+    stream = SessionStreamBatch(
+        target=FileSessionTarget("/tmp/t.jsonl"),
+        events=events,
+        through_seq=0,
+        unread_work_tokens=40,
+        has_pending=False,
+        end_cursor=FileSessionCursor(byte_offset=rows[-1][3]),
+        quiet_stamp=(),
+        source_id="12345678",
+        source_lines=dict(enumerate(raw_lines, start=1)),
     )
-    ev2b = RenderedEvent(
-        line=2,
-        text="tool_use: second event on line two unique_beta_token",
-        as_of="2026-12-12",
-    )
-    ev3 = RenderedEvent(line=3, text="user: third line closing", as_of="2026-12-13")
-    events = (ev1, ev2a, ev2b, ev3)
 
-    w1 = build_next_window(
-        src, events, through_line=0, step_tokens=24, overlap_tokens=0
-    )
+    w1 = build_next_window(stream, through_line=0, step_tokens=24, overlap_tokens=0)
     assert w1 is not None
     assert w1.new_end_line == 1
     assert w1.has_more is True
 
     w2 = build_next_window(
-        src, events, through_line=w1.new_end_line, step_tokens=60, overlap_tokens=0
+        stream, through_line=w1.new_end_line, step_tokens=60, overlap_tokens=0
     )
     assert w2 is not None
     assert w2.new_start_line == 2

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import agentkit.memory._slots as slots_mod
+from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
     AgentKitMemoryError,
     CompactorConfig,
@@ -34,8 +35,8 @@ from agentkit.memory._bookmarks import (
     capture_batch,
     iter_bookmarks,
     load_bookmark,
-    record_transcript_trigger,
-    transcript_key,
+    record_target_trigger,
+    target_key,
 )
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock, _trylock_run, _unlock_and_unlink
@@ -70,16 +71,23 @@ def test_bookmark_trigger_merge_advance_and_clear(
     state = tmp_path / "state"
     layout = StoreLayout(synced=synced)
     tr = tmp_path / "sess.jsonl"
-    message = b'{"role":"user","text":"hello"}\n'
+    message = b'{"role":"user","content":"hello"}\n'
     tr.write_bytes(message * 6)
 
-    k1 = record_transcript_trigger(
-        state, layout, tr, session="s1", stop_at=100.0, reason="stop", now=100.0
+    tgt = FileSessionTarget.from_input(tr)
+    k1 = record_target_trigger(
+        state, layout, tgt, session="s1", stop_at=100.0, reason="stop", now=100.0
     )
-    k2 = record_transcript_trigger(
-        state, layout, tr, session="s1", force_extract=True, reason="compact", now=110.0
+    k2 = record_target_trigger(
+        state,
+        layout,
+        tgt,
+        session="s1",
+        force_extract=True,
+        reason="compact",
+        now=110.0,
     )
-    assert k1 == k2 == transcript_key(layout, tr)
+    assert k1 == k2 == target_key(layout, tgt)
     bm_file = bookmark_path(state, k1)
     bm = load_bookmark(bm_file)
     assert bm is not None
@@ -89,7 +97,8 @@ def test_bookmark_trigger_merge_advance_and_clear(
     assert batch is not None
     batch.publish(5, [{"id": "s-1", "summary": "Summary A"}])
     bm2 = load_bookmark(bm_file)
-    assert bm2 is not None and bm2.extracted_through_byte == len(message) * 5
+    assert bm2 is not None and isinstance(bm2.cursor, FileSessionCursor)
+    assert bm2.cursor.byte_offset == len(message) * 5
     assert "extracted_through_line" not in json.loads(bm_file.read_text())
     assert bm2.extracted_summaries == [{"id": "s-1", "summary": "Summary A"}]
     assert bm2.force_extract is True and bm2.updated_at == 110.0
@@ -102,8 +111,8 @@ def test_bookmark_trigger_merge_advance_and_clear(
         and bm_cleared.force_extract is False
     )
 
-    record_transcript_trigger(
-        state, layout, tr, session="s2", stop_at=stop, force_extract=True, now=now
+    record_target_trigger(
+        state, layout, tgt, session="s2", stop_at=stop, force_extract=True, now=now
     )
     batch.publish()
     bm3 = load_bookmark(bm_file)
@@ -171,12 +180,12 @@ def test_170_172_iter_bookmarks_and_drain_all_fail_closed_on_symlink_and_single_
     state = tmp_path / "state"
     tr = tmp_path / "live.jsonl"
     tr.write_text(
-        json.dumps({"role": "user", "text": "Fact."}) + "\n", encoding="utf-8"
+        json.dumps({"role": "user", "content": "Fact."}) + "\n", encoding="utf-8"
     )
     nudge_organizer(
         synced,
         session="s-ok",
-        transcripts=[tr],
+        targets=[FileSessionTarget.from_input(tr)],
         state_dir=state,
         spawn=False,
         now=100.0,
@@ -194,7 +203,7 @@ def test_170_172_iter_bookmarks_and_drain_all_fail_closed_on_symlink_and_single_
 
     # Single-pass drain_all picks up valid pending bookmark cleanly.
     summary = drain_all(state, spawn=False, now=100.0)
-    key = transcript_key(StoreLayout(synced=synced), tr)
+    key = target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
     assert summary["spawned"] == [key]
     assert summary["cleaned_bookmarks"] == 0
 
@@ -235,10 +244,11 @@ class _Conversation:
         self.cfg = _cfg(synced, self.state, idle=600)
         self.path = root / "transcript_full.jsonl"
         self.path.write_bytes(data)
-        self.key = record_transcript_trigger(
+        self.target = FileSessionTarget.from_input(self.path)
+        self.key = record_target_trigger(
             self.state,
             self.cfg.paths.layout,
-            self.path,
+            self.target,
             session="old",
             force_extract=True,
             now=100,
@@ -273,7 +283,7 @@ class _Conversation:
 def test_recheck_only_unprocessed_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    from agentkit import agent as decoder
+    from agentkit.agent import _session_stream_file as decoder
 
     decode = decoder.decode_transcript_bytes
     reads: list[bytes] = []
@@ -287,8 +297,8 @@ def test_recheck_only_unprocessed_messages(
     chat = _Conversation(tmp_path, _message(provider, "old 消息" * 300) * 8)
     chat.check()
     assert len(chat.prompts) == 1
-    record_transcript_trigger(
-        chat.state, chat.cfg.paths.layout, chat.path, stop_at=101, now=101
+    record_target_trigger(
+        chat.state, chat.cfg.paths.layout, chat.target, stop_at=101, now=101
     )
     pending = b""
     for text in ("first", "second", "third", "fourth"):
@@ -319,8 +329,8 @@ def test_rewritten_transcript_restarts_then_resumes(
     if change == "replace":
         path.replace(chat.path)
     for _ in range(2):
-        record_transcript_trigger(
-            chat.state, chat.cfg.paths.layout, chat.path, force_extract=True
+        record_target_trigger(
+            chat.state, chat.cfg.paths.layout, chat.target, force_extract=True
         )
         chat.check()
     assert len(chat.prompts) == 2
@@ -358,10 +368,10 @@ def test_late_append_during_extraction(
     def append_during_run(req: OrganizerRequest) -> OrganizerResult:
         chat.append(_message("claude", "second"))
         if notify:
-            record_transcript_trigger(
+            record_target_trigger(
                 chat.state,
                 chat.cfg.paths.layout,
-                chat.path,
+                chat.target,
                 session="new",
                 host_config=tmp_path / "new.toml",
                 force_extract=True,
@@ -379,7 +389,11 @@ def test_late_append_during_extraction(
     assert chat.sessions == ["old"]
     assert "first" in chat.prompts[0] and "second" not in chat.prompts[0]
     bm = load_bookmark(bookmark_path(chat.state, chat.key))
-    assert bm and bm.extracted_through_byte == len(_message("claude", "first"))
+    assert (
+        bm
+        and isinstance(bm.cursor, FileSessionCursor)
+        and bm.cursor.byte_offset == len(_message("claude", "first"))
+    )
     if notify:
         assert bm.host_config_path == tmp_path / "new.toml" and bm.force_extract
         chat.check(101)
@@ -434,6 +448,9 @@ def test_legacy_line_count_cannot_hide_an_append_before_upgrade(
         )
     )
     chat.append(_message(provider, "new"))
+    record_target_trigger(
+        chat.state, chat.cfg.paths.layout, chat.target, stop_at=100, now=100
+    )
     chat.check()
     assert not chat.prompts
     chat.check(700)
@@ -457,8 +474,8 @@ def test_upgrade_replays_replacement_once(tmp_path: Path, provider: str) -> None
     path.write_text(json.dumps({"path": str(chat.path), "extracted_through_line": 1}))
     chat.path.write_bytes(_message(provider, "replacement"))
     for _ in range(2):
-        record_transcript_trigger(
-            chat.state, chat.cfg.paths.layout, chat.path, force_extract=True
+        record_target_trigger(
+            chat.state, chat.cfg.paths.layout, chat.target, force_extract=True
         )
         chat.check()
     assert len(chat.prompts) == 1 and "replacement" in chat.prompts[0]
@@ -478,7 +495,7 @@ def test_manual_extraction_updates_the_next_scheduled_destination(
         extract_session(
             Path("synced"),
             None,
-            transcripts=[path],
+            targets=[FileSessionTarget.from_input(path)],
             session=session,
             state_dir=chat.state,
             config=chat.cfg,
@@ -486,7 +503,7 @@ def test_manual_extraction_updates_the_next_scheduled_destination(
             host_config=Path(session + ".toml"),
         )
     monkeypatch.chdir(chat.state)
-    key = transcript_key(chat.cfg.paths.layout, path)
+    key = target_key(chat.cfg.paths.layout, FileSessionTarget.from_input(path))
     bm = load_bookmark(bookmark_path(chat.state, key))
     assert bm and bm.layout == chat.cfg.paths.layout
     assert bm.session == "later" and bm.host_config_path == tmp_path / "later.toml"
@@ -522,14 +539,14 @@ def test_first_manual_read_interrupted_by_a_write_is_retried(
         extract_session(
             tmp_path / "synced",
             None,
-            transcripts=[path],
+            targets=[FileSessionTarget.from_input(path)],
             session="manual",
             state_dir=chat.state,
             config=chat.cfg,
             runner_override={"fake": chat._run},
         )
     assert not chat.prompts
-    chat.key = transcript_key(chat.cfg.paths.layout, path)
+    chat.key = target_key(chat.cfg.paths.layout, FileSessionTarget.from_input(path))
     assert chat.due(101)
     chat.check(101)
     assert len(chat.prompts) == 1
@@ -553,10 +570,10 @@ def test_waiting_drainer_opens_the_transcript_only_after_getting_a_slot(
         assert not opened
         chat.append(_message("claude", "second"))
         if notify:
-            record_transcript_trigger(
+            record_target_trigger(
                 chat.state,
                 chat.cfg.paths.layout,
-                chat.path,
+                chat.target,
                 session="new",
                 force_extract=True,
             )

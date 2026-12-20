@@ -11,6 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit._markdown import render
+from agentkit.agent import (
+    ConfigError as AgentConfigError,
+)
+from agentkit.agent import (
+    FileSessionTarget,
+    SessionTarget,
+    T3SessionTarget,
+)
 from agentkit.memory import (
     DEFAULT_DRAWER_SOFT_MAX,
     DEFAULT_DRAWER_SOFT_MIN,
@@ -34,12 +42,30 @@ from agentkit.memory import (
     run_agentkit_hook_stdio,
     run_compactor,
 )
-from agentkit.memory._bookmarks import resolve_session_transcripts
+from agentkit.memory._bookmarks import resolve_session_targets
 from agentkit.memory._config import default_transcript_roots
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
 
 _NO_STORE_MESSAGE = render("memory/cli#paths")
+
+
+def _cli_targets(args: argparse.Namespace) -> list[SessionTarget]:
+    if args.t3_base_dir is not None and not args.t3_threads:
+        raise ValidationError("--t3-base-dir requires --t3-thread")
+    if not args.t3_threads and not args.transcript:
+        return []
+    base_str = str(args.t3_base_dir) if args.t3_base_dir is not None else None
+    try:
+        return [
+            *(
+                T3SessionTarget(thread_id=tid, base_dir=base_str)
+                for tid in args.t3_threads
+            ),
+            *(FileSessionTarget.from_input(path) for path in args.transcript),
+        ]
+    except AgentConfigError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 def _parse_pool_filters(raw_pools: Sequence[str]) -> tuple[Pool, ...]:
@@ -160,7 +186,7 @@ def _cmd_nudge(args: argparse.Namespace) -> int:
         store.layout.synced,
         store.layout.local,
         session=args.session,
-        transcripts=list(args.transcript),
+        targets=_cli_targets(args),
         reason=args.reason,
         host_config=args.host,
         state_dir=store.state_dir,
@@ -180,8 +206,8 @@ def _cmd_nudge(args: argparse.Namespace) -> int:
 def _cmd_extract(args: argparse.Namespace) -> int:
     cfg = load_host_config(args.host)
     store = _resolve_store_args(args, host_paths=cfg.paths)
-    validated = resolve_session_transcripts(
-        args.transcript,
+    validated = resolve_session_targets(
+        _cli_targets(args),
         session=args.session,
         state_dir=store.state_dir,
         command_name="extract",
@@ -189,7 +215,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     outcome = extract_session(
         store.layout.synced,
         store.layout.local,
-        transcripts=validated,
+        targets=validated,
         session=args.session,
         config=cfg,
         state_dir=store.state_dir,

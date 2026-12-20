@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent import SessionTarget
 from agentkit.memory import ValidationError
 from agentkit.memory._locks import (
     atomic_write_json,
@@ -173,14 +173,14 @@ def record_pending_delivery(
     items: Sequence[Mapping[str, Any]],
     seen_conflicts: Mapping[str, str],
     deferred: Sequence[Mapping[str, Any]],
-    transcript: Path | None = None,
+    target: SessionTarget | None = None,
 ) -> None:
     """Persist an unconfirmed delivery batch before returning `Post`."""
     _validate_session_id(session)
-    resolved_t = os.path.realpath(transcript.expanduser()) if transcript else None
+    resolved_target = target.to_dict() if target is not None else None
     with _locked_session(state_dir, session) as state:
-        if resolved_t is not None:
-            state.transcript = resolved_t
+        if resolved_target is not None:
+            state.target = resolved_target
         state.pending_deliveries[batch_token] = {
             "round": target_round,
             "items": [dict(it) for it in items],
@@ -221,14 +221,14 @@ def advance_selector_round(
     session: str,
     target_round: int,
     *,
-    transcript: Path | None = None,
+    target: SessionTarget | None = None,
 ) -> int:
     """Advance `state.round` once for a completed zero-delivery selector run."""
     _validate_session_id(session)
-    resolved_t = os.path.realpath(transcript.expanduser()) if transcript else None
+    resolved_target = target.to_dict() if target is not None else None
     with _locked_session(state_dir, session) as state:
-        if resolved_t is not None:
-            state.transcript = resolved_t
+        if resolved_target is not None:
+            state.target = resolved_target
         if target_round > state.round:
             state.round = target_round
             state.deferred = {}
