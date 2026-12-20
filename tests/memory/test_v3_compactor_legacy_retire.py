@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 from types import MappingProxyType
@@ -36,6 +35,7 @@ from agentkit.memory import (
     run_compactor,
     show_source,
 )
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -122,14 +122,12 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         encoding="utf-8",
     )
 
-    # 1. Retiring the verified v3 card in favor of the legacy card MUST stay blocked.
     def _retire_v3_wrong(req: OrganizerRequest) -> OrganizerResult:
-        if "Verified v3 uses port 9090" not in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_leg, id_v3]})
-            )
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
+            assert "Verified v3 uses port 9090" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -139,9 +137,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
                             "action": "keep_a",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
+        return OrganizerResult(reply="Blocked retiring v3 card.")
 
     out_wrong = run_compactor(
         synced,
@@ -158,14 +157,12 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
     assert out_wrong.status == "runner_failed"
     assert out_wrong.error_kind == "gate_error"
 
-    # 2. Dismissing without retiring the legacy card MUST stay blocked.
     def _dismiss_wrong(req: OrganizerRequest) -> OrganizerResult:
-        if "Verified v3 uses port 9090" not in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_leg, id_v3]})
-            )
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
+            assert "Verified v3 uses port 9090" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -175,9 +172,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
                             "action": "dismiss",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
+        return OrganizerResult(reply="Blocked dismissing without retiring legacy.")
 
     out_dismiss = run_compactor(
         synced,
@@ -194,15 +192,13 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
     assert out_dismiss.status == "runner_failed"
     assert out_dismiss.error_kind == "gate_error"
 
-    # 3. Retiring the legacy card with the verified v3 card's receipt SUCCEEDS.
     def _retire_legacy_ok(req: OrganizerRequest) -> OrganizerResult:
-        if "Verified v3 uses port 9090" not in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_leg, id_v3]})
-            )
-        assert "legacy_unverifiable" in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
+            assert "Verified v3 uses port 9090" in v_res.text
+            assert "legacy_unverifiable" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -212,9 +208,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
                             "action": "keep_b",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(reply="Retired legacy card with verified v3 receipt.")
 
     out_ok = run_compactor(
         synced,

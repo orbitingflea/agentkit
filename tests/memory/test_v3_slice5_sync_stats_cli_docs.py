@@ -347,10 +347,19 @@ def test_stats_metrics_and_cli_compact_drain_stats(
     # Custom runner for CLI `compact` and `drain --all`
     runner_py = tmp_path / "custom_runner.py"
     runner_py.write_text(
-        "import json\n"
+        "import json, subprocess\n"
         "from agentkit.memory import OrganizerResult\n"
         "def run(req):\n"
-        f'    return OrganizerResult(reply=json.dumps({{"operations": [{{"op": "file", "id": "{id1}", "channels": ["global"]}}]}}))\n',
+        "    msgs = [\n"
+        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
+        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {\n'
+        '            "name": "apply_operations",\n'
+        f'            "arguments": {{"operations": [{{"op": "file", "id": "{id1}", "channels": ["global"]}}]}},\n'
+        "        }},\n"
+        "    ]\n"
+        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
+        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True)\n"
+        '    return OrganizerResult(reply="Filed item.")\n',
         encoding="utf-8",
     )
     host_toml = tmp_path / "host.toml"

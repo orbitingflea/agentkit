@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -34,11 +33,12 @@ from agentkit.memory._compactor_context import (
     format_compactor_commit_message,
     record_compactor_notes,
 )
-from agentkit.memory._compactor_ops import parse_triage_discard, validate_triage_reply
+from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._git_commit import _resolve_pool_repo
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._source import mint_repo_source
 from agentkit.memory._store import init_v3_pool
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -95,43 +95,47 @@ def test_i02_pruning_guide_qualifies_git_backed_recovery() -> None:
     )
 
 
-def test_i03_and_i09_triage_validation_rejects_bad_reasons_and_cold_channel() -> None:
-    err_cold = validate_triage_reply(
-        {"new_channels": [{"slug": "cold", "label": "Archive"}]}
+def test_i03_and_i09_ops_validation_rejects_bad_reasons_and_cold_channel(
+    tmp_path: Path,
+) -> None:
+    local = tmp_path / "local"
+    state = tmp_path / "state"
+    init_v3_pool(local, Pool.LOCAL)
+    iid, _ = append_item(
+        local,
+        Pool.LOCAL,
+        state_dir=state,
+        host_tag="a1",
+        keywords="k1",
+        summary="Card 1",
+        sources=("repo:a.md#L1#sha:0123456789ab",),
+        body="Card 1.",
+        auto_commit=False,
     )
-    assert err_cold is not None and "cold" in err_cold
+    from agentkit.memory._compactor_context import load_pool_snapshot
 
-    err_reason = validate_triage_reply(
-        {"discard_ids": [{"id": "s-1", "reason": "stale_junk"}]}
-    )
-    assert err_reason is not None and "reason" in err_reason
-
-    err_blank = validate_triage_reply({"discard_ids": [{"id": "s-1", "reason": "   "}]})
-    assert err_blank is not None
-
-    err_map = validate_triage_reply(
-        {"discard_ids": ["s-1"], "discard_reasons": {"s-1": "bogus"}}
-    )
-    assert err_map is not None
-
-    assert (
-        validate_triage_reply(
-            {
-                "discard_ids": [
-                    {"id": "s-1", "reason": "no_longer_useful"},
-                    "s-2",
-                ],
-                "discard_reasons": {"s-2": "obsolete"},
-                "new_channels": [{"slug": "storage", "label": "Storage rules"}],
-            }
+    snap = load_pool_snapshot(local, Pool.LOCAL, synced_root=None, state_dir=state)
+    with pytest.raises(ValidationError, match="cold"):
+        compile_compactor_operations(
+            pool=Pool.LOCAL,
+            routing=snap.routing,
+            items=snap.items,
+            before_files=snap.before_files,
+            operations=[{"op": "create_channel", "slug": "cold", "label": "Archive"}],
+            host_tag="a1",
+            state_dir=state,
         )
-        is None
-    )
-
-    with pytest.raises(ValidationError, match="reason"):
-        parse_triage_discard({"id": "s-1", "reason": "   "}, {"s-1"}, {})
-    with pytest.raises(ValidationError, match="reason"):
-        parse_triage_discard({"id": "s-1"}, {"s-1"}, {})
+    for bad_reason in ("stale_junk", "   "):
+        with pytest.raises(ValidationError, match="reason"):
+            compile_compactor_operations(
+                pool=Pool.LOCAL,
+                routing=snap.routing,
+                items=snap.items,
+                before_files=snap.before_files,
+                operations=[{"op": "delete_item", "id": iid, "reason": bad_reason}],
+                host_tag="a1",
+                state_dir=state,
+            )
 
 
 def test_i04_and_i08_notes_strip_nul_and_stay_out_of_synced_commits() -> None:
@@ -278,20 +282,14 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
     runner_secret_r1 = "RUNNER_SECRET_ROUND1_ALPHA"
     runner_secret_r2 = "RUNNER_SECRET_ROUND2_BETA"
     copied_tok = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
-    flush_prompts: list[str] = []
-    flush_calls = 0
+    verified_texts: list[str] = []
 
     def _flush_runner(req: OrganizerRequest) -> OrganizerResult:
-        nonlocal flush_calls
-        flush_calls += 1
-        flush_prompts.append(req.prompt)
-        if flush_calls == 1:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_flush]}),
-                secrets=(runner_secret_r1,),
-            )
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_flush]})
+            verified_texts.append(v_res.text)
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -302,12 +300,15 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
                         {"op": "file", "id": id_patrol, "channels": ["global"]},
                     ],
                     "notes": (
-                        f"Triage saw {runner_secret_r1}, {runner_secret_r2}, {copied_tok}, "
+                        f"Flush saw {runner_secret_r1}, {runner_secret_r2}, {copied_tok}, "
                         "and api_key=from_verified_source_999999"
                     ),
-                }
-            ),
-            secrets=(runner_secret_r2,),
+                },
+            )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(
+            reply="Flushed items.",
+            secrets=(runner_secret_r1, runner_secret_r2),
         )
 
     out_flush = run_compactor(
@@ -322,23 +323,17 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
         repo_root=repo,
     )
     assert out_flush.status == "applied"
-    assert len(flush_prompts) == 2
-    assert "from_verified_source_999999" not in flush_prompts[1]
-    assert "[REDACTED_SECRET]" in flush_prompts[1]
+    assert len(verified_texts) == 1
+    assert "from_verified_source_999999" not in verified_texts[0]
+    assert "[REDACTED_SECRET]" in verified_texts[0]
 
     patrol_secret = "PATROL_DECLARED_SECRET_88888"
-    patrol_calls = 0
 
-    def _patrol_runner(_req: OrganizerRequest) -> OrganizerResult:
-        nonlocal patrol_calls
-        patrol_calls += 1
-        if patrol_calls == 1:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_patrol]}),
-                secrets=(patrol_secret,),
-            )
-        return OrganizerResult(
-            reply=json.dumps(
+    def _patrol_runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            mcp.call("verify_source", {"ids": [id_patrol]})
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -350,9 +345,10 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
                     "notes": (
                         f"Patrol saw {patrol_secret} and Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456"
                     ),
-                }
-            ),
-        )
+                },
+            )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(reply="Patrolled.", secrets=(patrol_secret,))
 
     out_patrol = run_compactor(
         None,
@@ -485,24 +481,22 @@ def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triag
         custom_runners=MappingProxyType({}),
     )
 
-    # I01 + I08: runner-declared secret scrubbed from verified excerpt & triage unknown-channel error
-    prompts_seen: list[str] = []
-    triage_calls = 0
-
-    def _triage_runner(req: OrganizerRequest) -> OrganizerResult:
-        nonlocal triage_calls
-        triage_calls += 1
-        prompts_seen.append(req.prompt)
-        if triage_calls == 1:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [item_id]}),
-                secrets=(custom_secret,),
+    def _flush_err_runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "file",
+                            "id": item_id,
+                            "channels": [f"missing-{custom_secret}"],
+                        }
+                    ]
+                },
             )
-        return OrganizerResult(
-            reply=json.dumps(
-                {"channel_assignments": {item_id: [f"missing-{custom_secret}"]}}
-            ),
-        )
+            assert res.is_error
+        return OrganizerResult(reply="Failed to file.", secrets=(custom_secret,))
 
     out_buf = run_compactor(
         None,
@@ -511,34 +505,26 @@ def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triag
         config=cfg,
         state_dir=state,
         mode="flush",
-        runner_override={"fake": _triage_runner},
+        runner_override={"fake": _flush_err_runner},
         enforce_min_gap=False,
         repo_root=repo,
     )
     assert out_buf.status == "runner_failed"
-    assert len(prompts_seen) == 2
-    assert custom_secret not in prompts_seen[1]
-    assert "*" * len(custom_secret) in prompts_seen[1]
     assert custom_secret not in out_buf.error_message
     assert "*" * len(custom_secret) in out_buf.error_message
     assert custom_secret not in (state / "compactor.jsonl").read_text(encoding="utf-8")
 
-    # I03: execute_slice_commit retry preserves turn-1 secrets when turn-2 fails
     retry_secret = "SLICE_RETRY_SECRET_555"
-    patrol_calls = 0
 
-    def _patrol_retry_fail(_req: OrganizerRequest) -> OrganizerResult:
-        nonlocal patrol_calls
-        patrol_calls += 1
-        if patrol_calls == 1:
-            return OrganizerResult(
-                reply=json.dumps({"operations": [{"op": "unknown_op"}]}),
-                secrets=(retry_secret,),
-            )
+    def _patrol_retry_fail(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            bad = mcp.call("apply_operations", {"operations": [{"op": "unknown_op"}]})
+            assert bad.is_error
         return OrganizerResult(
             reply=None,
             error_kind="runner_error",
             error_message=f"failed after {retry_secret}",
+            secrets=(retry_secret,),
         )
 
     out_patrol = run_compactor(

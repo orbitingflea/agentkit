@@ -44,6 +44,7 @@ from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._stats_signals import compute_channel_signals
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -291,53 +292,10 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     # Delete synced partner WITHOUT redirect -> orphaned_synced_partner.
     (synced / "v3" / "items" / f"{id_s1}.md").unlink()
 
-    # Without verifying L1's own local source, closing the orphaned conflict is blocked.
-    out_no_local = run_compactor(
-        synced,
-        local,
-        pool=Pool.LOCAL,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="patrol",
-        channel="global",
-        runner_override={
-            "fake": lambda _req: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {
-                                "op": "resolve_conflict",
-                                "id_a": id_l1,
-                                "id_b": id_s1,
-                                "action": "dismiss",
-                            }
-                        ]
-                    }
-                )
-            )
-        },
-        enforce_min_gap=False,
-        repo_root=code,
-    )
-    assert out_no_local.status == "runner_failed"
-    assert out_no_local.error_kind == "gate_error"
-    assert id_l1 in out_no_local.error_message
-    assert f"{id_s1}@" not in out_no_local.error_message
-
-    # Verifying L1's own local source unblocks closing the dead conflict.
-    turns: list[str] = []
-
-    def _close_orphan(req: OrganizerRequest) -> OrganizerResult:
-        turns.append(req.prompt)
-        if len(turns) == 1:
-            assert "orphaned_synced_partner" in req.prompt
-            assert "deleted without redirect" in req.prompt
-            assert "action=prune" not in req.prompt
-            assert "action=dismiss" in req.prompt
-            return OrganizerResult(reply=json.dumps({"verify_sources": [id_l1]}))
-        assert "Local rule evidence" in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
+    def _no_local_verify(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -347,9 +305,51 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
                             "action": "dismiss",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert res.is_error and "H7 conflict gate blocked" in res.text
+        return OrganizerResult(reply="Blocked without local receipt.")
+
+    out_no_local = run_compactor(
+        synced,
+        local,
+        pool=Pool.LOCAL,
+        config=cfg,
+        state_dir=cfg.paths.state_dir,
+        mode="patrol",
+        channel="global",
+        runner_override={"fake": _no_local_verify},
+        enforce_min_gap=False,
+        repo_root=code,
+    )
+    assert out_no_local.status == "runner_failed"
+    assert out_no_local.error_kind == "gate_error"
+    assert id_l1 in out_no_local.error_message
+    assert f"{id_s1}@" not in out_no_local.error_message
+
+    def _close_orphan(req: OrganizerRequest) -> OrganizerResult:
+        assert "orphaned_synced_partner" in req.prompt
+        assert "deleted without redirect" in req.prompt
+        assert "action=prune" not in req.prompt
+        assert "action=dismiss" in req.prompt
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_l1]})
+            assert "Local rule evidence" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_l1,
+                            "id_b": id_s1,
+                            "action": "dismiss",
+                        }
+                    ]
+                },
+            )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(reply="Closed orphaned conflict.")
 
     out_ok = run_compactor(
         synced,
@@ -437,15 +437,12 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
         ),
         encoding="utf-8",
     )
-    redir_turns = 0
 
-    def _only_local_on_redirect(_req: OrganizerRequest) -> OrganizerResult:
-        nonlocal redir_turns
-        redir_turns += 1
-        if redir_turns == 1:
-            return OrganizerResult(reply=json.dumps({"verify_sources": [id_l2]}))
-        return OrganizerResult(
-            reply=json.dumps(
+    def _only_local_on_redirect(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            mcp.call("verify_source", {"ids": [id_l2]})
+            res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -455,9 +452,10 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
                             "action": "dismiss",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert res.is_error and "H7 conflict gate blocked" in res.text
+        return OrganizerResult(reply="Blocked on missing redirect target receipt.")
 
     out_redir_blocked = run_compactor(
         synced,

@@ -39,6 +39,7 @@ from agentkit.memory._compactor_scheduler import (
     save_compactor_state,
 )
 from agentkit.memory._spawn import _compact_cmd
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -247,6 +248,16 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         sources=("repo:off.md#L1#sha:111111111111",),
         body="Should compact locally even when remote is unreachable.",
     )
+
+    def _file_iid(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed offline item.")
+
     out = run_compactor(
         pool_b,
         None,
@@ -254,13 +265,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         config=cfg_b,
         state_dir=cfg_b.paths.state_dir,
         mode="auto",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]}
-                )
-            )
-        },
+        runner_override={"fake": _file_iid},
         enforce_min_gap=True,
         auto_commit=True,
         auto_push=True,
@@ -538,6 +543,16 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         "agentkit.memory._compactor.sync_synced_pool",
         lambda *_a, **kw: sync_calls.append(bool(kw.get("auto_push"))),
     )
+
+    def _file_cd(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": iid_cd, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed cooldown item.")
+
     out_cd = run_compactor(
         pool_b,
         None,
@@ -545,17 +560,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         config=cfg_b,
         state_dir=cfg_b.paths.state_dir,
         mode="auto",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "file", "id": iid_cd, "channels": ["global"]}
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _file_cd},
         enforce_min_gap=True,
         auto_commit=True,
         auto_push=True,

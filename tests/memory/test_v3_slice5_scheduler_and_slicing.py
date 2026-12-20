@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import MappingProxyType
 
@@ -41,6 +40,7 @@ from agentkit.memory._compactor_scheduler import (
 from agentkit.memory._compactor_slice import paginate_compactor_slices
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _make_ids(prefix: str, count: int) -> tuple[str, ...]:
@@ -380,27 +380,22 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         sources=("repo:aux.md#L1#sha:0123456789ab",),
         body="Buffered card content. " + ("card_tok " * 40),
     )
-    absorption_prompts: list[str] = []
+    flush_prompts: list[str] = []
 
     def runner(req: OrganizerRequest) -> OrganizerResult:
-        if "Wake: L0 buffer triage" in req.prompt:
-            if f"### {bid} " in req.prompt:
-                return OrganizerResult(
-                    reply=json.dumps({"channel_assignments": {bid: ["domain-00"]}})
-                )
-            return OrganizerResult(reply=json.dumps({"channel_assignments": {}}))
-        absorption_prompts.append(req.prompt)
-        if "label_tok_13" in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps(
+        flush_prompts.append(req.prompt)
+        if f"### {bid} " in req.prompt:
+            with CompactorMcpClient(req.mcp_server) as mcp:
+                res = mcp.call(
+                    "apply_operations",
                     {
                         "operations": [
                             {"op": "file", "id": bid, "channels": ["domain-00"]}
                         ]
-                    }
+                    },
                 )
-            )
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+                assert not res.is_error, res.text
+        return OrganizerResult(reply="Processed buffer flush slice.")
 
     out = run_compactor(
         synced,
@@ -414,17 +409,16 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         max_input_tokens=4300,
     )
     assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
-    assert len(absorption_prompts) >= 2
-    seen_all = "\n".join(absorption_prompts)
+    assert len(flush_prompts) >= 2
+    seen_all = "\n".join(flush_prompts)
     for i in range(14):
         assert f"label_tok_{i:02d}" in seen_all
-    assert "- global (" in absorption_prompts[0]
-    assert "- global (" not in absorption_prompts[1]
+    assert "- global (" in flush_prompts[0]
+    assert "- global (" not in flush_prompts[1]
     rt = load_routing(synced, None, state_dir=cfg.paths.state_dir)
     assert bid in rt.channels["domain-00"].synced_members
     assert rt.buffer_ids == ()
 
-    # Aux-only page 0 (no item fits alongside aux page 0) is still presented, not skipped.
     bid2, _ = append_item(
         synced,
         Pool.SYNCED,
@@ -438,24 +432,19 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
     aux_only_prompts: list[str] = []
 
     def runner_aux_only(req: OrganizerRequest) -> OrganizerResult:
-        if "Wake: L0 buffer triage" in req.prompt:
-            if f"### {bid2} " in req.prompt:
-                return OrganizerResult(
-                    reply=json.dumps({"channel_assignments": {bid2: ["domain-00"]}})
-                )
-            return OrganizerResult(reply=json.dumps({"channel_assignments": {}}))
         aux_only_prompts.append(req.prompt)
         if f"### {bid2} " in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps(
+            with CompactorMcpClient(req.mcp_server) as mcp:
+                res = mcp.call(
+                    "apply_operations",
                     {
                         "operations": [
                             {"op": "file", "id": bid2, "channels": ["domain-00"]}
                         ]
-                    }
+                    },
                 )
-            )
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+                assert not res.is_error, res.text
+        return OrganizerResult(reply="Processed aux-only slice.")
 
     out2 = run_compactor(
         synced,
@@ -466,7 +455,7 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         mode="flush",
         runner_override={"fake": runner_aux_only},
         enforce_min_gap=False,
-        max_input_tokens=3600,
+        max_input_tokens=3450,
     )
     assert out2.status == "applied", f"{out2.error_kind}: {out2.error_message}"
     assert "- global (" in aux_only_prompts[0]
