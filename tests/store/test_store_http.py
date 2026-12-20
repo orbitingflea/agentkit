@@ -229,10 +229,15 @@ def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> No
 
     env = {**os.environ, "HOME": str(tmp_path)}
 
-    def run_cli(*args: str, code: int = 0) -> subprocess.CompletedProcess[str]:
+    def run_cli(
+        *args: str,
+        code: int = 0,
+        stdin: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
             [sys.executable, "-m", "agentkit", "store", *args],
             env=env,
+            input=stdin,
             text=True,
             capture_output=True,
             check=False,
@@ -246,14 +251,34 @@ def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> No
         "sandbox-1",
         "--tokens",
         str(tokens_path),
+    )
+    token = issued.stdout.strip()
+    assert token
+
+    logged_in = run_cli(
+        "login",
         "--url",
         url,
-        "--out",
+        "--config",
         str(cfg_path),
+        stdin=f"{token}\n",
     )
-    assert str(cfg_path) in issued.stdout
+    assert str(cfg_path) in logged_in.stdout
+    assert token not in logged_in.stdout
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert cfg["token"] not in issued.stdout
+    assert cfg["token"] == token
+
+    bad_dir = tmp_path / "is-a-dir"
+    bad_dir.mkdir()
+    run_cli(
+        "login",
+        "--url",
+        url,
+        "--config",
+        str(bad_dir),
+        stdin=f"{token}\n",
+        code=1,
+    )
 
     listed = run_cli("token", "list", "--tokens", str(tokens_path))
     assert "sandbox-1" in listed.stdout.splitlines()

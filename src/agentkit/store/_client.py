@@ -32,14 +32,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def resolve_client_config(config_path: Path | None = None) -> ClientConfig:
-    """Resolve the single client config file from flag, AGENTKIT_STORE_CONFIG, or default."""
+def resolve_client_config_path(config_path: Path | None = None) -> Path:
+    """Resolve the single client config file path from flag, AGENTKIT_STORE_CONFIG, or default."""
     if config_path is not None:
-        return load_client_config(config_path)
+        return config_path
     env_path = os.environ.get("AGENTKIT_STORE_CONFIG")
     if env_path:
-        return load_client_config(Path(env_path))
-    return load_client_config(default_client_config_path())
+        return Path(env_path)
+    return default_client_config_path()
+
+
+def resolve_client_config(config_path: Path | None = None) -> ClientConfig:
+    """Load the resolved client config file."""
+    return load_client_config(resolve_client_config_path(config_path))
 
 
 def _extract_error_message(exc: urllib.error.HTTPError) -> str:

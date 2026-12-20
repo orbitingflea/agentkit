@@ -9,7 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from agentkit.store._client import StoreClient
+from agentkit.store._client import StoreClient, resolve_client_config_path
 from agentkit.store._server import DEFAULT_MAX_BYTES, serve
 from agentkit.store._tokens import (
     issue_token,
@@ -40,8 +40,6 @@ def _build_parser() -> argparse.ArgumentParser:
     issue_cmd = token_sub.add_parser("issue", help="Issue or rotate a named token.")
     issue_cmd.add_argument("name")
     issue_cmd.add_argument("--tokens", type=Path, required=True)
-    issue_cmd.add_argument("--url", default=None)
-    issue_cmd.add_argument("--out", type=Path, default=None)
 
     revoke_cmd = token_sub.add_parser("revoke", help="Revoke a named token.")
     revoke_cmd.add_argument("name")
@@ -49,6 +47,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     list_cmd = token_sub.add_parser("list", help="List issued token names.")
     list_cmd.add_argument("--tokens", type=Path, required=True)
+
+    login_cmd = sub.add_parser(
+        "login",
+        help="Write a client config file using a bearer token read from stdin.",
+    )
+    login_cmd.add_argument("--url", required=True)
+    login_cmd.add_argument("--config", type=Path, default=None)
 
     put_cmd = sub.add_parser("put", help="Upload or overwrite an artifact.")
     put_cmd.add_argument("file", type=Path)
@@ -92,14 +97,7 @@ def _cmd_token(args: argparse.Namespace) -> int:
     if args.token_command == "issue":
         if not args.name.strip():
             raise StoreError("token name must not be empty")
-        if args.out is not None and not args.url:
-            raise StoreError("--url is required when using --out")
-        token = issue_token(args.tokens, args.name)
-        if args.out is not None:
-            write_client_config(args.out, args.url, token)
-            print(f"Wrote client config to {args.out}")
-        else:
-            print(token)
+        print(issue_token(args.tokens, args.name))
         return 0
     if args.token_command == "revoke":
         if not revoke_token(args.tokens, args.name):
@@ -108,6 +106,16 @@ def _cmd_token(args: argparse.Namespace) -> int:
         return 0
     for name in list_tokens(args.tokens):
         print(name)
+    return 0
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    token = sys.stdin.read().strip()
+    if not token:
+        raise StoreError("bearer token is required on stdin")
+    target = resolve_client_config_path(args.config)
+    write_client_config(target, args.url, token)
+    print(f"Wrote client config to {target}")
     return 0
 
 
@@ -147,6 +155,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_serve(args)
         if args.command == "token":
             return _cmd_token(args)
+        if args.command == "login":
+            return _cmd_login(args)
         if args.command == "put":
             return _cmd_put(args)
         if args.command == "get":
