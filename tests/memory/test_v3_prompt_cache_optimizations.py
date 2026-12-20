@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import importlib
 import json
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
 
-from agentkit.agent import FileSessionTarget
+from agentkit import agent
+from agentkit.agent import FileSessionTarget, LaunchConfig
 from agentkit.memory import (
     ORGANIZER_ENV_VAR,
     CompactorConfig,
@@ -33,6 +32,7 @@ from agentkit.memory import (
     init_v3_pool,
     load_selector_snapshot,
 )
+from agentkit.memory._builtin_runner import _BuiltinPassRunner
 from agentkit.memory._compactor_context import RunAccumulator, load_pool_snapshot
 from agentkit.memory._compactor_exec import run_agentic_compactor_slice
 from agentkit.memory._selector_format import (
@@ -167,22 +167,11 @@ def test_extractor_builtin_runner_disables_prompt_caching_for_all_providers(
         + "\n",
         encoding="utf-8",
     )
-    captured_configs: list[dict[str, Any]] = []
-
-    class FakeLaunchConfig:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-            captured_configs.append(kwargs)
-
-    class FakeHostWorkspace:
-        def __init__(self, *, cwd: Path, writable: bool = True) -> None:
-            self.cwd = cwd
-            self.writable = writable
+    captured_configs: list[LaunchConfig] = []
 
     class FakeSession:
-        def __init__(self, config: Any, workspace: Any, **kwargs: Any) -> None:
-            self.config = config
-            self.workspace = workspace
+        def __init__(self, config: LaunchConfig, workspace: Any, **kwargs: Any) -> None:
+            captured_configs.append(config)
             self.session_id: str | None = None
 
         def turn(self, prompt: str, *, tags: Any = None) -> Any:
@@ -196,13 +185,7 @@ def test_extractor_builtin_runner_disables_prompt_caching_for_all_providers(
             )
             return SimpleNamespace(record=rec, ledger_error=None)
 
-    import agentkit.agent as real_agent
-
-    monkeypatch.setattr(real_agent, "LaunchConfig", FakeLaunchConfig)
-    monkeypatch.setattr(real_agent, "HostWorkspace", FakeHostWorkspace)
-    monkeypatch.setattr(real_agent, "Session", FakeSession)
-    monkeypatch.setattr(real_agent, "default_ledger_path", lambda: None)
-    sys.modules.pop("agentkit.memory._builtin_runner", None)
+    monkeypatch.setattr(agent, "Session", FakeSession)
 
     cfg = HostConfig(
         host=HostIdentity(id="h1", tag="a1"),
@@ -217,23 +200,20 @@ def test_extractor_builtin_runner_disables_prompt_caching_for_all_providers(
         compactor=CompactorConfig(),
         custom_runners={},
     )
-    try:
-        out = extract_session(
-            synced,
-            None,
-            targets=[FileSessionTarget.from_input(tr)],
-            session="sess-ext-pc",
-            config=cfg,
-            state_dir=state,
-            auto_commit=False,
-        )
-        assert out.status == "noop"
-        assert len(captured_configs) == 1
-        assert captured_configs[0]["runner"] == runner_kind
-        assert captured_configs[0]["prompt_caching"] is False
-        assert captured_configs[0]["extra_env"] == {ORGANIZER_ENV_VAR: "1"}
-    finally:
-        sys.modules.pop("agentkit.memory._builtin_runner", None)
+    out = extract_session(
+        synced,
+        None,
+        targets=[FileSessionTarget.from_input(tr)],
+        session="sess-ext-pc",
+        config=cfg,
+        state_dir=state,
+        auto_commit=False,
+    )
+    assert out.status == "noop"
+    assert len(captured_configs) == 1
+    assert captured_configs[0].runner == runner_kind
+    assert captured_configs[0].prompt_caching is False
+    assert dict(captured_configs[0].extra_env) == {ORGANIZER_ENV_VAR: "1"}
 
 
 def test_extractor_custom_runner_receives_prompt_caching_false_and_compactor_keeps_true(
@@ -284,12 +264,21 @@ def test_extractor_custom_runner_receives_prompt_caching_false_and_compactor_kee
     assert len(ext_requests) == 1
     assert ext_requests[0].prompt_caching is False
 
-    cmp_requests: list[OrganizerRequest] = []
+    captured_builtin: list[LaunchConfig] = []
 
-    def fake_cmp(req: OrganizerRequest) -> OrganizerResult:
-        cmp_requests.append(req)
-        return OrganizerResult(error_kind="runner_error", error_message="stop")
+    def fake_run(prompt: str, *, config: LaunchConfig, **kwargs: Any) -> Any:
+        captured_builtin.append(config)
+        return SimpleNamespace(
+            record=SimpleNamespace(
+                ok=False,
+                reply=None,
+                error_kind="runner_error",
+                error_message="stop",
+            ),
+            ledger_error=None,
+        )
 
+    monkeypatch.setattr(agent, "run", fake_run)
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
     acc = RunAccumulator()
     assert cfg.compactor.profile is not None
@@ -301,50 +290,11 @@ def test_extractor_custom_runner_receives_prompt_caching_false_and_compactor_kee
         snap=snap,
         config=cfg,
         seat=cfg.compactor.profile,
-        runner=fake_cmp,
+        runner=_BuiltinPassRunner(),
         state_dir=state,
         commit_message="msg",
         now=1_700_000_000.0,
         acc=acc,
     )
-    assert len(cmp_requests) == 1
-    assert cmp_requests[0].prompt_caching is True
-
-    captured_builtin: list[dict[str, Any]] = []
-
-    class FakeLaunchConfig:
-        def __init__(self, **kwargs: Any) -> None:
-            captured_builtin.append(kwargs)
-
-    class FakeHostWorkspace:
-        def __init__(self, *, cwd: Path, writable: bool) -> None:
-            self.cwd = cwd
-            self.writable = writable
-
-    fake_agentkit: Any = ModuleType("agentkit.agent")
-    fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
-    fake_agentkit.McpServer = lambda cmd: SimpleNamespace(cmd=cmd)
-    fake_agentkit.CallResult = SimpleNamespace
-    fake_agentkit.ConfigError = RuntimeError
-    fake_agentkit.HostWorkspace = FakeHostWorkspace
-    fake_agentkit.LaunchConfig = FakeLaunchConfig
-    fake_agentkit.default_ledger_path = lambda: None
-    fake_agentkit.run = lambda *a, **kw: SimpleNamespace(
-        record=SimpleNamespace(
-            ok=True, reply="done", error_kind=None, error_message=""
-        ),
-        ledger_error=None,
-    )
-
-    monkeypatch.setattr("agentkit.agent", fake_agentkit)
-    monkeypatch.setitem(sys.modules, "agentkit.agent", fake_agentkit)
-    sys.modules.pop("agentkit.memory._builtin_runner", None)
-    runner_mod = importlib.import_module("agentkit.memory._builtin_runner")
-    try:
-        runner = runner_mod._BuiltinPassRunner()
-        res = runner(cmp_requests[0])
-        assert res.reply == "done"
-        assert len(captured_builtin) == 1
-        assert captured_builtin[0]["prompt_caching"] is True
-    finally:
-        sys.modules.pop("agentkit.memory._builtin_runner", None)
+    assert len(captured_builtin) == 1
+    assert captured_builtin[0].prompt_caching is True
