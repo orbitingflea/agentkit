@@ -75,3 +75,21 @@ class ClientConfig:
 
     url: str
     token: str
+
+
+@dataclass(frozen=True, slots=True)
+class SyncResult:
+    """Counts produced by one cold-archive sync and hot-cache eviction pass."""
+
+    uploaded_blobs: int
+    skipped_blobs: int
+    evicted_blobs: int
+    evicted_bytes: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "uploaded_blobs": self.uploaded_blobs,
+            "skipped_blobs": self.skipped_blobs,
+            "evicted_blobs": self.evicted_blobs,
+            "evicted_bytes": self.evicted_bytes,
+        }

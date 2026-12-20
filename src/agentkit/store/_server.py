@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from agentkit.store._archive import RcloneArchive
 from agentkit.store._storage import LocalStore
 from agentkit.store._tokens import authenticate
 from agentkit.store._types import Artifact, StoreError, StoreHttpError
@@ -215,9 +216,10 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8765,
     max_bytes: int | None = DEFAULT_MAX_BYTES,
+    cold_archive: RcloneArchive | None = None,
 ) -> StoreServer:
     """Create a StoreServer bound to host:port."""
-    store = LocalStore(data_dir)
+    store = LocalStore(data_dir, cold_archive=cold_archive)
     return StoreServer(
         (host, port),
         store=store,
