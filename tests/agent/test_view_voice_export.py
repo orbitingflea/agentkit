@@ -561,7 +561,7 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
 
 
 def test_render_t3_voice_text_skips_fenced_code_blocks() -> None:
-    from agentkit.agent._view_text import render_t3_voice_text
+    from agentkit.agent._view_voice import render_t3_voice_text
 
     payload = {
         "context": {

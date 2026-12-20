@@ -12,23 +12,29 @@ from operator import itemgetter
 from typing import Any, NamedTuple
 
 from agentkit.agent._errors import SessionViewError
-from agentkit.agent._parse import clean_text
 from agentkit.agent._view_archive_config import ArchiveConfig
 from agentkit.agent._view_archive_index import IndexMatches, read_index, t3_member_name
 from agentkit.agent._view_archive_pack import Member, load_member
+from agentkit.agent._view_archive_t3_tree import decode_t3_design_tree
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_text import (
     classify_user_text,
     clean_json_value,
     decode_tool_args,
-    render_t3_voice_text,
     unwrap_tool_call,
 )
+from agentkit.agent._view_text import require_str as _text
+from agentkit.agent._view_text import strict_json_object as _object
 from agentkit.agent._view_types import (
     SessionEvent,
     SessionEventKind,
     SessionView,
     SessionViewKind,
+)
+from agentkit.agent._view_voice import (
+    SILENT_MESSAGE_PREFIX,
+    TREE_VOICE_MESSAGE_PREFIX,
+    render_t3_voice_text,
 )
 
 _PREFIX = "orchestration_v2_projection_"
@@ -43,13 +49,6 @@ class ThreadArchive(NamedTuple):
     view: SessionView
 
 
-def _object(pairs: list[tuple[str, Any]]) -> _Row:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError
-    return result
-
-
 def _payload(row: _Row) -> _Row:
     payload = json.loads(row["payload_json"], object_pairs_hook=_object)
     if (
@@ -58,12 +57,6 @@ def _payload(row: _Row) -> _Row:
     ):
         raise ValueError
     return clean_json_value(payload) if "\\u" in row["payload_json"] else payload
-
-
-def _text(value: Any) -> str:
-    if not isinstance(value, str):
-        raise TypeError
-    return value
 
 
 def _tables(data: _Row, uid: str) -> _Tables:
@@ -129,14 +122,21 @@ _TOOL_INPUTS = {
 }
 
 
+def _message_id(row: _Row, payload: _Row) -> object:
+    return row.get("message_id") or payload.get("messageId")
+
+
 def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
     text = _text(payload["text"])
     from_voice: bool | None = None
     parts: list[tuple[SessionEventKind, str]]
+    msg_id = _message_id(row, payload)
     if role == "assistant":
         parts = [("assistant", text)]
     elif role == "system" or payload.get("createdBy") == "system":
         parts = [("notice", text)]
+    elif isinstance(msg_id, str) and msg_id.startswith(SILENT_MESSAGE_PREFIX):
+        parts = [("control", text)]
     elif payload.get("createdBy") == "agent" or payload.get("senderThreadId"):
         parts = [("agent_message", text)]
     elif payload.get("voiceTranscripts"):
@@ -335,104 +335,17 @@ def _events(tables: _Tables, view: SessionViewKind) -> Iterator[SessionEvent]:
     yield from merge_t3_events(turns, extra)
 
 
-class _TreeNode(NamedTuple):
-    card_id: str
-    seq: int
-    role: str
-    body: str
-    quote: str | None
-    parents: tuple[str, ...]
-    merged: tuple[str, ...]
-    consolidated_by: str | None
-
-
-def _id_list(raw: object) -> tuple[str, ...]:
-    if raw is None:
-        return ()
-    parsed = json.loads(_text(raw), object_pairs_hook=_object)
-    if not isinstance(parsed, list):
-        raise TypeError
-    ids: list[str] = []
-    for item in parsed:
-        if not isinstance(item, str) or not item.strip():
-            raise ValueError
-        ids.append(clean_text(item))
-    return tuple(ids)
-
-
-def _visible_id(card_id: str, by_id: dict[str, _TreeNode]) -> str | None:
-    current: str | None = card_id
-    seen: set[str] = set()
-    while current is not None and current not in seen:
-        seen.add(current)
-        node = by_id.get(current)
-        if node is None:
-            return None
-        if node.consolidated_by is None:
-            return node.card_id
-        current = node.consolidated_by
-    return None
-
-
-def _decode_design_tree(rows: list[_Row]) -> str:
-    nodes: list[_TreeNode] = []
-    by_id: dict[str, _TreeNode] = {}
-    for row in rows:
-        card_id = clean_text(_text(row["id"]))
-        if not card_id or card_id in by_id:
-            raise ValueError
-        seq = row["seq"]
-        if type(seq) is not int:
-            raise TypeError
-        role = clean_text(_text(row["role"]))
-        if not role:
-            raise ValueError
-        raw_quote = row.get("quote")
-        quote = clean_text(_text(raw_quote)).strip() if raw_quote is not None else ""
-        raw_consolidated = row.get("consolidated_by_id")
-        consolidated_by = (
-            clean_text(_text(raw_consolidated)) if raw_consolidated is not None else ""
-        )
-        node = _TreeNode(
-            card_id=card_id,
-            seq=seq,
-            role=role,
-            body=clean_text(_text(row["text"])),
-            quote=quote or None,
-            parents=_id_list(row.get("parents_json")),
-            merged=_id_list(row.get("consolidated_from_json")),
-            consolidated_by=consolidated_by or None,
-        )
-        nodes.append(node)
-        by_id[card_id] = node
-
-    visible = sorted(
-        (node for node in nodes if node.consolidated_by is None),
-        key=lambda node: (node.seq, node.card_id),
-    )
-    if not visible:
-        return ""
-    blocks = ["## Design Tree"]
-    for node in visible:
-        mapped_parents = list(
-            dict.fromkeys(
-                target
-                for parent_id in node.parents
-                if (target := _visible_id(parent_id, by_id)) is not None
-                and target != node.card_id
-            )
-        )
-        heading = f"### {node.role.capitalize()} `{node.card_id}`"
-        if mapped_parents:
-            heading += " · Reply to " + ", ".join(f"`{pid}`" for pid in mapped_parents)
-        if node.merged:
-            heading += " · Consolidates " + ", ".join(f"`{cid}`" for cid in node.merged)
-        blocks.append(heading)
-        if node.quote:
-            blocks.append("> " + node.quote.replace("\n", "\n> "))
-        if node.body:
-            blocks.append(node.body)
-    return "\n\n".join(blocks)
+def _tree_voices(tables: _Tables) -> dict[str, _Row]:
+    voices: dict[str, _Row] = {}
+    for table in (_PREFIX + "turn_items", _PREFIX + "messages"):
+        for row in tables[table]:
+            payload = _payload(row)
+            mid = _message_id(row, payload)
+            if isinstance(mid, str) and mid.startswith(TREE_VOICE_MESSAGE_PREFIX):
+                vt = payload.get("voiceTranscripts")
+                if isinstance(vt, dict):
+                    voices[mid.removeprefix(TREE_VOICE_MESSAGE_PREFIX)] = vt
+    return voices
 
 
 def _decode(
@@ -479,8 +392,9 @@ def _decode(
             "sha256": src.digest,
             "rows": {name: len(rows) for name, rows in tables.items()},
         }
+        tree_rows = tables.get(_TREE_TABLE, [])
         if view == "messages" and (
-            tree := _decode_design_tree(tables.get(_TREE_TABLE, []))
+            tree := decode_t3_design_tree(tree_rows, _tree_voices(tables))
         ):
             thread["design_tree_markdown"] = tree
         return ThreadArchive(
