@@ -36,6 +36,7 @@ from agentkit.memory._compactor_ops import (
     compile_compactor_operations,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -186,6 +187,16 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         body="Accurate detail about a finished 2024 migration.",
         as_of="2024-06-01",
     )
+
+    def _file_old(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": old_id, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed old card.")
+
     run_compactor(
         synced,
         None,
@@ -193,31 +204,24 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "file", "id": old_id, "channels": ["global"]}
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _file_old},
         enforce_min_gap=False,
     )
 
     attempts = 0
 
-    def _patrol_runner(_req: OrganizerRequest) -> OrganizerResult:
+    def _patrol_runner(req: OrganizerRequest) -> OrganizerResult:
         nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            return OrganizerResult(
-                reply=json.dumps({"operations": [{"op": "delete_item", "id": old_id}]})
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            attempts += 1
+            bad = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "delete_item", "id": old_id}]},
             )
-        return OrganizerResult(
-            reply=json.dumps(
+            assert bad.is_error and "reason" in bad.text
+            attempts += 1
+            good = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -227,9 +231,10 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
                         }
                     ],
                     "notes": "Pruned finished migration card.\nResolution: pair=s-a,s-b revs=1,2 hashes=3,4 host=fake",
-                }
+                },
             )
-        )
+            assert not good.is_error, good.text
+        return OrganizerResult(reply="Pruned finished migration card.")
 
     out = run_compactor(
         synced,
@@ -320,28 +325,34 @@ def test_buffer_triage_preserves_explicit_discard_reasons_and_notes(
         body="Superseded card D.",
     )
 
-    def _triage_runner(_req: OrganizerRequest) -> OrganizerResult:
-        return OrganizerResult(
-            reply=json.dumps(
+    def _triage_runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
                 {
-                    "discard_ids": [
-                        {"id": id_obj, "reason": "no_longer_useful"},
-                        id_map,
-                        id_default,
-                        id_direct,
-                    ],
-                    "discard_reasons": {id_map: "obsolete"},
                     "operations": [
+                        {
+                            "op": "delete_item",
+                            "id": id_obj,
+                            "reason": "no_longer_useful",
+                        },
+                        {"op": "delete_item", "id": id_map, "reason": "obsolete"},
+                        {
+                            "op": "delete_item",
+                            "id": id_default,
+                            "reason": "progress_log",
+                        },
                         {
                             "op": "delete_item",
                             "id": id_direct,
                             "reason": "superseded",
-                        }
+                        },
                     ],
                     "notes": "Cleaned four buffered cards with explicit reasons.",
-                }
+                },
             )
-        )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Cleaned four buffered cards.")
 
     out = run_compactor(
         synced,
@@ -417,6 +428,24 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
     assert not snap_res.pushed
     assert _git(bare, "branch").strip() == ""
 
+    def _delete_local(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "delete_item",
+                            "id": lid,
+                            "reason": "no_longer_useful",
+                        }
+                    ],
+                    "notes": "Host cache moved.",
+                },
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Host cache moved.")
+
     out_local = run_compactor(
         None,
         cli_local,
@@ -425,22 +454,7 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
         state_dir=cfg.paths.state_dir,
         mode="flush",
         auto_push=True,
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {
-                                "op": "delete_item",
-                                "id": lid,
-                                "reason": "no_longer_useful",
-                            }
-                        ],
-                        "notes": "Host cache moved.",
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _delete_local},
         enforce_min_gap=False,
     )
     assert out_local.status == "applied"

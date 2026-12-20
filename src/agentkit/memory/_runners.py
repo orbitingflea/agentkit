@@ -25,6 +25,7 @@ from agentkit.memory import (
     RunnerSpec,
     SeatProfile,
 )
+from agentkit.memory._types import OrganizerMcpServer
 
 __all__ = [
     "_invoke_runner",
@@ -212,6 +213,7 @@ def _invoke_runner(
     session: str | None = None,
     tmp_prefix: str = "agentkit-memory-run-",
     exc_error_kind: str = "runner_error",
+    mcp_server: OrganizerMcpServer | None = None,
 ) -> OrganizerResult:
     """Invoke a runner in an isolated empty temp dir and scrub error text."""
     with tempfile.TemporaryDirectory(prefix=tmp_prefix) as tmp:
@@ -221,6 +223,7 @@ def _invoke_runner(
             prompt=prompt,
             timeout_seconds=timeout_seconds,
             session=session,
+            mcp_server=mcp_server,
         )
         try:
             res = runner(req)

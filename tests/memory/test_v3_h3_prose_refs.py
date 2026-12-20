@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import MappingProxyType
 
@@ -29,6 +28,7 @@ from agentkit.memory import (
     read_item_detail,
     run_compactor,
 )
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 _SRC_A = "repo:a.md#L1#sha:0123456789aa"
 _SRC_B = "repo:b.md#L1#sha:0123456789ab"
@@ -170,11 +170,14 @@ def test_compactor_cross_channel_merge_split_delete_allows_prose_citations(
                 "reason": "no_longer_useful",
             },
         ],
-        "notes": ["Consolidated alpha channel."],
+        "notes": "Consolidated alpha channel.",
     }
 
-    def _runner(_req: OrganizerRequest) -> OrganizerResult:
-        return OrganizerResult(reply=json.dumps(ops))
+    def _runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call("apply_operations", ops)
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Consolidated alpha channel.")
 
     out = run_compactor(
         synced,

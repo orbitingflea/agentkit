@@ -25,6 +25,10 @@ from agentkit.memory import (
     load_pool_items,
     load_routing,
 )
+from tests.memory._compactor_mcp_client import (
+    CompactorMcpClient,
+    noop_compactor_runner,
+)
 from tools.rebuild_v3 import ChannelTaxonomy, TaxonomyChannel
 from tools.rebuild_v3.consolidate import run_channel_consolidation
 from tools.rebuild_v3.decompose import run_checkpointed_decomposition
@@ -385,8 +389,9 @@ def test_checkpointed_decomposition_resume_retry_refs_consolidate_and_report(
             return OrganizerResult(error_kind="timeout", error_message="transient")
         if "channel `global`" in req.prompt:
             keep_id, drop_id = global_ids[0], global_ids[1]
-            return OrganizerResult(
-                reply=json.dumps(
+            with CompactorMcpClient(req.mcp_server) as mcp:
+                res = mcp.call(
+                    "apply_operations",
                     {
                         "operations": [
                             {
@@ -403,10 +408,11 @@ def test_checkpointed_decomposition_resume_retry_refs_consolidate_and_report(
                             }
                         ],
                         "resolved_pairs": [],
-                    }
+                    },
                 )
-            )
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+                assert not res.is_error, res.text
+            return OrganizerResult(reply="Consolidated global channel.")
+        return noop_compactor_runner(req)
 
     cres1 = run_channel_consolidation(
         staging_synced=stage_synced,

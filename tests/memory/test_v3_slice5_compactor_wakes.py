@@ -30,6 +30,10 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
+from tests.memory._compactor_mcp_client import (
+    CompactorMcpClient,
+    noop_compactor_runner,
+)
 
 
 def _make_config(tmp_path: Path, *, synced: Path) -> HostConfig:
@@ -78,6 +82,16 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
         body="Use temp dirs per test worker to avoid sqlite locks.",
         as_of="2026-12-01",
     )
+
+    def _file_base(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": base_id, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed base card.")
+
     run_compactor(
         synced,
         None,
@@ -85,17 +99,7 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "file", "id": base_id, "channels": ["global"]}
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _file_base},
         enforce_min_gap=False,
     )
 
@@ -122,23 +126,23 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
         as_of="2026-12-12",
     )
 
-    step = 0
-
-    def _two_step_runner(req: OrganizerRequest) -> OrganizerResult:
-        nonlocal step
-        step += 1
+    def _agentic_flush(req: OrganizerRequest) -> OrganizerResult:
         assert COMPACTOR_OPERATING_GUIDE in req.prompt
-        if step == 1:
-            return OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "channel_assignments": {dup_id: ["global"]},
-                        "discard_ids": [junk_id],
-                    }
-                )
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            ch = mcp.call("read_channel", {"slug": "global"})
+            assert not ch.is_error and ch.data is not None
+            assert any(it["id"] == base_id for it in ch.data["items"])
+            res1 = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "delete_item", "id": junk_id, "reason": "progress_log"}
+                    ]
+                },
             )
-        return OrganizerResult(
-            reply=json.dumps(
+            assert not res1.is_error, res1.text
+            res2 = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -151,9 +155,10 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
                             "rediscovery": True,
                         }
                     ]
-                }
+                },
             )
-        )
+            assert not res2.is_error, res2.text
+        return OrganizerResult(reply="Merged rediscovery and discarded progress log.")
 
     out = run_compactor(
         synced,
@@ -162,11 +167,10 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={"fake": _two_step_runner},
+        runner_override={"fake": _agentic_flush},
         enforce_min_gap=False,
     )
     assert out.status == "applied"
-    assert step == 2
     assert not (synced / "v3" / "items" / f"{dup_id}.md").exists()
     assert not (synced / "v3" / "items" / f"{junk_id}.md").exists()
     merged = load_item(synced / "v3" / "items" / f"{base_id}.md", pool=Pool.SYNCED)
@@ -209,6 +213,19 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         )
         ids.append(iid)
 
+    def _file_all(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "file", "id": iid, "channels": ["global"]} for iid in ids
+                    ]
+                },
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed all items.")
+
     run_compactor(
         synced,
         None,
@@ -216,28 +233,17 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "file", "id": iid, "channels": ["global"]}
-                            for iid in ids
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _file_all},
         enforce_min_gap=False,
     )
 
     calls = 0
 
-    def _fail_page_2(_req: OrganizerRequest) -> OrganizerResult:
+    def _fail_page_2(req: OrganizerRequest) -> OrganizerResult:
         nonlocal calls
         calls += 1
         if calls == 1:
-            return OrganizerResult(reply=json.dumps({"operations": []}))
+            return noop_compactor_runner(req)
         return OrganizerResult(
             error_kind="runner_error", error_message="boom on page 2"
         )
@@ -277,9 +283,7 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
-        runner_override={
-            "fake": lambda _: OrganizerResult(reply=json.dumps({"operations": []}))
-        },
+        runner_override={"fake": noop_compactor_runner},
         enforce_min_gap=False,
         max_input_tokens=3600,
     )

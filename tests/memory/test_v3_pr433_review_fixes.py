@@ -44,7 +44,6 @@ from agentkit.memory import (
     run_compactor,
     sync_synced_pool,
 )
-from agentkit.memory._compactor_exec import build_bounded_compactor_prompt
 from agentkit.memory._overflow import commit_delivery, record_pending_delivery
 from agentkit.memory._quota import load_profile_quota_not_before
 from agentkit.memory._session_state import _append_jsonl
@@ -94,21 +93,6 @@ def _make_cfg(
         compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0),
         custom_runners=MappingProxyType({}),
     )
-
-
-def test_i01_verified_excerpts_reach_model_verbatim_under_tight_budget() -> None:
-    excerpt_a = "PARTNER_A_START " + ("alpha " * 300) + "PARTNER_A_END"
-    excerpt_b = "PARTNER_B_START " + ("beta " * 300) + "PARTNER_B_END"
-    verified = f"- s-00001a10001:\n{excerpt_a}\n- s-00001a10002:\n{excerpt_b}"
-    prompt = build_bounded_compactor_prompt(
-        pool=Pool.SYNCED,
-        slice_text="Slice context " + ("word " * 400),
-        verified_sources_text=verified,
-        feedback_error="err " * 100,
-        max_input_tokens=256,
-    )
-    assert excerpt_a in prompt
-    assert excerpt_b in prompt
 
 
 class _Ctx(NamedTuple):

@@ -21,15 +21,5 @@ ${index}. Reminder: ${warning}
 <!-- pool -->
 Active pool: `${pool}`
 
-<!-- sources -->
-## Verified primary source excerpts (tool-issued receipts recorded)
-${sources}
-
-Return final JSON `operations`. Use `record_conflict` for new unresolved pairs. Leave existing unresolved pairs open.
-
-<!-- feedback -->
-## Previous attempt rejected by store gate — fix and return valid JSON
-${error}
-
 <!-- summary -->
 - ${identifier}${summary}

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -33,16 +32,14 @@ from agentkit.memory import (
     run_compactor,
 )
 from agentkit.memory._compactor_context import load_pool_snapshot
-from agentkit.memory._compactor_ops import (
-    compile_compactor_operations,
-    validate_triage_reply,
-)
+from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._compactor_scheduler import (
     ChannelProgress,
     CompactorState,
     load_compactor_state,
     save_compactor_state,
 )
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 SRC = "repo:notes.md#L1#sha:111111111111"
 
@@ -322,8 +319,9 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         calls += 1
         assert "(page 1/" in req.prompt
         assert "(page 1/1)" not in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -332,9 +330,10 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
                             "merge_into": "global",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Deleted alpha channel.")
 
     out = run_compactor(
         synced,
@@ -360,30 +359,9 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
     assert loaded.channels["alpha"].failures == 0
 
 
-def test_406_i097_validate_triage_reply_rejects_non_list_fields(tmp_path: Path) -> None:
-    assert (
-        validate_triage_reply({"channel_assignments": {}, "discard_ids": True})
-        is not None
-    )
-    assert (
-        validate_triage_reply({"channel_assignments": {}, "discard_ids": "s-1"})
-        is not None
-    )
-    assert (
-        validate_triage_reply({"channel_assignments": {}, "new_channels": 1})
-        is not None
-    )
-    assert (
-        validate_triage_reply(
-            {"channel_assignments": {}, "new_channels": {"slug": "alpha"}}
-        )
-        is not None
-    )
-    assert (
-        validate_triage_reply({"discard_ids": [], "discard_reasons": ["bad"]})
-        is not None
-    )
-
+def test_406_i097_apply_operations_rejects_bad_types_and_recovers(
+    tmp_path: Path,
+) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
@@ -398,21 +376,23 @@ def test_406_i097_validate_triage_reply_rejects_non_list_fields(tmp_path: Path) 
         body="Buffered body.",
         auto_commit=False,
     )
-    replies = iter(
-        [
-            OrganizerResult(
-                reply=json.dumps({"channel_assignments": {}, "discard_ids": True})
-            ),
-            OrganizerResult(
-                reply=json.dumps({"channel_assignments": {iid: ["global"]}})
-            ),
-            OrganizerResult(
-                reply=json.dumps(
-                    {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]}
-                )
-            ),
-        ]
-    )
+
+    def _runner(req: Any) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            assert mcp.call("apply_operations", {"operations": "bad"}).is_error
+            assert mcp.call(
+                "apply_operations", {"operations": [], "resolved_pairs": "bad"}
+            ).is_error
+            assert mcp.call(
+                "apply_operations", {"operations": [], "notes": 123}
+            ).is_error
+            ok = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
+            )
+            assert not ok.is_error, ok.text
+        return OrganizerResult(reply="Recovered and filed.")
+
     out = run_compactor(
         synced,
         None,
@@ -420,7 +400,7 @@ def test_406_i097_validate_triage_reply_rejects_non_list_fields(tmp_path: Path) 
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={"fake": lambda _: next(replies)},
+        runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
     )

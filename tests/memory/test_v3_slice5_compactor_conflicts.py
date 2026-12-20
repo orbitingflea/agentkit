@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 from types import MappingProxyType
@@ -28,6 +27,7 @@ from agentkit.memory import (
     run_compactor,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -136,16 +136,18 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
 
     def _file_only(req: OrganizerRequest) -> OrganizerResult:
         assert COMPACTOR_OPERATING_GUIDE in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {"op": "file", "id": id_old, "channels": ["global"]},
                         {"op": "file", "id": id_new, "channels": ["global"]},
                     ]
-                }
+                },
             )
-        )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed both cards.")
 
     out_a = run_compactor(
         synced,
@@ -160,9 +162,10 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
     assert out_a.status == "applied"
     assert len(load_routing(synced, None, state_dir=cfg.paths.state_dir).conflicts) == 1
 
-    def _cheat_resolve(_req: OrganizerRequest) -> OrganizerResult:
-        return OrganizerResult(
-            reply=json.dumps(
+    def _cheat_resolve(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -172,9 +175,10 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
                             "action": "keep_b",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert res.is_error and "verify_source" in res.text
+        return OrganizerResult(reply="Blocked by conflict gate.")
 
     out_blocked = run_compactor(
         synced,
@@ -191,17 +195,13 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
     assert out_blocked.error_kind == "gate_error"
     assert len(load_routing(synced, None, state_dir=cfg.paths.state_dir).conflicts) == 1
 
-    turns: list[str] = []
-
     def _verified_resolve(req: OrganizerRequest) -> OrganizerResult:
-        turns.append(req.prompt)
-        if len(turns) == 1:
-            return OrganizerResult(
-                reply=json.dumps({"verify_sources": [id_old, id_new]})
-            )
-        assert "use port 8080" in req.prompt and "use port 9090" in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_old, id_new]})
+            assert not v_res.is_error
+            assert "use port 8080" in v_res.text and "use port 9090" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -211,9 +211,10 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
                             "action": "keep_b",
                         }
                     ]
-                }
+                },
             )
-        )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(reply="Resolved conflict after verifying both sources.")
 
     out_ok = run_compactor(
         synced,
@@ -260,16 +261,14 @@ def test_unverifiable_source_preserves_conflict_and_logs_event(tmp_path: Path) -
         revises=(id_a,),
     )
 
-    calls = 0
-
     def _runner(req: OrganizerRequest) -> OrganizerResult:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return OrganizerResult(reply=json.dumps({"verify_sources": [id_a, id_b]}))
-        assert "legacy_unverifiable" in req.prompt
-        assert "source_not_found" in req.prompt
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [id_a, id_b]})
+            assert "legacy_unverifiable" in v_res.text
+            assert "source_not_found" in v_res.text
+            done = mcp.call("apply_operations", {"operations": []})
+            assert not done.is_error
+        return OrganizerResult(reply="Preserved unverifiable conflict.")
 
     out = run_compactor(
         synced,
@@ -322,11 +321,15 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
     def _check_synced(req: OrganizerRequest) -> OrganizerResult:
         assert l_id not in req.prompt
         assert "host-secret-marker" not in req.prompt
-        return OrganizerResult(
-            reply=json.dumps(
-                {"operations": [{"op": "file", "id": s_id, "channels": ["global"]}]}
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            blocked = mcp.call("read_item", {"id": l_id})
+            assert blocked.is_error and "H5" in blocked.text
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": s_id, "channels": ["global"]}]},
             )
-        )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed synced item.")
 
     out_s = run_compactor(
         synced,
@@ -340,6 +343,19 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
     )
     assert out_s.status == "applied"
 
+    def _bad_local(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "delete_item", "id": s_id, "reason": "obsolete"}
+                    ]
+                },
+            )
+            assert res.is_error and "H5" in res.text
+        return OrganizerResult(reply="Rejected H5 mutation.")
+
     out_bad = run_compactor(
         synced,
         local,
@@ -348,21 +364,28 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "delete_item", "id": s_id, "reason": "obsolete"}
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _bad_local},
         enforce_min_gap=False,
     )
     assert out_bad.status == "runner_failed"
     assert (synced / "v3" / "items" / f"{s_id}.md").exists()
+
+    def _record_cross(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            s_read = mcp.call("read_item", {"id": s_id})
+            assert not s_read.is_error and s_read.data is not None
+            assert s_read.data["read_only"] is True
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "file", "id": l_id, "channels": ["global"]},
+                        {"op": "record_conflict", "id_a": l_id, "id_b": s_id},
+                    ]
+                },
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Recorded cross-pool conflict.")
 
     out_l = run_compactor(
         synced,
@@ -371,18 +394,7 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "file", "id": l_id, "channels": ["global"]},
-                            {"op": "record_conflict", "id_a": l_id, "id_b": s_id},
-                        ]
-                    }
-                )
-            )
-        },
+        runner_override={"fake": _record_cross},
         enforce_min_gap=False,
     )
     assert out_l.status == "applied"

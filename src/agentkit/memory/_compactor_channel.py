@@ -1,4 +1,4 @@
-"""Paginated channel patrol and oversized-channel Compactor wake execution."""
+"""Paginated channel patrol and oversized-channel agentic Compactor wake execution."""
 
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ from agentkit.memory._compactor_context import (
     paginate_next_channel_slice,
     record_shown_aux,
 )
-from agentkit.memory._compactor_exec import execute_slice_commit
+from agentkit.memory._compactor_exec import (
+    mark_channel_checked,
+    run_agentic_compactor_slice,
+)
 from agentkit.memory._compactor_scheduler import (
     CompactorState,
     CompactorUnit,
@@ -44,79 +47,92 @@ def run_channel_wake(
     acc: RunAccumulator,
     repo_root: Path | None = None,
 ) -> tuple[bool, str | None, str, float | None]:
-    """Execute one paginated patrol or oversized-channel Compactor wake."""
+    """Execute one paginated agentic patrol or oversized-channel Compactor wake."""
     assert unit.channel is not None
     slug = unit.channel
     guide_tok = _est_tokens(COMPACTOR_OPERATING_GUIDE) + 64
     prog = state.channels.get(slug)
     last_cursor = prog.cursor_item_id if prog is not None else ""
     seen_aux = make_aux_seen()
+    commit_msg = f"agentkit-memory: compact {unit.pool.value}/{slug} ({unit.kind})"
+
     for page_offset in range(_MAX_CHANNEL_PAGES):
-        commit_res = None
-        cur_snap = None
-        slc = None
-        for attempt in range(2):
-            cur_snap = load_pool_snapshot(
-                pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
-            )
-            if slug not in cur_snap.routing.channels:
-                return True, None, "", None
-            slc, _ = paginate_next_channel_slice(
-                cur_snap,
-                slug=slug,
-                wake_header=render(
-                    "memory/wake#patrol",
-                    kind=unit.kind,
-                    channel=slug,
-                    reason=unit.reason,
-                ),
-                guide_tokens=guide_tok,
-                state=state,
-                state_dir=state_dir,
-                config=config,
-                now=now,
-                seen_aux=seen_aux,
-                cursor_item_id=last_cursor,
-                page_offset=page_offset,
-                max_input_tokens=max_input_tokens,
-            )
-            commit_res = execute_slice_commit(
-                pool=unit.pool,
-                pool_root=pool_root,
-                synced_root=synced_root,
-                slice_text=slc.section_text,
-                snap=cur_snap,
-                config=config,
-                seat=seat,
-                runner=runner,
-                state_dir=state_dir,
-                mark_checked_channel=slug if slc.is_final_page else None,
-                commit_message=f"agentkit-memory: compact {unit.pool.value}/{slug} ({unit.kind})",
-                now=now,
-                acc=acc,
-                max_input_tokens=max_input_tokens,
-                repo_root=repo_root,
-            )
-            if commit_res.ok or commit_res.error_kind != "conflict" or attempt == 1:
-                break
-        assert commit_res is not None and cur_snap is not None and slc is not None
-        if not commit_res.ok:
-            if not is_outage_error_kind(commit_res.error_kind):
+        cur_snap = load_pool_snapshot(
+            pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
+        )
+        if slug not in cur_snap.routing.channels:
+            return True, None, "", None
+        slc = paginate_next_channel_slice(
+            cur_snap,
+            slug=slug,
+            wake_header=render(
+                "memory/wake#patrol",
+                kind=unit.kind,
+                channel=slug,
+                reason=unit.reason,
+            ),
+            guide_tokens=guide_tok,
+            state=state,
+            state_dir=state_dir,
+            config=config,
+            now=now,
+            seen_aux=seen_aux,
+            cursor_item_id=last_cursor,
+            page_offset=page_offset,
+            max_input_tokens=max_input_tokens,
+        )
+        res = run_agentic_compactor_slice(
+            pool=unit.pool,
+            pool_root=pool_root,
+            synced_root=synced_root,
+            slice_text=slc.section_text,
+            snap=cur_snap,
+            config=config,
+            seat=seat,
+            runner=runner,
+            state_dir=state_dir,
+            commit_message=commit_msg,
+            now=now,
+            acc=acc,
+            repo_root=repo_root,
+            patrol_channel=slug,
+        )
+        if not res.ok:
+            if not is_outage_error_kind(res.error_kind):
                 record_channel_failure(state, slug, now=now, cursor_item_id=last_cursor)
                 save_compactor_state(state_dir, unit.pool, state)
-            return (
-                False,
-                commit_res.error_kind,
-                commit_res.error_message,
-                commit_res.retry_after_s,
-            )
+            return False, res.error_kind, res.error_message, res.retry_after_s
 
-        assert commit_res.plan is not None
         acc.pages_processed += 1
         last_cursor = slc.cursor_item_id
         record_shown_aux(seen_aux, slc.aux_lines)
-        if slc.is_final_page or slug in commit_res.plan.channels_deleted:
-            post_count = commit_res.plan.post_channel_counts.get(slug, 0)
+        deleted_channel = slug in res.channels_deleted
+        if slc.is_final_page or deleted_channel:
+            if not deleted_channel:
+                assert res.patrol_channel_rev is not None
+                chk_ok, chk_kind, chk_msg = mark_channel_checked(
+                    pool=unit.pool,
+                    pool_root=pool_root,
+                    synced_root=synced_root,
+                    slug=slug,
+                    config=config,
+                    state_dir=state_dir,
+                    commit_message=commit_msg,
+                    now=now,
+                    acc=acc,
+                    expected_channel_rev=res.patrol_channel_rev,
+                )
+                if not chk_ok:
+                    record_channel_failure(
+                        state, slug, now=now, cursor_item_id=last_cursor
+                    )
+                    save_compactor_state(state_dir, unit.pool, state)
+                    return False, chk_kind, chk_msg, None
+            post_snap = load_pool_snapshot(
+                pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
+            )
+            post_ch = post_snap.routing.channels.get(slug)
+            post_count = len(post_ch.members) if post_ch is not None else 0
             record_channel_completed(
                 state,
                 slug,

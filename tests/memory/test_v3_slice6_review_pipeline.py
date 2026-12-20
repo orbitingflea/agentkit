@@ -27,6 +27,7 @@ from agentkit.memory import (
     load_routing,
 )
 from agentkit.memory._locks import atomic_write_json
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 from tools.rebuild_v3 import ChannelTaxonomy, TaxonomyChannel, run_model_prompt
 from tools.rebuild_v3.cli import main as rebuild_cli_main
 from tools.rebuild_v3.consolidate import run_channel_consolidation
@@ -401,8 +402,9 @@ def test_consolidate_handles_deleted_channel_and_cli_fails_on_ref_overflow(
 
     def _comp_runner(req: OrganizerRequest) -> OrganizerResult:
         if "channel `alpha`" in req.prompt:
-            return OrganizerResult(
-                reply=json.dumps(
+            with CompactorMcpClient(req.mcp_server) as mcp:
+                res = mcp.call(
+                    "apply_operations",
                     {
                         "operations": [
                             {
@@ -411,10 +413,11 @@ def test_consolidate_handles_deleted_channel_and_cli_fails_on_ref_overflow(
                                 "merge_into": "alpha",
                             },
                         ]
-                    }
+                    },
                 )
-            )
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+                assert not res.is_error, res.text
+            return OrganizerResult(reply="Merged beta into alpha.")
+        return OrganizerResult(reply="Clean.")
 
     cres = run_channel_consolidation(
         staging_synced=stage_s,

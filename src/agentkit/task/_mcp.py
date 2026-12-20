@@ -1,39 +1,20 @@
+"""Task state stdio MCP tool definitions backed by `agentkit._mcp`."""
+
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from agentkit import __version__
+from agentkit._mcp import McpToolReply, McpToolSpec, serve_stdio_mcp
 from agentkit.task._store import TaskStore
 from agentkit.task._types import STATES, AgentKitTaskError, TaskEvent, ValidationError
 
-PROTOCOL_VERSIONS: tuple[str, ...] = ("2024-11-05", "2025-03-26", "2025-06-18")
-_BATCH_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})
 SERVER_NAME = "agentkit-task-state"
-
-
-@dataclass
-class _Session:
-    initialized_version: str | None = None
-
-
-_PARSE_ERROR = -32700
-_INVALID_REQUEST = -32600
-_METHOD_NOT_FOUND = -32601
-_INVALID_PARAMS = -32602
 
 _Json = dict[str, Any]
 _Handler = Callable[[Path, _Json], Any]
-
-
-class _RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 def _string(description: str) -> _Json:
@@ -124,187 +105,89 @@ def _update_task_state(root: Path, arguments: _Json) -> Any:
     return events[-1].to_dict()
 
 
-_TOOLS: dict[str, tuple[str, _Json, _Handler]] = {
-    "list_tasks": (
-        (
-            "List task summaries without body "
-            "(hides done tasks by default; use show_task for body)."
-        ),
-        _schema(
-            {
-                "include_done": {
-                    "type": "boolean",
-                    "description": "Include done tasks.",
-                },
-                "state": _state("Filter by task state."),
-                "project": _string("Filter by project label."),
-                "thread_key": _string("Filter by thread key."),
-            }
+_TOOL_ENTRIES: tuple[tuple[McpToolSpec, _Handler], ...] = (
+    (
+        McpToolSpec(
+            "list_tasks",
+            (
+                "List task summaries without body "
+                "(hides done tasks by default; use show_task for body)."
+            ),
+            _schema(
+                {
+                    "include_done": {
+                        "type": "boolean",
+                        "description": "Include done tasks.",
+                    },
+                    "state": _state("Filter by task state."),
+                    "project": _string("Filter by project label."),
+                    "thread_key": _string("Filter by thread key."),
+                }
+            ),
         ),
         _list_tasks,
     ),
-    "show_task": (
-        "Show one task by ID.",
-        _schema({"task_id": _TASK_ID}, required=("task_id",)),
+    (
+        McpToolSpec(
+            "show_task",
+            "Show one task by ID.",
+            _schema({"task_id": _TASK_ID}, required=("task_id",)),
+        ),
         _show_task,
     ),
-    "update_task_state": (
-        "Update only state, status (or clear_status), and ask on an existing task.",
-        _schema(
-            {
-                "task_id": _TASK_ID,
-                "expected_revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": (
-                        "Require the task's current revision to match before updating."
-                    ),
+    (
+        McpToolSpec(
+            "update_task_state",
+            "Update only state, status (or clear_status), and ask on an existing task.",
+            _schema(
+                {
+                    "task_id": _TASK_ID,
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": (
+                            "Require the task's current revision to match before updating."
+                        ),
+                    },
+                    "state": _state("New task state."),
+                    "status": _string("Replacement one-line status."),
+                    "clear_status": {
+                        "type": "boolean",
+                        "description": "Clear status when true.",
+                    },
+                    "ask": _string("One-line ask (required when entering blocked)."),
                 },
-                "state": _state("New task state."),
-                "status": _string("Replacement one-line status."),
-                "clear_status": {
-                    "type": "boolean",
-                    "description": "Clear status when true.",
-                },
-                "ask": _string("One-line ask (required when entering blocked)."),
-            },
-            required=("task_id", "expected_revision"),
+                required=("task_id", "expected_revision"),
+            ),
         ),
         _update_task_state,
     ),
-}
-
-
-def _tool_result(text: str, *, is_error: bool) -> _Json:
-    return {"content": [{"type": "text", "text": text}], "isError": is_error}
-
-
-def _call_tool(root: Path, params: _Json) -> _Json:
-    name = params.get("name")
-    if not isinstance(name, str) or name not in _TOOLS:
-        raise _RpcError(_INVALID_PARAMS, f"unknown tool: {name!r}")
-    arguments = params.get("arguments", {})
-    if not isinstance(arguments, dict):
-        raise _RpcError(_INVALID_PARAMS, "arguments must be an object")
-    try:
-        payload = _TOOLS[name][2](root, arguments)
-    except (AgentKitTaskError, OSError) as exc:
-        return _tool_result(str(exc), is_error=True)
-    return _tool_result(json.dumps(payload, ensure_ascii=False), is_error=False)
-
-
-def _dispatch(
-    root: Path,
-    method: str,
-    message: _Json,
-    session: _Session,
-    *,
-    in_batch: bool,
-) -> _Json:
-    if method not in ("initialize", "ping", "tools/list", "tools/call"):
-        raise _RpcError(_METHOD_NOT_FOUND, "Method not found")
-    if method == "initialize" and (in_batch or session.initialized_version is not None):
-        raise _RpcError(
-            _INVALID_REQUEST, "initialize must be a single standalone request"
-        )
-    if method == "tools/call":
-        params = message.get("params")
-    else:
-        params = message.get("params", {})
-    if not isinstance(params, dict):
-        raise _RpcError(_INVALID_PARAMS, "params must be an object")
-    if method == "initialize":
-        requested = params.get("protocolVersion")
-        version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1]
-        session.initialized_version = version
-        return {
-            "protocolVersion": version,
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER_NAME, "version": __version__},
-        }
-    if method == "ping":
-        return {}
-    if method == "tools/list":
-        tools = [
-            {"name": name, "description": desc, "inputSchema": schema}
-            for name, (desc, schema, _) in _TOOLS.items()
-        ]
-        return {"tools": tools}
-    return _call_tool(root, params)
-
-
-def _valid_id(value: Any) -> bool:
-    return isinstance(value, str | int) and not isinstance(value, bool)
-
-
-def _reject_constant(token: str) -> Any:
-    raise ValueError(f"invalid JSON constant: {token}")
-
-
-def _error(req_id: Any, code: int, message: str) -> _Json:
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
-
-
-def _handle(
-    root: Path, message: Any, session: _Session, *, in_batch: bool = False
-) -> _Json | None:
-    if not isinstance(message, dict):
-        return _error(None, _INVALID_REQUEST, "Invalid Request")
-    has_id = "id" in message
-    req_id = message["id"] if has_id and _valid_id(message["id"]) else None
-    method = message.get("method")
-    if (
-        message.get("jsonrpc") != "2.0"
-        or not isinstance(method, str)
-        or (has_id and not _valid_id(message["id"]))
-    ):
-        return _error(req_id, _INVALID_REQUEST, "Invalid Request")
-    if not has_id:
-        return None
-    try:
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _dispatch(root, method, message, session, in_batch=in_batch),
-        }
-    except _RpcError as exc:
-        return _error(req_id, exc.code, str(exc))
-
-
-def _handle_line(root: Path, line: bytes, session: _Session) -> Any:
-    try:
-        payload = json.loads(line.decode("utf-8"), parse_constant=_reject_constant)
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return _error(None, _PARSE_ERROR, "Parse error")
-    if not isinstance(payload, list):
-        return _handle(root, payload, session, in_batch=False)
-    if session.initialized_version not in _BATCH_VERSIONS or not payload:
-        return _error(None, _INVALID_REQUEST, "Invalid Request")
-    replies = [
-        reply
-        for item in payload
-        if (reply := _handle(root, item, session, in_batch=True)) is not None
-    ]
-    return replies or None
-
-
-def _encode(reply: Any) -> bytes:
-    try:
-        return json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n"
-    except UnicodeEncodeError:
-        return json.dumps(reply).encode("ascii") + b"\n"
+)
+_TOOL_SPECS: tuple[McpToolSpec, ...] = tuple(spec for spec, _ in _TOOL_ENTRIES)
+_HANDLERS: dict[str, _Handler] = {spec.name: handler for spec, handler in _TOOL_ENTRIES}
 
 
 def serve_state_mcp(
     root: Path, *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
 ) -> None:
-    reader = sys.stdin.buffer if stdin is None else stdin
-    writer = sys.stdout.buffer if stdout is None else stdout
-    session = _Session()
-    while line := reader.readline():
-        if not line.strip():
-            continue
-        reply = _handle_line(root, line, session)
-        if reply is not None:
-            writer.write(_encode(reply))
-            writer.flush()
+    """Serve task state tools over stdio JSON-RPC 2.0."""
+
+    def _call(name: str, arguments: _Json) -> McpToolReply:
+        try:
+            payload = _HANDLERS[name](root, arguments)
+        except (AgentKitTaskError, OSError) as exc:
+            return McpToolReply(text=str(exc), is_error=True)
+        return McpToolReply(
+            text=json.dumps(payload, ensure_ascii=False), is_error=False
+        )
+
+    serve_stdio_mcp(
+        server_name=SERVER_NAME,
+        tools=_TOOL_SPECS,
+        call_tool=_call,
+        stdin=stdin,
+        stdout=stdout,
+    )
+
+
+__all__ = ["SERVER_NAME", "serve_state_mcp"]

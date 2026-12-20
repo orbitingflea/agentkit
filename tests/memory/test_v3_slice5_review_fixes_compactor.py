@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import MappingProxyType
 
@@ -45,6 +44,7 @@ from agentkit.memory._quota import (
 )
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
+from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
 def _make_cfg(
@@ -94,6 +94,16 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
         sources=("repo:a.md#L1#sha:111111111111",),
         body="Original body.",
     )
+
+    def _file_iid(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed item.")
+
     run_compactor(
         synced,
         None,
@@ -101,13 +111,7 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]}
-                )
-            )
-        },
+        runner_override={"fake": _file_iid},
         enforce_min_gap=False,
     )
 
@@ -164,42 +168,35 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
     assert nb2 is not None and nb2 == pytest.approx(now + 600.0)
     clear_profile_quota_backoff(cfg.paths.state_dir, "compactor")
 
-    # I46: Missing "operations" key AND exhausted verify_sources rounds fail invalid_output
-    for bad_reply in (
-        {"channel_assignments": {}},
-        {"verify_sources": [iid]},
-    ):
-        out_bad = run_compactor(
-            synced,
-            None,
-            pool=Pool.SYNCED,
-            config=cfg,
-            state_dir=cfg.paths.state_dir,
-            mode="patrol",
-            channel="global",
-            runner_override={
-                "fake": lambda _, r=bad_reply: OrganizerResult(reply=json.dumps(r))
-            },
-            enforce_min_gap=False,
-            now_fn=lambda: now + 700.0,
-        )
-        assert (
-            out_bad.status == "runner_failed" and out_bad.error_kind == "invalid_output"
-        )
-        assert (
-            load_routing(synced, None, state_dir=cfg.paths.state_dir)
-            .channels["global"]
-            .checked_synced
-            == "1970-01-01"
-        )
+    def _bad_tool_runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            bad = mcp.call("apply_operations", {"operations": "not-a-list"})
+            assert bad.is_error
+        return OrganizerResult(reply="Unrecovered validation error.")
 
-    # I14: On CAS conflict retry, _run_channel_wake re-renders prompt from fresh snapshot
-    seen_prompts: list[str] = []
+    out_bad = run_compactor(
+        synced,
+        None,
+        pool=Pool.SYNCED,
+        config=cfg,
+        state_dir=cfg.paths.state_dir,
+        mode="patrol",
+        channel="global",
+        runner_override={"fake": _bad_tool_runner},
+        enforce_min_gap=False,
+        now_fn=lambda: now + 700.0,
+    )
+    assert out_bad.status == "runner_failed"
+    assert (
+        load_routing(synced, None, state_dir=cfg.paths.state_dir)
+        .channels["global"]
+        .checked_synced
+        == "1970-01-01"
+    )
 
-    def _cas_retry_runner(req: OrganizerRequest) -> OrganizerResult:
-        seen_prompts.append(req.prompt)
-        if len(seen_prompts) == 1:
-            assert "Original body." in req.prompt
+    def _cas_reread_runner(req: OrganizerRequest) -> OrganizerResult:
+        assert "Original body." in req.prompt
+        with CompactorMcpClient(req.mcp_server) as mcp:
             (synced / "v3" / "items" / f"{iid}.md").write_text(
                 format_item(
                     iid,
@@ -210,17 +207,32 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
                 ),
                 encoding="utf-8",
             )
-            return OrganizerResult(
-                reply=json.dumps(
-                    {
-                        "operations": [
-                            {"op": "update_item", "id": iid, "body": "Attempt 1."}
-                        ]
-                    }
-                )
+            stale = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "update_item", "id": iid, "body": "Attempt 1."}
+                    ]
+                },
             )
-        assert "Fresh concurrent body." in req.prompt
-        return OrganizerResult(reply=json.dumps({"operations": []}))
+            assert stale.is_error and "read_item" in stale.text
+            fresh = mcp.call("read_item", {"id": iid})
+            assert not fresh.is_error and fresh.data is not None
+            assert "Fresh concurrent body." in fresh.data["body"]
+            retry = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "id": iid,
+                            "body": "Fresh concurrent body refined.",
+                        }
+                    ]
+                },
+            )
+            assert not retry.is_error, retry.text
+        return OrganizerResult(reply="Re-read after CAS conflict and updated cleanly.")
 
     out_retry = run_compactor(
         synced,
@@ -230,12 +242,15 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
         state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
-        runner_override={"fake": _cas_retry_runner},
+        runner_override={"fake": _cas_reread_runner},
         enforce_min_gap=False,
         now_fn=lambda: now + 800.0,
     )
-    assert out_retry.status in {"applied", "noop"}
-    assert len(seen_prompts) == 2
+    assert out_retry.status == "applied"
+    assert (
+        "Fresh concurrent body refined."
+        in load_item(synced / "v3" / "items" / f"{iid}.md", pool=Pool.SYNCED).body
+    )
 
 
 def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan(
@@ -360,16 +375,14 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
         )
 
     (synced / "v3" / "items" / ".gitkeep").unlink()
-    v_prompts: list[str] = []
 
     def _repo_verify_runner(req: OrganizerRequest) -> OrganizerResult:
-        v_prompts.append(req.prompt)
-        if len(v_prompts) == 1:
-            return OrganizerResult(reply=json.dumps({"verify_sources": [i1, i2]}))
-        assert "Line one verified repo fact" in req.prompt
         assert _est_tokens(req.prompt) <= available_input_tokens(4000)
-        return OrganizerResult(
-            reply=json.dumps(
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            v_res = mcp.call("verify_source", {"ids": [i1, i2]})
+            assert "Line one verified repo fact" in v_res.text
+            a_res = mcp.call(
+                "apply_operations",
                 {
                     "operations": [
                         {
@@ -380,9 +393,10 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
                         },
                         {"op": "file", "id": i2, "channels": ["global"]},
                     ]
-                }
+                },
             )
-        )
+            assert not a_res.is_error, a_res.text
+        return OrganizerResult(reply="Verified repo sources and resolved conflict.")
 
     out_repo = run_compactor(
         synced,
@@ -440,6 +454,15 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
         cfg.paths.state_dir, "compactor", now=now + 61.0
     ) == pytest.approx(now + 361.0)
 
+    def _file_ok(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call(
+                "apply_operations",
+                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
+            )
+            assert not res.is_error, res.text
+        return OrganizerResult(reply="Filed item.")
+
     cur[0] = now + 362.0
     ok_out = run_compactor(
         synced,
@@ -448,13 +471,7 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
         config=cfg,
         state_dir=cfg.paths.state_dir,
         mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]}
-                )
-            )
-        },
+        runner_override={"fake": _file_ok},
         enforce_min_gap=False,
         now_fn=lambda: cur[0],
     )
