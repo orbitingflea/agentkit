@@ -58,7 +58,6 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 - `T3Runtime(base_url=..., project_id=..., provider=..., model=..., token=..., system_prompt=..., reply_hint=...)` creates T3 Code threads and dispatches turns with `deliveryIntent: "auto"`, raising `SessionInvalidError` on missing, deleted, or archived threads.
 - `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run read-only `list` and `read --thread ...` across allowed channels and `open-thread` when `resolve_open_project` is configured.
-- `T3ChatBackend(base_url=..., token=..., prefix="t3")` bridges T3 Code chat threads into `Router` as a structured `ExternalBackend` returning `ThreadPage`.
 - `agentkit chat t3 [--socket <path>] <subcommand> ...` forwards CLI commands to `T3Bridge` (`--socket` or `AGENTKIT_CHAT_T3_SOCKET`).
 
 ### Discord (`agentkit[discord]`)

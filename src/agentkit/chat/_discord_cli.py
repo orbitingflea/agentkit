@@ -34,10 +34,8 @@ from agentkit.chat._discord_settings import (
     check_snowflake,
     check_snowflakes,
 )
-from agentkit.chat._external import ExternalBackend
 from agentkit.chat._prompts import discord_system_prompt, t3_reply_hint
 from agentkit.chat._router import Router
-from agentkit.chat._t3_backend import T3ChatBackend
 from agentkit.chat._validate import check_seconds
 from agentkit.chat.t3code import T3Bridge, T3Runtime
 
@@ -151,15 +149,6 @@ def run(argv: Sequence[str] | None = None) -> int:
             system_prompt=prompt,
             reply_hint=t3_reply_hint(config.socket_path),
         )
-        externals: tuple[ExternalBackend, ...] = ()
-        if t3_token.strip():
-            externals = (
-                T3ChatBackend(
-                    base_url=config.t3code["base_url"],
-                    token=t3_token,
-                    timeout=config.t3code.get("timeout", 30.0),
-                ),
-            )
         taskboard_cfg: Any = None
         if config.taskboard is not None:
             # Imported only when enabled so plain bridges never load it.
@@ -198,7 +187,6 @@ def run(argv: Sequence[str] | None = None) -> int:
                 runtime=runtime,
                 socket_path=config.socket_path,
                 system_prompt=prompt,
-                externals=externals,
                 resolve_open_project=adapter.resolve_channel_project,
                 validate_bind_session=runtime.validate_session,
                 core_factory=Core,
