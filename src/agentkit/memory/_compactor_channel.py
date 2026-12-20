@@ -28,6 +28,7 @@ from agentkit.memory._compactor_scheduler import (
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._selector_format import _est_tokens
+from agentkit.memory._store import channel_rel_path, item_rel_path
 
 _MAX_CHANNEL_PAGES = 256
 
@@ -87,7 +88,10 @@ def run_channel_wake(
             synced_root=synced_root,
             slice_text=slc.section_text,
             snap=cur_snap,
-            initial_item_ids=slc.item_ids,
+            initial_rel_paths=[
+                channel_rel_path(slug),
+                *(item_rel_path(iid) for iid in slc.item_ids),
+            ],
             config=config,
             seat=seat,
             runner=runner,

@@ -41,12 +41,11 @@ from agentkit.memory._routing import channel_sort_key
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session_state import _log_event_safe
 from agentkit.memory._stats_signals import compute_channel_signals
-from agentkit.memory._store import item_rel_path
+from agentkit.memory._store import channel_rel_path, item_rel_path
 
 _DEFAULT_READ_CHANNEL_LIMIT = 40
 _MAX_READ_CHANNEL_LIMIT = 100
 _MAX_VERIFY_IDS = 30
-_ITEM_REL_PREFIX = "v3/items/"
 
 
 def _ok_json(payload: dict[str, Any]) -> McpToolReply:
@@ -207,6 +206,11 @@ class CompactorToolSession:
         if slug not in snap.routing.channels:
             raise ValidationError(f"channel not found in {self.pool.value}: {slug!r}")
         ch = snap.routing.channels[slug]
+        ch_rel = channel_rel_path(slug)
+        if (ch_raw := snap.before_files.get(ch_rel)) is not None and (
+            ch_sha := sha256_bytes(ch_raw)
+        ) is not None:
+            self.seen_revs[ch_rel] = ch_sha
         state = load_compactor_state(self.state_dir, self.pool)
         focus_ids = set(ch.members)
         conflicts = [
@@ -397,19 +401,10 @@ class CompactorToolSession:
             return _ok_json({"status": "noop"})
 
         read_deps = {
-            rel: (
-                self.seen_revs[rel]
-                if rel.startswith(_ITEM_REL_PREFIX) and rel in self.seen_revs
-                else sha
-            )
-            for rel, sha in plan.read_deps.items()
+            rel: self.seen_revs.get(rel, sha) for rel, sha in plan.read_deps.items()
         }
         synced_read_deps = {
-            rel: (
-                self.seen_synced_revs[rel]
-                if rel.startswith(_ITEM_REL_PREFIX) and rel in self.seen_synced_revs
-                else sha
-            )
+            rel: self.seen_synced_revs.get(rel, sha)
             for rel, sha in plan.synced_read_deps.items()
         }
         try:
@@ -437,15 +432,14 @@ class CompactorToolSession:
         except ConflictError as exc:
             return self._apply_error(
                 "conflict",
-                f"{exc}. Re-read changed item(s) with read_item before retrying.",
+                f"{exc}. Re-read changed item(s) or channel(s) with read_item / read_channel before retrying.",
             )
 
         for op in plan.ops:
-            if op.rel_path.startswith(_ITEM_REL_PREFIX):
-                if op.content is None:
-                    self.seen_revs.pop(op.rel_path, None)
-                elif (digest := sha256_bytes(op.content)) is not None:
-                    self.seen_revs[op.rel_path] = digest
+            if op.content is None:
+                self.seen_revs.pop(op.rel_path, None)
+            elif (digest := sha256_bytes(op.content)) is not None:
+                self.seen_revs[op.rel_path] = digest
 
         return _ok_json(
             record_apply_telemetry_event(

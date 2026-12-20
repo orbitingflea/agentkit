@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Self
 
 from agentkit.memory._types import OrganizerMcpServer
+
+_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
+
+
+def mcp_test_env() -> dict[str, str]:
+    """Build subprocess env with this repo's `src/` prepended to `PYTHONPATH`."""
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{_SRC_DIR}{os.pathsep}{existing}" if existing else _SRC_DIR
+    return env
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +47,7 @@ class CompactorMcpClient:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=mcp_test_env(),
         )
         reply = self._request("initialize", {})
         assert "result" in reply, f"MCP initialize failed: {reply}"

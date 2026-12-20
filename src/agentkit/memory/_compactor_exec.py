@@ -10,6 +10,7 @@ from pathlib import Path
 
 from agentkit.memory import (
     ConflictError,
+    GateError,
     HostConfig,
     Pool,
     RunnerFn,
@@ -27,10 +28,14 @@ from agentkit.memory._compactor_tool_state import (
     CompactorToolContext,
     fold_telemetry_events,
 )
+from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._prompts import build_compactor_prompt
 from agentkit.memory._publish import PublishRequest, publish
-from agentkit.memory._runners import _invoke_runner, _scrub_secret_text
-from agentkit.memory._store import item_rel_path
+from agentkit.memory._runners import (
+    _invoke_runner,
+    _parse_json_reply,
+    _scrub_secret_text,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +53,18 @@ def _resolve_abs_path(path: Path) -> str:
     return os.path.abspath(path.expanduser())
 
 
+def _has_unapplied_json_payload(reply: str) -> bool:
+    parsed, _ = _parse_json_reply(
+        reply, expected=dict, invalid_prefix="", wrong_type_msg=""
+    )
+    if parsed is None:
+        return False
+    return any(
+        bool(parsed.get(key))
+        for key in ("operations", "verify_sources", "channel_assignments")
+    )
+
+
 def run_agentic_compactor_slice(
     *,
     pool: Pool,
@@ -55,7 +72,7 @@ def run_agentic_compactor_slice(
     synced_root: Path | None,
     slice_text: str,
     snap: PoolSnapshot,
-    initial_item_ids: Sequence[str],
+    initial_rel_paths: Sequence[str],
     config: HostConfig,
     seat: SeatProfile,
     runner: RunnerFn,
@@ -71,10 +88,10 @@ def run_agentic_compactor_slice(
         repo_root if repo_root is not None else config.paths.sources.repo_root
     )
     initial_seen: dict[str, str] = {}
-    for iid in initial_item_ids:
-        item = snap.items.get(iid)
-        if item is not None:
-            initial_seen[item_rel_path(iid)] = item.revision.sha256
+    for rel in initial_rel_paths:
+        raw = snap.before_files.get(rel)
+        if raw is not None and (digest := sha256_bytes(raw)) is not None:
+            initial_seen[rel] = digest
 
     with tempfile.TemporaryDirectory(prefix="agentkit-memory-cmp-") as tmp:
         tmp_root = Path(os.path.realpath(tmp))
@@ -127,11 +144,21 @@ def run_agentic_compactor_slice(
                 retry_after_s=res.retry_after_s,
             )
 
-        if not summary.applied and summary.last_apply_error_kind is not None:
+        if summary.last_apply_error_kind is not None:
             return AgenticSliceResult(
                 ok=False,
                 error_kind=summary.last_apply_error_kind,
                 error_message=summary.last_apply_error_message,
+            )
+
+        if not summary.applied and _has_unapplied_json_payload(res.reply):
+            return AgenticSliceResult(
+                ok=False,
+                error_kind="protocol_error",
+                error_message=(
+                    "runner returned unapplied compactor JSON in reply text "
+                    "instead of calling MCP tools"
+                ),
             )
 
         return AgenticSliceResult(
@@ -190,6 +217,8 @@ def mark_channel_checked(
         )
     except ConflictError as exc:
         return False, "conflict", str(exc)
+    except GateError as exc:
+        return False, "gate_error", str(exc)
     record_plan_telemetry(
         acc,
         plan,

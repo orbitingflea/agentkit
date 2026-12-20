@@ -27,6 +27,7 @@ from agentkit.memory._compactor_slice import (
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._selector_format import _est_tokens
+from agentkit.memory._store import item_rel_path
 
 
 def _fail_buffer_items(
@@ -85,21 +86,14 @@ def run_buffer_wake(
         max_input_tokens=max_input_tokens,
     )
 
-    for idx, slc in enumerate(flush_slices):
-        cur_snap = (
-            snap
-            if idx == 0
-            else load_pool_snapshot(
-                pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
-            )
-        )
+    for slc in flush_slices:
         res = run_agentic_compactor_slice(
             pool=unit.pool,
             pool_root=pool_root,
             synced_root=synced_root,
             slice_text=slc.section_text,
-            snap=cur_snap,
-            initial_item_ids=slc.item_ids,
+            snap=snap,
+            initial_rel_paths=[item_rel_path(iid) for iid in slc.item_ids],
             config=config,
             seat=seat,
             runner=runner,

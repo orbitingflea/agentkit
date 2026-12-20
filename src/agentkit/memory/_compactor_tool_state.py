@@ -17,7 +17,7 @@ from agentkit.memory._compactor_context import (
     record_plan_telemetry,
 )
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
-from agentkit.memory._ids import pool_for_item_id
+from agentkit.memory._ids import pool_for_item_id, validate_item_id
 from agentkit.memory._locks import ensure_safe_dir, file_lock, read_regular_bytes
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session import show_source
@@ -122,14 +122,16 @@ def verify_requested_sources(
         if tid in seen:
             continue
         seen.add(tid)
-        if pool is Pool.SYNCED:
-            try:
-                if pool_for_item_id(tid) is Pool.LOCAL:
-                    lines.append(render("memory/wake#blocked", id=tid))
-                    unverified_count += 1
-                    continue
-            except ValidationError:
-                pass
+        try:
+            tid = validate_item_id(tid)
+        except ValidationError as exc:
+            lines.append(render("memory/wake#unverified", id=tid, error=exc))
+            unverified_count += 1
+            continue
+        if pool is Pool.SYNCED and pool_for_item_id(tid) is Pool.LOCAL:
+            lines.append(render("memory/wake#blocked", id=tid))
+            unverified_count += 1
+            continue
         try:
             results = show_source(
                 synced,

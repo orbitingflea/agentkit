@@ -37,6 +37,7 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory._compactor_mcp_client import mcp_test_env
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -346,8 +347,9 @@ def test_stats_metrics_and_cli_compact_drain_stats(
 
     # Custom runner for CLI `compact` and `drain --all`
     runner_py = tmp_path / "custom_runner.py"
+    src_dir = mcp_test_env()["PYTHONPATH"]
     runner_py.write_text(
-        "import json, subprocess\n"
+        "import json, os, subprocess\n"
         "from agentkit.memory import OrganizerResult\n"
         "def run(req):\n"
         "    msgs = [\n"
@@ -358,7 +360,8 @@ def test_stats_metrics_and_cli_compact_drain_stats(
         "        }},\n"
         "    ]\n"
         '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
-        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True)\n"
+        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
+        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
         '    return OrganizerResult(reply="Filed item.")\n',
         encoding="utf-8",
     )

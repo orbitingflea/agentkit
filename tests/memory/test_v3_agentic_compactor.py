@@ -45,7 +45,7 @@ from agentkit.memory._compactor_tool_state import (
     CompactorToolContext,
     verify_requested_sources,
 )
-from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._compactor_mcp_client import CompactorMcpClient, mcp_test_env
 
 
 def _rpc_exchange(
@@ -58,6 +58,7 @@ def _rpc_exchange(
         capture_output=True,
         timeout=20,
         check=True,
+        env=mcp_test_env(),
     )
     return [
         json.loads(line)
