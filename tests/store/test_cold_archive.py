@@ -412,3 +412,66 @@ def test_sync_cli_and_negative_cache_budget_rejected(
     }
     assert not store.blob_path(sha).exists()
     assert (remote_dir / "blobs" / sha[:2] / sha).read_bytes() == b"cli sync body"
+
+
+def test_misplaced_remote_blob_is_reuploaded_to_correct_shard(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    remote_dir = tmp_path / "remote"
+    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
+    store = LocalStore(data_dir, cold_archive=archive)
+
+    sha = _put_bytes(store, "f" * 32, b"shard placement check")
+    wrong_shard = "00" if sha[:2] != "00" else "ff"
+    wrong_path = remote_dir / "blobs" / wrong_shard / sha
+    wrong_path.parent.mkdir(parents=True, exist_ok=True)
+    wrong_path.write_bytes(b"shard placement check")
+
+    res = store.sync_cold(max_cache_bytes=0)
+    assert res.uploaded_blobs == 1
+    assert res.skipped_blobs == 0
+    assert res.evicted_blobs == 1
+    assert (
+        remote_dir / "blobs" / sha[:2] / sha
+    ).read_bytes() == b"shard placement check"
+    opened = store.open_artifact("f" * 32)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"shard placement check"
+
+
+def test_sync_cold_succeeds_during_concurrent_artifact_replacements(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    remote_dir = tmp_path / "remote"
+    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
+    store = LocalStore(data_dir, cold_archive=archive)
+
+    _put_bytes(store, "2" * 32, b"initial-version")
+    stop = threading.Event()
+    errors: list[Exception] = []
+
+    def writer() -> None:
+        idx = 0
+        try:
+            while not stop.is_set():
+                _put_bytes(store, "2" * 32, f"version-{idx}".encode())
+                idx += 1
+        except (OSError, sqlite3.Error, StoreError) as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    try:
+        for _ in range(3):
+            store.sync_cold(max_cache_bytes=0)
+    finally:
+        stop.set()
+        thread.join(timeout=5.0)
+    assert errors == []
+    assert len(list((remote_dir / "catalogs").glob("*.sqlite3"))) == 3
+    assert list((data_dir / "tmp").iterdir()) == []

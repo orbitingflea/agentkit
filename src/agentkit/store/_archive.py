@@ -49,7 +49,7 @@ class RcloneArchive:
         return proc
 
     def list_blobs(self) -> dict[str, int]:
-        """List archived blob sizes keyed by SHA-256."""
+        """List archived blob sizes keyed by relative shard path (<shard>/<sha256>)."""
         proc = self._run(
             "lsjson",
             "-R",
@@ -63,7 +63,7 @@ class RcloneArchive:
             entries = json.loads(proc.stdout)
         except ValueError as exc:
             raise StoreError(f"invalid rclone lsjson output: {exc}") from exc
-        return {entry["Name"]: entry["Size"] for entry in entries}
+        return {entry["Path"]: entry["Size"] for entry in entries}
 
     def put_blob(self, sha256: str, src_path: Path) -> None:
         """Upload one local blob to its content-addressed cold path."""

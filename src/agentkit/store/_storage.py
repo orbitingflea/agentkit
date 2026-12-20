@@ -6,9 +6,9 @@ import contextlib
 import fcntl
 import hashlib
 import os
+import shutil
 import sqlite3
 import tempfile
-import threading
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -70,7 +70,6 @@ class LocalStore:
         self.tmp_dir = data_dir / "tmp"
         self.db_path = data_dir / "catalog.sqlite3"
         self.cold_archive = cold_archive
-        self._lock = threading.Lock()
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
@@ -109,9 +108,19 @@ class LocalStore:
             created_at=row[5],
         )
 
+    @contextlib.contextmanager
+    def _file_lock(self, name: str) -> Generator[None]:
+        lock_path = self.data_dir / name
+        with lock_path.open("a+b") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
     def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
         """Fetch metadata and open the matching blob handle, fetching from cold storage if needed."""
-        with self._lock:
+        with self._file_lock(".store.lock"):
             artifact = self.get_artifact(artifact_id)
             if artifact is None:
                 return None
@@ -149,30 +158,39 @@ class LocalStore:
             return handle
 
     @contextlib.contextmanager
-    def _sync_lock(self) -> Generator[None]:
-        lock_path = self.data_dir / ".sync.lock"
-        with lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    @contextlib.contextmanager
-    def _snapshot_catalog(self) -> Generator[Path]:
-        fd, tmp_name = tempfile.mkstemp(prefix=".catalog-", dir=self.tmp_dir)
-        os.close(fd)
-        snap_path = Path(tmp_name)
+    def _snapshot_for_sync(
+        self,
+        archived: Mapping[str, int],
+    ) -> Generator[tuple[Path, dict[str, Path], int]]:
+        snap_dir = Path(tempfile.mkdtemp(prefix=".sync-", dir=self.tmp_dir))
+        snap_path = snap_dir / "catalog.sqlite3"
         try:
-            with self._connect() as src:
-                dst = sqlite3.connect(snap_path)
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close()
-            yield snap_path
+            with self._file_lock(".store.lock"):
+                with self._connect() as src:
+                    dst = sqlite3.connect(snap_path)
+                    try:
+                        src.backup(dst)
+                    finally:
+                        dst.close()
+                expected = self._read_snapshot_blobs(snap_path)
+                pending: dict[str, Path] = {}
+                skipped = 0
+                for sha256, size in sorted(expected.items()):
+                    if archived.get(f"{sha256[:2]}/{sha256}") == size:
+                        skipped += 1
+                        continue
+                    local_blob = self.blob_path(sha256)
+                    pinned = snap_dir / sha256
+                    try:
+                        os.link(local_blob, pinned)
+                    except FileNotFoundError as exc:
+                        raise StoreError(
+                            f"missing local blob for snapshot: {sha256}"
+                        ) from exc
+                    pending[sha256] = pinned
+            yield snap_path, pending, skipped
         finally:
-            snap_path.unlink(missing_ok=True)
+            shutil.rmtree(snap_dir, ignore_errors=True)
 
     def _read_snapshot_blobs(self, snapshot_path: Path) -> dict[str, int]:
         conn = sqlite3.connect(snapshot_path)
@@ -203,7 +221,7 @@ class LocalStore:
                     continue
                 size = stat.st_size
                 total_bytes += size
-                if archived.get(path.name) == size:
+                if archived.get(f"{shard.name}/{path.name}") == size:
                     candidates.append((stat.st_mtime_ns, path.name, size, path))
         if total_bytes <= max_cache_bytes:
             return 0, 0
@@ -230,21 +248,17 @@ class LocalStore:
             raise StoreError("cold archive is not configured")
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
-        with self._sync_lock():
-            with self._snapshot_catalog() as snapshot_path:
-                expected = self._read_snapshot_blobs(snapshot_path)
-                archived = self.cold_archive.list_blobs()
+        with self._file_lock(".sync.lock"):
+            archived = self.cold_archive.list_blobs()
+            with self._snapshot_for_sync(archived) as (
+                snapshot_path,
+                pending,
+                skipped,
+            ):
                 uploaded = 0
-                skipped = 0
-                for sha256, size in sorted(expected.items()):
-                    if archived.get(sha256) == size:
-                        skipped += 1
-                        continue
-                    local_blob = self.blob_path(sha256)
-                    if not local_blob.is_file():
-                        raise StoreError(f"missing local blob for snapshot: {sha256}")
-                    self.cold_archive.put_blob(sha256, local_blob)
-                    archived[sha256] = size
+                for sha256, pinned in pending.items():
+                    self.cold_archive.put_blob(sha256, pinned)
+                    archived[f"{sha256[:2]}/{sha256}"] = pinned.stat().st_size
                     uploaded += 1
                 snap_hash = _sha256_file(snapshot_path)[:12]
                 stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
@@ -297,7 +311,7 @@ class LocalStore:
         """Store staged by content hash, commit the catalog row, and prune unreferenced blobs."""
         dest = self.blob_path(staged.sha256)
         now = _utc_now()
-        with self._lock:
+        with self._file_lock(".store.lock"):
             dest.parent.mkdir(parents=True, exist_ok=True)
             created_blob = not dest.exists()
             if created_blob:
