@@ -162,7 +162,9 @@ class LocalStore:
         self,
         archived: Mapping[str, int],
     ) -> Generator[tuple[Path, dict[str, Path], int]]:
-        snap_dir = Path(tempfile.mkdtemp(prefix=".sync-", dir=self.tmp_dir))
+        snap_dir = self.tmp_dir / ".sync"
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        snap_dir.mkdir()
         snap_path = snap_dir / "catalog.sqlite3"
         try:
             with self._file_lock(".store.lock"):
@@ -231,12 +233,18 @@ class LocalStore:
         for _mtime_ns, sha256, size, path in candidates:
             if total_bytes <= max_cache_bytes:
                 break
-            with self._download_cold_blob(sha256):
-                pass
+            staged = self.tmp_dir / f".evict-{sha256}"
             try:
-                path.unlink()
+                os.replace(path, staged)
             except FileNotFoundError:
                 continue
+            try:
+                with self._download_cold_blob(sha256):
+                    pass
+            except BaseException:
+                os.replace(staged, path)
+                raise
+            staged.unlink(missing_ok=True)
             total_bytes -= size
             evicted_blobs += 1
             evicted_bytes += size

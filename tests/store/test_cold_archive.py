@@ -475,3 +475,42 @@ def test_sync_cold_succeeds_during_concurrent_artifact_replacements(
     assert errors == []
     assert len(list((remote_dir / "catalogs").glob("*.sqlite3"))) == 3
     assert list((data_dir / "tmp").iterdir()) == []
+
+
+def test_eviction_preserves_blob_when_archive_shares_data_dir(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    store = LocalStore(
+        data_dir,
+        cold_archive=RcloneArchive(str(data_dir), rclone_bin=rclone_bin),
+    )
+    sha = _put_bytes(store, "3" * 32, b"only-copy")
+
+    with pytest.raises(StoreError):
+        store.sync_cold(max_cache_bytes=0)
+
+    assert store.blob_path(sha).read_bytes() == b"only-copy"
+    assert list((data_dir / "tmp").iterdir()) == []
+
+
+def test_sync_reclaims_stale_hardlinks_from_interrupted_sync(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    remote_dir = tmp_path / "remote"
+    store = LocalStore(
+        data_dir,
+        cold_archive=RcloneArchive(str(remote_dir), rclone_bin=rclone_bin),
+    )
+    sha = _put_bytes(store, "4" * 32, b"z" * 1024)
+    stale_dir = data_dir / "tmp" / ".sync"
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    os.link(store.blob_path(sha), stale_dir / sha)
+
+    res = store.sync_cold(max_cache_bytes=0)
+    assert res.evicted_blobs == 1
+    assert not store.blob_path(sha).exists()
+    assert list((data_dir / "tmp").iterdir()) == []
