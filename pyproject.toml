@@ -36,9 +36,9 @@ agentkit = ["_sync/*/*.test.ts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", ".", "tests/agent", "tests/memory", "tests/helper", "tests/chat", "tests/review", "tests/task"]
+pythonpath = ["src", ".", "tests/agent", "tests/memory", "tests/helper", "tests/chat", "tests/review", "tests/task", "tests/store"]
 addopts = "--import-mode=importlib"
 
 [tool.pyrefly]
 project-includes = ["src", "tests", "tools"]
-search-path = ["src", ".", "tests/chat", "tests/agent", "tests/helper", "tests/memory", "tests/review", "tests/task"]
+search-path = ["src", ".", "tests/chat", "tests/agent", "tests/helper", "tests/memory", "tests/review", "tests/task", "tests/store"]

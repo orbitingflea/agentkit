@@ -11,6 +11,7 @@ MODULES = {
     "review": "Review changes.",
     "chat": "Read and send messages.",
     "helper": "Run background helpers.",
+    "store": "Store and retrieve authenticated artifacts.",
 }
 
 BACKGROUND_COMMANDS = {

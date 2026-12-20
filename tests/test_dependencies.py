@@ -10,7 +10,7 @@ import agentkit
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
-MODULES = {"agent", "helper", "chat", "memory", "review", "task"}
+MODULES = {"agent", "helper", "chat", "memory", "review", "task", "store"}
 
 
 def targets(source: bytes) -> set[str]:
@@ -63,6 +63,7 @@ from ..chat import x
 from agentkit.task import y
 importlib.import_module("agentkit.helper")
 __import__("agentkit.review._cli")
+from agentkit.store import StoreClient
 """) == MODULES
 
 
