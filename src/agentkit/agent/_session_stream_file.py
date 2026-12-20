@@ -34,7 +34,7 @@ from agentkit.agent._view_archive import (
     resolve_archive_config,
     resolve_archived_for_session_id,
 )
-from agentkit.agent._view_archive_config import provider_path
+from agentkit.agent._view_archive_config import UUID_RE, extract_path_query
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_work import estimate_event_work_tokens
@@ -268,6 +268,19 @@ def find_transcript_candidates(
     return matches
 
 
+def _accept_candidate(path: Path, session_id: str | None) -> bool:
+    cand_sid, provider, _ = extract_path_query(path)
+    if provider == "antigravity" and path.name != "transcript_full.jsonl":
+        return False
+    return not (
+        session_id
+        and cand_sid
+        and UUID_RE.fullmatch(session_id)
+        and UUID_RE.fullmatch(cand_sid)
+        and cand_sid.lower() != session_id.lower()
+    )
+
+
 def _resolve_file_source_excerpt(
     file_hash8: str,
     line_start: int,
@@ -281,8 +294,7 @@ def _resolve_file_source_excerpt(
     candidates = [
         cand
         for cand in find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
-        if provider_path(cand.parts)[0] != "antigravity"
-        or cand.name == "transcript_full.jsonl"
+        if _accept_candidate(cand, session_id)
     ]
     if not candidates:
         if not session_id:
