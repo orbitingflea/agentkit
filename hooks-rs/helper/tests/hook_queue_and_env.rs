@@ -340,7 +340,8 @@ helper = "light"
         ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
     ];
     let mut cmd = std::process::Command::new(common::bin_path());
-    cmd.env("XDG_CONFIG_HOME", &xdg_cfg)
+    cmd.env("HOME", &tmp)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)
         .env_remove("AGENTKIT_AUTOMATED")
         .env_remove("AGENTKIT_LAUNCH_HOOK")
@@ -410,7 +411,7 @@ fn module_switches_disable_helper_or_bound_module_plugins() {
     fs::write(
         cfg.join("agentkit-helper/config.toml"),
         r#"
-[helper.memory]
+[helper.store]
 launches = ["t3-thread"]
 when = [{ events = ["Stop"], every_s = 0 }]
 work_tokens = 1
@@ -420,9 +421,9 @@ launches = ["t3-thread"]
 when = [{ events = ["Stop"], every_s = 0 }]
 work_tokens = 1
 
-[plugin.mem]
-entry = "agentkit.memory.helper_plugin"
-helper = "memory"
+[plugin.st]
+entry = "agentkit.store.plugin"
+helper = "store"
 
 [plugin.local]
 entry = "custom.plugin"
@@ -452,12 +453,12 @@ helper = "custom"
 
     fs::write(
         tmp.join(".agentkit/config.json"),
-        r#"{"modules":{"memory":false}}"#,
+        r#"{"modules":{"store":false}}"#,
     )
     .unwrap();
     assert_eq!(run_hook(&cfg, &state, ev, &[("HOME", &home_str)]), 0);
     let sess = state.join("agentkit-helper").join(hex_encode("s-mod"));
-    assert!(!sess.join("memory").exists());
+    assert!(!sess.join("store").exists());
     assert_eq!(fs::read_dir(sess.join("custom/queue")).unwrap().count(), 1);
 
     let _ = fs::remove_dir_all(&tmp);
