@@ -90,6 +90,7 @@ def test_anchored_source_resolution_ambiguity_guard_and_receipts(
         as_of="2026-12-13",
         auto_commit=False,
     )
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv(RECEIPT_LOG_ENV_VAR, str(receipt_log))
     rc = cli_main(
         [
@@ -311,3 +312,163 @@ def test_v3_cli_list_views_and_read_redirect(
     redir_json = json.loads(capsys.readouterr().out)
     assert redir_json["state"] == "redirected"
     assert redir_json["redirected_to"] == [id1]
+
+
+def test_default_transcript_roots_expands_providers_containers_and_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from agentkit.memory._config import default_transcript_roots
+
+    home_claude = tmp_path / ".claude" / "projects" / "proj-a" / "home-claude.jsonl"
+    home_codex = tmp_path / ".codex" / "sessions" / "2026" / "home-codex.jsonl"
+    home_agy_cli = (
+        tmp_path
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "c-home"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+    home_agy = (
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / "c-desk"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+    c1_claude = (
+        tmp_path
+        / ".agent-containers"
+        / "c1"
+        / "claude"
+        / "projects"
+        / "proj-b"
+        / "c1-claude.jsonl"
+    )
+    c2_codex = (
+        tmp_path
+        / ".agent-containers"
+        / "c2"
+        / "codex"
+        / "sessions"
+        / "2026"
+        / "c2-codex.jsonl"
+    )
+    c3_agy_cli = (
+        tmp_path
+        / ".agent-containers"
+        / "c3"
+        / "gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "conv-3"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+    c4_agy = (
+        tmp_path
+        / ".agent-containers"
+        / "c4"
+        / "gemini"
+        / "antigravity"
+        / "brain"
+        / "conv-4"
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+
+    outside = tmp_path / "outside" / "claude" / "projects"
+    outside.mkdir(parents=True)
+    (tmp_path / ".agent-containers").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".agent-containers" / "sym-container").symlink_to(outside.parent.parent)
+    sym_c = tmp_path / ".agent-containers" / "c5" / "claude"
+    sym_c.mkdir(parents=True)
+    (sym_c / "projects").symlink_to(outside)
+
+    samples = [
+        ("home-claude", home_claude),
+        ("home-codex", home_codex),
+        ("home-agy-cli", home_agy_cli),
+        ("home-agy", home_agy),
+        ("c1-claude", c1_claude),
+        ("c2-codex", c2_codex),
+        ("c3-agy-cli", c3_agy_cli),
+        ("c4-agy", c4_agy),
+    ]
+    refs: list[tuple[str, str]] = []
+    for label, path in samples:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"role": "user", "content": f"hdr-{label}"})
+            + "\n"
+            + json.dumps({"role": "assistant", "content": f"body-{label}"})
+            + "\n",
+            encoding="utf-8",
+        )
+        batch = FileSessionTarget.from_input(path).read()
+        assert batch is not None
+        excerpt = batch.source_excerpt(2, 2)
+        assert excerpt is not None
+        refs.append((label, batch.source_locator(2, 2, excerpt, session_id=label)))
+
+    roots = default_transcript_roots()
+    assert tmp_path / ".claude" / "projects" in roots
+    assert tmp_path / ".codex" / "sessions" in roots
+    assert tmp_path / ".gemini" / "antigravity-cli" / "brain" in roots
+    assert tmp_path / ".gemini" / "antigravity" / "brain" in roots
+    assert tmp_path / ".agent-containers" / "c1" / "claude" / "projects" in roots
+    assert tmp_path / ".agent-containers" / "c2" / "codex" / "sessions" in roots
+    assert (
+        tmp_path / ".agent-containers" / "c3" / "gemini" / "antigravity-cli" / "brain"
+        in roots
+    )
+    assert (
+        tmp_path / ".agent-containers" / "c4" / "gemini" / "antigravity" / "brain"
+        in roots
+    )
+    assert (
+        tmp_path / ".agent-containers" / "sym-container" / "claude" / "projects"
+        not in roots
+    )
+    assert tmp_path / ".agent-containers" / "c5" / "claude" / "projects" not in roots
+
+    cfg_path = tmp_path / "host-defaults.toml"
+    cfg_path.write_text(f'[paths]\nsynced = "{tmp_path / "s"}"\n', encoding="utf-8")
+    hp = load_host_paths(cfg_path)
+    assert hp.sources.transcript_roots == roots
+
+    for label, ref in refs:
+        res = resolve_source(ref, transcript_roots=hp.sources.transcript_roots)
+        assert res.verified is True, f"{label}: {res.reason}"
+        assert f"body-{label}" in res.excerpt
+
+    archived_uid = "bbbb2222-2222-4222-8222-222222222222"
+    archive_dir = tmp_path / "cold-archive"
+    arch_file = (
+        archive_dir / "claude" / "2026-12-01" / archived_uid / f"{archived_uid}.jsonl"
+    )
+    arch_file.parent.mkdir(parents=True)
+    arch_file.write_text(
+        '{"role":"user","content":"archived-hdr"}\n'
+        '{"role":"assistant","content":"archived-body"}\n',
+        encoding="utf-8",
+    )
+    arch_batch = FileSessionTarget.from_input(arch_file).read()
+    assert arch_batch is not None
+    arch_excerpt = arch_batch.source_excerpt(2, 2)
+    assert arch_excerpt is not None
+    arch_ref = arch_batch.source_locator(2, 2, arch_excerpt, session_id=archived_uid)
+    monkeypatch.setenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", str(archive_dir))
+
+    arch_res = resolve_source(arch_ref, transcript_roots=hp.sources.transcript_roots)
+    assert arch_res.verified is True
+    assert "archived-body" in arch_res.excerpt
+    assert arch_res.resolved_path == f"archive:{arch_file}"
