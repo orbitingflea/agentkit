@@ -9,6 +9,7 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
+    DEFAULT_TRANSCRIPT_ROOTS,
     RECEIPT_LOG_ENV_VAR,
     ConfigError,
     Pool,
@@ -26,6 +27,7 @@ from agentkit.memory import (
     resolve_source,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._config import default_transcript_roots
 
 
 def test_anchored_source_resolution_ambiguity_guard_and_receipts(
@@ -311,3 +313,56 @@ def test_v3_cli_list_views_and_read_redirect(
     redir_json = json.loads(capsys.readouterr().out)
     assert redir_json["state"] == "redirected"
     assert redir_json["redirected_to"] == [id1]
+
+
+def test_default_transcript_roots_include_containers_and_resolve_dynamic_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert DEFAULT_TRANSCRIPT_ROOTS == (
+        "~/.claude/projects",
+        "~/.codex/sessions",
+        "~/.gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl",
+        "~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl",
+        "~/.agent-containers/*/claude/projects",
+        "~/.agent-containers/*/codex/sessions",
+        "~/.agent-containers/*/gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl",
+        "~/.agent-containers/*/gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl",
+    )
+
+    roots = default_transcript_roots()
+    assert roots == tuple(Path(p).expanduser() for p in DEFAULT_TRANSCRIPT_ROOTS)
+
+    late_sess = "11111111-1111-4111-8111-111111111111"
+    late_file = (
+        tmp_path
+        / ".agent-containers"
+        / "late-container"
+        / "gemini"
+        / "antigravity-cli"
+        / "brain"
+        / late_sess
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+    late_file.parent.mkdir(parents=True)
+    late_file.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "late ask"})
+        + "\n"
+        + json.dumps(
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "late reply"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    batch = FileSessionTarget.from_input(late_file).read()
+    assert batch is not None
+    excerpt = batch.source_excerpt(2, 2)
+    assert excerpt is not None
+    ref = batch.source_locator(2, 2, excerpt, session_id=late_sess)
+
+    resolved = resolve_source(ref, transcript_roots=roots)
+    assert resolved.verified is True
+    assert resolved.excerpt == excerpt
+    assert resolved.resolved_path == str(late_file)

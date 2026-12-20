@@ -177,10 +177,8 @@ def parse_source_locator(raw: str) -> SourceRef:
     )
 
 
-def slice_regular_file_lines(
-    path: Path, line_start: int | None, line_end: int | None
-) -> str | None:
-    """Safely read a regular non-symlink file and slice 1-based inclusive lines."""
+def read_regular_file_bytes(path: Path) -> bytes | None:
+    """Safely read a regular non-symlink file, returning None on error or non-regular file."""
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -195,10 +193,16 @@ def slice_regular_file_lines(
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return None
-            raw = fh.read()
+            return fh.read()
     except OSError:
         return None
-    text = raw.decode("utf-8", errors="replace")
+
+
+def slice_bytes_lines(
+    data: bytes, line_start: int | None, line_end: int | None
+) -> str | None:
+    """Decode UTF-8 bytes and slice 1-based inclusive lines."""
+    text = data.decode("utf-8", errors="replace")
     if line_start is None:
         return text
     lines = text.splitlines()
@@ -206,6 +210,16 @@ def slice_regular_file_lines(
     if line_start < 1 or end < line_start or end > len(lines):
         return None
     return "\n".join(lines[line_start - 1 : end])
+
+
+def slice_regular_file_lines(
+    path: Path, line_start: int | None, line_end: int | None
+) -> str | None:
+    """Safely read a regular non-symlink file and slice 1-based inclusive lines."""
+    raw = read_regular_file_bytes(path)
+    if raw is None:
+        return None
+    return slice_bytes_lines(raw, line_start, line_end)
 
 
 def header_hash8_bytes(data: bytes) -> str:
