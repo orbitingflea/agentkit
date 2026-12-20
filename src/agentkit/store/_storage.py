@@ -1,4 +1,4 @@
-"""Local SQLite catalog and content-addressed filesystem blob storage primitive."""
+"""Local SQLite catalog, bounded hot cache, and cold-archive read-through."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from agentkit.store._types import Artifact
+from agentkit.store._archive import ColdArchive
+from agentkit.store._types import Artifact, StoreError
 
 _CHUNK_SIZE = 64 * 1024
 
@@ -26,12 +27,36 @@ CREATE TABLE IF NOT EXISTS artifacts (
     sha256 TEXT NOT NULL,
     content_type TEXT NOT NULL,
     created_at TEXT NOT NULL
-)
+);
+CREATE TABLE IF NOT EXISTS archived_blobs (
+    sha256 TEXT PRIMARY KEY,
+    archived_at TEXT NOT NULL
+);
 """
 
 
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _file_sha256(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_CHUNK_SIZE):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+@contextlib.contextmanager
+def _temp_file(directory: Path, prefix: str) -> Generator[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, dir=directory)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        yield tmp_path
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,20 +68,58 @@ class StagedBlob:
     sha256: str
 
 
-class LocalStore:
-    """Thread-safe local artifact catalog backed by SQLite and content-addressed blobs."""
+@dataclass(frozen=True, slots=True)
+class ColdSyncReport:
+    """Summary of one cold-archive sync and hot-cache eviction pass."""
 
-    def __init__(self, data_dir: Path) -> None:
+    uploaded: int
+    evicted: int
+    evicted_bytes: int
+
+
+def restore_catalog(data_dir: Path, cold_archive: ColdArchive) -> Path:
+    """Download and verify catalog.sqlite3 from cold_archive into data_dir."""
+    with _temp_file(data_dir / "tmp", ".catalog-restore-") as tmp_path:
+        cold_archive.get_catalog(tmp_path)
+        conn = sqlite3.connect(tmp_path)
+        try:
+            row = conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'artifacts'"
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise StoreError("restored catalog is missing artifacts table")
+        dest = data_dir / "catalog.sqlite3"
+        dest.with_name("catalog.sqlite3-wal").unlink(missing_ok=True)
+        dest.with_name("catalog.sqlite3-shm").unlink(missing_ok=True)
+        os.replace(tmp_path, dest)
+        return dest
+
+
+class LocalStore:
+    """Thread-safe local artifact catalog backed by SQLite, hot blobs, and optional cold archive."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        cold_archive: ColdArchive | None = None,
+        cache_max_bytes: int | None = None,
+    ) -> None:
         self.data_dir = data_dir
         self.blobs_dir = data_dir / "blobs"
         self.tmp_dir = data_dir / "tmp"
         self.db_path = data_dir / "catalog.sqlite3"
+        self.cold_archive = cold_archive
+        self.cache_max_bytes = cache_max_bytes
         self._lock = threading.Lock()
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(_SCHEMA)
+            conn.executescript(_SCHEMA)
             conn.commit()
 
     @contextlib.contextmanager
@@ -90,13 +153,42 @@ class LocalStore:
             created_at=row[5],
         )
 
+    def _touch_blob(self, path: Path) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(path, None)
+
+    def _hydrate_cold_blob(self, sha256: str) -> BinaryIO:
+        if self.cold_archive is None:
+            raise StoreError(f"artifact blob missing from local cache: {sha256}")
+        with _temp_file(self.tmp_dir, ".cold-") as tmp_path:
+            self.cold_archive.get_blob(sha256, tmp_path)
+            actual = _file_sha256(tmp_path)
+            if actual != sha256:
+                raise StoreError(
+                    f"cold blob digest mismatch for {sha256}: got {actual}"
+                )
+            dest = self.blob_path(sha256)
+            with self._lock:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(tmp_path, dest)
+                self._touch_blob(dest)
+                return dest.open("rb")
+
     def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
-        """Atomically fetch metadata and open the matching blob handle for artifact_id."""
+        """Fetch metadata and open its blob, hydrating from cold storage on a hot-cache miss."""
         with self._lock:
             artifact = self.get_artifact(artifact_id)
             if artifact is None:
                 return None
-            return artifact, self.blob_path(artifact.sha256).open("rb")
+            path = self.blob_path(artifact.sha256)
+            try:
+                handle = path.open("rb")
+            except FileNotFoundError:
+                pass
+            else:
+                self._touch_blob(path)
+                return artifact, handle
+        return artifact, self._hydrate_cold_blob(artifact.sha256)
 
     @contextlib.contextmanager
     def stage_upload(
@@ -137,6 +229,7 @@ class LocalStore:
             created_blob = not dest.exists()
             if created_blob:
                 os.replace(staged.path, dest)
+            self._touch_blob(dest)
             try:
                 with self._connect() as conn:
                     prev = conn.execute(
@@ -186,4 +279,81 @@ class LocalStore:
             sha256=staged.sha256,
             content_type=content_type,
             created_at=row[1],
+        )
+
+    def _evict_hot_cache(self) -> tuple[int, int]:
+        if self.cache_max_bytes is None:
+            return 0, 0
+        with self._lock:
+            with self._connect() as conn:
+                archived = {
+                    row[0] for row in conn.execute("SELECT sha256 FROM archived_blobs")
+                }
+            entries: list[tuple[int, int, str, Path]] = []
+            total = 0
+            for path in self.blobs_dir.rglob("*"):
+                if not path.is_file():
+                    continue
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    continue
+                entries.append((st.st_mtime_ns, st.st_size, path.name, path))
+                total += st.st_size
+            entries.sort(key=lambda item: (item[0], item[2]))
+            evicted = 0
+            evicted_bytes = 0
+            for _mtime_ns, size, sha256, path in entries:
+                if total <= self.cache_max_bytes:
+                    break
+                if sha256 not in archived:
+                    continue
+                path.unlink(missing_ok=True)
+                total -= size
+                evicted += 1
+                evicted_bytes += size
+        return evicted, evicted_bytes
+
+    def sync_cold(self) -> ColdSyncReport:
+        """Upload unarchived blobs, back up catalog.sqlite3, and enforce cache_max_bytes."""
+        if self.cold_archive is None:
+            raise StoreError("cold archive is not configured")
+        with self._connect() as conn:
+            pending = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT a.sha256 FROM artifacts a "
+                    "LEFT JOIN archived_blobs b ON b.sha256 = a.sha256 "
+                    "WHERE b.sha256 IS NULL ORDER BY a.sha256"
+                )
+            ]
+        uploaded = 0
+        for sha256 in pending:
+            local_path = self.blob_path(sha256)
+            if not local_path.is_file():
+                continue
+            self.cold_archive.put_blob(sha256, local_path)
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO archived_blobs (sha256, archived_at) "
+                    "VALUES (?, ?)",
+                    (sha256, _utc_now()),
+                )
+                conn.commit()
+            uploaded += 1
+
+        with _temp_file(self.tmp_dir, ".catalog-backup-") as backup_path:
+            with self._connect() as src:
+                dst = sqlite3.connect(backup_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            self.cold_archive.put_catalog(backup_path)
+
+        evicted, evicted_bytes = self._evict_hot_cache()
+        return ColdSyncReport(
+            uploaded=uploaded,
+            evicted=evicted,
+            evicted_bytes=evicted_bytes,
         )

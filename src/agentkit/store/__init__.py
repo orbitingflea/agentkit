@@ -1,8 +1,14 @@
-"""Authenticated local artifact store."""
+"""Authenticated artifact store with optional cold-archive tiering."""
 
+from agentkit.store._archive import ColdArchive, RcloneArchive
 from agentkit.store._client import StoreClient, resolve_client_config
 from agentkit.store._server import StoreServer, serve
-from agentkit.store._storage import LocalStore, StagedBlob
+from agentkit.store._storage import (
+    ColdSyncReport,
+    LocalStore,
+    StagedBlob,
+    restore_catalog,
+)
 from agentkit.store._tokens import (
     authenticate,
     default_client_config_path,
@@ -22,7 +28,10 @@ from agentkit.store._types import (
 __all__ = [
     "Artifact",
     "ClientConfig",
+    "ColdArchive",
+    "ColdSyncReport",
     "LocalStore",
+    "RcloneArchive",
     "StagedBlob",
     "StoreClient",
     "StoreError",
@@ -34,6 +43,7 @@ __all__ = [
     "list_tokens",
     "load_client_config",
     "resolve_client_config",
+    "restore_catalog",
     "revoke_token",
     "serve",
     "write_client_config",
