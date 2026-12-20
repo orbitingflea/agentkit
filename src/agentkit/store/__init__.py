@@ -1,5 +1,6 @@
 """Authenticated local artifact store."""
 
+from agentkit.store._archive import RcloneArchive
 from agentkit.store._client import StoreClient, resolve_client_config
 from agentkit.store._server import StoreServer, serve
 from agentkit.store._storage import LocalStore, StagedBlob
@@ -17,17 +18,20 @@ from agentkit.store._types import (
     ClientConfig,
     StoreError,
     StoreHttpError,
+    SyncResult,
 )
 
 __all__ = [
     "Artifact",
     "ClientConfig",
     "LocalStore",
+    "RcloneArchive",
     "StagedBlob",
     "StoreClient",
     "StoreError",
     "StoreHttpError",
     "StoreServer",
+    "SyncResult",
     "authenticate",
     "default_client_config_path",
     "issue_token",
