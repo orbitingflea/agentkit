@@ -21,6 +21,7 @@ from agentkit.agent._view_text import (
     classify_user_text,
     clean_json_value,
     decode_tool_args,
+    render_t3_voice_text,
     unwrap_tool_call,
 )
 from agentkit.agent._view_types import (
@@ -139,7 +140,7 @@ def _message(role: str, row: _Row, payload: _Row) -> Iterator[SessionEvent]:
     elif payload.get("createdBy") == "agent" or payload.get("senderThreadId"):
         parts = [("agent_message", text)]
     elif payload.get("voiceTranscripts"):
-        parts = [("user", text)]
+        parts = [("user", render_t3_voice_text(text, payload))]
         from_voice = True
     else:
         parts = classify_user_text(text)
@@ -190,11 +191,19 @@ def decode_t3_turns(
             yield from _message(role, row, p)
         elif kind == "reasoning":
             yield SessionEvent(
-                kind="thinking", text=_text(p["text"]), ts=ts, run_id=run_id
+                kind="thinking",
+                text=_text(p["text"]),
+                ts=ts,
+                item_id=order[1],
+                run_id=run_id,
             )
         elif kind == "proposed_plan":
             yield SessionEvent(
-                kind="assistant", text=_text(p["markdown"]), ts=ts, run_id=run_id
+                kind="assistant",
+                text=_text(p["markdown"]),
+                ts=ts,
+                item_id=order[1],
+                run_id=run_id,
             )
         elif kind in ("command_execution", "dynamic_tool") or kind in _TOOL_INPUTS:
             if view == "messages":
@@ -238,11 +247,16 @@ def decode_t3_turns(
                 is_error=True,
                 text=row["payload_json"],
                 ts=ts,
+                item_id=order[1],
                 run_id=run_id,
             )
         else:
             yield SessionEvent(
-                kind="notice", text=row["payload_json"], ts=ts, run_id=run_id
+                kind="notice",
+                text=row["payload_json"],
+                ts=ts,
+                item_id=order[1],
+                run_id=run_id,
             )
 
 
