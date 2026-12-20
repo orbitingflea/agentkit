@@ -11,6 +11,9 @@ from agentkit.memory._compactor_context import (
     RunAccumulator,
     build_pool_routing_lines,
     load_pool_snapshot,
+    make_aux_seen,
+    paginate_next_slice,
+    record_shown_aux,
 )
 from agentkit.memory._compactor_exec import run_agentic_compactor_slice
 from agentkit.memory._compactor_scheduler import (
@@ -22,11 +25,12 @@ from agentkit.memory._compactor_scheduler import (
 from agentkit.memory._compactor_slice import (
     format_conflict_line,
     format_item_card,
-    paginate_compactor_slices,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._selector_format import _est_tokens
+
+_MAX_BUFFER_PAGES = 256
 
 
 def _fail_buffer_items(
@@ -59,39 +63,51 @@ def run_buffer_wake(
 ) -> tuple[bool, str | None, str, float | None]:
     """Run one agentic L0 buffer flush wake using MCP read/verify/apply tools."""
     guide_tok = _est_tokens(COMPACTOR_OPERATING_GUIDE) + 64
-    snap = load_pool_snapshot(
+    cur_snap = load_pool_snapshot(
         pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
     )
-    target_buf_ids = [bid for bid in unit.buffer_ids if bid in snap.items]
+    target_buf_ids = [bid for bid in unit.buffer_ids if bid in cur_snap.items]
     if not target_buf_ids:
         return True, None, "", None
 
-    labels, global_lines = build_pool_routing_lines(snap, state)
-    buf_cards = [(bid, format_item_card(snap.items[bid])) for bid in target_buf_ids]
-    buf_set = set(target_buf_ids)
-    conflict_lines = [
-        format_conflict_line(rec)
-        for rec in snap.routing.conflicts
-        if rec.id_a in buf_set or rec.id_b in buf_set
-    ]
-    flush_slices = paginate_compactor_slices(
-        wake_header=render("memory/wake#flush", reason=unit.reason),
-        guide_tokens=guide_tok,
-        channel_labels=labels,
-        global_lines=global_lines,
-        conflict_lines=conflict_lines,
-        signal_lines=[render("memory/wake#buffer", count=len(target_buf_ids))],
-        primary_items=buf_cards,
-        max_input_tokens=max_input_tokens,
-    )
+    seen_aux = make_aux_seen()
+    shown_buf_ids: set[str] = set()
+    signal_lines = [render("memory/wake#buffer", count=len(target_buf_ids))]
 
-    for slc in flush_slices:
+    for page_offset in range(_MAX_BUFFER_PAGES):
+        rem_buf_ids = [
+            bid
+            for bid in target_buf_ids
+            if bid in cur_snap.items and bid not in shown_buf_ids
+        ]
+        labels, global_lines = build_pool_routing_lines(cur_snap, state)
+        buf_cards = [
+            (bid, format_item_card(cur_snap.items[bid])) for bid in rem_buf_ids
+        ]
+        buf_set = set(rem_buf_ids)
+        conflict_lines = [
+            format_conflict_line(rec)
+            for rec in cur_snap.routing.conflicts
+            if rec.id_a in buf_set or rec.id_b in buf_set
+        ]
+        slc = paginate_next_slice(
+            wake_header=render("memory/wake#flush", reason=unit.reason),
+            guide_tokens=guide_tok,
+            channel_labels=labels,
+            global_lines=global_lines,
+            conflict_lines=conflict_lines,
+            signal_lines=signal_lines,
+            primary_items=buf_cards,
+            seen_aux=seen_aux,
+            page_offset=page_offset,
+            max_input_tokens=max_input_tokens,
+        )
         res = run_agentic_compactor_slice(
             pool=unit.pool,
             pool_root=pool_root,
             synced_root=synced_root,
             slice_text=slc.section_text,
-            snap=snap,
+            snap=cur_snap,
             config=config,
             seat=seat,
             runner=runner,
@@ -112,6 +128,13 @@ def run_buffer_wake(
                 _fail_buffer_items(state_dir, unit.pool, state, still_buffered, now)
             return False, res.error_kind, res.error_message, res.retry_after_s
         acc.pages_processed += 1
+        shown_buf_ids.update(slc.item_ids)
+        record_shown_aux(seen_aux, slc.aux_lines)
+        if slc.is_final_page:
+            break
+        cur_snap = load_pool_snapshot(
+            pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir
+        )
 
     post_snap = load_pool_snapshot(
         pool_root, unit.pool, synced_root=synced_root, state_dir=state_dir

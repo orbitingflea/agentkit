@@ -42,10 +42,13 @@ from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session_state import _log_event_safe
 from agentkit.memory._stats_signals import compute_channel_signals
 from agentkit.memory._store import channel_rel_path, item_rel_path
+from agentkit.memory._types import CONFLICTS_FILENAME, REDIRECTS_FILENAME, V3_DIRNAME
 
 _DEFAULT_READ_CHANNEL_LIMIT = 40
 _MAX_READ_CHANNEL_LIMIT = 100
 _MAX_VERIFY_IDS = 30
+_CONFLICTS_REL = f"{V3_DIRNAME}/{CONFLICTS_FILENAME}"
+_REDIRECTS_REL = f"{V3_DIRNAME}/{REDIRECTS_FILENAME}"
 
 
 def _ok_json(payload: dict[str, Any]) -> McpToolReply:
@@ -94,6 +97,13 @@ class CompactorToolSession:
             synced_root=self.synced_root,
             state_dir=self.state_dir,
         )
+
+    def _record_rev(self, snap: PoolSnapshot, rel: str) -> None:
+        raw = snap.before_files.get(rel)
+        if raw is None:
+            self.seen_revs.pop(rel, None)
+        elif (sha := sha256_bytes(raw)) is not None:
+            self.seen_revs[rel] = sha
 
     def _apply_error(self, kind: str, message: str) -> McpToolReply:
         clean = _scrub_secret_text(message)
@@ -177,6 +187,7 @@ class CompactorToolSession:
         limit = max(1, min(_MAX_READ_CHANNEL_LIMIT, raw_limit))
 
         snap = self._snapshot()
+        self._record_rev(snap, _CONFLICTS_REL)
         item_ch_map: dict[str, list[str]] = {}
         for c_slug, c_obj in snap.routing.channels.items():
             for mid in c_obj.members:
@@ -211,11 +222,7 @@ class CompactorToolSession:
         if slug not in snap.routing.channels:
             raise ValidationError(f"channel not found in {self.pool.value}: {slug!r}")
         ch = snap.routing.channels[slug]
-        ch_rel = channel_rel_path(slug)
-        if (ch_raw := snap.before_files.get(ch_rel)) is not None and (
-            ch_sha := sha256_bytes(ch_raw)
-        ) is not None:
-            self.seen_revs[ch_rel] = ch_sha
+        self._record_rev(snap, channel_rel_path(slug))
         state = load_compactor_state(self.state_dir, self.pool)
         focus_ids = set(ch.members)
         conflicts = [
@@ -278,6 +285,8 @@ class CompactorToolSession:
         if self.pool is Pool.SYNCED and target_pool is Pool.LOCAL:
             raise ValidationError("H5 synced compactor cannot inspect local items")
         snap = self._snapshot()
+        self._record_rev(snap, _CONFLICTS_REL)
+        self._record_rev(snap, _REDIRECTS_REL)
         if target_pool is self.pool:
             item = snap.items.get(iid)
             if item is None:

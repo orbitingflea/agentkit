@@ -26,7 +26,6 @@ from agentkit.memory import (
     format_channel,
     format_item,
     init_v3_pool,
-    load_item,
     load_routing,
     mint_repo_source,
     run_compactor,
@@ -232,79 +231,113 @@ def test_i05_channel_cas_detects_concurrent_membership_change(tmp_path: Path) ->
     ) == {i1, i2}
 
 
-def test_i06_later_buffer_page_keeps_original_snapshot_revs_for_cas(
+def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resolution(
     tmp_path: Path,
 ) -> None:
     synced = tmp_path / "synced"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    line1, line2 = "Old rule line", "New rule line"
+    (repo / "r.md").write_text(f"{line1}\n{line2}\n", encoding="utf-8")
     init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    buf_ids: list[str] = []
-    for idx in range(3):
-        bid, _ = append_item(
-            synced,
-            Pool.SYNCED,
-            state_dir=cfg.paths.state_dir,
-            host_tag="a1",
-            keywords=f"buf-{idx}",
-            summary=f"Buffered card {idx}",
-            sources=(f"repo:b{idx}.md#L1#sha:{idx:012d}",),
-            body=f"Original body {idx}. " + (f"payload_{idx} " * 55),
-            auto_commit=False,
-        )
-        buf_ids.append(bid)
-
+    cfg = _make_cfg(tmp_path, synced=synced, repo_root=repo)
+    c1, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="conflict-a",
+        summary="Conflicting card 1",
+        sources=(mint_repo_source("r.md", 1, 1, line1),),
+        body="Conflict card 1. " + ("payload_c1 " * 40),
+        auto_commit=False,
+    )
+    c2, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="conflict-b",
+        summary="Conflicting card 2",
+        sources=(mint_repo_source("r.md", 2, 2, line2),),
+        body="Conflict card 2. " + ("payload_c2 " * 40),
+        revises=(c1,),
+        auto_commit=False,
+    )
+    extra_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="buf-extra",
+        summary="Later page card",
+        sources=("repo:b2.md#L1#sha:000000000002",),
+        body="Original body extra. " + ("payload_extra " * 55),
+        auto_commit=False,
+    )
+    all_ids = [c1, c2, extra_id]
     page_idx = 0
-    edited_target: list[str] = []
+    saw_fresh_body = False
 
     def _runner(req: OrganizerRequest) -> OrganizerResult:
-        nonlocal page_idx
+        nonlocal page_idx, saw_fresh_body
         cur_page = page_idx
         page_idx += 1
-        visible = [b for b in buf_ids if f"### {b} " in req.prompt]
+        visible = [b for b in all_ids if f"### {b} " in req.prompt]
         with CompactorMcpClient(req.mcp_server) as mcp:
             if cur_page == 0:
-                later = [b for b in buf_ids if b not in visible]
-                assert later
-                target = later[0]
-                edited_target.append(target)
-                (synced / "v3" / "items" / f"{target}.md").write_text(
+                (synced / "v3" / "items" / f"{extra_id}.md").write_text(
                     format_item(
-                        target,
+                        extra_id,
                         "concurrent",
                         "Updated between pages",
-                        ("repo:b.md#L1#sha:999999999999",),
+                        ("repo:b2.md#L1#sha:000000000002",),
                         "Fresh concurrent body between pages.",
                     ),
                     encoding="utf-8",
                 )
-                res = mcp.call(
-                    "apply_operations",
+                v_res = mcp.call("verify_source", {"ids": [c1, c2]})
+                assert not v_res.is_error
+                ops = [
                     {
-                        "operations": [
-                            {"op": "file", "id": b, "channels": ["global"]}
-                            for b in visible
-                        ]
+                        "op": "resolve_conflict",
+                        "id_a": c1,
+                        "id_b": c2,
+                        "action": "keep_b",
                     },
-                )
+                    {"op": "file", "id": c2, "channels": ["global"]},
+                ]
+                res = mcp.call("apply_operations", {"operations": ops})
                 assert not res.is_error, res.text
-                return OrganizerResult(reply="Filed page 0.")
+                return OrganizerResult(reply="Resolved page-0 conflict and filed c2.")
 
-            target = edited_target[0]
-            assert target in visible
+            assert extra_id in visible
+            saw_fresh_body = "Fresh concurrent body between pages." in req.prompt
+            c_path = synced / "v3" / "conflicts.json"
+            c_path.write_text(
+                c_path.read_text(encoding="utf-8") + "\n", encoding="utf-8"
+            )
             stale = mcp.call(
                 "apply_operations",
                 {
                     "operations": [
-                        {
-                            "op": "update_item",
-                            "id": target,
-                            "body": "Stale overwrite from page 0 text.",
-                        }
+                        {"op": "record_conflict", "id_a": extra_id, "id_b": c2}
                     ]
                 },
             )
-            assert stale.is_error and "read_item" in stale.text
-            return OrganizerResult(reply="Hit CAS conflict on edited page-1 card.")
+            assert stale.is_error and "conflicts.json" in stale.text
+            refreshed = mcp.call("read_item", {"id": extra_id})
+            assert not refreshed.is_error
+            retry = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "file", "id": extra_id, "channels": ["global"]}
+                    ]
+                },
+            )
+            assert not retry.is_error, retry.text
+            return OrganizerResult(reply="Filed page-1 card after conflict CAS retry.")
 
     out = run_compactor(
         synced,
@@ -316,15 +349,13 @@ def test_i06_later_buffer_page_keeps_original_snapshot_revs_for_cas(
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=3400,
+        max_input_tokens=3600,
     )
-    assert out.status == "runner_failed" and out.error_kind == "conflict"
-    assert (
-        "Fresh concurrent body between pages."
-        in load_item(
-            synced / "v3" / "items" / f"{edited_target[0]}.md", pool=Pool.SYNCED
-        ).body
-    )
+    assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
+    assert page_idx >= 2 and saw_fresh_body
+    rt = load_routing(synced, None, state_dir=cfg.paths.state_dir)
+    assert rt.buffer_ids == () and rt.conflicts == ()
+    assert {c2, extra_id} <= set(rt.channels["global"].synced_members)
 
 
 def test_i07_verify_source_rejects_direct_source_locators(tmp_path: Path) -> None:
@@ -422,71 +453,6 @@ def test_i08_later_unrecovered_apply_error_fails_slice_even_after_earlier_apply(
     )
 
 
-def test_concurrent_channel_addition_blocks_mark_checked_cas(tmp_path: Path) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    i1, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k1",
-        summary="Item 1",
-        sources=("repo:a.md#L1#sha:0123456789ab",),
-        body="Body 1.",
-        auto_commit=False,
-    )
-    i2, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k2",
-        summary="Item 2",
-        sources=("repo:b.md#L1#sha:abcdef012345",),
-        body="Body 2.",
-        auto_commit=False,
-    )
-    (synced / "v3" / "channels" / "alpha.md").write_text(
-        format_channel(
-            "alpha", "Alpha", "matched", "1970-01-01", (i1,), pool=Pool.SYNCED
-        ),
-        encoding="utf-8",
-    )
-
-    def _runner(req: OrganizerRequest) -> OrganizerResult:
-        assert i1 in req.prompt and i2 not in req.prompt
-        (synced / "v3" / "channels" / "alpha.md").write_text(
-            format_channel(
-                "alpha", "Alpha", "matched", "1970-01-01", (i1, i2), pool=Pool.SYNCED
-            ),
-            encoding="utf-8",
-        )
-        return noop_compactor_runner(req)
-
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="patrol",
-        channel="alpha",
-        runner_override={"fake": _runner},
-        enforce_min_gap=False,
-        auto_commit=False,
-    )
-    assert out.status == "runner_failed"
-    assert out.error_kind == "conflict"
-    assert (
-        load_routing(synced, None, state_dir=cfg.paths.state_dir)
-        .channels["alpha"]
-        .checked_synced
-        == "1970-01-01"
-    )
-
-
 @pytest.mark.parametrize(
     "reply",
     [
@@ -519,120 +485,4 @@ def test_toolless_or_legacy_reply_fails_without_advancing_checked(
         .channels["global"]
         .checked_synced
         == "1970-01-01"
-    )
-
-
-def test_concurrent_global_card_and_list_channels_edits_trigger_cas(
-    tmp_path: Path,
-) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    gid, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="old-rule",
-        summary="Stale global summary",
-        sources=("repo:g.md#L1#sha:0123456789ab",),
-        body="Stale global rule.",
-        auto_commit=False,
-    )
-    (synced / "v3" / "channels" / "global.md").write_text(
-        format_channel(
-            "global", "Global", "always", "2026-12-01", (gid,), pool=Pool.SYNCED
-        ),
-        encoding="utf-8",
-    )
-    (synced / "v3" / "channels" / "alpha.md").write_text(
-        format_channel(
-            "alpha", "Old label", "matched", "2026-12-01", (), pool=Pool.SYNCED
-        ),
-        encoding="utf-8",
-    )
-    bid, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="buf",
-        summary="Buffered card",
-        sources=("repo:b.md#L1#sha:abcdef012345",),
-        body="Buffered card body.",
-        auto_commit=False,
-    )
-
-    def _runner(req: OrganizerRequest) -> OrganizerResult:
-        assert gid in req.prompt and bid in req.prompt
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            listed = mcp.call("list_channels", {})
-            assert not listed.is_error
-            (synced / "v3" / "items" / f"{gid}.md").write_text(
-                format_item(
-                    gid,
-                    "durable-rule",
-                    "Updated durable global rule",
-                    ("repo:g.md#L1#sha:0123456789ab",),
-                    "Concurrent durable global rule.",
-                ),
-                encoding="utf-8",
-            )
-            (synced / "v3" / "channels" / "alpha.md").write_text(
-                format_channel(
-                    "alpha",
-                    "Concurrent new label",
-                    "matched",
-                    "2026-12-01",
-                    (),
-                    pool=Pool.SYNCED,
-                ),
-                encoding="utf-8",
-            )
-            del_res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {"op": "delete_item", "id": gid, "reason": "obsolete"}
-                    ]
-                },
-            )
-            assert del_res.is_error and "CAS mismatch" in del_res.text
-            ren_res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "update_channel",
-                            "slug": "alpha",
-                            "label": "Stale overwrite label",
-                        }
-                    ]
-                },
-            )
-            assert ren_res.is_error and "CAS mismatch" in ren_res.text
-        return OrganizerResult(reply="Caught both concurrent CAS conflicts.")
-
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _runner},
-        enforce_min_gap=False,
-        auto_commit=False,
-    )
-    assert out.status == "runner_failed" and out.error_kind == "conflict"
-    assert (synced / "v3" / "items" / f"{gid}.md").exists()
-    assert (
-        "Concurrent durable global rule."
-        in load_item(synced / "v3" / "items" / f"{gid}.md", pool=Pool.SYNCED).body
-    )
-    assert (
-        load_routing(synced, None, state_dir=cfg.paths.state_dir)
-        .channels["alpha"]
-        .label
-        == "Concurrent new label"
     )

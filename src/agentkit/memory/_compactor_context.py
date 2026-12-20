@@ -334,6 +334,41 @@ def make_aux_seen() -> AuxSeenSets:
     return (set(), set(), set(), set())
 
 
+def paginate_next_slice(
+    *,
+    wake_header: str,
+    guide_tokens: int,
+    channel_labels: Sequence[str],
+    global_lines: Sequence[str],
+    conflict_lines: Sequence[str],
+    signal_lines: Sequence[str],
+    primary_items: Sequence[tuple[str, str]],
+    seen_aux: AuxSeenSets,
+    extra_items: Sequence[tuple[str, str]] = (),
+    cursor_item_id: str = "",
+    page_offset: int = 0,
+    max_input_tokens: int | None = None,
+) -> CompactorSlice:
+    """Drop already-shown aux lines and return the first paginated slice."""
+    rem_labels = [ln for ln in channel_labels if ln not in seen_aux[0]]
+    rem_globals = [ln for ln in global_lines if ln not in seen_aux[1]]
+    rem_conflicts = [ln for ln in conflict_lines if ln not in seen_aux[2]]
+    rem_signals = [ln for ln in signal_lines if ln not in seen_aux[3]]
+    return paginate_compactor_slices(
+        wake_header=wake_header,
+        guide_tokens=guide_tokens,
+        channel_labels=rem_labels,
+        global_lines=rem_globals,
+        conflict_lines=rem_conflicts,
+        signal_lines=rem_signals,
+        primary_items=primary_items,
+        extra_items=extra_items,
+        cursor_item_id=cursor_item_id,
+        page_offset=page_offset,
+        max_input_tokens=max_input_tokens,
+    )[0]
+
+
 def paginate_next_channel_slice(
     snap: PoolSnapshot,
     *,
@@ -350,8 +385,8 @@ def paginate_next_channel_slice(
     max_input_tokens: int | None = None,
     extra_buffer_ids: Sequence[str] = (),
     triage_suggestions: Mapping[str, Sequence[str]] = {},
-) -> tuple[CompactorSlice, bool]:
-    """Build channel context, drop already-shown aux lines, and return `(first_slice, has_more_aux)`."""
+) -> CompactorSlice:
+    """Build channel context, drop already-shown aux lines, and return the next slice."""
     labels, global_lines, conflict_lines, signal_lines, primary_items, extra_items = (
         build_channel_context_data(
             snap,
@@ -364,25 +399,20 @@ def paginate_next_channel_slice(
             triage_suggestions=triage_suggestions,
         )
     )
-    rem_labels = [ln for ln in labels if ln not in seen_aux[0]]
-    rem_globals = [ln for ln in global_lines if ln not in seen_aux[1]]
-    rem_conflicts = [ln for ln in conflict_lines if ln not in seen_aux[2]]
-    rem_signals = [ln for ln in signal_lines if ln not in seen_aux[3]]
-    has_more_aux = bool(rem_labels or rem_globals or rem_conflicts or rem_signals)
-    slices = paginate_compactor_slices(
+    return paginate_next_slice(
         wake_header=wake_header,
         guide_tokens=guide_tokens,
-        channel_labels=rem_labels,
-        global_lines=rem_globals,
-        conflict_lines=rem_conflicts,
-        signal_lines=rem_signals,
+        channel_labels=labels,
+        global_lines=global_lines,
+        conflict_lines=conflict_lines,
+        signal_lines=signal_lines,
         primary_items=primary_items,
+        seen_aux=seen_aux,
         extra_items=extra_items,
         cursor_item_id=cursor_item_id,
         page_offset=page_offset,
         max_input_tokens=max_input_tokens,
     )
-    return slices[0], has_more_aux
 
 
 def record_shown_aux(

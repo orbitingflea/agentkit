@@ -62,7 +62,7 @@ def run_channel_wake(
         )
         if slug not in cur_snap.routing.channels:
             return True, None, "", None
-        slc, _ = paginate_next_channel_slice(
+        slc = paginate_next_channel_slice(
             cur_snap,
             slug=slug,
             wake_header=render(
