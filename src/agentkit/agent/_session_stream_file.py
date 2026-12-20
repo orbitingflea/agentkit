@@ -234,11 +234,32 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+def _has_symlink_since(path: Path, base: Path) -> bool:
+    cur = path
+    while cur != base:
+        if cur.is_symlink():
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+    return False
+
+
 def _iter_transcript_files(root: Path) -> Iterator[Path]:
-    expanded = os.fspath(root.expanduser())
-    entries = sorted(glob.iglob(expanded)) if glob.has_magic(expanded) else [expanded]
-    for raw_entry in entries:
-        entry = Path(raw_entry)
+    expanded = root.expanduser()
+    raw = os.fspath(expanded)
+    if glob.has_magic(raw):
+        parts = expanded.parts
+        first_magic = next(i for i, part in enumerate(parts) if glob.has_magic(part))
+        base = Path(*parts[:first_magic]) if first_magic else Path(".")
+        entries = [
+            hit
+            for raw_hit in sorted(glob.iglob(raw))
+            if not _has_symlink_since(hit := Path(raw_hit), base)
+        ]
+    else:
+        entries = [expanded]
+    for entry in entries:
         if entry.is_file() and not entry.is_symlink():
             yield entry
         elif entry.is_dir():

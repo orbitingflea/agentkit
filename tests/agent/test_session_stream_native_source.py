@@ -18,6 +18,8 @@ def test_resolve_native_session_containers_agy_lf_slicing_and_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", raising=False)
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX", raising=False)
     containers = tmp_path / ".agent-containers"
     claude_sid = "11111111-1111-4111-8111-111111111111"
     codex_sid = "22222222-2222-4222-8222-222222222222"
@@ -76,6 +78,14 @@ def test_resolve_native_session_containers_agy_lf_slicing_and_archive(
     ignored_under = containers / "_templates" / "claude" / "projects" / "p" / "t.jsonl"
     ignored_under.parent.mkdir(parents=True)
     ignored_under.write_text('{"template":1}\n{"template":2}\n', encoding="utf-8")
+    (containers / "symlinked-container").symlink_to(containers / "_templates")
+    outside_proj = tmp_path / "outside-projects" / "p" / "escape.jsonl"
+    outside_proj.parent.mkdir(parents=True)
+    outside_proj.write_text('{"escape":1}\n{"escape":2}\n', encoding="utf-8")
+    (containers / "c-symproj" / "claude").mkdir(parents=True)
+    (containers / "c-symproj" / "claude" / "projects").symlink_to(
+        tmp_path / "outside-projects"
+    )
 
     home_agy_tr = (
         tmp_path
@@ -133,17 +143,23 @@ def test_resolve_native_session_containers_agy_lf_slicing_and_archive(
         assert res.excerpt == excerpt
         assert res.resolved_path == str(tr)
 
-    skipped_batch = FileSessionTarget.from_input(ignored_under).read()
-    assert skipped_batch is not None
-    skipped_ex = skipped_batch.source_excerpt(2, 2)
-    assert skipped_ex is not None
-    skipped_loc = skipped_batch.source_locator(2, 2, skipped_ex, session_id="template")
-    assert (
-        resolve_session_source_excerpt(
-            parse_source_locator(skipped_loc), transcript_roots=roots
-        ).reason
-        == "source_not_found"
-    )
+    for skipped_sid, skipped_tr in (
+        ("template", ignored_under),
+        ("escape", outside_proj),
+    ):
+        skipped_batch = FileSessionTarget.from_input(skipped_tr).read()
+        assert skipped_batch is not None
+        skipped_ex = skipped_batch.source_excerpt(2, 2)
+        assert skipped_ex is not None
+        skipped_loc = skipped_batch.source_locator(
+            2, 2, skipped_ex, session_id=skipped_sid
+        )
+        assert (
+            resolve_session_source_excerpt(
+                parse_source_locator(skipped_loc), transcript_roots=roots
+            ).reason
+            == "source_not_found"
+        )
 
     direct_dir = tmp_path / "archive-direct"
     direct_sid = "55555555-5555-4555-8555-555555555555"

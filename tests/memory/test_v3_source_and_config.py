@@ -318,6 +318,8 @@ def test_default_transcript_roots_and_resolve_source_container_and_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", raising=False)
+    monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX", raising=False)
     roots = default_transcript_roots()
     assert roots == (
         tmp_path / ".claude" / "projects",
