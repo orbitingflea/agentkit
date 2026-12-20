@@ -278,7 +278,7 @@ def test_dataclass_fields_defaults_and_immutability(
         agentkit.agent.CustomRunner: "name fn",
         agentkit.agent.LaunchConfig: (
             "runner model effort timeout_seconds binary_path"
-            " secret_env extra_env max_input_tokens lane"
+            " secret_env extra_env max_input_tokens lane prompt_caching"
         ),
         agentkit.agent.CallResult: "record ledger_error",
         agentkit.agent.SessionEvent: (
@@ -333,7 +333,12 @@ def test_dataclass_fields_defaults_and_immutability(
 
     cfg = agentkit.agent.LaunchConfig("claude", "m")
     assert (cfg.effort, cfg.timeout_seconds, cfg.binary_path) == ("high", 300.0, None)
-    assert cfg.secret_env == () and cfg.max_input_tokens is None and cfg.lane is None
+    assert (
+        cfg.secret_env == ()
+        and cfg.max_input_tokens is None
+        and cfg.lane is None
+        and cfg.prompt_caching is True
+    )
     assert isinstance(cfg.extra_env, MappingProxyType) and not cfg.extra_env
 
     req = agentkit.agent.OneShotRequest(

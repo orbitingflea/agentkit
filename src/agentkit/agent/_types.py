@@ -448,6 +448,7 @@ class LaunchConfig:
     extra_env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     max_input_tokens: int | None = None
     lane: LaunchLane | None = None
+    prompt_caching: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.runner, CustomRunner) and (
@@ -478,6 +479,7 @@ class LaunchConfig:
             not isinstance(self.lane, str) or self.lane not in LAUNCH_LANES
         ):
             raise ConfigError(f"unknown lane {self.lane!r}")
+        _check_type(self.prompt_caching, bool, "LaunchConfig.prompt_caching")
 
 
 @dataclass(frozen=True, slots=True)
