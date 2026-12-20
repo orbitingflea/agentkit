@@ -37,9 +37,11 @@ from agentkit.agent._view_voice import (
     render_t3_voice_text,
 )
 
-_PREFIX = "orchestration_v2_projection_"
+T3_TABLE_PREFIX = "orchestration_v2_projection_"
 _TREE_TABLE = "fork_tree_chat_nodes"
-FAILURE_TABLES = tuple(_PREFIX + name for name in ("runs", "run_attempts", "nodes"))
+FAILURE_TABLES = tuple(
+    T3_TABLE_PREFIX + name for name in ("runs", "run_attempts", "nodes")
+)
 _Row = dict[str, Any]
 _Tables = dict[str, list[_Row]]
 
@@ -61,7 +63,7 @@ def _payload(row: _Row) -> _Row:
 
 def _tables(data: _Row, uid: str) -> _Tables:
     tables = data["tables"]
-    if not isinstance(tables, dict) or len(tables[_PREFIX + "threads"]) != 1:
+    if not isinstance(tables, dict) or len(tables[T3_TABLE_PREFIX + "threads"]) != 1:
         raise ValueError
     for name, rows in tables.items():
         if not name or not isinstance(rows, list):
@@ -69,7 +71,7 @@ def _tables(data: _Row, uid: str) -> _Tables:
         for row in rows:
             if not isinstance(row, dict) or not (
                 row["thread_id"] == uid
-                or name == _PREFIX + "subagents"
+                or name == T3_TABLE_PREFIX + "subagents"
                 and row["child_thread_id"] == uid
             ):
                 raise ValueError
@@ -80,25 +82,25 @@ def _tables(data: _Row, uid: str) -> _Tables:
                     continue
                 elif not isinstance(value, float) or not math.isfinite(value):
                     raise ValueError
-    thread = _payload(tables[_PREFIX + "threads"][0])
+    thread = _payload(tables[T3_TABLE_PREFIX + "threads"][0])
     if thread.get("id", uid) != uid:
         raise ValueError
     return tables
 
 
-def _aliases(tables: _Tables, uid: str) -> set[tuple[str, str]]:
+def extract_t3_aliases(tables: _Tables, uid: str) -> set[tuple[str, str]]:
     aliases = set()
     drivers = {}
-    for row in tables.get(_PREFIX + "provider_threads", []):
+    for row in tables.get(T3_TABLE_PREFIX + "provider_threads", []):
         driver = drivers[row["provider_thread_id"]] = row["driver"]
         ref = _payload(row).get("nativeThreadRef")
         if ref and ref.get("driver") == driver and ref.get("strength") == "strong":
             aliases.add((driver, ref["nativeId"]))
-    for row in tables.get(_PREFIX + "run_attempts", []):
+    for row in tables.get(T3_TABLE_PREFIX + "run_attempts", []):
         native = _payload(row).get("nativeThreadId")
         if native and row["provider_thread_id"] in drivers:
             aliases.add((drivers[row["provider_thread_id"]], native))
-    for row in tables.get(_PREFIX + "subagents", []):
+    for row in tables.get(T3_TABLE_PREFIX + "subagents", []):
         if row["child_thread_id"] != uid:
             continue
         task = _payload(row)
@@ -301,7 +303,7 @@ def merge_t3_events(
 
 def _events(tables: _Tables, view: SessionViewKind) -> Iterator[SessionEvent]:
     messages = {}
-    for row in tables[_PREFIX + "messages"]:
+    for row in tables[T3_TABLE_PREFIX + "messages"]:
         key = _text(row["message_id"])
         p = _payload(row)
         if (
@@ -313,7 +315,9 @@ def _events(tables: _Tables, view: SessionViewKind) -> Iterator[SessionEvent]:
         ):
             raise ValueError
         messages[key] = row, p
-    turns = list(decode_t3_turns(tables[_PREFIX + "turn_items"], messages, view))
+    turns = list(
+        decode_t3_turns(tables[T3_TABLE_PREFIX + "turn_items"], messages, view)
+    )
     extra = [e for row, p in messages.values() for e in _message(row["role"], row, p)]
     for name in FAILURE_TABLES:
         for row in tables.get(name, []):
@@ -337,7 +341,7 @@ def _events(tables: _Tables, view: SessionViewKind) -> Iterator[SessionEvent]:
 
 def _tree_voices(tables: _Tables) -> dict[str, _Row]:
     voices: dict[str, _Row] = {}
-    for table in (_PREFIX + "turn_items", _PREFIX + "messages"):
+    for table in (T3_TABLE_PREFIX + "turn_items", T3_TABLE_PREFIX + "messages"):
         for row in tables[table]:
             payload = _payload(row)
             mid = _message_id(row, payload)
@@ -346,6 +350,95 @@ def _tree_voices(tables: _Tables) -> dict[str, _Row]:
                 if isinstance(vt, dict):
                     voices[mid.removeprefix(TREE_VOICE_MESSAGE_PREFIX)] = vt
     return voices
+
+
+def _decode_parsed(
+    data: _Row,
+    *,
+    uid: str,
+    kind: str,
+    version: int,
+    metadata: _Row,
+    size: int,
+    sha256: str,
+    view: SessionViewKind,
+    limit: int | None,
+) -> SessionView:
+    if (
+        not _text(metadata["snapshot"])
+        or not isinstance(metadata["gaps"], list)
+        or not all(_text(gap) for gap in metadata["gaps"])
+    ):
+        raise ValueError
+    tables = _tables(data, uid)
+    evidence = extract_t3_aliases(tables, uid)
+    aliases = metadata["aliases"]
+    if not isinstance(aliases, list):
+        raise TypeError
+    for alias in aliases:
+        if (
+            not isinstance(alias, list)
+            or len(alias) != 2
+            or not all(_text(part) for part in alias)
+            or tuple(alias) not in evidence
+        ):
+            raise ValueError
+    events = filter_session_events(tuple(_events(tables, view)), view)
+    thread = {
+        **metadata,
+        "thread_id": uid,
+        "format": kind,
+        "native": False,
+        "version": version,
+        "size": size,
+        "sha256": sha256,
+        "rows": {name: len(rows) for name, rows in tables.items()},
+    }
+    tree_rows = tables.get(_TREE_TABLE, [])
+    if view == "messages" and (
+        tree := decode_t3_design_tree(tree_rows, _tree_voices(tables))
+    ):
+        thread["design_tree_markdown"] = tree
+    return SessionView(
+        source="archive",
+        provider="t3",
+        thread=thread,
+        view=view,
+        events=events[-limit:] if limit else events,
+    )
+
+
+def decode_t3_bytes(
+    raw: bytes,
+    *,
+    view: SessionViewKind,
+    limit: int | None = None,
+    size: int,
+    sha256: str,
+) -> SessionView:
+    """Decode a standalone `t3thread1` JSON payload directly into a `SessionView`."""
+    try:
+        data = json.loads(raw.decode(), object_pairs_hook=_object)
+        if not isinstance(data, dict) or data.get("format") != "t3thread1":
+            raise ValueError
+        uid = _text(data["thread_id"])
+        version = data["version"]
+        metadata = data["metadata"]
+        if type(version) is not int or not isinstance(metadata, dict):
+            raise ValueError
+        return _decode_parsed(
+            data,
+            uid=uid,
+            kind="t3thread1",
+            version=version,
+            metadata=metadata,
+            size=size,
+            sha256=sha256,
+            view=view,
+            limit=limit,
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise SessionViewError("invalid t3thread1 payload") from exc
 
 
 def _decode(
@@ -363,50 +456,20 @@ def _decode(
             or type(data["version"]) is not int
             or data["version"] != src.version
             or data["metadata"] != metadata
-            or not _text(metadata["snapshot"])
-            or not isinstance(metadata["gaps"], list)
-            or not all(_text(gap) for gap in metadata["gaps"])
         ):
             raise ValueError
-        tables = _tables(data, src.uid)
-        evidence = _aliases(tables, src.uid)
-        aliases = metadata["aliases"]
-        if not isinstance(aliases, list):
-            raise TypeError
-        for alias in aliases:
-            if (
-                not isinstance(alias, list)
-                or len(alias) != 2
-                or not all(_text(part) for part in alias)
-                or tuple(alias) not in evidence
-            ):
-                raise ValueError
-        events = filter_session_events(tuple(_events(tables, view)), view)
-        thread = {
-            **metadata,
-            "thread_id": src.uid,
-            "format": src.kind,
-            "native": False,
-            "version": src.version,
-            "size": src.size,
-            "sha256": src.digest,
-            "rows": {name: len(rows) for name, rows in tables.items()},
-        }
-        tree_rows = tables.get(_TREE_TABLE, [])
-        if view == "messages" and (
-            tree := decode_t3_design_tree(tree_rows, _tree_voices(tables))
-        ):
-            thread["design_tree_markdown"] = tree
-        return ThreadArchive(
-            raw,
-            SessionView(
-                source="archive",
-                provider="t3",
-                thread=thread,
-                view=view,
-                events=events[-limit:] if limit else events,
-            ),
+        session_view = _decode_parsed(
+            data,
+            uid=src.uid,
+            kind=src.kind,
+            version=src.version,
+            metadata=metadata,
+            size=src.size,
+            sha256=src.digest,
+            view=view,
+            limit=limit,
         )
+        return ThreadArchive(raw, session_view)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
         raise SessionViewError({"t3thread1": src.uid, "version": src.version}) from exc
 
