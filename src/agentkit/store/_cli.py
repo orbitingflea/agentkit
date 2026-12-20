@@ -9,8 +9,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit.store._archive import RcloneArchive
 from agentkit.store._client import StoreClient, resolve_client_config_path
 from agentkit.store._server import DEFAULT_MAX_BYTES, serve
+from agentkit.store._storage import LocalStore, restore_catalog
 from agentkit.store._tokens import (
     issue_token,
     list_tokens,
@@ -33,6 +35,23 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--host", default="127.0.0.1")
     serve_cmd.add_argument("--port", type=int, default=8765)
     serve_cmd.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    serve_cmd.add_argument("--cold-remote", default=None)
+
+    sync_cmd = sub.add_parser(
+        "sync",
+        help="Back up blobs and catalog to cold archive and evict excess cache.",
+    )
+    sync_cmd.add_argument("--data-dir", type=Path, required=True)
+    sync_cmd.add_argument("--cold-remote", required=True)
+    sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
+    sync_cmd.add_argument("--json", action="store_true", dest="as_json")
+
+    restore_cmd = sub.add_parser(
+        "restore",
+        help="Restore catalog.sqlite3 from cold archive into an empty data directory.",
+    )
+    restore_cmd.add_argument("--data-dir", type=Path, required=True)
+    restore_cmd.add_argument("--cold-remote", required=True)
 
     token_cmd = sub.add_parser("token", help="Manage server access tokens.")
     token_sub = token_cmd.add_subparsers(dest="token_command", required=True)
@@ -71,12 +90,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    cold_archive = (
+        RcloneArchive(args.cold_remote) if args.cold_remote is not None else None
+    )
     server = serve(
         data_dir=args.data_dir,
         tokens_path=args.tokens,
         host=args.host,
         port=args.port,
         max_bytes=args.max_bytes,
+        cold_archive=cold_archive,
     )
 
     def _stop(_signum: int, _frame: object) -> None:
@@ -90,6 +113,31 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     finally:
         signal.signal(signal.SIGTERM, previous)
         server.server_close()
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    store = LocalStore(
+        args.data_dir,
+        cold_archive=RcloneArchive(args.cold_remote),
+        max_cache_bytes=args.max_cache_bytes,
+    )
+    result = store.sync_cold()
+    if args.as_json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        print(
+            f"uploaded={result.uploaded_blobs} "
+            f"evicted={result.evicted_blobs} "
+            f"evicted_bytes={result.evicted_bytes} "
+            f"cached_bytes={result.cached_bytes}"
+        )
+    return 0
+
+
+def _cmd_restore(args: argparse.Namespace) -> int:
+    count = restore_catalog(args.data_dir, RcloneArchive(args.cold_remote))
+    print(f"Restored {count} artifacts into {args.data_dir / 'catalog.sqlite3'}")
     return 0
 
 
@@ -153,6 +201,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "serve":
             return _cmd_serve(args)
+        if args.command == "sync":
+            return _cmd_sync(args)
+        if args.command == "restore":
+            return _cmd_restore(args)
         if args.command == "token":
             return _cmd_token(args)
         if args.command == "login":
