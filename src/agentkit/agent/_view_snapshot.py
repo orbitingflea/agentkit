@@ -64,6 +64,14 @@ def parse_t3_item(raw: object) -> SessionEvent:
     )
     output_val = raw.get("output")
     output = output_val if isinstance(output_val, str) else None
+    status = opt_str(raw.get("status"))
+    is_error = _opt_bool(raw.get("isError"))
+    if (
+        is_error is None
+        and status is not None
+        and status.upper() in ("FAILED", "ERROR")
+    ):
+        is_error = True
     return SessionEvent(
         kind=kind,
         text=text,
@@ -73,8 +81,8 @@ def parse_t3_item(raw: object) -> SessionEvent:
         proxy_name=opt_str(raw.get("proxyName")),
         args=args,
         call_id=opt_str(raw.get("callId")),
-        is_error=_opt_bool(raw.get("isError")),
-        status=opt_str(raw.get("status")),
+        is_error=is_error,
+        status=status,
         exit_code=None,
         output=output,
         item_id=opt_str(raw.get("itemId")),

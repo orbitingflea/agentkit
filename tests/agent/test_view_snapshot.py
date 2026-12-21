@@ -31,7 +31,7 @@ _T3_RAW = json.dumps(
                 "kind": "tool_call",
                 "toolName": "bash",
                 "args": {"cmd": "false"},
-                "isError": True,
+                "status": "failed",
                 "output": "boom",
             },
             {"kind": "notice", "text": "Import stopped, disk full", "isError": True},
@@ -82,9 +82,11 @@ def test_decode_t3_session_view_projections() -> None:
         "assistant",
     ]
     assert trace.events[1].output is None and trace.events[1].text == ""
-    assert trace.events[2].output == "boom"
+    assert trace.events[2].output == "boom" and trace.events[2].is_error is True
     assert trace.events[3].text == "Import stopped, disk full"
-    assert "Notice: Import stopped, disk full" in render_session_view(trace)
+    rendered_trace = render_session_view(trace)
+    assert "ToolError: boom" in rendered_trace
+    assert "Notice: Import stopped, disk full" in rendered_trace
 
     limited = decode_t3_session_view(_T3_RAW, view="trace", limit=2)
     assert [ev.text for ev in limited.events] == ["child", "all green"]
