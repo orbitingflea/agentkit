@@ -9,13 +9,13 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
+from agentkit._stream_limits import DEFAULT_MAX_LINE_BYTES
+from agentkit._stream_limits import DEFAULT_TAIL_MAX_BYTES as TAIL_MAX_BYTES
+from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS as TAIL_MAX_LINES
+from agentkit._stream_limits import STREAM_CHUNK_BYTES as CHUNK_BYTES
 from agentkit.helper import Config, Cursor, HandledTx, HookEvent, Mark
 from agentkit.helper._fs import is_int, open_regular
 
-CHUNK_BYTES = 64 * 1024
-TAIL_MAX_BYTES = 2 * 1024 * 1024
-TAIL_MAX_LINES = 500
-DEFAULT_MAX_LINE_BYTES = 512_000
 DEFAULT_MAX_SCAN_BYTES = 2_000_000
 DEFAULT_MAX_CHARS = 6000
 USER_MAX_CHARS = 800

@@ -151,6 +151,7 @@ def _run_t3_show_json(
     limit: int | None = None,
     all_items: bool = False,
     after_position: int | None = None,
+    page_limit: int | None = None,
     item_id: str | None = None,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
 ) -> Mapping[str, Any]:
@@ -182,6 +183,8 @@ def _run_t3_show_json(
                 f"after_position must be an int >= -1: {after_position!r}"
             )
         cmd.extend(["--after-position", str(after_position)])
+        if page_limit is not None:
+            cmd.extend(["--limit", str(_check_positive_int(page_limit, "page_limit"))])
     elif limit is not None:
         cmd.extend(["--messages", str(limit)])
     elif all_items:

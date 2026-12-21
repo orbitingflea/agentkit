@@ -1,6 +1,7 @@
 """Headless launcher (sandbox and host sessions), shared SQLite call ledger, and core types for agentkit."""
 
 from agentkit import __version__
+from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import (
     AgentKitAgentError,
     ConfigError,
@@ -36,6 +37,7 @@ from agentkit.agent._session_stream_types import (
     SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
+    SessionStreamTail,
     SessionTargetStatus,
     T3SessionCursor,
     parse_session_cursor,
@@ -103,6 +105,7 @@ __all__ = [
     "BUILT_IN_RUNNERS",
     "DEFAULT_LEDGER",
     "DEFAULT_SANDBOX_CWD",
+    "DEFAULT_TAIL_MAX_ITEMS",
     "FULL_TOOLS",
     "LAUNCH_LANES",
     "RESERVED_MOUNT_ROOTS",
@@ -138,6 +141,7 @@ __all__ = [
     "SessionSourceKind",
     "SessionStreamBatch",
     "SessionStreamEvent",
+    "SessionStreamTail",
     "SessionTarget",
     "SessionTargetStatus",
     "SessionView",
