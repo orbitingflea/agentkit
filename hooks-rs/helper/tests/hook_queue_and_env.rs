@@ -485,5 +485,21 @@ helper = "two"
         1
     );
 
+    let blocked_root = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-err"))
+        .join("two");
+    fs::create_dir_all(&blocked_root).unwrap();
+    fs::write(blocked_root.join("queue"), "not-a-dir").unwrap();
+    let ev_err = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-err"}"#;
+    assert_ne!(run_hook(&xdg_cfg, &xdg_state, ev_err, &[]), 0);
+
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        "[plugin.p]\nhelper = \"two\"\nid = 9223372036854775808\n",
+    )
+    .unwrap();
+    assert_ne!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+
     let _ = fs::remove_dir_all(&tmp);
 }

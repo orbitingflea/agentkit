@@ -12,5 +12,8 @@ fn main() {
     if std::io::stdin().read_to_string(&mut raw).is_err() {
         return;
     }
-    agentkit_helper_hook::run_hook_stdin(&raw);
+    if let Err(err) = agentkit_helper_hook::run_hook_stdin(&raw) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 }

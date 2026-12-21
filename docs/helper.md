@@ -1,14 +1,14 @@
 # Background helpers
 
-`agentkit helper hook` reads a session event from standard input. It queues work for each matching helper and starts a worker. Plugins share that helper's workspace, launch settings and allowed tools.
+`agentkit-helper-hook` reads a session event from standard input. It queues work for each matching helper and starts a worker. Plugins share that helper's workspace, launch settings and allowed tools.
 
 ## Setup
 
-1. Copy [the example](../examples/helper.toml) to `$XDG_CONFIG_HOME/agentkit-helper/config.toml`. The default is `~/.config/agentkit-helper/config.toml`.
+1. Copy [the example](../examples/helper.toml) to `$XDG_CONFIG_HOME/agentkit-helper/config.toml`. The default is `~/.config/agentkit-helper/config.toml`. The file follows TOML 1.0 (64-bit signed integers; quote larger IDs as strings).
 2. Set the model, launch types and event rules in `[helper.<name>]`. Replace the example tracker with an installed plugin. Set `entry` to its Python module and `helper` to the helper name in `[plugin.<name>]`. The package includes `agentkit.task.helper_plugin` and `agentkit.memory.helper_plugin`.
 3. Run `agentkit sync` to install [the hook](../src/agentkit/assets/helper/hooks/agentkit-helper.json) for enabled helpers. Run `agentkit helper sweep` every minute with cron, or install the [service](../systemd/agentkit-helper-sweep.service) and [timer](../systemd/agentkit-helper-sweep.timer) as user units and enable `agentkit-helper-sweep.timer`. Include `agentkit` and the agent CLIs in the service's `PATH`.
 
-For a native hook, build `cargo build --release --manifest-path hooks-rs/Cargo.toml -p agentkit-helper-hook`. Use `agentkit-helper-hook` in place of `agentkit helper hook` in the hook command. It starts `agentkit helper run <dir>`. Set `AGENTKIT_HELPER_BIN` to the path of the `agentkit` executable to override lookup.
+Install `agentkit-helper-hook` on `PATH` (`cargo install --locked --path hooks-rs/helper`). It starts `agentkit helper run <dir>`. Set `AGENTKIT_HELPER_BIN` to the path of the `agentkit` executable to override lookup.
 
 ## Work and recovery
 

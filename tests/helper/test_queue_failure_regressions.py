@@ -56,11 +56,10 @@ def test_dekker_lost_wakeup_when_hook_arrives_before_unlock(
             yield got
             if got and armed:
                 armed = False
-                _cli.hook(
+                Root(root).enqueue(
                     tree.event(
                         session_id="sess-reg", transcript_path=str(tx), id="late-ready"
-                    ),
-                    conf,
+                    )
                 )
 
     monkeypatch.setattr(Root, "lock", _lock_inject)
@@ -231,23 +230,23 @@ def test_long_failing_turn_stamps_completion_time_backoff(
     mod = plugin.register(Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()))
     conf = tree.conf({"p": mod})
 
+    root = tree.root_for("sess-reg", "light")
+
     def _mid_turn() -> None:
         clock.advance(40.0)
-        _cli.hook(tree.event(session_id="sess-reg", id="mid-turn"), conf)
+        Root(root).enqueue(tree.event(session_id="sess-reg", id="mid-turn"))
         clock.advance(35.0)
 
     fake_agent.add_turn("", status="timeout", context_tokens=10, on_turn=_mid_turn)
-    _cli.hook(tree.event(session_id="sess-reg", id="e-1"), conf)
-    assert len(spawner.roots) == 1
-    root = spawner.calls.pop()[0]
+    Root(root).enqueue(tree.event(session_id="sess-reg", id="e-1"))
 
     _cli.run(root, conf)
     st = tree.read_state(root)
     assert len(fake_agent.session_turns) == 1
     assert st["retry_at"] == 1_000_075.0 + _config.RETRY_S
 
-    # Immediate hook after completion admits without spawning during backoff.
-    _cli.hook(tree.event(session_id="sess-reg", id="e-2"), conf)
+    Root(root).enqueue(tree.event(session_id="sess-reg", id="e-2"))
+    assert _cli.entrypoint(["sweep"]) == 0
     assert spawner.roots == []
 
 
@@ -346,16 +345,15 @@ def test_deterministic_failure_dead_letters_and_no_transcript_path_does_not_grow
         'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         f'[plugin.p]\nentry = "{mod}"\nhelper = "light"\n'
     )
-    conf = tree.conf({"p": mod})
     root_a = tree.root_for("sess-A", "light")
     q_file = tree.enqueue(
         "sess-A", "light", tree.event(session_id="sess-A"), name="1.1.aaaaaaaa.json"
     )
     os.utime(q_file, (clock.now, clock.now))
 
-    # Step 1: initial failure records first_fail; sess-B still runs unblocked.
+    root_b = tree.root_for("sess-B", "light")
     clock.advance(61.0)
-    _cli.hook(tree.event(session_id="sess-B", id="b-0"), conf)
+    Root(root_b).enqueue(tree.event(session_id="sess-B", id="b-0"))
     assert _cli.entrypoint(["sweep"]) == 0
     while spawner.calls:
         _cli.entrypoint(["run", str(spawner.calls.pop(0)[0])])
@@ -363,11 +361,10 @@ def test_deterministic_failure_dead_letters_and_no_transcript_path_does_not_grow
     assert turns_by_sid.count("sess-A") == 1
     assert tree.dead_files(root_a) == []
 
-    # After BATCH_TTL_S, sess-A expires on next failure and stops retrying.
     clock.advance(_config.BATCH_TTL_S + 1.0)
     for i in range(1, 5):
         clock.advance(61.0)
-        _cli.hook(tree.event(session_id="sess-B", id=f"b-{i}"), conf)
+        Root(root_b).enqueue(tree.event(session_id="sess-B", id=f"b-{i}"))
         assert _cli.entrypoint(["sweep"]) == 0
         while spawner.calls:
             _cli.entrypoint(["run", str(spawner.calls.pop(0)[0])])
@@ -376,11 +373,9 @@ def test_deterministic_failure_dead_letters_and_no_transcript_path_does_not_grow
     assert turns_by_sid.count("sess-A") == 2
     assert tree.dead_files(root_a) == ["1.1.aaaaaaaa.dead"]
 
-    # workspace="transcript" receiving repeated events without transcript_path stays bounded at 0.
     tx_conf = tree.conf({"p": mod}, workspace="transcript", helper="tx")
     root_tx = tree.root_for("sess-no-tx", "tx")
     for i in range(20):
-        _cli.hook(tree.event(session_id="sess-no-tx", id=f"e-{i}"), tx_conf)
-        while spawner.calls:
-            _cli.run(spawner.calls.pop()[0], tx_conf)
+        Root(root_tx).enqueue(tree.event(session_id="sess-no-tx", id=f"e-{i}"))
+        _cli.run(root_tx, tx_conf)
     assert tree.queue_files(root_tx) == []
