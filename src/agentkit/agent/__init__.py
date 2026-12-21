@@ -90,6 +90,10 @@ from agentkit.agent._types import (
 )
 from agentkit.agent._view import read_session_view, render_session_view
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
+from agentkit.agent._view_snapshot import (
+    decode_jsonl_session_view,
+    decode_t3_session_view,
+)
 from agentkit.agent._view_types import (
     SESSION_EVENT_KINDS,
     SESSION_VIEWS,
@@ -162,6 +166,8 @@ __all__ = [
     "auth_file_secrets",
     "build_mounts_map",
     "check_input_limit",
+    "decode_jsonl_session_view",
+    "decode_t3_session_view",
     "decode_transcript_bytes",
     "default_ledger_path",
     "estimate_event_work_tokens",

@@ -37,14 +37,13 @@ from agentkit.agent._session_stream_types import (
     extract_iso_date,
     extract_record_iso_date,
 )
-from agentkit.agent._view import _check_positive_int
 from agentkit.agent._view_decode import (
     decode_json_line,
     decode_transcript_bytes,
     filter_session_events,
 )
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_types import SessionEvent
+from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
 
 
@@ -304,8 +303,8 @@ class FileSessionTarget:
         if cursor is not None and not isinstance(cursor, FileSessionCursor):
             raise ConfigError("file session target requires a file cursor")
         if work_limit is not None:
-            _check_positive_int(work_limit, "work_limit")
-        _check_positive_int(max_items, "max_items")
+            check_positive_int(work_limit, "work_limit")
+        check_positive_int(max_items, "max_items")
 
         path = Path(self.path)
         with _open_regular_file(path) as (fh, st):
