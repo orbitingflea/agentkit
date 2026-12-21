@@ -8,8 +8,9 @@ import os
 import shutil
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO, BinaryIO
 
@@ -17,6 +18,12 @@ from agentkit.store._tokens import default_client_config_path, load_client_confi
 from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpError
 
 _CHUNK_SIZE = 64 * 1024
+
+
+def _alias_query(aliases: Sequence[str]) -> str:
+    if not aliases:
+        return ""
+    return "?" + urllib.parse.urlencode([("alias", alias) for alias in aliases])
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -93,24 +100,24 @@ class StoreClient:
             headers.update(extra)
         return headers
 
-    def _send_artifact(
+    def _request_artifact(
         self,
         method: str,
         path: str,
-        body: bytes | BinaryIO,
-        size: int,
-        content_type: str,
+        *,
+        body: bytes | BinaryIO | None = None,
+        size: int | None = None,
+        content_type: str | None = None,
     ) -> Artifact:
-        headers = self._auth_headers(
-            {
-                "Content-Type": content_type,
-                "Content-Length": str(size),
-            }
-        )
+        extra: dict[str, str] = {}
+        if content_type is not None:
+            extra["Content-Type"] = content_type
+        if size is not None:
+            extra["Content-Length"] = str(size)
         req = urllib.request.Request(
             f"{self.url}{path}",
             data=body,
-            headers=headers,
+            headers=self._auth_headers(extra),
             method=method,
         )
         try:
@@ -129,6 +136,23 @@ class StoreClient:
             raise StoreError("invalid JSON response from store server")
         return Artifact.from_dict(payload)
 
+    def _send_file(
+        self,
+        method: str,
+        path: str,
+        file_path: Path,
+        content_type: str,
+    ) -> Artifact:
+        size = file_path.stat().st_size
+        with file_path.open("rb") as handle:
+            return self._request_artifact(
+                method,
+                path,
+                body=handle,
+                size=size,
+                content_type=content_type,
+            )
+
     def upload_bytes(
         self,
         data: bytes,
@@ -136,8 +160,12 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Upload raw bytes as a new artifact and return its metadata."""
-        return self._send_artifact(
-            "POST", "/v1/artifacts", data, len(data), content_type
+        return self._request_artifact(
+            "POST",
+            "/v1/artifacts",
+            body=data,
+            size=len(data),
+            content_type=content_type,
         )
 
     def upload_file(
@@ -147,11 +175,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Stream a local file as a new artifact and return its metadata."""
-        size = path.stat().st_size
-        with path.open("rb") as handle:
-            return self._send_artifact(
-                "POST", "/v1/artifacts", handle, size, content_type
-            )
+        return self._send_file("POST", "/v1/artifacts", path, content_type)
 
     def replace_bytes(
         self,
@@ -161,12 +185,12 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Overwrite an existing artifact owned by this token with raw bytes."""
-        return self._send_artifact(
+        return self._request_artifact(
             "PUT",
             f"/v1/artifacts/{artifact_id}",
-            data,
-            len(data),
-            content_type,
+            body=data,
+            size=len(data),
+            content_type=content_type,
         )
 
     def replace_file(
@@ -177,20 +201,59 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Overwrite an existing artifact owned by this token from a local file."""
-        size = path.stat().st_size
-        with path.open("rb") as handle:
-            return self._send_artifact(
-                "PUT",
-                f"/v1/artifacts/{artifact_id}",
-                handle,
-                size,
-                content_type,
-            )
+        return self._send_file(
+            "PUT", f"/v1/artifacts/{artifact_id}", path, content_type
+        )
 
-    def download_bytes(self, artifact_id: str) -> bytes:
-        """Download an artifact's raw bytes by ID."""
+    def upsert_bytes_by_aliases(
+        self,
+        aliases: Sequence[str],
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> Artifact:
+        """Create or overwrite an artifact atomically by external aliases."""
+        return self._request_artifact(
+            "PUT",
+            f"/v1/aliases{_alias_query(aliases)}",
+            body=data,
+            size=len(data),
+            content_type=content_type,
+        )
+
+    def upsert_file_by_aliases(
+        self,
+        aliases: Sequence[str],
+        path: Path,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> Artifact:
+        """Create or overwrite an artifact atomically from a local file by external aliases."""
+        return self._send_file(
+            "PUT", f"/v1/aliases{_alias_query(aliases)}", path, content_type
+        )
+
+    def bind_aliases(self, artifact_id: str, aliases: Sequence[str]) -> Artifact:
+        """Bind additional external aliases to an existing artifact owned by this token."""
+        body = json.dumps({"aliases": list(aliases)}).encode("utf-8")
+        return self._request_artifact(
+            "POST",
+            f"/v1/artifacts/{artifact_id}/aliases",
+            body=body,
+            size=len(body),
+            content_type="application/json",
+        )
+
+    def resolve_alias(self, alias: str) -> Artifact:
+        """Resolve an external alias to its artifact metadata."""
+        return self._request_artifact(
+            "GET",
+            f"/v1/aliases{_alias_query((alias,))}",
+        )
+
+    def _download_bytes(self, path: str) -> bytes:
         req = urllib.request.Request(
-            f"{self.url}/v1/artifacts/{artifact_id}",
+            f"{self.url}{path}",
             headers=self._auth_headers(),
             method="GET",
         )
@@ -202,10 +265,9 @@ class StoreClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store download failed: {exc}") from exc
 
-    def download_file(self, artifact_id: str, out_path: Path) -> int:
-        """Stream an artifact into out_path atomically and return bytes written."""
+    def _download_file(self, path: str, out_path: Path) -> int:
         req = urllib.request.Request(
-            f"{self.url}/v1/artifacts/{artifact_id}",
+            f"{self.url}{path}",
             headers=self._auth_headers(),
             method="GET",
         )
@@ -241,3 +303,22 @@ class StoreClient:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store download failed: {exc}") from exc
+
+    def download_bytes(self, artifact_id: str) -> bytes:
+        """Download an artifact's raw bytes by ID."""
+        return self._download_bytes(f"/v1/artifacts/{artifact_id}")
+
+    def download_file(self, artifact_id: str, out_path: Path) -> int:
+        """Stream an artifact into out_path atomically and return bytes written."""
+        return self._download_file(f"/v1/artifacts/{artifact_id}", out_path)
+
+    def download_bytes_by_alias(self, alias: str) -> bytes:
+        """Download an artifact's raw bytes by external alias."""
+        return self._download_bytes(f"/v1/aliases/content{_alias_query((alias,))}")
+
+    def download_file_by_alias(self, alias: str, out_path: Path) -> int:
+        """Stream an artifact resolved by external alias into out_path atomically."""
+        return self._download_file(
+            f"/v1/aliases/content{_alias_query((alias,))}",
+            out_path,
+        )

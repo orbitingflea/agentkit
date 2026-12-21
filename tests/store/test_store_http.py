@@ -393,3 +393,115 @@ def test_put_artifact_preserves_existing_blob_on_db_failure(
         store.put_artifact(artifact_id, "alice", "text/plain", staged)
     assert not store.blob_path(failed_sha).exists()
     assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
+
+
+def test_http_alias_upsert_resolve_bind_and_errors(
+    running_server: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    url = str(running_server["url"])
+    alice_token = str(running_server["alice"])
+    bob_token = str(running_server["bob"])
+    alice = StoreClient(url, alice_token)
+    bob = StoreClient(url, bob_token)
+
+    created = alice.upsert_bytes_by_aliases(
+        ("t3:thread:1", "claude:s1"), b"turn 1", content_type="application/json"
+    )
+    assert created.aliases == ("claude:s1", "t3:thread:1")
+    assert bob.resolve_alias("t3:thread:1") == created
+    assert bob.download_bytes_by_alias("claude:s1") == b"turn 1"
+
+    updated = alice.upsert_bytes_by_aliases(
+        ("t3:thread:1", "codex:s2"), b"turn 2", content_type="application/json"
+    )
+    assert updated.artifact_id == created.artifact_id
+    assert updated.aliases == ("claude:s1", "codex:s2", "t3:thread:1")
+    out_path = tmp_path / "out.json"
+    assert bob.download_file_by_alias("codex:s2", out_path) == len(b"turn 2")
+    assert out_path.read_bytes() == b"turn 2"
+
+    bound = alice.bind_aliases(created.artifact_id, ("chat:room/42", "claude:s1"))
+    assert bound.aliases == ("chat:room/42", "claude:s1", "codex:s2", "t3:thread:1")
+
+    second = alice.upsert_bytes_by_aliases(("claude:s9",), b"second")
+    assert second.aliases == ("claude:s9",)
+
+    for call, status in (
+        (lambda: alice.upsert_bytes_by_aliases(("t3:thread:1", "claude:s9"), b""), 409),
+        (lambda: alice.bind_aliases(created.artifact_id, ("claude:s9",)), 409),
+        (lambda: bob.upsert_bytes_by_aliases(("t3:thread:1",), b"hijack"), 403),
+        (lambda: bob.bind_aliases(created.artifact_id, ("chat:bob",)), 403),
+        (lambda: bob.resolve_alias("missing-colon"), 400),
+        (lambda: bob.download_bytes_by_alias("missing-colon"), 400),
+        (lambda: bob.resolve_alias("t3:missing"), 404),
+        (lambda: alice.upsert_bytes_by_aliases((), b"empty"), 400),
+    ):
+        with pytest.raises(StoreHttpError) as exc_info:
+            call()
+        assert exc_info.value.status == status
+
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    host, port = server.server_address[:2]
+    big = {"Content-Length": "999999"}
+    for method, path, token, hdrs, expected in (
+        ("GET", "/v1/aliases?alias=t3:%FF", alice_token, {}, 400),
+        ("PUT", f"/v1/artifacts/{created.artifact_id}", bob_token, big, 403),
+        ("PUT", f"/v1/artifacts/{'f' * 32}", alice_token, big, 404),
+    ):
+        conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
+        try:
+            conn.putrequest(method, path)
+            conn.putheader("Authorization", f"Bearer {token}")
+            for key, value in hdrs.items():
+                conn.putheader(key, value)
+            conn.endheaders()
+            assert conn.getresponse().status == expected
+        finally:
+            conn.close()
+
+
+def test_cli_alias_round_trip(
+    running_server: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    cfg_path = tmp_path / "client.json"
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTKIT_STORE_CONFIG": str(cfg_path)}
+    url = str(running_server["url"])
+
+    def run_cli(*args: str, code: int = 0, stdin: str | None = None):
+        proc = subprocess.run(
+            [sys.executable, "-m", "agentkit", "store", *args],
+            env=env,
+            input=stdin,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        return proc
+
+    run_cli("login", "--url", url, stdin=f"{running_server['alice']}\n")
+    src = tmp_path / "conv.json"
+    src.write_bytes(b"first-snapshot")
+    out1 = run_cli(
+        "put", str(src), "--alias", "t3:c1", "--alias", "claude:s1", "--json"
+    )
+    meta1 = json.loads(out1.stdout)
+    src.write_bytes(b"second-snapshot")
+    out2 = run_cli("put", str(src), "--alias", "t3:c1", "--alias", "codex:s2", "--json")
+    meta2 = json.loads(out2.stdout)
+    assert meta2["artifact_id"] == meta1["artifact_id"]
+    assert meta2["aliases"] == ["claude:s1", "codex:s2", "t3:c1"]
+
+    bind = json.loads(
+        run_cli("alias", "bind", meta1["artifact_id"], "chat:c3", "--json").stdout
+    )
+    assert bind["aliases"] == ["chat:c3", "claude:s1", "codex:s2", "t3:c1"]
+    resolved = json.loads(run_cli("alias", "resolve", "chat:c3", "--json").stdout)
+    assert resolved["artifact_id"] == meta1["artifact_id"]
+    assert run_cli("get", "--alias", "codex:s2").stdout == "second-snapshot"
+    run_cli("put", str(src), "--id", "", "--alias", "t3:c1", code=1)
+    run_cli("get", code=1)
+    run_cli("get", meta1["artifact_id"], "--alias", "codex:s2", code=1)
