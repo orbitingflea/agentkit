@@ -445,7 +445,7 @@ def _expand_transcript_root(root: Path) -> list[Path]:
     return current
 
 
-def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
+def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
     for root in transcript_roots:
         for entry in _expand_transcript_root(root):
             try:
@@ -475,7 +475,7 @@ def find_transcript_candidates(
     """Scan non-symlink transcript files under `transcript_roots` matching hash or name."""
     seen: set[str] = set()
     matches: list[Path] = []
-    for fpath in _iter_transcript_paths(transcript_roots):
+    for fpath in iter_transcript_paths(transcript_roots):
         real = os.path.realpath(fpath)
         if real in seen:
             continue

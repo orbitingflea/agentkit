@@ -22,6 +22,7 @@ from agentkit.store._types import (
     Artifact,
     ArtifactNotFoundError,
     ArtifactOwnershipError,
+    ArtifactPreconditionError,
     StoreError,
     StoreHttpError,
     StoreValidationError,
@@ -40,6 +41,7 @@ _DOMAIN_ERROR_STATUS: tuple[tuple[type[StoreError], int], ...] = (
     (ArtifactOwnershipError, 403),
     (ArtifactNotFoundError, 404),
     (AliasConflictError, 409),
+    (ArtifactPreconditionError, 412),
 )
 
 
@@ -303,7 +305,11 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
             aliases = _parse_alias_query(parsed.query)
             with self._stage_request_body() as (content_type, staged):
                 artifact = self._store_server.store.upsert_by_aliases(
-                    owner, content_type, staged, aliases
+                    owner,
+                    content_type,
+                    staged,
+                    aliases,
+                    if_content_type=self.headers.get("If-Content-Type"),
                 )
             self._send_json(200, artifact.to_dict())
             return

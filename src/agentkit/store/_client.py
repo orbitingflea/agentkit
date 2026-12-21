@@ -108,8 +108,11 @@ class StoreClient:
         body: bytes | BinaryIO | None = None,
         size: int | None = None,
         content_type: str | None = None,
+        if_content_type: str | None = None,
     ) -> Artifact:
         extra: dict[str, str] = {}
+        if if_content_type is not None:
+            extra["If-Content-Type"] = if_content_type
         if content_type is not None:
             extra["Content-Type"] = content_type
         if size is not None:
@@ -142,6 +145,8 @@ class StoreClient:
         path: str,
         file_path: Path,
         content_type: str,
+        *,
+        if_content_type: str | None = None,
     ) -> Artifact:
         size = file_path.stat().st_size
         with file_path.open("rb") as handle:
@@ -151,6 +156,7 @@ class StoreClient:
                 body=handle,
                 size=size,
                 content_type=content_type,
+                if_content_type=if_content_type,
             )
 
     def upload_bytes(
@@ -227,10 +233,15 @@ class StoreClient:
         path: Path,
         *,
         content_type: str = "application/octet-stream",
+        if_content_type: str | None = None,
     ) -> Artifact:
-        """Create or overwrite an artifact atomically from a local file by external aliases."""
+        """Create or replace by alias, optionally requiring an exact type on replacement."""
         return self._send_file(
-            "PUT", f"/v1/aliases{_alias_query(aliases)}", path, content_type
+            "PUT",
+            f"/v1/aliases{_alias_query(aliases)}",
+            path,
+            content_type,
+            if_content_type=if_content_type,
         )
 
     def bind_aliases(self, artifact_id: str, aliases: Sequence[str]) -> Artifact:

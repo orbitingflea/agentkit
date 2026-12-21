@@ -11,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from agentkit.agent import default_transcript_roots
 from agentkit.memory import _types as _t
 from agentkit.memory._session_state import default_state_dir
 from agentkit.memory._types import (
@@ -111,11 +112,6 @@ _COMPACTOR_SCHEMA: dict[str, _Validator] = {
     "patrol_interval_hours": _v_pos_float,
     "min_gap_minutes": _v_nonneg_float,
 }
-
-
-def default_transcript_roots() -> tuple[Path, ...]:
-    """Return expanded default transcript root directories."""
-    return tuple(Path(p).expanduser() for p in _t.DEFAULT_TRANSCRIPT_ROOTS)
 
 
 def default_host_config_path() -> Path:

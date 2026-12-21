@@ -27,6 +27,10 @@ class ArtifactOwnershipError(StoreError):
     """Raised when a caller attempts to mutate another owner's artifact or alias."""
 
 
+class ArtifactPreconditionError(StoreError):
+    """Raised when an owned artifact does not satisfy a write precondition."""
+
+
 class AliasConflictError(StoreError):
     """Raised when aliases conflict with an existing artifact mapping."""
 

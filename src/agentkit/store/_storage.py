@@ -22,6 +22,7 @@ from agentkit.store._types import (
     Artifact,
     ArtifactNotFoundError,
     ArtifactOwnershipError,
+    ArtifactPreconditionError,
     StoreError,
     StoreValidationError,
     SyncResult,
@@ -530,8 +531,10 @@ class LocalStore:
         content_type: str,
         staged: StagedBlob,
         aliases: Sequence[str],
+        *,
+        if_content_type: str | None = None,
     ) -> Artifact:
-        """Create a new artifact or overwrite the unique owned artifact matched by aliases."""
+        """Create or replace by alias, optionally requiring an exact type on replacement."""
 
         def _resolve(
             conn: sqlite3.Connection, norm: tuple[str, ...]
@@ -541,9 +544,17 @@ class LocalStore:
             matched = self._lookup_owned_aliases(conn, owner, norm)
             if len(matched) > 1:
                 raise AliasConflictError("aliases map to multiple artifacts")
-            if len(matched) == 1:
-                return next(iter(matched.items()))
-            return secrets.token_hex(16), None
+            if not matched:
+                return secrets.token_hex(16), None
+            artifact_id, sha256 = next(iter(matched.items()))
+            if if_content_type is not None:
+                stored = conn.execute(
+                    "SELECT content_type FROM artifacts WHERE artifact_id = ?",
+                    (artifact_id,),
+                ).fetchone()
+                if stored[0] != if_content_type:
+                    raise ArtifactPreconditionError("content type does not match")
+            return artifact_id, sha256
 
         return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
 

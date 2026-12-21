@@ -63,6 +63,11 @@ from agentkit.agent._sub_store import (
     subscribe,
     unsubscribe,
 )
+from agentkit.agent._transcripts import (
+    DEFAULT_TRANSCRIPT_ROOTS,
+    default_transcript_roots,
+    iter_native_transcripts,
+)
 from agentkit.agent._types import (
     BUILT_IN_RUNNERS,
     FULL_TOOLS,
@@ -111,6 +116,7 @@ __all__ = [
     "DEFAULT_LEDGER",
     "DEFAULT_SANDBOX_CWD",
     "DEFAULT_TAIL_MAX_ITEMS",
+    "DEFAULT_TRANSCRIPT_ROOTS",
     "FULL_TOOLS",
     "LAUNCH_LANES",
     "RESERVED_MOUNT_ROOTS",
@@ -171,9 +177,11 @@ __all__ = [
     "decode_t3_session_view",
     "decode_transcript_bytes",
     "default_ledger_path",
+    "default_transcript_roots",
     "estimate_event_work_tokens",
     "estimate_input_tokens",
     "filter_session_events",
+    "iter_native_transcripts",
     "list_calls",
     "parse_session_cursor",
     "parse_session_target",

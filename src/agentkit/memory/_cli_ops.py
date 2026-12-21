@@ -18,6 +18,7 @@ from agentkit.agent import (
     FileSessionTarget,
     SessionTarget,
     T3SessionTarget,
+    default_transcript_roots,
 )
 from agentkit.memory import (
     DEFAULT_DRAWER_SOFT_MAX,
@@ -43,7 +44,6 @@ from agentkit.memory import (
     run_compactor,
 )
 from agentkit.memory._bookmarks import resolve_session_targets
-from agentkit.memory._config import default_transcript_roots
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
 
