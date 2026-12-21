@@ -2,10 +2,11 @@ mod common;
 
 use agentkit_hooks_runner::resume::{decode_t3_send_result, ResumeResult, T3SessionRef};
 use agentkit_hooks_runner::runner::run_hooks;
+use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::shapes::{
     encode_t3_inbox_target, error_log_lines, iso_time, js_trim, normalize_lone_surrogates_in_json,
-    parse_json_lenient_surrogates, parse_json_unbounded, parse_json_unbounded_allow_overflow_null,
-    runner_paths, slice_utf16_safe, utf16_len, Agent,
+    parse_json_lenient_surrogates, parse_json_unbounded_allow_overflow_null, runner_paths,
+    slice_utf16_safe, utf16_len, Agent,
 };
 use agentkit_hooks_runner::transcript::{read_delivery, DeliveryProbe, InboxSlot};
 use common::{temp_dir, write_rule};

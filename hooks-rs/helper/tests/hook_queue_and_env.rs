@@ -340,7 +340,8 @@ helper = "light"
         ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
     ];
     let mut cmd = std::process::Command::new(common::bin_path());
-    cmd.env("XDG_CONFIG_HOME", &xdg_cfg)
+    cmd.env("HOME", &tmp)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)
         .env_remove("AGENTKIT_AUTOMATED")
         .env_remove("AGENTKIT_LAUNCH_HOOK")
@@ -398,4 +399,91 @@ helper = "light"
     assert_eq!(fs::read_dir(root.join("queue")).unwrap().count(), 1);
     assert!(!root.join("lock").exists());
     fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn common_modules_and_deep_json_in_helper_hook() {
+    let tmp = make_temp_dir("agentkit-helper-common");
+    let xdg_cfg = tmp.join("cfg");
+    let xdg_state = tmp.join("state");
+    fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
+    fs::create_dir_all(tmp.join(".agentkit")).unwrap();
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        r#"
+[helper.one]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 3600 }]
+work_tokens = 100
+
+[helper.two]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 0 }]
+work_tokens = 100
+
+[plugin.store_plugin]
+entry = "agentkit.store.plugin"
+helper = "one"
+
+[plugin.local_plugin]
+entry = "custom.plugin"
+helper = "two"
+"#,
+    )
+    .unwrap();
+
+    let ev = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-mod"}"#;
+    let sess_dir = xdg_state.join("agentkit-helper").join(hex_encode("s-mod"));
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"helper":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+    assert!(!xdg_state.join("agentkit-helper").exists());
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"store":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+    assert!(!sess_dir.join("one").exists());
+    assert_eq!(fs::read_dir(sess_dir.join("two/queue")).unwrap().count(), 1);
+
+    fs::write(tmp.join(".agentkit/config.json"), "{}").unwrap();
+    let nested = format!("{}{}{}", "[".repeat(160), "1", "]".repeat(160));
+    let ev_deep = format!(
+        r#"{{"event":"Stop","launch":"t3-thread","session_id":"s-deep","tool_input":{{"a":{nested}}}}}"#
+    );
+    let deep_one = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-deep"))
+        .join("one");
+    fs::create_dir_all(&deep_one).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    fs::write(
+        deep_one.join("state.json"),
+        format!(r#"{{"mark":{{"ran_at":{now},"size_bytes":0}},"extra":{nested}}}"#),
+    )
+    .unwrap();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_deep, &[]), 0);
+    assert!(!deep_one.join("queue").exists());
+    assert_eq!(
+        fs::read_dir(
+            xdg_state
+                .join("agentkit-helper")
+                .join(hex_encode("s-deep"))
+                .join("two/queue")
+        )
+        .unwrap()
+        .count(),
+        1
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

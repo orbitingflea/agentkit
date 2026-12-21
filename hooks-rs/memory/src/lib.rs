@@ -4,6 +4,9 @@ mod policy;
 
 use std::path::Path;
 
+use agentkit_hook_common::home::current_home;
+use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hook_common::modules::load_disabled_modules;
 use serde_json::Value;
 
 pub use config::{load_protected_roots, HostConfigError};
@@ -17,7 +20,12 @@ pub fn handle_stdin(raw: &str, host_config: Option<&Path>) -> Option<String> {
     if raw.trim().is_empty() {
         return None;
     }
-    let payload: Value = serde_json::from_str(raw).ok()?;
+    let home = current_home()?;
+    let disabled = load_disabled_modules(&home)?;
+    if disabled.contains("memory") {
+        return None;
+    }
+    let payload: Value = parse_json_unbounded(raw).ok()?;
     let map = payload.as_object()?;
     if map.get("event").and_then(Value::as_str) != Some("PreTool") {
         return None;

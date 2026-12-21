@@ -1,13 +1,9 @@
-use crate::shapes::{
-    is_missing_file, is_no_entry, parse_json_unbounded, path_join, path_join3, real_path,
-    resolve_single,
-};
+use crate::shapes::{is_no_entry, path_join, path_join3, real_path, resolve_single};
+use agentkit_hook_common::modules::{parse_modules, read_config_object, MODULES};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-
-const MODULES: &[&str] = &["chat", "helper", "memory", "review", "store", "task"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigProblem {
@@ -203,44 +199,6 @@ fn parse_disabled_hooks(
     disabled
 }
 
-fn parse_modules(
-    raw: Option<&Value>,
-    file: &str,
-    problems: &mut Vec<ConfigProblem>,
-) -> Option<HashSet<String>> {
-    let Some(raw) = raw else {
-        return Some(HashSet::new());
-    };
-    let Some(obj) = raw.as_object() else {
-        problems.push(ConfigProblem {
-            path: file.to_string(),
-            text: "\"modules\" must be an object with module switches".to_string(),
-        });
-        return None;
-    };
-    let mut disabled = HashSet::new();
-    let mut ok = true;
-    let mut keys: Vec<&String> = obj.keys().collect();
-    keys.sort();
-    for key in keys {
-        match obj[key].as_bool() {
-            Some(flag) if MODULES.contains(&key.as_str()) => {
-                if !flag {
-                    disabled.insert(key.clone());
-                }
-            }
-            _ => {
-                ok = false;
-                problems.push(ConfigProblem {
-                    path: file.to_string(),
-                    text: format!("invalid module switch \"{key}\""),
-                });
-            }
-        }
-    }
-    ok.then_some(disabled)
-}
-
 fn module_sources_from_assets(assets_dir: &str, disabled: &HashSet<String>) -> Vec<String> {
     let mut dirs = Vec::new();
     for name in std::iter::once("agent").chain(MODULES.iter().copied()) {
@@ -266,71 +224,15 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
         problems,
     };
 
-    let entry = match fs::symlink_metadata(&file) {
-        Ok(meta) => meta,
-        Err(err) if is_missing_file(&err) => return empty(Vec::new()),
-        Err(err) => {
+    let obj = match read_config_object(Path::new(&file)) {
+        Ok(Some(obj)) => obj,
+        Ok(None) => return empty(Vec::new()),
+        Err(text) => {
             return empty(vec![ConfigProblem {
                 path: file.clone(),
-                text: format!("cannot read it: {err}"),
-            }]);
+                text,
+            }])
         }
-    };
-    if entry.file_type().is_symlink() && real_path_or_none(&file).is_none() {
-        return empty(vec![ConfigProblem {
-            path: file.clone(),
-            text: "a link to nothing".to_string(),
-        }]);
-    }
-    match fs::metadata(&file) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => {
-            return empty(vec![ConfigProblem {
-                path: file.clone(),
-                text: "not a file".to_string(),
-            }]);
-        }
-        Err(err) if is_missing_file(&err) => return empty(Vec::new()),
-        Err(err) => {
-            return empty(vec![ConfigProblem {
-                path: file.clone(),
-                text: format!("cannot read it: {err}"),
-            }]);
-        }
-    }
-    let text = match fs::read(&file) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(_) => {
-                return empty(vec![ConfigProblem {
-                    path: file.clone(),
-                    text: "not valid UTF-8".to_string(),
-                }]);
-            }
-        },
-        Err(err) if is_missing_file(&err) => return empty(Vec::new()),
-        Err(err) => {
-            return empty(vec![ConfigProblem {
-                path: file.clone(),
-                text: format!("cannot read it: {err}"),
-            }]);
-        }
-    };
-
-    let parsed = match parse_json_unbounded(&text) {
-        Ok(val) => val,
-        Err(err) => {
-            return empty(vec![ConfigProblem {
-                path: file.clone(),
-                text: format!("not JSON: {err}"),
-            }]);
-        }
-    };
-    let Some(obj) = parsed.as_object() else {
-        return empty(vec![ConfigProblem {
-            path: file.clone(),
-            text: "the file does not hold a JSON object".to_string(),
-        }]);
     };
 
     let mut problems = Vec::new();
@@ -349,7 +251,18 @@ pub fn load_host_config(home: &str) -> LoadedHostConfig {
     }
     let sources = parse_sources(obj.get("sources"), &file, home, &mut problems);
     let disabled_hooks = parse_disabled_hooks(obj.get("disabledHooks"), &file, &mut problems);
-    let disabled_modules = parse_modules(obj.get("modules"), &file, &mut problems);
+    let disabled_modules = match parse_modules(obj.get("modules")) {
+        Ok(disabled) => Some(disabled),
+        Err(errs) => {
+            for text in errs {
+                problems.push(ConfigProblem {
+                    path: file.clone(),
+                    text,
+                });
+            }
+            None
+        }
+    };
     LoadedHostConfig {
         path: file,
         config: HostConfig {

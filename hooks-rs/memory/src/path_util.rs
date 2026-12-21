@@ -4,42 +4,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-fn passwd_home_for_uid() -> Option<PathBuf> {
-    let uid = unsafe { libc::getuid() };
-    let mut buf_len = 1024usize;
-    loop {
-        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
-        let mut buf = vec![0u8; buf_len];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: getpwuid_r is thread-safe and writes into caller-owned pwd/buf.
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                pwd.as_mut_ptr(),
-                buf.as_mut_ptr().cast::<libc::c_char>(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf_len < 65_536 {
-            buf_len *= 2;
-            continue;
-        }
-        if rc != 0 || result.is_null() {
-            return None;
-        }
-        // SAFETY: result is non-null and points to initialized pwd backed by buf.
-        let dir_ptr = unsafe { (*result).pw_dir };
-        if dir_ptr.is_null() {
-            return None;
-        }
-        let cstr = unsafe { std::ffi::CStr::from_ptr(dir_ptr) };
-        if cstr.to_bytes().is_empty() {
-            return None;
-        }
-        return Some(PathBuf::from(OsStr::from_bytes(cstr.to_bytes())));
-    }
-}
+use agentkit_hook_common::home::current_home;
 
 fn passwd_home_for_user(user: &str) -> Option<PathBuf> {
     let cname = CString::new(user).ok()?;
@@ -76,15 +41,6 @@ fn passwd_home_for_user(user: &str) -> Option<PathBuf> {
         }
         return Some(PathBuf::from(OsStr::from_bytes(cstr.to_bytes())));
     }
-}
-
-pub fn current_home() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME") {
-        if !home.is_empty() {
-            return Some(PathBuf::from(home));
-        }
-    }
-    passwd_home_for_uid()
 }
 
 /// Expand leading `~` or `~user`, matching Python's `Path(raw).expanduser()`.

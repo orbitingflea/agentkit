@@ -1,6 +1,7 @@
 use crate::shapes::{
-    is_missing_file, or_logged, parse_json_lenient_surrogates, string_or, JsonObject, RunnerPaths,
+    or_logged, parse_json_lenient_surrogates, string_or, JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::is_missing_file;
 use serde_json::Value;
 use std::ffi::CString;
 use std::io;

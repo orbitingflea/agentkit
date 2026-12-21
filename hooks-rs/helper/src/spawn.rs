@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::current_home;
+use agentkit_hook_common::home::current_home;
 
 const ENV_ALLOWLIST: &[&str] = &[
     "HOME",

@@ -4,7 +4,8 @@ use agentkit_hooks_runner::adapters::{is_agy_compact_command, try_codex_patch_fi
 use agentkit_hooks_runner::cli::run_cli;
 use agentkit_hooks_runner::inbox::session_folder_name;
 use agentkit_hooks_runner::runner::run_hooks;
-use agentkit_hooks_runner::shapes::{parse_json_unbounded, Agent};
+use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hooks_runner::shapes::Agent;
 use common::{recorded_payloads, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
