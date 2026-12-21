@@ -40,11 +40,19 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
     return None
 
 
+def _is_t3_launch(event: Any) -> bool:
+    return (
+        isinstance(event, Mapping)
+        and isinstance(launch := event.get("launch"), str)
+        and launch in T3_MAIN_LAUNCHES
+    )
+
+
 def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     """Return `(target, invalid)` for one hook event payload."""
     if not isinstance(event, Mapping):
         return None, False
-    if event.get("launch") in T3_MAIN_LAUNCHES:
+    if _is_t3_launch(event):
         inbox_target = event.get("inbox_target")
         if isinstance(inbox_target, str) and inbox_target.strip().startswith(
             T3_TOKEN_PREFIX
@@ -83,10 +91,7 @@ def resolve_hook_batch_target(
     fallback_target: SessionTarget | None = None,
 ) -> SessionTarget | None:
     """Resolve the single authoritative session target from a hook event batch."""
-    t3_mode = any(
-        isinstance(ev, Mapping) and ev.get("launch") in T3_MAIN_LAUNCHES
-        for ev in events
-    )
+    t3_mode = any(_is_t3_launch(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
@@ -97,6 +102,8 @@ def resolve_hook_batch_target(
         (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
     ):
         if candidate is None or (t3_mode and candidate.kind != "t3"):
+            continue
+        if candidate.kind == "file" and candidate.check() != "live":
             continue
         return candidate
     return None
