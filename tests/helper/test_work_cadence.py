@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -252,12 +253,12 @@ def test_t3_waits_for_voice_and_delivers_only_finalized_text(
         }
     ]
 
-    def show(thread_id: str, **kw: Any) -> dict[str, Any]:
-        assert thread_id == "thread" and kw["view"] == "trace"
-        assert kw["page_limit"] > 0
-        return {"hasMore": False, "items": items[kw["after_position"] + 1 :]}
+    def show(thread_id: str, **kw: Any) -> Iterator[dict[str, Any]]:
+        assert thread_id == "thread" and kw.get("view", "trace") == "trace"
+        assert kw["page_size"] > 0
+        yield {"hasMore": False, "items": items[kw["after_position"] + 1 :]}
 
-    monkeypatch.setattr(_session_stream_t3, "_run_t3_show_json", show)
+    monkeypatch.setattr(_session_stream_t3, "iter_t3_pages", show)
 
     def prompt(ctx: Any) -> str:
         assert ctx.cursor is not None

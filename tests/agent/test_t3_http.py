@@ -12,7 +12,14 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import SessionViewError, T3SessionTarget, read_session_view
+from agentkit._source_hash import parse_source_locator
+from agentkit.agent import (
+    SessionViewError,
+    T3SessionCursor,
+    T3SessionTarget,
+    read_session_view,
+    resolve_session_source_excerpt,
+)
 from agentkit.agent._proc import ProcOutcome
 
 
@@ -34,6 +41,7 @@ def _serve_session_view(
     items: list[dict[str, Any]],
     valid_tokens: set[str],
     redirect_to: str | None = None,
+    final_error: str | None = None,
 ) -> Generator[tuple[str, list[dict[str, Any]]]]:
     seen: list[dict[str, Any]] = []
 
@@ -83,7 +91,13 @@ def _serve_session_view(
             else:
                 page, has_more = list(items), False
             self._send_json(
-                200, {"thread": {"threadId": tid}, "items": page, "hasMore": has_more}
+                200,
+                {
+                    "thread": {"threadId": tid},
+                    "items": page,
+                    "hasMore": has_more,
+                    "error": None if has_more else final_error,
+                },
             )
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -160,7 +174,7 @@ def test_t3_http_caches_token_refreshes_on_401_and_handles_bounded_reads(
         assert any(r["query"].get("messages") == ["2"] for r in seen)
 
 
-def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback_or_all(
+def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -211,8 +225,81 @@ def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback_or_all(
             read_session_view(
                 thread_id="thr-redir", base_dir=redir_base, view="trace", limit=2
             )
-        all_res = read_session_view(
-            thread_id="thr-fb", base_dir=redir_base, view="trace", all_items=True
+        with pytest.raises(SessionViewError, match="t3 HTTP 302"):
+            read_session_view(
+                thread_id="thr-fb", base_dir=redir_base, view="trace", all_items=True
+            )
+        assert len(cli_calls) == 2
+
+
+def test_long_t3_reads_use_bounded_http_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    token = json.dumps({"token": "test", "expiresAt": "2099-01-01T00:00:00Z"})
+    monkeypatch.setattr(
+        "agentkit.agent._t3_http.run_process",
+        lambda *a, **kw: ProcOutcome(0, token.encode(), b"", False, False),
+    )
+    monkeypatch.setattr(
+        "agentkit.agent._view.run_process",
+        lambda *a, **kw: pytest.fail("unexpected t3 thread show"),
+    )
+    items = [_make_item(i * 2, str(i)) for i in range(205)]
+    target = T3SessionTarget(thread_id="long", base_dir=str(tmp_path))
+    with _serve_session_view(
+        items=items, valid_tokens={"test"}, final_error="run failed"
+    ) as (origin, seen):
+        _write_runtime(tmp_path, origin)
+
+        def pages() -> list[tuple[int, int]]:
+            queries = [entry["query"] for entry in seen]
+            seen.clear()
+            return [(int(q["afterPosition"][0]), int(q["limit"][0])) for q in queries]
+
+        full = target.read()
+        assert [e.seq for e in full.events] == list(range(1, 410, 2))
+        assert pages() == [(-1, 100), (198, 100), (398, 100)]
+        excerpt = resolve_session_source_excerpt(
+            parse_source_locator("t3:long#pos:0-104#sha:000000000000"),
+            base_dir=tmp_path,
         )
-        assert [ev.text for ev in all_res.events] == ["cli"]
-        assert len(cli_calls) == 3
+        assert excerpt.found
+        assert pages() == [(-1, 100)]
+        assert target.unread_work(T3SessionCursor(position=200))
+        assert pages() == [(200, 100), (400, 100)]
+        tail = target.read_tail(max_items=120)
+        assert [e.text for e in tail.events] == [str(i) for i in range(85, 205)]
+        assert pages() == [(-1, 100), (198, 100), (398, 100)]
+        partial = target.read_tail(max_items=120, work_limit=1)
+        assert partial.has_more and partial.end_seq == 1
+        assert pages() == [(-1, 100)]
+        view = read_session_view(
+            thread_id="long", base_dir=tmp_path, view="trace", limit=101
+        )
+        assert view.error == "run failed"
+        assert [e.text for e in view.events] == [str(i) for i in range(104, 205)]
+        assert pages() == [(-1, 100), (198, 100), (398, 100)]
+
+        items[-1]["parentItemId"] = "parent"
+        messages = read_session_view(
+            thread_id="long", base_dir=tmp_path, view="messages", limit=2
+        )
+        assert [e.text for e in messages.events] == ["202", "203"]
+        assert pages() == [(-1, 100), (198, 100), (398, 100)]
+
+        items[100]["finalized"] = False
+        pending = target.read_tail(max_items=120)
+        assert pending.has_pending and pending.end_seq == 199
+        assert pages() == [(-1, 100), (198, 100)]
+        cursor = T3SessionCursor(position=198)
+        assert target.unread_work(cursor) == 0
+        assert target.read(cursor=cursor).has_pending
+        assert pages() == [(198, 100), (198, 100)]
+        items[100]["finalized"] = True
+        assert target.unread_work(cursor)
+        assert pages() == [(198, 100), (398, 100)]
+        items[101]["position"] = items[100]["position"]
+        with pytest.raises(SessionViewError, match="non-advancing"):
+            read_session_view(thread_id="long", base_dir=tmp_path)
+        assert pages() == [(-1, 100), (198, 100)]

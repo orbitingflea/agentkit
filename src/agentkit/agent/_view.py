@@ -6,14 +6,15 @@ import errno
 import math
 import os
 import stat
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
 from agentkit.agent._proc import ProcError, run_process
-from agentkit.agent._t3_http import HTTP_MAX_PAGE_LIMIT, fetch_t3_session_view_http
+from agentkit.agent._t3_http import HTTP_MAX_PAGE_LIMIT, open_t3_http_reader
 from agentkit.agent._view_archive import (
     ArchiveConfig,
     ArchiveMatch,
@@ -31,7 +32,8 @@ from agentkit.agent._view_snapshot import (
     extract_t3_metadata,
     parse_t3_item,
     parse_t3_json,
-    project_t3_payload,
+    project_t3_items,
+    t3_position,
 )
 from agentkit.agent._view_text import compact_text
 from agentkit.agent._view_types import (
@@ -95,19 +97,19 @@ def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
     return _ArchiveKeys("mapped", tuple(sorted(sessions)))
 
 
-def _run_t3_show_json(
+def iter_t3_pages(
     thread_id: str,
     *,
     base_dir: str | None,
     environment_id: str | None = None,
     view: SessionViewKind = "trace",
-    limit: int | None = None,
-    all_items: bool = False,
     after_position: int | None = None,
-    page_limit: int | None = None,
+    limit: int | None = None,
+    page_size: int | None = None,
     item_id: str | None = None,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
-) -> Mapping[str, Any]:
+) -> Iterator[Mapping[str, Any]]:
+    """Limit latest reads by item count and forward reads by position span."""
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -118,60 +120,95 @@ def _run_t3_show_json(
             f"timeout_seconds must be a finite number > 0: {timeout_seconds!r}"
         )
 
-    params: dict[str, str] = {"threadId": thread_id, "view": view}
-    use_http = True
-    cmd = ["t3", "thread", "show"]
-    if base_dir is not None:
-        cmd.extend(["--base-dir", base_dir])
-    if environment_id is not None:
-        cmd.extend(["--environment", environment_id])
-        params["environmentId"] = environment_id
-    cmd.extend(["--view", view])
     if item_id is not None:
-        clean_id = _check_clean_str(item_id, "item_id")
-        cmd.extend(["--item-id", clean_id])
-        params["itemId"] = clean_id
-    elif after_position is not None:
-        if (
-            isinstance(after_position, bool)
-            or not isinstance(after_position, int)
-            or after_position < -1
-        ):
-            raise ConfigError(
-                f"after_position must be an int >= -1: {after_position!r}"
-            )
-        cmd.extend(["--after-position", str(after_position)])
-        if page_limit is not None:
-            clean_lim = check_positive_int(page_limit, "page_limit")
-            cmd.extend(["--limit", str(clean_lim)])
-            if clean_lim <= HTTP_MAX_PAGE_LIMIT:
+        item_id = _check_clean_str(item_id, "item_id")
+    if after_position is not None and (
+        isinstance(after_position, bool)
+        or not isinstance(after_position, int)
+        or after_position < -1
+    ):
+        raise ConfigError(f"after_position must be an int >= -1: {after_position!r}")
+
+    http = open_t3_http_reader(
+        base_dir=base_dir, view=view, timeout_seconds=timeout_seconds
+    )
+    if http is not None:
+        page_size = min(page_size or HTTP_MAX_PAGE_LIMIT, HTTP_MAX_PAGE_LIMIT)
+        if after_position is None and limit is not None and limit > HTTP_MAX_PAGE_LIMIT:
+            after_position, limit = -1, None
+
+    end_position = (
+        after_position + limit
+        if after_position is not None and limit is not None
+        else None
+    )
+    while True:
+        count = limit
+        if after_position is not None and page_size is not None:
+            count = page_size if limit is None else min(limit, page_size)
+        if http is not None:
+            params = {"threadId": thread_id, "view": view}
+            if environment_id is not None:
+                params["environmentId"] = environment_id
+            if item_id is not None:
+                params["itemId"] = item_id
+            elif after_position is not None:
                 params["afterPosition"] = str(after_position)
-                params["limit"] = str(clean_lim)
-            else:
-                use_http = False
+                params["limit"] = str(count)
+            elif count is not None:
+                params["messages"] = str(count)
+            payload = http(params)
         else:
-            use_http = False
-    elif limit is not None:
-        cmd.extend(["--messages", str(limit)])
-        if 0 <= limit <= HTTP_MAX_PAGE_LIMIT:
-            params["messages"] = str(limit)
-        else:
-            use_http = False
-    elif all_items:
-        cmd.append("--all")
-        use_http = False
-    cmd.extend(["--json", "--", thread_id])
+            cmd = ["t3", "thread", "show"]
+            if base_dir is not None:
+                cmd.extend(["--base-dir", base_dir])
+            if environment_id is not None:
+                cmd.extend(["--environment", environment_id])
+            cmd.extend(["--view", view])
+            if item_id is not None:
+                cmd.extend(["--item-id", item_id])
+            elif after_position == -1 and count is None:
+                cmd.append("--all")
+            elif after_position is not None:
+                cmd.extend(["--after-position", str(after_position)])
+                if count is not None:
+                    cmd.extend(["--limit", str(count)])
+            elif count is not None:
+                cmd.extend(["--messages", str(count)])
+            cmd.extend(["--json", "--", thread_id])
+            payload = _run_t3_cli(cmd, view, timeout_seconds)
 
-    if use_http:
-        payload = fetch_t3_session_view_http(
-            params,
-            base_dir=base_dir,
-            view=view,
-            timeout_seconds=timeout_seconds,
-        )
-        if payload is not None:
-            return _check_t3_thread_id(payload, thread_id)
+        _check_t3_thread_id(payload, thread_id)
+        if after_position is None or page_size is None:
+            yield payload
+            return
+        more = payload.get("hasMore")
+        if not isinstance(more, bool):
+            raise SessionViewError("t3 response missing required boolean 'hasMore'")
+        items = payload["items"]
+        if more and not items:
+            raise SessionViewError(
+                "t3 paginated stream reported hasMore with empty items"
+            )
+        for item in items:
+            position = t3_position(item)
+            if position <= after_position:
+                raise SessionViewError(
+                    "t3 paginated stream returned non-advancing position"
+                )
+            after_position = position
+        yield payload
+        if not more:
+            return
+        if end_position is not None:
+            if after_position >= end_position:
+                return
+            limit = end_position - after_position
 
+
+def _run_t3_cli(
+    cmd: list[str], view: SessionViewKind, timeout_seconds: float
+) -> Mapping[str, Any]:
     try:
         outcome = run_process(
             cmd,
@@ -195,12 +232,10 @@ def _run_t3_show_json(
             )
         raise _T3UnavailableError(f"t3 exited {outcome.returncode}")
 
-    return _check_t3_thread_id(parse_t3_json(stdout, view_label=view), thread_id)
+    return parse_t3_json(stdout, view_label=view)
 
 
-def _check_t3_thread_id(
-    payload: Mapping[str, Any], thread_id: str
-) -> Mapping[str, Any]:
+def _check_t3_thread_id(payload: Mapping[str, Any], thread_id: str) -> None:
     thread = payload.get("thread")
     if isinstance(thread, Mapping):
         returned = thread.get("threadId")
@@ -212,7 +247,6 @@ def _check_t3_thread_id(
             raise SessionViewError(
                 f"t3 returned mismatched threadId: {returned.strip()!r}"
             )
-    return payload
 
 
 def _read_t3_session_view(
@@ -231,18 +265,24 @@ def _read_t3_session_view(
         else None
     )
     local_messages = view == "messages" and clean_env is None
-    payload = _run_t3_show_json(
+    latest = None if local_messages else limit
+    pages = iter_t3_pages(
         thread_id,
         base_dir=base_dir,
         environment_id=clean_env,
         view=view,
-        limit=None if local_messages else limit,
-        all_items=all_items,
+        limit=latest,
+        after_position=-1 if all_items and latest is None else None,
         timeout_seconds=timeout_seconds,
     )
-    raw_items = payload["items"]
+    payload = next(pages)
+    raw_items = deque(payload["items"], maxlen=latest)
+    for payload in pages:
+        raw_items.extend(payload["items"])
     if local_messages:
-        session_view, metadata = project_t3_payload(payload, view=view, limit=limit)
+        session_view, metadata = project_t3_items(
+            payload, raw_items, view=view, limit=limit
+        )
     else:
         thread, error, provider = extract_t3_envelope(payload)
         metadata = extract_t3_metadata(payload, thread) if clean_env is None else {}
