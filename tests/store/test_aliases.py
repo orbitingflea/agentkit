@@ -39,8 +39,9 @@ def test_validate_alias_and_artifact_payload_rules() -> None:
         "content_type": "text/plain",
         "created_at": "2026-12-21T00:00:00Z",
     }
+    assert Artifact.from_dict(payload).aliases == ()
     with pytest.raises(StoreError, match="invalid artifact metadata"):
-        Artifact.from_dict(payload)
+        Artifact.from_dict({**payload, "aliases": "not-a-list"})
 
 
 def test_foreign_keys_enforced_and_cascade_delete(tmp_path: Path) -> None:
@@ -115,6 +116,8 @@ def test_alias_crud_ownership_conflicts_and_rollback(
         store.bind_aliases("f" * 32, "alice", ("t3:missing",))
     with pytest.raises(StoreValidationError):
         store.bind_aliases(first.artifact_id, "alice", ())
+    with pytest.raises(StoreValidationError, match="too many aliases"):
+        store.bind_aliases(first.artifact_id, "alice", ("t3:t1",) * 129)
 
     def fail_aliases(*_args: object, **_kwargs: object) -> None:
         raise sqlite3.OperationalError("simulated insert failure")

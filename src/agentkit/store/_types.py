@@ -50,12 +50,11 @@ def validate_alias(raw: str) -> str:
 
 def normalize_aliases(aliases: Sequence[str]) -> tuple[str, ...]:
     """Validate, deduplicate, and canonically sort a sequence of external aliases."""
-    normalized = tuple(sorted({validate_alias(alias) for alias in aliases}))
-    if len(normalized) > _MAX_ALIASES_PER_CALL:
+    if len(aliases) > _MAX_ALIASES_PER_CALL:
         raise StoreValidationError(
             f"too many aliases: maximum is {_MAX_ALIASES_PER_CALL}"
         )
-    return normalized
+    return tuple(sorted({validate_alias(alias) for alias in aliases}))
 
 
 class StoreHttpError(StoreError):
@@ -99,7 +98,7 @@ class Artifact:
         sha256 = data.get("sha256")
         content_type = data.get("content_type")
         created_at = data.get("created_at")
-        raw_aliases = data.get("aliases")
+        raw_aliases = data.get("aliases", [])
         if (
             not isinstance(artifact_id, str)
             or not isinstance(owner, str)
