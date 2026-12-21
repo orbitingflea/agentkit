@@ -14,7 +14,6 @@ from agentkit.agent import (
 )
 from agentkit.store._client import StoreClient
 from agentkit.store._private_files import private_file_lock, write_private_json
-from agentkit.store._tokens import load_client_config
 from agentkit.store._transcript import JSONL_TRANSCRIPT_CONTENT_TYPE
 from agentkit.store._types import StoreError, StoreHttpError
 
@@ -61,16 +60,14 @@ def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
     """Publish changed native sessions, keeping the newest local copy per ID."""
     state_path = config.with_name(f"{config.name}.native.json")
     with private_file_lock(state_path):
-        cfg = load_client_config(config)
-        client = StoreClient(cfg.url, cfg.token)
-        previous = _load_state(state_path)
+        client = StoreClient.from_config(config)
+        state = _load_state(state_path)
         candidates, errors = _latest_files(roots)
-        updated = previous.copy()
         uploaded = unchanged = protected = 0
         for alias, (mtime, size, path) in candidates.items():
-            key = f"{cfg.url} {alias}"
+            key = f"{client.url} {alias}"
             stamp = [mtime, size]
-            if previous.get(key, []) >= stamp:
+            if state.get(key, []) >= stamp:
                 unchanged += 1
                 continue
             try:
@@ -92,9 +89,9 @@ def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
                     continue
             else:
                 uploaded += 1
-            updated[key] = stamp
-        if updated != previous:
-            write_private_json(state_path, updated)
+            state[key] = stamp
+        if uploaded or protected:
+            write_private_json(state_path, state)
         if errors:
             raise StoreError(f"{len(errors)} uploads failed, first: {errors[0]}")
         return {"uploaded": uploaded, "unchanged": unchanged, "protected": protected}

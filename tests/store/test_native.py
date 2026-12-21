@@ -96,7 +96,8 @@ def test_incremental_native_upload(
     assert original.content_type == JSONL_TRANSCRIPT_CONTENT_TYPE
     assert reader.download_bytes_by_alias(f"codex:{_SESSION}") == codex.read_bytes()
     assert reader.download_bytes_by_alias(f"antigravity:{_SESSION}") == agy.read_bytes()
-    assert _sync(tmp_path, "--root", ".claude/projects/example")["unchanged"] == 1
+    _write(tmp_path / ".work/projects/demo/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl")
+    assert _sync(tmp_path, "--root", ".work/projects/demo")["uploaded"] == 1
     assert _sync(tmp_path)["unchanged"] == 3
     claude.write_bytes(_MESSAGE + _MESSAGE.replace(b"hi", b"again"))
     assert _sync(tmp_path) == {"uploaded": 1, "unchanged": 2, "protected": 0}
