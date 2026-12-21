@@ -39,21 +39,13 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
     return None
 
 
-def resolve_hook_session_target(
-    payload: Mapping[str, Any],
-    *,
-    fallback_target: SessionTarget | None = None,
-) -> SessionTarget | None:
-    """Resolve the single authoritative session target from a hook event payload."""
+def _parse_hook_event_target(payload: Mapping[str, Any]) -> SessionTarget | None:
     if payload.get("launch") in T3_MAIN_LAUNCHES:
         inbox_target = payload.get("inbox_target")
         if isinstance(inbox_target, str) and inbox_target.strip().startswith(
             T3_TOKEN_PREFIX
         ):
-            try:
-                scope = resolve_subscription_scope(inbox_target.strip())
-            except ConfigError:
-                return None
+            scope = resolve_subscription_scope(inbox_target.strip())
             if scope.kind == "t3" and scope.thread_id:
                 return T3SessionTarget(
                     thread_id=scope.thread_id, base_dir=scope.base_dir
@@ -64,14 +56,46 @@ def resolve_hook_session_target(
         return None
     raw_transcript = payload.get("transcript_path")
     if isinstance(raw_transcript, str) and raw_transcript.strip():
-        try:
-            target = FileSessionTarget.from_input(raw_transcript.strip())
-        except ConfigError:
-            target = None
-        if target is not None and target.check() == "live":
-            return target
-    if fallback_target is not None and fallback_target.check() == "live":
+        return FileSessionTarget.from_input(raw_transcript.strip())
+    return None
+
+
+def resolve_hook_session_target(
+    payload: Mapping[str, Any],
+    *,
+    fallback_target: SessionTarget | None = None,
+) -> SessionTarget | None:
+    """Resolve the single authoritative session target from a hook event payload."""
+    return resolve_hook_batch_target((payload,), fallback_target=fallback_target)
+
+
+def resolve_hook_batch_target(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    fallback_target: SessionTarget | None = None,
+) -> SessionTarget | None:
+    """Resolve the single authoritative session target across a batch of hook events."""
+    if not events:
         return fallback_target
+    t3_only = False
+    for idx, ev in enumerate(reversed(events)):
+        is_t3 = ev.get("launch") in T3_MAIN_LAUNCHES
+        if is_t3:
+            t3_only = True
+        elif t3_only:
+            continue
+        try:
+            target = _parse_hook_event_target(ev)
+        except ConfigError:
+            return None
+        if target is not None:
+            return target
+        if (
+            idx == 0
+            and fallback_target is not None
+            and (not t3_only or fallback_target.kind == "t3")
+        ):
+            return fallback_target
     return None
 
 

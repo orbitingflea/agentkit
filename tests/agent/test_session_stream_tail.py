@@ -21,6 +21,8 @@ from agentkit.agent import (
     SessionViewError,
     T3SessionCursor,
     T3SessionTarget,
+    resolve_hook_batch_target,
+    resolve_hook_session_target,
 )
 from agentkit.agent import _session_stream_file as stream_file
 from agentkit.agent._proc import ProcOutcome
@@ -49,6 +51,89 @@ def test_shared_stream_tail_constants_single_source() -> None:
     assert helper_transcript.TAIL_MAX_BYTES == DEFAULT_TAIL_MAX_BYTES
     assert helper_transcript.TAIL_MAX_LINES == DEFAULT_TAIL_MAX_ITEMS
     assert helper_transcript.DEFAULT_MAX_LINE_BYTES == DEFAULT_MAX_LINE_BYTES
+
+
+def test_resolve_hook_batch_target_pure_and_t3_authoritative(tmp_path: Path) -> None:
+    unborn = tmp_path / "unborn.jsonl"
+    rotated = tmp_path / "rotated.jsonl"
+    file_target = FileSessionTarget.from_input(unborn)
+    rotated_target = FileSessionTarget.from_input(rotated)
+    t3_target = T3SessionTarget(thread_id="thr-7")
+
+    assert (
+        resolve_hook_session_target(
+            {"launch": "interactive-cli", "transcript_path": str(unborn)}
+        )
+        == file_target
+    )
+    assert (
+        resolve_hook_session_target(
+            {"launch": "t3-thread"}, fallback_target=file_target
+        )
+        is None
+    )
+    assert (
+        resolve_hook_session_target({"launch": "t3-thread"}, fallback_target=t3_target)
+        == t3_target
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "interactive-cli", "transcript_path": str(unborn)},
+                {"launch": "t3-thread"},
+            ],
+            fallback_target=rotated_target,
+        )
+        is None
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "t3-thread", "t3_thread_id": "thr-7"},
+                {"launch": "t3-thread"},
+            ]
+        )
+        == t3_target
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "interactive-cli", "transcript_path": str(unborn)},
+                {"launch": "interactive-cli"},
+            ]
+        )
+        == file_target
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "interactive-cli", "transcript_path": str(unborn)},
+                {"launch": "interactive-cli"},
+            ],
+            fallback_target=rotated_target,
+        )
+        == rotated_target
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "interactive-cli", "transcript_path": str(unborn)},
+                {"launch": "interactive-cli", "transcript_path": "bad\x00path"},
+            ],
+            fallback_target=rotated_target,
+        )
+        is None
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "t3-thread", "t3_thread_id": "thr-7"},
+                {"launch": "t3-thread", "inbox_target": "agentkit:t3:v1:corrupt"},
+            ],
+            fallback_target=t3_target,
+        )
+        is None
+    )
 
 
 def test_file_read_tail_incremental_pending_reanchor_and_work_limit(
