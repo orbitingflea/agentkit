@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import io
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -335,21 +336,29 @@ def test_git_worktree_main_root_resolves_linked_worktree(tmp_path: Path) -> None
 @dataclass(frozen=True)
 class _Guard:
     paths: dict[str, str]
-    host_paths: HostPaths
+    host_config: Path
+    binary: Path
 
     def check(
         self, tool_class: str, *, cwd: str = "work", **fields: Any
     ) -> dict[str, Any] | None:
-        return _any(
-            self.host_paths,
-            "PreTool",
-            "codex-1",
-            agent="codex",
-            cwd=self.paths[cwd],
-            prompt=f"{ORGANIZER_PROMPT_PREFIX} ...",
-            tool_class=tool_class,
+        payload = {
+            "event": "PreTool",
+            "session_id": "codex-1",
+            "agent": "codex",
+            "cwd": self.paths[cwd],
+            "prompt": f"{ORGANIZER_PROMPT_PREFIX} ...",
+            "tool_class": tool_class,
             **fields,
+        }
+        res = subprocess.run(
+            [str(self.binary), "--host-config", str(self.host_config)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
         )
+        return json.loads(res.stdout) if res.stdout.strip() else None
 
     def run(self, cwd: str, command: str) -> dict[str, Any] | None:
         return self.check("shell", cwd=cwd, command=command.format(**self.paths))
@@ -364,9 +373,13 @@ def guard(tmp_path: Path) -> _Guard:
     init_v3_pool(local, Pool.LOCAL)
     work.mkdir(parents=True)
     (work / "link_items").symlink_to(synced / "v3" / "items")
-    host_paths = HostPaths(
-        layout=StoreLayout(synced=synced, local=local), state_dir=tmp_path / "state"
+    host_config = tmp_path / "host.toml"
+    host_config.write_text(
+        f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\n', encoding="utf-8"
     )
+    built = _REPO_ROOT / "hooks-rs/target/release/agentkit-memory-write-guard"
+    binary = built if built.is_file() else shutil.which("agentkit-memory-write-guard")
+    assert binary is not None
     paths = {
         "tmp": tmp_path,
         "synced": synced,
@@ -377,7 +390,7 @@ def guard(tmp_path: Path) -> _Guard:
         "s2": synced / "v3" / "items" / f"{S2}.md",
         "l1": local / "v3" / "items" / f"{L1}.md",
     }
-    return _Guard({k: str(v) for k, v in paths.items()}, host_paths)
+    return _Guard({k: str(v) for k, v in paths.items()}, host_config, Path(binary))
 
 
 @pytest.mark.parametrize(
@@ -511,5 +524,5 @@ def test_agentkit_rule_files_and_shared_skill() -> None:
     guard = rule("agentkit-memory-write-guard.json")
     assert guard["events"] == ["PreTool"]
     assert guard["toolClasses"] == ["edit", "shell"]
-    assert guard["command"] == ["agentkit", "memory", "hook", "agentkit"]
+    assert guard["command"] == ["agentkit-memory-write-guard"]
     assert "automated" not in guard

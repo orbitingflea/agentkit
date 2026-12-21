@@ -1,6 +1,6 @@
 {
   "events": ["PreTool"],
   "toolClasses": ["edit", "shell"],
-  "command": ["agentkit", "memory", "hook", "agentkit"],
+  "command": ["agentkit-memory-write-guard"],
   "timeoutSeconds": 5
 }
