@@ -25,6 +25,7 @@ from agentkit.store._tokens import (
     write_client_config,
 )
 from agentkit.store._transcript import fetch_transcript_view
+from agentkit.store._transcript_sync import sync_transcripts
 from agentkit.store._types import Artifact, StoreError
 
 
@@ -122,6 +123,16 @@ def _build_parser() -> argparse.ArgumentParser:
     view_cmd.add_argument("--max-chars", type=int, default=None)
     view_cmd.add_argument("--json", action="store_true", dest="as_json")
     view_cmd.add_argument("--config", type=Path, default=None)
+
+    sync_tr_cmd = sub.add_parser(
+        "sync-transcripts",
+        help="Incrementally upload local T3 thread transcripts.",
+    )
+    sync_tr_cmd.add_argument("--config", type=Path, default=None)
+    sync_tr_cmd.add_argument("--state", type=Path, default=None)
+    sync_tr_cmd.add_argument("--t3-base-dir", type=Path, default=None)
+    sync_tr_cmd.add_argument("--max-uploads", type=int, default=None)
+    sync_tr_cmd.add_argument("--json", action="store_true", dest="as_json")
 
     return parser
 
@@ -272,6 +283,26 @@ def _cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_transcripts(args: argparse.Namespace) -> int:
+    client = StoreClient.from_config(args.config)
+    result = sync_transcripts(
+        client,
+        t3_base_dir=args.t3_base_dir,
+        state_path=args.state,
+        max_uploads=args.max_uploads,
+    )
+    if args.as_json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        print(
+            f"uploaded={result.uploaded} skipped={result.skipped} "
+            f"failed={result.failed}"
+        )
+    for err in result.errors:
+        print(f"agentkit store: {err}", file=sys.stderr)
+    return 0 if result.failed == 0 else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for `agentkit store`."""
     parser = _build_parser()
@@ -293,6 +324,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_alias(args)
         if args.command == "view":
             return _cmd_view(args)
+        if args.command == "sync-transcripts":
+            return _cmd_sync_transcripts(args)
     except (StoreError, AgentKitAgentError, OSError) as exc:
         print(f"agentkit store: {exc}", file=sys.stderr)
         return 1
