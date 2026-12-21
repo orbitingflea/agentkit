@@ -224,6 +224,20 @@ fn growth_satisfied(growth: i128, min_growth: Option<&toml::Value>) -> Option<bo
     }
 }
 
+fn require_array<'a>(
+    tbl: &'a toml::Table,
+    key: &str,
+) -> std::io::Result<Option<&'a [toml::Value]>> {
+    match tbl.get(key) {
+        None => Ok(None),
+        Some(toml::Value::Array(arr)) => Ok(Some(arr)),
+        Some(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid {key} in helper config: expected array"),
+        )),
+    }
+}
+
 pub fn due(
     helper_cfg: &toml::Table,
     ev: &Map<String, Value>,
@@ -234,11 +248,10 @@ pub fn due(
     let Some(launch) = ev.get("launch").and_then(Value::as_str) else {
         return Ok(false);
     };
-    let launches_ok = helper_cfg
-        .get("launches")
-        .and_then(toml::Value::as_array)
-        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(launch)));
-    if !launches_ok {
+    let Some(launches) = require_array(helper_cfg, "launches")? else {
+        return Ok(false);
+    };
+    if !launches.iter().any(|v| v.as_str() == Some(launch)) {
         return Ok(false);
     }
 
@@ -248,18 +261,20 @@ pub fn due(
     let elapsed = now - state.ran_at;
     let growth = i128::from(transcript_size) - state.size_bytes;
 
-    let Some(when_arr) = helper_cfg.get("when").and_then(toml::Value::as_array) else {
+    let Some(when_arr) = require_array(helper_cfg, "when")? else {
         return Ok(false);
     };
     for rule_val in when_arr {
         let Some(rule) = rule_val.as_table() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid rule in helper when config: expected table",
+            ));
+        };
+        let Some(events) = require_array(rule, "events")? else {
             continue;
         };
-        let event_matches = rule
-            .get("events")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(ev_name)));
-        if !event_matches {
+        if !events.iter().any(|v| v.as_str() == Some(ev_name)) {
             continue;
         }
         let every_s = toml_as_f64(rule.get("every_s")).ok_or_else(|| {
@@ -330,6 +345,10 @@ mod tests {
 when = [{ events = ["Stop"], every_s = "300" }]"#,
             r#"launches = ["t3-thread"]
 when = [{ events = ["Stop"], growth_bytes = "400000" }]"#,
+            r#"launches = "t3-thread"
+when = [{ events = ["Stop"] }]"#,
+            r#"launches = ["t3-thread"]
+when = [{ events = "Stop" }]"#,
         ] {
             let cfg: toml::Table = toml::from_str(bad).unwrap();
             let err = due(&cfg, &ev, &st, 1000, 200.0).unwrap_err();
