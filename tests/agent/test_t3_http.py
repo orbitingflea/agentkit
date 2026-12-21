@@ -292,6 +292,13 @@ def test_long_t3_reads_use_bounded_http_pages(
         pending = target.read_tail(max_items=120)
         assert pending.has_pending and pending.end_seq == 199
         assert pages() == [(-1, 100), (198, 100)]
+        cursor = T3SessionCursor(position=198)
+        assert target.unread_work(cursor) == 0
+        assert target.read(cursor=cursor).has_pending
+        assert pages() == [(198, 100), (198, 100)]
+        items[100]["finalized"] = True
+        assert target.unread_work(cursor)
+        assert pages() == [(198, 100), (398, 100)]
         items[101]["position"] = items[100]["position"]
         with pytest.raises(SessionViewError, match="non-advancing"):
             read_session_view(thread_id="long", base_dir=tmp_path)

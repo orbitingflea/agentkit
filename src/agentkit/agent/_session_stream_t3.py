@@ -36,26 +36,6 @@ from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
 
 
-def _show_t3_items(
-    thread_id: str,
-    *,
-    base_dir: str | None,
-    limit: int | None = None,
-    after_position: int | None = None,
-    item_id: str | None = None,
-    timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
-) -> list[object]:
-    pages = iter_t3_pages(
-        thread_id,
-        base_dir=base_dir,
-        limit=limit,
-        after_position=after_position,
-        item_id=item_id,
-        timeout_seconds=timeout_seconds,
-    )
-    return [item for page in pages for item in page["items"]]
-
-
 def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
     event = parse_t3_item(raw)
     assert isinstance(raw, Mapping)
@@ -66,24 +46,24 @@ def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
     return event, position, raw_finalized
 
 
-def _build_t3_batch(
+def _read_t3_batch(
     target: T3SessionTarget,
-    raw_items: Sequence[object],
     *,
+    after_position: int,
     cur_pos: int,
 ) -> SessionStreamBatch:
-    ordered = sorted(
-        (_parse_t3_stream_item(item) for item in raw_items),
-        key=lambda entry: entry[1],
+    pages = iter_t3_pages(
+        target.thread_id, base_dir=target.base_dir, after_position=after_position
     )
-
+    items = (item for page in pages for item in page["items"])
     through_seq = max(0, cur_pos + 1)
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
     has_pending = False
     last_finalized_pos = cur_pos
     unread_work = 0
-    for ev, pos, finalized in ordered:
+    for item in items:
+        ev, pos, finalized = _parse_t3_stream_item(item)
         if not finalized:
             has_pending = True
             break
@@ -150,11 +130,7 @@ class T3SessionTarget:
 
     def check(self) -> SessionTargetStatus:
         try:
-            _show_t3_items(
-                self.thread_id,
-                base_dir=self.base_dir,
-                limit=0,
-            )
+            next(iter_t3_pages(self.thread_id, base_dir=self.base_dir, limit=0))
             return "live"
         except (ConfigError, SessionViewError):
             return "unreadable"
@@ -163,13 +139,13 @@ class T3SessionTarget:
         if len(quiet_stamp) != 1:
             return False
         try:
-            items = _show_t3_items(
+            pages = iter_t3_pages(
                 self.thread_id,
                 base_dir=self.base_dir,
                 after_position=quiet_stamp[0],
                 limit=1,
             )
-            return len(items) == 0
+            return not next(pages)["items"]
         except (ConfigError, SessionViewError):
             return False
 
@@ -181,13 +157,8 @@ class T3SessionTarget:
             raise ConfigError("t3 session target requires a t3 cursor")
         if cursor.position < 0:
             return None
-        raw_items = _show_t3_items(
-            self.thread_id,
-            base_dir=self.base_dir,
-            after_position=cursor.position,
-        )
-        return _build_t3_batch(
-            self, raw_items, cur_pos=cursor.position
+        return _read_t3_batch(
+            self, after_position=cursor.position, cur_pos=cursor.position
         ).unread_work_tokens
 
     def read(
@@ -199,23 +170,10 @@ class T3SessionTarget:
             raise ConfigError("t3 session target requires a t3 cursor")
         cur_pos = cursor.position if cursor is not None else -1
         if cur_pos >= 0:
-            tail_batch = _build_t3_batch(
-                self,
-                _show_t3_items(
-                    self.thread_id,
-                    base_dir=self.base_dir,
-                    after_position=cur_pos,
-                ),
-                cur_pos=cur_pos,
-            )
+            tail_batch = _read_t3_batch(self, after_position=cur_pos, cur_pos=cur_pos)
             if not tail_batch.has_unread:
                 return tail_batch
-        raw_items = _show_t3_items(
-            self.thread_id,
-            base_dir=self.base_dir,
-            after_position=-1,
-        )
-        return _build_t3_batch(self, raw_items, cur_pos=cur_pos)
+        return _read_t3_batch(self, after_position=-1, cur_pos=cur_pos)
 
     def read_tail(
         self,
@@ -303,7 +261,7 @@ def _resolve_t3_source_excerpt(
     source_label = f"t3:{thread_id}"
 
     try:
-        raw_items = _show_t3_items(
+        pages = iter_t3_pages(
             thread_id,
             base_dir=resolved_base,
             item_id=item_id,
@@ -317,7 +275,7 @@ def _resolve_t3_source_excerpt(
             ),
             timeout_seconds=timeout_seconds,
         )
-        parsed = [_parse_t3_stream_item(raw) for raw in raw_items]
+        parsed = [_parse_t3_stream_item(raw) for page in pages for raw in page["items"]]
         if item_id is not None:
             matched = [entry for entry in parsed if entry[0].item_id == item_id]
         elif pos_start is not None and end is not None:
