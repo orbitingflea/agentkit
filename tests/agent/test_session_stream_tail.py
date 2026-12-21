@@ -134,6 +134,25 @@ def test_resolve_hook_batch_target_pure_and_t3_authoritative(tmp_path: Path) -> 
         )
         is None
     )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": "t3-thread"},
+                {"launch": "interactive-cli", "transcript_path": str(unborn)},
+            ],
+            fallback_target=rotated_target,
+        )
+        is None
+    )
+    assert (
+        resolve_hook_batch_target(
+            [
+                {"launch": ["malformed"], "transcript_path": str(unborn)},
+                {"launch": "interactive-cli"},
+            ]
+        )
+        == file_target
+    )
 
 
 def test_file_read_tail_incremental_pending_reanchor_and_work_limit(
