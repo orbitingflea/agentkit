@@ -356,6 +356,20 @@ def load_pool_redirect_targets(
     return out
 
 
+def _merge_channel_labels(s_ch: Channel | None, l_ch: Channel | None) -> str:
+    if s_ch is None:
+        return l_ch.label if l_ch is not None else ""
+    if l_ch is None:
+        return s_ch.label
+    if bool(s_ch.members) != bool(l_ch.members):
+        return s_ch.label if s_ch.members else l_ch.label
+    s_label = s_ch.label.strip()
+    l_label = l_ch.label.strip()
+    if s_label == l_label:
+        return s_label
+    return f"{s_label} | {l_label}"
+
+
 def _routing_needs_synced(layout: StoreLayout, target_pools: tuple[Pool, ...]) -> bool:
     return Pool.SYNCED in target_pools or (
         Pool.LOCAL in target_pools and layout.synced is not None
@@ -409,9 +423,7 @@ def _load_routing_unlocked(
     for slug in sorted(all_slugs):
         s_ch = loaded[Pool.SYNCED].channels.get(slug) if Pool.SYNCED in loaded else None
         l_ch = loaded[Pool.LOCAL].channels.get(slug) if Pool.LOCAL in loaded else None
-        label = (
-            s_ch.label if s_ch is not None else (l_ch.label if l_ch is not None else "")
-        )
+        label = _merge_channel_labels(s_ch, l_ch)
         scan: ChannelScan = (
             s_ch.scan
             if s_ch is not None
