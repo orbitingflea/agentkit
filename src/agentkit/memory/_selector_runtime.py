@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from agentkit.agent import (
+    ConfigError,
     FileSessionTarget,
     SessionTarget,
-    resolve_hook_session_target,
+    resolve_hook_batch_target,
 )
 from agentkit.memory import (
     AgentKitMemoryError,
@@ -173,27 +174,14 @@ def batch_fingerprint(
 
 
 def target_from_ctx(events: Sequence[Any], cursor: Any) -> SessionTarget | None:
+    fallback: SessionTarget | None = None
     cur_path = getattr(cursor, "path", None)
-    raw_fallback: Path | str | None = (
-        cur_path
-        if isinstance(cur_path, (Path, str)) and str(cur_path).strip()
-        else next(
-            (
-                tp.strip()
-                for ev in reversed(events[:-1])
-                if isinstance(ev, Mapping)
-                and isinstance(tp := ev.get("transcript_path"), str)
-                and tp.strip()
-            ),
-            None,
-        )
-    )
-    fallback = (
-        FileSessionTarget.from_input(raw_fallback) if raw_fallback is not None else None
-    )
-    if events and isinstance(events[-1], Mapping):
-        return resolve_hook_session_target(events[-1], fallback_target=fallback)
-    return fallback if fallback is not None and fallback.check() == "live" else None
+    if isinstance(cur_path, (Path, str)) and str(cur_path).strip():
+        try:
+            fallback = FileSessionTarget.from_input(cur_path)
+        except ConfigError:
+            fallback = None
+    return resolve_hook_batch_target(events, fallback_target=fallback)
 
 
 def load_catalog_entries(host_paths: HostPaths) -> tuple[CatalogEntry, ...]:

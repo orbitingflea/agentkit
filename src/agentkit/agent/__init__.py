@@ -26,6 +26,7 @@ from agentkit.agent._scrub import SecretScrubber
 from agentkit.agent._session_stream import (
     SessionTarget,
     parse_session_target,
+    resolve_hook_batch_target,
     resolve_hook_session_target,
     resolve_session_source_excerpt,
 )
@@ -181,6 +182,7 @@ __all__ = [
     "read_session_view",
     "read_subscriptions",
     "render_session_view",
+    "resolve_hook_batch_target",
     "resolve_hook_session_target",
     "resolve_max_input_tokens",
     "resolve_session_source_excerpt",
