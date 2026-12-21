@@ -55,7 +55,7 @@ def _read_t3_batch(
     pages = iter_t3_pages(
         target.thread_id, base_dir=target.base_dir, after_position=after_position
     )
-    items = (item for page in pages for item in page["items"])
+    items = (item for page in pages for item in sorted(page["items"], key=t3_position))
     through_seq = max(0, cur_pos + 1)
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
