@@ -152,6 +152,23 @@ def test_sync_t3_transcripts_incremental_and_token_rotation(
         assert summary == {"errors": [], "failed": 0, "skipped": 0, "uploaded": 1}
         assert bob.resolve_alias("t3:thr-1").artifact_id == t3_art.artifact_id
         assert _texts(bob, "t3:thr-1") == ["from-t3", "t3-v2"]
+
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET updated_at=?",
+            ("2026-12-21T02:00:00Z",),
+        )
+        conn.commit()
+        conn.close()
+        t3_file.write_text(
+            json.dumps({"thread": {"threadId": "thr-1"}, "items": []}),
+            encoding="utf-8",
+        )
+        r3 = sync_transcripts(
+            StoreClient(url, rotated_tok), t3_base_dir=t3_dir, state_path=state_path
+        )
+        assert (r3.uploaded, r3.skipped, r3.failed) == (0, 1, 0)
+        assert _texts(bob, "t3:thr-1") == ["from-t3", "t3-v2"]
     finally:
         srv.shutdown()
         srv.server_close()

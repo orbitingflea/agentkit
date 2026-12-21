@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,9 @@ def _discover_t3_threads(t3_base_dir: Path) -> list[tuple[str, str, tuple[str, .
     db_path = t3_base_dir / "userdata" / "statev2.sqlite"
     if not db_path.is_file():
         raise StoreError(f"T3 database not found under {t3_base_dir}")
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+    conn = sqlite3.connect(
+        f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
+    )
     conn.row_factory = sqlite3.Row
     try:
         tables = {
@@ -108,7 +111,8 @@ def _discover_t3_threads(t3_base_dir: Path) -> list[tuple[str, str, tuple[str, .
                 grouped.setdefault(item[key_col], {}).setdefault(table_name, []).append(
                     item
                 )
-        out: list[tuple[str, str, tuple[str, ...]]] = []
+        candidates: list[tuple[str, str, str, set[str]]] = []
+        native_counts: Counter[str] = Counter()
         for row in threads:
             tid = row["thread_id"]
             primary = _try_alias("t3", tid)
@@ -120,8 +124,16 @@ def _discover_t3_threads(t3_base_dir: Path) -> list[tuple[str, str, tuple[str, .
                     alias := _try_alias(prefix, native_id)
                 ):
                     native.add(alias)
-            out.append((tid, str(row["updated_at"] or ""), (primary, *sorted(native))))
-        return out
+            native_counts.update(native)
+            candidates.append((tid, str(row["updated_at"] or ""), primary, native))
+        return [
+            (
+                tid,
+                updated,
+                (primary, *sorted(a for a in native if native_counts[a] == 1)),
+            )
+            for tid, updated, primary, native in candidates
+        ]
     finally:
         conn.close()
 
@@ -180,6 +192,9 @@ def sync_transcripts(
                     all_items=True,
                     timeout_seconds=timeout_seconds,
                 )
+                if not payload["items"]:
+                    skipped += 1
+                    continue
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 digest = hashlib.sha256(raw).hexdigest()
                 if (
