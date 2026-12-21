@@ -28,7 +28,21 @@ _T3_RAW = json.dumps(
         "items": [
             {"kind": "user", "text": "check status", "itemId": "u1"},
             {"kind": "thinking", "text": "thought", "itemId": "th1"},
-            {"kind": "tool_call", "toolName": "bash", "args": {"cmd": "ls"}},
+            {
+                "kind": "tool_call",
+                "toolName": "bash",
+                "args": {"cmd": "ls"},
+                "isError": False,
+                "text": '{"output":"secret-ok"}',
+                "output": "secret-ok",
+            },
+            {
+                "kind": "tool_call",
+                "toolName": "bash",
+                "args": {"cmd": "false"},
+                "isError": True,
+                "output": "boom",
+            },
             {"kind": "assistant", "text": "child", "parentItemId": "tc1"},
             {"kind": "assistant", "text": "all green", "itemId": "a1"},
         ],
@@ -51,10 +65,21 @@ def test_decode_stored_transcript_content_type_dispatch() -> None:
     assert msg.design_tree_markdown == "## Tree\n- root"
 
     act = decode_stored_transcript(_T3_RAW, t3_ct, view="activity")
-    expected_kinds = ["user", "thinking", "tool_call", "assistant", "assistant"]
+    expected_kinds = [
+        "user",
+        "thinking",
+        "tool_call",
+        "tool_call",
+        "assistant",
+        "assistant",
+    ]
     assert [ev.kind for ev in act.events] == expected_kinds
+    assert act.events[2].output == "secret-ok"
     assert act.design_tree_markdown is None
 
+    trace_all = decode_stored_transcript(_T3_RAW, t3_ct, view="trace")
+    assert trace_all.events[1].output is None and trace_all.events[1].text == ""
+    assert trace_all.events[2].output == "boom"
     trace = decode_stored_transcript(_T3_RAW, t3_ct, view="trace", limit=2)
     assert [ev.text for ev in trace.events] == ["child", "all green"]
 

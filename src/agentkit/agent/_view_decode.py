@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +236,16 @@ def decode_transcript_bytes(
     return events
 
 
+def _project_trace_event(event: SessionEvent) -> SessionEvent:
+    if (
+        event.kind == "tool_call"
+        and event.is_error is not True
+        and (event.output is not None or event.text)
+    ):
+        return replace(event, text="", output=None)
+    return event
+
+
 def filter_session_events(
     events: Sequence[SessionEvent],
     view: SessionViewKind,
@@ -246,7 +257,7 @@ def filter_session_events(
     if resolved == "messages":
         return project_messages(events)
     return tuple(
-        event
+        _project_trace_event(event)
         for event in events
         if event.kind in _TRACE_DIRECT_KINDS
         or (event.kind == "tool_result" and event.is_error is True)
