@@ -93,7 +93,6 @@ def _parse_checkpoint(raw: Any) -> Checkpoint | None:
         and isinstance(raw.get("cursor"), dict)
         and is_int(raw.get("committed_line"))
         and raw["committed_line"] >= 0
-        and is_int(raw.get("size_bytes"))
     ):
         return None
     from agentkit.agent import parse_session_cursor, parse_session_target
@@ -106,7 +105,6 @@ def _parse_checkpoint(raw: Any) -> Checkpoint | None:
         target=target,
         cursor=cursor,
         committed_line=raw["committed_line"],
-        size_bytes=raw["size_bytes"],
     )
 
 
@@ -256,7 +254,7 @@ class Root:
                 mark["ran_at"] = clamp_deadline_ts(raw_mark["ran_at"], now, 0.0)
             if (checkpoint := _parse_checkpoint(raw_mark)) is not None:
                 mark.update(**checkpoint)
-            elif is_int(raw_mark.get("size_bytes")):
+            if is_int(raw_mark.get("size_bytes")):
                 mark["size_bytes"] = raw_mark["size_bytes"]
             if is_int(raw_mark.get("line")) and raw_mark["line"] >= 0:
                 mark["line"] = raw_mark["line"]

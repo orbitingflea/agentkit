@@ -139,6 +139,7 @@ class _FileWindow:
             self.lines += 1
             if body is None:
                 self.pending_agy_calls.clear()
+                work += (consumed + 3) // 4
             elif body:
                 decoded, _ = decode_json_line(
                     body,
@@ -384,7 +385,7 @@ class FileSessionTarget:
             end_seq=window.lines,
             file_size=st.st_size if work_limit is None else window.offset,
             modified_at=st.st_mtime,
-            pending="record" if has_pending else None,
+            has_pending=has_pending,
             has_more=has_more,
             work_tokens=work_tokens,
             quiet_stamp=(

@@ -281,13 +281,12 @@ def test_t3_waits_for_voice_and_delivers_only_finalized_text(
     assert not fake_agent.session_turns
     assert "cursor" not in Root(root).load()["mark"]
     items[0].update(finalized=True, text="typed and transcribed")
-    fake_agent.add_turn("ok")
     assert _cli.batch(root, conf)
     assert not tree.queue_files(root)
+    assert tree.read_state(root)["mark"]["size_bytes"] == native.stat().st_size
     assert fake_agent.session_turns[0]["prompt"] == "pre\n\nUser: typed and transcribed"
     items.append(dict(items[0], position=1, itemId="next", text="next message"))
     tree.enqueue("voice", "light", ev, name="2.json")
-    fake_agent.add_turn("ok")
     assert _cli.batch(root, conf)
     assert fake_agent.session_turns[1]["prompt"] == "User: next message"
     assert tree.read_state(root)["mark"]["cursor"] == {"kind": "t3", "position": 1}

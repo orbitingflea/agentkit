@@ -280,7 +280,7 @@ class T3SessionTarget:
             end_cursor=T3SessionCursor(position=last_finalized_pos),
             continued=continued,
             end_seq=last_finalized_pos + 1,
-            pending="event" if has_pending else None,
+            has_pending=has_pending,
             has_more=has_more,
             work_tokens=work_tokens,
             quiet_stamp=(

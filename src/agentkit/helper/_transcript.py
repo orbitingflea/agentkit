@@ -6,7 +6,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from agentkit.helper import Checkpoint, Config, Cursor, Mark
+from agentkit.helper import Checkpoint, Config, Cursor, HookEvent, Mark
 from agentkit.helper._fs import is_int
 
 if TYPE_CHECKING:
@@ -23,6 +23,7 @@ class StreamSnapshot(NamedTuple):
     read_from: int
     mark_seen: int
     more: bool
+    growth_size: int
 
     def cursor(self, seen: int = 0, delta: str = "") -> Cursor:
         path = self.source.file_path
@@ -40,17 +41,7 @@ class StreamSnapshot(NamedTuple):
             target=self.source.target,
             cursor=self.source.end_cursor,
             committed_line=self.source.end_seq,
-            size_bytes=self.source.file_size,
         )
-
-    def partial_seen(self, seen: Checkpoint | None) -> int:
-        if (
-            seen is not None
-            and seen["target"] == self.source.target
-            and seen["committed_line"] <= self.source.end_seq
-        ):
-            return seen["committed_line"]
-        return 0
 
     def delta(self, seen: int) -> str:
         from agentkit.agent import render_session_view
@@ -73,7 +64,8 @@ def read_snapshot(
     target: SessionTarget,
     mark: Mark,
     helper: Config,
-    last_hook: float,
+    last_hook: Path,
+    event: HookEvent,
     now: float,
 ) -> StreamSnapshot | Work:
     limit = helper.get("work_tokens")
@@ -94,14 +86,19 @@ def read_snapshot(
             )
         elif seen:
             context_after = seen
+    path = event.get("transcript_path")
+    try:
+        size = Path(path).stat(follow_symlinks=False).st_size if path else 0
+    except OSError:
+        size = 0
     tail = target.read_tail(
         cursor=cursor, work_limit=limit, context_after=context_after
     )
-    if tail.pending == "event":
+    if tail.pending_event:
         return Work.WAIT
     more = tail.has_more
     if limit is not None:
-        quiet = now - max(last_hook, tail.modified_at) >= idle
+        quiet = now - max(last_hook.stat().st_mtime, tail.modified_at) >= idle
         if tail.work_tokens < limit and not quiet:
             return Work.WAIT
         if not tail.work_tokens:
@@ -110,4 +107,4 @@ def read_snapshot(
             return Work.EMPTY
         more = more or tail.has_pending or not quiet
     read_from = mark.get("committed_line", 0) if tail.continued else 0
-    return StreamSnapshot(tail, read_from, min(seen, read_from), more)
+    return StreamSnapshot(tail, read_from, min(seen, read_from), more, size)

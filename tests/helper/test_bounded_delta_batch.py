@@ -309,9 +309,11 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
     os.mkfifo(fifo)
     sub_dir = tmp_path / "adir.jsonl"
     sub_dir.mkdir()
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(tx)
     proc_fd = Path("/proc/self/fd")
     before_fds = len(os.listdir(proc_fd)) if proc_fd.is_dir() else None
-    for idx, bad_path in enumerate((fifo, sub_dir, fifo, sub_dir), start=3):
+    for idx, bad_path in enumerate((fifo, sub_dir, link, sub_dir), start=3):
         (root / "queue" / f"{idx}.json").write_text(
             json.dumps(_ev(transcript_path=str(bad_path))), encoding="utf-8"
         )

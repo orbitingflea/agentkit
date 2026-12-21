@@ -240,11 +240,11 @@ class SessionStreamTail:
     events: tuple[SessionEvent, ...]
     end_cursor: SessionCursor
     continued: bool
-    pending: Literal["record", "event"] | None
+    has_pending: bool
     has_more: bool
     work_tokens: int
     quiet_stamp: tuple[int, ...]
-    end_seq: int
+    end_seq: int = 0
     file_size: int = 0
     modified_at: float = 0.0
 
@@ -253,8 +253,8 @@ class SessionStreamTail:
         return self.target.path if self.target.kind == "file" else None
 
     @property
-    def has_pending(self) -> bool:
-        return self.pending is not None
+    def pending_event(self) -> bool:
+        return self.has_pending and self.target.kind == "t3"
 
 
 @dataclass(frozen=True, slots=True)

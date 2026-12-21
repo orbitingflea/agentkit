@@ -36,7 +36,6 @@ class Checkpoint(TypedDict):
     target: SessionTarget
     cursor: SessionCursor
     committed_line: int
-    size_bytes: int
 
 
 class PartialTurn(TypedDict):

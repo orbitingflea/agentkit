@@ -405,13 +405,15 @@ class Batch:
             mark["size_bytes"] = 0
             mark["line"] = 0
         else:
-            mark.update(**snap.checkpoint())
+            checkpoint = snap.checkpoint()
+            mark.update(**checkpoint)
+            mark["size_bytes"] = snap.growth_size
             if talk is None:
                 mark["line"] = 0
             elif ran_at is not None:
                 mark["line"] = snap.source.end_seq
             elif pt is not None:
-                mark["line"] = snap.partial_seen(pt["seen"])
+                mark["line"] = snap.source.end_seq if pt["seen"] == checkpoint else 0
             else:
                 mark["line"] = snap.mark_seen
         return _finish_files(
@@ -475,7 +477,7 @@ def admit(
             return _finish_files(root, state, files)
     else:
         try:
-            work = read_snapshot(target, mark, h, files[-1].stat().st_mtime, now)
+            work = read_snapshot(target, mark, h, files[-1], evs[-1], now)
             if work is Work.WAIT:
                 state["crashes"] = old_crashes
                 root.save(state)

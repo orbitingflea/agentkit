@@ -132,6 +132,7 @@ def test_file_read_tail_oversized_line_rolling_cap_and_validation(
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 4 * 1024 * 1024
+    assert t1.work_tokens >= DEFAULT_MAX_LINE_BYTES // 4
     assert [ev.text for ev in t1.events] == ["m4", "m5", "after-big"]
 
     with tr.open("a", encoding="utf-8") as fh:

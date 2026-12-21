@@ -79,7 +79,7 @@ def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     raw_transcript = event.get("transcript_path")
     if isinstance(raw_transcript, str) and raw_transcript.strip():
         try:
-            return FileSessionTarget.from_input(raw_transcript.strip()), False
+            return FileSessionTarget(path=raw_transcript), False
         except ConfigError:
             return None, True
     return None, False

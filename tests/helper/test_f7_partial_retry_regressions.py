@@ -31,10 +31,9 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     root = tree.root_for("s-i01", "light")
     r = Root(root)
     checkpoint = {
-        "target": {"kind": "t3", "thread_id": "thread"},
+        "target": {"kind": "t3", "thread_id": "thread", "base_dir": "/tmp"},
         "cursor": {"kind": "t3", "position": 1},
         "committed_line": 2,
-        "size_bytes": 20,
     }
     seeded: dict[str, Any] = {
         "mark": {"line": -1},
