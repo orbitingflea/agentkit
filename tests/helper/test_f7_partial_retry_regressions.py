@@ -534,3 +534,42 @@ def test_i08_prior_crash_resets_talk_and_mark_line_at_checkpoint_before_dead_let
     assert _cli.batch(root, conf) is True
     assert fake_agent.session_turns[-1]["resume_id"] is None
     assert seen_lines[-1] == 0 and "PRE_I08" in fake_agent.session_turns[-1]["prompt"]
+
+
+@pytest.mark.parametrize("partial", ["absent", "dropped", "other"])
+def test_idle_commit_keeps_seen_only_without_a_partial_turn(
+    tree: Any, clock: Any, plugin: Any, fake_agent: Any, partial: str
+) -> None:
+    prompts = iter(["go", None])
+    mod = plugin.register(
+        Plugin(lambda c: "pre", lambda c: next(prompts), lambda c, r: ())
+    )
+    conf = tree.conf({"p": mod}, workspace="transcript")
+    tx = tree.write_transcript("partial.jsonl", ["first"])
+    root = tree.root_for("partial", "light")
+    _enq(tree, "partial", "1.json", tx)
+    fake_agent.add_turn("ok", next_sid="sid")
+    assert _cli.batch(root, conf)
+    saved = tree.read_state(root)
+    assert saved["mark"]["line"] == 1
+    assert saved["talk"] is not None
+    clock.advance(10)
+    tree.append_transcript(tx, ["second"])
+    _enq(tree, "partial", "2.json", tx)
+    if partial != "absent":
+        saved["handled_for"] = ["2.json"]
+        saved["partial_tries"] = 1
+        saved["partial_turn"] = {
+            "ran_at": clock.now,
+            "talk": None if partial == "dropped" else saved["talk"],
+            "line": 1,
+            "path": "another.jsonl",
+            "ino": tx.stat().st_ino,
+        }
+        tree.write_state(root, saved)
+    assert _cli.batch(root, conf)
+    state = Root(root).load()
+    assert state["mark"]["committed_line"] == 2
+    assert state["mark"]["line"] == (1 if partial == "absent" else 0)
+    assert (state["talk"] is None) == (partial == "dropped")
+    assert "partial_turn" not in state

@@ -399,8 +399,6 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
         files=[qfile],
         events=({"session_id": "s1"},),
         transcript=None,
-        committed_seen=0,
-        continuing=False,
         plugins=[],
         bound_count=3,
         failed_plugins=[],
@@ -412,7 +410,6 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
         log=logging.getLogger("test_retry_batch_partial"),
         _state=root.load(),
         _prior_crashes={},
-        _partial_turn=None,
     )
     p_retry = Plugin(lambda _c: "", lambda _c: "go", lambda _c, _r: _Retry())
     p_ok = Plugin(lambda _c: "", lambda _c: "go", lambda _c, _r: ())
@@ -429,7 +426,6 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
             ("p3", {}, p_fail, "", "go", ctx),
         ],
         SimpleNamespace(reply='{"p1": "x", "p2": "y", "p3": "z"}'),
-        cur_val=None,
         talk=None,
         ran_at=100.0,
     )
@@ -451,8 +447,6 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
         files=[qfile],
         events=({"session_id": "s1"},),
         transcript=None,
-        committed_seen=0,
-        continuing=False,
         plugins=[],
         bound_count=2,
         failed_plugins=[],
@@ -464,12 +458,10 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
         log=logging.getLogger("test_retry_batch_single"),
         _state=root.load(),
         _prior_crashes={},
-        _partial_turn=None,
     )
     ok2 = batch2.finish_turn(
         [("p1", {}, p_retry, "", "go", ctx)],
         SimpleNamespace(reply="x"),
-        cur_val=None,
         talk=None,
         ran_at=101.0,
     )

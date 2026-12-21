@@ -27,9 +27,12 @@ class Talk(TypedDict):
     launch: NotRequired[dict[str, Any]]
 
 
-class HandledTx(TypedDict):
+class TranscriptIdentity(TypedDict):
     path: str
     ino: int
+
+
+class HandledTx(TranscriptIdentity):
     lines: int
     size_bytes: int
 

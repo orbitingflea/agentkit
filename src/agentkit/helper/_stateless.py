@@ -227,7 +227,7 @@ def _run_batch_requests(
         return b.retain(f"plugin {name} requests failed", clear_crashes=False)
 
     if not reqs:
-        return b.commit(cur_val=cur, talk=None, ran_at=None)
+        return b.commit(talk=None, ran_at=None)
 
     tools, _ = b.tools_and_preamble([item])
     max_rounds = _config.helper_max_rounds(b.helper)
@@ -265,7 +265,6 @@ def _run_batch_requests(
             return b.finish_turn(
                 [(name, row, plugin, "", "", round_ctx)],
                 batch_results,
-                cur_val=cur,
                 talk=None,
                 ran_at=done_at,
                 posts=posts,
@@ -316,7 +315,7 @@ def _run_single_stateless(
 ) -> bool:
     active = b.collect_active(cur, items=loaded)
     if not active:
-        return b.finish_idle(cur_val=cur, talk=None)
+        return b.finish_idle(talk=None)
 
     tools, pre = b.tools_and_preamble(loaded)
     chosen = sample_launch(b.dist)
@@ -348,14 +347,14 @@ def _run_single_stateless(
                 b.root.helper,
                 error_kind,
             )
-            return b.commit(cur_val=cur, talk=None, ran_at=done_at)
+            return b.commit(talk=None, ran_at=done_at)
         return b.retain(f"turn status {rec.status!r}", clear_crashes=True)
 
-    return b.finish_turn(active, rec, cur_val=cur, talk=None, ran_at=done_at)
+    return b.finish_turn(active, rec, talk=None, ran_at=done_at)
 
 
 def run_stateless(b: Batch) -> bool:
-    cur = b.cursor(b.committed_seen)
+    cur = b.cursor(b.transcript.read_from) if b.transcript else None
     loaded = b.plugins
     if b.bound_count == 1 and len(loaded) == 1:
         req_fn = getattr(loaded[0][2], "requests", None)
@@ -363,7 +362,7 @@ def run_stateless(b: Batch) -> bool:
             return _run_batch_requests(b, cur, loaded[0], req_fn)
 
     rebuilt: list[_LoadedItem] = []
-    base = b.base_cursor
+    base = b.transcript.cursor() if b.transcript else None
     for n, r, plugin, pre_text in loaded:
         if not pre_text and callable(getattr(plugin, "requests", None)):
             try:
@@ -383,7 +382,5 @@ def run_stateless(b: Batch) -> bool:
                 continue
         rebuilt.append((n, r, plugin, pre_text))
     if not rebuilt:
-        return b.finish_idle(
-            cur_val=cur, talk=None, fail_reason="all plugins failed to load"
-        )
+        return b.finish_idle(talk=None, fail_reason="all plugins failed to load")
     return _run_single_stateless(b, cur, rebuilt)

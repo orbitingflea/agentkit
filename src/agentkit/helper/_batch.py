@@ -28,14 +28,11 @@ from agentkit.helper._reply import _ActiveItem, _LoadedItem
 from agentkit.helper._root import (
     Root,
     clear_partial,
-    make_partial_turn,
-    partial_commit_fields,
     prepare_partial,
-    set_partial,
 )
 from agentkit.helper._slots import SlotLease, run_timed_turn
 from agentkit.helper._transcript import (
-    Transcript,
+    StreamSnapshot,
     Work,
     extract_delta_bytes,
     read_transcript,
@@ -83,6 +80,14 @@ def deliver_post(
         fn()
 
 
+def _drop_talk(state: State) -> None:
+    state["talk"] = None
+    state["mark"]["line"] = 0
+    if (pt := state.get("partial_turn")) is not None:
+        pt["talk"] = None
+        pt["line"] = 0
+
+
 def _retain_state(
     root: Root,
     state: State,
@@ -96,11 +101,7 @@ def _retain_state(
 ) -> bool:
     log.warning("retain batch for %s: %s", root.helper, reason)
     if drop_talk:
-        state["talk"] = None
-        state["mark"]["line"] = 0
-        if (pt := state.get("partial_turn")) is not None:
-            pt["talk"] = None
-            pt["line"] = 0
+        _drop_talk(state)
     finish_now = time.time()
     first_fail = state["first_fail"]
     remaining: list[Path] = []
@@ -148,50 +149,14 @@ def _retain_state(
     return False
 
 
-def _commit_state(
-    root: Root,
-    state: State,
-    files: list[Path],
-    *,
-    cur_val: Cursor | None = None,
-    snap: Transcript | None = None,
-    talk: Talk | None = None,
-    update_talk: bool = False,
-    ran_at: float | None = None,
-    mark_line: int | None = None,
-    update_mark: bool = True,
+def _finish_files(
+    root: Root, state: State, files: list[Path], *, more: bool = False
 ) -> bool:
-    if update_talk:
-        state["talk"] = talk
-    tk_active = state["talk"] is not None
-    mark = state["mark"]
-    if update_mark:
-        if ran_at is not None:
-            mark["ran_at"] = ran_at
-        if cur_val is not None:
-            mark["size_bytes"] = cur_val.size_bytes
-            mark["committed_line"] = cur_val.total_lines
-            if snap is not None:
-                mark["path"] = snap.canon_path
-                mark["ino"] = snap.st_ino
-            if not tk_active:
-                mark["line"] = 0
-            elif mark_line is not None:
-                mark["line"] = mark_line
-            else:
-                mark["line"] = (
-                    cur_val.total_lines
-                    if ran_at is not None
-                    else cur_val.last_seen_line
-                )
-        else:
-            mark["size_bytes"] = 0
-            mark["line"] = 0
     state["crashes"] = {}
     state["first_fail"] = {}
     state["retry_at"] = 0.0
     clear_partial(state)
-    if snap and snap.more:
+    if more:
         _clear_delivered(state)
         root.save(state)
         return True
@@ -216,9 +181,7 @@ class Batch:
     cwd: Path
     files: list[Path]
     events: tuple[HookEvent, ...]
-    transcript: Transcript | None
-    committed_seen: int
-    continuing: bool
+    transcript: StreamSnapshot | None
     plugins: list[_LoadedItem]
     bound_count: int
     failed_plugins: list[str]
@@ -230,7 +193,6 @@ class Batch:
     log: logging.Logger
     _state: State
     _prior_crashes: dict[str, int]
-    _partial_turn: PartialTurn | None
     max_input_tokens: int | None = None
     _turn_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -239,21 +201,9 @@ class Batch:
 
     @property
     def talk(self) -> Talk | None:
-        if self._partial_turn is not None:
-            return self._partial_turn["talk"]
+        if (pt := self._state.get("partial_turn")) is not None:
+            return pt["talk"]
         return self._state["talk"]
-
-    @property
-    def mark_line(self) -> int:
-        return self._state["mark"].get("line", 0)
-
-    @property
-    def base_cursor(self) -> Cursor | None:
-        return (
-            None
-            if self.transcript is None
-            else self.transcript.cursor(0, self.committed_seen)
-        )
 
     def mark_failed(self, name: str) -> None:
         if name not in self.failed_plugins:
@@ -264,17 +214,17 @@ class Batch:
             return None
         try:
             delta = extract_delta_bytes(
-                self.transcript.tail,
+                self.transcript.source.tail,
                 start_line=seen + 1,
-                tail_start_line=self.transcript.tail_start_line,
-                path=self.transcript.path,
+                tail_start_line=self.transcript.source.tail_start_line,
+                path=self.transcript.source.path,
             )
         except Exception:
             self.log.exception(
-                "transcript delta extraction failed for %s", self.transcript.path
+                "transcript delta extraction failed for %s", self.transcript.source.path
             )
             delta = ""
-        return self.transcript.cursor(seen, self.committed_seen, delta)
+        return self.transcript.cursor(seen, delta)
 
     def tools_and_preamble(
         self, items: list[_LoadedItem] | None = None
@@ -339,7 +289,6 @@ class Batch:
         self,
         reason: str,
         *,
-        cur_val: Cursor | None,
         talk: Talk | None,
         ran_at: float | None,
         clear_crashes: bool,
@@ -348,7 +297,6 @@ class Batch:
     ) -> bool:
         if count_try:
             self.partial_tries += 1
-        sig = None if self.transcript is None else self.transcript.sig()
         if count_try and self.partial_tries >= _config.MAX_TRIES:
             self.log.warning(
                 "exhausted partial plugin retries (%d/%d) for %s; skipping plugins: %s",
@@ -357,49 +305,38 @@ class Batch:
                 self.root.helper,
                 ", ".join(self.failed_plugins),
             )
-            eff_ran_at, mark_line = (
-                (ran_at, None)
-                if ran_at is not None
-                else partial_commit_fields(self._partial_turn, talk, sig)
-            )
-            return self.commit(
-                cur_val=cur_val,
-                talk=talk,
-                ran_at=eff_ran_at,
-                mark_line=mark_line,
-            )
-        if ran_at is not None:
-            self._partial_turn = make_partial_turn(
-                ran_at, talk, cur_val.total_lines if cur_val is not None else 0, sig
-            )
-        set_partial(
-            self._state,
-            self.handled_plugins,
-            self.partial_tries,
-            [f.name for f in self.files],
-            sig,
-            self._partial_turn,
-        )
+            return self.commit(talk=talk, ran_at=ran_at)
+        state = self._state
+        if self.handled_plugins or self.partial_tries:
+            checkpoint = self.transcript.checkpoint() if self.transcript else None
+            state["handled_plugins"] = list(self.handled_plugins)
+            state["partial_tries"] = self.partial_tries
+            state["handled_for"] = [f.name for f in self.files]
+            if checkpoint is not None:
+                state["handled_tx"] = checkpoint
+            if ran_at is not None:
+                turn = PartialTurn(ran_at=ran_at, talk=talk, line=0)
+                if checkpoint is not None and talk is not None:
+                    turn.update(
+                        path=checkpoint["path"],
+                        ino=checkpoint["ino"],
+                        line=checkpoint["lines"],
+                    )
+                state["partial_turn"] = turn
         return self.retain(reason, clear_crashes=clear_crashes, drop_talk=drop_talk)
 
     def finish_idle(
         self,
         *,
-        cur_val: Cursor | None,
         talk: Talk | None,
         drop_talk: bool = False,
         fail_reason: str = "all plugin prompts failed",
     ) -> bool:
         if not self.failed_plugins:
-            sig = None if self.transcript is None else self.transcript.sig()
-            ran_at, mark_line = partial_commit_fields(self._partial_turn, talk, sig)
-            return self.commit(
-                cur_val=cur_val, talk=talk, ran_at=ran_at, mark_line=mark_line
-            )
+            return self.commit(talk=talk)
         if self.handled_plugins:
             return self.settle_partial(
                 f"partial plugin failure ({', '.join(self.failed_plugins)})",
-                cur_val=cur_val,
                 talk=talk,
                 ran_at=None,
                 clear_crashes=False,
@@ -412,7 +349,6 @@ class Batch:
         active: list[_ActiveItem],
         rec: Any,
         *,
-        cur_val: Cursor | None,
         talk: Talk | None,
         ran_at: float,
         drop_talk: bool = False,
@@ -450,14 +386,13 @@ class Batch:
             reason = err or f"partial plugin failure ({', '.join(self.failed_plugins)})"
             return self.settle_partial(
                 reason,
-                cur_val=cur_val,
                 talk=talk,
                 ran_at=ran_at,
                 clear_crashes=True,
                 drop_talk=drop_talk,
                 count_try=not retry_batch,
             )
-        return self.commit(cur_val=cur_val, talk=talk, ran_at=ran_at)
+        return self.commit(talk=talk, ran_at=ran_at)
 
     def retain(
         self, reason: str, *, clear_crashes: bool, drop_talk: bool = False
@@ -473,26 +408,35 @@ class Batch:
             drop_talk=drop_talk,
         )
 
-    def commit(
-        self,
-        *,
-        cur_val: Cursor | None = None,
-        talk: Talk | None = None,
-        ran_at: float | None = None,
-        mark_line: int | None = None,
-        update_mark: bool = True,
-    ) -> bool:
-        return _commit_state(
-            self.root,
-            self._state,
-            self.files,
-            cur_val=cur_val,
-            snap=self.transcript,
-            talk=talk,
-            update_talk=True,
-            ran_at=ran_at,
-            mark_line=mark_line,
-            update_mark=update_mark,
+    def commit(self, *, talk: Talk | None, ran_at: float | None = None) -> bool:
+        state, snap = self._state, self.transcript
+        state["talk"] = talk
+        mark = state["mark"]
+        pt = state.get("partial_turn")
+        if ran_at is not None:
+            mark["ran_at"] = ran_at
+        elif pt is not None:
+            mark["ran_at"] = pt["ran_at"]
+        if snap is None:
+            mark["size_bytes"] = 0
+            mark["line"] = 0
+        else:
+            mark.update(
+                path=snap.source.canon_path,
+                ino=snap.source.st_ino,
+                size_bytes=snap.source.size_bytes,
+                committed_line=snap.source.total_lines,
+            )
+            if talk is None:
+                mark["line"] = 0
+            elif ran_at is not None:
+                mark["line"] = snap.source.total_lines
+            elif pt is not None:
+                mark["line"] = snap.partial_seen(pt)
+            else:
+                mark["line"] = snap.mark_seen
+        return _finish_files(
+            self.root, state, self.files, more=snap is not None and snap.source.more
         )
 
 
@@ -518,14 +462,9 @@ def admit(
         state["delivered_for"] = list(dict.fromkeys([*prev_for, *fnames]))
     elif state["delivered"] or prev_for:
         _clear_delivered(state)
-    hp, pt, h_for, h_tx, p_turn = prepare_partial(state, fset)
+    prepare_partial(state, fset)
     if prior_crash:
-        state["talk"] = None
-        mark["line"] = 0
-        if p_turn is not None:
-            p_turn["talk"] = None
-            p_turn["line"] = 0
-    set_partial(state, hp, pt, h_for, h_tx, p_turn)
+        _drop_talk(state)
 
     state["crashes"] = {f.name: old_crashes.get(f.name, 0) + 1 for f in files}
     root.save(state)
@@ -551,7 +490,7 @@ def admit(
     scheduled = "work_tokens" in h
     required = ws == "transcript" or scheduled
     if required and tp is None:
-        return _commit_state(root, state, files, update_mark=False)
+        return _finish_files(root, state, files)
     try:
         if tp and scheduled:
             work = read_work(tp, mark, h, files[-1].stat().st_mtime, now)
@@ -560,7 +499,7 @@ def admit(
                 root.save(state)
                 return False
             if work is Work.EMPTY:
-                return _commit_state(root, state, files, update_mark=False)
+                return _finish_files(root, state, files)
             tx = work
         elif tp:
             tx, err = read_transcript(tp)
@@ -570,20 +509,15 @@ def admit(
         if required:
             return _early_retain(f"transcript unreadable: {exc}")
 
-    if hp and (None if tx is None else tx.sig()) != h_tx:
-        hp = []
-        h_tx = None
-        set_partial(state, hp, pt, h_for, h_tx, p_turn)
-
-    continuing, committed_seen, base = False, 0, None
-    if tx is not None:
-        continuing = tx.continues(mark)
-        committed_seen = mark.get("committed_line", 0) if continuing else 0
-        if tx.work_start is not None and not continuing:
-            state["talk"] = None
-            hp, pt, p_turn = [], 0, None
-            clear_partial(state)
-        base = tx.cursor(0, committed_seen)
+    snap = tx.snapshot(mark) if tx is not None else None
+    if snap is not None and scheduled and not snap.continued:
+        state["talk"] = None
+        clear_partial(state)
+    elif (snap.checkpoint() if snap else None) != state.get("handled_tx"):
+        state.pop("handled_plugins", None)
+        state.pop("handled_tx", None)
+    hp = state.get("handled_plugins", [])
+    base = snap.cursor() if snap else None
 
     p = tp or root.path
     cwd = p.parent if _config.allow_read_files(h) else root.state_root / "empty"
@@ -609,39 +543,27 @@ def admit(
         cwd,
         files,
         evs,
-        tx,
-        committed_seen,
-        continuing,
+        snap,
         loaded,
         bound_count,
         load_failed,
         list(hp),
-        pt,
+        state.get("partial_tries", 0),
         lease,
         turns,
         now,
         log,
         state,
         old_crashes,
-        p_turn,
         max_in,
     )
     if not loaded:
-        idle_cur = (
-            None
-            if tx is None
-            else tx.cursor(
-                min(b.mark_line, committed_seen) if (b.talk and continuing) else 0,
-                committed_seen,
-            )
-        )
         idle_talk = (
             None
             if h.get("stateless") is True
             else (b.talk if (b.failed_plugins or b.handled_plugins) else None)
         )
         return b.finish_idle(
-            cur_val=idle_cur,
             talk=idle_talk,
             fail_reason="all plugins failed to load",
         )

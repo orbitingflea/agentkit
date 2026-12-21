@@ -70,12 +70,12 @@ def run_stateful(b: Batch) -> bool:
             rotated = True
     drop_talk = rotated and not b.failed_plugins
 
-    talk_seen = min(b.mark_line, b.committed_seen) if (tk and b.continuing) else 0
+    talk_seen = b.transcript.mark_seen if tk and b.transcript else 0
     cur = b.cursor(talk_seen)
 
     active = b.collect_active(cur)
     if not active:
-        return b.finish_idle(cur_val=cur, talk=tk, drop_talk=drop_talk)
+        return b.finish_idle(talk=tk, drop_talk=drop_talk)
 
     if chosen_launch is None:
         chosen_launch = sample_launch(b.dist)
@@ -123,7 +123,6 @@ def run_stateful(b: Batch) -> bool:
     return b.finish_turn(
         active,
         rec,
-        cur_val=cur,
         talk=new_tk,
         ran_at=done_at,
         drop_talk=drop_talk,
