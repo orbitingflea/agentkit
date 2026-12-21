@@ -170,17 +170,13 @@ def test_hook_and_sweep_forward_configured_forward_env(
     ev = json.dumps(
         {"session_id": "sess-fwd", "event": "Stop", "launch": "interactive-cli"}
     )
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(read=lambda: ev))
-    assert _cli.entrypoint(["hook"]) == 0
+    q = state_home / "agentkit-helper" / "73657373" / "light" / "queue"
+    q.mkdir(parents=True)
+    (q / "1.json").write_text(ev, encoding="utf-8")
+    assert _cli.entrypoint(["sweep"]) == 0
     assert len(seen_envs) == 1
     assert seen_envs[0]["XDG_DATA_HOME"] == str(tmp_path / "data")
     assert seen_envs[0]["MY_STORE_ROOT"] == str(tmp_path / "store")
-
-    # Sweep also forwards configured forward_env.
-    assert _cli.entrypoint(["sweep"]) == 0
-    assert len(seen_envs) == 2
-    assert seen_envs[1]["XDG_DATA_HOME"] == str(tmp_path / "data")
-    assert seen_envs[1]["MY_STORE_ROOT"] == str(tmp_path / "store")
 
 
 def test_run_does_not_post_sweep_or_leak_forward_env_to_other_sessions(
