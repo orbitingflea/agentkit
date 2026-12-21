@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from agentkit.store import (
     StoreServer,
     revoke_token,
 )
+from agentkit.store._server import StoreRequestHandler
 
 
 def test_healthz_is_unauthenticated(running_server: dict[str, object]) -> None:
@@ -482,3 +484,71 @@ def test_cli_alias_round_trip(
     assert moved["aliases"] == ["chat:c3", "t3:c2"]
     assert run_cli("get", "--alias", "chat:c3").stdout == "another session"
     assert run_cli("get", "--alias", "t3:c1").stdout == "second-snapshot"
+
+
+def test_http_closes_connection_and_rejects_transfer_encoding(
+    running_server: dict[str, object],
+) -> None:
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    host, port = server.server_address[:2]
+    alice_token = str(running_server["alice"])
+    alice = StoreClient(str(running_server["url"]), alice_token)
+
+    smuggled = (
+        f"PUT /v1/aliases?alias=t3:smuggled HTTP/1.1\r\nHost: {host}:{port}\r\n"
+        f"Authorization: Bearer {alice_token}\r\nContent-Length: 4\r\n\r\nevil"
+    ).encode("ascii")
+    raw_get = (
+        f"GET /healthz HTTP/1.1\r\nHost: {host}:{port}\r\n"
+        f"Connection: keep-alive\r\nContent-Length: {len(smuggled)}\r\n\r\n"
+    ).encode("ascii") + smuggled
+    with socket.create_connection((str(host), port), timeout=5.0) as sock:
+        sock.sendall(raw_get)
+        chunks: list[bytes] = []
+        while chunk := sock.recv(4096):
+            chunks.append(chunk)
+    response = b"".join(chunks)
+    assert response.startswith(b"HTTP/1.0 200 ")
+    assert response.endswith(b'{"status": "ok"}')
+    with pytest.raises(StoreHttpError) as exc_info:
+        alice.resolve_alias("t3:smuggled")
+    assert exc_info.value.status == 404
+
+    for headers, expected in (
+        ([("Transfer-Encoding", "chunked")], 501),
+        ([("Transfer-Encoding", "chunked"), ("Content-Length", "0")], 501),
+        ([("Content-Length", "0"), ("Content-Length", "0")], 400),
+    ):
+        conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
+        try:
+            conn.putrequest("POST", "/v1/artifacts")
+            conn.putheader("Authorization", f"Bearer {alice_token}")
+            for key, value in headers:
+                conn.putheader(key, value)
+            conn.endheaders()
+            assert conn.getresponse().status == expected
+        finally:
+            conn.close()
+
+
+def test_idle_connection_times_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(StoreRequestHandler, "timeout", 0.1)
+    server = StoreServer(
+        ("127.0.0.1", 0),
+        store=LocalStore(tmp_path / "data"),
+        tokens_path=tmp_path / "tokens.json",
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        with socket.create_connection((str(host), port), timeout=2.0) as sock:
+            assert sock.recv(1) == b""
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)

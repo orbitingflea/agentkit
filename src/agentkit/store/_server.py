@@ -93,10 +93,15 @@ def _validate_content_type(raw: str | None) -> str:
     return value
 
 
-def _parse_content_length(raw: str | None, max_bytes: int | None) -> int:
-    if raw is None:
+def _parse_content_length(
+    raw_values: list[str] | None,
+    max_bytes: int | None,
+) -> int:
+    if not raw_values:
         raise StoreHttpError(411, "Content-Length header is required")
-    stripped = raw.strip()
+    if len(raw_values) != 1:
+        raise StoreHttpError(400, "duplicate Content-Length header")
+    stripped = raw_values[0].strip()
     if not stripped.isascii() or not stripped.isdigit():
         raise StoreHttpError(400, "invalid Content-Length header")
     length = int(stripped)
@@ -137,7 +142,7 @@ class StoreServer(ThreadingHTTPServer):
 class StoreRequestHandler(BaseHTTPRequestHandler):
     """HTTP request handler validating auth, paths, and uploads at the server boundary."""
 
-    protocol_version = "HTTP/1.1"
+    timeout = 60.0
 
     @property
     def _store_server(self) -> StoreServer:
@@ -170,7 +175,7 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
     def _stage_request_body(self) -> Generator[tuple[str, StagedBlob]]:
         content_type = _validate_content_type(self.headers.get("Content-Type"))
         content_length = _parse_content_length(
-            self.headers.get("Content-Length"),
+            self.headers.get_all("Content-Length"),
             self._store_server.max_bytes,
         )
         with self._store_server.store.stage_upload(
@@ -183,7 +188,7 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         if self._store_server.max_bytes is not None:
             limit = min(limit, self._store_server.max_bytes)
         content_length = _parse_content_length(
-            self.headers.get("Content-Length"),
+            self.headers.get_all("Content-Length"),
             limit,
         )
         read_chunk = self._body_reader(content_length)
@@ -216,32 +221,31 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         self,
         status: int,
         payload: dict[str, object],
-        *,
-        close: bool = False,
     ) -> None:
         body = json.dumps(payload, sort_keys=True).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        if close:
-            self.send_header("Connection", "close")
-            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
     def _dispatch(self, handler: Callable[[], None]) -> None:
         try:
+            if "Transfer-Encoding" in self.headers:
+                raise StoreHttpError(501, "Transfer-Encoding is not supported")
             handler()
+        except TimeoutError:
+            raise
         except StoreHttpError as exc:
-            self._send_json(exc.status, {"error": exc.message}, close=True)
+            self._send_json(exc.status, {"error": exc.message})
         except StoreError as exc:
             for exc_type, status in _DOMAIN_ERROR_STATUS:
                 if isinstance(exc, exc_type):
-                    self._send_json(status, {"error": str(exc)}, close=True)
+                    self._send_json(status, {"error": str(exc)})
                     return
-            self._send_json(500, {"error": "internal server error"}, close=True)
+            self._send_json(500, {"error": "internal server error"})
         except (OSError, sqlite3.Error):
-            self._send_json(500, {"error": "internal server error"}, close=True)
+            self._send_json(500, {"error": "internal server error"})
 
     def do_GET(self) -> None:
         self._dispatch(self._handle_get)
