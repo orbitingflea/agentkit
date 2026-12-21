@@ -265,7 +265,7 @@ def primary_transcript_identity(file_path: Path) -> tuple[str, str] | None:
     name = file_path.name
     if not is_jsonl_name(name):
         return None
-    provider, parts = provider_path(file_path.parts)
+    provider, parts = provider_path(Path(os.path.abspath(file_path)).parts)
     parents = parts[:-1]
     if provider is None or "subagents" in parents:
         return None

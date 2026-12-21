@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
 import subprocess
 import sys
 import threading
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,20 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+@contextlib.contextmanager
+def _running_store(data_dir: Path, tokens_path: Path) -> Generator[str]:
+    srv = serve(data_dir=data_dir, tokens_path=tokens_path, port=0)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    host, port = srv.server_address[:2]
+    try:
+        yield f"http://{host}:{port}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5.0)
+
+
 def test_shared_transcript_roots_definition() -> None:
     assert MEMORY_TRANSCRIPT_ROOTS is DEFAULT_TRANSCRIPT_ROOTS
     assert memory_default_transcript_roots is default_transcript_roots
@@ -92,30 +108,22 @@ def test_sync_jsonl_transcripts_end_to_end(
     tokens_path = tmp_path / "tokens.json"
     host_tok = issue_token(tokens_path, "host")
     other_tok = issue_token(tokens_path, "other")
-    srv = serve(data_dir=tmp_path / "data", tokens_path=tokens_path, port=0)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    host, port = srv.server_address[:2]
-    url = f"http://{host}:{port}"
-    try:
-        client = StoreClient(url, host_tok)
-        other = StoreClient(url, other_tok)
+    with _running_store(tmp_path / "data", tokens_path) as url:
+        client, other = StoreClient(url, host_tok), StoreClient(url, other_tok)
         state_path = tmp_path / "state.json"
 
         first = sync_jsonl_transcripts(client, state_path=state_path)
-        assert first.uploaded == 3
-        assert first.skipped == 0
-        assert first.errors == ()
+        assert (first.uploaded, first.skipped, first.errors) == (3, 0, ())
         assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
 
         saved = json.loads(state_path.read_text(encoding="utf-8"))
-        assert set(saved["entries"]) == {
+        entries = saved["targets"][url]
+        assert set(entries) == {
             f"claude:{UID_CLAUDE}",
             f"codex:{UID_CODEX}",
             f"antigravity:{UID_AGY}",
         }
-        for entry in saved["entries"].values():
-            assert set(entry) == {"size", "mtime_ns"}
+        assert all(set(entry) == {"size", "mtime_ns"} for entry in entries.values())
 
         claude_art = client.resolve_alias(f"claude:{UID_CLAUDE}")
         assert claude_art.content_type == JSONL_TRANSCRIPT_CONTENT_TYPE
@@ -133,44 +141,33 @@ def test_sync_jsonl_transcripts_end_to_end(
         assert [ev.text for ev in codex_view.events] == ["hello codex", "codex reply"]
 
         second = sync_jsonl_transcripts(client, state_path=state_path)
-        assert second.uploaded == 0
-        assert second.skipped == 3
-        assert second.errors == ()
+        assert (second.uploaded, second.skipped, second.errors) == (0, 3, ())
 
         claude_file.write_text(_CLAUDE_V2, encoding="utf-8")
         third = sync_jsonl_transcripts(client, state_path=state_path)
-        assert third.uploaded == 1
-        assert third.skipped == 2
-        assert third.errors == ()
-        updated_art = client.resolve_alias(f"claude:{UID_CLAUDE}")
-        assert updated_art.artifact_id == claude_art.artifact_id
+        assert (third.uploaded, third.skipped, third.errors) == (1, 2, ())
+        assert (
+            client.resolve_alias(f"claude:{UID_CLAUDE}").artifact_id
+            == claude_art.artifact_id
+        )
         claude_view = fetch_transcript_view(
             other, alias=f"claude:{UID_CLAUDE}", view="messages"
         )
         assert [ev.text for ev in claude_view.events] == ["hello claude", "v1", "v2"]
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=5.0)
 
 
-def test_sync_jsonl_reports_ownership_conflict_and_cli(tmp_path: Path) -> None:
+def test_sync_jsonl_conflicts_relative_root_and_multi_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tokens_path = tmp_path / "tokens.json"
     alice_tok = issue_token(tokens_path, "alice")
     bob_tok = issue_token(tokens_path, "bob")
-    srv = serve(data_dir=tmp_path / "data", tokens_path=tokens_path, port=0)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    host, port = srv.server_address[:2]
-    url = f"http://{host}:{port}"
-    try:
-        alice = StoreClient(url, alice_tok)
-        alice.upsert_bytes_by_aliases(
+    with _running_store(tmp_path / "data", tokens_path) as url:
+        StoreClient(url, alice_tok).upsert_bytes_by_aliases(
             (f"claude:{UID_CLAUDE}",),
             _CLAUDE_V1.encode("utf-8"),
             content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
         )
-
         root = tmp_path / ".claude" / "projects" / "p"
         _write(root / f"{UID_CLAUDE}.jsonl", _CLAUDE_V2)
         _write(root / f"{UID_SUB}.jsonl", _CLAUDE_V1)
@@ -192,24 +189,22 @@ def test_sync_jsonl_reports_ownership_conflict_and_cli(tmp_path: Path) -> None:
             return proc
 
         run_cli("login", "--url", url, stdin=f"{bob_tok}\n")
-        res = run_cli(
-            "sync-transcripts",
-            "--root",
-            str(root),
-            "--state",
-            str(state_path),
-            "--json",
-            code=1,
-        )
-        payload = json.loads(res.stdout)
-        assert payload["uploaded"] == 1
-        assert payload["skipped"] == 0
+        cmd = ("sync-transcripts", "--root", str(root), "--state", str(state_path))
+        payload = json.loads(run_cli(*cmd, "--json", code=1).stdout)
+        assert (payload["uploaded"], payload["skipped"]) == (1, 0)
         assert len(payload["errors"]) == 1
-        assert f"claude:{UID_CLAUDE}" in payload["errors"][0]
-        assert "HTTP 403" in payload["errors"][0]
+        err = payload["errors"][0]
+        assert f"claude:{UID_CLAUDE}" in err and "HTTP 403" in err
 
         saved = json.loads(state_path.read_text(encoding="utf-8"))
-        assert list(saved["entries"]) == [f"claude:{UID_SUB}"]
+        assert list(saved["targets"][url]) == [f"claude:{UID_SUB}"]
+
+        monkeypatch.chdir(root)
+        with _running_store(tmp_path / "data2", tokens_path) as url2:
+            res2 = sync_jsonl_transcripts(
+                StoreClient(url2, bob_tok), roots=(Path("."),), state_path=state_path
+            )
+            assert (res2.uploaded, res2.skipped, res2.errors) == (2, 0, ())
 
         corrupt = tmp_path / "corrupt.json"
         corrupt.write_text("{not-json", encoding="utf-8")
@@ -217,7 +212,3 @@ def test_sync_jsonl_reports_ownership_conflict_and_cli(tmp_path: Path) -> None:
             sync_jsonl_transcripts(
                 StoreClient(url, bob_tok), roots=(root,), state_path=corrupt
             )
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=5.0)
