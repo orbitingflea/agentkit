@@ -1,4 +1,5 @@
 pub mod home;
+pub mod json;
 pub mod modules;
 
 use std::io;

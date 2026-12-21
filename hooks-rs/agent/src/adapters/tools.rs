@@ -1,8 +1,9 @@
 use crate::shapes::{
-    is_directory, is_file, js_trim, normalize_js_json_object, or_logged, parse_json_unbounded,
+    is_directory, is_file, js_trim, normalize_js_json_object, or_logged,
     parse_json_unbounded_allow_overflow_null, path_dirname, path_join, path_join3, string_opt,
     string_or, try_resolve_from, Agent, FileEdit, JsonObject, RunnerPaths, ToolCall,
 };
+use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;

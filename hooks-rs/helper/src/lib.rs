@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentkit_hook_common::home::current_home;
+use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::modules::load_disabled_modules;
 use serde_json::Value;
 
@@ -87,7 +88,7 @@ pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
     if disabled.contains("helper") {
         return Ok(());
     }
-    let ev: Value = match serde_json::from_str(raw) {
+    let ev: Value = match parse_json_unbounded(raw) {
         Ok(v) => v,
         Err(_) => return Ok(()),
     };

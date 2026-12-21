@@ -1,8 +1,8 @@
 use crate::inbox::InboxTargetInput;
 use crate::shapes::{
-    js_trim, parse_js_f64, parse_json_unbounded, random_hex, replace_lone_surrogates_in_json,
-    JsonObject,
+    js_trim, parse_js_f64, random_hex, replace_lone_surrogates_in_json, JsonObject,
 };
+use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 use std::borrow::Cow;
 

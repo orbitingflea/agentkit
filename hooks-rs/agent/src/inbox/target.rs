@@ -1,8 +1,9 @@
 use super::{LOCK_WAIT_MS, MAX_INBOX_SESSION_ID_BYTES, MAX_WAKE_DELAY_SECONDS};
 use crate::shapes::{
-    assert_clean_text, base64url_decode, canonicalize_base_dir, js_trim, parse_json_unbounded,
-    sha256_hex, MAX_T3_BASE_DIR_BYTES, MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
+    assert_clean_text, base64url_decode, canonicalize_base_dir, js_trim, sha256_hex,
+    MAX_T3_BASE_DIR_BYTES, MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
 };
+use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 
 const MAX_LOCK_WAIT_MS: f64 = 60_000.0;

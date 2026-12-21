@@ -1,44 +1,7 @@
 use super::model::JsonObject;
-use serde::Deserialize;
+use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 use std::borrow::Cow;
-
-pub const MAX_JSON_DEPTH: usize = 1024;
-
-fn check_json_depth(text: &str, max_depth: usize) -> Result<(), String> {
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut in_string = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else {
-            match b {
-                b'"' => in_string = true,
-                b'{' | b'[' => {
-                    depth += 1;
-                    if depth > max_depth {
-                        return Err(format!("JSON nesting depth exceeded {max_depth}"));
-                    }
-                }
-                b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    Ok(())
-}
 
 fn is_json_token_before_delimiter(b: Option<u8>) -> bool {
     matches!(
@@ -257,34 +220,14 @@ pub fn normalize_lone_surrogates_in_json(text: &str) -> Cow<'_, str> {
     replace_lone_surrogates_in_json(text, "\\uFFFD")
 }
 
-fn parse_json_value_once(src: &str) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_str(src);
-    de.disable_recursion_limit();
-    let value = Value::deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
-}
-
-/// Strict RFC 8259 JSON parse with unbounded recursion depth (bounded by `MAX_JSON_DEPTH`).
-/// Does NOT rewrite overflowing numbers to `null` or lone surrogates to `\uFFFD`.
-pub fn parse_json_unbounded(text: &str) -> Result<Value, String> {
-    check_json_depth(text, MAX_JSON_DEPTH)?;
-    parse_json_value_once(text).map_err(|e| e.to_string())
-}
-
-/// Parses `run` stdin JSON and Agy MCP JSON argument strings: normalizes escaped lone UTF-16
-/// surrogates (`\uD800`..`\uDFFF` -> `\uFFFD`) and rewrites valid RFC 8259 IEEE-754 overflow
-/// number tokens (e.g. `1e400`) to `null` to match V8's `JSON.parse` round-trip behavior.
 pub fn parse_json_unbounded_allow_overflow_null(text: &str) -> Result<Value, String> {
     let normalized = normalize_lone_surrogates_in_json(text);
-    check_json_depth(&normalized, MAX_JSON_DEPTH)?;
-    match parse_json_value_once(&normalized) {
+    match parse_json_unbounded(&normalized) {
         Ok(v) => Ok(v),
-        Err(err) => {
-            let msg = err.to_string();
+        Err(msg) => {
             if msg.contains("number out of range") {
                 if let Some(rewritten) = replace_overflow_numbers_with_null(&normalized) {
-                    return parse_json_value_once(&rewritten).map_err(|e| e.to_string());
+                    return parse_json_unbounded(&rewritten);
                 }
             }
             Err(msg)

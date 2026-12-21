@@ -475,5 +475,16 @@ helper = "two"
     let ev_err = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-err"}"#;
     assert_ne!(run_hook(&xdg_cfg, &xdg_state, ev_err, &[]), 0);
 
+    let nested = format!("{}{}{}", "[".repeat(200), "1", "]".repeat(200));
+    let ev_deep = format!(
+        r#"{{"event":"Stop","launch":"t3-thread","session_id":"s-deep","tool_input":{{"a":{nested}}}}}"#
+    );
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_deep, &[]), 0);
+    let deep_q = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-deep"))
+        .join("two/queue");
+    assert_eq!(fs::read_dir(deep_q).unwrap().count(), 1);
+
     let _ = fs::remove_dir_all(&tmp);
 }
