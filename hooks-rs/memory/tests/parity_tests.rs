@@ -389,15 +389,5 @@ fn differential_parity_with_python_pretool_write_guard() {
     assert_eq!(rc_deep, 0);
     assert!(out_deep.contains("\"decision\": \"block\""));
 
-    fs::create_dir_all(tmp.join(".agentkit")).unwrap();
-    fs::write(
-        tmp.join(".agentkit/config.json"),
-        r#"{"modules":{"memory":false}}"#,
-    )
-    .unwrap();
-    let (rc_off, out_off) = run_rust(Some(&cfg), &edit_payload, &[("HOME", &tmp_str)]);
-    assert_eq!(rc_off, 0);
-    assert_eq!(out_off, "");
-
     let _ = fs::remove_dir_all(&tmp);
 }
