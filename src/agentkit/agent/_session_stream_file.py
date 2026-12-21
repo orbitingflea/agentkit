@@ -49,21 +49,23 @@ def _verify_file_prefix(
     fh: BinaryIO,
     cursor: FileSessionCursor | None,
     snapshot_size: int,
-) -> tuple[bool, int, Any]:
+) -> tuple[bool, int, int, Any]:
     digest = hashlib.sha256()
     if cursor is None:
-        return False, 0, digest
+        return False, 0, 0, digest
     if cursor.byte_offset == 0:
-        return cursor.prefix_sha256 == "", 0, digest
+        return cursor.prefix_sha256 == "", 0, 0, digest
     if snapshot_size < cursor.byte_offset:
-        return False, 0, digest
+        return False, 0, 0, digest
     remaining = cursor.byte_offset
     last_byte = b""
+    prefix_lines = 0
     while remaining > 0:
         chunk = fh.read(min(_CHUNK_BYTES, remaining))
         if not chunk:
             break
         digest.update(chunk)
+        prefix_lines += chunk.count(b"\n")
         last_byte = chunk[-1:]
         remaining -= len(chunk)
     if (
@@ -71,9 +73,9 @@ def _verify_file_prefix(
         and last_byte == b"\n"
         and digest.hexdigest() == cursor.prefix_sha256
     ):
-        return True, cursor.byte_offset, digest
+        return True, cursor.byte_offset, prefix_lines, digest
     fh.seek(0)
-    return False, 0, hashlib.sha256()
+    return False, 0, 0, hashlib.sha256()
 
 
 def _file_stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -292,13 +294,12 @@ class FileSessionTarget:
                     raise SessionViewError(f"transcript is not a regular file: {path}")
                 snapshot_size = st.st_size
                 updated_at = st.st_mtime
-                continued, end_offset, digest = _verify_file_prefix(
+                continued, end_offset, line_no, digest = _verify_file_prefix(
                     fh, cursor, snapshot_size
                 )
                 remaining = snapshot_size - end_offset
-                tail: deque[tuple[int, tuple[SessionEvent, ...]]] = deque()
+                tail: deque[tuple[int, SessionEvent]] = deque()
                 tail_bytes = 0
-                tail_events = 0
                 work_tokens = 0
                 pending_agy_calls: deque[str] = deque()
                 has_pending = False
@@ -312,8 +313,10 @@ class FileSessionTarget:
                     if raw.endswith(b"\n"):
                         digest.update(raw)
                         end_offset += len(raw)
+                        line_no += 1
                         decoded, _ = decode_jsonl_line(
                             raw[:-1],
+                            line=line_no,
                             pending_agy_calls=pending_agy_calls,
                             path=path,
                         )
@@ -323,16 +326,21 @@ class FileSessionTarget:
                             if ev.kind != "control"
                         )
                         if trace_evs := filter_session_events(decoded, "trace"):
-                            tail.append((len(raw), trace_evs))
-                            tail_bytes += len(raw)
-                            tail_events += len(trace_evs)
-                            while len(tail) > 1 and (
-                                tail_events > max_items
-                                or tail_bytes > DEFAULT_TAIL_MAX_BYTES
-                            ):
-                                old_bytes, old_evs = tail.popleft()
-                                tail_bytes -= old_bytes
-                                tail_events -= len(old_evs)
+                            share = len(raw) // len(trace_evs)
+                            last_idx = len(trace_evs) - 1
+                            for idx, ev in enumerate(trace_evs):
+                                ev_bytes = (
+                                    len(raw) - share * last_idx
+                                    if idx == last_idx
+                                    else share
+                                )
+                                tail.append((ev_bytes, ev))
+                                tail_bytes += ev_bytes
+                                while len(tail) > max_items or (
+                                    len(tail) > 1
+                                    and tail_bytes > DEFAULT_TAIL_MAX_BYTES
+                                ):
+                                    tail_bytes -= tail.popleft()[0]
                         if (
                             max_work_tokens is not None
                             and work_tokens >= max_work_tokens
@@ -357,6 +365,7 @@ class FileSessionTarget:
                             if part.endswith(b"\n"):
                                 digest = pending_digest
                                 end_offset += oversized_len
+                                line_no += 1
                                 pending_agy_calls.clear()
                                 completed = True
                                 break
@@ -380,10 +389,9 @@ class FileSessionTarget:
             if end_offset > 0
             else FileSessionCursor()
         )
-        events = tuple(ev for _, evs in tail for ev in evs)[-max_items:]
         return SessionStreamTail(
             target=self,
-            events=events,
+            events=tuple(ev for _, ev in tail),
             end_cursor=end_cursor,
             work_tokens=work_tokens,
             has_pending=has_pending,

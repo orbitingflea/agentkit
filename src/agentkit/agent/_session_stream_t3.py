@@ -254,7 +254,10 @@ class T3SessionTarget:
                     updated_at, parse_iso_epoch(thread.get("updatedAt"))
                 )
             raw_items = payload["items"]
-            page_has_more = bool(payload.get("hasMore", False))
+            raw_has_more = payload.get("hasMore")
+            if not isinstance(raw_has_more, bool):
+                raise SessionViewError("t3 response missing required boolean 'hasMore'")
+            page_has_more = raw_has_more
             ordered = sorted(
                 (_parse_t3_stream_item(item) for item in raw_items),
                 key=lambda entry: entry[1],

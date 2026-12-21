@@ -38,6 +38,7 @@ def test_file_read_tail_continuity_pending_work_budget_and_reanchor(
     assert isinstance(t1, SessionStreamTail)
     assert (t1.continued, t1.has_pending, t1.has_more) == (False, True, False)
     assert [ev.text for ev in t1.events] == ["first"]
+    assert [ev.line for ev in t1.events] == [1]
     assert t1.updated_at == tr.stat().st_mtime
     batch_same = tgt.read()
     assert batch_same is not None and t1.end_cursor == batch_same.end_cursor
@@ -59,9 +60,11 @@ def test_file_read_tail_continuity_pending_work_budget_and_reanchor(
         "half done",
         "a" * 400,
     ]
+    assert [ev.line for ev in t2.events] == [2, 3]
 
     t3 = tgt.read_tail(cursor=t2.end_cursor, max_work_tokens=50)
     assert (t3.continued, t3.has_pending, t3.has_more) == (True, False, False)
+    assert [ev.line for ev in t3.events] == [4]
     assert render_session_view(t3.events, view="trace") == "Assistant: tail-reply"
 
     tr.write_bytes(_jline({"role": "user", "content": "replaced"}))
@@ -79,13 +82,40 @@ def test_file_read_tail_continuity_pending_work_budget_and_reanchor(
 def test_file_read_tail_bounded_memory_oversized_and_pre_trace_work(
     tmp_path: Path,
 ) -> None:
+    thinking_tr = tmp_path / "thinking.jsonl"
+    thinking_tr.write_bytes(
+        _jline({"type": "PLANNER_RESPONSE", "thinking": "x" * 1000})
+    )
+    thinking_tail = FileSessionTarget.from_input(thinking_tr).read_tail()
+    assert thinking_tail.events == () and thinking_tail.work_tokens == 250
+
+    multi_tr = tmp_path / "multi.jsonl"
+    multi_tr.write_bytes(
+        _jline(
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "Read", "args": {"path": "a"}},
+                    {"name": "Read", "args": {"path": "b"}},
+                ],
+            }
+        )
+        + _jline(
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "Read", "args": {"path": "c"}}],
+            }
+        )
+    )
+    multi_tail = FileSessionTarget.from_input(multi_tr).read_tail(max_items=2)
+    assert [ev.line for ev in multi_tail.events] == [1, 2]
+    assert len({ev.call_id for ev in multi_tail.events}) == 2
+
     tr = tmp_path / "large.jsonl"
     blob = _jline({"role": "user", "content": "B" * 600_000})
-    thinking = _jline({"type": "PLANNER_RESPONSE", "thinking": "x" * 1000})
     normal = _jline({"role": "user", "content": "m" * 3800})
     with tr.open("wb") as fh:
         fh.write(blob)
-        fh.write(thinking)
         for _ in range(3000):
             fh.write(normal)
         fh.write(b'{"role":"user","content":"' + b"Z" * 600_000)
@@ -99,7 +129,7 @@ def test_file_read_tail_bounded_memory_oversized_and_pre_trace_work(
         tracemalloc.stop()
 
     assert len(tail.events) == 20 and tail.has_pending is True and not tail.has_more
-    assert tail.work_tokens > 250 and peak < 5 * 1024 * 1024
+    assert peak < 5 * 1024 * 1024
     full_batch = tgt.read()
     assert full_batch is not None and tail.end_cursor == full_batch.end_cursor
 
@@ -166,6 +196,7 @@ def test_t3_read_tail_forward_pagination_watermark_and_errors(
             {"thread": {"threadId": "thr-tail"}, "items": [], "hasMore": "yes"},
             "hasMore",
         ),
+        ({"thread": {"threadId": "thr-tail"}, "items": []}, "hasMore"),
         ({"thread": {"threadId": "thr-tail"}, "items": [], "hasMore": True}, "empty"),
     ):
         monkeypatch.setattr(
