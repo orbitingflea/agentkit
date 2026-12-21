@@ -213,20 +213,6 @@ def test_due_fires_when_transcript_shrinks_without_growth_bytes(
     tree: Any, fake_agent: Any, clock: Any, plugin: Any
 ) -> None:
     """Rules without growth_bytes stay due when transcript shrinks (e.g. retry after compaction)."""
-    cfg = {
-        "launches": ["t3-thread"],
-        "when": [{"events": ["Stop"]}, {"events": ["PostTool"], "growth_bytes": 100}],
-    }
-    assert _cli.due(cfg, tree.event(event="Stop"), {"size_bytes": 5000}, 100) is True
-    assert _cli.due(cfg, tree.event(event="Stop"), {"size_bytes": 5000}, 0) is True
-    assert (
-        _cli.due(cfg, tree.event(event="PostTool"), {"size_bytes": 5000}, 5050) is False
-    )
-    assert (
-        _cli.due(cfg, tree.event(event="PostTool"), {"size_bytes": 5000}, 5100) is True
-    )
-
-    # Retained failed Stop event still retries after transcript shrinks during backoff.
     clock.set(1_000_000.0)
     fake_agent.add_turn("ok", status="ok", context_tokens=1)
     fake_agent.add_turn("ok", status="error", context_tokens=1)
@@ -310,11 +296,8 @@ def test_future_timestamp_clamp_does_not_slide_with_clock(
 ) -> None:
     """A persisted future retry_at resets to 0.0 instead of sliding forward on every load."""
     clock.set(1_800_000_000.0)
-    conf = tree.conf({"p": "unused"})
     root = tree.root_for("sess-reg", "light")
     tree.write_state(root, {"retry_at": clock.now + 3600.0})
 
     clock.advance(61.0)
     assert Root(root).load()["retry_at"] == 0.0
-    _cli.hook(tree.event(session_id="sess-reg", id="after-step-back"), conf)
-    assert spawner.roots == [root]

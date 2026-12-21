@@ -217,11 +217,6 @@ def test_config_example_and_hook_rule_parse() -> None:
     assert light["read_files"] is False
     assert _config.allow_read_files(light) is False
     assert _config.allow_read_files(conf["helper"]["heavy"]) is True
-    ev_stop = {"event": "Stop", "launch": "t3-thread"}
-    ev_tool = {"event": "PostTool", "launch": "t3-thread"}
-    assert _cli.due(light, ev_stop, {}, 0) is True
-    assert _cli.due(light, ev_tool, {}, 100) is False
-    assert _cli.due(light, ev_tool, {"ran_at": 0.0, "size_bytes": 0}, 500_000) is True
 
     hook_rule = json.loads(
         (repo_root / "src/agentkit/assets/helper/hooks/agentkit-helper.json").read_text(
@@ -230,7 +225,7 @@ def test_config_example_and_hook_rule_parse() -> None:
     )
     assert hook_rule == {
         "events": ["PromptSubmit", "PostTool", "Stop"],
-        "command": ["agentkit", "helper", "hook"],
+        "command": ["agentkit-helper-hook"],
         "automated": False,
         "timeoutSeconds": 5,
     }

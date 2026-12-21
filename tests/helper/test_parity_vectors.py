@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, Post, _cli, _fs
-from agentkit.helper._cli import due
 from agentkit.helper._config import RETRY_S
 from agentkit.helper._root import Root
 
@@ -25,7 +24,6 @@ def _load_vectors(name: str) -> list[dict[str, Any]]:
 
 
 LOAD_STATE_VECTORS = _load_vectors("load_state.json")
-DUE_VECTORS = _load_vectors("due.json")
 
 
 def _vector_id(vec: dict[str, Any]) -> str:
@@ -55,22 +53,6 @@ def test_load_state_parity_vector(
     assert state["retry_at"] == expected["retry_at"]
 
 
-@pytest.mark.parametrize("vec", DUE_VECTORS, ids=_vector_id)
-def test_due_parity_vector(
-    vec: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = float(vec["now"])
-    monkeypatch.setattr(time, "time", lambda: now)
-    actual = due(
-        vec["helper_cfg"],
-        vec["event"],
-        vec["mark"],
-        int(vec["transcript_size"]),
-    )
-    assert actual is vec["expected"]
-
-
 def test_future_timestamp_clamp_does_not_slide_with_clock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -90,18 +72,10 @@ def test_future_timestamp_clamp_does_not_slide_with_clock(
     assert st1["retry_at"] == 0.0
     assert st1["mark"]["ran_at"] == 0.0
 
-    helper_cfg = {
-        "launches": ["t3-thread"],
-        "when": [{"events": ["PostTool"], "every_s": 30}],
-    }
-    ev = {"event": "PostTool", "launch": "t3-thread"}
-    assert due(helper_cfg, ev, st1["mark"], 200) is True
-
     clock[0] += 30.0
     st2 = Root(root).load()
     assert st2["retry_at"] == 0.0
     assert st2["mark"]["ran_at"] == 0.0
-    assert due(helper_cfg, ev, st2["mark"], 200) is True
 
 
 def test_python_past_timestamps_clamp_to_now_on_ntp_step_back(
