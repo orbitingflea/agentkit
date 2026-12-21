@@ -16,6 +16,7 @@ from agentkit._source_hash import (
     sanitize_source_session_id,
 )
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._view_types import SessionEvent
 
 if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
@@ -223,6 +224,20 @@ class SessionStreamBatch:
         else:
             loc_part = f"pos:{seq_start - 1}-{seq_end - 1}"
         return f"t3:{self.source_id}#{loc_part}#sha:{excerpt_digest(excerpt_text)}"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStreamTail:
+    """Bounded forward snapshot of finalized trace events from a file or T3 session."""
+
+    target: SessionTarget
+    events: tuple[SessionEvent, ...]
+    end_cursor: SessionCursor
+    continued: bool
+    has_pending: bool
+    has_more: bool
+    work_tokens: int
+    quiet_stamp: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)

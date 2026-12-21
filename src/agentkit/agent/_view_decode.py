@@ -98,6 +98,28 @@ def _parse_json_record(raw: bytes) -> tuple[Mapping[str, Any] | None, bool]:
     return (parsed if isinstance(parsed, Mapping) else None), True
 
 
+def decode_json_line(
+    raw: bytes,
+    *,
+    line: int | None,
+    pending_agy_calls: deque[str],
+    path: Path | None,
+) -> tuple[list[SessionEvent], str | None]:
+    """Decode one raw JSONL line, resetting pending Antigravity calls on parse failure."""
+    parsed, ok = _parse_json_record(raw)
+    if not ok:
+        pending_agy_calls.clear()
+        return [], None
+    if parsed is None:
+        return [], None
+    return _decode_record(
+        parsed,
+        line=line,
+        pending_agy_calls=pending_agy_calls,
+        path=path,
+    )
+
+
 def decode_tool_outputs(raw_line: bytes) -> list[str]:
     """Decode one JSONL transcript record and return non-error tool_result outputs."""
     if not raw_line.strip():
@@ -191,14 +213,8 @@ def decode_transcript_bytes_with_meta(
         if raw is None:
             pending_agy_calls.clear()
             continue
-        parsed, ok = _parse_json_record(raw)
-        if not ok:
-            pending_agy_calls.clear()
-            continue
-        if parsed is None:
-            continue
-        decoded, detected = _decode_record(
-            parsed,
+        decoded, detected = decode_json_line(
+            raw,
             line=abs_line,
             pending_agy_calls=pending_agy_calls,
             path=path_obj,
