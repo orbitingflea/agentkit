@@ -1,12 +1,9 @@
-"""Hook intake, Dekker lock burst coalescing, empty workspace, and spawn tests."""
+"""Worker CLI exit codes, late-event redrain, empty workspace, and spawn tests."""
 
 from __future__ import annotations
 
-import fcntl
-import io
 import json
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,61 +11,14 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, Post, _cli
+from agentkit.helper._root import Root
 
 
-def _send_hook(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    event: dict[str, Any],
-) -> int:
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
-    rc = _cli.entrypoint(["hook"])
-    out = capsys.readouterr()
-    assert out.out == "" and out.err == ""
-    return rc
-
-
-def test_hook_silence_exit_codes_recursion_guard_and_launches(
-    tree: Any,
-    spawner: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    tree.write_config(
-        '[helper.light]\nworkspace = "transcript"\nlaunch = { model = "m" }\n'
-        'launches = ["t3-thread", "t3-delegate"]\nwhen = [{ events = ["Stop"] }]\n'
-        '[plugin.watch]\nentry = "unused"\nhelper = "light"\n'
-    )
-
-    assert _cli.entrypoint([]) == 1
-    assert _cli.entrypoint(["unknown"]) == 1
-    assert _cli.entrypoint(["run"]) == 1
-
-    monkeypatch.setenv("AGENTKIT_AUTOMATED", "1")
-    assert _send_hook(monkeypatch, capsys, tree.event()) == 0
-    assert spawner.roots == []
-    monkeypatch.delenv("AGENTKIT_AUTOMATED")
-
-    assert _send_hook(monkeypatch, capsys, tree.event(automated=True)) == 0
-    assert spawner.roots == []
-
-    assert _send_hook(monkeypatch, capsys, tree.event(launch="subagent")) == 0
-    assert spawner.roots == []
-
-    assert _send_hook(monkeypatch, capsys, tree.event(automated=False)) == 0
-    assert len(spawner.roots) == 1
-
-    assert _send_hook(monkeypatch, capsys, tree.event(launch="t3-delegate")) == 0
-    assert len(spawner.roots) == 2
-
-
-def test_dekker_lock_probe_coalesces_burst_and_redrains_late_event(
+def test_cli_exit_codes_and_redrain_late_event(
     tree: Any,
     fake_agent: Any,
-    spawner: Any,
     plugin: Any,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     seen_batches: list[int] = []
     mod = plugin.register(
@@ -84,16 +34,15 @@ def test_dekker_lock_probe_coalesces_burst_and_redrains_late_event(
         f'[plugin.p]\nentry = "{mod}"\nhelper = "light"\n'
     )
 
-    assert _send_hook(monkeypatch, capsys, tree.event(session_id="s-burst")) == 0
-    assert len(spawner.roots) == 1
-    root = spawner.roots[0]
+    assert _cli.entrypoint([]) == 1
+    assert _cli.entrypoint(["unknown"]) == 1
+    assert _cli.entrypoint(["hook"]) == 1
+    assert _cli.entrypoint(["run"]) == 1
 
-    with open(root / "lock", "a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        assert _send_hook(monkeypatch, capsys, tree.event(session_id="s-burst")) == 0
-        assert _send_hook(monkeypatch, capsys, tree.event(session_id="s-burst")) == 0
-        assert len(spawner.roots) == 1
-        assert len(tree.queue_files(root)) == 3
+    root = tree.root_for("s-burst", "light")
+    for _ in range(3):
+        Root(root).enqueue(tree.event(session_id="s-burst"))
+    assert len(tree.queue_files(root)) == 3
 
     orig_batch = _cli.batch
     late_dropped = False
@@ -118,11 +67,8 @@ def test_dekker_lock_probe_coalesces_burst_and_redrains_late_event(
 def test_workspace_empty_turn1_no_transcript_with_t3_delegate(
     tree: Any,
     fake_agent: Any,
-    spawner: Any,
     inbox: Any,
     plugin: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     mod = plugin.register(
         Plugin(
@@ -142,14 +88,16 @@ def test_workspace_empty_turn1_no_transcript_with_t3_delegate(
     )
     fake_agent.add_turn("g-001")
 
-    ev = tree.event(
-        event="PromptSubmit",
-        launch="t3-delegate",
-        session_id="del-1",
-        prompt="fix tests",
+    root = tree.root_for("del-1", "memory")
+    Root(root).enqueue(
+        tree.event(
+            event="PromptSubmit",
+            launch="t3-delegate",
+            session_id="del-1",
+            prompt="fix tests",
+        )
     )
-    assert _send_hook(monkeypatch, capsys, ev) == 0
-    assert _cli.entrypoint(["run", str(spawner.roots[0])]) == 0
+    assert _cli.entrypoint(["run", str(root)]) == 0
 
     assert fake_agent.session_cwds == [tree.state_root / "empty"]
     assert fake_agent.session_turns[0]["tools"] == []
@@ -230,84 +178,3 @@ def test_spawn_systemd_escaping_env_allowlist_and_fallback(
     monkeypatch.setattr(_cli.subprocess, "run", missing_run)
     _cli.spawn(root)
     assert len(popens) == 2
-
-
-def test_hook_queues_all_due_helpers_before_first_spawn(
-    tree: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    conf: dict[str, Any] = {
-        "helper": {
-            "alpha": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            },
-            "beta": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            },
-        },
-        "plugin": {
-            "p_alpha": {"entry": "unused_a", "helper": "alpha"},
-            "p_beta": {"entry": "unused_b", "helper": "beta"},
-        },
-    }
-    root_alpha = tree.root_for("s-multi", "alpha")
-    root_beta = tree.root_for("s-multi", "beta")
-
-    snapshots: list[tuple[Path, list[str], list[str]]] = []
-
-    def record_spawn(root: Path, **kw: Any) -> None:
-        snapshots.append(
-            (root, tree.queue_files(root_alpha), tree.queue_files(root_beta))
-        )
-
-    monkeypatch.setattr(_cli, "spawn", record_spawn)
-    _cli.hook(tree.event(session_id="s-multi"), conf)
-
-    assert [s[0] for s in snapshots] == [root_alpha, root_beta]
-    # Both helpers are already durably queued on disk before the first spawn runs.
-    assert len(snapshots[0][1]) == 1
-    assert len(snapshots[0][2]) == 1
-
-    # Even if the first spawn aborts, the second helper's event is already queued.
-    root_fail_a = tree.root_for("s-multi-abort", "alpha")
-    root_fail_b = tree.root_for("s-multi-abort", "beta")
-
-    def fail_first_spawn(root: Path, **kw: Any) -> None:
-        raise RuntimeError(f"spawn failed for {root}")
-
-    monkeypatch.setattr(_cli, "spawn", fail_first_spawn)
-    with pytest.raises(RuntimeError, match="spawn failed"):
-        _cli.hook(tree.event(session_id="s-multi-abort"), conf)
-
-    assert len(tree.queue_files(root_fail_a)) == 1
-    assert len(tree.queue_files(root_fail_b)) == 1
-
-
-def test_hook_entrypoint_does_not_import_launcher(tmp_path: Path) -> None:
-    env = {
-        "HOME": str(tmp_path),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
-        "XDG_STATE_HOME": str(tmp_path / "state"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
-    }
-    code = (
-        "import io, json, sys\n"
-        "from agentkit.helper import _cli\n"
-        "sys.stdin = io.StringIO(json.dumps({'event': 'Stop', 'session_id': 's1'}))\n"
-        "assert _cli.entrypoint(['hook']) == 0\n"
-        "assert 'agentkit.agent' not in sys.modules\n"
-    )
-    res = subprocess.run(
-        [sys.executable, "-c", code],
-        check=False,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert res.returncode == 0, res.stderr

@@ -21,6 +21,7 @@ Install Node.js 24 and Rust with Cargo for settings sync. Run the following from
 
 ```sh
 cargo install --locked --path hooks-rs/agent
+cargo install --locked --path hooks-rs/helper
 agentkit check
 ```
 

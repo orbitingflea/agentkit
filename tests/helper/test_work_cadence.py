@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -35,14 +34,12 @@ idle_s = 600
 entry = "{mod}"
 helper = "light"
 """)
-    conf = tomllib.loads(tree.conf_path.read_text())
     tx = tree.write_transcript("session.jsonl", [])
     root = tree.root_for("sess-1", "light")
 
     def hook(event: str = "Stop") -> None:
         before = set(Root(root).queued())
-        _cli.hook(tree.event(event=event, transcript_path=str(tx)), conf)
-        assert not spawner.roots
+        Root(root).enqueue(tree.event(event=event, transcript_path=str(tx)))
         (queued,) = set(Root(root).queued()) - before
         for path in (tx, queued):
             os.utime(path, (clock.now, clock.now))

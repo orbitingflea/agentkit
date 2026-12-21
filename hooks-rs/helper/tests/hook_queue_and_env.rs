@@ -399,3 +399,70 @@ helper = "light"
     assert!(!root.join("lock").exists());
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn module_switches_disable_helper_or_bound_module_plugins() {
+    let tmp = make_temp_dir("agentkit-helper-modules");
+    let xdg_cfg = tmp.join("cfg");
+    let xdg_state = tmp.join("state");
+    fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
+    fs::create_dir_all(tmp.join(".agentkit")).unwrap();
+
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        r#"
+[helper.one]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 0 }]
+work_tokens = 100
+
+[helper.two]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = 0 }]
+work_tokens = 100
+
+[plugin.store_plugin]
+entry = "agentkit.store.plugin"
+helper = "one"
+
+[plugin.local_plugin]
+entry = "custom.plugin"
+helper = "two"
+"#,
+    )
+    .unwrap();
+
+    let ev = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-mod"}"#;
+    let sess_dir = xdg_state.join("agentkit-helper").join(hex_encode("s-mod"));
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"helper":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+    assert!(!xdg_state.join("agentkit-helper").exists());
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"store":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+    assert!(!sess_dir.join("one").exists());
+    assert_eq!(fs::read_dir(sess_dir.join("two/queue")).unwrap().count(), 1);
+
+    fs::write(
+        tmp.join(".agentkit/config.json"),
+        r#"{"modules":{"bogus":false}}"#,
+    )
+    .unwrap();
+    let ev2 = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-bad"}"#;
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, ev2, &[]), 0);
+    assert!(!xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-bad"))
+        .exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

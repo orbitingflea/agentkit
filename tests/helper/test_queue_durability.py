@@ -118,11 +118,9 @@ def test_a7_transient_failure_retains_files_and_backs_off(
     )
     conf = tree.conf({"p": mod})
 
-    _cli.hook(tree.event(session_id="s-a7", id="stop-1"), conf)
-    assert len(spawner.roots) == 1
-    root = spawner.roots[0]
+    root = tree.root_for("s-a7", "light")
+    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-1"))
 
-    # Run 1: status="error" -> retry_at set, crashes cleared, queue file retained.
     _cli.run(root, conf)
     st1 = tree.read_state(root)
     assert st1["mark"].get("ran_at", 0) == 0
@@ -131,15 +129,14 @@ def test_a7_transient_failure_retains_files_and_backs_off(
     assert len(tree.queue_files(root)) == 1
     assert handled == []
 
-    # 10s later: hook admits stop-2 without spawning; run exits under backoff.
     clock.advance(10.0)
-    _cli.hook(tree.event(session_id="s-a7", id="stop-2"), conf)
-    assert len(spawner.roots) == 1
+    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-2"))
+    assert _cli.entrypoint(["sweep"]) == 0
+    assert spawner.roots == []
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 1
     assert len(tree.queue_files(root)) == 2
 
-    # 61s after failure: exception in turn -> retry_at refreshed, crashes cleared, still retained.
     clock.advance(51.0)
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 2
@@ -148,10 +145,10 @@ def test_a7_transient_failure_retains_files_and_backs_off(
     assert st2["crashes"] == {}
     assert len(tree.queue_files(root)) == 2
 
-    # 61s later: turn succeeds -> mark updated, retry_at cleared, queue unlinked.
     clock.advance(61.0)
-    _cli.hook(tree.event(session_id="s-a7", id="stop-3"), conf)
-    assert len(spawner.roots) == 2
+    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-3"))
+    assert _cli.entrypoint(["sweep"]) == 0
+    assert spawner.roots == [root]
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 3
     assert handled == ["ok"]
@@ -353,8 +350,7 @@ def test_i0_1_and_i0_2_future_timestamp_clamping_and_fsync(
     monkeypatch.setattr(
         _cli.os, "fsync", lambda fd: (fsync_calls.append(fd), real_fsync(fd))[1]
     )
-    conf = tree.conf({"p": "unused"})
-    _cli.hook(tree.event(session_id="fsync-sess"), conf)
+    Root(root).enqueue(tree.event(session_id="fsync-sess"))
     assert len(fsync_calls) == 1
     Root(root).save(st)
     assert len(fsync_calls) == 2

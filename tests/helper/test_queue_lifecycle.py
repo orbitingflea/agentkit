@@ -53,14 +53,13 @@ def test_m1_admit_once_no_batch_due_drop_and_hook_wakes_retained_queue(
     _cli.run(root, conf)
     assert seen == [["e1"]]
 
-    # Non-due PostTool hook still spawns a worker when retained queue is past retry_at.
     tree.enqueue(
         "sess-m",
         "light",
         tree.event(session_id="sess-m", id="retained"),
         name="2.1.bbbbbbbb.json",
     )
-    _cli.hook(tree.event(session_id="sess-m", event="PostTool", id="non-due"), conf)
+    assert _cli.entrypoint(["sweep"]) == 0
     assert spawner.roots == [root]
 
 

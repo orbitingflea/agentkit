@@ -1,6 +1,5 @@
-"""Hook intake, detached worker runtime, batch dispatch, and non-blocking sweep."""
+"""Detached worker runtime, batch dispatch, and non-blocking sweep."""
 
-import json
 import logging
 import os
 import subprocess
@@ -11,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import Config, HookEvent, Mark, _slots
+from agentkit.helper import Config, _slots
 from agentkit.helper._batch import admit
 from agentkit.helper._config import forward_env_names, max_concurrency, valid_env_name
 from agentkit.helper._fs import home, open_regular
@@ -30,23 +29,6 @@ _ENV = (
     "AGENT_LAUNCH_HOOK",
     *_XDG,
 )
-
-
-def due(helper_cfg: Config, ev: HookEvent, mark: Mark, size: int) -> bool:
-    if ev.get("launch") not in helper_cfg.get("launches", ()):
-        return False
-    elapsed = time.time() - mark.get("ran_at", 0.0)
-    growth = size - mark.get("size_bytes", 0)
-    ev_name = ev.get("event")
-    for rule in helper_cfg.get("when", ()):
-        if ev_name not in rule.get("events", ()):
-            continue
-        min_growth = rule.get("growth_bytes", 0)
-        if elapsed >= rule.get("every_s", 0) and (
-            min_growth <= 0 or growth >= min_growth
-        ):
-            return True
-    return False
 
 
 def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
@@ -73,37 +55,6 @@ def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
             subprocess.Popen(cmd, start_new_session=True, **io)
         finally:
             os.close(fd)
-
-
-def hook(ev: HookEvent, conf: Config) -> None:
-    sid = ev.get("session_id")
-    if ev.get("automated") is True or ev.get("launch") == "subagent" or not sid:
-        return
-    p = ev.get("transcript_path") or ""
-    sz = os.path.getsize(p) if os.path.isfile(p) else 0
-    base = home("XDG_STATE_HOME", ".local/state") / sid.encode().hex()
-    bound = {r.get("helper") for r in conf.get("plugin", {}).values()}
-    extra = forward_env_names(conf)
-    to_spawn: list[Path] = []
-    for h_name, h_cfg in conf.get("helper", {}).items():
-        if h_name not in bound:
-            continue
-        r = Root(base / h_name)
-        state = r.load()
-        if due(h_cfg, ev, state["mark"], sz):
-            r.enqueue(ev)
-        if "work_tokens" in h_cfg:
-            continue
-        if r.queued() and time.time() >= state["retry_at"]:
-            with r.lock() as got:
-                pass
-            if got:
-                to_spawn.append(r.path)
-    for root_path in to_spawn:
-        if extra:
-            spawn(root_path, extra_env=extra)
-        else:
-            spawn(root_path)
 
 
 def batch(root: Path, conf: Config, *, slot_poll_interval: float = 0.25) -> bool:
@@ -197,7 +148,7 @@ def sweep(
 def entrypoint(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args in (["--help"], ["-h"]):
-        print("usage: agentkit helper {hook,sweep,run ROOT}")
+        print("usage: agentkit helper {sweep,run ROOT}")
         return 0
     os.umask(0o077)
     file = home("XDG_CONFIG_HOME", ".config") / "config.toml"
@@ -208,11 +159,6 @@ def entrypoint(argv: list[str] | None = None) -> int:
     if "helper" not in active:
         return 0
     conf = helper_config(conf, active)
-    if args == ["hook"] and os.environ.get("AGENTKIT_AUTOMATED") != "1":
-        hook(json.load(sys.stdin), conf)
-        return 0
-    if args == ["hook"]:
-        return 0
     if args == ["sweep"]:
         sweep(extra_env=forward_env_names(conf))
         return 0

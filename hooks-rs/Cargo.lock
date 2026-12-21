@@ -6,15 +6,25 @@ version = 4
 name = "agentkit-helper-hook"
 version = "0.1.0"
 dependencies = [
+ "agentkit-hook-common",
  "libc",
  "serde_json",
  "toml",
 ]
 
 [[package]]
+name = "agentkit-hook-common"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "agentkit-hooks-runner"
 version = "0.1.0"
 dependencies = [
+ "agentkit-hook-common",
  "libc",
  "rusqlite",
  "serde",

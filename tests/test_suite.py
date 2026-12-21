@@ -73,7 +73,6 @@ def test_bad_switches(home: Path, values: dict[str, object]) -> None:
 def test_disabled_background_work_is_idle(home: Path) -> None:
     switch(home, helper=False, memory=False)
     assert cli("helper", "sweep") == ""
-    assert cli("helper", "hook") == ""
     assert cli("helper", "run", str(home / "root")) == ""
     assert cli("memory", "drain", "--all") == ""
     state = home / "state"
@@ -178,8 +177,10 @@ def test_settings_and_hooks_resolve_the_same_home(
 
 
 @pytest.mark.skipif(
-    not os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN") or not shutil.which("node"),
-    reason="requires native runner and Node",
+    not os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN")
+    or not shutil.which("agentkit-helper-hook")
+    or not shutil.which("node"),
+    reason="requires native runner, agentkit-helper-hook, and Node",
 )
 def test_settings_round_trip(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(home)

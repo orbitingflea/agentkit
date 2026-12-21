@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["agent", "helper", "memory"]
+members = ["common", "agent", "helper", "memory"]
 
 [workspace.package]
 version = "0.1.0"

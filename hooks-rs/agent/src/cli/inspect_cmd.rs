@@ -1,4 +1,5 @@
-use crate::config::{module_config, ConfigProblem};
+use crate::config::module_config;
+use agentkit_hook_common::modules::ConfigProblem;
 use crate::runner::{configured_rules, load_hook_rules, UserRuleSet};
 use crate::shapes::{
     error_log_lines, runner_paths, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,

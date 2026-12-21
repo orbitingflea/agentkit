@@ -135,7 +135,7 @@ def test_spawn_forwards_launch_hook_env_vars_when_present(
     assert "AGENT_LAUNCH_HOOK" not in seen_popen["env"]
 
 
-def test_hook_and_sweep_forward_configured_forward_env(
+def test_sweep_forwards_configured_forward_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg_home = tmp_path / "cfg"
@@ -160,6 +160,15 @@ def test_hook_and_sweep_forward_configured_forward_env(
         encoding="utf-8",
     )
 
+    root = state_home / "agentkit-helper" / b"sess-fwd".hex() / "light"
+    (root / "queue").mkdir(parents=True)
+    (root / "queue" / "1.1.aaaaaaaa.json").write_text(
+        json.dumps(
+            {"session_id": "sess-fwd", "event": "Stop", "launch": "interactive-cli"}
+        ),
+        encoding="utf-8",
+    )
+
     seen_envs: list[dict[str, str]] = []
 
     def fake_run(cmd: list[str], **kw: Any) -> SimpleNamespace:
@@ -167,20 +176,10 @@ def test_hook_and_sweep_forward_configured_forward_env(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    ev = json.dumps(
-        {"session_id": "sess-fwd", "event": "Stop", "launch": "interactive-cli"}
-    )
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(read=lambda: ev))
-    assert _cli.entrypoint(["hook"]) == 0
+    assert _cli.entrypoint(["sweep"]) == 0
     assert len(seen_envs) == 1
     assert seen_envs[0]["XDG_DATA_HOME"] == str(tmp_path / "data")
     assert seen_envs[0]["MY_STORE_ROOT"] == str(tmp_path / "store")
-
-    # Sweep also forwards configured forward_env.
-    assert _cli.entrypoint(["sweep"]) == 0
-    assert len(seen_envs) == 2
-    assert seen_envs[1]["XDG_DATA_HOME"] == str(tmp_path / "data")
-    assert seen_envs[1]["MY_STORE_ROOT"] == str(tmp_path / "store")
 
 
 def test_run_does_not_post_sweep_or_leak_forward_env_to_other_sessions(

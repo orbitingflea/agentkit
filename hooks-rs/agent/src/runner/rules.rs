@@ -1,5 +1,6 @@
 use crate::adapters::EventWithoutLaunch;
-use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
+use crate::config::{module_config, LoadedHostConfig};
+use agentkit_hook_common::modules::ConfigProblem;
 use crate::shapes::{
     is_no_entry, parse_json_unbounded, path_dirname, path_join, path_join3, real_path,
     resolve_from, resolve_single, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,

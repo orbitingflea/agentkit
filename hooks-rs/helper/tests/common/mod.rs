@@ -50,6 +50,9 @@ pub fn run_hook(
     extra_env: &[(&str, &str)],
 ) -> i32 {
     let mut cmd = Command::new(bin_path());
+    if let Some(parent) = xdg_cfg.parent() {
+        cmd.env("HOME", parent);
+    }
     cmd.env("XDG_CONFIG_HOME", xdg_cfg)
         .env("XDG_STATE_HOME", xdg_state)
         .env_remove("AGENTKIT_AUTOMATED");
