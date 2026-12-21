@@ -181,10 +181,10 @@ def test_handle_merges_wave_batch_results_fairly_without_pool_bias(
     )
     posts = handle(ctx, batch)
     assert len(posts) == 1
-    assert posts[0].text.index(l1) < posts[0].text.index(s1) < posts[0].text.index(s2)
+    assert posts[0].text.index(l1) < posts[0].text.index(s1)
+    assert s2 not in posts[0].text
     posts[0].on_delivered()
     assert load_session_context("sess-batch", state_dir=state_dir).injected == (
         l1,
         s1,
-        s2,
     )

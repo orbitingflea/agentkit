@@ -25,13 +25,12 @@ from agentkit.memory import (
     ValidationError,
 )
 from agentkit.memory._delivery import CandidatePick, DeliveryPlan, plan_delivery
-from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
-from agentkit.memory._ids import item_sort_key
-from agentkit.memory._overflow import (
+from agentkit.memory._delivery_state import (
     advance_selector_round,
     record_pending_delivery,
-    save_overflow_batch,
 )
+from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
+from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import channel_sort_key
 from agentkit.memory._selector_format import (
     PageSpec,
@@ -45,7 +44,6 @@ from agentkit.memory._selector_parse import parse_channel_reply, parse_root_repl
 from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
     SnapshotItem,
-    extend_selector_snapshot,
 )
 from agentkit.memory._session import list_catalog
 from agentkit.memory._session_state import (
@@ -53,8 +51,6 @@ from agentkit.memory._session_state import (
     _append_jsonl,
     _load_session_state,
     _session_path,
-    _SessionState,
-    active_deferred_entries,
 )
 
 _MAX_ERROR_CHARS = 500
@@ -206,21 +202,6 @@ def extract_turn_text(
     return cwd, resolve_repo_name(cwd), prompts_text, delta_text
 
 
-def _deferred_ids_from_state(s_state: _SessionState) -> tuple[str, ...]:
-    return tuple(
-        iid for iid, _ in active_deferred_entries(s_state.deferred, s_state.round)
-    )
-
-
-def active_deferred_ids(state_dir: Path, session_id: str) -> tuple[str, ...]:
-    """Return active deferred item IDs for the session's current round, if any."""
-    try:
-        s_state = _load_session_state(_session_path(state_dir, session_id))
-    except (AgentKitMemoryError, OSError):
-        return ()
-    return _deferred_ids_from_state(s_state)
-
-
 def _item_pair(it: SnapshotItem, *, is_buffer: bool | None = None) -> tuple[str, str]:
     return (
         it.id,
@@ -277,6 +258,7 @@ def build_wave0_specs(
                 items,
                 turn_context,
                 key_prefix=prefix,
+                scan=ch.scan,
                 max_input_tokens=max_input_tokens,
             )
         )
@@ -303,6 +285,7 @@ def build_wave1_specs(
                 items,
                 turn_context,
                 key_prefix=f"channel:{slug}",
+                scan=ch.scan,
                 max_input_tokens=max_input_tokens,
             )
         )
@@ -424,6 +407,13 @@ def parse_wave_batch(
     )
 
 
+def chunk_tokens(batch_token: str, count: int) -> tuple[str, ...]:
+    return tuple(
+        batch_token if idx == count - 1 else f"{batch_token}#{idx + 1}"
+        for idx in range(count)
+    )
+
+
 def finalize_delivery(
     run: SelectorRunState,
     *,
@@ -434,55 +424,21 @@ def finalize_delivery(
     session_target: SessionTarget | None,
     host_config: Path | None,
 ) -> tuple[DeliveryPlan, list[dict[str, Any]]]:
-    """Run `plan_delivery`, persist overflow/pending delivery state, and prepare log rows."""
+    """Run `plan_delivery`, persist pending delivery state, and prepare log rows."""
     s_state = _load_session_state(_session_path(host_paths.state_dir, session_id))
-    def_ids = _deferred_ids_from_state(s_state)
-    missing_def = [did for did in def_ids if did not in run.snapshot.items]
-    if missing_def and host_paths.layout.is_configured:
-        try:
-            run.snapshot = extend_selector_snapshot(
-                run.snapshot,
-                host_paths.layout,
-                state_dir=host_paths.state_dir,
-                extra_item_ids=missing_def,
-            )
-        except (ValidationError, OSError):
-            pass
-
-    ovf_token = hashlib.sha256(
-        f"ovf:{batch_token}:{s_state.round + 1}".encode()
-    ).hexdigest()[:8]
-
-    def _build_plan(token: str | None) -> DeliveryPlan:
-        return plan_delivery(
-            run.picks,
-            run.snapshot,
-            session_id=session_id,
-            session_round=s_state.round,
-            injected=s_state.injected,
-            read_map=s_state.read,
-            seen_conflicts=s_state.seen_conflicts,
-            deferred=s_state.deferred,
-            turn_key=turn_digest,
-            overflow_token=token,
-            host_config=host_config,
-        )
-
-    plan = _build_plan(ovf_token)
-    if plan.overflow_token is not None:
-        try:
-            save_overflow_batch(
-                host_paths.state_dir,
-                plan.overflow_token,
-                session=session_id,
-                conflict_groups=plan.overflow_groups,
-                items=plan.overflow_items,
-            )
-        except (AgentKitMemoryError, OSError):
-            plan = _build_plan(None)
+    plan = plan_delivery(
+        run.picks,
+        run.snapshot,
+        session_id=session_id,
+        session_round=s_state.round,
+        injected=s_state.injected,
+        read_map=s_state.read,
+        seen_conflicts=s_state.seen_conflicts,
+        turn_key=turn_digest,
+        host_config=host_config,
+    )
 
     delivered_ids = [m.id for m in plan.delivered_items]
-    overflow_ids = list(plan.overflow_ids)
     last_idx = len(run.ok_rows) - 1
     final_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(run.ok_rows):
@@ -495,11 +451,10 @@ def finalize_delivery(
                 if run.matched_channels
                 else {}
             ),
-            **({"overflow_ids": overflow_ids} if is_last and overflow_ids else {}),
         }
         final_rows.append(out_row)
 
-    if not plan.text:
+    if not plan.chunks:
         try:
             advance_selector_round(
                 host_paths.state_dir,
@@ -513,22 +468,24 @@ def finalize_delivery(
             safe_log_selector(host_paths.state_dir, row)
         return plan, final_rows
 
-    try:
-        record_pending_delivery(
-            host_paths.state_dir,
-            session_id,
-            batch_token,
-            target_round=plan.next_round,
-            items=[
-                {"id": m.id, "line_hash": m.line_hash, "grade": m.grade}
-                for m in plan.delivered_items
-            ],
-            seen_conflicts=plan.delivered_conflicts,
-            deferred=[{"id": did, "grade": g} for did, g in plan.deferred_items],
-            target=session_target,
-        )
-    except (AgentKitMemoryError, OSError):
-        pass
+    for chunk_token, chunk in zip(
+        chunk_tokens(batch_token, len(plan.chunks)), plan.chunks, strict=True
+    ):
+        try:
+            record_pending_delivery(
+                host_paths.state_dir,
+                session_id,
+                chunk_token,
+                target_round=plan.next_round,
+                items=[
+                    {"id": m.id, "line_hash": m.line_hash, "grade": m.grade}
+                    for m in chunk.delivered_items
+                ],
+                seen_conflicts=chunk.delivered_conflicts,
+                target=session_target,
+            )
+        except (AgentKitMemoryError, OSError):
+            pass
     return plan, final_rows
 
 

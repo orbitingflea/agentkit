@@ -22,9 +22,6 @@ Host-namespaced v3 item identifier (`s-<11b32>` or `l-<11b32>`).
 <!-- telemetry -->
 Skip appending to `telemetry.jsonl`.
 
-<!-- overflow -->
-Show overflow conflict groups and items for an `<8hex>` overflow batch token.
-
 <!-- fallback -->
 Fallback path to `host.toml` when a queued key does not specify one.
 

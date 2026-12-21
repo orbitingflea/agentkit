@@ -1,13 +1,10 @@
-"""Regression tests for Slice 3 snapshot, conflict rendering, and replay overflow fixes."""
+"""Regression tests for Slice 3 snapshot, conflict rendering, and replay fixes."""
 
 from __future__ import annotations
 
 import hashlib
 import shlex
 from pathlib import Path
-from typing import Any
-
-import pytest
 
 from agentkit.memory import (
     CandidatePick,
@@ -124,9 +121,7 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="k1",
-        overflow_token="1111aaaa",
     )
     assert "partner changed" in plan_both.text
     assert "Synced v1 claim" in plan_both.text
@@ -143,9 +138,7 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="k2",
-        overflow_token="2222bbbb",
     )
     assert "synced pool unavailable; preserved snapshot" in plan_local.text
     assert "Synced v1 claim" in plan_local.text
@@ -189,8 +182,8 @@ def test_i28_extend_selector_snapshot_reloads_wave0_items_consistently(
     assert s_ch in snap1.items
 
 
-def test_i11_i24_replay_overflow_host_flag_and_storage_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_i24_replay_header_includes_host_flag_and_delivers_all_items(
+    tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     cfg = tmp_path / "host.toml"
@@ -208,27 +201,7 @@ def test_i11_i24_replay_overflow_host_flag_and_storage_failure(
         session="sess-r-host",
         state_dir=state,
         host_config=cfg,
-        max_chars=520,
     )
-    assert plan_ok.overflow_token is not None
     assert f"--host {shlex.quote(str(cfg.resolve()))}" in plan_ok.text
-    assert len(plan_ok.text) <= 520
-
-    record_injected(state, "sess-r-fail", [s1, s2])
-
-    def _boom(*args: Any, **kwargs: Any) -> Path:
-        raise OSError("disk full")
-
-    monkeypatch.setattr("agentkit.memory._session_lifecycle.save_overflow_batch", _boom)
-    plan_fail = replay_session(
-        synced,
-        None,
-        session="sess-r-fail",
-        state_dir=state,
-        host_config=cfg,
-        max_chars=520,
-    )
-    assert plan_fail.overflow_token is None
-    assert "agentkit memory overflow" not in plan_fail.text
-    assert "overflow storage unavailable" in plan_fail.text
-    assert len(plan_fail.text) <= 520
+    assert s1 in plan_ok.text and s2 in plan_ok.text
+    assert "[overflow:" not in plan_ok.text

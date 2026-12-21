@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -12,7 +11,6 @@ from typing import Any, NamedTuple
 import pytest
 
 from agentkit.memory import (
-    CandidatePick,
     ConflictRecord,
     Pool,
     StoreLayout,
@@ -22,11 +20,8 @@ from agentkit.memory import (
     format_item,
     init_v3_pool,
     load_selector_snapshot,
-    plan_delivery,
-    save_overflow_batch,
 )
 from agentkit.memory._cli import main as cli_main
-from agentkit.memory._overflow import record_pending_delivery
 from agentkit.memory._selector_format import (
     _est_tokens,
     available_input_tokens,
@@ -264,95 +259,72 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     assert available_input_tokens(50) <= 50
 
 
-def test_i09_deferred_matched_channel_item_delivered_when_other_channel_nominated(
+def test_always_channel_uses_dedicated_3grade_sink_prompt_while_matched_is_unchanged(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s_be, s_fe, s_glob = _sid(1), _sid(2), _sid(3)
-    _write_item(synced, s_be, summary="Deferred backend rule")
-    _write_item(synced, s_fe, summary="Frontend rule")
-    _write_item(synced, s_glob, summary="Global rule")
-    _write_channel(synced, "global", "Global", [s_glob], scan="always")
-    _write_channel(synced, "backend", "Backend", [s_be], scan="matched")
-    _write_channel(synced, "frontend", "Frontend", [s_fe], scan="matched")
+    cfg, synced, _, _ = _make_cfg(tmp_path)
+    s_glob, s_be = _sid(1), _sid(2)
+    _write_item(synced, s_glob, summary="Standing workflow rule")
+    _write_item(synced, s_be, summary="Backend rule")
+    _write_channel(synced, "global", "Global standing rules", [s_glob], scan="always")
+    _write_channel(synced, "backend", "Backend APIs", [s_be], scan="matched")
 
-    # Round 1 committed with s_be (from matched channel `backend`) deferred.
-    record_pending_delivery(
-        state,
-        "sess-i09",
-        "11111111",
-        target_round=1,
-        items=[{"id": s_glob, "line_hash": "h", "grade": 3}],
-        seen_conflicts={},
-        deferred=[{"id": s_be, "grade": 2}],
-    )
-    events = (
-        {
-            "event": "PromptSubmit",
-            "session_id": "sess-i09",
-            "cwd": str(tmp_path),
-            "prompt": "Work on frontend",
-        },
-    )
-    ctx_w0 = _Ctx(
-        events=events,
-        cursor=None,
-        options={"host_config": str(cfg)},
-        delivered_receipts=("11111111",),
-        final_round=False,
-    )
-    reqs = requests(ctx_w0)
-    assert [r.key for r in reqs] == ["root", "global"]
-    more = handle(
-        ctx_w0,
-        (
-            _BatchResult(
-                "root", _ok(json.dumps({"channels": ["frontend"], "picks": []}))
-            ),
-            _BatchResult("global", _ok(json.dumps({"picks": []}))),
-        ),
-    )
-    assert getattr(more, "agentkit_helper_control", None) == "more_requests"
-    assert [r.key for r in more.requests] == ["channel:frontend"]
-    posts = handle(
-        ctx_w0._replace(final_round=True),
-        (_BatchResult("channel:frontend", _ok(json.dumps({"picks": [[s_fe, 2]]}))),),
-    )
-    assert len(posts) == 1
-    assert s_be in posts[0].text and s_fe in posts[0].text
-    assert posts[0].text.index(s_be) < posts[0].text.index(s_fe)
-
-
-def test_i11_overflow_storage_failure_omits_broken_token_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg, synced, _, _state = _make_cfg(tmp_path)
-    ids = [_sid(i) for i in range(1, 51)]
-    for iid in ids:
-        _write_item(synced, iid, keywords=("kw-" + iid + ", ") * 8, summary="y" * 130)
-
-    def _boom(*args: Any, **kwargs: Any) -> Path:
-        raise OSError("disk full")
-
-    monkeypatch.setattr("agentkit.memory._selector_runtime.save_overflow_batch", _boom)
     ctx = _Ctx(
         events=(
             {
                 "event": "PromptSubmit",
-                "session_id": "sess-i11",
+                "session_id": "sess-always-prompt",
                 "cwd": str(tmp_path),
-                "prompt": "Big",
+                "prompt": "Fix backend",
             },
         ),
         cursor=None,
         options={"host_config": str(cfg)},
-        final_round=True,
+        final_round=False,
     )
-    posts = handle(ctx, _ok(json.dumps({"picks": [[i, 2] for i in ids]})))
+    w0 = requests(ctx)
+    by_key = {r.key: r for r in w0}
+    assert set(by_key) == {"root", "global"}
+    assert "3=required, 2=relevant, 1=background; prefer broad recall" in (
+        by_key["root"].system_prompt or ""
+    )
+    glob_sys = by_key["global"].system_prompt or ""
+    assert "Because this channel is scanned on EVERY turn" in glob_sys
+    assert "Do not inflate background rules to grade 2." in glob_sys
+    assert "Prefer broad recall" not in glob_sys
+    assert (
+        'Reply with JSON only: {"picks": [["<id>", <1-3>], ...]}.'
+        in by_key["global"].prompt
+    )
+
+    more = handle(
+        ctx,
+        (
+            _BatchResult(
+                "root", _ok(json.dumps({"channels": ["backend"], "picks": []}))
+            ),
+            _BatchResult("global", _ok(json.dumps({"picks": [[s_glob, 1]]}))),
+        ),
+    )
+    assert getattr(more, "agentkit_helper_control", None) == "more_requests"
+    assert [r.key for r in more.requests] == ["channel:backend"]
+    be_sys = more.requests[0].system_prompt or ""
+    assert "Prefer broad recall over missing a rule." in be_sys
+    assert "Because this channel is scanned on EVERY turn" not in be_sys
+
+    posts = handle(
+        ctx._replace(final_round=True),
+        (_BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 2]]}))),),
+    )
     assert len(posts) == 1
-    assert len(posts[0].text) <= 8500
-    assert "agentkit memory overflow" not in posts[0].text
-    assert "overflow storage unavailable" in posts[0].text
+    assert s_be in posts[0].text
+    assert s_glob not in posts[0].text
+
+
+def test_overflow_cli_subcommand_is_removed() -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main(["overflow", "deadbeef"])
+    assert exc_info.value.code == 2
 
 
 def test_i13_reply_validation_rejects_items_not_presented_on_page(
@@ -493,44 +465,3 @@ def test_i21_i30_unified_clamp_grade_and_non_finite_json_floats() -> None:
     parsed_root = parse_root_reply('{"channels": [["backend", NaN]], "picks": []}')
     assert parsed_root.parsed is True
     assert parsed_root.channels == (("backend", 2),)
-
-
-def test_i24_overflow_command_includes_host_config_and_cli_retrieves_batch(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s1, s2 = _sid(1), _sid(2)
-    _write_item(synced, s1, keywords="k1 " * 20, summary="Item 1 " + "a" * 120)
-    _write_item(synced, s2, keywords="k2 " * 20, summary="Item 2 " + "b" * 120)
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
-
-    plan = plan_delivery(
-        [
-            CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
-            CandidatePick(id=s2, grade=2, source_key="buffer", source_rank=1),
-        ],
-        snap,
-        session_id="sess-i24",
-        session_round=0,
-        injected={},
-        read_map={},
-        seen_conflicts={},
-        deferred={},
-        turn_key="t24",
-        overflow_token="cafebabe",
-        host_config=cfg,
-        max_chars=520,
-    )
-    assert plan.overflow_token == "cafebabe"
-    assert f"--host {shlex.quote(str(cfg.resolve()))}" in plan.text
-    save_overflow_batch(
-        state,
-        "cafebabe",
-        session="sess-i24",
-        conflict_groups=plan.overflow_groups,
-        items=plan.overflow_items,
-    )
-    assert cli_main(["overflow", "cafebabe", "--host", str(cfg.resolve())]) == 0
-    assert s2 in capsys.readouterr().out

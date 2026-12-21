@@ -59,15 +59,6 @@ def format_read_cmd(session_id: str, *, host_config: Path | None = None) -> str:
     return cmd
 
 
-def format_overflow_cmd(token: str, *, host_config: Path | None = None) -> str:
-    """Build a shell-safe `agentkit memory overflow` command, including `--host` when configured."""
-    cmd = f"agentkit memory overflow {token}"
-    if host_config is not None:
-        resolved = host_config.expanduser().resolve()
-        cmd += f" {_flag_arg('--host', str(resolved))}"
-    return cmd
-
-
 def default_state_dir() -> Path:
     """Return the host-local ephemeral state directory (`~/.local/state/agentkit-memory`)."""
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
@@ -244,7 +235,6 @@ class _SessionState:
     read_seq: int = 0
     round: int = 0
     seen_conflicts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    deferred: dict[str, Any] = field(default_factory=dict)
     pending_deliveries: dict[str, dict[str, Any]] = field(default_factory=dict)
     target: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
@@ -252,7 +242,6 @@ class _SessionState:
     def apply_delivery(self, rec: Mapping[str, Any]) -> list[str]:
         """Apply one reconciled/committed delivery record onto session state."""
         target_round = nonneg_int(rec.get("round", 0))
-        prev_round = self.round
         self.round = max(self.round, target_round)
         newly_added: list[str] = []
         for item in rec.get("items", ()):
@@ -292,12 +281,6 @@ class _SessionState:
                         "state_hash": state_hash,
                         "round": target_round,
                     }
-        if target_round >= prev_round:
-            raw_deferred = rec.get("deferred", [])
-            if isinstance(raw_deferred, list) and raw_deferred:
-                self.deferred = {"round": target_round, "items": list(raw_deferred)}
-            else:
-                self.deferred = {}
         return newly_added
 
     def reset_after_replay(
@@ -308,7 +291,6 @@ class _SessionState:
         """Reset transient session state after `PostCompact` replay."""
         self.read.clear()
         self.pending_deliveries.clear()
-        self.deferred.clear()
         self.injected = {
             m.id: {
                 "round": self.round,
@@ -322,23 +304,6 @@ class _SessionState:
             k: {"state_hash": h, "round": self.round}
             for k, h in replayed_conflicts.items()
         }
-
-
-def active_deferred_entries(
-    deferred: Mapping[str, Any], session_round: int
-) -> tuple[tuple[str, int], ...]:
-    """Return `(item_id, grade)` pairs deferred for `session_round`, or empty tuple."""
-    if (
-        not isinstance(deferred, Mapping)
-        or deferred.get("round") != session_round
-        or not isinstance(deferred.get("items"), list)
-    ):
-        return ()
-    return tuple(
-        (entry["id"], _clamp_grade(entry.get("grade", 2)))
-        for entry in deferred["items"]
-        if isinstance(entry, Mapping) and isinstance(entry.get("id"), str)
-    )
 
 
 def _int_or_zero(value: object) -> int:
@@ -355,9 +320,7 @@ def _clamp_grade(value: object) -> int:
     return 2
 
 
-def _parse_id_grade_list(
-    raw: object, *, with_hash: bool = False
-) -> list[dict[str, Any]]:
+def _parse_pending_items(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -367,14 +330,14 @@ def _parse_id_grade_list(
             and isinstance(it.get("id"), str)
             and ITEM_ID_RE.match(it["id"])
         ):
-            row: dict[str, Any] = {
-                "id": it["id"],
-                "grade": _clamp_grade(it.get("grade")),
-            }
-            if with_hash:
-                lh = it.get("line_hash")
-                row["line_hash"] = lh if isinstance(lh, str) else ""
-            out.append(row)
+            lh = it.get("line_hash")
+            out.append(
+                {
+                    "id": it["id"],
+                    "grade": _clamp_grade(it.get("grade")),
+                    "line_hash": lh if isinstance(lh, str) else "",
+                }
+            )
     return out
 
 
@@ -440,15 +403,6 @@ def _load_session_state(state_path: Path) -> _SessionState:
                     "round": nonneg_int(v.get("round", 0)),
                 }
 
-    raw_def = data.get("deferred")
-    if isinstance(raw_def, dict):
-        def_items = _parse_id_grade_list(raw_def.get("items"))
-        if def_items:
-            state.deferred = {
-                "round": nonneg_int(raw_def.get("round", 0)),
-                "items": def_items,
-            }
-
     raw_pd = data.get("pending_deliveries")
     if isinstance(raw_pd, dict):
         for tok, entry in raw_pd.items():
@@ -466,9 +420,8 @@ def _load_session_state(state_path: Path) -> _SessionState:
             created = entry.get("created_at")
             state.pending_deliveries[tok] = {
                 "round": nonneg_int(entry.get("round", 0)),
-                "items": _parse_id_grade_list(entry.get("items"), with_hash=True),
+                "items": _parse_pending_items(entry.get("items")),
                 "seen_conflicts": sc_map,
-                "deferred": _parse_id_grade_list(entry.get("deferred")),
                 "created_at": created if isinstance(created, str) else "",
             }
 
@@ -522,8 +475,6 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
         }
         if state.seen_conflicts:
             payload["seen_conflicts"] = state.seen_conflicts
-        if state.deferred:
-            payload["deferred"] = state.deferred
         if state.pending_deliveries:
             payload["pending_deliveries"] = state.pending_deliveries
         if state.target is not None:

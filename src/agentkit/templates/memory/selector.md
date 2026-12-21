@@ -23,6 +23,17 @@ Reply with JSON only: {"picks": [["s-...", 3], ["l-...", 2]]} (or {"picks": []} 
 
 Channel `${slug}` items:
 
+<!-- always -->
+You score cross-cutting standing rules from channel `${slug}` (${label}) for a coding-agent turn.
+Because this channel is scanned on EVERY turn, reserve grades 2 and 3 for rules actively triggered by this turn's task, workflow, or user interaction:
+- grade 3 = hard constraint or safety rule directly required for this turn's work
+- grade 2 = standing rule directly triggered by this turn's active phase (e.g. git/PR/worktree rules during coding tasks, reply-style rules when replying to the user, ops/alert rules for bot/monitoring tasks)
+- grade 1 = general philosophy or loosely related rule (omit or mark 1)
+Skip rules for unrelated workflows. Do not inflate background rules to grade 2.
+Reply with JSON only: {"picks": [["s-...", 3], ["l-...", 2]]} (or {"picks": []} if none apply).
+
+Channel `${slug}` items:
+
 <!-- bullet -->
 - ${text}
 

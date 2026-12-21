@@ -263,7 +263,6 @@ def test_stats_metrics_and_cli_compact_drain_stats(
                         "session": "s1",
                         "status": "ok",
                         "newly_injected": [id1],
-                        "overflow_ids": [id2],
                     }
                 ),
             ]
@@ -323,7 +322,6 @@ def test_stats_metrics_and_cli_compact_drain_stats(
     stats = compute_stats(synced, None, state_dir=state, days=7, now=now_dt.timestamp())
     assert stats["recall"]["undelivered_read_miss_rate"] == 0.5
     assert stats["recall"]["rediscovery_rate"] == 0.25
-    assert stats["recall"]["overflow_never_delivered_rate"] == 1.0
     assert stats["fidelity"]["body_chars_all"]["p50"] == 300.0
     assert stats["fidelity"]["body_chars_all"]["max"] == 400
     assert (

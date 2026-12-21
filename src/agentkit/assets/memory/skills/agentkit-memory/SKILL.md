@@ -1,6 +1,6 @@
 ---
 name: agentkit-memory
-description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), expanding overflow batches (`agentkit memory overflow`), verifying primary sources (`agentkit memory source show`), or nudging background extraction (`agentkit memory nudge`).
+description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), verifying primary sources (`agentkit memory source show`), or nudging background extraction (`agentkit memory nudge`).
 ---
 
 # Agentkit memory
@@ -41,12 +41,6 @@ agentkit memory list
 agentkit memory list --channel <slug>
 agentkit memory list --buffer
 agentkit memory list --tree
-```
-
-Expand an overflow pointer from a delivery footer:
-
-```bash
-agentkit memory overflow <8hex-token>
 ```
 
 Verify the primary source excerpt behind an item or conflict:

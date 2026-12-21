@@ -1,4 +1,4 @@
-"""Pure conflict-aware selector delivery planner strictly bounded to `<= max_chars`."""
+"""Pure conflict-aware selector delivery planner."""
 
 from __future__ import annotations
 
@@ -11,11 +11,8 @@ from typing import Any
 from agentkit.memory import ValidationError
 from agentkit.memory._conflicts import resolve_redirect
 from agentkit.memory._selector_format import (
-    _MAX_INBOX_CHARS,
-    _OVERFLOW_FOOTER_RESERVE,
     delivery_header,
     format_catalog_line,
-    format_overflow_footer,
 )
 from agentkit.memory._selector_snapshot import (
     ConflictGroupSpec,
@@ -23,12 +20,12 @@ from agentkit.memory._selector_snapshot import (
     SnapshotItem,
     build_conflict_groups,
     format_conflict_group,
-    serialize_conflict_group,
-    serialize_overflow_item,
 )
-from agentkit.memory._session_state import active_deferred_entries
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
+MIN_DELIVERY_GRADE: int = 2
+_MAX_POST_UTF16: int = 8_500
+_MAX_POST_UTF8_BYTES: int = 60_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,79 +48,73 @@ class DeliveredItemMeta:
 
 
 @dataclass(frozen=True, slots=True)
+class DeliveryChunk:
+    """One transport-sized inbox message with the items and conflicts it carries."""
+
+    text: str
+    delivered_items: tuple[DeliveredItemMeta, ...]
+    delivered_conflicts: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryPlan:
-    """Complete output of `plan_delivery()`, strictly bounded to `<= max_chars`."""
+    """Complete output of `plan_delivery()`."""
 
     text: str
     next_round: int
     delivered_items: tuple[DeliveredItemMeta, ...]
     delivered_conflicts: Mapping[str, str]
-    deferred_items: tuple[tuple[str, int], ...]
-    overflow_groups: tuple[dict[str, Any], ...]
-    overflow_items: tuple[dict[str, Any], ...]
-    overflow_token: str | None
-    overflow_ids: tuple[str, ...]
+    chunks: tuple[DeliveryChunk, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class _RankedUnit:
     canonical_id: str
     grade: int
-    deferred: bool
     source_key: str
     source_rank: int
-    picked_this_round: bool
     rendered: str
     conflict_group: ConflictGroupSpec | None = None
     item: SnapshotItem | None = None
 
 
-def _pack_units_with_footer(
-    header: str,
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _chunk_units(
     units: Sequence[_RankedUnit],
     *,
-    overflow_token: str | None,
-    host_config: Path | None = None,
-    max_chars: int,
-) -> tuple[str, list[_RankedUnit], list[_RankedUnit]]:
+    first_header: str,
+    cont_header: str,
+    items: Mapping[str, SnapshotItem],
+) -> tuple[DeliveryChunk, ...]:
     if not units:
-        return "", [], []
-    if len(header) + sum(1 + len(u.rendered) for u in units) <= max_chars:
-        return "\n".join([header, *(u.rendered for u in units)]), list(units), []
-
-    cg_total = sum(1 for u in units if u.conflict_group is not None)
-    sample_footer = format_overflow_footer(
-        cg_total, len(units) - cg_total, overflow_token, host_config=host_config
-    )
-    budget = max_chars - max(_OVERFLOW_FOOTER_RESERVE, len(sample_footer)) - 1
-    used = len(header)
-    fitted: list[_RankedUnit] = []
-    overflowed: list[_RankedUnit] = []
+        return ()
+    groups: list[tuple[str, list[_RankedUnit]]] = []
+    hdr = first_header
+    cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
+    cur: list[_RankedUnit] = []
     for unit in units:
-        needed = 1 + len(unit.rendered)
-        if used + needed <= budget:
-            fitted.append(unit)
-            used += needed
-        else:
-            overflowed.append(unit)
-
-    def _footer(ovf: Sequence[_RankedUnit]) -> str:
-        cg_n = sum(1 for u in ovf if u.conflict_group is not None)
-        return format_overflow_footer(
-            cg_n, len(ovf) - cg_n, overflow_token, host_config=host_config
+        u16 = 1 + _utf16_len(unit.rendered)
+        u8 = 1 + len(unit.rendered.encode("utf-8"))
+        if cur and (
+            cur_u16 + u16 > _MAX_POST_UTF16 or cur_u8 + u8 > _MAX_POST_UTF8_BYTES
+        ):
+            groups.append((hdr, cur))
+            hdr, cur = cont_header, []
+            cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
+        cur.append(unit)
+        cur_u16 += u16
+        cur_u8 += u8
+    groups.append((hdr, cur))
+    return tuple(
+        DeliveryChunk(
+            "\n".join([h, *(u.rendered for u in grp)]),
+            *_extract_delivered(grp, items),
         )
-
-    def _render(fit: Sequence[_RankedUnit], ovf: Sequence[_RankedUnit]) -> str:
-        return "\n".join([header, *(u.rendered for u in fit), _footer(ovf)])
-
-    text = _render(fitted, overflowed)
-    while len(text) > max_chars and fitted:
-        overflowed.insert(0, fitted.pop())
-        text = _render(fitted, overflowed)
-    if len(text) > max_chars:
-        footer = _footer(overflowed)
-        text = footer if len(footer) <= max_chars else footer[: max(0, max_chars)]
-    return text, fitted, overflowed
+        for h, grp in groups
+    )
 
 
 def _extract_delivered(
@@ -159,52 +150,6 @@ def _extract_delivered(
                 )
             )
     return tuple(out), conflicts
-
-
-def _extract_overflow(
-    overflowed: Sequence[_RankedUnit],
-    items: Mapping[str, SnapshotItem],
-    *,
-    collect_deferred: bool = False,
-) -> tuple[
-    tuple[dict[str, Any], ...],
-    tuple[dict[str, Any], ...],
-    tuple[str, ...],
-    tuple[tuple[str, int], ...],
-]:
-    groups: list[dict[str, Any]] = []
-    ovf_items: list[dict[str, Any]] = []
-    ovf_ids: list[str] = []
-    deferred: list[tuple[str, int]] = []
-    def_seen: set[str] = set()
-    for u in overflowed:
-        if u.conflict_group is not None:
-            groups.append(serialize_conflict_group(u.conflict_group, items))
-            for mid in u.conflict_group.member_ids:
-                if mid not in ovf_ids:
-                    ovf_ids.append(mid)
-                if (
-                    collect_deferred
-                    and u.picked_this_round
-                    and u.grade >= 2
-                    and mid in items
-                    and mid not in def_seen
-                ):
-                    def_seen.add(mid)
-                    deferred.append((mid, u.grade))
-        elif u.item is not None:
-            ovf_items.append(serialize_overflow_item(u.item, u.grade))
-            if u.item.id not in ovf_ids:
-                ovf_ids.append(u.item.id)
-            if (
-                collect_deferred
-                and u.picked_this_round
-                and u.grade >= 2
-                and u.item.id not in def_seen
-            ):
-                def_seen.add(u.item.id)
-                deferred.append((u.item.id, u.grade))
-    return tuple(groups), tuple(ovf_items), tuple(ovf_ids), tuple(deferred)
 
 
 def _resolve_live_targets(
@@ -247,16 +192,15 @@ def _is_single_item_suppressed(
     return False
 
 
-def _merge_picks_and_deferred(
+def _merge_picks(
     picks: Sequence[CandidatePick],
     snapshot: SelectorSnapshot,
     by_member_conflict: Mapping[str, ConflictGroupSpec],
-    *,
-    deferred: Mapping[str, Any],
-    session_round: int,
 ) -> dict[str, dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for p in picks:
+        if p.grade < MIN_DELIVERY_GRADE:
+            continue
         for rid in _resolve_live_targets(p.id, snapshot, by_member_conflict):
             cur = merged.get(rid)
             if cur is None:
@@ -264,8 +208,6 @@ def _merge_picks_and_deferred(
                     "grade": p.grade,
                     "source_key": p.source_key,
                     "source_rank": p.source_rank,
-                    "deferred": False,
-                    "picked_this_round": True,
                 }
             elif p.grade > cur["grade"] or (
                 p.grade == cur["grade"] and p.source_rank < cur["source_rank"]
@@ -274,25 +216,7 @@ def _merge_picks_and_deferred(
                     grade=p.grade,
                     source_key=p.source_key,
                     source_rank=p.source_rank,
-                    picked_this_round=True,
                 )
-
-    for idx, (did, dgrade) in enumerate(
-        active_deferred_entries(deferred, session_round)
-    ):
-        for rid in _resolve_live_targets(did, snapshot, by_member_conflict):
-            cur = merged.get(rid)
-            if cur is None:
-                merged[rid] = {
-                    "grade": dgrade,
-                    "source_key": "deferred",
-                    "source_rank": idx,
-                    "deferred": True,
-                    "picked_this_round": False,
-                }
-            else:
-                cur["deferred"] = True
-                cur["grade"] = max(cur["grade"], dgrade)
     return merged
 
 
@@ -305,22 +229,13 @@ def plan_delivery(
     injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
     seen_conflicts: Mapping[str, Mapping[str, Any]],
-    deferred: Mapping[str, Any],
     turn_key: str,
-    overflow_token: str | None,
     host_config: Path | None = None,
-    max_chars: int = _MAX_INBOX_CHARS,
 ) -> DeliveryPlan:
-    """Plan conflict-safe, fair-ranked, `<= max_chars` selector delivery."""
+    """Plan conflict-safe, fair-ranked selector delivery for grade >= 2 picks."""
     next_round = session_round + 1
     by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
-    merged = _merge_picks_and_deferred(
-        picks,
-        snapshot,
-        by_member_conflict,
-        deferred=deferred,
-        session_round=session_round,
-    )
+    merged = _merge_picks(picks, snapshot, by_member_conflict)
 
     units: list[_RankedUnit] = []
     seen_groups: set[str] = set()
@@ -345,10 +260,8 @@ def plan_delivery(
                 _RankedUnit(
                     canonical_id=group.canonical_id,
                     grade=max(m["grade"] for m in m_infos),
-                    deferred=any(m["deferred"] for m in m_infos),
                     source_key=best_m["source_key"],
                     source_rank=best_m["source_rank"],
-                    picked_this_round=any(m["picked_this_round"] for m in m_infos),
                     rendered=format_conflict_group(group, snapshot.items),
                     conflict_group=group,
                 )
@@ -367,10 +280,8 @@ def plan_delivery(
             _RankedUnit(
                 canonical_id=snap_item.id,
                 grade=info["grade"],
-                deferred=info["deferred"],
                 source_key=info["source_key"],
                 source_rank=info["source_rank"],
-                picked_this_round=info["picked_this_round"],
                 rendered=format_catalog_line(
                     snap_item.id,
                     snap_item.as_of,
@@ -393,7 +304,6 @@ def plan_delivery(
         group_list.sort(
             key=lambda u: (
                 -u.grade,
-                0 if u.deferred else 1,
                 u.source_rank,
                 _tie_hash(u.canonical_id),
             )
@@ -404,34 +314,27 @@ def plan_delivery(
     units.sort(
         key=lambda u: (
             -u.grade,
-            0 if u.deferred else 1,
             rr_rank[u.canonical_id],
             _tie_hash(u.canonical_id),
         )
     )
 
-    header = delivery_header(
+    first_header = delivery_header(
         session_id, is_first=(not injected), host_config=host_config
     )
-    text, fitted, overflowed = _pack_units_with_footer(
-        header,
+    cont_header = delivery_header(session_id, is_first=False, host_config=host_config)
+    chunks = _chunk_units(
         units,
-        overflow_token=overflow_token,
-        host_config=host_config,
-        max_chars=max_chars,
+        first_header=first_header,
+        cont_header=cont_header,
+        items=snapshot.items,
     )
-    delivered_items, delivered_conflicts = _extract_delivered(fitted, snapshot.items)
-    ovf_groups, ovf_items, ovf_ids, deferred_next = _extract_overflow(
-        overflowed, snapshot.items, collect_deferred=True
-    )
+    text = "\n\n".join(c.text for c in chunks)
+    delivered_items, delivered_conflicts = _extract_delivered(units, snapshot.items)
     return DeliveryPlan(
         text=text,
         next_round=next_round,
         delivered_items=delivered_items,
         delivered_conflicts=delivered_conflicts,
-        deferred_items=deferred_next,
-        overflow_groups=ovf_groups,
-        overflow_items=ovf_items,
-        overflow_token=overflow_token if (ovf_groups or ovf_items) else None,
-        overflow_ids=ovf_ids,
+        chunks=chunks,
     )

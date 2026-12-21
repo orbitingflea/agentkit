@@ -212,24 +212,6 @@ def compute_stats(
             if _is_undelivered_read(delivered_ts, sid, iid, ts):
                 undelivered += 1
 
-    ovf_events = [
-        (sid, iid, ts)
-        for row in sel_rows
-        if row.get("status") == "ok"
-        and (ts := parse_iso_epoch(row.get("ts"))) is not None
-        and ts >= cutoff
-        and isinstance((sid := row.get("session")), str)
-        and sid
-        and isinstance((raw_ovf := row.get("overflow_ids")), list)
-        for iid in raw_ovf
-        if isinstance(iid, str) and iid and _item_matches_pool(iid, allowed_pools)
-    ]
-    ovf_never = sum(
-        1
-        for sid, iid, ts_ovf in ovf_events
-        if not any(t > ts_ovf for t in delivered_ts.get((sid, iid), ()))
-    )
-
     wl_pass = wl_warn = wl_force = 0
     warn_rule: Counter[str] = Counter()
     force_rule: Counter[str] = Counter()
@@ -297,9 +279,6 @@ def compute_stats(
             "buffer_processed": buf_proc,
             "rediscovery_merges": redisc,
             "rediscovery_rate": _ratio(redisc, buf_proc),
-            "overflowed_items": len(ovf_events),
-            "overflow_never_delivered": ovf_never,
-            "overflow_never_delivered_rate": _ratio(ovf_never, len(ovf_events)),
         },
         "fidelity": {
             "body_chars_window": _summarize_ints(body_win),
@@ -350,10 +329,6 @@ def format_stats_text(stats: Mapping[str, Any]) -> str:
         (
             f"  rediscovery rate: {_fmt_pct(rec['rediscovery_rate'])} "
             f"({rec['rediscovery_merges']}/{rec['buffer_processed']} buffer items)"
-        ),
-        (
-            f"  overflow never delivered: {_fmt_pct(rec['overflow_never_delivered_rate'])} "
-            f"({rec['overflow_never_delivered']}/{rec['overflowed_items']})"
         ),
         "",
         "Fidelity:",

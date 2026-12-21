@@ -1,8 +1,9 @@
-"""Regression tests for Slice 3 review findings (delivery, replay, overflow, lifecycle)."""
+"""Regression tests for Slice 3 review findings (delivery, replay, lifecycle)."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 from agentkit.memory import (
@@ -15,7 +16,6 @@ from agentkit.memory import (
     encode_base32,
     format_conflicts_json,
     format_item,
-    format_read_freshness,
     format_redirects,
     init_v3_pool,
     load_selector_snapshot,
@@ -25,7 +25,7 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
-from agentkit.memory._overflow import (
+from agentkit.memory._delivery_state import (
     commit_delivery,
     reconcile_delivered_receipts,
     record_pending_delivery,
@@ -106,7 +106,6 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
         injected=meta_a,
         read_map={},
         pending_deliveries={},
-        overflow_token="1111aaaa",
     )
     p_b = plan_replay(
         snap,
@@ -114,36 +113,38 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
         injected=meta_b,
         read_map={},
         pending_deliveries={},
-        overflow_token="1111aaaa",
     )
     assert [m.id for m in p_a.replayed_items] == [s_tgt, s_mid]
     assert [m.grade for m in p_a.replayed_items] == [3, 2]
     assert p_a.text == p_b.text
 
 
-def test_i04_empty_replay_clears_seen_conflicts_and_deferred(
+def test_i04_empty_replay_clears_seen_conflicts_and_ignores_legacy_deferred(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     with _locked_session(state, "sess-i04") as st:
         st.seen_conflicts["conflict:a,b"] = {"state_hash": "deadbeef", "round": 3}
-        st.deferred = {"round": 3, "items": [{"id": _sid(1), "grade": 2}]}
+
+    sp = _session_path(state, "sess-i04")
+    raw = json.loads(sp.read_text(encoding="utf-8"))
+    raw["deferred"] = {"round": 3, "items": [{"id": _sid(1), "grade": 2}]}
+    sp.write_text(json.dumps(raw), encoding="utf-8")
 
     plan = replay_session(synced, None, session="sess-i04", state_dir=state)
     assert plan.text == ""
-    after = _load_session_state(_session_path(state, "sess-i04"))
+    after = _load_session_state(sp)
     assert after.seen_conflicts == {}
     assert after.injected == {}
-    assert after.deferred == {}
+    assert "deferred" not in json.loads(sp.read_text(encoding="utf-8"))
 
 
-def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
+def test_i06_late_receipt_cannot_clobber_newer_state(
     tmp_path: Path,
 ) -> None:
     state = tmp_path / "state"
-    s1, s_def = _sid(1), _sid(2)
-    # Token "ffffffff" is older (round 2), token "00000001" is newer (round 5).
+    s1 = _sid(1)
     record_pending_delivery(
         state,
         "sess-i06",
@@ -151,7 +152,6 @@ def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
         target_round=2,
         items=[{"id": s1, "line_hash": "old-hash", "grade": 1}],
         seen_conflicts={"conflict:x": "old-chash"},
-        deferred=[{"id": s_def, "grade": 3}],
     )
     record_pending_delivery(
         state,
@@ -160,9 +160,7 @@ def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
         target_round=5,
         items=[{"id": s1, "line_hash": "new-hash", "grade": 3}],
         seen_conflicts={"conflict:x": "new-chash"},
-        deferred=[],
     )
-    # Apply newer first, then late older receipt.
     commit_delivery(state, "sess-i06", "00000001")
     commit_delivery(state, "sess-i06", "ffffffff")
     st = _load_session_state(_session_path(state, "sess-i06"))
@@ -174,9 +172,7 @@ def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
         "seq": 1,
     }
     assert st.seen_conflicts["conflict:x"] == {"state_hash": "new-chash", "round": 5}
-    assert st.deferred == {}
 
-    # Concurrent reconcile of both tokens must also apply round 2 before round 5.
     record_pending_delivery(
         state,
         "sess-i06b",
@@ -184,7 +180,6 @@ def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
         target_round=2,
         items=[{"id": s1, "line_hash": "old-hash", "grade": 1}],
         seen_conflicts={"conflict:x": "old-chash"},
-        deferred=[{"id": s_def, "grade": 3}],
     )
     record_pending_delivery(
         state,
@@ -193,13 +188,11 @@ def test_i06_late_receipt_cannot_clobber_newer_state_or_revive_deferrals(
         target_round=5,
         items=[{"id": s1, "line_hash": "new-hash", "grade": 3}],
         seen_conflicts={"conflict:x": "new-chash"},
-        deferred=[],
     )
     reconcile_delivered_receipts(state, "sess-i06b", ["00000001", "ffffffff"])
     st_b = _load_session_state(_session_path(state, "sess-i06b"))
     assert st_b.injected[s1]["line_hash"] == "new-hash"
     assert st_b.seen_conflicts["conflict:x"]["state_hash"] == "new-chash"
-    assert st_b.deferred == {}
 
 
 def test_i07_pending_delivery_eviction_removes_oldest_not_smallest_token(
@@ -207,7 +200,6 @@ def test_i07_pending_delivery_eviction_removes_oldest_not_smallest_token(
 ) -> None:
     state = tmp_path / "state"
     s1 = _sid(1)
-    # Insert oldest entry with lexicographically LARGE token "ffffffff".
     record_pending_delivery(
         state,
         "sess-i07",
@@ -215,9 +207,7 @@ def test_i07_pending_delivery_eviction_removes_oldest_not_smallest_token(
         target_round=1,
         items=[{"id": s1, "line_hash": "h", "grade": 2}],
         seen_conflicts={},
-        deferred=[],
     )
-    # Insert 32 newer entries with smaller hex tokens "00000000".."0000001f".
     for idx in range(32):
         record_pending_delivery(
             state,
@@ -226,44 +216,11 @@ def test_i07_pending_delivery_eviction_removes_oldest_not_smallest_token(
             target_round=idx + 2,
             items=[{"id": s1, "line_hash": "h", "grade": 2}],
             seen_conflicts={},
-            deferred=[],
         )
     st = _load_session_state(_session_path(state, "sess-i07"))
     assert len(st.pending_deliveries) == 32
     assert "ffffffff" not in st.pending_deliveries
     assert "00000000" in st.pending_deliveries
-
-
-def test_i08_deferred_item_resolves_redirect_between_rounds(tmp_path: Path) -> None:
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    s_old, s_new, s_other = _sid(1), _sid(2), _sid(3)
-    _write_item(synced, s_new, summary="Redirected target")
-    _write_item(synced, s_other, summary="Normal pick")
-    (synced / "v3" / "redirects.tsv").write_text(
-        format_redirects(
-            [RedirectEntry(old_id=s_old, new_ids=(s_new,), date="2026-12-13")]
-        ),
-        encoding="utf-8",
-    )
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced),
-        state_dir=state,
-        extra_item_ids=[s_old],
-        include_wave0=True,
-    )
-    plan = plan_delivery(
-        [CandidatePick(id=s_other, grade=2, source_key="global", source_rank=0)],
-        snap,
-        session_id="sess-i08",
-        session_round=3,
-        injected={},
-        read_map={},
-        seen_conflicts={},
-        deferred={"round": 3, "items": [{"id": s_old, "grade": 2}]},
-        turn_key="t08",
-        overflow_token="12345678",
-    )
-    assert [m.id for m in plan.delivered_items] == [s_new, s_other]
 
 
 def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces(
@@ -278,7 +235,6 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
     )
     lh_v1 = snap_v1.items[s_read].line_hash
 
-    # Body-only edit changes rev AND line_hash.
     _write_item(synced, s_read, summary="Same summary", body="New updated body.")
     snap_v2 = load_selector_snapshot(
         StoreLayout(synced=synced), state_dir=state, include_wave0=True
@@ -287,7 +243,6 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
     assert lh_v2 != lh_v1
 
     read_map = {s_read: {"sha256": rev1, "mtime_ns": 0, "size": 1, "read_seq": 1}}
-    # Round 2: delivered once despite stale read_map.
     p2 = plan_delivery(
         [CandidatePick(id=s_read, grade=3, source_key="buffer", source_rank=0)],
         snap_v2,
@@ -296,9 +251,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         injected={s_read: {"round": 1, "line_hash": lh_v1, "grade": 2}},
         read_map=read_map,
         seen_conflicts={},
-        deferred={},
         turn_key="r2",
-        overflow_token="aaaa0002",
     )
     assert [m.id for m in p2.delivered_items] == [s_read]
 
@@ -310,9 +263,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         injected={s_read: {"round": 2, "line_hash": lh_v2, "grade": 3}},
         read_map=read_map,
         seen_conflicts={},
-        deferred={},
         turn_key="r3",
-        overflow_token="aaaa0003",
     )
     assert p3.text == ""
 
@@ -324,9 +275,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         injected={s_legacy: {}},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="l11",
-        overflow_token="aaaa0011",
     )
     assert p_leg_11.text == ""
 
@@ -338,9 +287,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         injected={s_legacy: {}},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="l12",
-        overflow_token="aaaa0012",
     )
     assert [m.id for m in p_leg_12.delivered_items] == [s_legacy]
 
@@ -368,20 +315,17 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         ),
         encoding="utf-8",
     )
-    # Delete synced item without redirect -> orphaned_synced_partner.
     p_s.unlink()
     snap = load_selector_snapshot(
         StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
     )
 
-    # Only the orphaned ID is in injected -> replay must still surface its conflict group!
     rp = plan_replay(
         snap,
         session_id="sess-i14",
         injected={s_orph: {"grade": 2, "round": 1}},
         read_map={},
         pending_deliveries={},
-        overflow_token="11223344",
     )
     assert "[CONFLICT" in rp.text
     assert "Orphaned synced claim" in rp.text
@@ -395,14 +339,14 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="k14",
-        overflow_token="55667788",
     )
     assert "[CONFLICT" in dp.text and "Orphaned synced claim" in dp.text
 
 
-def test_i19_oversized_redirect_does_not_block_later_redirects(tmp_path: Path) -> None:
+def test_i19_oversized_redirect_reports_alongside_later_redirects(
+    tmp_path: Path,
+) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     s_big, s_small = _sid(1), _sid(2)
     many_targets = tuple(_sid(10 + i) for i in range(40))
@@ -427,44 +371,5 @@ def test_i19_oversized_redirect_does_not_block_later_redirects(tmp_path: Path) -
         encoding="utf-8",
     )
 
-    f = check_read_freshness(
-        synced, None, session="sess-i19", state_dir=state, max_chars=260
-    )
-    assert f.redirected_read == ((s_small, (s_ok_target,)),)
-    assert len(format_read_freshness(f)) <= 260
-
-
-def test_i29_delivery_and_replay_strictly_obey_tiny_max_chars(tmp_path: Path) -> None:
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    s1 = _sid(1)
-    _write_item(synced, s1, summary="Normal item")
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
-
-    for limit in (0, 25, 80, 120):
-        dp = plan_delivery(
-            [CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0)],
-            snap,
-            session_id="sess-i29",
-            session_round=0,
-            injected={},
-            read_map={},
-            seen_conflicts={},
-            deferred={},
-            turn_key="k29",
-            overflow_token="deadbeef",
-            max_chars=limit,
-        )
-        assert len(dp.text) <= limit
-
-        rp = plan_replay(
-            snap,
-            session_id="sess-i29",
-            injected={s1: {"grade": 3, "round": 1}},
-            read_map={},
-            pending_deliveries={},
-            overflow_token="deadbeef",
-            max_chars=limit,
-        )
-        assert len(rp.text) <= limit
+    f = check_read_freshness(synced, None, session="sess-i19", state_dir=state)
+    assert f.redirected_read == ((s_big, many_targets), (s_small, (s_ok_target,)))

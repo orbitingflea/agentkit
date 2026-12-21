@@ -9,8 +9,8 @@
 
 Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. Core commands, hooks, and the selector plugin use only the Python 3.11+ standard library; built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
-- `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts bounded, conflict-grouped catalog lines to the session inbox.
-- Worker agents fetch full bodies with `agentkit memory read`, inspect overflow batches with `agentkit memory overflow`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
+- `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
+- Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
 - `agentkit-memory-write-guard` blocks direct edits anywhere under configured `synced` and `local` pool roots on `PreTool`, and `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window, pass `prompt_caching=False` (setting `DISABLE_PROMPT_CACHING=1` on `claude` and a no-op on `codex` and `agy`) to avoid cache-write surcharges on one-shot windows, and start a fresh session for each new window.
 - An offline agentic Compactor runs with pool-isolated MCP tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`) to absorb the L0 buffer, deduplicate, verify contradictions against primary sources with unforgeable receipts, prune obsolete facts, and commit changes through transactional `publish()` via `agentkit memory compact` or `agentkit memory drain --all`.
@@ -87,7 +87,6 @@ agentkit memory init [--pool synced|local]
 agentkit memory list [--channel <slug> | --buffer | --tree] [--json]
 agentkit memory read <id> --session <session_id> [--json]
 agentkit memory source show <id-or-ref> [--json]
-agentkit memory overflow <8hex-token> [--json]
 agentkit memory lint [--repair-routing] [--json]
 agentkit memory nudge --session <session_id> --reason "explicit request"
 agentkit memory extract --session <session_id> (--transcript ./session.jsonl | --t3-thread-id <thread_id>)

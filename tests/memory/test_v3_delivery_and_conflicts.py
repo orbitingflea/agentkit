@@ -1,14 +1,12 @@
-"""Tests for v3 conflict-aware delivery, R3 snapshots, R8 resurfacing, fair ranking, and overflow CLI."""
+"""Tests for v3 conflict-aware delivery, R3 snapshots, R8 resurfacing, grade filtering, and fair ranking."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
-import pytest
-
 from agentkit.memory import (
+    MIN_DELIVERY_GRADE,
     CandidatePick,
     ConflictRecord,
     Pool,
@@ -23,9 +21,7 @@ from agentkit.memory import (
     init_v3_pool,
     load_selector_snapshot,
     plan_delivery,
-    save_overflow_batch,
 )
-from agentkit.memory._cli import main as cli_main
 from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._store import load_item
 
@@ -124,9 +120,7 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts={},
-        deferred={},
         turn_key="t1",
-        overflow_token="1111aaaa",
     )
     assert "[CONFLICT" in plan1.text
     assert s1 in plan1.text and s2 in plan1.text
@@ -135,7 +129,6 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
     assert len(plan1.delivered_conflicts) == 1
     cg_key, cg_hash = next(iter(plan1.delivered_conflicts.items()))
 
-    # Same state_hash on next round is suppressed (< 12 rounds).
     seen_c = {cg_key: {"state_hash": cg_hash, "round": 1}}
     plan2 = plan_delivery(
         [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
@@ -145,13 +138,10 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts=seen_c,
-        deferred={},
         turn_key="t2",
-        overflow_token="2222bbbb",
     )
     assert plan2.text == ""
 
-    # After 12 rounds, same conflict resurfaces.
     plan13 = plan_delivery(
         [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
         snap,
@@ -160,9 +150,7 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts=seen_c,
-        deferred={},
         turn_key="t13",
-        overflow_token="3333cccc",
     )
     assert "[CONFLICT" in plan13.text and s1 in plan13.text and s2 in plan13.text
 
@@ -207,15 +195,12 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="chg",
-        overflow_token="aaaa1111",
     )
     assert "partner changed" in plan_chg.text
     assert "Original synced claim" in plan_chg.text
     assert "Mutated synced claim" in plan_chg.text
 
-    # Case 2: synced partner redirected s_old -> s_new -> preserved snapshot + redirect target
     p_s_old.unlink()
     _write_item(synced, s_new, summary="Merged synced target", sources=(SRC_A,))
     (synced / "v3" / "redirects.tsv").write_text(
@@ -235,15 +220,12 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="red",
-        overflow_token="aaaa2222",
     )
     assert f"redirected -> {s_new}" in plan_red.text
     assert "Original synced claim" in plan_red.text
     assert "Merged synced target" in plan_red.text
 
-    # Case 3: synced partner deleted without redirect -> orphaned_synced_partner warning
     (synced / "v3" / "redirects.tsv").write_text("", encoding="utf-8")
     snap3 = load_selector_snapshot(
         StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
@@ -256,26 +238,26 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
         turn_key="orph",
-        overflow_token="aaaa3333",
     )
     assert "orphaned synced partner" in plan_orph.text
     assert "Original synced claim" in plan_orph.text
 
 
-def test_indivisible_conflict_overflow_and_cli_overflow_command(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncated(
+    tmp_path: Path,
 ) -> None:
+    assert MIN_DELIVERY_GRADE == 2
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2, s3 = _sid(1), _sid(2), _sid(3)
+    s1, s2, s3, s4 = _sid(1), _sid(2), _sid(3), _sid(4)
     _, r1 = _write_item(
         synced, s1, keywords="k1 " * 20, summary="Conflict side A " + "a" * 100
     )
     _, r2 = _write_item(
         synced, s2, keywords="k2 " * 20, summary="Conflict side B " + "b" * 100
     )
-    _write_item(synced, s3, keywords="small", summary="Tiny item")
+    _write_item(synced, s3, keywords="bg", summary="Grade 1 sink item")
+    _write_item(synced, s4, keywords="rel", summary="Grade 2 item")
     id_a, id_b = canonical_conflict_pair(s1, s2)
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
@@ -287,62 +269,53 @@ def test_indivisible_conflict_overflow_and_cli_overflow_command(
         StoreLayout(synced=synced), state_dir=state, include_wave0=True
     )
 
-    # Tight budget: tiny item fits, conflict group (both sides) does NOT fit -> never half-delivered!
-    plan = plan_delivery(
+    plan_only_g1 = plan_delivery(
         [
-            CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
-            CandidatePick(id=s3, grade=2, source_key="buffer", source_rank=1),
+            CandidatePick(id=s1, grade=1, source_key="buffer", source_rank=0),
+            CandidatePick(id=s3, grade=1, source_key="global", source_rank=0),
         ],
         snap,
-        session_id="sess-ovf",
+        session_id="sess-g1",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        deferred={},
-        turn_key="ovf",
-        overflow_token="deadbeef",
-        max_chars=420,
+        turn_key="g1",
     )
-    assert len(plan.text) <= 420
-    assert s3 in plan.text
-    assert s1 not in plan.text and s2 not in plan.text
-    assert (
-        "[overflow: 1 conflict group, 0 items -> run agentkit memory overflow deadbeef]"
-        in plan.text
+    assert plan_only_g1.text == ""
+    assert plan_only_g1.delivered_items == ()
+    assert plan_only_g1.delivered_conflicts == {}
+
+    plan_mixed = plan_delivery(
+        [
+            CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
+            CandidatePick(id=s3, grade=1, source_key="global", source_rank=0),
+            CandidatePick(id=s4, grade=1, source_key="global", source_rank=1),
+            CandidatePick(id=s4, grade=2, source_key="channel:ops", source_rank=0),
+        ],
+        snap,
+        session_id="sess-g2",
+        session_round=0,
+        injected={},
+        read_map={},
+        seen_conflicts={},
+        turn_key="g2",
     )
-    assert plan.overflow_token == "deadbeef"
-    assert [m.id for m in plan.delivered_items] == [s3]
-    assert {did for did, _ in plan.deferred_items} == {s1, s2}
-
-    save_overflow_batch(
-        state,
-        "deadbeef",
-        session="sess-ovf",
-        conflict_groups=plan.overflow_groups,
-        items=plan.overflow_items,
-    )
-    assert cli_main(["overflow", "deadbeef", "--state-dir", str(state)]) == 0
-    out = capsys.readouterr().out
-    assert s1 in out and s2 in out and "[CONFLICT" in out
-
-    assert cli_main(["overflow", "deadbeef", "--state-dir", str(state), "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data["token"] == "deadbeef"
-    assert len(data["conflict_groups"]) == 1
-
-    assert cli_main(["overflow", "not-hex!", "--state-dir", str(state)]) == 2
-    assert cli_main(["overflow", "00000000", "--state-dir", str(state)]) == 2
+    assert "[CONFLICT" in plan_mixed.text
+    assert s1 in plan_mixed.text and s2 in plan_mixed.text
+    assert s4 in plan_mixed.text
+    assert s3 not in plan_mixed.text
+    assert "[overflow:" not in plan_mixed.text
+    assert [m.id for m in plan_mixed.delivered_items] == [s1, s2, s4]
 
 
-def test_12_round_resurfacing_read_suppression_and_one_round_deferral(
+def test_12_round_resurfacing_and_read_suppression(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2, s3 = _sid(1), _sid(2), _sid(3)
+    s1, s2 = _sid(1), _sid(2)
     _write_item(synced, s1, summary="Unread item")
     _, r2 = _write_item(synced, s2, summary="Read item")
-    _write_item(synced, s3, summary="Deferred candidate")
     snap = load_selector_snapshot(
         StoreLayout(synced=synced), state_dir=state, include_wave0=True
     )
@@ -351,7 +324,6 @@ def test_12_round_resurfacing_read_suppression_and_one_round_deferral(
     injected = {s1: {"round": 1, "line_hash": lh1, "grade": 2}, s2: {}}
     read_map = {s2: {"sha256": r2, "mtime_ns": 0, "size": 1, "read_seq": 1}}
 
-    # Round 12 (next_round=12, delta=11 < 12): both s1 and s2 suppressed.
     p11 = plan_delivery(
         [
             CandidatePick(id=s1, grade=2, source_key="global", source_rank=0),
@@ -363,13 +335,10 @@ def test_12_round_resurfacing_read_suppression_and_one_round_deferral(
         injected=injected,
         read_map=read_map,
         seen_conflicts={},
-        deferred={},
         turn_key="r12",
-        overflow_token="abcd0001",
     )
     assert p11.text == ""
 
-    # Round 13 (next_round=13, delta=12 >= 12): unread s1 resurfaces, unchanged read s2 stays suppressed.
     p12 = plan_delivery(
         [
             CandidatePick(id=s1, grade=2, source_key="global", source_rank=0),
@@ -381,37 +350,6 @@ def test_12_round_resurfacing_read_suppression_and_one_round_deferral(
         injected=injected,
         read_map=read_map,
         seen_conflicts={},
-        deferred={},
         turn_key="r13",
-        overflow_token="abcd0002",
     )
     assert [m.id for m in p12.delivered_items] == [s1]
-
-    # Deferred grade>=2 item from round 5 gets priority on round 6, but expires by round 7.
-    p_def_hit = plan_delivery(
-        [CandidatePick(id=s1, grade=2, source_key="global", source_rank=0)],
-        snap,
-        session_id="sess-def",
-        session_round=5,
-        injected={},
-        read_map={},
-        seen_conflicts={},
-        deferred={"round": 5, "items": [{"id": s3, "grade": 2}]},
-        turn_key="d6",
-        overflow_token="abcd0003",
-    )
-    assert [m.id for m in p_def_hit.delivered_items] == [s3, s1]
-
-    p_def_expired = plan_delivery(
-        [CandidatePick(id=s1, grade=2, source_key="global", source_rank=0)],
-        snap,
-        session_id="sess-def",
-        session_round=6,
-        injected={},
-        read_map={},
-        seen_conflicts={},
-        deferred={"round": 5, "items": [{"id": s3, "grade": 2}]},
-        turn_key="d7",
-        overflow_token="abcd0004",
-    )
-    assert [m.id for m in p_def_expired.delivered_items] == [s1]
