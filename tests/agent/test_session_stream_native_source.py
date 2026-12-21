@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -153,3 +155,53 @@ def test_default_roots_resolve_containers_and_antigravity_without_chunk_collisio
     res_file = resolve_source(file_loc, transcript_roots=roots)
     assert res_file.verified is True
     assert res_file.resolved_path == str(agy_full)
+
+
+def test_wildcard_rejects_intermediate_symlinks_while_explicit_symlink_root_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _write(
+        tmp_path / "outside" / "claude" / "projects" / "p" / f"{UID}.jsonl",
+        '{"role":"user","content":"outside-hdr"}\n'
+        '{"role":"assistant","content":"outside-secret"}\n',
+    )
+    containers = tmp_path / ".agent-containers"
+    containers.mkdir()
+    (containers / "evil-link").symlink_to(tmp_path / "outside")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    outside_loc = _locator(outside.read_text(encoding="utf-8"), 2, session_id=UID)
+    res_blocked = resolve_source(
+        outside_loc, transcript_roots=default_transcript_roots()
+    )
+    assert res_blocked.verified is False
+    assert res_blocked.reason == "source_not_found"
+
+    explicit_dir = tmp_path / "real-root"
+    explicit_file = _write(
+        explicit_dir / f"{UID_SUB}.jsonl",
+        '{"role":"user","content":"sym-root-hdr"}\n'
+        '{"role":"assistant","content":"sym-root-rule"}\n',
+    )
+    sym_root = tmp_path / "linked-root"
+    sym_root.symlink_to(explicit_dir)
+
+    explicit_loc = _locator(
+        explicit_file.read_text(encoding="utf-8"), 2, session_id=UID_SUB
+    )
+    res_explicit = resolve_source(explicit_loc, transcript_roots=(sym_root,))
+    assert res_explicit.verified is True
+    assert res_explicit.excerpt == '{"role":"assistant","content":"sym-root-rule"}'
+
+    orig_stat = os.stat
+
+    def _deny_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(tmp_path / "denied-root"):
+            raise PermissionError("denied")
+        return orig_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr("agentkit.agent._session_stream_file.os.stat", _deny_stat)
+    res_with_denied = resolve_source(
+        explicit_loc, transcript_roots=(tmp_path / "denied-root", sym_root)
+    )
+    assert res_with_denied.verified is True

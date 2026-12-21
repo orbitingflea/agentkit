@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import os
 import stat
@@ -231,25 +230,55 @@ class FileSessionTarget:
 
 def _expand_transcript_root(root: Path) -> list[Path]:
     expanded = root.expanduser()
-    if expanded.exists():
+    parts = expanded.parts
+    if "*" not in parts:
         return [expanded]
-    if "*" not in expanded.parts:
-        return []
-    pattern = os.path.join(
-        *(part if part == "*" else glob.escape(part) for part in expanded.parts)
-    )
-    return [Path(match) for match in sorted(glob.iglob(pattern))]
+    star_idx = parts.index("*")
+    current = [Path(*parts[:star_idx])]
+    last_idx = len(parts) - 1
+    for idx in range(star_idx, len(parts)):
+        part = parts[idx]
+        need_dir = idx < last_idx
+        next_paths: list[Path] = []
+        for path in current:
+            if part == "*":
+                try:
+                    entries = sorted(os.scandir(path), key=lambda e: e.name)
+                except OSError:
+                    continue
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    if need_dir and not entry.is_dir(follow_symlinks=False):
+                        continue
+                    next_paths.append(Path(entry.path))
+            else:
+                cand = path / part
+                try:
+                    st = os.lstat(cand)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                if need_dir and not stat.S_ISDIR(st.st_mode):
+                    continue
+                next_paths.append(cand)
+        current = next_paths
+    return current
 
 
 def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
     for root in transcript_roots:
         for entry in _expand_transcript_root(root):
-            if entry.is_symlink():
+            try:
+                st = os.stat(entry)
+            except OSError:
                 continue
-            if entry.is_file():
-                yield entry
+            if stat.S_ISREG(st.st_mode):
+                if not entry.is_symlink():
+                    yield entry
                 continue
-            if not entry.is_dir():
+            if not stat.S_ISDIR(st.st_mode):
                 continue
             for dirpath, dirnames, filenames in os.walk(entry):
                 dirnames.sort()
