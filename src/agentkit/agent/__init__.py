@@ -30,7 +30,7 @@ from agentkit.agent._session_stream import (
     resolve_hook_session_target,
     resolve_session_source_excerpt,
 )
-from agentkit.agent._session_stream_file import FileSessionTarget
+from agentkit.agent._session_stream_file import FileSessionTarget, open_transcript_file
 from agentkit.agent._session_stream_t3 import T3SessionTarget
 from agentkit.agent._session_stream_types import (
     FileSessionCursor,
@@ -183,6 +183,7 @@ __all__ = [
     "filter_session_events",
     "iter_native_transcripts",
     "list_calls",
+    "open_transcript_file",
     "parse_session_cursor",
     "parse_session_target",
     "prune_transcripts",

@@ -44,9 +44,10 @@ def clients(tmp_path: Path) -> Iterator[tuple[StoreClient, StoreClient]]:
         thread.join()
 
 
-def _sync(home: Path, *, error: str | None = None) -> dict[str, int]:
+def _sync(home: Path, *args: str, error: str | None = None) -> dict[str, int]:
     result = subprocess.run(
-        [sys.executable, "-m", "agentkit.store", "sync-native"],
+        [sys.executable, "-m", "agentkit.store", "sync-native", *args],
+        cwd=home,
         env={
             **os.environ,
             "HOME": str(home),
@@ -95,6 +96,7 @@ def test_incremental_native_upload(
     assert original.content_type == JSONL_TRANSCRIPT_CONTENT_TYPE
     assert reader.download_bytes_by_alias(f"codex:{_SESSION}") == codex.read_bytes()
     assert reader.download_bytes_by_alias(f"antigravity:{_SESSION}") == agy.read_bytes()
+    assert _sync(tmp_path, "--root", ".claude/projects/example")["unchanged"] == 1
     assert _sync(tmp_path)["unchanged"] == 3
     claude.write_bytes(_MESSAGE + _MESSAGE.replace(b"hi", b"again"))
     assert _sync(tmp_path) == {"uploaded": 1, "unchanged": 2, "protected": 0}
@@ -174,3 +176,31 @@ def test_duplicate_session_files_have_one_stable_winner(
     assert reader.download_bytes_by_alias(_CLAUDE) == newer.read_bytes()
     assert _sync(tmp_path)["unchanged"] == 1
     assert writer.resolve_alias(_CLAUDE).aliases == (_CLAUDE,)
+
+
+def test_unreadable_source_does_not_prevent_other_uploads(
+    clients: tuple[StoreClient, StoreClient],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentkit.store import StoreError
+    from agentkit.store._native import sync_native
+
+    _, reader = clients
+    project = tmp_path / ".claude/projects/example"
+    problem = _write(project / f"{_SESSION}.jsonl")
+    second = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    _write(project / f"{second}.jsonl")
+    original = os.open
+
+    def open_file(path, *args, **kwargs):
+        if path == problem:
+            problem.unlink()
+            problem.symlink_to(project / f"{second}.jsonl")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_file)
+    with pytest.raises(StoreError, match="cannot read transcript"):
+        sync_native(tmp_path / "config.json", [project])
+    assert reader.download_bytes_by_alias(f"claude:{second}") == _MESSAGE
+    assert _sync(tmp_path)["unchanged"] == 1

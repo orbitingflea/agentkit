@@ -7,7 +7,11 @@ import stat
 from collections.abc import Sequence
 from pathlib import Path
 
-from agentkit.agent import iter_native_transcripts
+from agentkit.agent import (
+    SessionViewError,
+    iter_native_transcripts,
+    open_transcript_file,
+)
 from agentkit.store._client import StoreClient
 from agentkit.store._private_files import private_file_lock, write_private_json
 from agentkit.store._tokens import load_client_config
@@ -27,12 +31,16 @@ def _load_state(path: Path) -> dict[str, object]:
     return state
 
 
-def _latest_files(roots: Sequence[Path]) -> dict[str, tuple[int, Path, int]]:
+def _latest_files(
+    roots: Sequence[Path],
+) -> tuple[dict[str, tuple[int, Path, int]], list[str]]:
+    errors: list[str] = []
     candidates: dict[str, tuple[int, Path, int]] = {}
     for provider, session_id, path in iter_native_transcripts(roots):
         try:
             info = path.stat(follow_symlinks=False)
-        except FileNotFoundError:
+        except OSError as exc:
+            errors.append(str(exc))
             continue
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
             continue
@@ -41,7 +49,7 @@ def _latest_files(roots: Sequence[Path]) -> dict[str, tuple[int, Path, int]]:
         if alias not in candidates or candidate > candidates[alias]:
             candidates[alias] = candidate
 
-    return candidates
+    return candidates, errors
 
 
 def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
@@ -51,23 +59,25 @@ def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
         cfg = load_client_config(config)
         client = StoreClient(cfg.url, cfg.token)
         previous = _load_state(state_path)
-        candidates = _latest_files(roots)
-        updated: dict[str, object] = {}
+        candidates, errors = _latest_files(roots)
+        updated = previous.copy()
         uploaded = unchanged = protected = 0
-        errors: list[str] = []
         for alias, (mtime, path, size) in candidates.items():
             stamp = [cfg.url, str(path), mtime, size]
             if previous.get(alias) == stamp:
-                updated[alias] = stamp
                 unchanged += 1
                 continue
             try:
-                client.upsert_file_by_aliases(
-                    [alias],
-                    path,
-                    content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
-                    if_content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
-                )
+                with open_transcript_file(path) as (handle, _):
+                    client.upsert_file_by_aliases(
+                        [alias],
+                        handle,
+                        content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
+                        if_content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
+                    )
+            except SessionViewError as exc:
+                errors.append(str(exc))
+                continue
             except StoreHttpError as exc:
                 if exc.status == 401:
                     raise

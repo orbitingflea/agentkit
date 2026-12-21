@@ -25,7 +25,7 @@ def default_transcript_roots() -> tuple[Path, ...]:
 
 def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, Path]]:
     """Yield provider, native session ID and main transcript path."""
-    for path in iter_transcript_paths(roots):
+    for path in iter_transcript_paths([root.expanduser().absolute() for root in roots]):
         if path.suffix != ".jsonl":
             continue
         session_id, provider, _ = extract_path_query(path)

@@ -51,21 +51,27 @@ def _validate_artifact_id(artifact_id: str) -> str:
     return artifact_id
 
 
-def _parse_alias_query(query: str) -> tuple[str, ...]:
+def _parse_alias_query(query: str) -> tuple[tuple[str, ...], str | None]:
     try:
         params = parse_qs(query, keep_blank_values=True, errors="strict")
     except UnicodeDecodeError as exc:
         raise StoreHttpError(400, "invalid UTF-8 in query string") from exc
+    expected = params.pop("if_content_type", [])
+    if len(expected) > 1:
+        raise StoreHttpError(400, "only one if_content_type is allowed")
     if set(params) - {"alias"}:
         raise StoreHttpError(400, "unsupported query parameter")
     raw_aliases = params.get("alias", [])
     if not raw_aliases:
         raise StoreHttpError(400, "alias query parameter is required")
-    return tuple(validate_alias(raw) for raw in raw_aliases)
+    aliases = tuple(validate_alias(raw) for raw in raw_aliases)
+    return aliases, _validate_content_type(expected[0]) if expected else None
 
 
 def _parse_single_alias_query(query: str) -> str:
-    aliases = _parse_alias_query(query)
+    aliases, expected = _parse_alias_query(query)
+    if expected is not None:
+        raise StoreHttpError(400, "if_content_type requires PUT")
     if len(aliases) != 1:
         raise StoreHttpError(400, "exactly one alias query parameter is required")
     return aliases[0]
@@ -302,14 +308,14 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/v1/aliases":
             owner = self._authenticate()
-            aliases = _parse_alias_query(parsed.query)
+            aliases, expected = _parse_alias_query(parsed.query)
             with self._stage_request_body() as (content_type, staged):
                 artifact = self._store_server.store.upsert_by_aliases(
                     owner,
                     content_type,
                     staged,
                     aliases,
-                    if_content_type=self.headers.get("If-Content-Type"),
+                    if_content_type=expected,
                 )
             self._send_json(200, artifact.to_dict())
             return

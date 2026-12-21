@@ -58,7 +58,7 @@ def _file_stamp(st: os.stat_result) -> tuple[int, ...]:
 
 
 @contextmanager
-def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]:
+def open_transcript_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
@@ -212,7 +212,7 @@ class FileSessionTarget:
         if offset <= 0:
             return None
         path = Path(self.path)
-        with _open_regular_file(path) as (fh, st):
+        with open_transcript_file(path) as (fh, st):
             if st.st_size < offset:
                 return None
             stamp = _file_stamp(st)
@@ -243,7 +243,7 @@ class FileSessionTarget:
             raise ConfigError("file session target requires a file cursor")
         cur = cursor if cursor is not None else FileSessionCursor()
         path = Path(self.path)
-        with _open_regular_file(path) as (fh, st):
+        with open_transcript_file(path) as (fh, st):
             stamp = _file_stamp(st)
             raw_full = fh.read(st.st_size)
             if (
@@ -313,7 +313,7 @@ class FileSessionTarget:
         check_positive_int(max_items, "max_items")
 
         path = Path(self.path)
-        with _open_regular_file(path) as (fh, st):
+        with open_transcript_file(path) as (fh, st):
             start_stamp = _file_stamp(st)
             continued = False
             end_offset = 0
