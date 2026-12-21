@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,15 @@ def parse_t3_json(text: str, *, view_label: str) -> Mapping[str, Any]:
     if not isinstance(payload["items"], list):
         raise SessionViewError("t3 response 'items' field is not a list")
     return payload
+
+
+def t3_position(raw: object) -> int:
+    if not isinstance(raw, Mapping):
+        raise SessionViewError("t3 returned a non-object item entry")
+    position = raw.get("position")
+    if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+        raise SessionViewError("t3 item missing required 'position'")
+    return position
 
 
 def parse_t3_item(raw: object) -> SessionEvent:
@@ -116,8 +125,9 @@ def extract_t3_metadata(
     return metadata
 
 
-def project_t3_payload(
+def project_t3_items(
     payload: Mapping[str, Any],
+    items: Iterable[object],
     *,
     view: SessionViewKind = "trace",
     limit: int | None = None,
@@ -131,7 +141,7 @@ def project_t3_payload(
     drop_children = resolved_view == "messages"
     events = tuple(
         parse_t3_item(item)
-        for item in payload["items"]
+        for item in items
         if not (
             drop_children and isinstance(item, Mapping) and item.get("parentItemId")
         )
@@ -170,7 +180,9 @@ def decode_t3_session_view(
     except UnicodeDecodeError as exc:
         raise SessionViewError("t3 snapshot is not valid UTF-8") from exc
     payload = parse_t3_json(text, view_label=resolved_view)
-    session_view, _ = project_t3_payload(payload, view=resolved_view, limit=limit)
+    session_view, _ = project_t3_items(
+        payload, payload["items"], view=resolved_view, limit=limit
+    )
     return session_view
 
 

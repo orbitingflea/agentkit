@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -176,14 +176,13 @@ def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     return str(exc.reason or exc.code)
 
 
-def fetch_t3_session_view_http(
-    params: Mapping[str, str],
+def open_t3_http_reader(
     *,
     base_dir: str | None,
     view: SessionViewKind = "trace",
     timeout_seconds: float = 60.0,
-) -> Mapping[str, Any] | None:
-    """Fetch a bounded T3 session view over loopback HTTP when server-runtime.json is present."""
+) -> Callable[[Mapping[str, str]], Mapping[str, Any]] | None:
+    """Open a single-page reader with one authentication context and deadline per read."""
     runtime = _runtime_origin(base_dir)
     if runtime is None:
         return None
@@ -204,47 +203,54 @@ def fetch_t3_session_view_http(
             raise SessionViewError(f"t3 timed out after {timeout_seconds}s")
         return rem
 
-    url = f"{origin}{_SESSION_VIEW_HTTP_PATH}?{urllib.parse.urlencode(params)}"
     token = _load_token(cache_path, origin) or _mint_token(
         cache_path, origin, base_dir, timeout_seconds, remaining()
     )
-    for attempt in range(2):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/json",
-            },
-            method="GET",
-        )
-        try:
-            with _OPENER.open(req, timeout=remaining()) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-            return parse_t3_json(body, view_label=view)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 401 and attempt == 0:
-                try:
-                    cache_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                token = _mint_token(
-                    cache_path, origin, base_dir, timeout_seconds, remaining()
-                )
-                continue
-            raise _T3UnavailableError(
-                f"t3 HTTP {exc.code}: {_http_error_detail(exc)}"
-            ) from exc
-        except (
-            TimeoutError,
-            urllib.error.URLError,
-            http.client.HTTPException,
-            OSError,
-        ) as exc:
-            if isinstance(exc, TimeoutError) or isinstance(
-                getattr(exc, "reason", None), TimeoutError
-            ):
-                raise SessionViewError(
-                    f"t3 timed out after {timeout_seconds}s"
+
+    def fetch(params: Mapping[str, str]) -> Mapping[str, Any]:
+        nonlocal token
+        url = f"{origin}{_SESSION_VIEW_HTTP_PATH}?{urllib.parse.urlencode(params)}"
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+                method="GET",
+            )
+            try:
+                with _OPENER.open(req, timeout=remaining()) as resp:
+                    body = resp.read().decode("utf-8", errors="replace")
+                return parse_t3_json(body, view_label=view)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401 and attempt == 0:
+                    try:
+                        cache_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    token = _mint_token(
+                        cache_path, origin, base_dir, timeout_seconds, remaining()
+                    )
+                    continue
+                raise _T3UnavailableError(
+                    f"t3 HTTP {exc.code}: {_http_error_detail(exc)}"
                 ) from exc
-            raise _T3UnavailableError(f"could not reach t3 HTTP server: {exc}") from exc
-    raise _T3UnavailableError("t3 HTTP authentication failed")
+            except (
+                TimeoutError,
+                urllib.error.URLError,
+                http.client.HTTPException,
+                OSError,
+            ) as exc:
+                if isinstance(exc, TimeoutError) or isinstance(
+                    getattr(exc, "reason", None), TimeoutError
+                ):
+                    raise SessionViewError(
+                        f"t3 timed out after {timeout_seconds}s"
+                    ) from exc
+                raise _T3UnavailableError(
+                    f"could not reach t3 HTTP server: {exc}"
+                ) from exc
+        raise _T3UnavailableError("t3 HTTP authentication failed")
+
+    return fetch

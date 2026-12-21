@@ -257,6 +257,24 @@ def test_long_t3_reads_use_bounded_http_pages(
         partial = target.read_tail(max_items=120, work_limit=1)
         assert partial.has_more and partial.end_seq == 1
         assert pages() == [(-1, 100)]
-        view = read_session_view(thread_id="long", base_dir=tmp_path, view="trace", limit=101)
+        view = read_session_view(
+            thread_id="long", base_dir=tmp_path, view="trace", limit=101
+        )
         assert [e.text for e in view.events] == [str(i) for i in range(104, 205)]
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
+
+        items[-1]["parentItemId"] = "parent"
+        messages = read_session_view(
+            thread_id="long", base_dir=tmp_path, view="messages", limit=2
+        )
+        assert [e.text for e in messages.events] == ["202", "203"]
+        assert pages() == [(-1, 100), (198, 100), (398, 100)]
+
+        items[100]["finalized"] = False
+        pending = target.read_tail(max_items=120)
+        assert pending.has_pending and pending.end_seq == 199
+        assert pages() == [(-1, 100), (198, 100)]
+        items[101]["position"] = items[100]["position"]
+        with pytest.raises(SessionViewError, match="non-advancing"):
+            read_session_view(thread_id="long", base_dir=tmp_path)
+        assert pages() == [(-1, 100), (198, 100)]

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
-from agentkit.agent._errors import ConfigError, SessionViewError
+from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
 from agentkit.agent._session_stream_types import (
     ResolvedSessionExcerpt,
     SessionCursor,
@@ -20,20 +20,18 @@ from agentkit.agent._session_stream_types import (
     SessionTargetStatus,
     T3SessionCursor,
     _clean_nonempty,
-    _nonneg_int,
     extract_iso_date,
 )
 from agentkit.agent._view import (
     DEFAULT_T3_TIMEOUT_SECONDS,
     _resolve_t3_base_dir,
-    _run_t3_show_json,
-    _T3UnavailableError,
+    iter_t3_pages,
 )
 from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_snapshot import parse_t3_item
+from agentkit.agent._view_snapshot import parse_t3_item, t3_position
 from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
 
@@ -44,31 +42,24 @@ def _show_t3_items(
     base_dir: str | None,
     limit: int | None = None,
     after_position: int | None = None,
-    page_limit: int | None = None,
     item_id: str | None = None,
-    all_items: bool = False,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
 ) -> list[object]:
-    payload = _run_t3_show_json(
+    pages = iter_t3_pages(
         thread_id,
         base_dir=base_dir,
-        view="trace",
         limit=limit,
         after_position=after_position,
-        page_limit=page_limit,
         item_id=item_id,
-        all_items=all_items,
         timeout_seconds=timeout_seconds,
     )
-    return payload["items"]
+    return [item for page in pages for item in page["items"]]
 
 
 def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
     event = parse_t3_item(raw)
     assert isinstance(raw, Mapping)
-    position = _nonneg_int(raw.get("position"), -1)
-    if position < 0:
-        raise SessionViewError("t3 item missing required 'position'")
+    position = t3_position(raw)
     raw_finalized = raw.get("finalized")
     if not isinstance(raw_finalized, bool):
         raise SessionViewError("t3 item missing required boolean 'finalized'")
@@ -176,7 +167,7 @@ class T3SessionTarget:
                 self.thread_id,
                 base_dir=self.base_dir,
                 after_position=quiet_stamp[0],
-                page_limit=1,
+                limit=1,
             )
             return len(items) == 0
         except (ConfigError, SessionViewError):
@@ -222,7 +213,7 @@ class T3SessionTarget:
         raw_items = _show_t3_items(
             self.thread_id,
             base_dir=self.base_dir,
-            all_items=True,
+            after_position=-1,
         )
         return _build_t3_batch(self, raw_items, cur_pos=cur_pos)
 
@@ -250,26 +241,15 @@ class T3SessionTarget:
         has_pending = False
         has_more = False
 
-        while True:
-            payload = _run_t3_show_json(
-                self.thread_id,
-                base_dir=self.base_dir,
-                view="trace",
-                after_position=page_after,
-                page_limit=max_items,
-            )
-            page_has_more = payload.get("hasMore")
-            if not isinstance(page_has_more, bool):
-                raise SessionViewError("t3 response missing required boolean 'hasMore'")
-            ordered = sorted(
-                (_parse_t3_stream_item(item) for item in payload["items"]),
-                key=lambda entry: entry[1],
-            )
-            if ordered and ordered[0][1] <= page_after:
-                raise SessionViewError(
-                    "t3 paginated stream returned non-advancing position"
-                )
-            for idx, (ev, pos, finalized) in enumerate(ordered):
+        for page in iter_t3_pages(
+            self.thread_id,
+            base_dir=self.base_dir,
+            after_position=page_after,
+            page_size=max_items,
+        ):
+            items = page["items"]
+            for idx, item in enumerate(items):
+                ev, pos, finalized = _parse_t3_stream_item(item)
                 if not finalized:
                     has_pending = True
                     break
@@ -279,15 +259,10 @@ class T3SessionTarget:
                 last_finalized_pos = pos
                 work_tokens += estimate_event_work_tokens(ev)
                 if work_limit is not None and work_tokens >= work_limit:
-                    has_more = (idx + 1 < len(ordered)) or page_has_more
+                    has_more = idx + 1 < len(items) or page["hasMore"]
                     break
-            if has_pending or has_more or not page_has_more:
+            if has_pending or has_more:
                 break
-            if not ordered:
-                raise SessionViewError(
-                    "t3 paginated stream reported hasMore with empty items"
-                )
-            page_after = ordered[-1][1]
 
         return SessionStreamTail(
             target=self,
@@ -335,7 +310,7 @@ def _resolve_t3_source_excerpt(
             after_position=(
                 pos_start - 1 if item_id is None and pos_start is not None else None
             ),
-            page_limit=(
+            limit=(
                 max(1, end - pos_start + 1)
                 if item_id is None and pos_start is not None and end is not None
                 else None
