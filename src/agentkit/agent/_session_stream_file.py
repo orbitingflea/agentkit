@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -228,6 +229,36 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+def _expand_transcript_root(root: Path) -> list[Path]:
+    expanded = root.expanduser()
+    if expanded.exists():
+        return [expanded]
+    if "*" not in expanded.parts:
+        return []
+    pattern = os.path.join(
+        *(part if part == "*" else glob.escape(part) for part in expanded.parts)
+    )
+    return [Path(match) for match in sorted(glob.iglob(pattern))]
+
+
+def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
+    for root in transcript_roots:
+        for entry in _expand_transcript_root(root):
+            if entry.is_symlink():
+                continue
+            if entry.is_file():
+                yield entry
+                continue
+            if not entry.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(entry):
+                dirnames.sort()
+                for fname in sorted(filenames):
+                    fpath = Path(dirpath) / fname
+                    if not fpath.is_symlink():
+                        yield fpath
+
+
 def find_transcript_candidates(
     transcript_roots: Sequence[Path],
     *,
@@ -237,27 +268,19 @@ def find_transcript_candidates(
     """Scan non-symlink transcript files under `transcript_roots` matching hash or name."""
     seen: set[str] = set()
     matches: list[Path] = []
-    for root in transcript_roots:
-        expanded = root.expanduser()
-        if not expanded.is_dir():
+    for fpath in _iter_transcript_paths(transcript_roots):
+        real = os.path.realpath(fpath)
+        if real in seen:
             continue
-        for dirpath, _dirnames, filenames in os.walk(expanded):
-            for fname in sorted(filenames):
-                fpath = Path(dirpath) / fname
-                if fpath.is_symlink():
-                    continue
-                real = os.path.realpath(fpath)
-                if real in seen:
-                    continue
-                seen.add(real)
-                if file_hash8 is not None:
-                    try:
-                        if file_header_hash8(fpath) == file_hash8:
-                            matches.append(fpath)
-                    except OSError:
-                        continue
-                elif filename_contains is not None and filename_contains in fname:
+        seen.add(real)
+        if file_hash8 is not None:
+            try:
+                if file_header_hash8(fpath) == file_hash8:
                     matches.append(fpath)
+            except OSError:
+                continue
+        elif filename_contains is not None and filename_contains in fpath.name:
+            matches.append(fpath)
     return matches
 
 
