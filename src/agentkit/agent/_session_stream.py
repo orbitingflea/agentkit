@@ -6,8 +6,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeAlias
 
-from agentkit._source_hash import SourceRef
-from agentkit.agent._errors import ConfigError
+from agentkit._source_hash import SourceRef, header_hash8_bytes, slice_bytes_lines
+from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_file import (
     FileSessionTarget,
     _resolve_file_source_excerpt,
@@ -19,7 +19,11 @@ from agentkit.agent._session_stream_t3 import (
 from agentkit.agent._session_stream_types import ResolvedSessionExcerpt
 from agentkit.agent._sub_restore import T3_MAIN_LAUNCHES
 from agentkit.agent._sub_scope import T3_TOKEN_PREFIX, resolve_subscription_scope
-from agentkit.agent._view import DEFAULT_T3_TIMEOUT_SECONDS
+from agentkit.agent._view import DEFAULT_T3_TIMEOUT_SECONDS, read_archive_match_bytes
+from agentkit.agent._view_archive import (
+    resolve_archive_config,
+    resolve_archived_for_session_id,
+)
 
 SessionTarget: TypeAlias = FileSessionTarget | T3SessionTarget
 
@@ -75,6 +79,36 @@ def resolve_hook_session_target(
     return None
 
 
+def _resolve_archived_session_excerpt(
+    session_id: str,
+    file_hash8: str,
+    line_start: int,
+    line_end: int,
+    *,
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
+) -> ResolvedSessionExcerpt:
+    try:
+        cfg = resolve_archive_config(
+            archive_dir=archive_dir, archive_index=archive_index
+        )
+        match = resolve_archived_for_session_id(session_id, cfg)
+        if match is None:
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        data = read_archive_match_bytes(match)
+    except (ConfigError, SessionViewError):
+        return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+
+    if header_hash8_bytes(data) != file_hash8:
+        return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+    sliced = slice_bytes_lines(data, line_start, line_end)
+    if sliced is None:
+        return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
+    return ResolvedSessionExcerpt(
+        found=True, excerpt=sliced, resolved_path=f"archive:{match.path}"
+    )
+
+
 def resolve_session_source_excerpt(
     ref: SourceRef,
     *,
@@ -91,11 +125,21 @@ def resolve_session_source_excerpt(
             and ref.line_start is not None
             and ref.line_end is not None
         )
-        return _resolve_file_source_excerpt(
+        live = _resolve_file_source_excerpt(
             ref.file_hash8,
             ref.line_start,
             ref.line_end,
             transcript_roots=transcript_roots,
+        )
+        if live.found or live.reason != "source_not_found" or not ref.session_id:
+            return live
+        return _resolve_archived_session_excerpt(
+            ref.session_id,
+            ref.file_hash8,
+            ref.line_start,
+            ref.line_end,
+            archive_dir=archive_dir,
+            archive_index=archive_index,
         )
 
     if ref.kind == "t3":
