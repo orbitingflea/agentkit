@@ -516,3 +516,38 @@ def test_sync_reclaims_stale_hardlinks_from_interrupted_sync(
     assert res.evicted_blobs == 1
     assert not store.blob_path(sha).exists()
     assert list((data_dir / "tmp").iterdir()) == []
+
+
+def test_open_artifact_by_alias_cold_archive_read_through(
+    tmp_path: Path,
+    rclone_bin: str,
+) -> None:
+    remote_dir = tmp_path / "remote"
+    store = LocalStore(
+        tmp_path / "data",
+        cold_archive=RcloneArchive(str(remote_dir), rclone_bin=rclone_bin),
+    )
+    chunks = iter([b"cold-transcript-bytes"])
+    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+        art = store.upsert_by_aliases(
+            "alice", "application/json", staged, ("t3:cold-1", "agy:native-1")
+        )
+    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
+    assert not store.blob_path(art.sha256).exists()
+
+    catalogs = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
+    conn = sqlite3.connect(catalogs[-1])
+    try:
+        rows = conn.execute(
+            "SELECT alias, artifact_id FROM artifact_aliases ORDER BY alias"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("agy:native-1", art.artifact_id), ("t3:cold-1", art.artifact_id)]
+
+    opened = store.open_artifact_by_alias("agy:native-1")
+    assert opened is not None
+    meta, handle = opened
+    with handle:
+        assert handle.read() == b"cold-transcript-bytes"
+    assert meta == art
