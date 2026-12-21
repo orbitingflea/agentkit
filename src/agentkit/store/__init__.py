@@ -13,6 +13,12 @@ from agentkit.store._tokens import (
     revoke_token,
     write_client_config,
 )
+from agentkit.store._transcript import (
+    JSONL_TRANSCRIPT_CONTENT_TYPE,
+    T3_TRANSCRIPT_CONTENT_TYPE,
+    decode_stored_transcript,
+    fetch_transcript_view,
+)
 from agentkit.store._types import (
     AliasConflictError,
     Artifact,
@@ -27,6 +33,8 @@ from agentkit.store._types import (
 )
 
 __all__ = [
+    "JSONL_TRANSCRIPT_CONTENT_TYPE",
+    "T3_TRANSCRIPT_CONTENT_TYPE",
     "AliasConflictError",
     "Artifact",
     "ArtifactNotFoundError",
@@ -42,7 +50,9 @@ __all__ = [
     "StoreValidationError",
     "SyncResult",
     "authenticate",
+    "decode_stored_transcript",
     "default_client_config_path",
+    "fetch_transcript_view",
     "issue_token",
     "list_tokens",
     "load_client_config",

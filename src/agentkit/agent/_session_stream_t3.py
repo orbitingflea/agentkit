@@ -22,7 +22,6 @@ from agentkit.agent._session_stream_types import (
 )
 from agentkit.agent._view import (
     DEFAULT_T3_TIMEOUT_SECONDS,
-    _parse_t3_item,
     _resolve_t3_base_dir,
     _run_t3_show_json,
     _T3UnavailableError,
@@ -31,6 +30,7 @@ from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
+from agentkit.agent._view_snapshot import parse_t3_item
 from agentkit.agent._view_types import SessionEvent
 from agentkit.agent._view_work import estimate_event_work_tokens
 
@@ -59,7 +59,7 @@ def _show_t3_items(
 
 
 def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
-    event = _parse_t3_item(raw)
+    event = parse_t3_item(raw)
     assert isinstance(raw, Mapping)
     position = _nonneg_int(raw.get("position"), -1)
     if position < 0:

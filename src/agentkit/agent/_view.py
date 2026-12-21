@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import math
 import os
 import stat
@@ -24,30 +23,27 @@ from agentkit.agent._view_archive import (
 )
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
-from agentkit.agent._view_decode import (
-    decode_transcript_bytes_with_meta,
-    filter_session_events,
-)
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_text import clean_json_value, compact_text
+from agentkit.agent._view_snapshot import (
+    decode_jsonl_session_view,
+    extract_t3_envelope,
+    extract_t3_metadata,
+    parse_t3_item,
+    parse_t3_json,
+    project_t3_payload,
+)
+from agentkit.agent._view_text import compact_text
 from agentkit.agent._view_types import (
-    SessionEvent,
     SessionSourceKind,
     SessionView,
     SessionViewKind,
-    parse_session_event_kind,
+    check_positive_int,
     validate_session_view_kind,
 )
 
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
 
 __all__ = ["DEFAULT_T3_TIMEOUT_SECONDS", "read_session_view", "render_session_view"]
-
-
-def _check_positive_int(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ConfigError(f"{label} must be a positive int: {value!r}")
-    return value
 
 
 def _check_clean_str(value: object, label: str) -> str:
@@ -67,47 +63,6 @@ def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:
                 raise ConfigError(f"{env_key} must not contain NUL")
             return val
     return None
-
-
-def _opt_str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
-def _opt_bool(value: object) -> bool | None:
-    return value if isinstance(value, bool) else None
-
-
-def _parse_t3_item(raw: object) -> SessionEvent:
-    if not isinstance(raw, Mapping):
-        raise SessionViewError("t3 returned a non-object item entry")
-    kind = parse_session_event_kind(raw.get("kind"))
-    if kind is None:
-        raise SessionViewError(f"t3 returned unknown event kind: {raw.get('kind')!r}")
-    text_val = raw.get("text")
-    text = text_val if isinstance(text_val, str) else ""
-    args_val = raw.get("args")
-    args: Mapping[str, Any] | str | None = (
-        args_val if isinstance(args_val, (Mapping, str)) else None
-    )
-    output_val = raw.get("output")
-    output = output_val if isinstance(output_val, str) else None
-    return SessionEvent(
-        kind=kind,
-        text=text,
-        line=None,
-        ts=_opt_str(raw.get("ts")),
-        tool_name=_opt_str(raw.get("toolName")),
-        proxy_name=_opt_str(raw.get("proxyName")),
-        args=args,
-        call_id=_opt_str(raw.get("callId")),
-        is_error=_opt_bool(raw.get("isError")),
-        status=_opt_str(raw.get("status")),
-        exit_code=None,
-        output=output,
-        item_id=_opt_str(raw.get("itemId")),
-        run_id=_opt_str(raw.get("runId")),
-        from_voice=_opt_bool(raw.get("fromVoice")),
-    )
 
 
 class _T3UnavailableError(SessionViewError):
@@ -211,20 +166,7 @@ def _run_t3_show_json(
             )
         raise _T3UnavailableError(f"t3 exited {outcome.returncode}")
 
-    try:
-        payload = json.loads(stdout)
-    except (ValueError, RecursionError) as exc:
-        raise SessionViewError("t3 returned invalid JSON") from exc
-
-    if "\\u" in stdout or "\\U" in stdout:
-        payload = clean_json_value(payload)
-
-    if not isinstance(payload, Mapping):
-        raise SessionViewError("t3 returned a non-object JSON payload")
-    if "items" not in payload:
-        raise SessionViewError(f"t3 response missing 'items' list for view {view!r}")
-    if not isinstance(payload["items"], list):
-        raise SessionViewError("t3 response 'items' field is not a list")
+    payload = parse_t3_json(stdout, view_label=view)
     thread = payload.get("thread")
     if isinstance(thread, Mapping):
         returned = thread.get("threadId")
@@ -264,45 +206,27 @@ def _read_t3_session_view(
         all_items=all_items,
         timeout_seconds=timeout_seconds,
     )
-    thread_obj = payload.get("thread")
-    thread = thread_obj if isinstance(thread_obj, Mapping) else None
-    err_obj = payload.get("error")
-    error = err_obj if isinstance(err_obj, str) else None
-    provider = (
-        _opt_str(thread.get("providerInstanceId")) if thread is not None else None
-    )
     raw_items = payload["items"]
-    metadata = payload.get("sessionViewV1", {}) if clean_env is None else {}
-    if not isinstance(metadata, Mapping) or (
-        metadata and (not thread or not _opt_str(thread.get("threadId")))
-    ):
-        raise SessionViewError("t3 returned invalid sessionViewV1 metadata")
-    events = tuple(
-        _parse_t3_item(item)
-        for item in raw_items
-        if not (
-            local_messages and isinstance(item, Mapping) and item.get("parentItemId")
-        )
-    )
     if local_messages:
-        events = filter_session_events(events, view)
-        if limit is not None:
-            events = events[-limit:]
-        if tree := _opt_str(metadata.get("designTreeMarkdown")):
-            thread = {**(thread or {}), "design_tree_markdown": tree}
-    keys = _archive_keys(metadata) if not raw_items and error is None else None
-    return (
-        SessionView(
+        session_view, metadata = project_t3_payload(payload, view=view, limit=limit)
+    else:
+        thread, error, provider = extract_t3_envelope(payload)
+        metadata = extract_t3_metadata(payload, thread) if clean_env is None else {}
+        session_view = SessionView(
             source="t3",
             view=view,
-            events=events,
+            events=tuple(parse_t3_item(item) for item in raw_items),
             provider=provider,
             thread=thread,
             error=error,
             total_lines=None,
-        ),
-        keys,
+        )
+    keys = (
+        _archive_keys(metadata)
+        if not raw_items and session_view.error is None
+        else None
     )
+    return session_view, keys
 
 
 def _read_thread_archive(
@@ -400,22 +324,18 @@ def _read_file_session_view(
 ) -> SessionView:
     match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
     data = match.read() if match.read else _read_regular_file_bytes(match.path)
-    decoded, provider, total_lines = decode_transcript_bytes_with_meta(
+    result = decode_jsonl_session_view(
         data,
+        view=view,
         start_line=start_line,
         end_line=end_line,
+        limit=limit,
         path=match.path,
-    )
-    projected = filter_session_events(decoded, view)
-    if limit is not None:
-        projected = projected[-limit:]
-    return SessionView(
         source=source,
-        view=view,
-        events=projected,
-        provider=provider or match.provider,
-        total_lines=total_lines,
     )
+    if result.provider is None and match.provider is not None:
+        return replace(result, provider=match.provider)
+    return result
 
 
 def _read_local_session_view(
@@ -490,10 +410,10 @@ def read_session_view(
     if (path is None) == (thread_id is None):
         raise ConfigError("pass exactly one of path or thread_id")
     if limit is not None:
-        _check_positive_int(limit, "limit")
-    _check_positive_int(start_line, "start_line")
+        check_positive_int(limit, "limit")
+    check_positive_int(start_line, "start_line")
     if end_line is not None:
-        _check_positive_int(end_line, "end_line")
+        check_positive_int(end_line, "end_line")
         if end_line < start_line:
             raise ConfigError("end_line must be >= start_line")
 

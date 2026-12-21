@@ -9,6 +9,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from agentkit.agent import (
+    SESSION_VIEWS,
+    AgentKitAgentError,
+    render_session_view,
+)
 from agentkit.store._archive import RcloneArchive
 from agentkit.store._client import StoreClient, resolve_client_config_path
 from agentkit.store._server import DEFAULT_MAX_BYTES, serve
@@ -19,7 +24,18 @@ from agentkit.store._tokens import (
     revoke_token,
     write_client_config,
 )
+from agentkit.store._transcript import fetch_transcript_view
 from agentkit.store._types import Artifact, StoreError
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid integer: {raw!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1: {raw!r}")
+    return value
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -100,6 +116,18 @@ def _build_parser() -> argparse.ArgumentParser:
     resolve_cmd.add_argument("alias")
     resolve_cmd.add_argument("--config", type=Path, default=None)
     resolve_cmd.add_argument("--json", action="store_true", dest="as_json")
+
+    view_cmd = sub.add_parser(
+        "view",
+        help="Fetch and render a stored transcript by artifact ID or external alias.",
+    )
+    view_cmd.add_argument("artifact_id", nargs="?", default=None)
+    view_cmd.add_argument("--alias", default=None)
+    view_cmd.add_argument("--view", choices=sorted(SESSION_VIEWS), default="trace")
+    view_cmd.add_argument("--limit", type=_positive_int, default=None)
+    view_cmd.add_argument("--max-chars", type=_positive_int, default=None)
+    view_cmd.add_argument("--config", type=Path, default=None)
+    view_cmd.add_argument("--json", action="store_true", dest="as_json")
 
     return parser
 
@@ -232,6 +260,24 @@ def _cmd_alias(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_view(args: argparse.Namespace) -> int:
+    client = StoreClient.from_config(args.config)
+    result = fetch_transcript_view(
+        client,
+        artifact_id=args.artifact_id,
+        alias=args.alias,
+        view=args.view,
+        limit=args.limit,
+    )
+    if args.as_json:
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    rendered = render_session_view(result, max_chars=args.max_chars)
+    if rendered:
+        print(rendered)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for `agentkit store`."""
     parser = _build_parser()
@@ -251,7 +297,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_get(args)
         if args.command == "alias":
             return _cmd_alias(args)
-    except (StoreError, OSError) as exc:
+        if args.command == "view":
+            return _cmd_view(args)
+    except (StoreError, AgentKitAgentError, OSError) as exc:
         print(f"agentkit store: {exc}", file=sys.stderr)
         return 1
     return 2
