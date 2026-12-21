@@ -16,7 +16,8 @@ from agentkit._source_hash import (
     file_header_hash8,
     full_excerpt_sha256,
     header_hash8_bytes,
-    slice_regular_file_lines,
+    read_regular_file_bytes,
+    slice_bytes_lines,
 )
 from agentkit._stream_limits import (
     DEFAULT_MAX_LINE_BYTES,
@@ -36,6 +37,11 @@ from agentkit.agent._session_stream_types import (
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
+)
+from agentkit.agent._view import _read_regular_file_bytes
+from agentkit.agent._view_archive import (
+    resolve_archive_config,
+    resolve_archived_for_session_id,
 )
 from agentkit.agent._view_decode import (
     decode_json_line,
@@ -485,24 +491,85 @@ def find_transcript_candidates(
     return matches
 
 
+def _load_archived_session_bytes(
+    session_id: str,
+    *,
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
+) -> tuple[str, bytes] | None:
+    try:
+        cfg = resolve_archive_config(
+            archive_dir=archive_dir, archive_index=archive_index
+        )
+        match = (
+            resolve_archived_for_session_id(session_id, cfg) if cfg.enabled else None
+        )
+        if match is None:
+            return None
+        data = match.read() if match.read else _read_regular_file_bytes(match.path)
+    except (ConfigError, SessionViewError):
+        return None
+    return f"archive:{match.path}", data
+
+
+def _slice_matching_bytes(
+    label: str,
+    data: bytes | None,
+    file_hash8: str,
+    line_start: int,
+    line_end: int,
+) -> tuple[bool, tuple[str, str, str] | None]:
+    if data is None or header_hash8_bytes(data) != file_hash8:
+        return False, None
+    sliced = slice_bytes_lines(data, line_start, line_end)
+    if sliced is None:
+        return True, None
+    return True, (label, sliced, full_excerpt_sha256(sliced))
+
+
 def _resolve_file_source_excerpt(
     file_hash8: str,
     line_start: int,
     line_end: int,
     *,
+    session_id: str | None = None,
     transcript_roots: Sequence[Path] = (),
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
     candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
-    if not candidates:
+    matched = False
+    excerpts: list[tuple[str, str, str]] = []
+    if candidates:
+        for cand in candidates:
+            is_match, excerpt = _slice_matching_bytes(
+                str(cand),
+                read_regular_file_bytes(cand),
+                file_hash8,
+                line_start,
+                line_end,
+            )
+            matched = matched or is_match
+            if excerpt is not None:
+                excerpts.append(excerpt)
+    elif session_id and (
+        archived := _load_archived_session_bytes(
+            session_id,
+            archive_dir=archive_dir,
+            archive_index=archive_index,
+        )
+    ):
+        matched, excerpt = _slice_matching_bytes(
+            archived[0], archived[1], file_hash8, line_start, line_end
+        )
+        if excerpt is not None:
+            excerpts.append(excerpt)
+
+    if not matched:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    excerpts = [
-        (cand, sliced, full_excerpt_sha256(sliced))
-        for cand in candidates
-        if (sliced := slice_regular_file_lines(cand, line_start, line_end)) is not None
-    ]
     if not excerpts:
         return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
     if len({sha for _, _, sha in excerpts}) > 1:
         return ResolvedSessionExcerpt(found=False, reason="ambiguous_source")
-    cand, sliced, _ = excerpts[0]
-    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=str(cand))
+    label, sliced, _ = excerpts[0]
+    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=label)

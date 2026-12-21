@@ -59,11 +59,18 @@ class ArchiveMatch:
     read: Callable[[], bytes] | None = field(default=None, repr=False)
 
 
+def _expand_path(raw: str, label: str) -> Path:
+    try:
+        return Path(raw).expanduser()
+    except RuntimeError as exc:
+        raise ConfigError(f"{label}: {exc}") from exc
+
+
 def _clean_explicit_path(value: Path | str, label: str) -> Path:
     raw = os.fspath(value)
     if not isinstance(raw, str) or "\0" in raw or not raw.strip():
         raise ConfigError(f"{label} must be a non-empty path without NUL")
-    return Path(raw.strip()).expanduser()
+    return _expand_path(raw.strip(), label)
 
 
 def _clean_env_path(env: Mapping[str, str], key: str) -> Path | None:
@@ -73,7 +80,7 @@ def _clean_env_path(env: Mapping[str, str], key: str) -> Path | None:
     if "\0" in raw:
         raise ConfigError(f"{key} must not contain NUL")
     trimmed = raw.strip()
-    return Path(trimmed).expanduser() if trimmed else None
+    return _expand_path(trimmed, key) if trimmed else None
 
 
 def _cache_limit(env: Mapping[str, str]) -> int | None:
@@ -173,7 +180,7 @@ def resolve_archive_config(
             )
             return None
         trimmed = val.strip()
-        return Path(trimmed).expanduser() if trimmed else None
+        return _expand_path(trimmed, f"transcriptArchive.{name}") if trimmed else None
 
     if ARCHIVE_CACHE_DIR_ENV in env_map:
         cache_dir = _clean_env_path(env_map, ARCHIVE_CACHE_DIR_ENV)
