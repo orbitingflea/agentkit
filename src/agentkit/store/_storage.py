@@ -200,6 +200,7 @@ class LocalStore:
         """Resolve an external alias to its artifact metadata, or return None if absent."""
         canonical = validate_alias(alias)
         with self._connect() as conn:
+            conn.execute("BEGIN")
             row = conn.execute(
                 "SELECT artifact_id FROM artifact_aliases WHERE alias = ?",
                 (canonical,),

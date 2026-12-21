@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from agentkit.store import Artifact, StoreClient, StoreHttpError
+from agentkit.store import Artifact, LocalStore, StoreClient, StoreHttpError
 
 
 @pytest.fixture
@@ -180,3 +180,26 @@ def test_moving_the_last_name_preserves_id_only_access(
     assert reader.download_bytes_by_alias("tag:latest") == b"v2"
     restored = owner.bind_aliases(old.artifact_id, ["version:1"])
     assert restored.aliases == ("version:1",)
+
+
+def test_lookup_sees_one_snapshot_during_transfer(
+    clients: tuple[StoreClient, StoreClient],
+    running_server: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer, reader = clients
+    original = writer.upsert_bytes_by_aliases(["doc:one", "label:current"], b"first")
+    lookup = LocalStore(Path(str(running_server["data_dir"])))
+    fetch = lookup._fetch_artifact
+
+    def transfer_before_metadata(
+        conn: sqlite3.Connection, artifact_id: str
+    ) -> Artifact | None:
+        writer.upsert_bytes_by_aliases(
+            ["doc:two"], b"second", move_aliases=["label:current"]
+        )
+        return fetch(conn, artifact_id)
+
+    monkeypatch.setattr(lookup, "_fetch_artifact", transfer_before_metadata)
+    assert lookup.get_artifact_by_alias("label:current") == original
+    assert reader.download_bytes_by_alias("label:current") == b"second"
