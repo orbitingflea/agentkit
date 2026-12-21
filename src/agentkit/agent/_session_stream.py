@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from typing import Any, TypeAlias
 
@@ -39,40 +40,75 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
     return None
 
 
+def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
+    """Return `(target, invalid)` for one hook event payload."""
+    if not isinstance(event, Mapping):
+        return None, False
+    if event.get("launch") in T3_MAIN_LAUNCHES:
+        inbox_target = event.get("inbox_target")
+        if isinstance(inbox_target, str) and inbox_target.strip().startswith(
+            T3_TOKEN_PREFIX
+        ):
+            try:
+                scope = resolve_subscription_scope(inbox_target.strip())
+                if scope.kind == "t3" and scope.thread_id:
+                    return (
+                        T3SessionTarget(
+                            thread_id=scope.thread_id, base_dir=scope.base_dir
+                        ),
+                        False,
+                    )
+            except ConfigError:
+                return None, True
+            return None, True
+        t3_tid = event.get("t3_thread_id")
+        if isinstance(t3_tid, str) and t3_tid.strip():
+            try:
+                return T3SessionTarget(thread_id=t3_tid.strip()), False
+            except ConfigError:
+                return None, True
+        return None, True
+    raw_transcript = event.get("transcript_path")
+    if isinstance(raw_transcript, str) and raw_transcript.strip():
+        try:
+            return FileSessionTarget.from_input(raw_transcript.strip()), False
+        except ConfigError:
+            return None, True
+    return None, False
+
+
+def resolve_hook_batch_target(
+    events: Sequence[Any],
+    *,
+    fallback_target: SessionTarget | None = None,
+) -> SessionTarget | None:
+    """Resolve the single authoritative session target from a hook event batch."""
+    t3_mode = any(
+        isinstance(ev, Mapping) and ev.get("launch") in T3_MAIN_LAUNCHES
+        for ev in events
+    )
+    latest_target, latest_invalid = (
+        _parse_event_target(events[-1]) if events else (None, False)
+    )
+    if latest_invalid:
+        return None
+    for candidate in chain(
+        (latest_target, fallback_target),
+        (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
+    ):
+        if candidate is None or (t3_mode and candidate.kind != "t3"):
+            continue
+        return candidate
+    return None
+
+
 def resolve_hook_session_target(
     payload: Mapping[str, Any],
     *,
     fallback_target: SessionTarget | None = None,
 ) -> SessionTarget | None:
     """Resolve the single authoritative session target from a hook event payload."""
-    if payload.get("launch") in T3_MAIN_LAUNCHES:
-        inbox_target = payload.get("inbox_target")
-        if isinstance(inbox_target, str) and inbox_target.strip().startswith(
-            T3_TOKEN_PREFIX
-        ):
-            try:
-                scope = resolve_subscription_scope(inbox_target.strip())
-            except ConfigError:
-                return None
-            if scope.kind == "t3" and scope.thread_id:
-                return T3SessionTarget(
-                    thread_id=scope.thread_id, base_dir=scope.base_dir
-                )
-        t3_tid = payload.get("t3_thread_id")
-        if isinstance(t3_tid, str) and t3_tid.strip():
-            return T3SessionTarget(thread_id=t3_tid.strip())
-        return None
-    raw_transcript = payload.get("transcript_path")
-    if isinstance(raw_transcript, str) and raw_transcript.strip():
-        try:
-            target = FileSessionTarget.from_input(raw_transcript.strip())
-        except ConfigError:
-            target = None
-        if target is not None and target.check() == "live":
-            return target
-    if fallback_target is not None and fallback_target.check() == "live":
-        return fallback_target
-    return None
+    return resolve_hook_batch_target((payload,), fallback_target=fallback_target)
 
 
 def resolve_session_source_excerpt(

@@ -91,6 +91,7 @@ EXPECTED_ALL = (
     "read_session_view",
     "read_subscriptions",
     "render_session_view",
+    "resolve_hook_batch_target",
     "resolve_hook_session_target",
     "resolve_max_input_tokens",
     "resolve_session_source_excerpt",
