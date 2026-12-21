@@ -67,6 +67,7 @@ def test_file_read_tail_incremental_pending_reanchor_and_work_limit(
     t1 = tgt.read_tail()
     assert (t1.continued, t1.has_pending, t1.has_more) == (False, False, False)
     assert [ev.text for ev in t1.events] == ["one", "two"]
+    assert [ev.line for ev in t1.events] == [1, 2]
     assert t1.work_tokens > 0 and tgt.is_quiet(t1.quiet_stamp)
     full = tgt.read()
     assert full is not None and t1.end_cursor == full.end_cursor
@@ -82,6 +83,7 @@ def test_file_read_tail_incremental_pending_reanchor_and_work_limit(
     t3 = tgt.read_tail(cursor=t2.end_cursor)
     assert (t3.continued, t3.has_pending, t3.has_more) == (True, False, False)
     assert [ev.text for ev in t3.events] == ["in-flight done"]
+    assert [ev.line for ev in t3.events] == [3]
 
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(

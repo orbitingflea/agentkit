@@ -67,20 +67,22 @@ def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]
 
 def _verify_file_prefix(
     fh: BinaryIO, byte_offset: int, expected_sha256: str
-) -> Any | None:
+) -> tuple[Any, int] | None:
     digest = hashlib.sha256()
     remaining = byte_offset
     last_byte = b""
+    lines = 0
     while remaining > 0:
         chunk = fh.read(min(STREAM_CHUNK_BYTES, remaining))
         if not chunk:
             return None
         digest.update(chunk)
+        lines += chunk.count(b"\n")
         last_byte = chunk[-1:]
         remaining -= len(chunk)
     if last_byte != b"\n" or digest.hexdigest() != expected_sha256:
         return None
-    return digest
+    return digest, lines
 
 
 def _decode_file_events(
@@ -276,6 +278,7 @@ class FileSessionTarget:
         with _open_regular_file(path) as (fh, st):
             continued = False
             end_offset = 0
+            line_no = 0
             digest = hashlib.sha256()
             if (
                 cursor is not None
@@ -289,7 +292,7 @@ class FileSessionTarget:
                 if verified is not None:
                     continued = True
                     end_offset = cursor.byte_offset
-                    digest = verified
+                    digest, line_no = verified
                 else:
                     fh.seek(0)
 
@@ -321,6 +324,7 @@ class FileSessionTarget:
                         if part.endswith(b"\n"):
                             digest = oversized
                             end_offset += total
+                            line_no += 1
                             pending_agy_calls.clear()
                             break
                     else:
@@ -330,12 +334,13 @@ class FileSessionTarget:
 
                 digest.update(raw_line)
                 end_offset += len(raw_line)
+                line_no += 1
                 line_body = raw_line[:-1]
                 if not line_body:
                     continue
                 decoded, _ = decode_json_line(
                     line_body,
-                    line=None,
+                    line=line_no,
                     pending_agy_calls=pending_agy_calls,
                     path=path,
                 )
