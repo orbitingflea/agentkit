@@ -74,50 +74,50 @@ fn plugin_disabled_by_module(entry: &str, disabled: &HashSet<String>) -> bool {
     disabled.contains(module)
 }
 
-pub fn run_hook_stdin(raw: &str) {
+pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
     if raw.trim().is_empty() {
-        return;
+        return Ok(());
     }
     let Some(home) = current_home() else {
-        return;
+        return Ok(());
     };
     let Some(disabled) = load_disabled_modules(&home) else {
-        return;
+        return Ok(());
     };
     if disabled.contains("helper") {
-        return;
+        return Ok(());
     }
     let ev: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     let Some(ev_map) = ev.as_object() else {
-        return;
+        return Ok(());
     };
     if ev_map.get("automated").and_then(Value::as_bool) == Some(true)
         || ev_map.get("launch").and_then(Value::as_str) == Some("subagent")
     {
-        return;
+        return Ok(());
     }
     let Some(sid) = ev_map
         .get("session_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
-        return;
+        return Ok(());
     };
 
     let Some(cfg_dir) = agentkit_helper_home("XDG_CONFIG_HOME", ".config") else {
-        return;
+        return Ok(());
     };
     let cfg_path = cfg_dir.join("config.toml");
     let cfg_text = match fs::read_to_string(&cfg_path) {
         Ok(t) => t,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     let conf: toml::Table = match toml::from_str(&cfg_text) {
         Ok(t) => t,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
 
     let mut bound: HashSet<&str> = HashSet::new();
@@ -139,10 +139,10 @@ pub fn run_hook_stdin(raw: &str) {
         }
     }
     if bound.is_empty() {
-        return;
+        return Ok(());
     }
     let Some(helpers) = conf.get("helper").and_then(toml::Value::as_table) else {
-        return;
+        return Ok(());
     };
 
     let transcript_sz: u64 = ev_map
@@ -154,11 +154,12 @@ pub fn run_hook_stdin(raw: &str) {
         .map_or(0, |m| m.len());
 
     let Some(state_home) = agentkit_helper_home("XDG_STATE_HOME", ".local/state") else {
-        return;
+        return Ok(());
     };
     let base = state_home.join(io::hex_encode(sid.as_bytes()));
 
     let mut to_spawn: Vec<PathBuf> = Vec::new();
+    let mut enqueue_err: Option<std::io::Error> = None;
     for (h_name, h_val) in helpers {
         if !bound.contains(h_name.as_str()) {
             continue;
@@ -171,7 +172,11 @@ pub fn run_hook_stdin(raw: &str) {
         let st = load_state(&root, now);
         let q = root.join("queue");
         if due(h_cfg, ev_map, &st, transcript_sz, now) {
-            let _ = enqueue_bytes(&q, raw.as_bytes());
+            if let Err(err) = enqueue_bytes(&q, raw.as_bytes()) {
+                if enqueue_err.is_none() {
+                    enqueue_err = Some(err);
+                }
+            }
         }
         if h_cfg.contains_key("work_tokens") {
             continue;
@@ -182,4 +187,8 @@ pub fn run_hook_stdin(raw: &str) {
     }
     let extra_env = forward_env_names(&conf);
     spawn_workers_with_env(&to_spawn, &extra_env);
+    match enqueue_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }

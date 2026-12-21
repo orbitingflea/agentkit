@@ -340,7 +340,8 @@ helper = "light"
         ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
     ];
     let mut cmd = std::process::Command::new(common::bin_path());
-    cmd.env("XDG_CONFIG_HOME", &xdg_cfg)
+    cmd.env("HOME", &tmp)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)
         .env_remove("AGENTKIT_AUTOMATED")
         .env_remove("AGENTKIT_LAUNCH_HOOK")
@@ -463,6 +464,16 @@ helper = "two"
         .join("agentkit-helper")
         .join(hex_encode("s-bad"))
         .exists());
+
+    let blocked_root = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-err"))
+        .join("two");
+    fs::create_dir_all(&blocked_root).unwrap();
+    fs::write(blocked_root.join("queue"), "not-a-dir").unwrap();
+    fs::write(tmp.join(".agentkit/config.json"), "{}").unwrap();
+    let ev_err = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-err"}"#;
+    assert_ne!(run_hook(&xdg_cfg, &xdg_state, ev_err, &[]), 0);
 
     let _ = fs::remove_dir_all(&tmp);
 }

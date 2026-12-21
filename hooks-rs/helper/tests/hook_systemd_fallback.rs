@@ -64,6 +64,7 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
     let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
     let started = Instant::now();
     let mut child = Command::new(bin_path())
+        .env("HOME", &tmp)
         .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)
         .env_remove("AGENTKIT_AUTOMATED")
