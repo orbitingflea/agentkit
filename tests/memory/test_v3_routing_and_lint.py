@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -26,6 +28,8 @@ from agentkit.memory import (
     verify_v3_store,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory.helper_plugin import handle as selector_handle
+from agentkit.memory.helper_plugin import requests as selector_requests
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -84,14 +88,14 @@ def test_corrupt_index_guard_and_derived_l0_buffer_with_overlay_merge(
     )
     (synced / "v3" / "channels" / "agentkit-memory.md").write_text(
         format_channel(
-            "agentkit-memory", "Synced label wins.", "matched", "2026-12-13", []
+            "agentkit-memory", "Synced memory rules.", "matched", "2026-12-13", []
         ),
         encoding="utf-8",
     )
     (local / "v3" / "channels" / "agentkit-memory.md").write_text(
         format_channel(
             "agentkit-memory",
-            "Local label ignored on overlay.",
+            "Local memory overlay.",
             "matched",
             "2026-12-12",
             [L1],
@@ -105,7 +109,7 @@ def test_corrupt_index_guard_and_derived_l0_buffer_with_overlay_merge(
 
     routing = load_routing(synced, local, state_dir=state)
     assert routing.buffer_ids == (S2, L2)
-    assert routing.channels["agentkit-memory"].label == "Synced label wins."
+    assert routing.channels["agentkit-memory"].label == "Local memory overlay."
     assert routing.channels["agentkit-memory"].local_members == (L1,)
     assert "host-ops" in routing.channels
     assert routing.item_channels[S1] == ("global",)
@@ -244,3 +248,168 @@ def test_lint_h4_rules_and_cli_repair_routing(
     assert routing.item_channels[S1] == ("alpha", "global")
     assert S3 not in routing.channels["global"].synced_members
     assert repair_routing(synced, None, state_dir=state).repaired_files == ()
+
+
+class _SelectorCtx(NamedTuple):
+    events: tuple[dict[str, Any], ...]
+    cursor: Any
+    options: dict[str, Any]
+    max_input_tokens: int | None = None
+    delivered_receipts: tuple[str, ...] = ()
+    final_round: bool = False
+
+
+class _SelectorBatchResult(NamedTuple):
+    key: str
+    record: Any
+
+
+def test_overlay_merge_combines_distinct_pool_channel_labels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    synced = tmp_path / "synced"
+    local = tmp_path / "local"
+    state = tmp_path / "state"
+    _put_item(synced, Pool.SYNCED, S1, "Synced connector rule.")
+    _put_item(synced, Pool.SYNCED, S2, "Synced identical-label rule.")
+    _put_item(synced, Pool.SYNCED, S3, "Synced populated rule.")
+    _put_item(local, Pool.LOCAL, L1, "Local finance rule.")
+    _put_item(local, Pool.LOCAL, L2, "Local identical-label rule.")
+
+    (synced / "v3" / "channels" / "personal-wiki.md").write_text(
+        format_channel(
+            "personal-wiki",
+            "Synced wiki connectors.",
+            "matched",
+            "2026-12-21",
+            [S1],
+        ),
+        encoding="utf-8",
+    )
+    (local / "v3" / "channels" / "personal-wiki.md").write_text(
+        format_channel(
+            "personal-wiki",
+            "Local finance and billing routines.",
+            "matched",
+            "2026-12-21",
+            [L1],
+        ),
+        encoding="utf-8",
+    )
+    (synced / "v3" / "channels" / "shared-same.md").write_text(
+        format_channel(
+            "shared-same", "Identical description.", "matched", "2026-12-21", [S2]
+        ),
+        encoding="utf-8",
+    )
+    (local / "v3" / "channels" / "shared-same.md").write_text(
+        format_channel(
+            "shared-same", " Identical description. ", "matched", "2026-12-21", [L2]
+        ),
+        encoding="utf-8",
+    )
+    (synced / "v3" / "channels" / "synced-populated.md").write_text(
+        format_channel(
+            "synced-populated", "Active synced docs.", "matched", "2026-12-21", [S3]
+        ),
+        encoding="utf-8",
+    )
+    (local / "v3" / "channels" / "synced-populated.md").write_text(
+        format_channel(
+            "synced-populated", "Stale empty local shell.", "matched", "2026-12-20", []
+        ),
+        encoding="utf-8",
+    )
+    (synced / "v3" / "channels" / "both-empty.md").write_text(
+        format_channel("both-empty", "Synced empty.", "matched", "2026-12-21", []),
+        encoding="utf-8",
+    )
+    (local / "v3" / "channels" / "both-empty.md").write_text(
+        format_channel("both-empty", "Local empty.", "matched", "2026-12-21", []),
+        encoding="utf-8",
+    )
+
+    routing = load_routing(synced, local, state_dir=state)
+    expected_merged = "Synced wiki connectors. | Local finance and billing routines."
+    assert routing.channels["personal-wiki"].label == expected_merged
+    assert routing.channels["shared-same"].label == "Identical description."
+    assert routing.channels["synced-populated"].label == "Active synced docs."
+    assert routing.channels["both-empty"].label == "Synced empty. | Local empty."
+
+    assert (
+        cli_main(
+            [
+                "list",
+                "--synced",
+                str(synced),
+                "--local",
+                str(local),
+                "--state-dir",
+                str(state),
+                "--channel",
+                "personal-wiki",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["label"] == expected_merged
+
+    assert (
+        cli_main(
+            [
+                "list",
+                "--synced",
+                str(synced),
+                "--local",
+                str(local),
+                "--state-dir",
+                str(state),
+                "--pool",
+                "local",
+                "--channel",
+                "personal-wiki",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["label"]
+        == "Local finance and billing routines."
+    )
+
+    cfg = tmp_path / "host.toml"
+    cfg.write_text(
+        f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\nstate_dir = "{state}"\n',
+        encoding="utf-8",
+    )
+    ctx = _SelectorCtx(
+        events=(
+            {
+                "event": "PromptSubmit",
+                "session_id": "sess-merged-label",
+                "cwd": str(tmp_path),
+                "prompt": "Check monthly finance billing",
+            },
+        ),
+        cursor=None,
+        options={"host_config": str(cfg)},
+        final_round=False,
+    )
+    wave0 = selector_requests(ctx)
+    root_req = next(r for r in wave0 if r.key == "root")
+    assert f"- personal-wiki: {expected_merged}" in (root_req.system_prompt or "")
+
+    ok_root = SimpleNamespace(
+        status="ok",
+        reply=json.dumps({"channels": ["personal-wiki"], "picks": []}),
+        error_kind=None,
+        error_message="",
+        duration_ms=10,
+        usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+    )
+    more = selector_handle(ctx, (_SelectorBatchResult("root", ok_root),))
+    assert getattr(more, "agentkit_helper_control", None) == "more_requests"
+    ch_req = next(r for r in more.requests if r.key == "channel:personal-wiki")
+    assert expected_merged in (ch_req.system_prompt or "")
