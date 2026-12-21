@@ -136,8 +136,9 @@ class LocalStore:
     ) -> None:
         if aliases:
             conn.executemany(
-                "INSERT OR IGNORE INTO artifact_aliases (alias, artifact_id) "
-                "VALUES (?, ?)",
+                "INSERT INTO artifact_aliases (alias, artifact_id) VALUES (?, ?) "
+                "ON CONFLICT(alias) DO UPDATE SET artifact_id = excluded.artifact_id "
+                "WHERE artifact_aliases.artifact_id != excluded.artifact_id",
                 [(alias, artifact_id) for alias in aliases],
             )
 
@@ -156,7 +157,7 @@ class LocalStore:
 
     def _lookup_owned_aliases(
         self, conn: sqlite3.Connection, owner: str, aliases: tuple[str, ...]
-    ) -> dict[str, str]:
+    ) -> dict[str, tuple[str, str]]:
         if not aliases:
             return {}
         placeholders = ", ".join("?" for _ in aliases)
@@ -172,7 +173,7 @@ class LocalStore:
                 raise ArtifactOwnershipError(
                     f"alias {alias!r} belongs to another owner"
                 )
-        return {row[1]: row[3] for row in matches}
+        return {alias: (target, sha) for alias, target, _, sha in matches}
 
     def _check_aliases_for_artifact(
         self,
@@ -182,7 +183,7 @@ class LocalStore:
         aliases: tuple[str, ...],
     ) -> None:
         matched = self._lookup_owned_aliases(conn, owner, aliases)
-        if any(mid != artifact_id for mid in matched):
+        if any(mid != artifact_id for mid, _ in matched.values()):
             raise AliasConflictError("alias is already bound to a different artifact")
 
     def verify_artifact_owner(self, artifact_id: str, owner: str) -> None:
@@ -533,20 +534,25 @@ class LocalStore:
         aliases: Sequence[str],
         *,
         if_content_type: str | None = None,
+        move_aliases: Sequence[str] = (),
     ) -> Artifact:
-        """Create or replace by alias, optionally requiring an exact type on replacement."""
+        """Resolve by fixed aliases only, then move owned aliases in the same commit."""
+        if not aliases:
+            raise StoreValidationError("at least one alias is required")
+        fixed = set(aliases)
+        if not fixed.isdisjoint(move_aliases):
+            raise StoreValidationError("an alias cannot be both fixed and movable")
 
         def _resolve(
             conn: sqlite3.Connection, norm: tuple[str, ...]
         ) -> tuple[str, str | None]:
-            if not norm:
-                raise StoreValidationError("at least one alias is required")
-            matched = self._lookup_owned_aliases(conn, owner, norm)
+            owned = self._lookup_owned_aliases(conn, owner, norm)
+            matched = {target for alias, target in owned.items() if alias in fixed}
             if len(matched) > 1:
                 raise AliasConflictError("aliases map to multiple artifacts")
             if not matched:
                 return secrets.token_hex(16), None
-            artifact_id, sha256 = next(iter(matched.items()))
+            artifact_id, sha256 = next(iter(matched))
             if if_content_type is not None:
                 stored = conn.execute(
                     "SELECT content_type FROM artifacts WHERE artifact_id = ?",
@@ -556,7 +562,9 @@ class LocalStore:
                     raise ArtifactPreconditionError("content type does not match")
             return artifact_id, sha256
 
-        return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
+        return self._commit_artifact(
+            owner, content_type, staged, (*aliases, *move_aliases), _resolve
+        )
 
     def put_artifact(
         self,
