@@ -11,7 +11,6 @@ import pytest
 
 import agentkit.agent as aa
 from agentkit.helper import _agent
-from agentkit.helper._transcript import extract_delta_bytes
 
 
 def test_open_session_transcript_workspace_and_mcp_home(
@@ -341,14 +340,14 @@ def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_ag
         )
         + "\n"
     ).encode("utf-8")
-    out = extract_delta_bytes(data)
+    out = aa.render_session_view(aa.decode_transcript_bytes(data), view="trace")
     assert "Tool: delegate_task(" in out
     assert long_brief in out
     assert "Tool: run_command(" in out
     assert "end-post" in out
 
     with pytest.raises(aa.SessionViewError):
-        extract_delta_bytes(data, path=Path("/tmp/transcript.jsonl"))
+        aa.decode_transcript_bytes(data, path=Path("/tmp/transcript.jsonl"))
 
     truncated = (
         json.dumps(
@@ -361,4 +360,4 @@ def test_extract_delta_unwraps_proxies_keeps_briefs_and_fails_loud_on_compact_ag
         + "\n"
     ).encode("utf-8")
     with pytest.raises(aa.SessionViewError):
-        extract_delta_bytes(truncated, path=Path("/tmp/transcript_full.jsonl"))
+        aa.decode_transcript_bytes(truncated, path=Path("/tmp/transcript_full.jsonl"))

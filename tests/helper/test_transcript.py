@@ -1,11 +1,26 @@
-"""Behavioral and boundary tests for `agentkit.helper._transcript.extract_delta_bytes`."""
+"""Behavioral and boundary tests for trace decoding and rendering."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from agentkit.helper._transcript import extract_delta_bytes
+from agentkit.agent import decode_transcript_bytes, render_session_view
+
+
+def extract_delta_bytes(data: bytes, *, max_chars: int = 6000, **limits: Any) -> str:
+    return (
+        render_session_view(
+            decode_transcript_bytes(data, **limits),
+            view="trace",
+            max_chars=max_chars,
+            user_max_chars=800,
+            assistant_max_chars=400,
+            preserve_last_user=True,
+        )
+        if max_chars > 0
+        else ""
+    )
 
 
 def _jsonl_bytes(rows: list[Any], *, trailing_newline: bool = True) -> bytes:

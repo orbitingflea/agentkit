@@ -70,8 +70,10 @@ def run_stateful(b: Batch) -> bool:
             rotated = True
     drop_talk = rotated and not b.failed_plugins
 
-    talk_seen = b.transcript.mark_seen if tk and b.transcript else 0
-    cur = b.cursor(talk_seen)
+    cur = None
+    if b.transcript:
+        fresh = b.transcript.read_from if "work_tokens" in b.helper else 0
+        cur = b.cursor(b.transcript.mark_seen if tk else fresh)
 
     active = b.collect_active(cur)
     if not active:

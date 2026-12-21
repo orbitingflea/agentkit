@@ -30,16 +30,17 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     clock.set(1_000_000.0)
     root = tree.root_for("s-i01", "light")
     r = Root(root)
+    checkpoint = {
+        "target": {"kind": "t3", "thread_id": "thread", "base_dir": "/tmp"},
+        "cursor": {"kind": "t3", "position": 1},
+        "committed_line": 2,
+    }
     seeded: dict[str, Any] = {
-        "talk": None,
-        "mark": {"committed_line": 1, "line": 1},
-        "posted": {},
-        "delivered": [],
-        "delivered_for": [],
+        "mark": {"line": -1},
         "handled_plugins": ["p2"],
         "partial_tries": 2,
         "handled_for": ["1.json"],
-        "handled_tx": {"path": "/tmp/tx.jsonl", "ino": 7, "lines": 2, "size_bytes": 20},
+        "handled_tx": checkpoint,
         "partial_turn": {
             "ran_at": 999_900.0,
             "talk": {
@@ -49,21 +50,17 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
                 "at": 999_900.0,
                 "context_tokens": 120,
             },
-            "line": 2,
-            "path": "/tmp/tx.jsonl",
-            "ino": 7,
+            "seen": checkpoint,
         },
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
     }
     tree.write_state(root, seeded)
 
     loaded = r.load()
+    assert not loaded["mark"].get("line")
     assert loaded["handled_plugins"] == ["p2"]
     assert loaded["partial_tries"] == 2
     assert loaded["handled_for"] == ["1.json"]
-    assert loaded["handled_tx"] == seeded["handled_tx"]
+    assert loaded["handled_tx"] == loaded["partial_turn"]["seen"]
     pt = loaded["partial_turn"]
     assert pt["ran_at"] == 999_900.0
     assert pt["talk"] is not None and pt["talk"]["resume_id"] == "sid-1"
@@ -73,8 +70,8 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     assert reloaded["handled_plugins"] == ["p2"]
     assert reloaded["partial_tries"] == 2
     assert reloaded["handled_for"] == ["1.json"]
-    assert reloaded["handled_tx"] == seeded["handled_tx"]
-    assert reloaded["partial_turn"]["line"] == 2
+    assert reloaded["handled_tx"] == checkpoint
+    assert reloaded["partial_turn"]["seen"] == checkpoint
 
     # Empty queue with no other transient fields still cleans all partial fields.
     assert r.scan() is None
@@ -497,15 +494,15 @@ def test_i08_prior_crash_resets_talk_and_mark_line_at_checkpoint_before_dead_let
 
     tree.append_transcript(tx, ["L3"])
     _enq(tree, "s-i08", "2.json", tx)
-    real_read = _batch.read_transcript
+    real_read = _batch.read_snapshot
     kill_active = [True]
 
-    def _maybe_kill(p: Path) -> Any:
+    def _maybe_kill(*args: Any) -> Any:
         if kill_active[0]:
             raise _SimulatedKill("hard crash after checkpoint")
-        return real_read(p)
+        return real_read(*args)
 
-    monkeypatch.setattr(_batch, "read_transcript", _maybe_kill)
+    monkeypatch.setattr(_batch, "read_snapshot", _maybe_kill)
 
     with pytest.raises(_SimulatedKill):
         _cli.batch(root, conf)
@@ -562,9 +559,10 @@ def test_idle_commit_keeps_seen_only_without_a_partial_turn(
         saved["partial_turn"] = {
             "ran_at": clock.now,
             "talk": None if partial == "dropped" else saved["talk"],
-            "line": 1,
-            "path": "another.jsonl",
-            "ino": tx.stat().st_ino,
+            "seen": {
+                **saved["mark"],
+                "target": {"kind": "file", "path": "/tmp/another.jsonl"},
+            },
         }
         tree.write_state(root, saved)
     assert _cli.batch(root, conf)

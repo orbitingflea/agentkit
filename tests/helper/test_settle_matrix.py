@@ -349,7 +349,7 @@ def test_settle_matrix(
 
     ev_base = {
         "event": "Stop",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "sess-matrix",
         "transcript_path": str(tx),
     }

@@ -154,7 +154,7 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
     ev = {
         "event": "Stop",
         "agent": "claude",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "s-duck",
         "cwd": "/work",
         "transcript_path": str(tx),

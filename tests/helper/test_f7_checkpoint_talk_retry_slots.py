@@ -7,7 +7,6 @@ import logging
 import os
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -67,10 +66,10 @@ def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_bef
     )
     conf_ok = tree.conf({"p": mod}, workspace="transcript")
 
-    def _kill_read(_p: Path) -> Any:
-        raise _SimulatedKill("sigkill during read_transcript")
+    def _kill_read(*args: Any) -> Any:
+        raise _SimulatedKill("sigkill during read_snapshot")
 
-    monkeypatch.setattr(_batch, "read_transcript", _kill_read)
+    monkeypatch.setattr(_batch, "read_snapshot", _kill_read)
     for expected in range(1, _config.MAX_TRIES + 1):
         with pytest.raises(_SimulatedKill):
             _cli.batch(root_k, conf_ok)

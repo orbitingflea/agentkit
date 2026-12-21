@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import FileSessionTarget, SessionViewError
 from agentkit.helper import _cli, _config, _fs
 from agentkit.helper._root import Root
-from agentkit.helper._transcript import read_transcript
 
 
 def _utc_day(ts: float) -> str:
@@ -278,9 +278,8 @@ def test_open_regular_and_unique_o_excl_enforced_across_python_io(
         with pytest.raises(OSError):
             _fs.open_regular(bad, os.O_RDONLY)
 
-    # read_transcript rejects symlink without leaking FDs.
-    tx, err = read_transcript(sym)
-    assert tx is None and err is not None and "not a regular file" in err
+    with pytest.raises(SessionViewError):
+        FileSessionTarget(path=str(sym)).read_tail()
 
     # Root.lock(), Root.load(), and Root.scan() reject FIFO/symlink without blocking.
     r_bad = Root(tree.state_root / "sess_bad_io" / "light")

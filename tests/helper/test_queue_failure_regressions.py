@@ -134,7 +134,12 @@ def test_defer_preserves_crashes_for_g3_and_max_tries(
     tree.enqueue(
         "s-defer",
         "light",
-        tree.event(session_id="sess-reg", event="PromptSubmit", prompt="hi"),
+        tree.event(
+            session_id="sess-reg",
+            event="PromptSubmit",
+            prompt="hi",
+            launch="interactive-cli",
+        ),
         name="200.1.bbbbbbbb.json",
     )
     clock.advance(_config.RETRY_S + 1.0)

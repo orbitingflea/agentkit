@@ -157,7 +157,9 @@ class FakeTree:
         return {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": (
+                "interactive-cli" if overrides.get("transcript_path") else "t3-thread"
+            ),
             "session_id": "sess-1",
             "cwd": "/work",
             **overrides,
@@ -178,7 +180,7 @@ class FakeTree:
                 helper: {
                     "workspace": workspace,
                     "launch": {"model": "m"},
-                    "launches": launches or ["t3-thread"],
+                    "launches": launches or ["interactive-cli", "t3-thread"],
                     "when": when or [{"events": ["Stop"]}],
                 }
             },

@@ -99,13 +99,18 @@ class FileSessionCursor:
 
     byte_offset: int = 0
     prefix_sha256: str = ""
+    inode: int = 0
     kind: ClassVar[Literal["file"]] = "file"
+
+    def matches_inode(self, inode: int) -> bool:
+        return self.inode == 0 or self.inode == inode
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "file",
             "byte_offset": self.byte_offset,
             "prefix_sha256": self.prefix_sha256,
+            "inode": self.inode,
         }
 
 
@@ -131,6 +136,7 @@ def parse_session_cursor(raw: Mapping[str, Any]) -> SessionCursor | None:
         return FileSessionCursor(
             byte_offset=_nonneg_int(raw.get("byte_offset"), 0),
             prefix_sha256=sha if isinstance(sha, str) else "",
+            inode=_nonneg_int(raw.get("inode")),
         )
     if kind == "t3":
         pos_raw = raw.get("position")
@@ -238,6 +244,17 @@ class SessionStreamTail:
     has_more: bool
     work_tokens: int
     quiet_stamp: tuple[int, ...]
+    end_seq: int = 0
+    file_size: int = 0
+    modified_at: float = 0.0
+
+    @property
+    def file_path(self) -> str | None:
+        return self.target.path if self.target.kind == "file" else None
+
+    @property
+    def pending_event(self) -> bool:
+        return self.has_pending and self.target.kind == "t3"
 
 
 @dataclass(frozen=True, slots=True)

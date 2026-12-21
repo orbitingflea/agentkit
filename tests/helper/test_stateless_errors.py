@@ -23,7 +23,12 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-perm", **extra}
+    return {
+        "event": "Stop",
+        "launch": "interactive-cli",
+        "session_id": "s-perm",
+        **extra,
+    }
 
 
 def _jsonl(text: str) -> str:

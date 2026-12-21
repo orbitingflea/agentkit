@@ -7,6 +7,7 @@ import json
 import math
 import os
 import stat
+from operator import methodcaller
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -53,7 +54,7 @@ def read_regular_text(path: Path) -> str:
 
 
 def atomic_write_json(path: Path, payload: Any) -> None:
-    data = json.dumps(payload).encode("utf-8")
+    data = json.dumps(payload, default=methodcaller("to_dict")).encode("utf-8")
     fd = -1
     tmp: Path | None = None
     for _ in range(8):
