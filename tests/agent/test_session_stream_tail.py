@@ -291,3 +291,35 @@ def test_t3_read_tail_pagination_pending_work_limit_and_errors(
         )
         with pytest.raises(SessionViewError, match=msg):
             tgt.read_tail(cursor=T3SessionCursor(position=0))
+
+
+def test_t3_command_batch_stops_at_earliest_pending_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items = [
+        _t3_item(3, "assistant", "reply"),
+        _t3_item(2, "user", "pending voice", finalized=False),
+        _t3_item(0, "user", "first"),
+    ]
+
+    def show(cmd: list[str], **kwargs: Any) -> ProcOutcome:
+        after = (
+            int(cmd[cmd.index("--after-position") + 1])
+            if "--after-position" in cmd
+            else -1
+        )
+        body = json.dumps({"items": [it for it in items if it["position"] > after]})
+        return ProcOutcome(0, body.encode(), b"", False, False)
+
+    monkeypatch.setattr("agentkit.agent._view.run_process", show)
+    target = T3SessionTarget(thread_id="voice", base_dir=str(tmp_path))
+    batch = target.read()
+    assert batch.has_pending
+    assert batch.end_cursor == T3SessionCursor(position=0)
+    assert [event.seq for event in batch.events] == [1]
+    assert target.unread_work(batch.end_cursor) == 0
+
+    items[1] = _t3_item(2, "user", "transcribed")
+    resumed = target.read(cursor=batch.end_cursor)
+    assert [event.seq for event in resumed.events] == [1, 3, 4]
+    assert resumed.end_cursor == T3SessionCursor(position=3)
