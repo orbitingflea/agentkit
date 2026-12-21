@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sqlite3
@@ -12,49 +13,20 @@ import pytest
 
 from agentkit.store import (
     AliasConflictError,
+    Artifact,
     ArtifactNotFoundError,
     ArtifactOwnershipError,
     LocalStore,
     RcloneArchive,
     StoreClient,
+    StoreError,
     StoreHttpError,
+    StoreServer,
     StoreValidationError,
     issue_token,
     serve,
     validate_alias,
 )
-
-
-@pytest.fixture
-def running_server(tmp_path: Path):
-    tokens_path = tmp_path / "tokens.json"
-    data_dir = tmp_path / "data"
-    alice = issue_token(tokens_path, "alice")
-    bob = issue_token(tokens_path, "bob")
-    server = serve(
-        data_dir=data_dir,
-        tokens_path=tokens_path,
-        host="127.0.0.1",
-        port=0,
-        max_bytes=4096,
-    )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    url = f"http://{host}:{port}"
-    try:
-        yield {
-            "server": server,
-            "url": url,
-            "data_dir": data_dir,
-            "tokens_path": tokens_path,
-            "alice": alice,
-            "bob": bob,
-        }
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
 
 
 def test_validate_alias_rules() -> None:
@@ -76,10 +48,23 @@ def test_validate_alias_rules() -> None:
         "t3:trailing-space ",
         "t3:ctrl\x00char",
         "t3:newline\nchar",
+        "t3:\ud800surrogate",
         f"t3:{'x' * 513}",
     ):
         with pytest.raises(StoreValidationError):
             validate_alias(bad)
+
+    with pytest.raises(StoreError, match="invalid artifact metadata"):
+        Artifact.from_dict(
+            {
+                "artifact_id": "a" * 32,
+                "owner": "alice",
+                "size": 1,
+                "sha256": "b" * 64,
+                "content_type": "text/plain",
+                "created_at": "2026-12-21T00:00:00Z",
+            }
+        )
 
 
 def test_foreign_keys_enforced_and_cascade_delete(tmp_path: Path) -> None:
@@ -276,6 +261,44 @@ def test_http_alias_upsert_resolve_bind_and_conflicts(
         alice.upsert_bytes_by_aliases((), b"empty")
     assert exc_info.value.status == 400
 
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    host, port = server.server_address[:2]
+    alice_token = str(running_server["alice"])
+    bob_token = str(running_server["bob"])
+
+    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
+    try:
+        conn.putrequest("GET", "/v1/aliases?alias=t3:%FF")
+        conn.putheader("Authorization", f"Bearer {alice_token}")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 400
+    finally:
+        conn.close()
+
+    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
+    try:
+        conn.putrequest("PUT", f"/v1/artifacts/{created.artifact_id}")
+        conn.putheader("Authorization", f"Bearer {bob_token}")
+        conn.putheader("Content-Length", "999999")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 403
+    finally:
+        conn.close()
+
+    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
+    try:
+        conn.putrequest("PUT", f"/v1/artifacts/{'f' * 32}")
+        conn.putheader("Authorization", f"Bearer {alice_token}")
+        conn.putheader("Content-Length", "999999")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 404
+    finally:
+        conn.close()
+
 
 def test_alias_cold_archive_backup_and_read_through(
     tmp_path: Path,
@@ -422,6 +445,18 @@ def test_cli_alias_round_trip(
 
     got = run_cli("get", "--alias", "codex:s2", "--config", str(cfg_path))
     assert got.stdout == "second-snapshot"
+
+    run_cli(
+        "put",
+        str(src),
+        "--id",
+        "",
+        "--alias",
+        "t3:conv-1",
+        "--config",
+        str(cfg_path),
+        code=1,
+    )
 
     run_cli("get", "--config", str(cfg_path), code=1)
     run_cli(

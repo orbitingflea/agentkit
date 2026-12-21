@@ -111,28 +111,26 @@ class LocalStore:
         conn: sqlite3.Connection,
         artifact_id: str,
     ) -> Artifact | None:
-        row = conn.execute(
-            "SELECT artifact_id, owner, size, sha256, content_type, created_at "
-            "FROM artifacts WHERE artifact_id = ?",
+        rows = conn.execute(
+            "SELECT t.artifact_id, t.owner, t.size, t.sha256, "
+            "t.content_type, t.created_at, a.alias "
+            "FROM artifacts AS t "
+            "LEFT JOIN artifact_aliases AS a ON a.artifact_id = t.artifact_id "
+            "WHERE t.artifact_id = ? "
+            "ORDER BY a.alias",
             (artifact_id,),
-        ).fetchone()
-        if row is None:
+        ).fetchall()
+        if not rows:
             return None
-        aliases = tuple(
-            alias_row[0]
-            for alias_row in conn.execute(
-                "SELECT alias FROM artifact_aliases "
-                "WHERE artifact_id = ? ORDER BY alias",
-                (artifact_id,),
-            ).fetchall()
-        )
+        first = rows[0]
+        aliases = tuple(row[6] for row in rows if row[6] is not None)
         return Artifact(
-            artifact_id=row[0],
-            owner=row[1],
-            size=row[2],
-            sha256=row[3],
-            content_type=row[4],
-            created_at=row[5],
+            artifact_id=first[0],
+            owner=first[1],
+            size=first[2],
+            sha256=first[3],
+            content_type=first[4],
+            created_at=first[5],
             aliases=aliases,
         )
 
@@ -198,6 +196,11 @@ class LocalStore:
         matched = self._lookup_owned_aliases(conn, owner, aliases)
         if any(mid != artifact_id for mid in matched):
             raise AliasConflictError("alias is already bound to a different artifact")
+
+    def verify_artifact_owner(self, artifact_id: str, owner: str) -> None:
+        """Verify that artifact_id exists and belongs to owner."""
+        with self._connect() as conn:
+            self._require_owned_artifact(conn, artifact_id, owner)
 
     def get_artifact(self, artifact_id: str) -> Artifact | None:
         """Fetch artifact metadata by ID, or return None if absent."""

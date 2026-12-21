@@ -40,7 +40,9 @@ def validate_alias(raw: str) -> str:
         or not key
         or len(key) > _MAX_ALIAS_KEY_LEN
         or key != key.strip()
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in key)
+        or any(
+            ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in key
+        )
     ):
         raise StoreValidationError(f"invalid alias: {raw!r}")
     return f"{namespace}:{key}"
@@ -97,7 +99,7 @@ class Artifact:
         sha256 = data.get("sha256")
         content_type = data.get("content_type")
         created_at = data.get("created_at")
-        raw_aliases = data.get("aliases", [])
+        raw_aliases = data.get("aliases")
         if (
             not isinstance(artifact_id, str)
             or not isinstance(owner, str)

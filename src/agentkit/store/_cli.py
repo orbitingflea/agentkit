@@ -185,7 +185,7 @@ def _print_artifact(artifact: Artifact, *, as_json: bool) -> None:
 
 def _cmd_put(args: argparse.Namespace) -> int:
     client = StoreClient.from_config(args.config)
-    if args.artifact_id:
+    if args.artifact_id is not None:
         artifact = client.replace_file(
             args.artifact_id,
             args.file,

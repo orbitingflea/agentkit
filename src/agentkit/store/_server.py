@@ -50,7 +50,13 @@ def _validate_artifact_id(artifact_id: str) -> str:
 
 
 def _parse_alias_query(query: str, *, required: bool = False) -> tuple[str, ...]:
-    params = parse_qs(query, keep_blank_values=True) if query else {}
+    if not query:
+        params: dict[str, list[str]] = {}
+    else:
+        try:
+            params = parse_qs(query, keep_blank_values=True, errors="strict")
+        except UnicodeDecodeError as exc:
+            raise StoreHttpError(400, "invalid UTF-8 in query string") from exc
     if set(params) - {"alias"}:
         raise StoreHttpError(400, "unsupported query parameter")
     raw_aliases = params.get("alias", [])
@@ -322,6 +328,7 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         owner = self._authenticate()
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
         aliases = _parse_alias_query(parsed.query)
+        self._store_server.store.verify_artifact_owner(artifact_id, owner)
         with self._stage_request_body() as (content_type, staged):
             artifact = self._store_server.store.replace_artifact(
                 artifact_id,
