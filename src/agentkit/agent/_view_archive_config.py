@@ -262,6 +262,10 @@ def extract_path_query(
     elif name.lower() == "transcript_full.jsonl":
         provider_hint = "antigravity"
     elif provider_hint in (None, "claude"):
+        if file_path.parent.parent.name == "projects" and UUID_RE.fullmatch(
+            file_path.stem
+        ):
+            return file_path.stem, "claude", name
         for idx in range(len(parents) - 2, -1, -1):
             if parents[idx + 1] == "subagents" and UUID_RE.fullmatch(parents[idx]):
                 rel = "/".join((*parents[idx + 1 :], name))

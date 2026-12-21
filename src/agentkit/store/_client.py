@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import IO, BinaryIO
 
@@ -20,10 +21,13 @@ from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpE
 _CHUNK_SIZE = 64 * 1024
 
 
-def _alias_query(aliases: Sequence[str]) -> str:
+def _alias_query(aliases: Sequence[str], if_content_type: str | None = None) -> str:
     if not aliases:
         return ""
-    return "?" + urllib.parse.urlencode([("alias", alias) for alias in aliases])
+    params = [("alias", alias) for alias in aliases]
+    if if_content_type is not None:
+        params.append(("if_content_type", if_content_type))
+    return "?" + urllib.parse.urlencode(params)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -140,11 +144,16 @@ class StoreClient:
         self,
         method: str,
         path: str,
-        file_path: Path,
+        file_path: Path | BinaryIO,
         content_type: str,
     ) -> Artifact:
-        size = file_path.stat().st_size
-        with file_path.open("rb") as handle:
+        source = (
+            file_path.open("rb")
+            if isinstance(file_path, Path)
+            else nullcontext(file_path)
+        )
+        with source as handle:
+            size = os.fstat(handle.fileno()).st_size - handle.tell()
             return self._request_artifact(
                 method,
                 path,
@@ -224,13 +233,17 @@ class StoreClient:
     def upsert_file_by_aliases(
         self,
         aliases: Sequence[str],
-        path: Path,
+        path: Path | BinaryIO,
         *,
         content_type: str = "application/octet-stream",
+        if_content_type: str | None = None,
     ) -> Artifact:
-        """Create or overwrite an artifact atomically from a local file by external aliases."""
+        """Create or replace by alias, optionally requiring an exact type on replacement."""
         return self._send_file(
-            "PUT", f"/v1/aliases{_alias_query(aliases)}", path, content_type
+            "PUT",
+            f"/v1/aliases{_alias_query(aliases, if_content_type)}",
+            path,
+            content_type,
         )
 
     def bind_aliases(self, artifact_id: str, aliases: Sequence[str]) -> Artifact:

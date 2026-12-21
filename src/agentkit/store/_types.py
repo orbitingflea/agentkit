@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 _ALIAS_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _MAX_ALIAS_KEY_LEN = 512
-_MAX_ALIASES_PER_CALL = 128
+_MAX_ALIASES_PER_CALL = 256
 
 
 class StoreError(Exception):
@@ -25,6 +25,10 @@ class ArtifactNotFoundError(StoreError):
 
 class ArtifactOwnershipError(StoreError):
     """Raised when a caller attempts to mutate another owner's artifact or alias."""
+
+
+class ArtifactPreconditionError(StoreError):
+    """Raised when an owned artifact does not satisfy a write precondition."""
 
 
 class AliasConflictError(StoreError):
