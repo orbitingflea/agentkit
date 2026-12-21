@@ -11,8 +11,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from agentkit.agent._errors import ConfigError, SessionViewError
+from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
 from agentkit.agent._proc import ProcError, run_process
+from agentkit.agent._t3_http import HTTP_MAX_PAGE_LIMIT, fetch_t3_session_view_http
 from agentkit.agent._view_archive import (
     ArchiveConfig,
     ArchiveMatch,
@@ -66,10 +67,6 @@ def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:
     return None
 
 
-class _T3UnavailableError(SessionViewError):
-    """Internal marker for T3 start/non-zero failures eligible for archive fallback."""
-
-
 class _ArchiveKeys(NamedTuple):
     mode: Literal["direct", "mapped", "primary"]
     sessions: tuple[tuple[str | None, str], ...] = ()
@@ -121,14 +118,19 @@ def _run_t3_show_json(
             f"timeout_seconds must be a finite number > 0: {timeout_seconds!r}"
         )
 
+    params: dict[str, str] = {"threadId": thread_id, "view": view}
+    use_http = True
     cmd = ["t3", "thread", "show"]
     if base_dir is not None:
         cmd.extend(["--base-dir", base_dir])
     if environment_id is not None:
         cmd.extend(["--environment", environment_id])
+        params["environmentId"] = environment_id
     cmd.extend(["--view", view])
     if item_id is not None:
-        cmd.extend(["--item-id", _check_clean_str(item_id, "item_id")])
+        clean_id = _check_clean_str(item_id, "item_id")
+        cmd.extend(["--item-id", clean_id])
+        params["itemId"] = clean_id
     elif after_position is not None:
         if (
             isinstance(after_position, bool)
@@ -140,12 +142,35 @@ def _run_t3_show_json(
             )
         cmd.extend(["--after-position", str(after_position)])
         if page_limit is not None:
-            cmd.extend(["--limit", str(check_positive_int(page_limit, "page_limit"))])
+            clean_lim = check_positive_int(page_limit, "page_limit")
+            cmd.extend(["--limit", str(clean_lim)])
+            if clean_lim <= HTTP_MAX_PAGE_LIMIT:
+                params["afterPosition"] = str(after_position)
+                params["limit"] = str(clean_lim)
+            else:
+                use_http = False
+        else:
+            use_http = False
     elif limit is not None:
         cmd.extend(["--messages", str(limit)])
+        if 0 <= limit <= HTTP_MAX_PAGE_LIMIT:
+            params["messages"] = str(limit)
+        else:
+            use_http = False
     elif all_items:
         cmd.append("--all")
+        use_http = False
     cmd.extend(["--json", "--", thread_id])
+
+    if use_http:
+        payload = fetch_t3_session_view_http(
+            params,
+            base_dir=base_dir,
+            view=view,
+            timeout_seconds=timeout_seconds,
+        )
+        if payload is not None:
+            return _check_t3_thread_id(payload, thread_id)
 
     try:
         outcome = run_process(
@@ -170,7 +195,12 @@ def _run_t3_show_json(
             )
         raise _T3UnavailableError(f"t3 exited {outcome.returncode}")
 
-    payload = parse_t3_json(stdout, view_label=view)
+    return _check_t3_thread_id(parse_t3_json(stdout, view_label=view), thread_id)
+
+
+def _check_t3_thread_id(
+    payload: Mapping[str, Any], thread_id: str
+) -> Mapping[str, Any]:
     thread = payload.get("thread")
     if isinstance(thread, Mapping):
         returned = thread.get("threadId")
