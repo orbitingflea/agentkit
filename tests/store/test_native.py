@@ -138,20 +138,23 @@ def test_file_write_precondition_applies_only_to_existing_owned_artifacts(
 ) -> None:
     alice, bob = clients
     path = _write(tmp_path / "payload", b"one")
+    aliases = [f"doc:{i}" for i in range(256)]
     first = alice.upsert_file_by_aliases(
-        ["doc:1"], path, content_type="text/plain", if_content_type="text/plain"
+        aliases, path, content_type="text/plain", if_content_type="text/plain"
     )
+    assert set(first.aliases) == set(aliases)
+    assert bob.resolve_alias(aliases[-1]) == first
     path.write_bytes(b"two")
     for client, status in ((bob, 403), (alice, 412)):
         with pytest.raises(StoreHttpError) as caught:
             client.upsert_file_by_aliases(
-                ["doc:1", "doc:2"], path, if_content_type="text/html"
+                ["doc:1", "doc:extra"], path, if_content_type="text/html"
             )
         assert caught.value.status == status
     assert alice.resolve_alias("doc:1") == first
     assert alice.download_bytes(first.artifact_id) == b"one"
     with pytest.raises(StoreHttpError, match="404"):
-        alice.resolve_alias("doc:2")
+        alice.resolve_alias("doc:extra")
     second = alice.upsert_file_by_aliases(
         ["doc:1"], path, content_type="text/html", if_content_type="text/plain"
     )

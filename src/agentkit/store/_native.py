@@ -13,7 +13,7 @@ from agentkit.agent import (
     open_transcript_file,
 )
 from agentkit.store._client import StoreClient
-from agentkit.store._private_files import private_file_lock, write_private_json
+from agentkit.store._tokens import private_file_lock, write_private_json
 from agentkit.store._transcript import JSONL_TRANSCRIPT_CONTENT_TYPE
 from agentkit.store._types import StoreError, StoreHttpError
 

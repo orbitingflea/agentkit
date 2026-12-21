@@ -2,6 +2,7 @@
 
 from agentkit.store._archive import RcloneArchive
 from agentkit.store._client import StoreClient, resolve_client_config
+from agentkit.store._native import sync_native
 from agentkit.store._server import StoreServer, serve
 from agentkit.store._storage import LocalStore, StagedBlob
 from agentkit.store._tokens import (
@@ -10,8 +11,10 @@ from agentkit.store._tokens import (
     issue_token,
     list_tokens,
     load_client_config,
+    private_file_lock,
     revoke_token,
     write_client_config,
+    write_private_json,
 )
 from agentkit.store._transcript import (
     JSONL_TRANSCRIPT_CONTENT_TYPE,
@@ -58,9 +61,12 @@ __all__ = [
     "issue_token",
     "list_tokens",
     "load_client_config",
+    "private_file_lock",
     "resolve_client_config",
     "revoke_token",
     "serve",
+    "sync_native",
     "validate_alias",
     "write_client_config",
+    "write_private_json",
 ]
