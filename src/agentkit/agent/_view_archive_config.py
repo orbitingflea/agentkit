@@ -6,11 +6,12 @@ import json
 import logging
 import os
 import re
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agentkit.agent._errors import ConfigError
+from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._limits import default_host_config_path
 
 ARCHIVE_DIR_ENV = "AGENTKIT_TRANSCRIPT_ARCHIVE_DIR"
@@ -57,6 +58,32 @@ class ArchiveMatch:
     path: Path
     provider: str | None = None
     read: Callable[[], bytes] | None = field(default=None, repr=False)
+
+    def read_bytes(self) -> bytes:
+        """Read transcript bytes from the match callback or regular file on disk."""
+        if self.read is not None:
+            return self.read()
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(self.path, flags)
+        except OSError as exc:
+            raise SessionViewError(
+                f"could not open transcript {self.path}: {exc}"
+            ) from exc
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise SessionViewError(f"transcript is not a regular file: {self.path}")
+            with open(fd, "rb", closefd=False) as fh:
+                return fh.read()
+        except SessionViewError:
+            raise
+        except OSError as exc:
+            raise SessionViewError(
+                f"could not read transcript {self.path}: {exc}"
+            ) from exc
+        finally:
+            os.close(fd)
 
 
 def _clean_explicit_path(value: Path | str, label: str) -> Path:

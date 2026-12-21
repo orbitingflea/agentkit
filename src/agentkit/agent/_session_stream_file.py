@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -14,7 +15,8 @@ from agentkit._source_hash import (
     file_header_hash8,
     full_excerpt_sha256,
     header_hash8_bytes,
-    slice_regular_file_lines,
+    read_regular_file_bytes,
+    slice_bytes_lines,
 )
 from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_types import (
@@ -27,6 +29,11 @@ from agentkit.agent._session_stream_types import (
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
+)
+from agentkit.agent._view_archive import (
+    ArchiveMatch,
+    resolve_archive_config,
+    resolve_archived_for_session_id,
 )
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_render import render_session_view
@@ -313,24 +320,78 @@ def find_transcript_candidates(
     return matches
 
 
+def _read_archive_match_bytes(match: ArchiveMatch) -> bytes | None:
+    try:
+        return match.read_bytes()
+    except SessionViewError:
+        return None
+
+
+def _resolve_excerpt_from_sources(
+    sources: Iterable[tuple[str, Callable[[], bytes | None]]],
+    *,
+    file_hash8: str,
+    line_start: int,
+    line_end: int,
+) -> ResolvedSessionExcerpt:
+    matched_any = False
+    excerpts: list[tuple[str, str, str]] = []
+    for label, read_bytes in sources:
+        raw = read_bytes()
+        if raw is None or header_hash8_bytes(raw) != file_hash8:
+            continue
+        matched_any = True
+        sliced = slice_bytes_lines(raw, line_start, line_end)
+        if sliced is not None:
+            excerpts.append((label, sliced, full_excerpt_sha256(sliced)))
+    if not matched_any:
+        return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+    if not excerpts:
+        return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
+    if len({sha for _, _, sha in excerpts}) > 1:
+        return ResolvedSessionExcerpt(found=False, reason="ambiguous_source")
+    label, sliced, _ = excerpts[0]
+    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=label)
+
+
 def _resolve_file_source_excerpt(
     file_hash8: str,
     line_start: int,
     line_end: int,
     *,
+    session_id: str | None = None,
     transcript_roots: Sequence[Path] = (),
+    archive_dir: Path | str | None = None,
+    archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
     candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
-    if not candidates:
-        return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    excerpts = [
-        (cand, sliced, full_excerpt_sha256(sliced))
-        for cand in candidates
-        if (sliced := slice_regular_file_lines(cand, line_start, line_end)) is not None
-    ]
-    if not excerpts:
-        return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
-    if len({sha for _, _, sha in excerpts}) > 1:
-        return ResolvedSessionExcerpt(found=False, reason="ambiguous_source")
-    cand, sliced, _ = excerpts[0]
-    return ResolvedSessionExcerpt(found=True, excerpt=sliced, resolved_path=str(cand))
+    sources: Iterable[tuple[str, Callable[[], bytes | None]]]
+    if candidates:
+        sources = (
+            (str(cand), partial(read_regular_file_bytes, cand)) for cand in candidates
+        )
+    else:
+        if not session_id:
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        try:
+            cfg = resolve_archive_config(
+                archive_dir=archive_dir, archive_index=archive_index
+            )
+            match = (
+                resolve_archived_for_session_id(session_id, cfg)
+                if cfg.enabled
+                else None
+            )
+        except (ConfigError, SessionViewError):
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        if match is None:
+            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
+        sources = (
+            (f"archive:{match.path}", partial(_read_archive_match_bytes, match)),
+        )
+    return _resolve_excerpt_from_sources(
+        sources,
+        file_hash8=file_hash8,
+        line_start=line_start,
+        line_end=line_end,
+    )
