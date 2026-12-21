@@ -27,17 +27,22 @@ class Talk(TypedDict):
     launch: NotRequired[dict[str, Any]]
 
 
-class Checkpoint(TypedDict):
+class TranscriptIdentity(TypedDict):
     path: str
     ino: int
-    committed_line: int
+
+
+class HandledTx(TranscriptIdentity):
+    lines: int
     size_bytes: int
 
 
 class PartialTurn(TypedDict):
     ran_at: float
     talk: Talk | None
-    seen: Checkpoint | None
+    line: int
+    path: NotRequired[str]
+    ino: NotRequired[int]
 
 
 class State(TypedDict):
@@ -49,7 +54,7 @@ class State(TypedDict):
     handled_plugins: NotRequired[list[str]]
     partial_tries: NotRequired[int]
     handled_for: NotRequired[list[str]]
-    handled_tx: NotRequired[Checkpoint]
+    handled_tx: NotRequired[HandledTx]
     partial_turn: NotRequired[PartialTurn]
     crashes: dict[str, int]
     first_fail: dict[str, float]

@@ -85,7 +85,7 @@ def _drop_talk(state: State) -> None:
     state["mark"]["line"] = 0
     if (pt := state.get("partial_turn")) is not None:
         pt["talk"] = None
-        pt["seen"] = None
+        pt["line"] = 0
 
 
 def _retain_state(
@@ -315,9 +315,14 @@ class Batch:
             if checkpoint is not None:
                 state["handled_tx"] = checkpoint
             if ran_at is not None:
-                state["partial_turn"] = PartialTurn(
-                    ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
-                )
+                turn = PartialTurn(ran_at=ran_at, talk=talk, line=0)
+                if checkpoint is not None and talk is not None:
+                    turn.update(
+                        path=checkpoint["path"],
+                        ino=checkpoint["ino"],
+                        line=checkpoint["lines"],
+                    )
+                state["partial_turn"] = turn
         return self.retain(reason, clear_crashes=clear_crashes, drop_talk=drop_talk)
 
     def finish_idle(
@@ -416,13 +421,18 @@ class Batch:
             mark["size_bytes"] = 0
             mark["line"] = 0
         else:
-            mark.update(**snap.checkpoint())
+            mark.update(
+                path=snap.source.canon_path,
+                ino=snap.source.st_ino,
+                size_bytes=snap.source.size_bytes,
+                committed_line=snap.source.total_lines,
+            )
             if talk is None:
                 mark["line"] = 0
             elif ran_at is not None:
                 mark["line"] = snap.source.total_lines
             elif pt is not None:
-                mark["line"] = snap.partial_seen(pt["seen"])
+                mark["line"] = snap.partial_seen(pt)
             else:
                 mark["line"] = snap.mark_seen
         return _finish_files(

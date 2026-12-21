@@ -16,7 +16,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import Checkpoint, HookEvent, Mark, PartialTurn, State, Talk
+from agentkit.helper import (
+    HandledTx,
+    HookEvent,
+    Mark,
+    PartialTurn,
+    State,
+    Talk,
+    TranscriptIdentity,
+)
 from agentkit.helper._config import (
     DEAD_PRUNE_S,
     IDLE_STATE_PRUNE_S,
@@ -86,31 +94,36 @@ def _parse_talk(raw_talk: Any, now: float) -> Talk | None:
     return talk
 
 
-def _parse_checkpoint(raw: Any) -> Checkpoint | None:
+def _identity(raw: dict[str, Any]) -> TranscriptIdentity | None:
+    if isinstance(raw.get("path"), str) and is_int(raw.get("ino")):
+        return TranscriptIdentity(path=raw["path"], ino=raw["ino"])
+    return None
+
+
+def _parse_handled_tx(raw: Any) -> HandledTx | None:
     if (
         isinstance(raw, dict)
-        and isinstance(raw.get("path"), str)
-        and is_int(raw.get("ino"))
-        and is_int(raw.get("committed_line"))
+        and (identity := _identity(raw)) is not None
+        and is_int(raw.get("lines"))
         and is_int(raw.get("size_bytes"))
     ):
-        return Checkpoint(
-            path=raw["path"],
-            ino=raw["ino"],
-            committed_line=raw["committed_line"],
-            size_bytes=raw["size_bytes"],
-        )
+        return HandledTx(**identity, lines=raw["lines"], size_bytes=raw["size_bytes"])
     return None
 
 
 def _parse_partial_turn(raw: Any, now: float) -> PartialTurn | None:
-    if not isinstance(raw, dict) or not is_num(raw.get("ran_at")):
+    if not (
+        isinstance(raw, dict) and is_num(raw.get("ran_at")) and is_int(raw.get("line"))
+    ):
         return None
-    return PartialTurn(
+    pt = PartialTurn(
         ran_at=clamp_deadline_ts(raw["ran_at"], now, 0.0),
         talk=_parse_talk(raw.get("talk"), now),
-        seen=_parse_checkpoint(raw.get("seen")),
+        line=raw["line"],
     )
+    if (identity := _identity(raw)) is not None:
+        pt.update(**identity)
+    return pt
 
 
 def clear_partial(state: State) -> None:
@@ -247,9 +260,11 @@ class Root:
         if isinstance(raw_mark, dict):
             if is_num(raw_mark.get("ran_at")):
                 mark["ran_at"] = clamp_deadline_ts(raw_mark["ran_at"], now, 0.0)
-            if (checkpoint := _parse_checkpoint(raw_mark)) is not None:
-                mark.update(**checkpoint)
-            elif is_int(raw_mark.get("size_bytes")):
+            if (identity := _identity(raw_mark)) is not None:
+                mark.update(**identity)
+            if is_int(raw_mark.get("committed_line")):
+                mark["committed_line"] = raw_mark["committed_line"]
+            if is_int(raw_mark.get("size_bytes")):
                 mark["size_bytes"] = raw_mark["size_bytes"]
             if is_int(raw_mark.get("line")):
                 mark["line"] = raw_mark["line"]
@@ -279,7 +294,7 @@ class Root:
         raw_pt = raw.get("partial_tries")
         pt = raw_pt if is_int(raw_pt) and raw_pt > 0 else 0
         h_for = _str_list(raw.get("handled_for"))
-        h_tx = _parse_checkpoint(raw.get("handled_tx"))
+        h_tx = _parse_handled_tx(raw.get("handled_tx"))
         p_turn = _parse_partial_turn(raw.get("partial_turn"), now)
         if hp:
             state["handled_plugins"] = hp

@@ -30,12 +30,6 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     clock.set(1_000_000.0)
     root = tree.root_for("s-i01", "light")
     r = Root(root)
-    checkpoint = {
-        "path": "/tmp/tx.jsonl",
-        "ino": 7,
-        "committed_line": 2,
-        "size_bytes": 20,
-    }
     seeded: dict[str, Any] = {
         "talk": None,
         "mark": {"committed_line": 1, "line": 1},
@@ -45,7 +39,7 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
         "handled_plugins": ["p2"],
         "partial_tries": 2,
         "handled_for": ["1.json"],
-        "handled_tx": checkpoint,
+        "handled_tx": {"path": "/tmp/tx.jsonl", "ino": 7, "lines": 2, "size_bytes": 20},
         "partial_turn": {
             "ran_at": 999_900.0,
             "talk": {
@@ -55,7 +49,9 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
                 "at": 999_900.0,
                 "context_tokens": 120,
             },
-            "seen": checkpoint,
+            "line": 2,
+            "path": "/tmp/tx.jsonl",
+            "ino": 7,
         },
         "crashes": {},
         "first_fail": {},
@@ -78,7 +74,7 @@ def test_i01_root_load_roundtrips_partial_fields_and_scan_cleans_empty_queue(
     assert reloaded["partial_tries"] == 2
     assert reloaded["handled_for"] == ["1.json"]
     assert reloaded["handled_tx"] == seeded["handled_tx"]
-    assert reloaded["partial_turn"]["seen"] == seeded["handled_tx"]
+    assert reloaded["partial_turn"]["line"] == 2
 
     # Empty queue with no other transient fields still cleans all partial fields.
     assert r.scan() is None
@@ -566,7 +562,9 @@ def test_idle_commit_keeps_seen_only_without_a_partial_turn(
         saved["partial_turn"] = {
             "ran_at": clock.now,
             "talk": None if partial == "dropped" else saved["talk"],
-            "seen": {**saved["mark"], "path": "another.jsonl"},
+            "line": 1,
+            "path": "another.jsonl",
+            "ino": tx.stat().st_ino,
         }
         tree.write_state(root, saved)
     assert _cli.batch(root, conf)
