@@ -3,9 +3,9 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::path_util::{
-    abspath_lexical, current_home, expanduser, safe_realpath, safe_realpath_checked,
-};
+use agentkit_hook_common::home::current_home;
+
+use crate::path_util::{abspath_lexical, expanduser, safe_realpath, safe_realpath_checked};
 
 pub const MAX_CONFIG_BYTES: usize = 1_048_576;
 

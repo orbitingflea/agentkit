@@ -1,7 +1,8 @@
 use crate::adapters::EventWithoutLaunch;
 use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
+use agentkit_hook_common::json::parse_json_unbounded;
 use crate::shapes::{
-    is_no_entry, parse_json_unbounded, path_dirname, path_join, path_join3, real_path,
+    is_no_entry, path_dirname, path_join, path_join3, real_path,
     resolve_from, resolve_single, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,
     RuleSet, RunnerPaths, ToolClass, MAX_HOOK_TIMEOUT_SECONDS,
 };

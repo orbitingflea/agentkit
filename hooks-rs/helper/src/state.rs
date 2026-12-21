@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::{Map, Value};
 
 use crate::io::read_regular_to_string;
@@ -173,7 +174,7 @@ pub fn load_state(root: &Path, now: f64) -> HelperState {
         Err(_) => return HelperState::default(),
     };
     let normalized = normalize_json_nonfinite_numbers(&text);
-    let parsed: Value = match serde_json::from_str(&normalized) {
+    let parsed: Value = match parse_json_unbounded(&normalized) {
         Ok(v) => v,
         Err(_) => return HelperState::default(),
     };

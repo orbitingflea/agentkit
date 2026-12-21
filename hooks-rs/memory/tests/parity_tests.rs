@@ -376,9 +376,18 @@ fn differential_parity_with_python_pretool_write_guard() {
     }
 
     // Malformed JSON fails open.
-    let (rc_rs, out_rs) = run_rust(Some(&cfg), "{not json", &[]);
+    let (rc_rs, out_rs) = run_rust(Some(&cfg), "{not json", &[("HOME", &tmp_str)]);
     assert_eq!(rc_rs, 0);
     assert_eq!(out_rs, "");
+
+    let nested = format!("{}{}{}", "[".repeat(160), "1", "]".repeat(160));
+    let deep_edit = format!(
+        r#"{{"event":"PreTool","tool_class":"edit","session_id":"s1","cwd":{:?},"files":[{{"file_path":{:?}}}],"extra":{nested}}}"#,
+        other_dir_str, s_str
+    );
+    let (rc_deep, out_deep) = run_rust(Some(&cfg), &deep_edit, &[("HOME", &tmp_str)]);
+    assert_eq!(rc_deep, 0);
+    assert!(out_deep.contains("\"decision\": \"block\""));
 
     let _ = fs::remove_dir_all(&tmp);
 }
