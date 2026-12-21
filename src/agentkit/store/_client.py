@@ -251,7 +251,7 @@ class StoreClient:
             f"/v1/aliases{_alias_query((alias,))}",
         )
 
-    def _download_bytes(self, path: str) -> bytes:
+    def _download_with_content_type(self, path: str) -> tuple[bytes, str]:
         req = urllib.request.Request(
             f"{self.url}{path}",
             headers=self._auth_headers(),
@@ -259,7 +259,7 @@ class StoreClient:
         )
         try:
             with self._opener.open(req, timeout=self._timeout) as resp:
-                return resp.read()
+                return resp.read(), resp.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
@@ -304,17 +304,29 @@ class StoreClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store download failed: {exc}") from exc
 
+    def download_with_content_type(self, artifact_id: str) -> tuple[bytes, str]:
+        """Download an artifact's raw bytes and Content-Type header by ID."""
+        return self._download_with_content_type(f"/v1/artifacts/{artifact_id}")
+
     def download_bytes(self, artifact_id: str) -> bytes:
         """Download an artifact's raw bytes by ID."""
-        return self._download_bytes(f"/v1/artifacts/{artifact_id}")
+        return self._download_with_content_type(f"/v1/artifacts/{artifact_id}")[0]
 
     def download_file(self, artifact_id: str, out_path: Path) -> int:
         """Stream an artifact into out_path atomically and return bytes written."""
         return self._download_file(f"/v1/artifacts/{artifact_id}", out_path)
 
+    def download_with_content_type_by_alias(self, alias: str) -> tuple[bytes, str]:
+        """Download an artifact's raw bytes and Content-Type header by external alias."""
+        return self._download_with_content_type(
+            f"/v1/aliases/content{_alias_query((alias,))}"
+        )
+
     def download_bytes_by_alias(self, alias: str) -> bytes:
         """Download an artifact's raw bytes by external alias."""
-        return self._download_bytes(f"/v1/aliases/content{_alias_query((alias,))}")
+        return self._download_with_content_type(
+            f"/v1/aliases/content{_alias_query((alias,))}"
+        )[0]
 
     def download_file_by_alias(self, alias: str, out_path: Path) -> int:
         """Stream an artifact resolved by external alias into out_path atomically."""
