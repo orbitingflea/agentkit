@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import tracemalloc
 from hashlib import sha256
 from pathlib import Path
 
@@ -413,3 +414,23 @@ def test_archive_errors_return_source_not_found_and_preserve_direct_lookup(
     _write_archive_config(home, {"index": str(index), "packDir": str(packs)})
     gz_file.unlink()
     assert resolve_session_source_excerpt(loc).reason == "source_not_found"
+
+
+def test_live_lookup_streams_candidates_without_retaining_all_buffers(
+    tmp_path: Path,
+) -> None:
+    body = (
+        '{"role":"user","content":"shared-hdr"}\n{"role":"assistant","content":"ok"}\n'
+        + ("x" * 262_144 + "\n")
+    )
+    for idx in range(8):
+        _write(tmp_path / f"copy-{idx}.jsonl", body)
+    loc = parse_source_locator(_locator(body, 2, session_id=UID_CLAUDE))
+    tracemalloc.start()
+    try:
+        res = resolve_session_source_excerpt(loc, transcript_roots=(tmp_path,))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert res.found and res.excerpt == '{"role":"assistant","content":"ok"}'
+    assert peak < 4 * len(body)

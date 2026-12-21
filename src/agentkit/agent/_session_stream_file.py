@@ -512,6 +512,21 @@ def _load_archived_session_bytes(
     return f"archive:{match.path}", data
 
 
+def _slice_matching_bytes(
+    label: str,
+    data: bytes | None,
+    file_hash8: str,
+    line_start: int,
+    line_end: int,
+) -> tuple[bool, tuple[str, str, str] | None]:
+    if data is None or header_hash8_bytes(data) != file_hash8:
+        return False, None
+    sliced = slice_bytes_lines(data, line_start, line_end)
+    if sliced is None:
+        return True, None
+    return True, (label, sliced, full_excerpt_sha256(sliced))
+
+
 def _resolve_file_source_excerpt(
     file_hash8: str,
     line_start: int,
@@ -523,12 +538,20 @@ def _resolve_file_source_excerpt(
     archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
     candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+    matched = False
+    excerpts: list[tuple[str, str, str]] = []
     if candidates:
-        raw_sources = [
-            (str(cand), data)
-            for cand in candidates
-            if (data := read_regular_file_bytes(cand)) is not None
-        ]
+        for cand in candidates:
+            is_match, excerpt = _slice_matching_bytes(
+                str(cand),
+                read_regular_file_bytes(cand),
+                file_hash8,
+                line_start,
+                line_end,
+            )
+            matched = matched or is_match
+            if excerpt is not None:
+                excerpts.append(excerpt)
     elif session_id and (
         archived := _load_archived_session_bytes(
             session_id,
@@ -536,22 +559,14 @@ def _resolve_file_source_excerpt(
             archive_index=archive_index,
         )
     ):
-        raw_sources = [archived]
-    else:
-        raw_sources = []
+        matched, excerpt = _slice_matching_bytes(
+            archived[0], archived[1], file_hash8, line_start, line_end
+        )
+        if excerpt is not None:
+            excerpts.append(excerpt)
 
-    matched = [
-        (label, data)
-        for label, data in raw_sources
-        if header_hash8_bytes(data) == file_hash8
-    ]
     if not matched:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    excerpts = [
-        (label, sliced, full_excerpt_sha256(sliced))
-        for label, data in matched
-        if (sliced := slice_bytes_lines(data, line_start, line_end)) is not None
-    ]
     if not excerpts:
         return ResolvedSessionExcerpt(found=False, reason="line_range_out_of_bounds")
     if len({sha for _, _, sha in excerpts}) > 1:
