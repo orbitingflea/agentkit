@@ -96,6 +96,7 @@ EXPECTED_ALL = (
     "run",
     "run_restoration",
     "save_call",
+    "strip_t3_voice_placeholders",
     "subscribe",
     "unsubscribe",
     "validate_mounts",

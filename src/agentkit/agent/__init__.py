@@ -99,6 +99,7 @@ from agentkit.agent._view_types import (
     SessionView,
     SessionViewKind,
 )
+from agentkit.agent._view_voice import strip_t3_voice_placeholders
 from agentkit.agent._view_work import estimate_event_work_tokens
 
 __all__ = [
@@ -182,6 +183,7 @@ __all__ = [
     "run",
     "run_restoration",
     "save_call",
+    "strip_t3_voice_placeholders",
     "subscribe",
     "unsubscribe",
     "validate_mounts",

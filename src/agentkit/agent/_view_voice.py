@@ -55,16 +55,31 @@ def _voice_piece(entry: Mapping[str, Any] | None) -> str:
     return "[Voice message: transcription pending]"
 
 
+def _is_voice_bootstrap(text: str) -> bool:
+    return re.sub(r"(?i)^Ultrathink:\s*", "", text) == _VOICE_BOOTSTRAP
+
+
+def strip_t3_voice_placeholders(text: str) -> str:
+    """Strip inline T3 file-context links and attachment bootstrap outside code fences."""
+    trimmed = text.strip()
+    if not trimmed or _is_voice_bootstrap(trimmed):
+        return ""
+    if "t3-context://v1/file/" not in trimmed:
+        return trimmed
+    lines = trimmed.splitlines(keepends=True)
+    fenced = _fenced_lines(lines)
+    return "".join(
+        line if idx in fenced else _VOICE_LINK_RE.sub("", line)
+        for idx, line in enumerate(lines)
+    ).strip()
+
+
 def render_t3_voice_text(text: str, payload: Mapping[str, Any]) -> str:
     """Replace inline T3 voice links in place with completed or status text."""
     vt = payload.get("voiceTranscripts")
     if not isinstance(vt, Mapping) or not vt:
         return text
-    raw = (
-        text[: -len(_VOICE_BOOTSTRAP)].rstrip()
-        if re.sub(r"(?i)^Ultrathink:\s*", "", text) == _VOICE_BOOTSTRAP
-        else text
-    )
+    raw = text[: -len(_VOICE_BOOTSTRAP)].rstrip() if _is_voice_bootstrap(text) else text
     ctx = payload.get("context")
     records = ctx.get("records") if isinstance(ctx, Mapping) else None
     by_ctx = {

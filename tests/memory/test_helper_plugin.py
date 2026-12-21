@@ -257,3 +257,38 @@ def test_inbox_budget_overflow_keeps_unfitted_ids_uninjected(tmp_path: Path) -> 
     overflow_set = set(logs[0]["overflow_ids"])
     assert overflow_set.isdisjoint(injected_after_1)
     assert set(injected_after_1) | overflow_set == set(all_ids)
+
+
+def test_selector_strips_raw_voice_placeholder_and_uses_transcribed_delta(
+    tmp_path: Path,
+) -> None:
+    cfg, synced, _, _ = _make_host_config(tmp_path)
+    _write_item(synced, S1, keywords="deploy, rule", summary="Deploy rule")
+    transcript = tmp_path / "sess.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+
+    voice_only_ctx = _Ctx(
+        events=(
+            {
+                "event": "PromptSubmit",
+                "session_id": "sess-voice",
+                "launch": "t3-thread",
+                "cwd": str(tmp_path),
+                "prompt": "[Voice](t3-context://v1/file/file_audio_1)",
+            },
+        ),
+        cursor=_Cursor(transcript, 1, 50, 0, delta="User: Deploy after tests pass."),
+        options={"host_config": str(cfg)},
+    )
+    rendered = prompt(voice_only_ctx)
+    assert rendered is not None
+    assert "t3-context://" not in rendered
+    assert "[Voice]" not in rendered
+    assert "Deploy after tests pass." in rendered
+
+    placeholder_only_no_delta = _Ctx(
+        events=voice_only_ctx.events,
+        cursor=None,
+        options={"host_config": str(cfg)},
+    )
+    assert prompt(placeholder_only_no_delta) is None

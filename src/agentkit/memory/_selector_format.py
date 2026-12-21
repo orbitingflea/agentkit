@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent import strip_t3_voice_placeholders
 from agentkit.memory import CatalogEntry
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import MergedChannel
@@ -311,8 +312,8 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
         if ev.get("event") != "PromptSubmit":
             continue
         raw = ev.get("prompt")
-        if isinstance(raw, str) and raw.strip():
-            parts.append(raw.strip())
+        if isinstance(raw, str) and (cleaned := strip_t3_voice_placeholders(raw)):
+            parts.append(cleaned)
     if not parts:
         return ""
     separator = "\n" + render("memory/selector#separator") + "\n"
