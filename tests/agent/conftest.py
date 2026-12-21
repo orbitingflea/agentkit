@@ -29,6 +29,8 @@ def _clear_launch_hook_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX", raising=False)
     monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_CACHE_DIR", raising=False)
     monkeypatch.delenv("AGENTKIT_TRANSCRIPT_ARCHIVE_CACHE_MAX_BYTES", raising=False)
+    monkeypatch.delenv("T3CODE_BASE_DIR", raising=False)
+    monkeypatch.delenv("T3CODE_HOME", raising=False)
 
 
 @pytest.fixture
