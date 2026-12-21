@@ -108,7 +108,7 @@ workspace = "empty"
 stateless = true
 max_rounds = 2
 request_parallelism = 2
-launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 60, max_input_tokens = 95000 }
+launch = { runner = "claude", model = "claude-haiku-5-5", effort = "medium", timeout_seconds = 60, max_input_tokens = 95000 }
 launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
 when = [
   { events = ["PromptSubmit"], every_s = 60 },

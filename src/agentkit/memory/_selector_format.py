@@ -274,17 +274,13 @@ def paginate_channel_requests(
     turn_context: str,
     *,
     key_prefix: str,
-    scan: str = "matched",
     max_input_tokens: int | None = None,
 ) -> list[PageSpec]:
     """Build token-budget-paginated `PageSpec` requests for one channel."""
     if not channel_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    section = (
-        "memory/selector#always" if scan == "always" else "memory/selector#channel"
-    )
-    header = render(section, slug=slug, label=label)
+    header = render("memory/selector#channel", slug=slug, label=label)
     footer = "\n\n" + render("memory/selector#reply")
     static_tok = _est_tokens(header) + _est_tokens(footer) + 4
     if static_tok >= budget:

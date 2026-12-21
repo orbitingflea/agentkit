@@ -259,7 +259,7 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     assert available_input_tokens(50) <= 50
 
 
-def test_always_channel_uses_dedicated_3grade_sink_prompt_while_matched_is_unchanged(
+def test_root_and_channel_prompts_use_unified_two_grade_spec(
     tmp_path: Path,
 ) -> None:
     cfg, synced, _, _ = _make_cfg(tmp_path)
@@ -273,7 +273,7 @@ def test_always_channel_uses_dedicated_3grade_sink_prompt_while_matched_is_uncha
         events=(
             {
                 "event": "PromptSubmit",
-                "session_id": "sess-always-prompt",
+                "session_id": "sess-two-grade-prompt",
                 "cwd": str(tmp_path),
                 "prompt": "Fix backend",
             },
@@ -285,15 +285,21 @@ def test_always_channel_uses_dedicated_3grade_sink_prompt_while_matched_is_uncha
     w0 = requests(ctx)
     by_key = {r.key: r for r in w0}
     assert set(by_key) == {"root", "global"}
-    assert "3=required, 2=relevant, 1=background; prefer broad recall" in (
-        by_key["root"].system_prompt or ""
+    root_sys = by_key["root"].system_prompt or ""
+    assert "3=required rule/blocker, 2=directly relevant" in root_sys
+    assert "Skip general background." in root_sys
+    assert (
+        'Reply with JSON only: {"channels": ["slug1", "slug2"], "picks": [["<id>", <2-3>], ...]}.'
+        in by_key["root"].prompt
     )
     glob_sys = by_key["global"].system_prompt or ""
-    assert "Because this channel is scanned on EVERY turn" in glob_sys
-    assert "Do not inflate background rules to grade 2." in glob_sys
-    assert "Prefer broad recall" not in glob_sys
     assert (
-        'Reply with JSON only: {"picks": [["<id>", <1-3>], ...]}.'
+        "Score each pick `[id, grade]` where 3 = directly required rule or blocker for this turn, "
+        "2 = strongly relevant to this specific task."
+    ) in glob_sys
+    assert "Do not pick general background or loosely related items." in glob_sys
+    assert (
+        'Reply with JSON only: {"picks": [["<id>", <2-3>], ...]}.'
         in by_key["global"].prompt
     )
 
@@ -309,8 +315,15 @@ def test_always_channel_uses_dedicated_3grade_sink_prompt_while_matched_is_uncha
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     assert [r.key for r in more.requests] == ["channel:backend"]
     be_sys = more.requests[0].system_prompt or ""
-    assert "Prefer broad recall over missing a rule." in be_sys
-    assert "Because this channel is scanned on EVERY turn" not in be_sys
+    assert (
+        "Score each pick `[id, grade]` where 3 = directly required rule or blocker for this turn, "
+        "2 = strongly relevant to this specific task."
+    ) in be_sys
+    assert "Do not pick general background or loosely related items." in be_sys
+    assert (
+        'Reply with JSON only: {"picks": [["<id>", <2-3>], ...]}.'
+        in more.requests[0].prompt
+    )
 
     posts = handle(
         ctx._replace(final_round=True),
