@@ -113,8 +113,9 @@ def test_compactor_operating_guide_rules_3_4_5() -> None:
     assert "rejected-alternative rationale" in COMPACTOR_OPERATING_GUIDE
     assert "unrecorded contradictions" in COMPACTOR_OPERATING_GUIDE
     assert "Never decide by recency" not in COMPACTOR_OPERATING_GUIDE
-    assert "newest explicit directive" in COMPACTOR_OPERATING_GUIDE
-    assert "one best-guess card" in COMPACTOR_OPERATING_GUIDE
+    assert "newest explicit card" in COMPACTOR_OPERATING_GUIDE
+    assert "one best-supported card" in COMPACTOR_OPERATING_GUIDE
+    assert "keep synced untouched" in COMPACTOR_OPERATING_GUIDE
     assert "legacy_unverifiable" in COMPACTOR_OPERATING_GUIDE
     assert "orphaned_synced_partner" in COMPACTOR_OPERATING_GUIDE
     assert "~40-80" in COMPACTOR_OPERATING_GUIDE
