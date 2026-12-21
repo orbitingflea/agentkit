@@ -184,6 +184,11 @@ class LocalStore:
         if any(mid != artifact_id for mid in matched):
             raise AliasConflictError("alias is already bound to a different artifact")
 
+    def verify_artifact_owner(self, artifact_id: str, owner: str) -> None:
+        """Verify that artifact_id exists and belongs to owner."""
+        with self._connect() as conn:
+            self._require_owned_artifact(conn, artifact_id, owner)
+
     def get_artifact(self, artifact_id: str) -> Artifact | None:
         """Fetch artifact metadata by ID, or return None if absent."""
         with self._connect() as conn:
