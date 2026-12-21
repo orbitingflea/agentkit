@@ -415,6 +415,15 @@ def test_archive_errors_return_source_not_found_and_preserve_direct_lookup(
     gz_file.unlink()
     assert resolve_session_source_excerpt(loc).reason == "source_not_found"
 
+    _write_archive_config(home, {"index": "~no_such_archive_user_xyz/index.tsv"})
+    assert resolve_session_source_excerpt(loc).reason == "source_not_found"
+    assert (
+        resolve_session_source_excerpt(
+            loc, archive_index="~no_such_archive_user_xyz/index.tsv"
+        ).reason
+        == "source_not_found"
+    )
+
 
 def test_live_lookup_streams_candidates_without_retaining_all_buffers(
     tmp_path: Path,
