@@ -2,12 +2,59 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+
+_ALIAS_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_MAX_ALIAS_KEY_LEN = 512
+_MAX_ALIASES_PER_CALL = 128
 
 
 class StoreError(Exception):
     """Base error raised by the artifact store."""
+
+
+class StoreValidationError(StoreError):
+    """Raised when a caller supplies an invalid store identifier or alias."""
+
+
+class ArtifactNotFoundError(StoreError):
+    """Raised when a target artifact or alias does not exist."""
+
+
+class ArtifactOwnershipError(StoreError):
+    """Raised when a caller attempts to mutate another owner's artifact or alias."""
+
+
+class AliasConflictError(StoreError):
+    """Raised when aliases conflict with an existing artifact mapping."""
+
+
+def validate_alias(raw: str) -> str:
+    """Validate and return a canonical '<namespace>:<key>' external alias."""
+    namespace, sep, key = raw.partition(":")
+    if (
+        not sep
+        or not _ALIAS_NAMESPACE_RE.fullmatch(namespace)
+        or not key
+        or len(key) > _MAX_ALIAS_KEY_LEN
+        or key != key.strip()
+        or any(
+            ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in key
+        )
+    ):
+        raise StoreValidationError(f"invalid alias: {raw!r}")
+    return f"{namespace}:{key}"
+
+
+def normalize_aliases(aliases: Sequence[str]) -> tuple[str, ...]:
+    """Validate, deduplicate, and canonically sort a sequence of external aliases."""
+    if len(aliases) > _MAX_ALIASES_PER_CALL:
+        raise StoreValidationError(
+            f"too many aliases: maximum is {_MAX_ALIASES_PER_CALL}"
+        )
+    return tuple(sorted({validate_alias(alias) for alias in aliases}))
 
 
 class StoreHttpError(StoreError):
@@ -30,6 +77,7 @@ class Artifact:
     sha256: str
     content_type: str
     created_at: str
+    aliases: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -39,6 +87,7 @@ class Artifact:
             "sha256": self.sha256,
             "content_type": self.content_type,
             "created_at": self.created_at,
+            "aliases": list(self.aliases),
         }
 
     @classmethod
@@ -49,6 +98,7 @@ class Artifact:
         sha256 = data.get("sha256")
         content_type = data.get("content_type")
         created_at = data.get("created_at")
+        raw_aliases = data.get("aliases", [])
         if (
             not isinstance(artifact_id, str)
             or not isinstance(owner, str)
@@ -57,6 +107,8 @@ class Artifact:
             or not isinstance(sha256, str)
             or not isinstance(content_type, str)
             or not isinstance(created_at, str)
+            or not isinstance(raw_aliases, list)
+            or not all(isinstance(item, str) for item in raw_aliases)
         ):
             raise StoreError("invalid artifact metadata payload")
         return cls(
@@ -66,6 +118,7 @@ class Artifact:
             sha256=sha256,
             content_type=content_type,
             created_at=created_at,
+            aliases=tuple(raw_aliases),
         )
 
 
