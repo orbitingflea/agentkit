@@ -16,8 +16,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import _config
-from agentkit.helper._root import Root
+from agentkit.helper import _config, _root
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KILL_SITE = REPO_ROOT / "tests" / "helper" / "kill_sweep_site"
@@ -286,8 +285,11 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
         '[plugin.p]\nentry = "conc_plugin"\nhelper = "light"\n'
     )
     built = REPO_ROOT / "hooks-rs/target/release/agentkit-helper-hook"
-    hook_bin = str(built if built.is_file() else shutil.which("agentkit-helper-hook"))
-    extra = {"PATH": "/nonexistent", "AGENTKIT_HELPER_BIN": "/nonexistent"}
+    hook_bin = built if built.is_file() else shutil.which("agentkit-helper-hook")
+    assert hook_bin is not None
+    body = "import sys\nfrom agentkit.cli import main\nsys.exit(main(sys.argv[1:]))\n"
+    worker = _make_script(tree.tmp / "agentkit", body)
+    extra = {"PATH": "/nonexistent", "AGENTKIT_HELPER_BIN": str(worker)}
     env = _subproc_env(tree.tmp, [pkg_dir], extra)
     expected_ids = [f"ev-{i}" for i in range(50)]
 
@@ -329,7 +331,7 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
     assert Counter(delivered) == Counter(expected_ids)
 
     # Also verify I0.3: concurrent threads in one process produce unique <ns>.<pid>.<rand8>.json names.
-    enqueue = Root(tree.root_for("s-thr", "light")).enqueue
+    enqueue = _root.Root(tree.root_for("s-thr", "light")).enqueue
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         futs = [
             pool.submit(enqueue, _event(session_id="s-thr", event_id=f"t-{i}"))
