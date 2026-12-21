@@ -19,23 +19,28 @@ from agentkit.store._transcript import JSONL_TRANSCRIPT_CONTENT_TYPE
 from agentkit.store._types import StoreError, StoreHttpError
 
 
-def _load_state(path: Path) -> dict[str, object]:
+def _load_state(path: Path) -> dict[str, list[int]]:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except ValueError as exc:
         raise StoreError(f"invalid sync state {path}: {exc}") from exc
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or not all(
+        isinstance(stamp, list)
+        and len(stamp) == 2
+        and all(type(n) is int for n in stamp)
+        for stamp in state.values()
+    ):
         raise StoreError(f"invalid sync state {path}")
     return state
 
 
 def _latest_files(
     roots: Sequence[Path],
-) -> tuple[dict[str, tuple[int, Path, int]], list[str]]:
+) -> tuple[dict[str, tuple[int, int, Path]], list[str]]:
     errors: list[str] = []
-    candidates: dict[str, tuple[int, Path, int]] = {}
+    candidates: dict[str, tuple[int, int, Path]] = {}
     for provider, session_id, path in iter_native_transcripts(roots):
         try:
             info = path.stat(follow_symlinks=False)
@@ -45,7 +50,7 @@ def _latest_files(
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
             continue
         alias = f"{provider}:{session_id}"
-        candidate = (info.st_mtime_ns, path, info.st_size)
+        candidate = (info.st_mtime_ns, info.st_size, path)
         if alias not in candidates or candidate > candidates[alias]:
             candidates[alias] = candidate
 
@@ -62,9 +67,10 @@ def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
         candidates, errors = _latest_files(roots)
         updated = previous.copy()
         uploaded = unchanged = protected = 0
-        for alias, (mtime, path, size) in candidates.items():
-            stamp = [cfg.url, str(path), mtime, size]
-            if previous.get(alias) == stamp:
+        for alias, (mtime, size, path) in candidates.items():
+            key = f"{cfg.url} {alias}"
+            stamp = [mtime, size]
+            if previous.get(key, []) >= stamp:
                 unchanged += 1
                 continue
             try:
@@ -75,20 +81,18 @@ def sync_native(config: Path, roots: Sequence[Path]) -> dict[str, int]:
                         content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
                         if_content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
                     )
-            except SessionViewError as exc:
-                errors.append(str(exc))
-                continue
-            except StoreHttpError as exc:
-                if exc.status == 401:
+            except (SessionViewError, StoreError) as exc:
+                status = exc.status if isinstance(exc, StoreHttpError) else None
+                if status == 401:
                     raise
-                if exc.status == 412:
+                if status == 412:
                     protected += 1
                 else:
                     errors.append(f"{alias}: {exc}")
                     continue
             else:
                 uploaded += 1
-            updated[alias] = stamp
+            updated[key] = stamp
         if updated != previous:
             write_private_json(state_path, updated)
         if errors:

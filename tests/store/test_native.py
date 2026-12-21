@@ -176,6 +176,9 @@ def test_duplicate_session_files_have_one_stable_winner(
     assert reader.download_bytes_by_alias(_CLAUDE) == newer.read_bytes()
     assert _sync(tmp_path)["unchanged"] == 1
     assert writer.resolve_alias(_CLAUDE).aliases == (_CLAUDE,)
+    newer.unlink()
+    assert _sync(tmp_path)["unchanged"] == 1
+    assert reader.download_bytes_by_alias(_CLAUDE) == _MESSAGE + _MESSAGE
 
 
 def test_unreadable_source_does_not_prevent_other_uploads(
