@@ -13,7 +13,7 @@ from agentkit._stream_limits import DEFAULT_MAX_LINE_BYTES
 from agentkit._stream_limits import DEFAULT_TAIL_MAX_BYTES as TAIL_MAX_BYTES
 from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS as TAIL_MAX_LINES
 from agentkit._stream_limits import STREAM_CHUNK_BYTES as CHUNK_BYTES
-from agentkit.helper import Config, Cursor, HandledTx, HookEvent, Mark
+from agentkit.helper import Checkpoint, Config, Cursor, HookEvent, Mark
 from agentkit.helper._fs import is_int, open_regular
 
 DEFAULT_MAX_SCAN_BYTES = 2_000_000
@@ -41,23 +41,47 @@ class Transcript(NamedTuple):
             return self.work_start == prev
         return self.total_lines >= prev
 
-    def cursor(self, seen: int = 0, committed_line: int = 0, delta: str = "") -> Cursor:
+    def snapshot(self, mark: Mark) -> StreamSnapshot:
+        continued = self.continues(mark)
+        read_from = mark.get("committed_line", 0) if continued else 0
+        return StreamSnapshot(
+            self, read_from, min(mark.get("line", 0), read_from), continued
+        )
+
+
+class StreamSnapshot(NamedTuple):
+    source: Transcript
+    read_from: int
+    mark_seen: int
+    continued: bool
+
+    def cursor(self, seen: int = 0, delta: str = "") -> Cursor:
         return Cursor(
-            self.path,
-            self.total_lines,
-            self.size_bytes,
+            self.source.path,
+            self.source.total_lines,
+            self.source.size_bytes,
             seen,
-            committed_line,
+            self.read_from,
             delta,
         )
 
-    def sig(self) -> HandledTx:
-        return HandledTx(
-            path=self.canon_path,
-            ino=self.st_ino,
-            lines=self.total_lines,
-            size_bytes=self.size_bytes,
+    def checkpoint(self) -> Checkpoint:
+        return Checkpoint(
+            path=self.source.canon_path,
+            ino=self.source.st_ino,
+            committed_line=self.source.total_lines,
+            size_bytes=self.source.size_bytes,
         )
+
+    def partial_seen(self, seen: Checkpoint | None) -> int:
+        if (
+            seen is not None
+            and seen["path"] == self.source.canon_path
+            and seen["ino"] == self.source.st_ino
+            and 0 <= seen["committed_line"] <= self.source.total_lines
+        ):
+            return seen["committed_line"]
+        return 0
 
 
 def _stream_tail(

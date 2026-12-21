@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import HandledTx, HookEvent, Mark, PartialTurn, State, Talk
+from agentkit.helper import Checkpoint, HookEvent, Mark, PartialTurn, State, Talk
 from agentkit.helper._config import (
     DEAD_PRUNE_S,
     IDLE_STATE_PRUNE_S,
@@ -86,71 +86,30 @@ def _parse_talk(raw_talk: Any, now: float) -> Talk | None:
     return talk
 
 
-def _parse_handled_tx(raw: Any) -> HandledTx | None:
+def _parse_checkpoint(raw: Any) -> Checkpoint | None:
     if (
         isinstance(raw, dict)
         and isinstance(raw.get("path"), str)
         and is_int(raw.get("ino"))
-        and is_int(raw.get("lines"))
+        and is_int(raw.get("committed_line"))
         and is_int(raw.get("size_bytes"))
     ):
-        return HandledTx(
+        return Checkpoint(
             path=raw["path"],
             ino=raw["ino"],
-            lines=raw["lines"],
+            committed_line=raw["committed_line"],
             size_bytes=raw["size_bytes"],
         )
     return None
 
 
 def _parse_partial_turn(raw: Any, now: float) -> PartialTurn | None:
-    if not (
-        isinstance(raw, dict) and is_num(raw.get("ran_at")) and is_int(raw.get("line"))
-    ):
+    if not isinstance(raw, dict) or not is_num(raw.get("ran_at")):
         return None
-    pt = PartialTurn(
+    return PartialTurn(
         ran_at=clamp_deadline_ts(raw["ran_at"], now, 0.0),
         talk=_parse_talk(raw.get("talk"), now),
-        line=raw["line"],
-    )
-    if isinstance(raw.get("path"), str):
-        pt["path"] = raw["path"]
-    if is_int(raw.get("ino")):
-        pt["ino"] = raw["ino"]
-    return pt
-
-
-def copy_talk(talk: Talk | None) -> Talk | None:
-    if talk is None:
-        return None
-    cp = Talk(
-        fingerprint=talk["fingerprint"],
-        resume_id=talk["resume_id"],
-        turns=talk["turns"],
-        at=talk["at"],
-    )
-    if "context_tokens" in talk:
-        cp["context_tokens"] = talk["context_tokens"]
-    if "launch" in talk:
-        cp["launch"] = dict(talk["launch"])
-    return cp
-
-
-def copy_partial_turn(pt: PartialTurn) -> PartialTurn:
-    cp = PartialTurn(ran_at=pt["ran_at"], talk=copy_talk(pt["talk"]), line=pt["line"])
-    if "path" in pt:
-        cp["path"] = pt["path"]
-    if "ino" in pt:
-        cp["ino"] = pt["ino"]
-    return cp
-
-
-def _copy_handled_tx(tx: HandledTx) -> HandledTx:
-    return HandledTx(
-        path=tx["path"],
-        ino=tx["ino"],
-        lines=tx["lines"],
-        size_bytes=tx["size_bytes"],
+        seen=_parse_checkpoint(raw.get("seen")),
     )
 
 
@@ -162,82 +121,15 @@ def clear_partial(state: State) -> None:
     state.pop("partial_turn", None)
 
 
-def set_partial(
-    state: State,
-    handled: list[str],
-    tries: int,
-    scope: list[str],
-    handled_tx: HandledTx | None,
-    partial_turn: PartialTurn | None,
-) -> None:
-    if handled or tries > 0:
-        state["handled_plugins"] = list(handled)
-        state["partial_tries"] = tries
-        state["handled_for"] = list(scope)
-        if handled_tx is not None:
-            state["handled_tx"] = _copy_handled_tx(handled_tx)
-        else:
-            state.pop("handled_tx", None)
-        if partial_turn is not None:
-            state["partial_turn"] = copy_partial_turn(partial_turn)
-        else:
-            state.pop("partial_turn", None)
-    else:
-        clear_partial(state)
-
-
-def prepare_partial(
-    state: State, fset: set[str]
-) -> tuple[list[str], int, list[str], HandledTx | None, PartialTurn | None]:
-    prev_hp = list(state.get("handled_plugins") or ())
-    prev_pt = state.get("partial_tries", 0)
-    prev_h = list(state.get("handled_for") or ())
-    prev_tx = state.get("handled_tx")
-    prev_turn = state.get("partial_turn")
-    if (prev_hp or prev_pt > 0) and (set(prev_h) & fset):
-        p_turn = copy_partial_turn(prev_turn) if prev_turn is not None else None
-        if fset <= set(prev_h):
-            h_tx = _copy_handled_tx(prev_tx) if prev_tx is not None else None
-            return prev_hp, prev_pt, prev_h, h_tx, p_turn
-        return [], prev_pt, prev_h, None, p_turn
-    return [], 0, [], None, None
-
-
-def make_partial_turn(
-    ran_at: float,
-    talk: Talk | None,
-    line: int,
-    tx_sig: HandledTx | None,
-) -> PartialTurn:
-    pt = PartialTurn(
-        ran_at=ran_at,
-        talk=copy_talk(talk),
-        line=line if talk is not None else 0,
-    )
-    if tx_sig is not None:
-        pt["path"] = tx_sig["path"]
-        pt["ino"] = tx_sig["ino"]
-    return pt
-
-
-def partial_commit_fields(
-    pt: PartialTurn | None,
-    talk: Talk | None,
-    tx_sig: HandledTx | None,
-) -> tuple[float | None, int | None]:
-    if pt is None:
-        return None, None
-    ran_at = pt["ran_at"]
-    if talk is None:
-        return ran_at, None
-    if (
-        tx_sig is not None
-        and pt.get("path") == tx_sig["path"]
-        and pt.get("ino") == tx_sig["ino"]
-        and 0 <= pt["line"] <= tx_sig["lines"]
+def prepare_partial(state: State, files: set[str]) -> None:
+    previous = set(state.get("handled_for", ()))
+    if not files.intersection(previous) or not (
+        state.get("handled_plugins") or state.get("partial_tries")
     ):
-        return ran_at, pt["line"]
-    return ran_at, 0
+        clear_partial(state)
+    elif not files <= previous:
+        state.pop("handled_plugins", None)
+        state.pop("handled_tx", None)
 
 
 def _has_partial(state: State) -> bool:
@@ -355,16 +247,12 @@ class Root:
         if isinstance(raw_mark, dict):
             if is_num(raw_mark.get("ran_at")):
                 mark["ran_at"] = clamp_deadline_ts(raw_mark["ran_at"], now, 0.0)
-            if is_int(raw_mark.get("size_bytes")):
+            if (checkpoint := _parse_checkpoint(raw_mark)) is not None:
+                mark.update(**checkpoint)
+            elif is_int(raw_mark.get("size_bytes")):
                 mark["size_bytes"] = raw_mark["size_bytes"]
             if is_int(raw_mark.get("line")):
                 mark["line"] = raw_mark["line"]
-            if is_int(raw_mark.get("committed_line")):
-                mark["committed_line"] = raw_mark["committed_line"]
-            if isinstance(raw_mark.get("path"), str):
-                mark["path"] = raw_mark["path"]
-            if is_int(raw_mark.get("ino")):
-                mark["ino"] = raw_mark["ino"]
         raw_delivered = raw.get("delivered")
         delivered = (
             [k for k in raw_delivered if isinstance(k, str)]
@@ -391,7 +279,7 @@ class Root:
         raw_pt = raw.get("partial_tries")
         pt = raw_pt if is_int(raw_pt) and raw_pt > 0 else 0
         h_for = _str_list(raw.get("handled_for"))
-        h_tx = _parse_handled_tx(raw.get("handled_tx"))
+        h_tx = _parse_checkpoint(raw.get("handled_tx"))
         p_turn = _parse_partial_turn(raw.get("partial_turn"), now)
         if hp:
             state["handled_plugins"] = hp
