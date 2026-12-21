@@ -98,6 +98,31 @@ def _parse_json_record(raw: bytes) -> tuple[Mapping[str, Any] | None, bool]:
     return (parsed if isinstance(parsed, Mapping) else None), True
 
 
+def decode_jsonl_line(
+    raw: bytes,
+    *,
+    line: int | None = None,
+    pending_agy_calls: deque[str] | None = None,
+    path: Path | None = None,
+) -> tuple[list[SessionEvent], str | None]:
+    """Decode one raw JSONL transcript line into normalized SessionEvent entries."""
+    if not raw:
+        return [], None
+    pending = pending_agy_calls if pending_agy_calls is not None else deque()
+    parsed, ok = _parse_json_record(raw)
+    if not ok:
+        pending.clear()
+        return [], None
+    if parsed is None:
+        return [], None
+    return _decode_record(
+        parsed,
+        line=line,
+        pending_agy_calls=pending,
+        path=path,
+    )
+
+
 def decode_tool_outputs(raw_line: bytes) -> list[str]:
     """Decode one JSONL transcript record and return non-error tool_result outputs."""
     if not raw_line.strip():
@@ -191,14 +216,8 @@ def decode_transcript_bytes_with_meta(
         if raw is None:
             pending_agy_calls.clear()
             continue
-        parsed, ok = _parse_json_record(raw)
-        if not ok:
-            pending_agy_calls.clear()
-            continue
-        if parsed is None:
-            continue
-        decoded, detected = _decode_record(
-            parsed,
+        decoded, detected = decode_jsonl_line(
+            raw,
             line=abs_line,
             pending_agy_calls=pending_agy_calls,
             path=path_obj,

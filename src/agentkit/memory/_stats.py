@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import parse_iso_epoch
 from agentkit.memory import (
     DEFAULT_DRAWER_SOFT_MAX,
     DEFAULT_DRAWER_SOFT_MIN,
@@ -35,7 +36,6 @@ from agentkit.memory._stats_signals import (
 )
 from agentkit.memory._store import load_pool_items
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
-from agentkit.memory._yaml import parse_iso_epoch
 
 
 def _percentile(values: Sequence[float], pct: float) -> float | None:

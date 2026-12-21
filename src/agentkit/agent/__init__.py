@@ -36,8 +36,10 @@ from agentkit.agent._session_stream_types import (
     SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
+    SessionStreamTail,
     SessionTargetStatus,
     T3SessionCursor,
+    parse_iso_epoch,
     parse_session_cursor,
 )
 from agentkit.agent._store import (
@@ -138,6 +140,7 @@ __all__ = [
     "SessionSourceKind",
     "SessionStreamBatch",
     "SessionStreamEvent",
+    "SessionStreamTail",
     "SessionTarget",
     "SessionTargetStatus",
     "SessionView",
@@ -164,6 +167,7 @@ __all__ = [
     "estimate_input_tokens",
     "filter_session_events",
     "list_calls",
+    "parse_iso_epoch",
     "parse_session_cursor",
     "parse_session_target",
     "prune_transcripts",

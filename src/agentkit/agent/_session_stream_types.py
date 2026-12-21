@@ -16,11 +16,16 @@ from agentkit._source_hash import (
     sanitize_source_session_id,
 )
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._view_types import SessionEvent
 
 if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
 
 SessionTargetStatus: TypeAlias = Literal["live", "missing", "unreadable"]
+
+DEFAULT_TAIL_MAX_ITEMS = 500
+DEFAULT_TAIL_MAX_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_LINE_BYTES = 512_000
 
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?\Z")
 
@@ -35,6 +40,22 @@ def _nonneg_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return default
     return value
+
+
+def parse_iso_epoch(raw: object) -> float | None:
+    """Parse an ISO-8601/RFC-3339 timestamp string into UTC epoch seconds, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return dt.timestamp()
 
 
 def extract_iso_date(raw: object) -> str | None:
@@ -223,6 +244,20 @@ class SessionStreamBatch:
         else:
             loc_part = f"pos:{seq_start - 1}-{seq_end - 1}"
         return f"t3:{self.source_id}#{loc_part}#sha:{excerpt_digest(excerpt_text)}"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStreamTail:
+    """Bounded incremental slice of finalized trace events from a file or T3 stream."""
+
+    target: SessionTarget
+    events: tuple[SessionEvent, ...]
+    end_cursor: SessionCursor
+    work_tokens: int
+    has_pending: bool
+    has_more: bool
+    continued: bool
+    updated_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

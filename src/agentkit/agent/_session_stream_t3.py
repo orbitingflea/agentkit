@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,15 +11,18 @@ from typing import Any, ClassVar, Literal
 
 from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_types import (
+    DEFAULT_TAIL_MAX_ITEMS,
     ResolvedSessionExcerpt,
     SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
+    SessionStreamTail,
     SessionTargetStatus,
     T3SessionCursor,
     _clean_nonempty,
     _nonneg_int,
     extract_iso_date,
+    parse_iso_epoch,
 )
 from agentkit.agent._view import (
     DEFAULT_T3_TIMEOUT_SECONDS,
@@ -31,8 +35,14 @@ from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_types import SessionEvent
+from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
+
+
+def _max_epoch(current: float | None, candidate: float | None) -> float | None:
+    if candidate is None:
+        return current
+    return candidate if current is None or candidate > current else current
 
 
 def _show_t3_items(
@@ -207,6 +217,84 @@ class T3SessionTarget:
             all_items=True,
         )
         return _build_t3_batch(self, raw_items, cur_pos=cur_pos)
+
+    def read_tail(
+        self,
+        *,
+        cursor: SessionCursor | None = None,
+        max_items: int = DEFAULT_TAIL_MAX_ITEMS,
+        max_work_tokens: int | None = None,
+    ) -> SessionStreamTail:
+        """Paginate finalized trace events forward from `cursor` within bounded memory."""
+        if cursor is not None and not isinstance(cursor, T3SessionCursor):
+            raise ConfigError("t3 session target requires a t3 cursor")
+        check_positive_int(max_items, "max_items")
+        if max_work_tokens is not None:
+            check_positive_int(max_work_tokens, "max_work_tokens")
+        continued = cursor is not None
+        scan_after = cursor.position if cursor is not None else -1
+        last_finalized_pos = scan_after
+        tail: deque[SessionEvent] = deque(maxlen=max_items)
+        work_tokens = 0
+        has_pending = False
+        has_more = False
+        updated_at: float | None = None
+
+        while True:
+            payload = _run_t3_show_json(
+                self.thread_id,
+                base_dir=self.base_dir,
+                view="trace",
+                after_position=scan_after,
+                limit=max_items,
+            )
+            thread = payload.get("thread")
+            if isinstance(thread, Mapping):
+                updated_at = _max_epoch(
+                    updated_at, parse_iso_epoch(thread.get("updatedAt"))
+                )
+            raw_items = payload["items"]
+            page_has_more = bool(payload.get("hasMore", False))
+            ordered = sorted(
+                (_parse_t3_stream_item(item) for item in raw_items),
+                key=lambda entry: entry[1],
+            )
+            if page_has_more and not ordered:
+                raise SessionViewError(
+                    "t3 pagination reported hasMore with empty items"
+                )
+            stopped_for_work = False
+            for idx, (ev, pos, finalized) in enumerate(ordered):
+                if pos <= scan_after:
+                    continue
+                if not finalized:
+                    has_pending = True
+                    break
+                last_finalized_pos = pos
+                updated_at = _max_epoch(updated_at, parse_iso_epoch(ev.ts))
+                tail.append(ev)
+                if ev.kind != "control":
+                    work_tokens += estimate_event_work_tokens(ev)
+                if max_work_tokens is not None and work_tokens >= max_work_tokens:
+                    has_more = (idx + 1 < len(ordered)) or page_has_more
+                    stopped_for_work = True
+                    break
+            if has_pending or stopped_for_work or not page_has_more:
+                break
+            if last_finalized_pos <= scan_after:
+                raise SessionViewError("t3 pagination did not advance position")
+            scan_after = last_finalized_pos
+
+        return SessionStreamTail(
+            target=self,
+            events=tuple(tail),
+            end_cursor=T3SessionCursor(position=last_finalized_pos),
+            work_tokens=work_tokens,
+            has_pending=has_pending,
+            has_more=has_more,
+            continued=continued,
+            updated_at=updated_at,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": "t3", "thread_id": self.thread_id}

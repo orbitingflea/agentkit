@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, BinaryIO, ClassVar, Literal
 
 from agentkit._source_hash import (
     file_header_hash8,
@@ -18,19 +19,61 @@ from agentkit._source_hash import (
 )
 from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_stream_types import (
+    DEFAULT_MAX_LINE_BYTES,
+    DEFAULT_TAIL_MAX_BYTES,
+    DEFAULT_TAIL_MAX_ITEMS,
     FileSessionCursor,
     ResolvedSessionExcerpt,
     SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
+    SessionStreamTail,
     SessionTargetStatus,
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
 )
-from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
+from agentkit.agent._view_decode import (
+    decode_jsonl_line,
+    decode_transcript_bytes,
+    filter_session_events,
+)
 from agentkit.agent._view_render import render_session_view
+from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
+
+_CHUNK_BYTES = 64 * 1024
+
+
+def _verify_file_prefix(
+    fh: BinaryIO,
+    cursor: FileSessionCursor | None,
+    snapshot_size: int,
+) -> tuple[bool, int, Any]:
+    digest = hashlib.sha256()
+    if cursor is None:
+        return False, 0, digest
+    if cursor.byte_offset == 0:
+        return cursor.prefix_sha256 == "", 0, digest
+    if snapshot_size < cursor.byte_offset:
+        return False, 0, digest
+    remaining = cursor.byte_offset
+    last_byte = b""
+    while remaining > 0:
+        chunk = fh.read(min(_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        digest.update(chunk)
+        last_byte = chunk[-1:]
+        remaining -= len(chunk)
+    if (
+        remaining == 0
+        and last_byte == b"\n"
+        and digest.hexdigest() == cursor.prefix_sha256
+    ):
+        return True, cursor.byte_offset, digest
+    fh.seek(0)
+    return False, 0, hashlib.sha256()
 
 
 def _file_stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -222,6 +265,131 @@ class FileSessionTarget:
             quiet_stamp=stamp,
             source_id=source_id,
             source_lines=dict(enumerate(raw_lines, start=1)),
+        )
+
+    def read_tail(
+        self,
+        *,
+        cursor: SessionCursor | None = None,
+        max_items: int = DEFAULT_TAIL_MAX_ITEMS,
+        max_work_tokens: int | None = None,
+    ) -> SessionStreamTail:
+        """Stream finalized trace events forward from `cursor` within bounded memory."""
+        if cursor is not None and not isinstance(cursor, FileSessionCursor):
+            raise ConfigError("file session target requires a file cursor")
+        check_positive_int(max_items, "max_items")
+        if max_work_tokens is not None:
+            check_positive_int(max_work_tokens, "max_work_tokens")
+        path = Path(self.path)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            raise SessionViewError(f"cannot read transcript {path}: {exc}") from exc
+        try:
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise SessionViewError(f"transcript is not a regular file: {path}")
+                snapshot_size = st.st_size
+                updated_at = st.st_mtime
+                continued, end_offset, digest = _verify_file_prefix(
+                    fh, cursor, snapshot_size
+                )
+                remaining = snapshot_size - end_offset
+                tail: deque[tuple[int, tuple[SessionEvent, ...]]] = deque()
+                tail_bytes = 0
+                tail_events = 0
+                work_tokens = 0
+                pending_agy_calls: deque[str] = deque()
+                has_pending = False
+                stopped_early = False
+
+                while remaining > 0:
+                    raw = fh.readline(min(DEFAULT_MAX_LINE_BYTES + 1, remaining))
+                    if not raw:
+                        break
+                    remaining -= len(raw)
+                    if raw.endswith(b"\n"):
+                        digest.update(raw)
+                        end_offset += len(raw)
+                        decoded, _ = decode_jsonl_line(
+                            raw[:-1],
+                            pending_agy_calls=pending_agy_calls,
+                            path=path,
+                        )
+                        work_tokens += sum(
+                            estimate_event_work_tokens(ev)
+                            for ev in decoded
+                            if ev.kind != "control"
+                        )
+                        if trace_evs := filter_session_events(decoded, "trace"):
+                            tail.append((len(raw), trace_evs))
+                            tail_bytes += len(raw)
+                            tail_events += len(trace_evs)
+                            while len(tail) > 1 and (
+                                tail_events > max_items
+                                or tail_bytes > DEFAULT_TAIL_MAX_BYTES
+                            ):
+                                old_bytes, old_evs = tail.popleft()
+                                tail_bytes -= old_bytes
+                                tail_events -= len(old_evs)
+                        if (
+                            max_work_tokens is not None
+                            and work_tokens >= max_work_tokens
+                        ):
+                            stopped_early = True
+                            break
+                    elif remaining == 0:
+                        has_pending = True
+                        break
+                    else:
+                        pending_digest = digest.copy()
+                        pending_digest.update(raw)
+                        oversized_len = len(raw)
+                        completed = False
+                        while remaining > 0:
+                            part = fh.readline(min(_CHUNK_BYTES, remaining))
+                            if not part:
+                                break
+                            remaining -= len(part)
+                            pending_digest.update(part)
+                            oversized_len += len(part)
+                            if part.endswith(b"\n"):
+                                digest = pending_digest
+                                end_offset += oversized_len
+                                pending_agy_calls.clear()
+                                completed = True
+                                break
+                        if not completed:
+                            has_pending = True
+                            break
+
+                current_size = os.fstat(fd).st_size
+        except SessionViewError:
+            raise
+        except OSError as exc:
+            raise SessionViewError(f"cannot read transcript {path}: {exc}") from exc
+
+        has_more = (
+            end_offset < current_size
+            if stopped_early
+            else (not has_pending and current_size > snapshot_size)
+        )
+        end_cursor = (
+            FileSessionCursor(byte_offset=end_offset, prefix_sha256=digest.hexdigest())
+            if end_offset > 0
+            else FileSessionCursor()
+        )
+        events = tuple(ev for _, evs in tail for ev in evs)[-max_items:]
+        return SessionStreamTail(
+            target=self,
+            events=events,
+            end_cursor=end_cursor,
+            work_tokens=work_tokens,
+            has_pending=has_pending,
+            has_more=has_more,
+            continued=continued,
+            updated_at=updated_at,
         )
 
     def to_dict(self) -> dict[str, Any]:

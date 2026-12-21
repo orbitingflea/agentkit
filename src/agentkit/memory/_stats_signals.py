@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import parse_iso_epoch
 from agentkit.memory import ValidationError
 from agentkit.memory._ids import item_id_created_epoch, item_sort_key, pool_for_item_id
 from agentkit.memory._locks import read_regular_bytes
@@ -21,7 +22,6 @@ from agentkit.memory._session_state import (
     _session_path,
 )
 from agentkit.memory._source import parse_source_ref
-from agentkit.memory._yaml import parse_iso_epoch
 
 COMPACTOR_LOG_FILENAME = "compactor.jsonl"
 

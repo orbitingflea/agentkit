@@ -14,6 +14,7 @@ from agentkit.agent._view_types import (
     SessionEventKind,
     SessionView,
     SessionViewKind,
+    check_positive_int,
 )
 
 _BULKY_ARG_MAX_CHARS = 200
@@ -63,12 +64,6 @@ _BULKY_FILE_ARG_KEYS = frozenset(
         "replacementchunks",
     }
 )
-
-
-def _check_positive_int(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ConfigError(f"{label} must be a positive int: {value!r}")
-    return value
 
 
 def _format_arg_value(key: str | None, value: Any, *, is_file_tool: bool) -> str:
@@ -267,10 +262,10 @@ def render_session_view(
     if max_chars is not None and max_chars <= 0:
         return ""
     if user_max_chars is not None:
-        _check_positive_int(user_max_chars, "user_max_chars")
+        check_positive_int(user_max_chars, "user_max_chars")
     if assistant_max_chars is not None:
-        _check_positive_int(assistant_max_chars, "assistant_max_chars")
-    _check_positive_int(error_max_chars, "error_max_chars")
+        check_positive_int(assistant_max_chars, "assistant_max_chars")
+    check_positive_int(error_max_chars, "error_max_chars")
 
     effective_view: SessionViewKind | None = (
         view

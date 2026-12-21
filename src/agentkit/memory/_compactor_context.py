@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent import parse_iso_epoch
 from agentkit.memory import HostConfig, Item, Pool, ValidationError
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
 from agentkit.memory._compactor_scheduler import CompactorState
@@ -35,7 +36,7 @@ from agentkit.memory._stats_signals import (
     was_item_delivered_to_session,
 )
 from agentkit.memory._store import load_pool_items, verify_v3_store
-from agentkit.memory._yaml import parse_iso_epoch, utc_now_rfc3339
+from agentkit.memory._yaml import utc_now_rfc3339
 
 
 @dataclass(slots=True)

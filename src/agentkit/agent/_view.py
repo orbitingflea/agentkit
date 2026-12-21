@@ -35,6 +35,7 @@ from agentkit.agent._view_types import (
     SessionSourceKind,
     SessionView,
     SessionViewKind,
+    check_positive_int,
     parse_session_event_kind,
     validate_session_view_kind,
 )
@@ -42,12 +43,6 @@ from agentkit.agent._view_types import (
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
 
 __all__ = ["DEFAULT_T3_TIMEOUT_SECONDS", "read_session_view", "render_session_view"]
-
-
-def _check_positive_int(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ConfigError(f"{label} must be a positive int: {value!r}")
-    return value
 
 
 def _check_clean_str(value: object, label: str) -> str:
@@ -182,6 +177,8 @@ def _run_t3_show_json(
                 f"after_position must be an int >= -1: {after_position!r}"
             )
         cmd.extend(["--after-position", str(after_position)])
+        if limit is not None:
+            cmd.extend(["--limit", str(check_positive_int(limit, "limit"))])
     elif limit is not None:
         cmd.extend(["--messages", str(limit)])
     elif all_items:
@@ -225,6 +222,9 @@ def _run_t3_show_json(
         raise SessionViewError(f"t3 response missing 'items' list for view {view!r}")
     if not isinstance(payload["items"], list):
         raise SessionViewError("t3 response 'items' field is not a list")
+    has_more = payload.get("hasMore")
+    if has_more is not None and not isinstance(has_more, bool):
+        raise SessionViewError("t3 response 'hasMore' field is not a boolean")
     thread = payload.get("thread")
     if isinstance(thread, Mapping):
         returned = thread.get("threadId")
@@ -490,10 +490,10 @@ def read_session_view(
     if (path is None) == (thread_id is None):
         raise ConfigError("pass exactly one of path or thread_id")
     if limit is not None:
-        _check_positive_int(limit, "limit")
-    _check_positive_int(start_line, "start_line")
+        check_positive_int(limit, "limit")
+    check_positive_int(start_line, "start_line")
     if end_line is not None:
-        _check_positive_int(end_line, "end_line")
+        check_positive_int(end_line, "end_line")
         if end_line < start_line:
             raise ConfigError("end_line must be >= start_line")
 

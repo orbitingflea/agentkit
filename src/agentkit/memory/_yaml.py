@@ -128,22 +128,6 @@ def utc_now_rfc3339() -> str:
     )
 
 
-def parse_iso_epoch(raw: object) -> float | None:
-    """Parse an ISO-8601/RFC-3339 timestamp string into UTC epoch seconds, or None."""
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    text = raw.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.UTC)
-    return dt.timestamp()
-
-
 def split_frontmatter(raw: str) -> tuple[str, str]:
     """Split a Markdown file into YAML frontmatter text and remaining body text."""
     normalized = raw.replace("\r\n", "\n")
