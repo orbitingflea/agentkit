@@ -153,8 +153,10 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     )
     wave0_reqs = requests(ctx_w0)
     assert [r.key for r in wave0_reqs] == ["root", "global"]
-    assert "prefer broad recall" in (wave0_reqs[0].system_prompt or "")
-    assert "Because this channel is scanned on EVERY turn" in (
+    assert "3=required rule/blocker, 2=directly relevant" in (
+        wave0_reqs[0].system_prompt or ""
+    )
+    assert "Do not pick general background or loosely related items." in (
         wave0_reqs[1].system_prompt or ""
     )
 
@@ -175,12 +177,10 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     more = handle(ctx_w0, wave0_res)
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     assert [r.key for r in more.requests] == ["channel:backend", "channel:frontend"]
-    assert "Prefer broad recall over missing a rule." in (
+    assert "Do not pick general background or loosely related items." in (
         more.requests[0].system_prompt or ""
     )
-    assert "Because this channel is scanned on EVERY turn" not in (
-        more.requests[0].system_prompt or ""
-    )
+    assert "Prefer broad recall" not in (more.requests[0].system_prompt or "")
     assert _load_session_state(_session_path(state, "sess-2w")).round == 0
 
     ctx_w1 = ctx_w0._replace(final_round=True)

@@ -258,7 +258,6 @@ def build_wave0_specs(
                 items,
                 turn_context,
                 key_prefix=prefix,
-                scan=ch.scan,
                 max_input_tokens=max_input_tokens,
             )
         )
@@ -285,7 +284,6 @@ def build_wave1_specs(
                 items,
                 turn_context,
                 key_prefix=f"channel:{slug}",
-                scan=ch.scan,
                 max_input_tokens=max_input_tokens,
             )
         )
