@@ -121,7 +121,7 @@ pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
     let conf: toml::Table = toml::from_str(&cfg_text).map_err(|err| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("invalid {}: {err}", cfg_path.display()),
+            format!("invalid {}: {}", cfg_path.display(), err.message()),
         )
     })?;
 
@@ -164,7 +164,7 @@ pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
     let base = state_home.join(io::hex_encode(sid.as_bytes()));
 
     let mut to_spawn: Vec<PathBuf> = Vec::new();
-    let mut enqueue_err: Option<std::io::Error> = None;
+    let mut hook_err: Option<std::io::Error> = None;
     for (h_name, h_val) in helpers {
         if !bound.contains(h_name.as_str()) {
             continue;
@@ -176,11 +176,20 @@ pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
         let now = now_epoch_secs();
         let st = load_state(&root, now);
         let q = root.join("queue");
-        if due(h_cfg, ev_map, &st, transcript_sz, now) {
-            if let Err(err) = enqueue_bytes(&q, raw.as_bytes()) {
-                if enqueue_err.is_none() {
-                    enqueue_err = Some(err);
+        match due(h_cfg, ev_map, &st, transcript_sz, now) {
+            Ok(true) => {
+                if let Err(err) = enqueue_bytes(&q, raw.as_bytes()) {
+                    if hook_err.is_none() {
+                        hook_err = Some(err);
+                    }
                 }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                if hook_err.is_none() {
+                    hook_err = Some(err);
+                }
+                continue;
             }
         }
         if h_cfg.contains_key("work_tokens") {
@@ -192,7 +201,7 @@ pub fn run_hook_stdin(raw: &str) -> std::io::Result<()> {
     }
     let extra_env = forward_env_names(&conf);
     spawn_workers_with_env(&to_spawn, &extra_env);
-    match enqueue_err {
+    match hook_err {
         Some(err) => Err(err),
         None => Ok(()),
     }

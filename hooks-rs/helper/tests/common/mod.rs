@@ -43,12 +43,12 @@ pub fn wait_for_file<F: Fn(&str) -> bool>(path: &Path, pred: F) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-pub fn run_hook(
+pub fn run_hook_output(
     xdg_cfg: &Path,
     xdg_state: &Path,
     stdin_text: &str,
     extra_env: &[(&str, &str)],
-) -> i32 {
+) -> (i32, String) {
     let mut cmd = Command::new(bin_path());
     if let Some(home) = xdg_cfg.parent() {
         cmd.env("HOME", home);
@@ -68,5 +68,17 @@ pub fn run_hook(
     let _ = child.stdin.take().unwrap().write_all(stdin_text.as_bytes());
     let out = child.wait_with_output().unwrap();
     assert!(out.stdout.is_empty(), "hook must print nothing");
-    out.status.code().unwrap_or(-1)
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+pub fn run_hook(
+    xdg_cfg: &Path,
+    xdg_state: &Path,
+    stdin_text: &str,
+    extra_env: &[(&str, &str)],
+) -> i32 {
+    run_hook_output(xdg_cfg, xdg_state, stdin_text, extra_env).0
 }

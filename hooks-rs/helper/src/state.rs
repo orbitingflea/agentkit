@@ -196,29 +196,31 @@ pub fn load_state(root: &Path, now: f64) -> HelperState {
     }
 }
 
-fn toml_as_f64(val: Option<&toml::Value>) -> f64 {
+fn toml_as_f64(val: Option<&toml::Value>) -> Option<f64> {
     match val {
-        Some(toml::Value::Integer(i)) => *i as f64,
-        Some(toml::Value::Float(f)) => *f,
-        Some(toml::Value::Boolean(true)) => 1.0,
-        _ => 0.0,
+        None => Some(0.0),
+        Some(toml::Value::Integer(i)) => Some(*i as f64),
+        Some(toml::Value::Float(f)) => Some(*f),
+        Some(toml::Value::Boolean(true)) => Some(1.0),
+        Some(toml::Value::Boolean(false)) => Some(0.0),
+        Some(_) => None,
     }
 }
 
-fn growth_satisfied(growth: i128, min_growth: Option<&toml::Value>) -> bool {
+fn growth_satisfied(growth: i128, min_growth: Option<&toml::Value>) -> Option<bool> {
     match min_growth {
-        None => true,
-        Some(toml::Value::Boolean(true)) => growth >= 1,
-        Some(toml::Value::Boolean(false)) => true,
-        Some(toml::Value::Integer(i)) => *i <= 0 || growth >= i128::from(*i),
+        None => Some(true),
+        Some(toml::Value::Boolean(true)) => Some(growth >= 1),
+        Some(toml::Value::Boolean(false)) => Some(true),
+        Some(toml::Value::Integer(i)) => Some(*i <= 0 || growth >= i128::from(*i)),
         Some(toml::Value::Float(f)) => {
             if f.is_nan() {
-                false
+                Some(false)
             } else {
-                *f <= 0.0 || (growth as f64) >= *f
+                Some(*f <= 0.0 || (growth as f64) >= *f)
             }
         }
-        _ => true,
+        Some(_) => None,
     }
 }
 
@@ -228,26 +230,26 @@ pub fn due(
     state: &HelperState,
     transcript_size: u64,
     now: f64,
-) -> bool {
+) -> std::io::Result<bool> {
     let Some(launch) = ev.get("launch").and_then(Value::as_str) else {
-        return false;
+        return Ok(false);
     };
     let launches_ok = helper_cfg
         .get("launches")
         .and_then(toml::Value::as_array)
         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(launch)));
     if !launches_ok {
-        return false;
+        return Ok(false);
     }
 
     let Some(ev_name) = ev.get("event").and_then(Value::as_str) else {
-        return false;
+        return Ok(false);
     };
     let elapsed = now - state.ran_at;
     let growth = i128::from(transcript_size) - state.size_bytes;
 
     let Some(when_arr) = helper_cfg.get("when").and_then(toml::Value::as_array) else {
-        return false;
+        return Ok(false);
     };
     for rule_val in when_arr {
         let Some(rule) = rule_val.as_table() else {
@@ -260,12 +262,23 @@ pub fn due(
         if !event_matches {
             continue;
         }
-        let every_s = toml_as_f64(rule.get("every_s"));
-        if elapsed >= every_s && growth_satisfied(growth, rule.get("growth_bytes")) {
-            return true;
+        let every_s = toml_as_f64(rule.get("every_s")).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid every_s in helper when rule",
+            )
+        })?;
+        let growth_ok = growth_satisfied(growth, rule.get("growth_bytes")).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid growth_bytes in helper when rule",
+            )
+        })?;
+        if elapsed >= every_s && growth_ok {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -299,5 +312,28 @@ mod tests {
         assert_eq!(clamp_deadline_ts(Some(&json!(-1.0)), now, RETRY_S), 0.0);
         assert_eq!(clamp_deadline_ts(Some(&json!(false)), now, RETRY_S), 0.0);
         assert_eq!(clamp_deadline_ts(None, now, RETRY_S), 0.0);
+    }
+
+    #[test]
+    fn due_rejects_non_numeric_cadence_limits() {
+        let st = HelperState {
+            ran_at: 100.0,
+            size_bytes: 0,
+            retry_at: 0.0,
+        };
+        let ev = json!({"event": "Stop", "launch": "t3-thread"})
+            .as_object()
+            .unwrap()
+            .clone();
+        for bad in [
+            r#"launches = ["t3-thread"]
+when = [{ events = ["Stop"], every_s = "300" }]"#,
+            r#"launches = ["t3-thread"]
+when = [{ events = ["Stop"], growth_bytes = "400000" }]"#,
+        ] {
+            let cfg: toml::Table = toml::from_str(bad).unwrap();
+            let err = due(&cfg, &ev, &st, 1000, 200.0).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
     }
 }

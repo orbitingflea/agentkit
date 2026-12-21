@@ -4,7 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::time::Duration;
 
-use common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
+use common::{
+    hex_encode, make_temp_dir, run_hook, run_hook_output, wait_for_file, write_exec_script,
+};
 
 #[test]
 fn idle_zero_io_due_queueing_lock_check_and_fallback_spawn() {
@@ -496,10 +498,36 @@ helper = "two"
 
     fs::write(
         xdg_cfg.join("agentkit-helper/config.toml"),
-        "[plugin.p]\nhelper = \"two\"\nid = 9223372036854775808\n",
+        "[helper.bad]\nlaunches = [\"t3-thread\"]\nwhen = [{ events = [\"Stop\"], every_s = \"300\" }]\n\n[plugin.p]\nentry = \"custom.plugin\"\nhelper = \"bad\"\n",
     )
     .unwrap();
-    assert_ne!(run_hook(&xdg_cfg, &xdg_state, ev, &[]), 0);
+    let ev_bad = r#"{"event":"Stop","launch":"t3-thread","session_id":"s-bad-rule"}"#;
+    let (code, stderr) = run_hook_output(&xdg_cfg, &xdg_state, ev_bad, &[]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("every_s"));
+    assert!(!xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("s-bad-rule"))
+        .exists());
+
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        "[plugin.p]\nhelper = \"two\"\nid = 9223372036854775808\nsecret = \"SECRET_SHOULD_NOT_LEAK\"\n",
+    )
+    .unwrap();
+    let (code, stderr) = run_hook_output(&xdg_cfg, &xdg_state, ev, &[]);
+    assert_ne!(code, 0);
+    assert!(!stderr.contains("9223372036854775808"));
+    assert!(!stderr.contains("SECRET_SHOULD_NOT_LEAK"));
+
+    fs::write(
+        xdg_cfg.join("agentkit-helper/config.toml"),
+        "token = \"SECRET_INLINE_TOKEN\" bad\n",
+    )
+    .unwrap();
+    let (code, stderr) = run_hook_output(&xdg_cfg, &xdg_state, ev, &[]);
+    assert_ne!(code, 0);
+    assert!(!stderr.contains("SECRET_INLINE_TOKEN"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

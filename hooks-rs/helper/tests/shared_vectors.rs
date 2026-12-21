@@ -166,7 +166,7 @@ fn due_matches_shared_parity_vectors() {
             .expect("transcript_size u64");
         let expected = vec["expected"].as_bool().expect("expected bool");
 
-        let actual = due(&helper_cfg, event, &state, transcript_size, now);
+        let actual = due(&helper_cfg, event, &state, transcript_size, now).unwrap();
         assert_eq!(actual, expected, "due parity vector `{id}`");
     }
 }

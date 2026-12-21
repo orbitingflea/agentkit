@@ -61,9 +61,9 @@ when = [{ events = ["PostTool"], growth_bytes = 500.5, every_s = 10 }]
         .as_object()
         .unwrap()
         .clone();
-    assert!(!due(&helper_cfg, &ev, &st2, 100, 200.0));
-    assert!(!due(&helper_cfg, &ev, &st2, 2500, 200.0));
-    assert!(due(&helper_cfg, &ev, &st2, 2501, 200.0));
+    assert!(!due(&helper_cfg, &ev, &st2, 100, 200.0).unwrap());
+    assert!(!due(&helper_cfg, &ev, &st2, 2500, 200.0).unwrap());
+    assert!(due(&helper_cfg, &ev, &st2, 2501, 200.0).unwrap());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -128,9 +128,9 @@ when = [{ events = ["PostTool"], growth_bytes = true, every_s = 0 }]
 "#,
     )
     .unwrap();
-    assert!(!due(&cfg_growth_true, &ev, &st, 499, 200.0));
-    assert!(!due(&cfg_growth_true, &ev, &st, 500, 200.0));
-    assert!(due(&cfg_growth_true, &ev, &st, 501, 200.0));
+    assert!(!due(&cfg_growth_true, &ev, &st, 499, 200.0).unwrap());
+    assert!(!due(&cfg_growth_true, &ev, &st, 500, 200.0).unwrap());
+    assert!(due(&cfg_growth_true, &ev, &st, 501, 200.0).unwrap());
 
     let cfg_growth_false: toml::Table = toml::from_str(
         r#"
@@ -139,8 +139,8 @@ when = [{ events = ["PostTool"], growth_bytes = false, every_s = 0 }]
 "#,
     )
     .unwrap();
-    assert!(due(&cfg_growth_false, &ev, &st, 400, 200.0));
-    assert!(due(&cfg_growth_false, &ev, &st, 500, 200.0));
+    assert!(due(&cfg_growth_false, &ev, &st, 400, 200.0).unwrap());
+    assert!(due(&cfg_growth_false, &ev, &st, 500, 200.0).unwrap());
 
     let cfg_every_true: toml::Table = toml::from_str(
         r#"
@@ -149,8 +149,8 @@ when = [{ events = ["PostTool"], every_s = true }]
 "#,
     )
     .unwrap();
-    assert!(!due(&cfg_every_true, &ev, &st, 500, 100.5));
-    assert!(due(&cfg_every_true, &ev, &st, 500, 101.0));
+    assert!(!due(&cfg_every_true, &ev, &st, 500, 100.5).unwrap());
+    assert!(due(&cfg_every_true, &ev, &st, 500, 101.0).unwrap());
 }
 
 #[test]
@@ -183,12 +183,12 @@ when = [{ events = ["PostTool"], every_s = 30 }]
     let st_1000 = load_state(&tmp, 1000.0);
     assert_eq!(st_1000.ran_at, 0.0);
     assert_eq!(st_1000.retry_at, 1030.0);
-    assert!(due(&cfg, &ev, &st_1000, 200, 1000.0));
+    assert!(due(&cfg, &ev, &st_1000, 200, 1000.0).unwrap());
 
     let st_1030 = load_state(&tmp, 1030.0);
     assert_eq!(st_1030.ran_at, 0.0);
     assert_eq!(st_1030.retry_at, 1030.0);
-    assert!(due(&cfg, &ev, &st_1030, 200, 1030.0));
+    assert!(due(&cfg, &ev, &st_1030, 200, 1030.0).unwrap());
 
     // Normal persisted ran_at <= now preserves every_s cadence across disk reloads (#199).
     fs::write(
@@ -198,10 +198,10 @@ when = [{ events = ["PostTool"], every_s = 30 }]
     .unwrap();
     let st_now = load_state(&tmp, 1000.0);
     assert_eq!(st_now.ran_at, 1000.0);
-    assert!(!due(&cfg, &ev, &st_now, 200, 1000.0));
+    assert!(!due(&cfg, &ev, &st_now, 200, 1000.0).unwrap());
     let st_later = load_state(&tmp, 1030.0);
     assert_eq!(st_later.ran_at, 1000.0);
-    assert!(due(&cfg, &ev, &st_later, 200, 1030.0));
+    assert!(due(&cfg, &ev, &st_later, 200, 1030.0).unwrap());
 
     let _ = fs::remove_dir_all(&tmp);
 }
