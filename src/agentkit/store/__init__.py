@@ -14,15 +14,23 @@ from agentkit.store._tokens import (
     write_client_config,
 )
 from agentkit.store._types import (
+    AliasConflictError,
     Artifact,
+    ArtifactNotFoundError,
+    ArtifactOwnershipError,
     ClientConfig,
     StoreError,
     StoreHttpError,
+    StoreValidationError,
     SyncResult,
+    validate_alias,
 )
 
 __all__ = [
+    "AliasConflictError",
     "Artifact",
+    "ArtifactNotFoundError",
+    "ArtifactOwnershipError",
     "ClientConfig",
     "LocalStore",
     "RcloneArchive",
@@ -31,6 +39,7 @@ __all__ = [
     "StoreError",
     "StoreHttpError",
     "StoreServer",
+    "StoreValidationError",
     "SyncResult",
     "authenticate",
     "default_client_config_path",
@@ -40,5 +49,6 @@ __all__ = [
     "resolve_client_config",
     "revoke_token",
     "serve",
+    "validate_alias",
     "write_client_config",
 ]

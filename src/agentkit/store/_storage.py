@@ -6,17 +6,28 @@ import contextlib
 import fcntl
 import hashlib
 import os
+import secrets
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
 from agentkit.store._archive import RcloneArchive
-from agentkit.store._types import Artifact, StoreError, SyncResult
+from agentkit.store._types import (
+    AliasConflictError,
+    Artifact,
+    ArtifactNotFoundError,
+    ArtifactOwnershipError,
+    StoreError,
+    StoreValidationError,
+    SyncResult,
+    normalize_aliases,
+    validate_alias,
+)
 
 _CHUNK_SIZE = 64 * 1024
 
@@ -28,7 +39,13 @@ CREATE TABLE IF NOT EXISTS artifacts (
     sha256 TEXT NOT NULL,
     content_type TEXT NOT NULL,
     created_at TEXT NOT NULL
-)
+);
+CREATE TABLE IF NOT EXISTS artifact_aliases (
+    alias TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_aliases_artifact_id
+    ON artifact_aliases(artifact_id);
 """
 
 
@@ -74,13 +91,13 @@ class LocalStore:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(_SCHEMA)
-            conn.commit()
+            conn.executescript(_SCHEMA)
 
     @contextlib.contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         try:
+            conn.execute("PRAGMA foreign_keys = ON")
             yield conn
         finally:
             conn.close()
@@ -89,16 +106,26 @@ class LocalStore:
         """Return the on-disk content-addressed path for sha256."""
         return self.blobs_dir / sha256[:2] / sha256
 
-    def get_artifact(self, artifact_id: str) -> Artifact | None:
-        """Fetch artifact metadata by ID, or return None if absent."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT artifact_id, owner, size, sha256, content_type, created_at "
-                "FROM artifacts WHERE artifact_id = ?",
-                (artifact_id,),
-            ).fetchone()
+    def _fetch_artifact(
+        self,
+        conn: sqlite3.Connection,
+        artifact_id: str,
+    ) -> Artifact | None:
+        row = conn.execute(
+            "SELECT artifact_id, owner, size, sha256, content_type, created_at "
+            "FROM artifacts WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchone()
         if row is None:
             return None
+        aliases = tuple(
+            alias_row[0]
+            for alias_row in conn.execute(
+                "SELECT alias FROM artifact_aliases "
+                "WHERE artifact_id = ? ORDER BY alias",
+                (artifact_id,),
+            ).fetchall()
+        )
         return Artifact(
             artifact_id=row[0],
             owner=row[1],
@@ -106,7 +133,88 @@ class LocalStore:
             sha256=row[3],
             content_type=row[4],
             created_at=row[5],
+            aliases=aliases,
         )
+
+    def _insert_aliases(
+        self,
+        conn: sqlite3.Connection,
+        artifact_id: str,
+        aliases: tuple[str, ...],
+    ) -> None:
+        if not aliases:
+            return
+        conn.executemany(
+            "INSERT OR IGNORE INTO artifact_aliases (alias, artifact_id) VALUES (?, ?)",
+            [(alias, artifact_id) for alias in aliases],
+        )
+
+    def _require_owned_artifact(
+        self,
+        conn: sqlite3.Connection,
+        artifact_id: str,
+        owner: str,
+    ) -> str:
+        row = conn.execute(
+            "SELECT owner, sha256 FROM artifacts WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchone()
+        if row is None:
+            raise ArtifactNotFoundError("artifact not found")
+        if row[0] != owner:
+            raise ArtifactOwnershipError("artifact belongs to another owner")
+        return row[1]
+
+    def _lookup_owned_aliases(
+        self,
+        conn: sqlite3.Connection,
+        owner: str,
+        aliases: tuple[str, ...],
+    ) -> dict[str, str]:
+        if not aliases:
+            return {}
+        placeholders = ", ".join("?" for _ in aliases)
+        matches = conn.execute(
+            "SELECT a.alias, a.artifact_id, t.owner, t.sha256 "
+            "FROM artifact_aliases AS a "
+            "JOIN artifacts AS t ON t.artifact_id = a.artifact_id "
+            f"WHERE a.alias IN ({placeholders})",
+            aliases,
+        ).fetchall()
+        for alias, _matched_id, matched_owner, _matched_sha in matches:
+            if matched_owner != owner:
+                raise ArtifactOwnershipError(
+                    f"alias {alias!r} belongs to another owner"
+                )
+        return {row[1]: row[3] for row in matches}
+
+    def _check_aliases_for_artifact(
+        self,
+        conn: sqlite3.Connection,
+        owner: str,
+        artifact_id: str,
+        aliases: tuple[str, ...],
+    ) -> None:
+        matched = self._lookup_owned_aliases(conn, owner, aliases)
+        if any(mid != artifact_id for mid in matched):
+            raise AliasConflictError("alias is already bound to a different artifact")
+
+    def get_artifact(self, artifact_id: str) -> Artifact | None:
+        """Fetch artifact metadata by ID, or return None if absent."""
+        with self._connect() as conn:
+            return self._fetch_artifact(conn, artifact_id)
+
+    def get_artifact_by_alias(self, alias: str) -> Artifact | None:
+        """Resolve an external alias to its artifact metadata, or return None if absent."""
+        canonical = validate_alias(alias)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT artifact_id FROM artifact_aliases WHERE alias = ?",
+                (canonical,),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._fetch_artifact(conn, row[0])
 
     @contextlib.contextmanager
     def _file_lock(self, name: str) -> Generator[None]:
@@ -118,10 +226,12 @@ class LocalStore:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
-        """Fetch metadata and open the matching blob handle, fetching from cold storage if needed."""
+    def _open_resolved(
+        self,
+        lookup: Callable[[], Artifact | None],
+    ) -> tuple[Artifact, BinaryIO] | None:
         with self._file_lock(".store.lock"):
-            artifact = self.get_artifact(artifact_id)
+            artifact = lookup()
             if artifact is None:
                 return None
             try:
@@ -130,6 +240,17 @@ class LocalStore:
                 if self.cold_archive is None:
                     raise
         return artifact, self._fetch_cold_blob(artifact.sha256)
+
+    def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
+        """Fetch metadata and open the matching blob handle, fetching from cold storage if needed."""
+        return self._open_resolved(lambda: self.get_artifact(artifact_id))
+
+    def open_artifact_by_alias(
+        self,
+        alias: str,
+    ) -> tuple[Artifact, BinaryIO] | None:
+        """Resolve alias and open the matching blob handle, fetching from cold storage if needed."""
+        return self._open_resolved(lambda: self.get_artifact_by_alias(alias))
 
     @contextlib.contextmanager
     def _download_cold_blob(
@@ -320,46 +441,46 @@ class LocalStore:
         finally:
             tmp_path.unlink(missing_ok=True)
 
-    def put_artifact(
+    def _commit_artifact(
         self,
-        artifact_id: str,
         owner: str,
         content_type: str,
         staged: StagedBlob,
+        aliases: Sequence[str],
+        resolve: Callable[
+            [sqlite3.Connection, tuple[str, ...]], tuple[str, str | None]
+        ],
     ) -> Artifact:
-        """Store staged by content hash, commit the catalog row, and prune unreferenced blobs."""
+        norm_aliases = normalize_aliases(aliases)
         dest = self.blob_path(staged.sha256)
         now = _utc_now()
         with self._file_lock(".store.lock"):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            created_blob = not dest.exists()
-            if created_blob:
-                os.replace(staged.path, dest)
-            try:
-                with self._connect() as conn:
-                    prev = conn.execute(
-                        "SELECT sha256 FROM artifacts WHERE artifact_id = ?",
-                        (artifact_id,),
-                    ).fetchone()
-                    old_sha256 = prev[0] if prev is not None else None
-                    row = conn.execute(
+            with self._connect() as conn:
+                target_id, old_sha256 = resolve(conn, norm_aliases)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                created_blob = not dest.exists()
+                if created_blob:
+                    os.replace(staged.path, dest)
+                try:
+                    conn.execute(
                         "INSERT INTO artifacts "
                         "(artifact_id, owner, size, sha256, content_type, created_at) "
                         "VALUES (?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(artifact_id) DO UPDATE SET "
                         "size = excluded.size, "
                         "sha256 = excluded.sha256, "
-                        "content_type = excluded.content_type "
-                        "RETURNING owner, created_at",
+                        "content_type = excluded.content_type",
                         (
-                            artifact_id,
+                            target_id,
                             owner,
                             staged.size,
                             staged.sha256,
                             content_type,
                             now,
                         ),
-                    ).fetchone()
+                    )
+                    self._insert_aliases(conn, target_id, norm_aliases)
+                    artifact = self._fetch_artifact(conn, target_id)
                     stale = (
                         old_sha256 is not None
                         and old_sha256 != staged.sha256
@@ -370,18 +491,123 @@ class LocalStore:
                         is None
                     )
                     conn.commit()
-            except BaseException:
-                if created_blob:
-                    dest.unlink(missing_ok=True)
-                raise
+                except BaseException:
+                    if created_blob:
+                        dest.unlink(missing_ok=True)
+                    raise
             if stale and old_sha256 is not None:
                 self.blob_path(old_sha256).unlink(missing_ok=True)
-        assert row is not None
-        return Artifact(
-            artifact_id=artifact_id,
-            owner=row[0],
-            size=staged.size,
-            sha256=staged.sha256,
-            content_type=content_type,
-            created_at=row[1],
-        )
+        assert artifact is not None
+        return artifact
+
+    def create_artifact(
+        self,
+        owner: str,
+        content_type: str,
+        staged: StagedBlob,
+        *,
+        aliases: Sequence[str] = (),
+    ) -> Artifact:
+        """Create a new artifact with a fresh random ID and optional external aliases."""
+
+        def _resolve(
+            conn: sqlite3.Connection,
+            norm: tuple[str, ...],
+        ) -> tuple[str, str | None]:
+            if self._lookup_owned_aliases(conn, owner, norm):
+                raise AliasConflictError(
+                    "alias is already bound to a different artifact"
+                )
+            return secrets.token_hex(16), None
+
+        return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
+
+    def replace_artifact(
+        self,
+        artifact_id: str,
+        owner: str,
+        content_type: str,
+        staged: StagedBlob,
+        *,
+        aliases: Sequence[str] = (),
+    ) -> Artifact:
+        """Overwrite an existing artifact owned by owner and optionally bind aliases."""
+
+        def _resolve(
+            conn: sqlite3.Connection,
+            norm: tuple[str, ...],
+        ) -> tuple[str, str | None]:
+            old_sha256 = self._require_owned_artifact(conn, artifact_id, owner)
+            self._check_aliases_for_artifact(conn, owner, artifact_id, norm)
+            return artifact_id, old_sha256
+
+        return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
+
+    def upsert_by_aliases(
+        self,
+        owner: str,
+        content_type: str,
+        staged: StagedBlob,
+        aliases: Sequence[str],
+    ) -> Artifact:
+        """Create a new artifact or overwrite the unique owned artifact matched by aliases."""
+
+        def _resolve(
+            conn: sqlite3.Connection,
+            norm: tuple[str, ...],
+        ) -> tuple[str, str | None]:
+            if not norm:
+                raise StoreValidationError("at least one alias is required")
+            matched = self._lookup_owned_aliases(conn, owner, norm)
+            if len(matched) > 1:
+                raise AliasConflictError("aliases map to multiple artifacts")
+            if len(matched) == 1:
+                return next(iter(matched.items()))
+            return secrets.token_hex(16), None
+
+        return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
+
+    def put_artifact(
+        self,
+        artifact_id: str,
+        owner: str,
+        content_type: str,
+        staged: StagedBlob,
+        *,
+        aliases: Sequence[str] = (),
+    ) -> Artifact:
+        """Store staged under artifact_id, enforcing ownership and alias invariants."""
+
+        def _resolve(
+            conn: sqlite3.Connection,
+            norm: tuple[str, ...],
+        ) -> tuple[str, str | None]:
+            row = conn.execute(
+                "SELECT owner, sha256 FROM artifacts WHERE artifact_id = ?",
+                (artifact_id,),
+            ).fetchone()
+            if row is not None and row[0] != owner:
+                raise ArtifactOwnershipError("artifact belongs to another owner")
+            self._check_aliases_for_artifact(conn, owner, artifact_id, norm)
+            return artifact_id, row[1] if row is not None else None
+
+        return self._commit_artifact(owner, content_type, staged, aliases, _resolve)
+
+    def bind_aliases(
+        self,
+        artifact_id: str,
+        owner: str,
+        aliases: Sequence[str],
+    ) -> Artifact:
+        """Bind additional external aliases to an existing artifact owned by owner."""
+        norm_aliases = normalize_aliases(aliases)
+        if not norm_aliases:
+            raise StoreValidationError("at least one alias is required")
+        with self._file_lock(".store.lock"), self._connect() as conn:
+            self._require_owned_artifact(conn, artifact_id, owner)
+            self._check_aliases_for_artifact(conn, owner, artifact_id, norm_aliases)
+            self._insert_aliases(conn, artifact_id, norm_aliases)
+            artifact = self._fetch_artifact(conn, artifact_id)
+            conn.commit()
+        assert artifact is not None
+        return artifact

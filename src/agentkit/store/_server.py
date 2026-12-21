@@ -2,32 +2,68 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
-import secrets
 import shutil
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import BinaryIO
+from urllib.parse import parse_qs, urlsplit
 
 from agentkit.store._archive import RcloneArchive
-from agentkit.store._storage import LocalStore
+from agentkit.store._storage import LocalStore, StagedBlob
 from agentkit.store._tokens import authenticate
-from agentkit.store._types import Artifact, StoreError, StoreHttpError
+from agentkit.store._types import (
+    AliasConflictError,
+    Artifact,
+    ArtifactNotFoundError,
+    ArtifactOwnershipError,
+    StoreError,
+    StoreHttpError,
+    StoreValidationError,
+    validate_alias,
+)
 
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ARTIFACTS_PREFIX = "/v1/artifacts/"
+_ALIASES_SUFFIX = "/aliases"
 _CHUNK_SIZE = 64 * 1024
+_MAX_ALIAS_BODY_BYTES = 64 * 1024
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+
+_DOMAIN_ERROR_STATUS: tuple[tuple[type[StoreError], int], ...] = (
+    (StoreValidationError, 400),
+    (ArtifactOwnershipError, 403),
+    (ArtifactNotFoundError, 404),
+    (AliasConflictError, 409),
+)
 
 
 def _validate_artifact_id(artifact_id: str) -> str:
     if not _ARTIFACT_ID_RE.fullmatch(artifact_id):
         raise StoreHttpError(400, "invalid artifact id")
     return artifact_id
+
+
+def _parse_alias_query(query: str, *, required: bool = False) -> tuple[str, ...]:
+    params = parse_qs(query, keep_blank_values=True) if query else {}
+    if set(params) - {"alias"}:
+        raise StoreHttpError(400, "unsupported query parameter")
+    raw_aliases = params.get("alias", [])
+    if required and not raw_aliases:
+        raise StoreHttpError(400, "alias query parameter is required")
+    return tuple(validate_alias(raw) for raw in raw_aliases)
+
+
+def _parse_single_alias_query(query: str) -> str:
+    aliases = _parse_alias_query(query, required=True)
+    if len(aliases) != 1:
+        raise StoreHttpError(400, "exactly one alias query parameter is required")
+    return aliases[0]
 
 
 def _validate_content_type(raw: str | None) -> str:
@@ -116,7 +152,8 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
 
         return read_chunk
 
-    def _store_upload(self, artifact_id: str, owner: str) -> Artifact:
+    @contextlib.contextmanager
+    def _stage_request_body(self) -> Generator[tuple[str, StagedBlob]]:
         content_type = _validate_content_type(self.headers.get("Content-Type"))
         content_length = _parse_content_length(
             self.headers.get("Content-Length"),
@@ -125,12 +162,44 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         with self._store_server.store.stage_upload(
             self._body_reader(content_length),
         ) as staged:
-            return self._store_server.store.put_artifact(
-                artifact_id,
-                owner,
-                content_type,
-                staged,
-            )
+            yield content_type, staged
+
+    def _read_json_aliases(self) -> list[str]:
+        limit = _MAX_ALIAS_BODY_BYTES
+        if self._store_server.max_bytes is not None:
+            limit = min(limit, self._store_server.max_bytes)
+        content_length = _parse_content_length(
+            self.headers.get("Content-Length"),
+            limit,
+        )
+        read_chunk = self._body_reader(content_length)
+        chunks: list[bytes] = []
+        while True:
+            chunk = read_chunk(_CHUNK_SIZE)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        try:
+            payload = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise StoreHttpError(400, "invalid JSON request body") from exc
+        if not isinstance(payload, dict):
+            raise StoreHttpError(400, "JSON object body is required")
+        aliases = payload.get("aliases")
+        if not isinstance(aliases, list) or not all(
+            isinstance(item, str) for item in aliases
+        ):
+            raise StoreHttpError(400, "aliases must be a list of strings")
+        return aliases
+
+    def _send_blob(self, artifact: Artifact, handle: BinaryIO) -> None:
+        with handle:
+            size = os.fstat(handle.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", artifact.content_type)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            shutil.copyfileobj(handle, self.wfile, _CHUNK_SIZE)
 
     def _send_json(
         self,
@@ -154,7 +223,13 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
             handler()
         except StoreHttpError as exc:
             self._send_json(exc.status, {"error": exc.message}, close=True)
-        except (OSError, sqlite3.Error, StoreError):
+        except StoreError as exc:
+            for exc_type, status in _DOMAIN_ERROR_STATUS:
+                if isinstance(exc, exc_type):
+                    self._send_json(status, {"error": str(exc)}, close=True)
+                    return
+            self._send_json(500, {"error": "internal server error"}, close=True)
+        except (OSError, sqlite3.Error):
             self._send_json(500, {"error": "internal server error"}, close=True)
 
     def do_GET(self) -> None:
@@ -167,9 +242,26 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         self._dispatch(self._handle_put)
 
     def _handle_get(self) -> None:
-        path = urlsplit(self.path).path
+        parsed = urlsplit(self.path)
+        path = parsed.path
         if path == "/healthz":
             self._send_json(200, {"status": "ok"})
+            return
+        if path == "/v1/aliases":
+            self._authenticate()
+            alias = _parse_single_alias_query(parsed.query)
+            artifact = self._store_server.store.get_artifact_by_alias(alias)
+            if artifact is None:
+                raise StoreHttpError(404, "alias not found")
+            self._send_json(200, artifact.to_dict())
+            return
+        if path == "/v1/aliases/content":
+            self._authenticate()
+            alias = _parse_single_alias_query(parsed.query)
+            opened = self._store_server.store.open_artifact_by_alias(alias)
+            if opened is None:
+                raise StoreHttpError(404, "alias not found")
+            self._send_blob(*opened)
             return
         if not path.startswith(_ARTIFACTS_PREFIX):
             raise StoreHttpError(404, "not found")
@@ -178,34 +270,66 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         opened = self._store_server.store.open_artifact(artifact_id)
         if opened is None:
             raise StoreHttpError(404, "artifact not found")
-        artifact, handle = opened
-        with handle:
-            size = os.fstat(handle.fileno()).st_size
-            self.send_response(200)
-            self.send_header("Content-Type", artifact.content_type)
-            self.send_header("Content-Length", str(size))
-            self.end_headers()
-            shutil.copyfileobj(handle, self.wfile, _CHUNK_SIZE)
+        self._send_blob(*opened)
 
     def _handle_post(self) -> None:
-        if urlsplit(self.path).path != "/v1/artifacts":
-            raise StoreHttpError(404, "not found")
-        owner = self._authenticate()
-        artifact = self._store_upload(secrets.token_hex(16), owner)
-        self._send_json(201, artifact.to_dict())
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/v1/artifacts":
+            owner = self._authenticate()
+            aliases = _parse_alias_query(parsed.query)
+            with self._stage_request_body() as (content_type, staged):
+                artifact = self._store_server.store.create_artifact(
+                    owner,
+                    content_type,
+                    staged,
+                    aliases=aliases,
+                )
+            self._send_json(201, artifact.to_dict())
+            return
+        if path.startswith(_ARTIFACTS_PREFIX) and path.endswith(_ALIASES_SUFFIX):
+            owner = self._authenticate()
+            artifact_id = _validate_artifact_id(
+                path[len(_ARTIFACTS_PREFIX) : -len(_ALIASES_SUFFIX)]
+            )
+            aliases = self._read_json_aliases()
+            artifact = self._store_server.store.bind_aliases(
+                artifact_id,
+                owner,
+                aliases,
+            )
+            self._send_json(200, artifact.to_dict())
+            return
+        raise StoreHttpError(404, "not found")
 
     def _handle_put(self) -> None:
-        path = urlsplit(self.path).path
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/v1/aliases":
+            owner = self._authenticate()
+            aliases = _parse_alias_query(parsed.query, required=True)
+            with self._stage_request_body() as (content_type, staged):
+                artifact = self._store_server.store.upsert_by_aliases(
+                    owner,
+                    content_type,
+                    staged,
+                    aliases,
+                )
+            self._send_json(200, artifact.to_dict())
+            return
         if not path.startswith(_ARTIFACTS_PREFIX):
             raise StoreHttpError(404, "not found")
         owner = self._authenticate()
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
-        existing = self._store_server.store.get_artifact(artifact_id)
-        if existing is None:
-            raise StoreHttpError(404, "artifact not found")
-        if existing.owner != owner:
-            raise StoreHttpError(403, "artifact belongs to another owner")
-        artifact = self._store_upload(artifact_id, owner)
+        aliases = _parse_alias_query(parsed.query)
+        with self._stage_request_body() as (content_type, staged):
+            artifact = self._store_server.store.replace_artifact(
+                artifact_id,
+                owner,
+                content_type,
+                staged,
+                aliases=aliases,
+            )
         self._send_json(200, artifact.to_dict())
 
 

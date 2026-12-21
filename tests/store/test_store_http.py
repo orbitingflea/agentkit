@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from agentkit.store import (
+    ArtifactOwnershipError,
     LocalStore,
     StoreClient,
     StoreError,
@@ -361,10 +362,21 @@ def test_put_artifact_preserves_existing_blob_on_db_failure(
     with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
         created = store.put_artifact(artifact_id, "alice", "text/plain", staged)
 
+    chunks_other = iter([b"hijack content"])
+    with (
+        pytest.raises(ArtifactOwnershipError),
+        store.stage_upload(lambda _n: next(chunks_other, b"")) as staged,
+    ):
+        hijack_sha = staged.sha256
+        store.put_artifact(artifact_id, "bob", "text/plain", staged)
+    assert not store.blob_path(hijack_sha).exists()
+    assert store.blob_path(created.sha256).read_bytes() == b"original content"
+
     chunks_owner = iter([b"updated content"])
     with store.stage_upload(lambda _n: next(chunks_owner, b"")) as staged:
-        updated = store.put_artifact(artifact_id, "bob", "text/plain", staged)
+        updated = store.put_artifact(artifact_id, "alice", "text/plain", staged)
     assert updated.owner == "alice"
+    assert updated.created_at == created.created_at
     assert not store.blob_path(created.sha256).exists()
     assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
 
