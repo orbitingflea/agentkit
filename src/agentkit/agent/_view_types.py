@@ -28,6 +28,20 @@ SESSION_EVENT_KINDS: Final[frozenset[SessionEventKind]] = frozenset(
 SessionSourceKind: TypeAlias = Literal["local", "t3", "archive"]
 
 
+def check_positive_int(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{label} must be a positive int: {value!r}")
+    return value
+
+
+def validate_line_range(start_line: int, end_line: int | None) -> None:
+    check_positive_int(start_line, "start_line")
+    if end_line is not None:
+        check_positive_int(end_line, "end_line")
+        if end_line < start_line:
+            raise ConfigError("end_line must be >= start_line")
+
+
 def validate_session_view_kind(view: object) -> SessionViewKind:
     if view == "messages":
         return "messages"

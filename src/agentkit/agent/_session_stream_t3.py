@@ -25,8 +25,6 @@ from agentkit.agent._session_stream_types import (
 )
 from agentkit.agent._view import (
     DEFAULT_T3_TIMEOUT_SECONDS,
-    _check_positive_int,
-    _parse_t3_item,
     _resolve_t3_base_dir,
     _run_t3_show_json,
     _T3UnavailableError,
@@ -35,7 +33,8 @@ from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_types import SessionEvent
+from agentkit.agent._view_snapshot import parse_t3_item
+from agentkit.agent._view_types import SessionEvent, check_positive_int
 from agentkit.agent._view_work import estimate_event_work_tokens
 
 
@@ -63,7 +62,7 @@ def _show_t3_items(
 
 
 def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
-    event = _parse_t3_item(raw)
+    event = parse_t3_item(raw)
     assert isinstance(raw, Mapping)
     position = _nonneg_int(raw.get("position"), -1)
     if position < 0:
@@ -222,8 +221,8 @@ class T3SessionTarget:
         if cursor is not None and not isinstance(cursor, T3SessionCursor):
             raise ConfigError("t3 session target requires a t3 cursor")
         if work_limit is not None:
-            _check_positive_int(work_limit, "work_limit")
-        _check_positive_int(max_items, "max_items")
+            check_positive_int(work_limit, "work_limit")
+        check_positive_int(max_items, "max_items")
 
         continued = cursor is not None and cursor.position >= 0
         last_finalized_pos = cursor.position if continued else -1

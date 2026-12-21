@@ -76,6 +76,8 @@ EXPECTED_ALL = (
     "auth_file_secrets",
     "build_mounts_map",
     "check_input_limit",
+    "decode_jsonl_session_view",
+    "decode_t3_session_view",
     "decode_transcript_bytes",
     "default_ledger_path",
     "estimate_event_work_tokens",
@@ -462,6 +464,20 @@ def test_public_callable_signatures() -> None:
     assert _sig(agentkit.agent.SecretScrubber.scrub_bytes) == (
         _pos("self"),
         _pos("data"),
+    )
+    assert _sig(agentkit.agent.decode_jsonl_session_view) == (
+        _pos("data"),
+        _kw("view", "trace"),
+        _kw("start_line", 1),
+        _kw("end_line", None),
+        _kw("limit", None),
+        _kw("path", None),
+        _kw("source", "archive"),
+    )
+    assert _sig(agentkit.agent.decode_t3_session_view) == (
+        _pos("data"),
+        _kw("view", "trace"),
+        _kw("limit", None),
     )
     assert _sig(agentkit.agent.decode_transcript_bytes) == (
         _pos("data"),
