@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -69,7 +70,7 @@ class _Scenario:
         ev: dict[str, Any] = {
             "event": "Stop",
             "agent": "claude",
-            "launch": "t3-thread",
+            "launch": "interactive-cli",
             "session_id": session_id,
             **extra,
         }
@@ -125,14 +126,18 @@ class _Scenario:
         if isinstance(talk, dict) and isinstance(talk.get("fingerprint"), str):
             talk["fingerprint"] = self._norm_fp(talk["fingerprint"])
         mark = out.get("mark")
-        if isinstance(mark, dict):
-            if isinstance(mark.get("path"), str):
-                mark["path"] = self._norm_path(mark["path"])
-            if isinstance(mark.get("ino"), int):
-                assert mark["ino"] > 0
-                mark["ino"] = self._inos.get(
-                    mark["ino"], f"<INO:unknown:{len(self._inos)}>"
-                )
+        if isinstance(mark, dict) and "target" in mark:
+            target = mark.pop("target")
+            cursor = mark.pop("cursor")
+            assert target["kind"] == cursor["kind"] == "file"
+            path = Path(target["path"])
+            assert cursor["inode"] == path.stat().st_ino
+            assert cursor["byte_offset"] == mark["size_bytes"]
+            assert (
+                cursor["prefix_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+            )
+            mark["path"] = self._norm_path(str(path))
+            mark["ino"] = self._inos[cursor["inode"]]
         return out
 
     @staticmethod

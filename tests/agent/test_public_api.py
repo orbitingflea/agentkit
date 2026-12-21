@@ -86,6 +86,7 @@ EXPECTED_ALL = (
     "list_calls",
     "parse_session_cursor",
     "parse_session_target",
+    "prepare_hook_batch",
     "prune_transcripts",
     "read_call",
     "read_session_view",

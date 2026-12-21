@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from itertools import chain
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Any, NamedTuple, TypeAlias
 
 from agentkit._source_hash import SourceRef
 from agentkit.agent._errors import ConfigError
@@ -85,24 +85,49 @@ def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     return None, False
 
 
-def resolve_hook_batch_target(
+def _hook_batch_targets(
     events: Sequence[Any],
     *,
     fallback_target: SessionTarget | None = None,
-) -> SessionTarget | None:
-    """Resolve the single authoritative session target from a hook event batch."""
+) -> Iterator[SessionTarget]:
+    """Yield authoritative hook targets in priority order before checking availability."""
     t3_mode = any(_is_t3_launch(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
     if latest_invalid:
-        return None
+        return
     for candidate in chain(
         (latest_target, fallback_target),
         (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
     ):
         if candidate is None or (t3_mode and candidate.kind != "t3"):
             continue
+        yield candidate
+
+
+class HookBatch(NamedTuple):
+    target: SessionTarget | None
+    events: tuple[Mapping[str, Any], ...]
+    requires_trace: bool
+
+
+def prepare_hook_batch(events: tuple[Mapping[str, Any], ...]) -> HookBatch:
+    """Select the session before it is live and leave T3 text to its finalized trace."""
+    target = next(_hook_batch_targets(events), None)
+    if isinstance(target, T3SessionTarget):
+        metadata = tuple(
+            {k: v for k, v in ev.items() if k != "prompt"} for ev in events
+        )
+        return HookBatch(target, metadata, requires_trace=True)
+    return HookBatch(target, events, requires_trace=False)
+
+
+def resolve_hook_batch_target(
+    events: Sequence[Any], *, fallback_target: SessionTarget | None = None
+) -> SessionTarget | None:
+    """Resolve the first usable hook target without probing live T3 threads."""
+    for candidate in _hook_batch_targets(events, fallback_target=fallback_target):
         if candidate.kind == "file" and candidate.check() != "live":
             continue
         return candidate

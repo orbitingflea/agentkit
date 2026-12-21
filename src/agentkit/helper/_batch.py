@@ -31,14 +31,7 @@ from agentkit.helper._root import (
     prepare_partial,
 )
 from agentkit.helper._slots import SlotLease, run_timed_turn
-from agentkit.helper._transcript import (
-    StreamSnapshot,
-    Work,
-    extract_delta_bytes,
-    read_transcript,
-    read_work,
-    transcript_path,
-)
+from agentkit.helper._transcript import StreamSnapshot, Work, read_snapshot
 
 
 def _clear_delivered(state: State) -> None:
@@ -85,7 +78,7 @@ def _drop_talk(state: State) -> None:
     state["mark"]["line"] = 0
     if (pt := state.get("partial_turn")) is not None:
         pt["talk"] = None
-        pt["line"] = 0
+        pt["seen"] = None
 
 
 def _retain_state(
@@ -213,15 +206,11 @@ class Batch:
         if self.transcript is None:
             return None
         try:
-            delta = extract_delta_bytes(
-                self.transcript.source.tail,
-                start_line=seen + 1,
-                tail_start_line=self.transcript.source.tail_start_line,
-                path=self.transcript.source.path,
-            )
+            delta = self.transcript.delta(seen)
         except Exception:
             self.log.exception(
-                "transcript delta extraction failed for %s", self.transcript.source.path
+                "transcript delta extraction failed for %s",
+                self.transcript.source.target.origin,
             )
             delta = ""
         return self.transcript.cursor(seen, delta)
@@ -315,14 +304,9 @@ class Batch:
             if checkpoint is not None:
                 state["handled_tx"] = checkpoint
             if ran_at is not None:
-                turn = PartialTurn(ran_at=ran_at, talk=talk, line=0)
-                if checkpoint is not None and talk is not None:
-                    turn.update(
-                        path=checkpoint["path"],
-                        ino=checkpoint["ino"],
-                        line=checkpoint["lines"],
-                    )
-                state["partial_turn"] = turn
+                state["partial_turn"] = PartialTurn(
+                    ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
+                )
         return self.retain(reason, clear_crashes=clear_crashes, drop_talk=drop_talk)
 
     def finish_idle(
@@ -421,22 +405,17 @@ class Batch:
             mark["size_bytes"] = 0
             mark["line"] = 0
         else:
-            mark.update(
-                path=snap.source.canon_path,
-                ino=snap.source.st_ino,
-                size_bytes=snap.source.size_bytes,
-                committed_line=snap.source.total_lines,
-            )
+            mark.update(**snap.checkpoint())
             if talk is None:
                 mark["line"] = 0
             elif ran_at is not None:
-                mark["line"] = snap.source.total_lines
+                mark["line"] = snap.source.end_seq
             elif pt is not None:
-                mark["line"] = snap.partial_seen(pt)
+                mark["line"] = snap.partial_seen(pt["seen"])
             else:
                 mark["line"] = snap.mark_seen
         return _finish_files(
-            self.root, state, self.files, more=snap is not None and snap.source.more
+            self.root, state, self.files, more=snap is not None and snap.more
         )
 
 
@@ -485,42 +464,46 @@ def admit(
     ws = h.get("workspace")
     if ws not in ("transcript", "empty"):
         return _early_retain(f"invalid or missing workspace {ws!r} for {root.helper}")
-    tp = transcript_path(evs)
-    tx = None
+    from agentkit.agent import SessionViewError, prepare_hook_batch
+
+    target, evs, requires_trace = prepare_hook_batch(evs)
     scheduled = "work_tokens" in h
-    required = ws == "transcript" or scheduled
-    if required and tp is None:
-        return _finish_files(root, state, files)
-    try:
-        if tp and scheduled:
-            work = read_work(tp, mark, h, files[-1].stat().st_mtime, now)
+    required = ws == "transcript" or scheduled or requires_trace
+    snap = None
+    if target is None:
+        if required:
+            return _finish_files(root, state, files)
+    else:
+        try:
+            work = read_snapshot(target, mark, h, files[-1].stat().st_mtime, now)
             if work is Work.WAIT:
                 state["crashes"] = old_crashes
                 root.save(state)
                 return False
             if work is Work.EMPTY:
                 return _finish_files(root, state, files)
-            tx = work
-        elif tp:
-            tx, err = read_transcript(tp)
-            if required and tx is None:
-                return _early_retain(err or f"transcript not ready: {tp}")
-    except (OSError, ValueError) as exc:
-        if required:
-            return _early_retain(f"transcript unreadable: {exc}")
+            snap = work
+        except (OSError, ValueError, SessionViewError) as exc:
+            if required:
+                return _early_retain(f"transcript unreadable: {exc}")
+            log.exception("transcript delta extraction failed for %s", target.origin)
 
-    snap = tx.snapshot(mark) if tx is not None else None
-    if snap is not None and scheduled and not snap.continued:
-        state["talk"] = None
-        clear_partial(state)
-    elif (snap.checkpoint() if snap else None) != state.get("handled_tx"):
-        state.pop("handled_plugins", None)
-        state.pop("handled_tx", None)
+    if (snap.checkpoint() if snap else None) != state.get("handled_tx"):
+        if snap is not None and scheduled and not snap.source.continued:
+            state["talk"] = None
+            clear_partial(state)
+        else:
+            state.pop("handled_plugins", None)
+            state.pop("handled_tx", None)
     hp = state.get("handled_plugins", [])
     base = snap.cursor() if snap else None
 
-    p = tp or root.path
-    cwd = p.parent if _config.allow_read_files(h) else root.state_root / "empty"
+    path = snap.source.file_path if snap else None
+    cwd = (
+        Path(path).parent
+        if path and _config.allow_read_files(h)
+        else root.state_root / "empty"
+    )
     cwd.mkdir(parents=True, exist_ok=True)
     max_in = _agent.resolve_max_input_tokens(dist, h)
     loaded, bound_count, load_failed = _reply.load_plugins(

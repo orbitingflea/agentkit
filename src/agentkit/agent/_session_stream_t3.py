@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -216,6 +216,7 @@ class T3SessionTarget:
         *,
         cursor: SessionCursor | None = None,
         work_limit: int | None = None,
+        context_after: int | None = None,
         max_items: int = DEFAULT_TAIL_MAX_ITEMS,
     ) -> SessionStreamTail:
         if cursor is not None and not isinstance(cursor, T3SessionCursor):
@@ -227,6 +228,8 @@ class T3SessionTarget:
         continued = cursor is not None and cursor.position >= 0
         last_finalized_pos = cursor.position if continued else -1
         page_after = last_finalized_pos
+        if context_after is not None:
+            page_after = min(page_after, context_after - 1)
         events: deque[SessionEvent] = deque(maxlen=max_items)
         work_tokens = 0
         has_pending = False
@@ -255,9 +258,11 @@ class T3SessionTarget:
                 if not finalized:
                     has_pending = True
                     break
+                events.append(replace(ev, line=pos + 1))
+                if pos <= last_finalized_pos:
+                    continue
                 last_finalized_pos = pos
                 work_tokens += estimate_event_work_tokens(ev)
-                events.append(ev)
                 if work_limit is not None and work_tokens >= work_limit:
                     has_more = (idx + 1 < len(ordered)) or page_has_more
                     break
@@ -267,14 +272,15 @@ class T3SessionTarget:
                 raise SessionViewError(
                     "t3 paginated stream reported hasMore with empty items"
                 )
-            page_after = last_finalized_pos
+            page_after = ordered[-1][1]
 
         return SessionStreamTail(
             target=self,
             events=tuple(events),
             end_cursor=T3SessionCursor(position=last_finalized_pos),
             continued=continued,
-            has_pending=has_pending,
+            end_seq=last_finalized_pos + 1,
+            pending="event" if has_pending else None,
             has_more=has_more,
             work_tokens=work_tokens,
             quiet_stamp=(

@@ -25,7 +25,12 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
-    return {"event": "Stop", "launch": "t3-thread", "session_id": "s-delta", **extra}
+    return {
+        "event": "Stop",
+        "launch": "interactive-cli",
+        "session_id": "s-delta",
+        **extra,
+    }
 
 
 def _jsonl_line(obj: dict[str, Any]) -> str:
@@ -284,12 +289,11 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
     assert seen_deltas[-1] == "User: EmptyWS"
     assert calls[-1]["prompt"] == "pre\ufffd\n\nraw \ufffd \ufffd end"
 
-    # I6: extract_delta_bytes exception fails open to delta="".
     def _boom(*_a: Any, **_kw: Any) -> str:
         raise RuntimeError("extractor boom")
 
     with monkeypatch.context() as mp:
-        mp.setattr(_batch, "extract_delta_bytes", _boom)
+        mp.setattr(_batch.StreamSnapshot, "delta", _boom)
         (root / "queue" / "2.json").write_text(
             json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
         )

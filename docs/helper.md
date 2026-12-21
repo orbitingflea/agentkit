@@ -20,4 +20,6 @@ Workers use `systemd-run --user` for an independent service. The detached `setsi
 
 A plugin exports `PLUGIN` with `preamble`, `prompt`, `handle`, `mcp_tools` and optional `requests`. `Ctx` supplies events, transcript position, options, input budget, recent delivery receipts and `final_round`.
 
+Helpers share one bounded trace per batch. For standalone sessions the cursor points into a local transcript. For T3 sessions `cursor.path` is `None` and `cursor.delta` contains finalized thread text. A pending voice message keeps the batch queued. T3 hook events omit `prompt` so plugins receive the transcription once.
+
 Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` or `input_too_large`. Stateless helpers set `stateless = true` and use `agentkit.agent.run` for each turn. `requests(ctx)` can produce keyed requests for up to `max_rounds` rounds with `request_parallelism` concurrent calls. Both limits default to one. `handle(ctx, results)` can return an object with `agentkit_helper_control` set to `more_requests` or `retry_batch`.

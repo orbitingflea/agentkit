@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.agent import _session_stream_t3
 from agentkit.helper import Plugin, _cli
 from agentkit.helper._root import Root
 
@@ -19,14 +20,14 @@ def work(tree: Any, plugin: Any, clock: Any, spawner: Any) -> Any:
     def prompt(ctx: Any) -> str:
         cur = ctx.cursor
         seen.append((cur.committed_line, cur.total_lines, cur.last_seen_line))
-        return "inspect"
+        return "inspect " + cur.delta
 
     mod = plugin.register(Plugin(lambda _: "setup", prompt, lambda *_: ()))
     tree.write_config(f"""
 [helper.light]
 workspace = "transcript"
 launch = {{ model = "m" }}
-launches = ["t3-thread"]
+launches = ["interactive-cli"]
 when = [{{ events = ["PostTool", "Stop"] }}]
 work_tokens = 30000
 idle_s = 600
@@ -179,7 +180,9 @@ def test_rotation_and_event_during_turn(
     assert seen == [(0, 1, 0)]
     clock.advance(600)
     sweep(True)
-    assert seen == [(0, 1, 0), (1, 2, 0)]
+    assert seen == [(0, 1, 0), (1, 2, 1)]
+    assert "tail" in fake_agent.session_turns[-1]["prompt"]
+    assert "a" * 100 not in fake_agent.session_turns[-1]["prompt"]
     assert not tree.queue_files(root)
 
 
@@ -233,3 +236,58 @@ def test_threshold_keeps_late_write_for_idle(
     sweep(True)
     assert seen[-1] == (1, 2, 1)
     assert not tree.queue_files(root)
+
+
+def test_t3_waits_for_voice_and_delivers_only_finalized_text(
+    tree: Any, plugin: Any, fake_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items = [
+        {
+            "position": 0,
+            "itemId": "voice",
+            "kind": "user",
+            "text": "pending",
+            "status": "completed",
+            "finalized": False,
+        }
+    ]
+
+    def show(thread_id: str, **kw: Any) -> dict[str, Any]:
+        assert thread_id == "thread" and kw["view"] == "trace"
+        assert kw["page_limit"] > 0
+        return {"hasMore": False, "items": items[kw["after_position"] + 1 :]}
+
+    monkeypatch.setattr(_session_stream_t3, "_run_t3_show_json", show)
+
+    def prompt(ctx: Any) -> str:
+        assert ctx.cursor is not None
+        return ctx.cursor.delta + ctx.events[0].get("prompt", "")
+
+    mod = plugin.register(Plugin(lambda c: "pre", prompt, lambda *_: ()))
+    conf = tree.conf({"p": mod}, workspace="empty")
+    native = tree.write_transcript("native.jsonl", ["native text"])
+    root = tree.root_for("voice", "light")
+    ev = tree.event(
+        session_id="voice",
+        launch="t3-thread",
+        t3_thread_id="thread",
+        transcript_path=str(native),
+        event="PromptSubmit",
+        prompt="[Voice](t3-context://v1/file/audio)",
+    )
+    tree.enqueue("voice", "light", ev, name="1.json")
+    assert not _cli.batch(root, conf)
+    assert tree.queue_files(root) == ["1.json"]
+    assert not fake_agent.session_turns
+    assert "cursor" not in Root(root).load()["mark"]
+    items[0].update(finalized=True, text="typed and transcribed")
+    fake_agent.add_turn("ok")
+    assert _cli.batch(root, conf)
+    assert not tree.queue_files(root)
+    assert fake_agent.session_turns[0]["prompt"] == "pre\n\nUser: typed and transcribed"
+    items.append(dict(items[0], position=1, itemId="next", text="next message"))
+    tree.enqueue("voice", "light", ev, name="2.json")
+    fake_agent.add_turn("ok")
+    assert _cli.batch(root, conf)
+    assert fake_agent.session_turns[1]["prompt"] == "User: next message"
+    assert tree.read_state(root)["mark"]["cursor"] == {"kind": "t3", "position": 1}

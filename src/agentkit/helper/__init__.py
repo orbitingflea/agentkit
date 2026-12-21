@@ -1,10 +1,15 @@
 """Background helpers for coding-agent sessions with a small plugin contract."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 from agentkit import __version__ as __version__
+
+if TYPE_CHECKING:
+    from agentkit.agent import SessionCursor, SessionTarget
 
 HookEvent = Config = Mapping[str, Any]
 
@@ -14,8 +19,8 @@ class Mark(TypedDict, total=False):
     size_bytes: int
     line: int
     committed_line: int
-    path: str
-    ino: int
+    target: SessionTarget
+    cursor: SessionCursor
 
 
 class Talk(TypedDict):
@@ -27,22 +32,17 @@ class Talk(TypedDict):
     launch: NotRequired[dict[str, Any]]
 
 
-class TranscriptIdentity(TypedDict):
-    path: str
-    ino: int
-
-
-class HandledTx(TranscriptIdentity):
-    lines: int
+class Checkpoint(TypedDict):
+    target: SessionTarget
+    cursor: SessionCursor
+    committed_line: int
     size_bytes: int
 
 
 class PartialTurn(TypedDict):
     ran_at: float
     talk: Talk | None
-    line: int
-    path: NotRequired[str]
-    ino: NotRequired[int]
+    seen: Checkpoint | None
 
 
 class State(TypedDict):
@@ -54,7 +54,7 @@ class State(TypedDict):
     handled_plugins: NotRequired[list[str]]
     partial_tries: NotRequired[int]
     handled_for: NotRequired[list[str]]
-    handled_tx: NotRequired[HandledTx]
+    handled_tx: NotRequired[Checkpoint]
     partial_turn: NotRequired[PartialTurn]
     crashes: dict[str, int]
     first_fail: dict[str, float]
@@ -62,7 +62,7 @@ class State(TypedDict):
 
 
 class Cursor(NamedTuple):
-    path: Path
+    path: Path | None
     total_lines: int
     size_bytes: int
     last_seen_line: int

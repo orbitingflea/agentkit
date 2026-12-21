@@ -30,7 +30,7 @@ from agentkit.helper._root import Root
 def _ev(**extra: Any) -> dict[str, Any]:
     return {
         "event": "Stop",
-        "launch": "t3-thread",
+        "launch": "interactive-cli",
         "session_id": "s-hardening",
         **extra,
     }

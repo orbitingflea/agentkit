@@ -10,11 +10,8 @@ import pytest
 
 from agentkit._stream_limits import (
     DEFAULT_MAX_LINE_BYTES,
-    DEFAULT_TAIL_MAX_BYTES,
-    STREAM_CHUNK_BYTES,
 )
 from agentkit.agent import (
-    DEFAULT_TAIL_MAX_ITEMS,
     ConfigError,
     FileSessionCursor,
     FileSessionTarget,
@@ -24,7 +21,6 @@ from agentkit.agent import (
 )
 from agentkit.agent import _session_stream_file as stream_file
 from agentkit.agent._proc import ProcOutcome
-from agentkit.helper import _transcript as helper_transcript
 
 
 def _jsonl(records: list[dict[str, Any]]) -> str:
@@ -42,13 +38,6 @@ def _t3_item(
         "status": "completed",
         "finalized": finalized,
     }
-
-
-def test_shared_stream_tail_constants_single_source() -> None:
-    assert helper_transcript.CHUNK_BYTES == STREAM_CHUNK_BYTES
-    assert helper_transcript.TAIL_MAX_BYTES == DEFAULT_TAIL_MAX_BYTES
-    assert helper_transcript.TAIL_MAX_LINES == DEFAULT_TAIL_MAX_ITEMS
-    assert helper_transcript.DEFAULT_MAX_LINE_BYTES == DEFAULT_MAX_LINE_BYTES
 
 
 def test_file_read_tail_incremental_pending_reanchor_and_work_limit(
