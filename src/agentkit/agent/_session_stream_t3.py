@@ -44,6 +44,7 @@ def _show_t3_items(
     base_dir: str | None,
     limit: int | None = None,
     after_position: int | None = None,
+    page_limit: int | None = None,
     item_id: str | None = None,
     all_items: bool = False,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
@@ -54,6 +55,7 @@ def _show_t3_items(
         view="trace",
         limit=limit,
         after_position=after_position,
+        page_limit=page_limit,
         item_id=item_id,
         all_items=all_items,
         timeout_seconds=timeout_seconds,
@@ -174,6 +176,7 @@ class T3SessionTarget:
                 self.thread_id,
                 base_dir=self.base_dir,
                 after_position=quiet_stamp[0],
+                page_limit=1,
             )
             return len(items) == 0
         except (ConfigError, SessionViewError):
@@ -204,6 +207,18 @@ class T3SessionTarget:
         if cursor is not None and not isinstance(cursor, T3SessionCursor):
             raise ConfigError("t3 session target requires a t3 cursor")
         cur_pos = cursor.position if cursor is not None else -1
+        if cur_pos >= 0:
+            tail_batch = _build_t3_batch(
+                self,
+                _show_t3_items(
+                    self.thread_id,
+                    base_dir=self.base_dir,
+                    after_position=cur_pos,
+                ),
+                cur_pos=cur_pos,
+            )
+            if not tail_batch.has_unread:
+                return tail_batch
         raw_items = _show_t3_items(
             self.thread_id,
             base_dir=self.base_dir,
@@ -319,6 +334,11 @@ def _resolve_t3_source_excerpt(
             item_id=item_id,
             after_position=(
                 pos_start - 1 if item_id is None and pos_start is not None else None
+            ),
+            page_limit=(
+                max(1, end - pos_start + 1)
+                if item_id is None and pos_start is not None and end is not None
+                else None
             ),
             timeout_seconds=timeout_seconds,
         )
