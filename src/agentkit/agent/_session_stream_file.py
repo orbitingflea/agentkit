@@ -65,24 +65,57 @@ def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]
         raise SessionViewError(f"cannot read transcript {path}: {exc}") from exc
 
 
+def _read_complete_line(
+    fh: BinaryIO, remaining: int, digest: Any
+) -> tuple[bytes | None, int, Any, bool]:
+    raw_line = fh.readline(min(remaining, DEFAULT_MAX_LINE_BYTES + 1))
+    if not raw_line:
+        return None, 0, digest, False
+    consumed = len(raw_line)
+    if raw_line.endswith(b"\n"):
+        digest.update(raw_line)
+        return raw_line[:-1], consumed, digest, False
+    if consumed <= DEFAULT_MAX_LINE_BYTES:
+        return None, 0, digest, True
+    oversized = digest.copy()
+    oversized.update(raw_line)
+    left = remaining - consumed
+    while left > 0 and (part := fh.readline(min(left, STREAM_CHUNK_BYTES))):
+        left -= len(part)
+        consumed += len(part)
+        oversized.update(part)
+        if part.endswith(b"\n"):
+            return None, consumed, oversized, False
+    return None, 0, digest, True
+
+
 def _verify_file_prefix(
-    fh: BinaryIO, byte_offset: int, expected_sha256: str
-) -> tuple[Any, int] | None:
+    fh: BinaryIO, byte_offset: int, expected_sha256: str, path: Path
+) -> tuple[Any, int, deque[str]] | None:
     digest = hashlib.sha256()
     remaining = byte_offset
-    last_byte = b""
     lines = 0
+    pending_agy_calls: deque[str] = deque()
     while remaining > 0:
-        chunk = fh.read(min(STREAM_CHUNK_BYTES, remaining))
-        if not chunk:
+        line_body, consumed, digest, is_pending = _read_complete_line(
+            fh, remaining, digest
+        )
+        if is_pending or consumed == 0:
             return None
-        digest.update(chunk)
-        lines += chunk.count(b"\n")
-        last_byte = chunk[-1:]
-        remaining -= len(chunk)
-    if last_byte != b"\n" or digest.hexdigest() != expected_sha256:
+        remaining -= consumed
+        lines += 1
+        if line_body is None:
+            pending_agy_calls.clear()
+        elif line_body:
+            decode_json_line(
+                line_body,
+                line=lines,
+                pending_agy_calls=pending_agy_calls,
+                path=path,
+            )
+    if digest.hexdigest() != expected_sha256:
         return None
-    return digest, lines
+    return digest, lines, pending_agy_calls
 
 
 def _decode_file_events(
@@ -276,10 +309,12 @@ class FileSessionTarget:
 
         path = Path(self.path)
         with _open_regular_file(path) as (fh, st):
+            start_stamp = _file_stamp(st)
             continued = False
             end_offset = 0
             line_no = 0
             digest = hashlib.sha256()
+            pending_agy_calls: deque[str] = deque()
             if (
                 cursor is not None
                 and cursor.byte_offset > 0
@@ -287,55 +322,36 @@ class FileSessionTarget:
                 and st.st_size >= cursor.byte_offset
             ):
                 verified = _verify_file_prefix(
-                    fh, cursor.byte_offset, cursor.prefix_sha256
+                    fh, cursor.byte_offset, cursor.prefix_sha256, path
                 )
                 if verified is not None:
                     continued = True
                     end_offset = cursor.byte_offset
-                    digest, line_no = verified
+                    digest, line_no, pending_agy_calls = verified
                 else:
                     fh.seek(0)
 
             remaining = st.st_size - end_offset
-            pending_agy_calls: deque[str] = deque()
             tail_events: deque[tuple[SessionEvent, int]] = deque()
             tail_bytes = 0
             work_tokens = 0
             has_pending = False
 
             while remaining > 0 and (work_limit is None or work_tokens < work_limit):
-                raw_line = fh.readline(min(remaining, DEFAULT_MAX_LINE_BYTES + 1))
-                if not raw_line:
+                line_body, consumed, digest, is_pending = _read_complete_line(
+                    fh, remaining, digest
+                )
+                if is_pending:
+                    has_pending = True
                     break
-                remaining -= len(raw_line)
-                if not raw_line.endswith(b"\n"):
-                    if len(raw_line) <= DEFAULT_MAX_LINE_BYTES:
-                        has_pending = True
-                        break
-                    oversized = digest.copy()
-                    oversized.update(raw_line)
-                    total = len(raw_line)
-                    while remaining > 0 and (
-                        part := fh.readline(min(remaining, STREAM_CHUNK_BYTES))
-                    ):
-                        remaining -= len(part)
-                        total += len(part)
-                        oversized.update(part)
-                        if part.endswith(b"\n"):
-                            digest = oversized
-                            end_offset += total
-                            line_no += 1
-                            pending_agy_calls.clear()
-                            break
-                    else:
-                        has_pending = True
-                        break
-                    continue
-
-                digest.update(raw_line)
-                end_offset += len(raw_line)
+                if consumed == 0:
+                    break
+                remaining -= consumed
+                end_offset += consumed
                 line_no += 1
-                line_body = raw_line[:-1]
+                if line_body is None:
+                    pending_agy_calls.clear()
+                    continue
                 if not line_body:
                     continue
                 decoded, _ = decode_json_line(
@@ -347,7 +363,7 @@ class FileSessionTarget:
                 work_tokens += sum(map(estimate_event_work_tokens, decoded))
                 trace_evs = filter_session_events(decoded, "trace")
                 if trace_evs:
-                    weight = max(1, len(raw_line) // len(trace_evs))
+                    weight = max(1, consumed // len(trace_evs))
                     for ev in trace_evs:
                         tail_events.append((ev, weight))
                         tail_bytes += weight
@@ -372,7 +388,13 @@ class FileSessionTarget:
             has_pending=has_pending,
             has_more=has_more,
             work_tokens=work_tokens,
-            quiet_stamp=_file_stamp(end_st) if not has_pending and not has_more else (),
+            quiet_stamp=(
+                start_stamp
+                if not has_pending
+                and not has_more
+                and _file_stamp(end_st) == start_stamp
+                else ()
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:

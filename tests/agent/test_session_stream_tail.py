@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tracemalloc
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from agentkit.agent import (
     T3SessionCursor,
     T3SessionTarget,
 )
+from agentkit.agent import _session_stream_file as stream_file
 from agentkit.agent._proc import ProcOutcome
 from agentkit.helper import _transcript as helper_transcript
 
@@ -169,6 +171,59 @@ def test_file_read_tail_oversized_line_rolling_cap_and_validation(
     sym.symlink_to(tr)
     with pytest.raises(SessionViewError):
         FileSessionTarget(path=str(sym)).read_tail()
+
+
+def test_file_read_tail_resumes_agy_call_id_and_rejects_mid_read_rewrite_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agy = tmp_path / "transcript_full.jsonl"
+    agy.write_text(
+        _jsonl(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"id": "build-1", "name": "Bash", "args": {"cmd": "x"}}
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tgt = FileSessionTarget.from_input(agy)
+    t1 = tgt.read_tail()
+    assert [ev.call_id for ev in t1.events] == ["build-1"]
+
+    with agy.open("a", encoding="utf-8") as fh:
+        fh.write(
+            _jsonl([{"type": "GENERIC", "status": "ERROR", "output": "failed boom"}])
+        )
+    t2 = tgt.read_tail(cursor=t1.end_cursor)
+    assert t2.continued is True
+    assert [(ev.kind, ev.call_id) for ev in t2.events] == [("tool_result", "build-1")]
+
+    race_file = tmp_path / "race.jsonl"
+    race_file.write_text(
+        _jsonl([{"role": "user", "content": "old text"}]), encoding="utf-8"
+    )
+    race_tgt = FileSessionTarget.from_input(race_file)
+    orig_decode = stream_file.decode_json_line
+    mutated = False
+
+    def _mutate_mid_read(*args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated
+        if not mutated:
+            mutated = True
+            race_file.write_text(
+                _jsonl([{"role": "user", "content": "new text"}]), encoding="utf-8"
+            )
+            st = race_file.stat()
+            os.utime(race_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        return orig_decode(*args, **kwargs)
+
+    monkeypatch.setattr(stream_file, "decode_json_line", _mutate_mid_read)
+    raced = race_tgt.read_tail()
+    assert raced.quiet_stamp == () and not race_tgt.is_quiet(raced.quiet_stamp)
 
 
 def test_t3_read_tail_pagination_pending_work_limit_and_errors(
