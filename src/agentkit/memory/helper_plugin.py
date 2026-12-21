@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -27,6 +28,7 @@ from agentkit.memory._selector_runtime import (
     cache_get,
     cache_pop,
     cache_put,
+    chunk_tokens,
     extract_turn_text,
     finalize_delivery,
     is_int,
@@ -379,26 +381,44 @@ def handle(ctx: Any, record: Any) -> Any:
         session_target=target_from_ctx(events, cursor),
         host_config=host_config,
     )
-    if not plan.text:
+    if not plan.chunks:
         return ()
 
-    delivered_ids = [m.id for m in plan.delivered_items]
+    tokens = chunk_tokens(batch_token, len(plan.chunks))
+    committed_ids: set[str] = set()
+    last_idx = len(plan.chunks) - 1
 
-    def _on_delivered() -> None:
-        recorded_set = set(delivered_ids)
+    def _on_chunk_delivered(
+        tok: str, fallback_ids: tuple[str, ...], emit_logs: bool
+    ) -> None:
+        recorded = set(fallback_ids)
         try:
-            committed = commit_delivery(host_paths.state_dir, session_id, batch_token)
+            committed = commit_delivery(host_paths.state_dir, session_id, tok)
             if committed:
-                recorded_set = set(committed)
+                recorded = set(committed)
         except (AgentKitMemoryError, OSError):
             pass
-        for row in final_rows:
-            logged_new = [i for i in row["newly_injected"] if i in recorded_set]
-            safe_log_selector(
-                host_paths.state_dir, {**row, "newly_injected": logged_new}
-            )
+        committed_ids.update(recorded)
+        if emit_logs:
+            for row in final_rows:
+                logged_new = [i for i in row["newly_injected"] if i in committed_ids]
+                safe_log_selector(
+                    host_paths.state_dir, {**row, "newly_injected": logged_new}
+                )
 
-    return (_Post(text=plan.text, key=batch_token, on_delivered=_on_delivered),)
+    return tuple(
+        _Post(
+            text=chunk.text,
+            key=tok,
+            on_delivered=partial(
+                _on_chunk_delivered,
+                tok,
+                tuple(m.id for m in chunk.delivered_items),
+                idx == last_idx,
+            ),
+        )
+        for idx, (tok, chunk) in enumerate(zip(tokens, plan.chunks, strict=True))
+    )
 
 
 PLUGIN = _Plugin(preamble, prompt, handle, (), requests)

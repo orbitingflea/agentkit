@@ -24,6 +24,8 @@ from agentkit.memory._selector_snapshot import (
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
 MIN_DELIVERY_GRADE: int = 2
+_MAX_POST_UTF16: int = 8_500
+_MAX_POST_UTF8_BYTES: int = 60_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +48,15 @@ class DeliveredItemMeta:
 
 
 @dataclass(frozen=True, slots=True)
+class DeliveryChunk:
+    """One transport-sized inbox message with the items and conflicts it carries."""
+
+    text: str
+    delivered_items: tuple[DeliveredItemMeta, ...]
+    delivered_conflicts: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryPlan:
     """Complete output of `plan_delivery()`."""
 
@@ -53,6 +64,7 @@ class DeliveryPlan:
     next_round: int
     delivered_items: tuple[DeliveredItemMeta, ...]
     delivered_conflicts: Mapping[str, str]
+    chunks: tuple[DeliveryChunk, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +76,45 @@ class _RankedUnit:
     rendered: str
     conflict_group: ConflictGroupSpec | None = None
     item: SnapshotItem | None = None
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _chunk_units(
+    units: Sequence[_RankedUnit],
+    *,
+    first_header: str,
+    cont_header: str,
+    items: Mapping[str, SnapshotItem],
+) -> tuple[DeliveryChunk, ...]:
+    if not units:
+        return ()
+    groups: list[tuple[str, list[_RankedUnit]]] = []
+    hdr = first_header
+    cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
+    cur: list[_RankedUnit] = []
+    for unit in units:
+        u16 = 1 + _utf16_len(unit.rendered)
+        u8 = 1 + len(unit.rendered.encode("utf-8"))
+        if cur and (
+            cur_u16 + u16 > _MAX_POST_UTF16 or cur_u8 + u8 > _MAX_POST_UTF8_BYTES
+        ):
+            groups.append((hdr, cur))
+            hdr, cur = cont_header, []
+            cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
+        cur.append(unit)
+        cur_u16 += u16
+        cur_u8 += u8
+    groups.append((hdr, cur))
+    return tuple(
+        DeliveryChunk(
+            "\n".join([h, *(u.rendered for u in grp)]),
+            *_extract_delivered(grp, items),
+        )
+        for h, grp in groups
+    )
 
 
 def _extract_delivered(
@@ -268,14 +319,22 @@ def plan_delivery(
         )
     )
 
-    header = delivery_header(
+    first_header = delivery_header(
         session_id, is_first=(not injected), host_config=host_config
     )
-    text = "\n".join([header, *(u.rendered for u in units)]) if units else ""
+    cont_header = delivery_header(session_id, is_first=False, host_config=host_config)
+    chunks = _chunk_units(
+        units,
+        first_header=first_header,
+        cont_header=cont_header,
+        items=snapshot.items,
+    )
+    text = "\n\n".join(c.text for c in chunks)
     delivered_items, delivered_conflicts = _extract_delivered(units, snapshot.items)
     return DeliveryPlan(
         text=text,
         next_round=next_round,
         delivered_items=delivered_items,
         delivered_conflicts=delivered_conflicts,
+        chunks=chunks,
     )

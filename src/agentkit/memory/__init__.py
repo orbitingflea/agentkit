@@ -114,6 +114,7 @@ from agentkit.memory._delivery import (
     MIN_DELIVERY_GRADE,
     CandidatePick,
     DeliveredItemMeta,
+    DeliveryChunk,
     DeliveryPlan,
     plan_delivery,
 )
@@ -253,6 +254,7 @@ __all__ = [
     "ConflictGroupSpec",
     "ConflictRecord",
     "DeliveredItemMeta",
+    "DeliveryChunk",
     "DeliveryPlan",
     "ExternalMutationError",
     "ExtractOutcome",

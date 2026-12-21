@@ -218,7 +218,7 @@ def test_error_and_empty_reply_fail_open_and_log_audit_row(tmp_path: Path) -> No
     ]
 
 
-def test_large_delivery_is_not_truncated_and_injects_all_grade2_plus_items(
+def test_large_delivery_chunks_for_transport_and_reconciles_partial_crash(
     tmp_path: Path,
 ) -> None:
     cfg, synced, _, state_dir = _make_host_config(tmp_path)
@@ -235,6 +235,8 @@ def test_large_delivery_is_not_truncated_and_injects_all_grade2_plus_items(
             summary="Summary text " + ("y" * 120),
         )
 
+    g3_id = all_ids[-1]
+    picks = [[iid, 2] for iid in all_ids[:-1]] + [[g3_id, 3]]
     ctx = _Ctx(
         events=(
             {
@@ -248,17 +250,37 @@ def test_large_delivery_is_not_truncated_and_injects_all_grade2_plus_items(
         cursor=None,
         options={"host_config": str(cfg)},
     )
-    posts1 = handle(ctx, _ok_record(json.dumps({"ids": all_ids})))
-    assert len(posts1) == 1
-    assert len(posts1[0].text) > 8500
-    assert "[overflow:" not in posts1[0].text
+    posts = handle(ctx, _ok_record(json.dumps({"picks": picks})))
+    assert len(posts) >= 2
+    combined = "\n".join(p.text for p in posts)
+    assert len(combined) > 8500
+    assert "[overflow:" not in combined
+    assert g3_id in posts[0].text
+    assert posts[0].key.endswith("#1")
+    assert "#" not in posts[-1].key
+    for post in posts:
+        assert len(post.text.encode("utf-16-le")) // 2 <= 8500
+        assert len(post.text.encode("utf-8")) <= 60_000
     for item_id in all_ids:
-        assert item_id in posts1[0].text
-    posts1[0].on_delivered()
+        assert item_id in combined
 
-    injected_after_1 = load_session_context("sess-nocap", state_dir=state_dir).injected
-    assert set(injected_after_1) == set(all_ids)
+    ctx_retry = SimpleNamespace(
+        events=ctx.events,
+        cursor=ctx.cursor,
+        options=ctx.options,
+        delivered_receipts=(posts[0].key,),
+    )
+    retry_posts = handle(ctx_retry, _ok_record(json.dumps({"picks": picks})))
+    assert len(retry_posts) == len(posts) - 1
+    assert g3_id not in "\n".join(p.text for p in retry_posts)
+    for post in retry_posts:
+        post.on_delivered()
+
+    injected = load_session_context("sess-nocap", state_dir=state_dir).injected
+    assert set(injected) == set(all_ids)
     logs = _read_selector_log(state_dir)
     assert "overflow_ids" not in logs[0]
-    assert set(logs[0]["newly_injected"]) == set(all_ids)
+    assert set(logs[0]["newly_injected"]) == set(all_ids) - {
+        iid for iid in all_ids if iid in posts[0].text
+    }
     assert not (state_dir / "overflow").exists()

@@ -407,6 +407,13 @@ def parse_wave_batch(
     )
 
 
+def chunk_tokens(batch_token: str, count: int) -> tuple[str, ...]:
+    return tuple(
+        batch_token if idx == count - 1 else f"{batch_token}#{idx + 1}"
+        for idx in range(count)
+    )
+
+
 def finalize_delivery(
     run: SelectorRunState,
     *,
@@ -447,7 +454,7 @@ def finalize_delivery(
         }
         final_rows.append(out_row)
 
-    if not plan.text:
+    if not plan.chunks:
         try:
             advance_selector_round(
                 host_paths.state_dir,
@@ -461,21 +468,24 @@ def finalize_delivery(
             safe_log_selector(host_paths.state_dir, row)
         return plan, final_rows
 
-    try:
-        record_pending_delivery(
-            host_paths.state_dir,
-            session_id,
-            batch_token,
-            target_round=plan.next_round,
-            items=[
-                {"id": m.id, "line_hash": m.line_hash, "grade": m.grade}
-                for m in plan.delivered_items
-            ],
-            seen_conflicts=plan.delivered_conflicts,
-            target=session_target,
-        )
-    except (AgentKitMemoryError, OSError):
-        pass
+    for chunk_token, chunk in zip(
+        chunk_tokens(batch_token, len(plan.chunks)), plan.chunks, strict=True
+    ):
+        try:
+            record_pending_delivery(
+                host_paths.state_dir,
+                session_id,
+                chunk_token,
+                target_round=plan.next_round,
+                items=[
+                    {"id": m.id, "line_hash": m.line_hash, "grade": m.grade}
+                    for m in chunk.delivered_items
+                ],
+                seen_conflicts=chunk.delivered_conflicts,
+                target=session_target,
+            )
+        except (AgentKitMemoryError, OSError):
+            pass
     return plan, final_rows
 
 
