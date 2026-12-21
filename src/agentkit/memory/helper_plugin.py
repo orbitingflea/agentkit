@@ -8,8 +8,11 @@ from typing import Any, NamedTuple
 
 from agentkit.memory import AgentKitMemoryError, ConfigError, HostPaths, ValidationError
 from agentkit.memory._config import load_host_paths
+from agentkit.memory._delivery_state import (
+    commit_delivery,
+    reconcile_delivered_receipts,
+)
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
-from agentkit.memory._overflow import commit_delivery, reconcile_delivered_receipts
 from agentkit.memory._selector_format import (
     format_catalog_system,
     format_turn_context,
@@ -18,7 +21,6 @@ from agentkit.memory._selector_format import (
 from agentkit.memory._selector_parse import merge_channel_nominations
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
-    active_deferred_ids,
     batch_fingerprint,
     build_wave0_specs,
     build_wave1_specs,
@@ -213,12 +215,10 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
     if turn is None or not host_paths.layout.is_configured:
         return ()
     cwd, repo, prompts_text, delta_text = turn
-    deferred_ids = active_deferred_ids(host_paths.state_dir, session_id)
     try:
         snapshot = load_selector_snapshot(
             host_paths.layout,
             state_dir=host_paths.state_dir,
-            extra_item_ids=deferred_ids,
             include_wave0=True,
         )
     except (ValidationError, OSError):

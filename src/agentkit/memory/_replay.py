@@ -1,4 +1,4 @@
-"""Deterministic 3-tier `PostCompact` replay planner strictly bounded to `<= max_chars`."""
+"""Deterministic 3-tier `PostCompact` replay planner."""
 
 from __future__ import annotations
 
@@ -11,13 +11,11 @@ from agentkit._markdown import render
 from agentkit.memory._delivery import (
     DeliveredItemMeta,
     _extract_delivered,
-    _extract_overflow,
-    _pack_units_with_footer,
     _RankedUnit,
     _resolve_live_targets,
 )
 from agentkit.memory._ids import item_sort_key
-from agentkit.memory._selector_format import _MAX_INBOX_CHARS, format_catalog_line
+from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._selector_snapshot import (
     ConflictGroupSpec,
     SelectorSnapshot,
@@ -29,14 +27,11 @@ from agentkit.memory._session_state import format_read_cmd
 
 @dataclass(frozen=True, slots=True)
 class ReplayPlan:
-    """Complete output of `plan_replay()`, strictly bounded to `<= max_chars`."""
+    """Complete output of `plan_replay()`."""
 
     text: str
     replayed_items: tuple[DeliveredItemMeta, ...]
     replayed_conflicts: Mapping[str, str]
-    overflow_groups: tuple[dict[str, Any], ...]
-    overflow_items: tuple[dict[str, Any], ...]
-    overflow_token: str | None
 
 
 def plan_replay(
@@ -46,11 +41,9 @@ def plan_replay(
     injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
     pending_deliveries: Mapping[str, Mapping[str, Any]],
-    overflow_token: str | None,
     host_config: Path | None = None,
-    max_chars: int = _MAX_INBOX_CHARS,
 ) -> ReplayPlan:
-    """Plan deterministic 3-tier `PostCompact` replay strictly bounded to `<= max_chars`."""
+    """Plan deterministic 3-tier `PostCompact` replay."""
     by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
 
     meta_by_id: dict[str, tuple[int, int]] = {
@@ -113,10 +106,8 @@ def plan_replay(
         _RankedUnit(
             canonical_id=g.canonical_id,
             grade=3,
-            deferred=False,
             source_key="conflict",
             source_rank=idx,
-            picked_this_round=False,
             rendered=format_conflict_group(g, snapshot.items),
             conflict_group=g,
         )
@@ -129,10 +120,8 @@ def plan_replay(
                 _RankedUnit(
                     canonical_id=tid,
                     grade=live_meta.get(tid, (2, 0))[0],
-                    deferred=False,
                     source_key=source_key,
                     source_rank=pos,
-                    picked_this_round=False,
                     rendered=format_catalog_line(
                         it.id, it.as_of, it.keywords, it.summary, is_buffer=it.is_buffer
                     ),
@@ -142,22 +131,12 @@ def plan_replay(
 
     read_cmd = format_read_cmd(session_id, host_config=host_config)
     header = render("memory/catalog#replay", session=session_id, command=read_cmd)
-    text, fitted, overflowed = _pack_units_with_footer(
-        header,
-        all_units,
-        overflow_token=overflow_token,
-        host_config=host_config,
-        max_chars=max_chars,
-    )
+    text = "\n".join([header, *(u.rendered for u in all_units)]) if all_units else ""
     replayed_items, replayed_conflicts = _extract_delivered(
-        fitted, snapshot.items, grade_override=live_meta
+        all_units, snapshot.items, grade_override=live_meta
     )
-    ovf_groups, ovf_items, _, _ = _extract_overflow(overflowed, snapshot.items)
     return ReplayPlan(
         text=text,
         replayed_items=replayed_items,
         replayed_conflicts=replayed_conflicts,
-        overflow_groups=ovf_groups,
-        overflow_items=ovf_items,
-        overflow_token=overflow_token if (ovf_groups or ovf_items) else None,
     )

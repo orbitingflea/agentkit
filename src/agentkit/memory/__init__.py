@@ -111,6 +111,7 @@ from agentkit.memory._conflicts import (
 )
 from agentkit.memory._delivery import (
     DEFAULT_RESURFACE_AFTER_ROUNDS,
+    MIN_DELIVERY_GRADE,
     CandidatePick,
     DeliveredItemMeta,
     DeliveryPlan,
@@ -140,12 +141,6 @@ from agentkit.memory._ids import (
 )
 from agentkit.memory._lint import lint_store
 from agentkit.memory._ops import RepairOutcome, append_item, repair_routing
-from agentkit.memory._overflow import (
-    OverflowBatch,
-    format_overflow_batch,
-    load_overflow_batch,
-    save_overflow_batch,
-)
 from agentkit.memory._prompts import ORGANIZER_PROMPT_PREFIX
 from agentkit.memory._publish import (
     FileOp,
@@ -232,6 +227,7 @@ __all__ = [
     "MAX_CHANNEL_LABEL_CHARS",
     "MAX_KEYWORDS_CHARS",
     "MAX_SUMMARY_CHARS",
+    "MIN_DELIVERY_GRADE",
     "ORGANIZER_ENV_VAR",
     "ORGANIZER_PROMPT_PREFIX",
     "RECEIPT_LOG_ENV_VAR",
@@ -274,7 +270,6 @@ __all__ = [
     "NudgeOutcome",
     "OrganizerRequest",
     "OrganizerResult",
-    "OverflowBatch",
     "PartnerSnapshot",
     "Pool",
     "PoolRouting",
@@ -321,7 +316,6 @@ __all__ = [
     "format_channel",
     "format_conflicts_json",
     "format_item",
-    "format_overflow_batch",
     "format_read_cmd",
     "format_read_freshness",
     "format_redirects",
@@ -338,7 +332,6 @@ __all__ = [
     "load_host_config",
     "load_host_paths",
     "load_item",
-    "load_overflow_batch",
     "load_pool_items",
     "load_receipts",
     "load_routing",
@@ -368,7 +361,6 @@ __all__ = [
     "resolve_source",
     "run_agentkit_hook_stdio",
     "run_compactor",
-    "save_overflow_batch",
     "show_source",
     "spawn_due_compactors",
     "sync_synced_pool",

@@ -16,11 +16,9 @@ from agentkit.memory import (
     Pool,
     ValidationError,
     commit_v3_snapshot,
-    format_overflow_batch,
     init_v3_pool,
     lint_store,
     list_catalog,
-    load_overflow_batch,
     load_routing,
     read_item_detail,
     repair_routing,
@@ -405,29 +403,10 @@ def _cmd_source(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-def _cmd_overflow(args: argparse.Namespace) -> int:
-    state_dir = _resolve_store_args(args, require_store=False).state_dir
-    batch = load_overflow_batch(state_dir, args.batch_token)
-    if args.as_json:
-        _print_json(
-            {
-                "token": batch.token,
-                "session": batch.session,
-                "created_at": batch.created_at,
-                "conflict_groups": list(batch.conflict_groups),
-                "items": list(batch.items),
-            }
-        )
-        return 0
-    print(format_overflow_batch(batch, host_config=args.host))
-    return 0
-
-
 _COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "init": _cmd_init,
     "lint": _cmd_lint,
     "list": _cmd_list,
-    "overflow": _cmd_overflow,
     "read": _cmd_read,
     "source": _cmd_source,
     "compact": _cmd_compact,

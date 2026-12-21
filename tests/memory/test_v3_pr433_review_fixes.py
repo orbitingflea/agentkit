@@ -44,7 +44,6 @@ from agentkit.memory import (
     run_compactor,
     sync_synced_pool,
 )
-from agentkit.memory._overflow import commit_delivery, record_pending_delivery
 from agentkit.memory._quota import load_profile_quota_not_before
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._stats_signals import compute_channel_signals
@@ -115,19 +114,17 @@ class _BatchRes(NamedTuple):
     record: _Rec
 
 
-def test_i05_selector_logs_conflict_partner_and_deferred_deliveries(
+def test_i05_selector_logs_conflict_partner_deliveries(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-15")
     s_a = f"s-03k9ma1{encode_base32(1, 4)}"
     s_b = f"s-03k9ma1{encode_base32(2, 4)}"
-    s_def = f"s-03k9ma1{encode_base32(3, 4)}"
     revs: dict[str, str] = {}
     for sid, body in (
         (s_a, "Option A."),
         (s_b, "Option B."),
-        (s_def, "Deferred item."),
     ):
         raw = format_item(
             sid,
@@ -140,7 +137,7 @@ def test_i05_selector_logs_conflict_partner_and_deferred_deliveries(
         (synced / "v3" / "items" / f"{sid}.md").write_text(raw, encoding="utf-8")
         revs[sid] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     (synced / "v3" / "channels" / "global.md").write_text(
-        format_channel("global", "Global", "always", "2026-12-15", [s_a, s_b, s_def]),
+        format_channel("global", "Global", "always", "2026-12-15", [s_a, s_b]),
         encoding="utf-8",
     )
     (synced / "v3" / "conflicts.json").write_text(
@@ -163,16 +160,6 @@ def test_i05_selector_logs_conflict_partner_and_deferred_deliveries(
         encoding="utf-8",
     )
     sess_id = "sess-i05"
-    record_pending_delivery(
-        state,
-        sess_id,
-        "seed-tok",
-        target_round=1,
-        items=[],
-        seen_conflicts={},
-        deferred=[{"id": s_def, "grade": 3}],
-    )
-    commit_delivery(state, sess_id, "seed-tok")
 
     ctx = _Ctx(
         events=(
@@ -201,68 +188,16 @@ def test_i05_selector_logs_conflict_partner_and_deferred_deliveries(
         for ln in (state / "selector.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     logged_ids = {iid for row in logs for iid in row.get("newly_injected", [])}
-    assert {s_a, s_b, s_def}.issubset(logged_ids)
-
-    s_def2 = f"s-03k9ma1{encode_base32(4, 4)}"
-    raw_def2 = format_item(
-        s_def2,
-        "k",
-        f"Summary {s_def2}",
-        ("repo:a.py#L1#sha:0123456789ab",),
-        "Second deferred item.",
-        recorded_at="2026-12-15T00:00:00Z",
-    )
-    (synced / "v3" / "items" / f"{s_def2}.md").write_text(raw_def2, encoding="utf-8")
-    record_pending_delivery(
-        state,
-        sess_id,
-        "seed-tok-2",
-        target_round=3,
-        items=[],
-        seen_conflicts={},
-        deferred=[{"id": s_def2, "grade": 3}],
-    )
-    commit_delivery(state, sess_id, "seed-tok-2")
-    ctx2 = _Ctx(
-        events=(
-            {
-                "event": "PromptSubmit",
-                "session_id": sess_id,
-                "cwd": str(tmp_path),
-                "prompt": "Second turn without new selection",
-            },
-        ),
-        cursor=None,
-        options={"host_config": str(cfg_path)},
-        final_round=True,
-    )
-    assert [r.key for r in requests(ctx2)] == ["root", "global"]
-    posts2 = handle(
-        ctx2,
-        (
-            _BatchRes("root", _Rec("ok", json.dumps({"channels": [], "picks": []}))),
-            _BatchRes("global", _Rec("ok", json.dumps({"picks": []}))),
-        ),
-    )
-    assert len(posts2) == 1
-    posts2[0].on_delivered()
-
-    logs2 = [
-        json.loads(ln)
-        for ln in (state / "selector.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
-    logged_ids2 = {iid for row in logs2 for iid in row.get("newly_injected", [])}
-    assert s_def2 in logged_ids2
+    assert {s_a, s_b}.issubset(logged_ids)
 
     read_ts = (
         datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=5)
     ).isoformat()
-    for iid in (s_b, s_def, s_def2):
-        _append_jsonl(
-            state,
-            "telemetry.jsonl",
-            {"ts": read_ts, "id": iid, "session": sess_id, "pool": "synced"},
-        )
+    _append_jsonl(
+        state,
+        "telemetry.jsonl",
+        {"ts": read_ts, "id": s_b, "session": sess_id, "pool": "synced"},
+    )
     routing = load_routing(synced, None, state_dir=state).pools[Pool.SYNCED]
     signals = compute_channel_signals(state, routing)
     assert signals["global"].miss_count_14d == 0

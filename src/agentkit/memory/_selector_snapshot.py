@@ -7,7 +7,6 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from agentkit._markdown import render
 from agentkit.memory import Pool, StoreLayout, ValidationError
@@ -151,7 +150,6 @@ def load_selector_snapshot(
     layout: StoreLayout,
     *,
     state_dir: Path,
-    extra_item_ids: Sequence[str] = (),
     include_wave0: bool = True,
     include_all: bool = False,
 ) -> SelectorSnapshot:
@@ -162,13 +160,11 @@ def load_selector_snapshot(
         if include_all:
             for pr in routing.pools.values():
                 wanted.update(pr.item_ids)
-        else:
-            if include_wave0:
-                wanted.update(routing.buffer_ids)
-                for ch in routing.channels.values():
-                    if ch.scan == "always":
-                        wanted.update(ch.all_members)
-            wanted.update(_resolve_target_ids(routing, extra_item_ids))
+        elif include_wave0:
+            wanted.update(routing.buffer_ids)
+            for ch in routing.channels.values():
+                if ch.scan == "always":
+                    wanted.update(ch.all_members)
         return wanted
 
     return _load_snapshot_locked(layout, state_dir=state_dir, select_wanted=_select)
@@ -180,13 +176,11 @@ def extend_selector_snapshot(
     *,
     state_dir: Path,
     channel_slugs: Sequence[str] = (),
-    extra_item_ids: Sequence[str] = (),
 ) -> SelectorSnapshot:
-    """Reload routing and all retained, Wave 1, extra, and conflict items under one `LOCK_SH`."""
+    """Reload routing and all retained, Wave 1, and conflict items under one `LOCK_SH`."""
 
     def _select(routing: RoutingSnapshot) -> set[str]:
         wanted: set[str] = set(_resolve_target_ids(routing, tuple(snapshot.items)))
-        wanted.update(_resolve_target_ids(routing, extra_item_ids))
         for slug in channel_slugs:
             ch = routing.channels.get(slug)
             if ch is not None:
@@ -384,60 +378,3 @@ def format_conflict_group(
             if not seen_revs:
                 lines.append(render("memory/catalog#unavailable", id=mid))
     return "\n".join(lines)
-
-
-def serialize_conflict_group(
-    group: ConflictGroupSpec, items: Mapping[str, SnapshotItem]
-) -> dict[str, Any]:
-    """Serialize a conflict group with pinned revisions for overflow persistence."""
-    members = [
-        {
-            "id": it.id,
-            "rev": it.rev,
-            "as_of": it.as_of,
-            "keywords": it.keywords,
-            "summary": it.summary,
-            "is_buffer": it.is_buffer,
-            "sources": list(it.sources),
-        }
-        for mid in group.member_ids
-        if (it := items.get(mid)) is not None
-    ]
-    records: list[dict[str, Any]] = []
-    for rec in group.records:
-        row: dict[str, Any] = {
-            "id_a": rec.id_a,
-            "id_b": rec.id_b,
-            "rev_a": rec.rev_a,
-            "rev_b": rec.rev_b,
-            "status": rec.status,
-            "needs_recheck": rec.needs_recheck,
-            "resolved_partner_ids": list(rec.resolved_partner_ids),
-        }
-        if rec.partner_snapshot is not None:
-            row["partner_snapshot"] = rec.partner_snapshot.to_dict()
-        records.append(row)
-    return {
-        "canonical_id": group.canonical_id,
-        "state_hash": group.state_hash,
-        "member_ids": list(group.member_ids),
-        "members": members,
-        "records": records,
-        "rendered": format_conflict_group(group, items),
-    }
-
-
-def serialize_overflow_item(item: SnapshotItem, grade: int) -> dict[str, Any]:
-    """Serialize one overflowed standard item with pinned revision."""
-    return {
-        "id": item.id,
-        "rev": item.rev,
-        "as_of": item.as_of,
-        "keywords": item.keywords,
-        "summary": item.summary,
-        "is_buffer": item.is_buffer,
-        "grade": grade,
-        "rendered": format_catalog_line(
-            item.id, item.as_of, item.keywords, item.summary, is_buffer=item.is_buffer
-        ),
-    }

@@ -1,17 +1,13 @@
-"""v3 session lifecycle: bounded `PromptSubmit` freshness and 3-tier `PostCompact` replay."""
+"""v3 session lifecycle: `PromptSubmit` freshness and 3-tier `PostCompact` replay."""
 
 from __future__ import annotations
 
-import datetime
-import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 from agentkit._markdown import render
 from agentkit.agent import SessionTarget
 from agentkit.memory import (
-    AgentKitMemoryError,
     CatalogEntry,
     Pool,
     ReadFreshness,
@@ -20,10 +16,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
-from agentkit.memory._overflow import save_overflow_batch
 from agentkit.memory._replay import ReplayPlan, plan_replay
 from agentkit.memory._routing import RoutingSnapshot, load_pool_redirect_targets
-from agentkit.memory._selector_format import _MAX_INBOX_CHARS
 from agentkit.memory._selector_snapshot import (
     _load_snapshot_unlocked,
     _resolve_target_ids,
@@ -89,10 +83,10 @@ def check_read_freshness(
     session: str,
     state_dir: Path,
     target: SessionTarget | None = None,
-    max_chars: int = _MAX_INBOX_CHARS,
     host_config: Path | None = None,
 ) -> ReadFreshness:
-    """Check previously read items within `max_chars`; unshown notices stay unacknowledged."""
+    """Check previously read items for updates, redirects, or deletions."""
+    del host_config
     _validate_session_id(session)
     layout = validate_pool_roots(synced, local)
     resolved_target = target.to_dict() if target is not None else None
@@ -110,9 +104,9 @@ def check_read_freshness(
             state.target = resolved_target
 
         redir_cache: dict[Pool, dict[str, tuple[str, ...]]] = {}
-        upd_cand: list[CatalogEntry] = []
-        red_cand: list[tuple[str, tuple[str, ...]]] = []
-        del_cand: list[str] = []
+        updated_read: list[CatalogEntry] = []
+        redirected_read: list[tuple[str, tuple[str, ...]]] = []
+        deleted_read: list[str] = []
 
         for item_id in sorted(state.read, key=item_sort_key):
             try:
@@ -135,43 +129,15 @@ def check_read_freshness(
                     }
                 targets = redir_cache[pool].get(item_id)
                 if targets:
-                    red_cand.append((item_id, targets))
+                    redirected_read.append((item_id, targets))
                 else:
-                    del_cand.append(item_id)
+                    deleted_read.append(item_id)
                 continue
             entry = _load_entry(path, pool, warnings)
             if entry is None:
                 continue
             if entry.revision.sha256 != state.read[item_id]["sha256"]:
-                upd_cand.append(entry)
-
-        (upd_hdr, upd_rows), (red_hdr, red_rows), (del_hdr, del_rows) = (
-            _freshness_sections(
-                session, upd_cand, red_cand, del_cand, host_config=host_config
-            )
-        )
-        used = 0
-
-        def _fit_section(hdr: str, rows: Sequence[tuple[Any, str]]) -> list[Any]:
-            nonlocal used
-            kept: list[Any] = []
-            for item_obj, line in rows:
-                extra = (
-                    (1 if used else 0) + len(hdr) + 1 + len(line)
-                    if not kept
-                    else 1 + len(line)
-                )
-                if used + extra > max_chars:
-                    continue
-                used += extra
-                kept.append(item_obj)
-            return kept
-
-        updated_read: list[CatalogEntry] = _fit_section(upd_hdr, upd_rows)
-        redirected_read: list[tuple[str, tuple[str, ...]]] = _fit_section(
-            red_hdr, red_rows
-        )
-        deleted_read: list[str] = _fit_section(del_hdr, del_rows)
+                updated_read.append(entry)
 
         for entry in updated_read:
             state.read.pop(entry.id, None)
@@ -220,9 +186,8 @@ def replay_session(
     state_dir: Path,
     target: SessionTarget | None = None,
     host_config: Path | None = None,
-    max_chars: int = _MAX_INBOX_CHARS,
 ) -> ReplayPlan:
-    """Run bounded 3-tier conflict-aware `PostCompact` replay and update session state."""
+    """Run 3-tier conflict-aware `PostCompact` replay and update session state."""
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
     target_pools = resolve_target_pools(layout)
@@ -251,48 +216,19 @@ def replay_session(
                 text="",
                 replayed_items=(),
                 replayed_conflicts={},
-                overflow_groups=(),
-                overflow_items=(),
-                overflow_token=None,
             )
 
         def _select(routing: RoutingSnapshot) -> set[str]:
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        now_s = datetime.datetime.now(datetime.UTC).isoformat()
-        ovf_token = hashlib.sha256(
-            f"replay:{session}:{state.round}:{len(raw_ids)}:{now_s}".encode()
-        ).hexdigest()[:8]
         plan = plan_replay(
             snapshot,
             session_id=session,
             injected=state.injected,
             read_map=state.read,
             pending_deliveries=state.pending_deliveries,
-            overflow_token=ovf_token,
             host_config=host_config,
-            max_chars=max_chars,
         )
-        if plan.overflow_token is not None:
-            try:
-                save_overflow_batch(
-                    state_dir,
-                    plan.overflow_token,
-                    session=session,
-                    conflict_groups=plan.overflow_groups,
-                    items=plan.overflow_items,
-                )
-            except (AgentKitMemoryError, OSError):
-                plan = plan_replay(
-                    snapshot,
-                    session_id=session,
-                    injected=state.injected,
-                    read_map=state.read,
-                    pending_deliveries=state.pending_deliveries,
-                    overflow_token=None,
-                    host_config=host_config,
-                    max_chars=max_chars,
-                )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         return plan

@@ -21,7 +21,6 @@ from agentkit.memory import (
     format_read_freshness,
     format_redirects,
     init_v3_pool,
-    load_overflow_batch,
     load_session_context,
     read_item,
     replay_session,
@@ -154,8 +153,11 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     )
     wave0_reqs = requests(ctx_w0)
     assert [r.key for r in wave0_reqs] == ["root", "global"]
+    assert "prefer broad recall" in (wave0_reqs[0].system_prompt or "")
+    assert "Because this channel is scanned on EVERY turn" in (
+        wave0_reqs[1].system_prompt or ""
+    )
 
-    # Wave 0 nominates 3 channels + global; plugin caps to <=2 valid matched channels!
     wave0_res = (
         _BatchResult(
             "root",
@@ -173,7 +175,12 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     more = handle(ctx_w0, wave0_res)
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     assert [r.key for r in more.requests] == ["channel:backend", "channel:frontend"]
-    # Round counter must NOT increment on Wave 0 handoff.
+    assert "Prefer broad recall over missing a rule." in (
+        more.requests[0].system_prompt or ""
+    )
+    assert "Because this channel is scanned on EVERY turn" not in (
+        more.requests[0].system_prompt or ""
+    )
     assert _load_session_state(_session_path(state, "sess-2w")).round == 0
 
     ctx_w1 = ctx_w0._replace(final_round=True)
@@ -185,21 +192,20 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     assert len(posts) == 1
     post = posts[0]
     assert post.key and len(post.key) == 8
-    for item_id in (s_glob, s_be, s_buf, s_fe):
+    for item_id in (s_glob, s_be, s_buf):
         assert item_id in post.text
+    assert s_fe not in post.text
     assert s_ops not in post.text
 
-    # Simulate crash BEFORE on_delivered: pending_deliveries has post.key!
     st_pre = _load_session_state(_session_path(state, "sess-2w"))
     assert post.key in st_pre.pending_deliveries
     assert st_pre.injected == {}
 
-    # Crash retry with delivered_receipts=(post.key,) reconciles state & skips LLM calls!
     ctx_retry = ctx_w0._replace(delivered_receipts=(post.key,))
     assert requests(ctx_retry) == ()
     st_post = _load_session_state(_session_path(state, "sess-2w"))
     assert st_post.round == 1
-    assert set(st_post.injected) == {s_glob, s_be, s_buf, s_fe}
+    assert set(st_post.injected) == {s_glob, s_be, s_buf}
     assert post.key not in st_post.pending_deliveries
 
 
@@ -333,8 +339,7 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
     read_item(synced, None, r_old, session=session, state_dir=state)
     read_item(synced, None, r_new, session=session, state_dir=state)
 
-    # Inject an unconfirmed pending delivery (u_hi) before compaction.
-    from agentkit.memory._overflow import record_pending_delivery
+    from agentkit.memory._delivery_state import record_pending_delivery
 
     record_pending_delivery(
         state,
@@ -343,29 +348,21 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
         target_round=2,
         items=[{"id": u_hi, "line_hash": "", "grade": 3}],
         seen_conflicts={},
-        deferred=[],
     )
 
-    # Case A: Tight budget overflows conflict group (c1, c2); NEITHER c1 nor c2 leaks into Tiers 2/3!
-    plan = replay_session(synced, None, session=session, state_dir=state, max_chars=460)
-    assert len(plan.text) <= 460
-    assert c1 not in plan.text and c2 not in plan.text
-    assert r_new in plan.text
-    assert plan.overflow_token is not None
-    assert f"agentkit memory overflow {plan.overflow_token}" in plan.text
-    ovf = load_overflow_batch(state, plan.overflow_token)
-    assert len(ovf.conflict_groups) == 1
-    assert set(ovf.conflict_groups[0]["member_ids"]) == {c1, c2}
+    plan = replay_session(synced, None, session=session, state_dir=state)
+    assert "[CONFLICT" in plan.text
+    assert "[overflow:" not in plan.text
+    assert [m.id for m in plan.replayed_items] == [c1, c2, r_new, r_old, u_hi, u_lo]
+    assert plan.text.count(c1) == 1 and plan.text.count(c2) == 1
 
-    # Unreplayed items dropped from state.injected; state.read & pending cleared!
     st_after = _load_session_state(_session_path(state, session))
     assert st_after.read == {}
     assert st_after.pending_deliveries == {}
-    assert c1 not in st_after.injected and c2 not in st_after.injected
-    assert r_new in st_after.injected
+    assert set(st_after.injected) == {c1, c2, r_new, r_old, u_hi, u_lo}
 
 
-def test_prompt_submit_freshness_respects_budget_and_reports_redirects(
+def test_prompt_submit_freshness_reports_updates_and_redirects_without_truncation(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
@@ -388,26 +385,13 @@ def test_prompt_submit_freshness_respects_budget_and_reports_redirects(
         encoding="utf-8",
     )
 
-    # First check with tight max_chars: only s1 fits; s2 & s3 stay unacknowledged!
-    f1 = check_read_freshness(
-        synced, None, session="sess-fr", state_dir=state, max_chars=360
-    )
+    f1 = check_read_freshness(synced, None, session="sess-fr", state_dir=state)
     txt1 = format_read_freshness(f1)
-    assert len(txt1) <= 360
-    assert [e.id for e in f1.updated_read] == [s1]
-    assert f1.redirected_read == ()
+    assert [e.id for e in f1.updated_read] == [s1, s2]
+    assert f1.redirected_read == ((s3, (s_target,)),)
+    assert f1.deleted_read == ()
+    assert f"- {s3} -> {s_target}" in txt1
 
-    # Second check delivers the remaining unacknowledged s2 update and s3 redirect!
-    f2 = check_read_freshness(
-        synced, None, session="sess-fr", state_dir=state, max_chars=8500
-    )
-    txt2 = format_read_freshness(f2)
-    assert [e.id for e in f2.updated_read] == [s2]
-    assert f2.redirected_read == ((s3, (s_target,)),)
-    assert f2.deleted_read == ()
-    assert f"- {s3} -> {s_target}" in txt2
-
-    # Third check is clean (all acknowledged).
-    f3 = check_read_freshness(synced, None, session="sess-fr", state_dir=state)
-    assert not f3.has_changes
+    f2 = check_read_freshness(synced, None, session="sess-fr", state_dir=state)
+    assert not f2.has_changes
     assert load_session_context("sess-fr", state_dir=state).injected == ()

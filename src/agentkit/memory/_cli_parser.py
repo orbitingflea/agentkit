@@ -136,17 +136,6 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_state_dir(read_cmd)
     _flag(read_cmd, "--no-log", render("memory/cli#telemetry"))
 
-    overflow_cmd = sub.add_parser(
-        "overflow",
-        help=render("memory/cli#overflow"),
-    )
-    overflow_cmd.add_argument(
-        "batch_token",
-        help="8-char lowercase hex overflow batch token from the delivery footer.",
-    )
-    _add_host_arg(overflow_cmd)
-    _add_state_dir(overflow_cmd)
-
     source_cmd = sub.add_parser(
         "source",
         help="Resolve and verify anchored source excerpts (issuing receipts in Compactor runs).",

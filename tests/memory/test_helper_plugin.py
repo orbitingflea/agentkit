@@ -218,7 +218,9 @@ def test_error_and_empty_reply_fail_open_and_log_audit_row(tmp_path: Path) -> No
     ]
 
 
-def test_inbox_budget_overflow_keeps_unfitted_ids_uninjected(tmp_path: Path) -> None:
+def test_large_delivery_is_not_truncated_and_injects_all_grade2_plus_items(
+    tmp_path: Path,
+) -> None:
     cfg, synced, _, state_dir = _make_host_config(tmp_path)
     from agentkit.memory import encode_base32
 
@@ -237,7 +239,7 @@ def test_inbox_budget_overflow_keeps_unfitted_ids_uninjected(tmp_path: Path) -> 
         events=(
             {
                 "event": "PromptSubmit",
-                "session_id": "sess-cap",
+                "session_id": "sess-nocap",
                 "launch": "t3-delegate",
                 "cwd": str(tmp_path),
                 "prompt": "Big task",
@@ -248,12 +250,15 @@ def test_inbox_budget_overflow_keeps_unfitted_ids_uninjected(tmp_path: Path) -> 
     )
     posts1 = handle(ctx, _ok_record(json.dumps({"ids": all_ids})))
     assert len(posts1) == 1
-    assert len(posts1[0].text) <= 8500
+    assert len(posts1[0].text) > 8500
+    assert "[overflow:" not in posts1[0].text
+    for item_id in all_ids:
+        assert item_id in posts1[0].text
     posts1[0].on_delivered()
 
-    injected_after_1 = load_session_context("sess-cap", state_dir=state_dir).injected
-    assert 0 < len(injected_after_1) < len(all_ids)
+    injected_after_1 = load_session_context("sess-nocap", state_dir=state_dir).injected
+    assert set(injected_after_1) == set(all_ids)
     logs = _read_selector_log(state_dir)
-    overflow_set = set(logs[0]["overflow_ids"])
-    assert overflow_set.isdisjoint(injected_after_1)
-    assert set(injected_after_1) | overflow_set == set(all_ids)
+    assert "overflow_ids" not in logs[0]
+    assert set(logs[0]["newly_injected"]) == set(all_ids)
+    assert not (state_dir / "overflow").exists()

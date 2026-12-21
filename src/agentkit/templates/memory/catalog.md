@@ -1,9 +1,6 @@
 <!-- replay -->
 [agentkit-memory] Replayed catalog after compaction (session `${session}`; read via `${command}`):
 
-<!-- overflow -->
-[agentkit-memory] Overflow batch ${token} (session `${session}`; read via `${command}`):
-
 <!-- snapshot -->
   * ${id} [${date}; ${tag}]: ${line} (sources: ${sources})
 

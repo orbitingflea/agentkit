@@ -11,12 +11,10 @@ from agentkit._markdown import render
 from agentkit.memory import CatalogEntry
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import MergedChannel
-from agentkit.memory._session_state import format_overflow_cmd, format_read_cmd
+from agentkit.memory._session_state import format_read_cmd
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _MAX_PROMPTS_CHARS = 4000
-_MAX_INBOX_CHARS = 8500
-_OVERFLOW_FOOTER_RESERVE = 120
 
 _PREAMBLE_HEADER = render("memory/selector#preamble")
 _ROOT_SYSTEM_HEADER = render("memory/selector#root")
@@ -276,13 +274,17 @@ def paginate_channel_requests(
     turn_context: str,
     *,
     key_prefix: str,
+    scan: str = "matched",
     max_input_tokens: int | None = None,
 ) -> list[PageSpec]:
     """Build token-budget-paginated `PageSpec` requests for one channel."""
     if not channel_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    header = render("memory/selector#channel", slug=slug, label=label)
+    section = (
+        "memory/selector#always" if scan == "always" else "memory/selector#channel"
+    )
+    header = render(section, slug=slug, label=label)
     footer = "\n\n" + render("memory/selector#reply")
     static_tok = _est_tokens(header) + _est_tokens(footer) + 4
     if static_tok >= budget:
@@ -330,25 +332,3 @@ def delivery_header(
     if is_first:
         return render("memory/selector#session", session=session, command=read_cmd)
     return render("memory/selector#additional", command=read_cmd)
-
-
-def format_overflow_footer(
-    conflict_group_count: int,
-    item_count: int,
-    token: str | None,
-    *,
-    host_config: Path | None = None,
-) -> str:
-    """Format one unified overflow pointer line (including `--host` when configured)."""
-    cg_label = "conflict group" if conflict_group_count == 1 else "conflict groups"
-    it_label = "item" if item_count == 1 else "items"
-    if token is None:
-        return (
-            f"[overflow: {conflict_group_count} {cg_label}, {item_count} {it_label} "
-            "omitted; overflow storage unavailable]"
-        )
-    cmd = format_overflow_cmd(token, host_config=host_config)
-    return (
-        f"[overflow: {conflict_group_count} {cg_label}, {item_count} {it_label} "
-        f"-> run {cmd}]"
-    )
