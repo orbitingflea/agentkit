@@ -20,7 +20,7 @@ The core uses the Python standard library. Install `.[discord]` or `.[t3code]` f
 Install Node.js 24 and Rust with Cargo for settings sync. Run the following from the checkout, with Cargo's bin directory on your `PATH`.
 
 ```sh
-cargo install --locked --path hooks-rs/agent && cargo install --locked --path hooks-rs/helper
+cargo install --locked --path hooks-rs/agent && cargo install --locked --path hooks-rs/helper && cargo install --locked --path hooks-rs/memory
 agentkit check
 ```
 

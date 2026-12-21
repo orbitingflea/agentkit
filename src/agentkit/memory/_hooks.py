@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +13,7 @@ from agentkit.agent import SessionTarget, resolve_hook_session_target
 from agentkit.memory import ConfigError, HostPaths, StoreLayout
 from agentkit.memory._bookmarks import record_target_trigger
 from agentkit.memory._config import load_host_paths
-from agentkit.memory._hook_policy import (
-    _blocked_write_reason,
-    is_organizer_payload,
-)
+from agentkit.memory._hook_policy import is_organizer_payload
 from agentkit.memory._session_lifecycle import (
     check_read_freshness,
     format_read_freshness,
@@ -43,24 +40,6 @@ def _log_stop_skip(state_dir: Path | None, session: object, detail: str) -> None
     _log_event_safe(
         state_dir, event="hook_stop", status="skipped", session=session, detail=detail
     )
-
-
-def _write_target(
-    payload: Mapping[str, Any],
-) -> tuple[Sequence[str], object] | None:
-    tool_class = payload.get("tool_class")
-    if tool_class not in {"edit", "shell"}:
-        return None
-    if tool_class == "shell":
-        return (), payload.get("command")
-    files = payload.get("files")
-    if not isinstance(files, list):
-        return (), None
-    return [
-        fp
-        for item in files
-        if isinstance(item, Mapping) and isinstance(fp := item.get("file_path"), str)
-    ], None
 
 
 def _stop_eligible(payload: Mapping[str, Any], host_paths: HostPaths) -> bool:
@@ -121,15 +100,6 @@ def _dispatch(
 ) -> dict[str, Any] | None:
     event = payload.get("event")
     session = payload.get("session_id")
-    if event == "PreTool":
-        target = _write_target(payload)
-        reason = (
-            None
-            if target is None
-            else _blocked_write_reason(*target, payload.get("cwd"), session, host_paths)
-        )
-        return {"decision": "block", "reason": reason} if reason is not None else None
-
     if (
         event not in _LIFECYCLE_EVENTS
         or not isinstance(session, str)

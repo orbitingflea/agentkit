@@ -8,14 +8,6 @@ fn bin_path() -> &'static str {
     env!("CARGO_BIN_EXE_agentkit-memory-write-guard")
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .to_path_buf()
-}
-
 fn make_temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",
@@ -60,43 +52,8 @@ fn run_rust(
     )
 }
 
-fn run_python(
-    host_cfg: Option<&Path>,
-    stdin_text: &str,
-    extra_env: &[(&str, &str)],
-) -> (i32, String) {
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
-    let src_path = repo_root().join("src");
-    let mut cmd = Command::new(python);
-    cmd.env("PYTHONPATH", &src_path);
-    cmd.args(["-m", "agentkit.memory", "hook", "agentkit", "--no-spawn"]);
-    if let Some(cfg) = host_cfg {
-        cmd.arg("--host").arg(cfg);
-    }
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin_text.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8(out.stdout).unwrap(),
-    )
-}
-
 #[test]
-fn differential_parity_with_python_pretool_write_guard() {
+fn pretool_write_guard_enforces_protected_roots() {
     let tmp = make_temp_dir("agentkit-memory-guard-parity");
     let synced = tmp.join("synced");
     let local = tmp.join("local");
@@ -291,14 +248,40 @@ fn differential_parity_with_python_pretool_write_guard() {
         ),
     ];
 
+    let expected: [Option<&str>; 16] = [
+        Some("--session sess-1"),
+        Some("--session=-lead-dash"),
+        Some("--session 'sess with '\"'\"'quote'\"'\"''"),
+        None,
+        Some("--transcript <path>"),
+        None,
+        None,
+        None,
+        Some("--session s1"),
+        None,
+        Some("--session s1"),
+        Some("--session s1"),
+        None,
+        None,
+        Some("--session s1"),
+        None,
+    ];
     let tmp_str = tmp.display().to_string();
-    for (label, payload) in &cases {
+    for ((label, payload), expect) in cases.iter().zip(expected) {
         let text = serde_json::to_string(payload).unwrap();
         let (rc_rs, out_rs) = run_rust(Some(&cfg), &text, &[("HOME", &tmp_str)]);
-        let (rc_py, out_py) = run_python(Some(&cfg), &text, &[("HOME", &tmp_str)]);
         assert_eq!(rc_rs, 0, "rust rc for {label}");
-        assert_eq!(rc_py, 0, "python rc for {label}");
-        assert_eq!(out_rs, out_py, "stdout mismatch for {label}");
+        match expect {
+            Some(snippet) => {
+                let v: serde_json::Value = serde_json::from_str(&out_rs).unwrap();
+                assert_eq!(v["decision"], "block", "{label}");
+                assert!(
+                    v["reason"].as_str().unwrap().contains(snippet),
+                    "{label}: {v}"
+                );
+            }
+            None => assert_eq!(out_rs, "", "expected allow for {label}"),
+        }
     }
 
     // Invalid configs fail open identically to Python.
@@ -368,11 +351,8 @@ fn differential_parity_with_python_pretool_write_guard() {
         &bad_repo_root,
     ] {
         let (rc_rs, out_rs) = run_rust(Some(bad_cfg), &edit_payload, &[]);
-        let (rc_py, out_py) = run_python(Some(bad_cfg), &edit_payload, &[]);
         assert_eq!(rc_rs, 0);
-        assert_eq!(rc_py, 0);
         assert_eq!(out_rs, "");
-        assert_eq!(out_rs, out_py);
     }
 
     // Malformed JSON fails open.
