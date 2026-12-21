@@ -21,9 +21,9 @@ def _hash_token(token: str) -> str:
 
 
 @contextlib.contextmanager
-def _tokens_lock(tokens_path: Path) -> Generator[None]:
-    tokens_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = tokens_path.with_name(f".{tokens_path.name}.lock")
+def _file_lock(path: Path) -> Generator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
     with lock_path.open("a+b") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
@@ -67,7 +67,7 @@ def _load_tokens(tokens_path: Path) -> dict[str, str]:
 
 def issue_token(tokens_path: Path, name: str) -> str:
     """Generate a new bearer token for name, store its hash, and return the plaintext token."""
-    with _tokens_lock(tokens_path):
+    with _file_lock(tokens_path):
         tokens = _load_tokens(tokens_path)
         token = secrets.token_urlsafe(32)
         tokens[name] = _hash_token(token)
@@ -77,7 +77,7 @@ def issue_token(tokens_path: Path, name: str) -> str:
 
 def revoke_token(tokens_path: Path, name: str) -> bool:
     """Remove name from the token file and return whether it existed."""
-    with _tokens_lock(tokens_path):
+    with _file_lock(tokens_path):
         tokens = _load_tokens(tokens_path)
         if name not in tokens:
             return False

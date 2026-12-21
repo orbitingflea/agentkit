@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import agentkit
+from agentkit.agent import DEFAULT_TRANSCRIPT_ROOTS as DEFAULT_TRANSCRIPT_ROOTS
 from agentkit.memory._types import (
     BUILT_IN_RUNNERS,
     CHANNEL_SLUG_RE,
@@ -66,9 +67,6 @@ from agentkit.memory._types import (
 )
 from agentkit.memory._types import (
     DEFAULT_IDLE_FALLBACK_SECONDS as DEFAULT_IDLE_FALLBACK_SECONDS,
-)
-from agentkit.memory._types import (
-    DEFAULT_TRANSCRIPT_ROOTS as DEFAULT_TRANSCRIPT_ROOTS,
 )
 from agentkit.memory._types import (
     _BuiltInRunner as _BuiltInRunner,

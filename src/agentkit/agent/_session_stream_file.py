@@ -406,6 +406,21 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+DEFAULT_TRANSCRIPT_ROOTS: tuple[str, ...] = (
+    "~/.claude/projects",
+    "~/.codex/sessions",
+    "~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl",
+    "~/.agent-containers/*/claude/projects",
+    "~/.agent-containers/*/codex/sessions",
+    "~/.agent-containers/*/gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl",
+)
+
+
+def default_transcript_roots() -> tuple[Path, ...]:
+    """Return expanded default transcript root paths."""
+    return tuple(Path(p).expanduser() for p in DEFAULT_TRANSCRIPT_ROOTS)
+
+
 def _expand_transcript_root(root: Path) -> list[Path]:
     expanded = root.expanduser()
     parts = expanded.parts
@@ -445,7 +460,7 @@ def _expand_transcript_root(root: Path) -> list[Path]:
     return current
 
 
-def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
+def _iter_raw_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
     for root in transcript_roots:
         for entry in _expand_transcript_root(root):
             try:
@@ -455,15 +470,22 @@ def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
             if stat.S_ISREG(st.st_mode):
                 if not entry.is_symlink():
                     yield entry
-                continue
-            if not stat.S_ISDIR(st.st_mode):
-                continue
-            for dirpath, dirnames, filenames in os.walk(entry):
-                dirnames.sort()
-                for fname in sorted(filenames):
-                    fpath = Path(dirpath) / fname
-                    if not fpath.is_symlink():
-                        yield fpath
+            elif stat.S_ISDIR(st.st_mode):
+                for dirpath, dirnames, filenames in os.walk(entry):
+                    dirnames.sort()
+                    for fname in sorted(filenames):
+                        fpath = Path(dirpath) / fname
+                        if not fpath.is_symlink():
+                            yield fpath
+
+
+def _iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
+    seen: set[str] = set()
+    for fpath in _iter_raw_transcript_paths(transcript_roots):
+        real = os.path.realpath(fpath)
+        if real not in seen:
+            seen.add(real)
+            yield fpath
 
 
 def find_transcript_candidates(
@@ -473,13 +495,8 @@ def find_transcript_candidates(
     filename_contains: str | None = None,
 ) -> list[Path]:
     """Scan non-symlink transcript files under `transcript_roots` matching hash or name."""
-    seen: set[str] = set()
     matches: list[Path] = []
     for fpath in _iter_transcript_paths(transcript_roots):
-        real = os.path.realpath(fpath)
-        if real in seen:
-            continue
-        seen.add(real)
         if file_hash8 is not None:
             try:
                 if file_header_hash8(fpath) == file_hash8:

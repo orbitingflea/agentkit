@@ -30,7 +30,11 @@ from agentkit.agent._session_stream import (
     resolve_hook_session_target,
     resolve_session_source_excerpt,
 )
-from agentkit.agent._session_stream_file import FileSessionTarget
+from agentkit.agent._session_stream_file import (
+    DEFAULT_TRANSCRIPT_ROOTS,
+    FileSessionTarget,
+    default_transcript_roots,
+)
 from agentkit.agent._session_stream_t3 import T3SessionTarget
 from agentkit.agent._session_stream_types import (
     FileSessionCursor,
@@ -90,6 +94,7 @@ from agentkit.agent._types import (
     WorkspaceKind,
 )
 from agentkit.agent._view import read_session_view, render_session_view
+from agentkit.agent._view_archive_config import primary_transcript_identity
 from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
 from agentkit.agent._view_snapshot import (
     decode_jsonl_session_view,
@@ -111,6 +116,7 @@ __all__ = [
     "DEFAULT_LEDGER",
     "DEFAULT_SANDBOX_CWD",
     "DEFAULT_TAIL_MAX_ITEMS",
+    "DEFAULT_TRANSCRIPT_ROOTS",
     "FULL_TOOLS",
     "LAUNCH_LANES",
     "RESERVED_MOUNT_ROOTS",
@@ -171,12 +177,14 @@ __all__ = [
     "decode_t3_session_view",
     "decode_transcript_bytes",
     "default_ledger_path",
+    "default_transcript_roots",
     "estimate_event_work_tokens",
     "estimate_input_tokens",
     "filter_session_events",
     "list_calls",
     "parse_session_cursor",
     "parse_session_target",
+    "primary_transcript_identity",
     "prune_transcripts",
     "read_call",
     "read_session_view",

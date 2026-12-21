@@ -250,6 +250,34 @@ def provider_path(parts: tuple[str, ...]) -> tuple[str | None, tuple[str, ...]]:
     return None, parts
 
 
+def _extract_uuid(name: str, parents: tuple[str, ...] = ()) -> str | None:
+    name_uuids = UUID_RE.findall(name)
+    if name_uuids:
+        return name_uuids[-1]
+    for part in reversed(parents):
+        if UUID_RE.fullmatch(part):
+            return part
+    return None
+
+
+def primary_transcript_identity(file_path: Path) -> tuple[str, str] | None:
+    """Return (provider, session_id) for a primary 3-CLI JSONL transcript, else None."""
+    name = file_path.name
+    if not is_jsonl_name(name):
+        return None
+    provider, parts = provider_path(file_path.parts)
+    parents = parts[:-1]
+    if provider is None or "subagents" in parents:
+        return None
+    search_parents = (
+        parents
+        if provider == "antigravity" and name.lower() == "transcript_full.jsonl"
+        else ()
+    )
+    session_id = _extract_uuid(name, search_parents)
+    return (provider, session_id.lower()) if session_id is not None else None
+
+
 def extract_path_query(
     file_path: Path,
 ) -> tuple[str | None, str | None, str | None]:
@@ -267,13 +295,9 @@ def extract_path_query(
                 rel = "/".join((*parents[idx + 1 :], name))
                 return parents[idx], "claude", rel
 
-    name_uuids = UUID_RE.findall(name)
-    if name_uuids:
-        return name_uuids[-1], provider_hint, name
-
-    for part in reversed(parents):
-        if UUID_RE.fullmatch(part):
-            return part, provider_hint, name
+    session_id = _extract_uuid(name, parents)
+    if session_id is not None:
+        return session_id, provider_hint, name
 
     if is_jsonl_name(name):
         stem = file_path.stem

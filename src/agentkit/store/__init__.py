@@ -19,6 +19,11 @@ from agentkit.store._transcript import (
     decode_stored_transcript,
     fetch_transcript_view,
 )
+from agentkit.store._transcript_sync import (
+    TranscriptSyncResult,
+    default_transcript_sync_state_path,
+    sync_jsonl_transcripts,
+)
 from agentkit.store._types import (
     AliasConflictError,
     Artifact,
@@ -49,9 +54,11 @@ __all__ = [
     "StoreServer",
     "StoreValidationError",
     "SyncResult",
+    "TranscriptSyncResult",
     "authenticate",
     "decode_stored_transcript",
     "default_client_config_path",
+    "default_transcript_sync_state_path",
     "fetch_transcript_view",
     "issue_token",
     "list_tokens",
@@ -59,6 +66,7 @@ __all__ = [
     "resolve_client_config",
     "revoke_token",
     "serve",
+    "sync_jsonl_transcripts",
     "validate_alias",
     "write_client_config",
 ]

@@ -25,6 +25,7 @@ from agentkit.store._tokens import (
     write_client_config,
 )
 from agentkit.store._transcript import fetch_transcript_view
+from agentkit.store._transcript_sync import sync_jsonl_transcripts
 from agentkit.store._types import Artifact, StoreError
 
 
@@ -51,6 +52,15 @@ def _build_parser() -> argparse.ArgumentParser:
     sync_cmd.add_argument("--cold-remote", required=True)
     sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
     sync_cmd.add_argument("--json", action="store_true", dest="as_json")
+
+    sync_tx_cmd = sub.add_parser(
+        "sync-transcripts",
+        help="Upload changed 3-CLI JSONL transcripts to the artifact store.",
+    )
+    sync_tx_cmd.add_argument("--root", action="append", type=Path, default=None)
+    sync_tx_cmd.add_argument("--state", type=Path, default=None)
+    sync_tx_cmd.add_argument("--config", type=Path, default=None)
+    sync_tx_cmd.add_argument("--json", action="store_true", dest="as_json")
 
     token_cmd = sub.add_parser("token", help="Manage server access tokens.")
     token_sub = token_cmd.add_subparsers(dest="token_command", required=True)
@@ -169,6 +179,26 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_transcripts(args: argparse.Namespace) -> int:
+    client = StoreClient.from_config(args.config)
+    result = sync_jsonl_transcripts(
+        client,
+        roots=args.root,
+        state_path=args.state,
+    )
+    if args.as_json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        print(
+            f"uploaded={result.uploaded} "
+            f"skipped={result.skipped} "
+            f"errors={len(result.errors)}"
+        )
+    for err in result.errors:
+        print(f"agentkit store sync-transcripts: {err}", file=sys.stderr)
+    return 1 if result.errors else 0
+
+
 def _cmd_token(args: argparse.Namespace) -> int:
     if args.token_command == "issue":
         if not args.name.strip():
@@ -281,6 +311,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_serve(args)
         if args.command == "sync":
             return _cmd_sync(args)
+        if args.command == "sync-transcripts":
+            return _cmd_sync_transcripts(args)
         if args.command == "token":
             return _cmd_token(args)
         if args.command == "login":
