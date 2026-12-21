@@ -9,7 +9,6 @@ import stat
 from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
-from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -110,7 +109,7 @@ def iter_t3_pages(
     item_id: str | None = None,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
 ) -> Iterator[Mapping[str, Any]]:
-    """Read latest items or walk forward from a position, yielding each real page once."""
+    """Limit latest reads by item count and forward reads by position span."""
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -138,6 +137,11 @@ def iter_t3_pages(
         if after_position is None and limit is not None and limit > HTTP_MAX_PAGE_LIMIT:
             after_position, limit = -1, None
 
+    end_position = (
+        after_position + limit
+        if after_position is not None and limit is not None
+        else None
+    )
     while True:
         count = limit
         if after_position is not None and page_size is not None:
@@ -196,10 +200,10 @@ def iter_t3_pages(
         yield payload
         if not more:
             return
-        if limit is not None:
-            limit -= len(items)
-            if limit <= 0:
+        if end_position is not None:
+            if after_position >= end_position:
                 return
+            limit = end_position - after_position
 
 
 def _run_t3_cli(
@@ -272,9 +276,9 @@ def _read_t3_session_view(
         timeout_seconds=timeout_seconds,
     )
     payload = next(pages)
-    raw_items = chain(
-        payload["items"], (item for page in pages for item in page["items"])
-    )
+    raw_items = deque(payload["items"], maxlen=latest)
+    for payload in pages:
+        raw_items.extend(payload["items"])
     if local_messages:
         session_view, metadata = project_t3_items(
             payload, raw_items, view=view, limit=limit
@@ -282,11 +286,10 @@ def _read_t3_session_view(
     else:
         thread, error, provider = extract_t3_envelope(payload)
         metadata = extract_t3_metadata(payload, thread) if clean_env is None else {}
-        selected = deque(raw_items, maxlen=limit) if limit is not None else raw_items
         session_view = SessionView(
             source="t3",
             view=view,
-            events=tuple(parse_t3_item(item) for item in selected),
+            events=tuple(parse_t3_item(item) for item in raw_items),
             provider=provider,
             thread=thread,
             error=error,
@@ -294,7 +297,7 @@ def _read_t3_session_view(
         )
     keys = (
         _archive_keys(metadata)
-        if not payload["items"] and session_view.error is None
+        if not raw_items and session_view.error is None
         else None
     )
     return session_view, keys

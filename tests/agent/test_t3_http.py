@@ -12,11 +12,13 @@ from typing import Any
 
 import pytest
 
+from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
     SessionViewError,
     T3SessionCursor,
     T3SessionTarget,
     read_session_view,
+    resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
 
@@ -39,6 +41,7 @@ def _serve_session_view(
     items: list[dict[str, Any]],
     valid_tokens: set[str],
     redirect_to: str | None = None,
+    final_error: str | None = None,
 ) -> Generator[tuple[str, list[dict[str, Any]]]]:
     seen: list[dict[str, Any]] = []
 
@@ -88,7 +91,13 @@ def _serve_session_view(
             else:
                 page, has_more = list(items), False
             self._send_json(
-                200, {"thread": {"threadId": tid}, "items": page, "hasMore": has_more}
+                200,
+                {
+                    "thread": {"threadId": tid},
+                    "items": page,
+                    "hasMore": has_more,
+                    "error": None if has_more else final_error,
+                },
             )
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -238,7 +247,9 @@ def test_long_t3_reads_use_bounded_http_pages(
     )
     items = [_make_item(i * 2, str(i)) for i in range(205)]
     target = T3SessionTarget(thread_id="long", base_dir=str(tmp_path))
-    with _serve_session_view(items=items, valid_tokens={"test"}) as (origin, seen):
+    with _serve_session_view(
+        items=items, valid_tokens={"test"}, final_error="run failed"
+    ) as (origin, seen):
         _write_runtime(tmp_path, origin)
 
         def pages() -> list[tuple[int, int]]:
@@ -249,6 +260,12 @@ def test_long_t3_reads_use_bounded_http_pages(
         full = target.read()
         assert [e.seq for e in full.events] == list(range(1, 410, 2))
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
+        excerpt = resolve_session_source_excerpt(
+            parse_source_locator("t3:long#pos:0-104#sha:000000000000"),
+            base_dir=tmp_path,
+        )
+        assert excerpt.found
+        assert pages() == [(-1, 100)]
         assert target.unread_work(T3SessionCursor(position=200))
         assert pages() == [(200, 100), (400, 100)]
         tail = target.read_tail(max_items=120)
@@ -260,6 +277,7 @@ def test_long_t3_reads_use_bounded_http_pages(
         view = read_session_view(
             thread_id="long", base_dir=tmp_path, view="trace", limit=101
         )
+        assert view.error == "run failed"
         assert [e.text for e in view.events] == [str(i) for i in range(104, 205)]
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
 
