@@ -21,10 +21,16 @@ from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpE
 _CHUNK_SIZE = 64 * 1024
 
 
-def _alias_query(aliases: Sequence[str], if_content_type: str | None = None) -> str:
+def _alias_query(
+    aliases: Sequence[str],
+    *,
+    move_aliases: Sequence[str] = (),
+    if_content_type: str | None = None,
+) -> str:
     if not aliases:
         return ""
     params = [("alias", alias) for alias in aliases]
+    params.extend(("move_alias", alias) for alias in move_aliases)
     if if_content_type is not None:
         params.append(("if_content_type", if_content_type))
     return "?" + urllib.parse.urlencode(params)
@@ -220,11 +226,12 @@ class StoreClient:
         data: bytes,
         *,
         content_type: str = "application/octet-stream",
+        move_aliases: Sequence[str] = (),
     ) -> Artifact:
-        """Create or overwrite an artifact atomically by external aliases."""
+        """Upsert by fixed aliases and transfer any requested owned aliases."""
         return self._request_artifact(
             "PUT",
-            f"/v1/aliases{_alias_query(aliases)}",
+            f"/v1/aliases{_alias_query(aliases, move_aliases=move_aliases)}",
             body=data,
             size=len(data),
             content_type=content_type,
@@ -237,11 +244,15 @@ class StoreClient:
         *,
         content_type: str = "application/octet-stream",
         if_content_type: str | None = None,
+        move_aliases: Sequence[str] = (),
     ) -> Artifact:
-        """Create or replace by alias, optionally requiring an exact type on replacement."""
+        """Stream to the fixed target and transfer owned aliases on success."""
+        query = _alias_query(
+            aliases, move_aliases=move_aliases, if_content_type=if_content_type
+        )
         return self._send_file(
             "PUT",
-            f"/v1/aliases{_alias_query(aliases, if_content_type)}",
+            f"/v1/aliases{query}",
             path,
             content_type,
         )

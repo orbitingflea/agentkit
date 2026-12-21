@@ -79,6 +79,12 @@ def _build_parser() -> argparse.ArgumentParser:
     put_cmd.add_argument("file", type=Path)
     put_cmd.add_argument("--id", dest="artifact_id", default=None)
     put_cmd.add_argument("--alias", action="append", default=[])
+    put_cmd.add_argument(
+        "--move-alias",
+        action="append",
+        default=[],
+        help="Transfer this owned alias to the result selected by --alias (repeatable).",
+    )
     put_cmd.add_argument("--content-type", default="application/octet-stream")
     put_cmd.add_argument("--config", type=Path, default=None)
     put_cmd.add_argument("--json", action="store_true", dest="as_json")
@@ -217,6 +223,8 @@ def _print_artifact(artifact: Artifact, *, as_json: bool) -> None:
 
 
 def _cmd_put(args: argparse.Namespace) -> int:
+    if args.move_alias and not args.alias:
+        raise StoreError("--move-alias requires --alias")
     if args.artifact_id is not None and args.alias:
         raise StoreError("cannot combine --id and --alias")
     client = StoreClient.from_config(args.config)
@@ -230,6 +238,7 @@ def _cmd_put(args: argparse.Namespace) -> int:
         artifact = client.upsert_file_by_aliases(
             args.alias,
             args.file,
+            move_aliases=args.move_alias,
             content_type=args.content_type,
         )
     else:
