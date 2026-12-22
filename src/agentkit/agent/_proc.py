@@ -122,7 +122,7 @@ def spawn_process(
 
 @contextlib.contextmanager
 def open_program(program: str) -> Generator[tuple[IO[bytes], IO[bytes]]]:
-    """Run one program that starts no others, and give its input and output pipes."""
+    """Run one program and give its input and output pipes."""
     proc = subprocess.Popen(
         [program],
         stdin=subprocess.PIPE,

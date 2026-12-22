@@ -207,7 +207,7 @@ def test_file_read_tail_resumes_agy_call_id_and_rejects_mid_read_rewrite_quiet(
             if is_read.is_set():
                 return
 
-    writer = threading.Thread(target=_change_until_read)
+    writer = threading.Thread(target=_change_until_read, daemon=True)
     writer.start()
     raced = race_tgt.read_tail()
     is_read.set()

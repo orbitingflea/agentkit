@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import stat
 import threading
+import time
 import urllib.parse
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -43,6 +44,7 @@ def _serve_session_view(
     valid_tokens: set[str],
     redirect_to: str | None = None,
     final_error: str | None = None,
+    delay: float = 0,
 ) -> Generator[tuple[str, list[dict[str, Any]]]]:
     seen: list[dict[str, Any]] = []
 
@@ -51,6 +53,7 @@ def _serve_session_view(
             return
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+            time.sleep(delay)
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -308,3 +311,31 @@ def test_long_t3_reads_use_bounded_http_pages(
         with pytest.raises(SessionViewError, match="non-advancing"):
             read_session_view(thread_id="long", base_dir=tmp_path)
         assert pages() == [(-1, 100), (198, 100)]
+
+
+def test_time_limit_is_for_one_request_and_not_for_the_whole_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    token = json.dumps({"token": "test", "expiresAt": "2099-01-01T00:00:00Z"})
+    serve_t3(
+        monkeypatch,
+        lambda _cmd: ProcOutcome(0, token.encode(), b"", False, False),
+    )
+    items = [_make_item(i, str(i)) for i in range(205)]
+    with _serve_session_view(items=items, valid_tokens={"test"}, delay=0.8) as (
+        origin,
+        seen,
+    ):
+        _write_runtime(tmp_path, origin)
+        view = read_session_view(
+            thread_id="slow",
+            base_dir=tmp_path,
+            view="trace",
+            all_items=True,
+            timeout_seconds=2.0,
+        )
+        assert len(view.events) == 205
+        assert len(seen) == 3
+        with pytest.raises(SessionViewError, match="timed out"):
+            read_session_view(thread_id="slow", base_dir=tmp_path, timeout_seconds=0.3)

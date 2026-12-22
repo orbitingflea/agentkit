@@ -279,21 +279,14 @@ def _resolve_t3_source_excerpt(
         source_label = f"archive:t3:{thread_id}"
         events = [ev for ev in archived.view.events if ev.item_id is not None]
         if item_id is not None:
-            selected = [
-                ev
-                for ev in filter_session_events(events, "trace")
-                if ev.item_id == item_id and ev.kind != "tool_result"
-            ]
+            selected = [ev for ev in events if ev.item_id == item_id]
         elif pos_start is not None and end is not None:
             if end >= len(events):
                 return ResolvedSessionExcerpt(
                     found=False, reason="line_range_out_of_bounds"
                 )
-            selected = [
-                ev
-                for ev in filter_session_events(events[pos_start : end + 1], "trace")
-                if ev.kind != "tool_result"
-            ]
+            selected = events[pos_start : end + 1]
+        selected = [ev for ev in selected if ev.kind != "tool_result"]
 
     if not selected:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
