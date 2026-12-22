@@ -1,0 +1,108 @@
+use crate::event::{Event, Kind, Record};
+use crate::text::{blocks, filled, is_blank, joined, strip};
+use crate::{outcome, tool, user};
+use json::Value;
+
+const CONTROLS: [&str; 8] = [
+    "# AGENTS.md instructions",
+    "<environment_context>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "<turn_aborted>",
+    "<codex_internal_context>",
+    "<hook_prompt",
+    "<INSTRUCTIONS>",
+];
+
+fn message(payload: &Value, base: &Record) -> Vec<Event> {
+    let content = payload.get("content");
+    let text = joined(content);
+    match payload.get("role").and_then(Value::as_text) {
+        Some("developer" | "system") if !is_blank(&text) => {
+            vec![base.event(Kind::Control, strip(&text))]
+        }
+        Some("assistant") if !is_blank(&text) => vec![base.event(Kind::Assistant, &text)],
+        Some("user") => {
+            let mut out = Vec::new();
+            for text in blocks(content).into_iter().map(strip) {
+                if CONTROLS.iter().any(|start| text.starts_with(start)) {
+                    out.push(base.event(Kind::Control, text));
+                } else {
+                    out.extend(base.events(user::classify(text, false)));
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn reasoning(payload: &Value) -> Option<String> {
+    let summary = payload.get("summary").filter(|value| value.as_list().is_some());
+    let sources = [summary, payload.get("content"), payload.get("text")];
+    let texts = sources.iter().map(|source| strip(&joined(*source)).to_string());
+    texts.into_iter().find(|text| !text.is_empty())
+}
+
+fn action_arguments(payload: &Value) -> Value {
+    let action = payload.get("action").filter(|value| value.as_fields().is_some());
+    let mut args = Vec::new();
+    for (name, value) in action.unwrap_or(payload).as_fields().into_iter().flatten() {
+        if !matches!(name.as_str(), "type" | "status" | "id" | "call_id") {
+            args.push((name.clone(), value.clone()));
+        }
+    }
+    Value::Object(args)
+}
+
+/// Decodes one Codex response item.
+pub fn decode(record: &Value, line: Option<i64>) -> Vec<Event> {
+    let Some(payload) = record.get("payload") else {
+        return Vec::new();
+    };
+    let base = Record { line, ts: filled(record.get("timestamp")), status: None };
+    let call_id = filled(payload.get("call_id")).or_else(|| filled(payload.get("id")));
+    let kind = payload.get("type").and_then(Value::as_text).unwrap_or("");
+    let mut event = match kind {
+        "message" => return message(payload, &base),
+        "reasoning" => {
+            let thought = reasoning(payload);
+            return thought.iter().map(|text| base.event(Kind::Thinking, text)).collect();
+        }
+        "function_call" | "custom_tool_call" => {
+            let Some(name) = filled(payload.get("name")) else {
+                return Vec::new();
+            };
+            let raw = payload.get("arguments").filter(|value| **value != Value::Null);
+            let args = tool::arguments(raw.or_else(|| payload.get("input")));
+            let call = tool::unwrap(&name, args);
+            let mut event = base.event(Kind::ToolCall, "");
+            event.tool_name = Some(call.name);
+            event.proxy_name = call.proxy;
+            event.args = call.args;
+            event.call_id = Some(call_id.unwrap_or(format!("cx:{}", line.unwrap_or(0))));
+            event
+        }
+        "web_search_call" | "local_shell_call" => {
+            let mut event = base.event(Kind::ToolCall, "");
+            event.tool_name = Some(kind.to_string());
+            event.args = Some(action_arguments(payload));
+            event.call_id = call_id;
+            event
+        }
+        "function_call_output" | "custom_tool_call_output" => {
+            let text = joined(payload.get("output"));
+            let end = outcome::codex(payload, &text);
+            let mut event =
+                base.event(Kind::ToolResult, if end.is_error { &end.excerpt } else { "" });
+            event.call_id = call_id;
+            event.is_error = Some(end.is_error);
+            event.exit_code = end.exit_code;
+            event.output = Some(if text.is_empty() { end.excerpt } else { text });
+            event
+        }
+        _ => return Vec::new(),
+    };
+    event.status = filled(payload.get("status"));
+    vec![event]
+}

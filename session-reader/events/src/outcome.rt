@@ -1,0 +1,170 @@
+use crate::text::{ends_word, is_blank, is_space, leading_integer};
+use json::Value;
+
+const MAX_FAILED_READS: usize = 64;
+const AGY_TIMES: [&str; 3] = ["Created At: ", "Completed At: ", "Duration: "];
+const AGY_CUT: &str = "The tool's output was truncated due to being too long.";
+const AGY_PREVIEW: &str = "Here is a preview with the middle of the output truncated:\n";
+
+/// How a tool call ended.
+pub struct Outcome {
+    pub is_error: bool,
+    pub exit_code: Option<i64>,
+    pub excerpt: String,
+}
+
+fn failed(exit_code: Option<i64>, excerpt: &str) -> Outcome {
+    Outcome { is_error: true, exit_code, excerpt: excerpt.to_string() }
+}
+
+fn passed(exit_code: Option<i64>) -> Outcome {
+    Outcome { is_error: false, exit_code, excerpt: String::new() }
+}
+
+fn is_set(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(_)) => value.and_then(Value::as_float) != Some(0.0),
+        Some(Value::Text(text)) => !text.is_empty(),
+        Some(Value::List(items)) => !items.is_empty(),
+        Some(Value::Object(fields)) => !fields.is_empty(),
+    }
+}
+
+fn skip_lines<'a>(text: &'a str, starts: &[&str]) -> &'a str {
+    let mut rest = text;
+    while starts.iter().any(|start| rest.starts_with(start)) {
+        match rest.split_once('\n') {
+            Some((_, after)) => rest = after,
+            None => return rest,
+        }
+    }
+    rest
+}
+
+fn after_start<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
+    starts.iter().find_map(|start| text.strip_prefix(start))
+}
+
+fn exec_error(value: &Value) -> Option<(i64, String)> {
+    let names = ["chunk_id", "wall_time_seconds", "original_token_count", "output"];
+    let code = value.get("exit_code")?.as_integer()?;
+    if code == 0 || names.iter().any(|name| value.get(name).is_none()) {
+        return None;
+    }
+    Some((code, value.get("output")?.as_text().unwrap_or("").to_string()))
+}
+
+fn settled_error(value: &Value) -> Option<(i64, String)> {
+    let is_fulfilled = value.get("status").and_then(Value::as_text) == Some("fulfilled");
+    exec_error(value).or_else(|| if is_fulfilled { exec_error(value.get("value")?) } else { None })
+}
+
+fn script_error(text: &str) -> Option<Outcome> {
+    let scan = text.split_once("Output:").map_or(text, |(_, rest)| rest);
+    let mut at = 0;
+    let mut failures = 0;
+    while failures < MAX_FAILED_READS {
+        let start = at + scan[at..].find(|c: char| c == '{' || c == '[')?;
+        let Some((value, end)) = json::parse_at(scan, start) else {
+            failures += 1;
+            at = start + 1;
+            continue;
+        };
+        at = end;
+        let found = match &value {
+            Value::List(items) => items.iter().find_map(settled_error),
+            value => settled_error(value),
+        };
+        if let Some((code, output)) = found {
+            let excerpt = if is_blank(&output) { &scan[start..end] } else { output.as_str() };
+            return Some(failed(Some(code), excerpt));
+        }
+    }
+    None
+}
+
+/// Reads how a Codex tool call ended from its result record and its output text.
+pub fn codex(payload: &Value, text: &str) -> Outcome {
+    let is_error = payload.get("is_error").and_then(Value::as_bool) == Some(true)
+        || payload.get("status").and_then(Value::as_text) == Some("error")
+        || is_set(payload.get("error"));
+    if is_error {
+        let error = payload.get("error").and_then(Value::as_text).unwrap_or("");
+        return failed(None, if is_blank(text) { error } else { text });
+    }
+    let head = skip_lines(text, &["Chunk ID:", "Wall time:"]);
+    if head.strip_prefix("Script failed").is_some_and(ends_word) {
+        return failed(None, text);
+    }
+    let code = after_start(head, &["Process exited with code", "Exit code:"])
+        .and_then(|rest| leading_integer(rest.trim_start_matches(is_space)))
+        .filter(|(_, rest)| ends_word(rest));
+    match code {
+        Some((0, _)) => return passed(Some(0)),
+        Some((code, _)) => return failed(Some(code), text),
+        None => {}
+    }
+    if after_start(text, &["Script completed", "Script running"]).is_none() {
+        return passed(None);
+    }
+    script_error(text).unwrap_or(passed(None))
+}
+
+fn agy_exit_code(text: &str) -> Option<i64> {
+    let mut head = skip_lines(text, &AGY_TIMES);
+    if head.starts_with(AGY_CUT) {
+        let (_, rest) = head.split_once('\n')?;
+        head = skip_lines(rest.trim_start_matches('\n').strip_prefix(AGY_PREVIEW)?, &AGY_TIMES);
+    }
+    let (code, rest) = leading_integer(head.strip_prefix("Command exited with code ")?)?;
+    if rest.starts_with('.') { Some(code) } else { None }
+}
+
+pub fn is_failed(status: Option<&str>) -> bool {
+    status.is_some_and(|status| matches!(status.to_uppercase().as_str(), "ERROR" | "FAILED"))
+}
+
+/// Reads how an Antigravity step ended, and its full output.
+pub fn agy(step: &Value) -> (Outcome, String) {
+    let field = |name: &str| step.get(name).and_then(Value::as_text).unwrap_or("");
+    let (content, error) = (field("content"), field("error"));
+    let output = if content.is_empty() { error } else { content }.to_string();
+    let code = agy_exit_code(content);
+    let is_error =
+        is_failed(Some(field("status"))) || !is_blank(error) || code.is_some_and(|code| code != 0);
+    let excerpt = if is_blank(error) { content } else { error };
+    (if is_error { failed(code, excerpt) } else { passed(code) }, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex_text(text: &str) -> (bool, Option<i64>, String) {
+        let outcome = codex(&Value::Null, text);
+        (outcome.is_error, outcome.exit_code, outcome.excerpt)
+    }
+
+    #[test]
+    fn reads_codex_exit_codes() {
+        let text = "Chunk ID: a\nWall time: 1\nProcess exited with code 2\nno";
+        assert_eq!(codex_text(text), (true, Some(2), text.to_string()));
+        assert_eq!(codex_text("Exit code: 0\nok"), (false, Some(0), String::new()));
+        assert_eq!(codex_text("plain"), (false, None, String::new()));
+    }
+
+    #[test]
+    fn finds_a_failed_command_in_script_output() {
+        let text = "Script completed\nOutput: {x [{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":1,\"wall_time_seconds\":1,\"exit_code\":3,\"original_token_count\":1,\"output\":\"bad\"}}]";
+        assert_eq!(codex_text(text), (true, Some(3), "bad".to_string()));
+    }
+
+    #[test]
+    fn reads_the_exit_code_of_a_shortened_step() {
+        let text = "Created At: a\nThe tool's output was truncated due to being too long. b\n\nHere is a preview with the middle of the output truncated:\nDuration: c\nCommand exited with code 1.";
+        assert_eq!(agy_exit_code(text), Some(1));
+        assert_eq!(agy_exit_code("Command exited with code 0. ok"), Some(0));
+    }
+}
