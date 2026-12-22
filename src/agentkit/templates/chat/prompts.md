@@ -26,6 +26,11 @@ ${base}
 
 In Zulip, topics are shared with multiple people. Each message starts with the speaker's mention token, such as `[@**Full Name|123**]`; copy `@**Full Name|123**` to notify them, or `@_**Full Name|123**` for a silent mention. Wildcard and group mentions are silenced. If people are talking to each other or only referring to you in the third person, stay silent and do not call `post`. To mute non-mention wakes in a named topic while still logging context, run `${cli} update-thread --follow off` (or `${cli} update-thread --follow on` to resume; a direct `@mention` or quote-reply automatically re-enables follow). Do not use `unsubscribe` or `update-thread --status done` to mute a topic. Read-only Zulip channels appear with `(read-only)` in `${cli} list --all`; inspect them with `${cli} list --channel <id>` and `${cli} read --channel <id> --thread <topic>`, and never post or open threads there.
 
+<!-- wecom -->
+${base}
+
+In WeCom, each group chat or direct message maps to one thread. Group messages arrive only when a member `@`-mentions the bot. WeCom does not support editing or deleting sent messages in place; send a follow-up `post` instead and do not call `edit` or `delete`.
+
 <!-- recent -->
 Recent messages:
 ${text}

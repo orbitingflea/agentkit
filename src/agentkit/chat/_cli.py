@@ -14,7 +14,13 @@ from agentkit.chat._ipc import IPCError, close_fds, open_regular_file_fd, send_c
 from agentkit.chat._listing import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, parse_list_query
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 
-_FRONTENDS = {"t3": "t3code", "discord": "discord", "web": "web", "zulip": "zulip"}
+_FRONTENDS = {
+    "t3": "t3code",
+    "discord": "discord",
+    "web": "web",
+    "zulip": "zulip",
+    "wecom": "wecom",
+}
 _QUOTE = render("chat/cli#quote")
 _STDIN = render("chat/cli#stdin")
 _CH_TH = "Channel ID that holds the thread, when the ID or key is in several channels."

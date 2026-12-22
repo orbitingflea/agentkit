@@ -89,6 +89,16 @@ def zulip_system_prompt(socket_path: str | Path) -> str:
     return render("chat/prompts#zulip", base=base, cli=cli)
 
 
+def wecom_system_prompt(socket_path: str | Path) -> str:
+    base = t3_system_prompt(
+        socket_path,
+        supports_reply=False,
+        supports_files=True,
+        supports_open_thread=False,
+    )
+    return render("chat/prompts#wecom", base=base)
+
+
 def snippet(text: str) -> str:
     flat = " ".join(text.split())
     if len(flat) <= _SNIPPET_CHARS:
