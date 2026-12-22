@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
-from agentkit._source_hash import format_file_source_locator, header_hash8_bytes
-from agentkit.agent import FileSessionTarget
+from agentkit._source_hash import (
+    format_file_source_locator,
+    header_hash8_bytes,
+    parse_source_locator,
+)
+from agentkit.agent import FileSessionTarget, resolve_session_source_excerpt
+from agentkit.agent._proc import ProcOutcome
 from agentkit.memory import DEFAULT_TRANSCRIPT_ROOTS, resolve_source
 from agentkit.memory._config import default_transcript_roots
 
@@ -205,3 +212,32 @@ def test_wildcard_rejects_intermediate_symlinks_while_explicit_symlink_root_work
         explicit_loc, transcript_roots=(tmp_path / "denied-root", sym_root)
     )
     assert res_with_denied.verified is True
+
+
+def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = {
+        "thread": {"threadId": "thr-long"},
+        "items": [
+            {
+                "position": position,
+                "itemId": f"i-{position}",
+                "kind": "assistant",
+                "text": f"Part {position}.",
+                "status": "completed",
+                "finalized": position == 0,
+            }
+            for position in range(2)
+        ],
+        "hasMore": True,
+    }
+    serve_t3(
+        monkeypatch,
+        lambda _cmd: ProcOutcome(0, json.dumps(page).encode(), b"", False, False),
+    )
+    resolved = resolve_session_source_excerpt(
+        parse_source_locator("t3:thr-long#pos:0-5#sha:000000000000")
+    )
+    assert resolved.found is False
+    assert resolved.reason == "source_unfinalized"

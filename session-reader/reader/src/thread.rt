@@ -108,7 +108,7 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     Ok(answer(&last, &events, details, items.is_empty(), view))
 }
 
-/// Reads the finished items after a bookmark, and moves the bookmark behind them.
+/// Reads the finished items after a bookmark, and moves the bookmark behind them. It gives the last position only when it reached the end of the thread.
 pub fn follow(request: &Request) -> Result<Value, Fault> {
     let bookmark = request.number("after_position").unwrap_or(-1).max(-1);
     let mut next = (bookmark + 1) as u64;
@@ -122,11 +122,12 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
     while let Some(page) = pages.next()? {
         let mut fresh = Vec::new();
         let mut entries = Vec::new();
+        let goes_on = page.get("hasMore").and_then(Value::as_bool) == Some(true);
         let mut items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
         items.sort_by_key(position);
         for item in &items {
             let position = position(item);
-            last = number(position);
+            last = if goes_on { Value::Null } else { number(position) };
             let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
                 "t3 item missing required boolean 'finalized'".to_string(),
             ))?;
@@ -149,8 +150,7 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
         }
         let is_full = total >= limit;
         has_pending = !is_full && kept < entries.len();
-        let page_goes_on = page.get("hasMore").and_then(Value::as_bool) == Some(true);
-        has_more = is_full && (kept < entries.len() || page_goes_on);
+        has_more = is_full && (kept < entries.len() || goes_on);
         if has_pending || has_more {
             break;
         }
