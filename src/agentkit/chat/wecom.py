@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import logging
@@ -160,7 +161,13 @@ class WeComAdapter:
 
     def owns_project(self, project: str) -> bool:
         """Return whether `project` belongs to this WeCom adapter."""
-        return project == self._project
+        return project == self._project or project.startswith(f"{self._project}-")
+
+    def chat_project(self, chattype: str, chatid: str) -> str:
+        """Return the isolated per-chat project name for a WeCom conversation."""
+        kind = "group" if chattype == "group" else "dm"
+        digest = hashlib.sha256(chatid.encode("utf-8")).hexdigest()[:12]
+        return f"{self._project}-{kind}-{digest}"
 
     def can_edit(self, ext_id: str, text: str, *, allow_append: bool = False) -> bool:
         """WeCom AI Bot messages cannot be edited in place."""
@@ -179,7 +186,7 @@ class WeComAdapter:
         files: Sequence[tuple[str, BinaryIO]] = (),
     ) -> str:
         """Send markdown text chunks and optional attachments to WeCom `chatid` `key`."""
-        if project != self._project:
+        if not self.owns_project(project):
             raise ValueError(f"unknown WeCom project {project!r}")
         chunks = split_markdown(text) if text.strip() else []
         if not chunks and not files:
@@ -260,7 +267,7 @@ class WeComAdapter:
         text = format_inbound_text(msg, saved)
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
         router.on_message(
-            self._project,
+            self.chat_project(msg.chattype, msg.chatid),
             msg.chatid,
             text,
             title=title,
@@ -370,7 +377,6 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 runtime=runtime,
                 socket_path=config.socket_path,
                 system_prompt=prompt,
-                max_open_threads=0,
                 validate_bind_session=runtime.validate_session,
                 core_factory=Core,
                 router_factory=Router,
