@@ -5,9 +5,11 @@ mod access;
 mod command;
 mod fault;
 mod http;
+mod reply;
 mod request;
 mod t3;
 mod text;
+mod thread;
 
 use fault::Fault;
 use json::{Value, object};
@@ -27,21 +29,36 @@ fn send(value: &Value) -> bool {
     writeln!(out, "{}", json::write(value)).is_ok() && out.flush().is_ok()
 }
 
+fn send_page(page: Value) -> bool {
+    send(&object(vec![("page", page)])) && read_line().is_some()
+}
+
 fn send_pages(request: &Request) -> Result<(), Fault> {
     let (after, limit) = (request.number("after_position"), request.number("limit"));
     let mut pages = t3::Pages::open(request, after, limit)?;
     while let Some(page) = pages.next()? {
-        if !send(&object(vec![("page", page)])) || read_line().is_none() {
+        if !send_page(page) {
             break;
         }
     }
     Ok(())
 }
 
+fn answer(request: &Request) -> Result<(), Fault> {
+    let page = match request.text("op").as_deref() {
+        Some("pages") => return send_pages(request),
+        Some("thread") => thread::read(request)?,
+        Some("snapshot") => thread::snapshot(request)?,
+        Some("follow") => thread::follow(request)?,
+        _ => return Err(Fault::View("the request has no known 'op'".to_string())),
+    };
+    send_page(page);
+    Ok(())
+}
+
 fn main() {
-    let request = read_line().and_then(|line| json::parse(&line));
-    let answer = match request {
-        Some(request) => send_pages(&Request::new(request)),
+    let answer = match read_line().and_then(|line| json::parse(&line)) {
+        Some(value) => answer(&Request::new(value)),
         None => Err(Fault::View("the request is not JSON".to_string())),
     };
     send(&match answer {

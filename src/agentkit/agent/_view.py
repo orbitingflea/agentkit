@@ -6,14 +6,13 @@ import errno
 import math
 import os
 import stat
-from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
-from agentkit.agent._session_reader import read_pages, t3_server_dir
+from agentkit.agent._session_reader import read_answer, read_pages, t3_server_dir
 from agentkit.agent._view_archive import (
     ArchiveConfig,
     ArchiveMatch,
@@ -24,13 +23,11 @@ from agentkit.agent._view_archive import (
 )
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
+from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_snapshot import (
     decode_jsonl_session_view,
-    extract_t3_envelope,
-    extract_t3_metadata,
-    parse_t3_item,
-    project_t3_items,
+    make_t3_view,
 )
 from agentkit.agent._view_types import (
     SessionSourceKind,
@@ -93,19 +90,17 @@ def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
     return _ArchiveKeys("mapped", tuple(sorted(sessions)))
 
 
-def iter_t3_pages(
+def make_t3_request(
+    op: Literal["pages", "thread", "follow"],
     thread_id: str,
     *,
     base_dir: str | None,
-    environment_id: str | None = None,
-    view: SessionViewKind = "trace",
     after_position: int | None = None,
-    limit: int | None = None,
-    page_size: int | None = None,
     item_id: str | None = None,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
-) -> Iterator[Mapping[str, Any]]:
-    """Limit latest reads by item count and forward reads by position span."""
+    **options: Any,
+) -> dict[str, Any]:
+    """Return a request about one T3 thread for the native session reader."""
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -125,19 +120,25 @@ def iter_t3_pages(
     ):
         raise ConfigError(f"after_position must be an int >= -1: {after_position!r}")
 
+    return {
+        "op": op,
+        "thread_id": thread_id,
+        "server_dir": t3_server_dir(base_dir),
+        "base_dir": base_dir,
+        "view": "trace",
+        "after_position": after_position,
+        "item_id": item_id,
+        "timeout_seconds": timeout_seconds,
+        **options,
+    }
+
+
+def iter_t3_pages(
+    thread_id: str, *, base_dir: str | None, **options: Any
+) -> Iterator[Mapping[str, Any]]:
+    """Limit latest reads by item count and forward reads by position span."""
     yield from read_pages(
-        {
-            "thread_id": thread_id,
-            "server_dir": t3_server_dir(base_dir),
-            "base_dir": base_dir,
-            "environment_id": environment_id,
-            "view": view,
-            "after_position": after_position,
-            "limit": limit,
-            "page_size": page_size,
-            "item_id": item_id,
-            "timeout_seconds": timeout_seconds,
-        }
+        make_t3_request("pages", thread_id, base_dir=base_dir, **options)
     )
 
 
@@ -156,43 +157,25 @@ def _read_t3_session_view(
         if environment_id is not None
         else None
     )
-    local_messages = view == "messages" and clean_env is None
-    latest = None if local_messages else limit
-    pages = iter_t3_pages(
-        thread_id,
-        base_dir=base_dir,
-        environment_id=clean_env,
-        view=view,
-        limit=latest,
-        after_position=-1 if all_items and latest is None else None,
-        timeout_seconds=timeout_seconds,
-    )
-    payload = next(pages)
-    raw_items = deque(payload["items"], maxlen=latest)
-    for payload in pages:
-        raw_items.extend(payload["items"])
-    if local_messages:
-        session_view, metadata = project_t3_items(
-            payload, raw_items, view=view, limit=limit
-        )
-    else:
-        thread, error, provider = extract_t3_envelope(payload)
-        metadata = extract_t3_metadata(payload, thread) if clean_env is None else {}
-        session_view = SessionView(
-            source="t3",
+    answer = read_answer(
+        make_t3_request(
+            "thread",
+            thread_id,
+            base_dir=base_dir,
+            environment_id=clean_env,
             view=view,
-            events=tuple(parse_t3_item(item) for item in raw_items),
-            provider=provider,
-            thread=thread,
-            error=error,
-            total_lines=None,
+            limit=limit,
+            all_items=all_items,
+            templates=READER_TEMPLATES,
+            timeout_seconds=timeout_seconds,
         )
+    )
     keys = (
-        _archive_keys(metadata)
-        if not raw_items and session_view.error is None
+        _archive_keys(answer["metadata"])
+        if answer["is_empty"] and answer["error"] is None
         else None
     )
-    return session_view, keys
+    return make_t3_view(answer, view), keys
 
 
 def _read_thread_archive(
