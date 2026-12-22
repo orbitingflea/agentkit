@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import closing, suppress
+from itertools import chain
 from pathlib import Path
 from typing import IO, Any
 
@@ -29,22 +30,24 @@ def t3_server_dir(base_dir: str | None) -> str:
     return os.path.normpath(os.path.abspath(os.path.expanduser(base_dir)))
 
 
-def read_pages(request: Mapping[str, Any], body: bytes = b"") -> Generator[Any]:
+def read_pages(
+    request: Mapping[str, Any], body: Iterable[bytes] = ()
+) -> Generator[Any]:
     """Yield the pages for one request, each read only when the caller asks for it."""
     program = os.environ.get("AGENTKIT_SESSION_READER_BIN") or shutil.which(PROGRAM)
     if not program:
         raise SessionViewError(f"{PROGRAM} is not installed")
     try:
         with open_program(program) as (requests, answers):
-            _send(requests, json.dumps(request).encode() + b"\n" + body)
+            _send(requests, chain([json.dumps(request).encode() + b"\n"], body))
             while (answer := _read_answer(answers)) is not None:
                 yield answer["page"]
-                _send(requests, b"\n")
+                _send(requests, [b"\n"])
     except OSError as exc:
         raise SessionViewError(f"could not run {PROGRAM}: {exc}") from exc
 
 
-def read_answer(request: Mapping[str, Any], body: bytes = b"") -> Any:
+def read_answer(request: Mapping[str, Any], body: Iterable[bytes] = ()) -> Any:
     """Return the one page that answers a request."""
     with closing(read_pages(request, body)) as pages:
         return next(pages)
@@ -64,9 +67,10 @@ def decode_events(answer: Mapping[str, Any]) -> tuple[SessionEvent, ...]:
     return tuple(map(decode_event, answer["events"]))
 
 
-def _send(stream: IO[bytes], data: bytes) -> None:
+def _send(stream: IO[bytes], parts: Iterable[bytes]) -> None:
     with suppress(BrokenPipeError):
-        stream.write(data)
+        for part in parts:
+            stream.write(part)
         stream.flush()
 
 

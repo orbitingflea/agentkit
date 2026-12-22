@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -178,7 +179,7 @@ def test_live_view_never_reads_archive(
             reads.append(Path(file))
         return real_open(file, *args, **kwargs)
 
-    def ask(request: Any, body: bytes = b"") -> Any:
+    def ask(request: Any, body: Iterable[bytes] = ()) -> Any:
         reads.append(Path(request["path"]))
         return real_ask(request, body)
 

@@ -30,6 +30,20 @@ impl Value {
         }
     }
 
+    /// Whether no object in the value repeats a field name.
+    pub fn has_unique_names(&self) -> bool {
+        match self {
+            Value::List(items) => items.iter().all(Value::has_unique_names),
+            Value::Object(fields) => {
+                let mut names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+                names.sort();
+                names.windows(2).all(|pair| pair[0] != pair[1])
+                    && fields.iter().all(|(_, value)| value.has_unique_names())
+            }
+            _ => true,
+        }
+    }
+
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Value::Text(text) => Some(text.as_str()),

@@ -6,7 +6,6 @@ use json::Value;
 use std::collections::BTreeMap;
 
 const SILENT: &str = "message:silent:";
-const ROLES: [&str; 3] = ["user", "assistant", "system"];
 
 /// Turns one message into events. A field comes from the first record that has it.
 pub fn decode(role: &str, rows: &[&Value], records: &[&Value]) -> Option<Vec<Event>> {
@@ -54,59 +53,39 @@ pub fn decode(role: &str, rows: &[&Value], records: &[&Value]) -> Option<Vec<Eve
     Some(out)
 }
 
-struct Message<'a> {
-    row: &'a Value,
-    record: Value,
-    role: &'a str,
-    is_used: bool,
-}
-
-/// The stored messages, in the order of their rows.
+/// The stored messages that no turn showed yet, in the order of their rows.
 pub struct Messages<'a> {
-    items: Vec<Message<'a>>,
+    rows: Vec<Option<&'a Value>>,
     places: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Messages<'a> {
     pub fn open(tables: &'a Value) -> Option<Messages<'a>> {
-        let mut out = Messages { items: Vec::new(), places: BTreeMap::new() };
+        let mut out = Messages { rows: Vec::new(), places: BTreeMap::new() };
         for row in table(tables, "messages") {
-            let id = row.get("message_id")?;
-            let role = row.get("role")?;
-            let record = payload(row)?;
-            let is_same = record.get("id").map_or(true, |own| own == id)
-                && record.get("role").map_or(true, |own| own == role);
-            let role = role.as_text().filter(|role| ROLES.contains(role))?;
-            record.get("text")?.as_text()?;
-            if !is_same || out.places.insert(id.as_text()?, out.items.len()).is_some() {
-                return None;
-            }
-            out.items.push(Message { row, record, role, is_used: false });
+            out.places.insert(row.get("message_id")?.as_text()?, out.rows.len());
+            out.rows.push(Some(row));
         }
         Some(out)
     }
 
     /// Decodes a turn that is a message, with the stored message when there is one.
     pub fn turn(&mut self, role: &str, row: &Value, record: &Value) -> Option<Vec<Event>> {
-        let id = record.get("messageId")?.as_text()?;
-        let place = self.places.get(id).copied();
-        match place.map(|place| &mut self.items[place]).filter(|stored| !stored.is_used) {
-            Some(stored) if (stored.role == "assistant") == (role == "assistant") => {
-                stored.is_used = true;
-                decode(stored.role, &[row, stored.row], &[&stored.record, record])
+        let place = self.places.get(record.get("messageId")?.as_text()?).copied();
+        match place.and_then(|place| self.rows[place].take()) {
+            Some(stored) => {
+                let role = stored.get("role")?.as_text()?;
+                decode(role, &[row, stored], &[&payload(stored)?, record])
             }
-            None if record.get("textOmitted") != Some(&Value::Bool(true)) => {
-                decode(role, &[row], &[record])
-            }
-            _ => None,
+            None => decode(role, &[row], &[record]),
         }
     }
 
-    /// Decodes the messages that no turn used.
+    /// Decodes the messages that no turn showed.
     pub fn unused(&self) -> Option<Vec<Event>> {
         let mut out = Vec::new();
-        for item in self.items.iter().filter(|item| !item.is_used) {
-            out.extend(decode(item.role, &[item.row], &[&item.record])?);
+        for row in self.rows.iter().flatten() {
+            out.extend(decode(row.get("role")?.as_text()?, &[*row], &[&payload(row)?])?);
         }
         Some(out)
     }
