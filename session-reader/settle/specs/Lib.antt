@@ -18,7 +18,8 @@ Left plugins finished left =
     × ((name : Text) → In name left → In name plugins × (In name finished → ⊥))
 
 -- The bookmark moves only when each plugin has finished or is skipped by name. A plugin is skipped only when another try
--- cannot help or the tries are used up. The queued events go only when the bookmark moves and no content is left.
+-- cannot help or the tries are used up, and then the bookmark must move. The queued events go only when the bookmark
+-- moves and no content is left.
 abbrev pub Settled : List Text → List Text → Round → ℕ → ℕ → Outcome → Type 0
 Settled plugins finished round tries limit after =
   (after.saves ≡ true → (name : Text) → In name plugins → In name finished ⊎ In name after.skipped)
@@ -30,3 +31,4 @@ Settled plugins finished round tries limit after =
     × (after.saves ≡ true → round.has_more ≡ false → after.clears_queue ≡ true)
     × (after.saves ≡ false → (round.counts ≡ true → after.tries ≡ tries + 1) × (round.counts ≡ false → after.tries ≡ tries))
     × (after.saves ≡ true → after.tries ≡ 0)
+    × ((round.is_hopeless ≡ true) ⊎ ((round.counts ≡ true) × (limit ≤ tries + 1)) → after.saves ≡ true)
