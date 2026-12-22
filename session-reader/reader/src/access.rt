@@ -1,0 +1,219 @@
+use crate::command::{self, Failure};
+use crate::fault::Fault;
+use crate::http::{self, Response};
+use crate::text::{compact, strip};
+use json::{Value, object, text};
+use sha256::Sha256;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const REFRESH_SECONDS: f64 = 300.0;
+
+/// The local T3 server and the permission to read from it.
+pub struct Access {
+    host: String,
+    token: String,
+    deadline: Instant,
+    origin: String,
+    base_dir: Option<String>,
+    cache: String,
+    seconds: String,
+}
+
+/// The message for a read that took more than `seconds`.
+pub fn timed_out(seconds: &str) -> Fault {
+    Fault::View(format!("t3 timed out after {seconds}s"))
+}
+
+fn read_json(path: &str) -> Option<Value> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    json::parse(&String::from_utf8(fs::read(path).ok()?).ok()?)
+}
+
+fn home() -> String {
+    std::env::home_dir().map_or(String::new(), |path| path.display().to_string())
+}
+
+fn loopback_host(origin: &str) -> Option<String> {
+    let host = origin.strip_prefix("http://")?;
+    let (name, port) = host.rsplit_once(':')?;
+    port.parse::<u16>().ok()?;
+    if matches!(name, "127.0.0.1" | "[::1]" | "localhost") { Some(host.to_string()) } else { None }
+}
+
+fn cache_path(server_dir: &str) -> Option<String> {
+    let state = match std::env::var("XDG_STATE_HOME") {
+        Ok(path) if strip(&path).starts_with('/') => strip(&path).to_string(),
+        _ => format!("{}/.local/state", home()),
+    };
+    if server_dir.len() >= 4096 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(server_dir.as_bytes());
+    let mut name = String::new();
+    for byte in &hash.finalize()[..8] {
+        name.push_str(&format!("{byte:02x}"));
+    }
+    Some(format!("{state}/agentkit/t3-session-view/{name}.json"))
+}
+
+impl Access {
+    /// Finds a running T3 server on this machine, or `None` when only the `t3` program can answer.
+    pub fn open(
+        server_dir: &str,
+        base_dir: Option<&str>,
+        time: Duration,
+        seconds: &str,
+    ) -> Result<Option<Access>, Fault> {
+        let runtime = read_json(&format!("{server_dir}/userdata/server-runtime.json"));
+        let Some(origin) = runtime.as_ref().and_then(|data| data.get("origin")?.as_text()) else {
+            return Ok(None);
+        };
+        let origin = strip(origin).trim_end_matches('/');
+        let (Some(host), Some(cache)) = (loopback_host(origin), cache_path(server_dir)) else {
+            return Ok(None);
+        };
+        let mut access = Access {
+            host,
+            token: String::new(),
+            deadline: Instant::now() + time,
+            origin: origin.to_string(),
+            base_dir: base_dir.map(|path| path.to_string()),
+            cache,
+            seconds: seconds.to_string(),
+        };
+        match access.saved_token() {
+            Some(token) => access.token = token,
+            None => access.renew()?,
+        }
+        Ok(Some(access))
+    }
+
+    fn saved_token(&self) -> Option<String> {
+        let data = read_json(&self.cache)?;
+        let token = data.get("token")?.as_text()?;
+        let end = data.get("expires_at")?.as_float()?;
+        if token.is_empty()
+            || data.get("origin")?.as_text()? != self.origin
+            || end - unix_now() <= REFRESH_SECONDS
+        {
+            return None;
+        }
+        Some(token.to_string())
+    }
+
+    /// Asks the `t3` program for a new permission that can only read, and saves it.
+    pub fn renew(&mut self) -> Result<(), Fault> {
+        let mut words = vec!["t3", "auth", "session", "issue"];
+        if let Some(path) = &self.base_dir {
+            words.extend(["--base-dir", path.as_str()]);
+        }
+        words.extend(["--scope", "orchestration:read"]);
+        words.extend(["--label", "agentkit-session-view", "--json"]);
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(timed_out(&self.seconds));
+        }
+        let outcome = match command::run(&words, left) {
+            Ok(outcome) => outcome,
+            Err(Failure::TimedOut) => return Err(timed_out(&self.seconds)),
+            Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
+        };
+        if outcome.code != 0 {
+            let why = compact(&outcome.stderr, 500);
+            let mark = if why.is_empty() { "" } else { ": " };
+            return Err(Fault::Unavailable(format!("t3 auth exited {}{mark}{why}", outcome.code)));
+        }
+        let data = json::parse(&outcome.stdout)
+            .ok_or(Fault::View("t3 auth returned invalid JSON".to_string()))?;
+        let token = match data.get("token").and_then(Value::as_text) {
+            Some(token) if !token.is_empty() => token.to_string(),
+            _ => return Err(Fault::View("t3 auth returned missing token".to_string())),
+        };
+        let end = data.get("expiresAt").and_then(Value::as_text).and_then(unix_time);
+        let _ = self.save(&token, end.unwrap_or(unix_now() as i64 + 3600));
+        self.token = token;
+        Ok(())
+    }
+
+    /// Sends one GET request with the current permission.
+    pub fn get(&self, target: &str) -> Result<Response, Fault> {
+        http::get(&self.host, target, &self.token, self.deadline).map_err(|why| match why {
+            http::Failure::TimedOut => timed_out(&self.seconds),
+            http::Failure::Failed(why) => {
+                Fault::Unavailable(format!("could not reach t3 HTTP server: {why}"))
+            }
+        })
+    }
+
+    fn save(&self, token: &str, end: i64) -> std::io::Result<()> {
+        let dir = match self.cache.rfind('/') {
+            Some(end) => &self.cache[..end],
+            None => ".",
+        };
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        let new = format!("{}.{}", self.cache, std::process::id());
+        let mut file =
+            OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+        let data = object(vec![
+            ("origin", text(&self.origin)),
+            ("token", text(token)),
+            ("expires_at", Value::Number(end.to_string())),
+        ]);
+        file.write_all(json::write(&data).as_bytes())?;
+        fs::rename(&new, &self.cache)
+    }
+}
+
+/// The message for a `t3` program that did not start.
+pub fn not_started(why: &str) -> Fault {
+    Fault::Unavailable(format!("could not start t3: {}", compact(why, 500)))
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |now| now.as_secs_f64())
+}
+
+fn unix_time(text: &str) -> Option<i64> {
+    let (day, clock) = strip(text).strip_suffix('Z')?.split_once('T')?;
+    let day: Vec<i64> = day.split('-').map_while(|part| part.parse().ok()).collect();
+    let whole = clock.split('.').next()?;
+    let clock: Vec<i64> = whole.split(':').map_while(|part| part.parse().ok()).collect();
+    let (&[year, month, day], &[hour, minute, second]) = (day.as_slice(), clock.as_slice()) else {
+        return None;
+    };
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 719469;
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_end_of_a_permission() {
+        assert_eq!(unix_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_time("2026-02-28T23:59:59.123Z"), Some(1772323199));
+        assert_eq!(unix_time("2024-02-29T12:00:00Z"), Some(1709208000));
+        assert_eq!(unix_time("soon"), None);
+    }
+
+    #[test]
+    fn talks_only_to_this_machine() {
+        assert!(loopback_host("http://127.0.0.1:3773").is_some());
+        assert!(loopback_host("http://[::1]:3773").is_some());
+        for origin in ["https://127.0.0.1:1", "http://example.com:1", "http://127.0.0.1:x", "http://a@localhost:1"] {
+            assert!(loopback_host(origin).is_none());
+        }
+    }
+}

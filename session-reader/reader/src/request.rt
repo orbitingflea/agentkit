@@ -1,0 +1,24 @@
+use json::Value;
+
+/// What the caller asks for.
+pub struct Request {
+    value: Value,
+}
+
+impl Request {
+    pub fn new(value: Value) -> Request {
+        Request { value }
+    }
+
+    pub fn text(&self, name: &str) -> Option<String> {
+        self.value.get(name).and_then(Value::as_text).map(|text| text.to_string())
+    }
+
+    pub fn number(&self, name: &str) -> Option<i64> {
+        self.value.get(name).and_then(Value::as_integer)
+    }
+
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        self.value.get(name)
+    }
+}

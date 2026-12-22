@@ -6,3 +6,10 @@ git_override(
     commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56",
     remote = "https://github.com/anthropics/rattle.git",
 )
+
+bazel_dep(name = "rattle_sha256")
+git_override(
+    module_name = "rattle_sha256",
+    commit = "bd319e6cc852d661daab32e78f1e088259e488a0",
+    remote = "https://github.com/martinshane/rattle-sha256.git",
+)

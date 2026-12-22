@@ -137,7 +137,7 @@ def test_t3_http_caches_token_refreshes_on_401_and_handles_bounded_reads(
         ).encode("utf-8")
         return ProcOutcome(0, body, b"", False, False)
 
-    monkeypatch.setattr("agentkit.agent._t3_http.run_process", _fake_proc)
+    serve_t3(monkeypatch, _fake_proc)
 
     with _serve_session_view(items=items, valid_tokens=valid_tokens) as (origin, seen):
         base_dir = tmp_path / "t3-base"
@@ -198,8 +198,8 @@ def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback(
         assert [ev.text for ev in res.events] == ["cli"]
     assert len(cli_calls) == 2
 
-    monkeypatch.setattr(
-        "agentkit.agent._t3_http.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             1, b'{"token":"secret-tok-xyz"}', b"", False, False
         ),
@@ -213,9 +213,13 @@ def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback(
     tok_body = json.dumps(
         {"token": "tok-r", "expiresAt": "2099-01-01T00:00:00Z"}
     ).encode("utf-8")
-    monkeypatch.setattr(
-        "agentkit.agent._t3_http.run_process",
-        lambda _cmd, **_kw: ProcOutcome(0, tok_body, b"", False, False),
+    serve_t3(
+        monkeypatch,
+        lambda cmd, **_kw: (
+            ProcOutcome(0, tok_body, b"", False, False)
+            if cmd[1] == "auth"
+            else _fake_cli(cmd)
+        ),
     )
     with _serve_session_view(
         items=[], valid_tokens={"tok-r"}, redirect_to="http://127.0.0.1:1/leak"
@@ -238,13 +242,13 @@ def test_long_t3_reads_use_bounded_http_pages(
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     token = json.dumps({"token": "test", "expiresAt": "2099-01-01T00:00:00Z"})
-    monkeypatch.setattr(
-        "agentkit.agent._t3_http.run_process",
-        lambda *a, **kw: ProcOutcome(0, token.encode(), b"", False, False),
-    )
     serve_t3(
         monkeypatch,
-        lambda *a, **kw: pytest.fail("unexpected t3 thread show"),
+        lambda cmd, **_kw: (
+            ProcOutcome(0, token.encode(), b"", False, False)
+            if cmd[1] == "auth"
+            else pytest.fail("unexpected t3 thread show")
+        ),
     )
     items = [_make_item(i * 2, str(i)) for i in range(205)]
     target = T3SessionTarget(thread_id="long", base_dir=str(tmp_path))

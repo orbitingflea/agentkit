@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
 
 rattle_binary(
     name = "reader",
@@ -9,5 +9,13 @@ rattle_binary(
         "//json",
         "//pages",
         "@rattle//library/std",
+        "@rattle_sha256//:sha256",
     ],
+)
+
+rattle_test(
+    name = "reader_test",
+    axioms = ["reader::command::system"],
+    cc_deps = [],
+    crate = ":reader",
 )
