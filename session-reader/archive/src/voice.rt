@@ -1,0 +1,190 @@
+use events::text::{is_space, strip};
+use json::Value;
+
+const PENDING: &str = "[Voice message: transcription pending]";
+const FAILED: &str = "[Voice message: transcription failed]";
+const NO_TEXT: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+const LINK: &str = "](t3-context://v1/file/";
+
+fn piece(entry: Option<&Value>) -> &str {
+    let field = |name: &str| entry.and_then(|entry| entry.get(name)?.as_text());
+    match field("status") {
+        Some("completed") => field("transcript").unwrap_or(PENDING),
+        Some("failed") => FAILED,
+        _ => PENDING,
+    }
+}
+
+/// Joins what the user wrote on a card and what they said.
+pub fn card(written: &str, entry: Option<&Value>) -> String {
+    let parts = [strip(written), strip(piece(entry))];
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join("\n\n")
+}
+
+fn fence(line: &str) -> Option<&str> {
+    let body = line.trim_start_matches(' ');
+    let mark = body.chars().next().filter(|mark| matches!(mark, '`' | '~'))?;
+    let size = body.len() - body.trim_start_matches(mark).len();
+    if line.len() - body.len() <= 3 && size >= 3 { Some(&body[..size]) } else { None }
+}
+
+fn is_end(line: &str, open: &str) -> bool {
+    let after = |mark: &str| line.trim_start_matches(' ')[mark.len()..].trim().is_empty();
+    fence(line).is_some_and(|mark| mark.starts_with(open) && after(mark))
+}
+
+fn is_start(line: &str) -> bool {
+    let body = line.trim_start_matches(' ');
+    fence(line).is_some_and(|mark| mark.starts_with('~') || !body[mark.len()..].contains('`'))
+}
+
+/// Marks the lines in finished code blocks.
+fn coded(lines: &[&str]) -> Vec<bool> {
+    let mut out = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        let open = if is_start(lines[at]) { fence(lines[at]) } else { None };
+        let Some(open) = open else {
+            at += 1;
+            continue;
+        };
+        let Some(size) = lines[at + 1..].iter().position(|line| is_end(line, open)) else {
+            break;
+        };
+        out[at..at + size + 2].fill(true);
+        at += size + 2;
+    }
+    out
+}
+
+/// Finds the first link to a file, as its start, its end and the name of the file.
+fn link(line: &str) -> Option<(usize, usize, &str)> {
+    let mut from = 0;
+    while let Some(found) = line[from..].find(LINK) {
+        let at = from + found;
+        let name_at = at + LINK.len();
+        let rest = &line[name_at..];
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        let size = rest.len() - rest.trim_start_matches(is_name).len();
+        let open = line[..at].rfind(['[', ']']).filter(|open| line[*open..].starts_with('['));
+        if let Some(open) = open {
+            if size > 0 && rest[size..].starts_with(')') {
+                let start = if line[..open].ends_with('!') { open - 1 } else { open };
+                return Some((start, name_at + size + 1, &rest[..size]));
+            }
+        }
+        from = name_at;
+    }
+    None
+}
+
+struct Writer<'a> {
+    voices: &'a [(String, Value)],
+    done: Vec<&'a str>,
+    out: String,
+}
+
+impl<'a> Writer<'a> {
+    fn say(&mut self, id: &str) {
+        let Some((id, entry)) = self.voices.iter().find(|(known, _)| known == id) else {
+            return;
+        };
+        if self.done.contains(&id.as_str()) {
+            return;
+        }
+        self.done.push(id);
+        let said = piece(Some(entry));
+        if !said.is_empty() && !self.out.is_empty() && !self.out.ends_with(is_space) {
+            self.out.push_str("\n\n");
+        }
+        self.out.push_str(said);
+    }
+}
+
+fn list<'a>(value: Option<&'a Value>) -> &'a [Value] {
+    value.and_then(Value::as_list).map_or(&[], |items| items.as_slice())
+}
+
+/// Puts what the user said in the place of each recording, and the other recordings at the end.
+pub fn render(
+    text: &str,
+    voices: &[(String, Value)],
+    context: Option<&Value>,
+    attachments: Option<&Value>,
+) -> String {
+    let start = text.strip_suffix(NO_TEXT).map(strip);
+    let is_empty = |start: &&str| start.is_empty() || start.eq_ignore_ascii_case("ultrathink:");
+    let text = start.filter(is_empty).unwrap_or(text);
+    let records = list(context.and_then(|context| context.get("records")));
+    let recording = |name: &str| {
+        let is_named = |record: &&Value| {
+            record.get("contextId").and_then(Value::as_text) == Some(name)
+                && record.get("kind").and_then(Value::as_text) == Some("file")
+        };
+        let id = records.iter().rev().find(is_named)?.get("attachmentId")?.as_text()?;
+        Some(id).filter(|id| voices.iter().any(|(known, _)| known == id))
+    };
+    let mut writer = Writer { voices, done: Vec::new(), out: String::new() };
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    for (line, is_code) in lines.iter().zip(coded(&lines)) {
+        let mut rest = *line;
+        while let Some((start, end, name)) = link(rest).filter(|_| !is_code) {
+            match recording(name) {
+                Some(id) => {
+                    writer.out.push_str(&rest[..start]);
+                    writer.say(id);
+                }
+                None => writer.out.push_str(&rest[..end]),
+            }
+            rest = &rest[end..];
+        }
+        writer.out.push_str(rest);
+    }
+    for file in list(attachments) {
+        writer.say(file.get("id").and_then(Value::as_text).unwrap_or(""));
+    }
+    for (id, _) in voices {
+        writer.say(id);
+    }
+    writer.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(text: &str) -> String {
+        let voices = json::parse("{\"att-1\":{\"status\":\"completed\",\"transcript\":\"Ship Friday.\"}}").unwrap();
+        let context = json::parse("{\"records\":[{\"kind\":\"file\",\"contextId\":\"file_1\",\"attachmentId\":\"att-1\"}]}").unwrap();
+        render(text, voices.as_fields().unwrap(), Some(&context), None)
+    }
+
+    #[test]
+    fn leaves_links_in_code() {
+        let link = "[Voice](t3-context://v1/file/file_1)";
+        let code = format!("```markdown\n{link}\n```\n");
+        assert_eq!(rendered(&format!("{code}Real: !{link}!")), format!("{code}Real: Ship Friday.!"));
+        let tildes = format!("~~~\n{link}\n~~~");
+        assert_eq!(rendered(&tildes), format!("{tildes}\n\nShip Friday."));
+        assert_eq!(rendered(&format!("```\n{link}")), "```\nShip Friday.");
+    }
+
+    #[test]
+    fn keeps_other_links() {
+        let other = "[a](t3-context://v1/file/file_2) [b](t3-context://v1/file/)";
+        assert_eq!(rendered(other), format!("{other}\n\nShip Friday."));
+        assert_eq!(rendered(&format!("Ultrathink: {NO_TEXT}")), "Ultrathink:\n\nShip Friday.");
+        assert_eq!(rendered(NO_TEXT), "Ship Friday.");
+    }
+
+    #[test]
+    fn joins_what_a_card_says() {
+        let entry = |text: &str| json::parse(text).unwrap();
+        let said = |text: &str| entry(&format!("{{\"status\":\"completed\",\"transcript\":\"{text}\"}}"));
+        assert_eq!(card("", None), PENDING);
+        assert_eq!(card("Note", Some(&entry("{\"status\":\"failed\"}"))), format!("Note\n\n{FAILED}"));
+        assert_eq!(card("  Note  ", Some(&said("  Hi  "))), "Note\n\nHi");
+        assert_eq!(card("Note", Some(&said(""))), "Note");
+        assert_eq!(card("", Some(&said(""))), "");
+    }
+}

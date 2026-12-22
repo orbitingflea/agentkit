@@ -1,0 +1,79 @@
+use events::Event;
+use std::collections::BTreeMap;
+
+/// Takes the time of an event in a form that sorts, and removes a time without a zone. T3 writes its times in UTC.
+fn timed(mut event: Event) -> (Option<String>, Event) {
+    let when = event.ts.as_ref().and_then(|ts| ts.strip_suffix('Z')).map(|when| when.to_string());
+    if when.is_none() {
+        event.ts = None;
+    }
+    (when, event)
+}
+
+/// Puts each extra event before the first later turn of its run, and keeps the order of the turns.
+pub fn merge(turns: Vec<Event>, extra: Vec<Event>) -> Vec<Event> {
+    let turns: Vec<(Option<String>, Event)> = turns.into_iter().map(timed).collect();
+    let mut orders: BTreeMap<Option<String>, Vec<(String, usize)>> = BTreeMap::new();
+    orders.insert(None, Vec::new());
+    for (index, (when, turn)) in turns.iter().enumerate() {
+        let mut runs = vec![None];
+        if turn.run_id.is_some() {
+            runs.push(turn.run_id.clone());
+        }
+        for run in runs {
+            let order = orders.entry(run).or_default();
+            let latest = order.last().map(|(latest, _)| latest.clone()).unwrap_or_default();
+            order.push((latest.max(when.clone().unwrap_or_default()), index));
+        }
+    }
+    let mut slots: Vec<Vec<(Option<String>, Event)>> = Vec::new();
+    slots.resize_with(turns.len() + 1, Vec::new);
+    for event in extra {
+        let (when, event) = timed(event);
+        let order = orders.get(&event.run_id).unwrap_or(&orders[&None]);
+        let later = when.as_ref().map_or(order.len(), |when| {
+            order.partition_point(|(time, _)| time <= when)
+        });
+        let end = order.last().map_or(0, |(_, index)| index + 1);
+        slots[order.get(later).map_or(end, |(_, index)| *index)].push((when, event));
+    }
+    let mut turns = turns.into_iter();
+    let mut out = Vec::new();
+    for mut slot in slots {
+        slot.sort_by_key(|(when, _)| (when.is_none(), when.clone()));
+        out.extend(slot.into_iter().map(|(_, event)| event));
+        out.extend(turns.next().map(|(_, turn)| turn));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use events::Kind;
+
+    fn event(text: &str, ts: &str, run: &str) -> Event {
+        let filled = |value: &str| if value.is_empty() { None } else { Some(value.to_string()) };
+        Event { ts: filled(ts), run_id: filled(run), ..Event::new(Kind::User, text) }
+    }
+
+    fn merged(turns: Vec<Event>, extra: Vec<Event>) -> String {
+        merge(turns, extra).iter().map(|event| event.text.as_str()).collect::<Vec<&str>>().join(" ")
+    }
+
+    #[test]
+    fn puts_an_event_before_the_first_later_turn_of_its_run() {
+        let turns = || vec![event("1", "01Z", "r"), event("2", "09Z", "s"), event("3", "05Z", "r")];
+        assert_eq!(merged(turns(), vec![event("x", "02Z", "r")]), "1 2 x 3");
+        assert_eq!(merged(turns(), vec![event("x", "02Z", "")]), "1 x 2 3");
+        assert_eq!(merged(turns(), vec![event("x", "02.5Z", "r"), event("y", "02Z", "r")]), "1 2 y x 3");
+    }
+
+    #[test]
+    fn puts_an_event_without_a_time_after_its_run() {
+        let turns = || vec![event("1", "01Z", "r"), event("2", "", "s")];
+        assert_eq!(merged(turns(), vec![event("x", "", "r")]), "1 x 2");
+        assert_eq!(merged(turns(), vec![event("x", "05", "other")]), "1 2 x");
+        assert_eq!(merged(Vec::new(), vec![event("x", "", ""), event("y", "01Z", "")]), "y x");
+    }
+}
