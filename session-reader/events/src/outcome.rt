@@ -32,7 +32,8 @@ fn is_set(value: Option<&Value>) -> bool {
     }
 }
 
-fn skip_lines<'a>(text: &'a str, starts: &[&str]) -> &'a str {
+/// Removes the lines at the start that begin with one of these texts.
+pub fn skip_lines<'a>(text: &'a str, starts: &[&str]) -> &'a str {
     let mut rest = text;
     while starts.iter().any(|start| rest.starts_with(start)) {
         match rest.split_once('\n') {
@@ -47,7 +48,7 @@ fn after_start<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
     starts.iter().find_map(|start| text.strip_prefix(start))
 }
 
-fn exec_error(value: &Value) -> Option<(i64, String)> {
+pub fn exec_error(value: &Value) -> Option<(i64, String)> {
     let names = ["chunk_id", "wall_time_seconds", "original_token_count", "output"];
     let code = value.get("exit_code")?.as_integer()?;
     if code == 0 || names.iter().any(|name| value.get(name).is_none()) {

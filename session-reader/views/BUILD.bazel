@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "views",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//events",
+        "//json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "views_test",
+    crate = ":views",
+)

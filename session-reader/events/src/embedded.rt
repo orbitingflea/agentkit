@@ -1,0 +1,67 @@
+use crate::outcome::exec_error;
+use crate::text::is_space;
+use json::Value;
+
+const MAX_FAILED_READS: usize = 64;
+
+fn line_text(scan: &str, from: usize) -> Option<usize> {
+    let opens = |start: usize| {
+        let rest = scan[start..].trim_start_matches(|c| c == ' ' || c == '\t');
+        if rest.starts_with('"') { Some(scan.len() - rest.len()) } else { None }
+    };
+    let first = if from == 0 { opens(0) } else { None };
+    first.or_else(|| scan[from..].match_indices('\n').find_map(|(at, _)| opens(from + at + 1)))
+}
+
+fn collect(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Text(text) if !text.is_empty() => out.push(text.clone()),
+        Value::List(items) => items.iter().for_each(|item| collect(item, out)),
+        Value::Object(fields) if exec_error(value).is_none() => {
+            fields.iter().for_each(|(_, field)| collect(field, out));
+        }
+        _ => {}
+    }
+}
+
+/// Returns the texts inside the JSON values that a Codex tool printed.
+pub fn texts(output: &str) -> Vec<String> {
+    let is_script = ["Script completed", "Script running"].iter().any(|start| output.starts_with(start));
+    let scan = if is_script {
+        output.split_once("Output:").map_or(output, |(_, rest)| rest)
+    } else {
+        output.trim_start_matches(is_space)
+    };
+    let mut out = Vec::new();
+    if !is_script && !scan.starts_with(|c| matches!(c, '{' | '[' | '"')) {
+        return out;
+    }
+    let (mut at, mut failures) = (0, 0);
+    while failures < MAX_FAILED_READS {
+        let open = scan[at..].find(|c| c == '{' || c == '[').map(|start| at + start);
+        let starts = [open, line_text(scan, at)];
+        let Some(start) = starts.into_iter().flatten().min() else {
+            break;
+        };
+        match json::parse_at(scan, start) {
+            None => {
+                failures += 1;
+                at = start + 1;
+            }
+            Some((value, end)) => {
+                at = end;
+                collect(&value, &mut out);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn finds_texts_in_printed_values() {
+    let error = "{\"chunk_id\":1,\"wall_time_seconds\":1,\"original_token_count\":1,\"output\":\"x\",\"exit_code\":2}";
+    let output = format!("Script completed\nOutput:\n  \"a\"\n{{\"b\": [\"c\", {error}, \"\"]}} \"d\"");
+    assert_eq!(texts(&output), vec!["a", "c"]);
+    assert!(texts("no \"a\"").is_empty());
+    assert_eq!(texts(" [\"e\"]"), vec!["e"]);
+}

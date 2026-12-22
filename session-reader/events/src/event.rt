@@ -12,6 +12,17 @@ pub enum Kind {
     Thinking,
 }
 
+const KINDS: [Kind; 8] = [
+    Kind::User,
+    Kind::AgentMessage,
+    Kind::Notice,
+    Kind::Control,
+    Kind::Assistant,
+    Kind::ToolCall,
+    Kind::ToolResult,
+    Kind::Thinking,
+];
+
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
@@ -24,6 +35,10 @@ impl Kind {
             Kind::ToolResult => "tool_result",
             Kind::Thinking => "thinking",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        KINDS.into_iter().find(|kind| kind.name() == name)
     }
 }
 
@@ -42,6 +57,9 @@ pub struct Event {
     pub status: Option<String>,
     pub exit_code: Option<i64>,
     pub output: Option<String>,
+    pub item_id: Option<String>,
+    pub run_id: Option<String>,
+    pub from_voice: Option<bool>,
 }
 
 /// What all events of one record share.
@@ -54,18 +72,10 @@ pub struct Record {
 impl Record {
     pub fn event(&self, kind: Kind, text: &str) -> Event {
         Event {
-            kind,
-            text: text.to_string(),
             line: self.line,
             ts: self.ts.clone(),
-            tool_name: None,
-            proxy_name: None,
-            args: None,
-            call_id: None,
-            is_error: None,
             status: self.status.clone(),
-            exit_code: None,
-            output: None,
+            ..Event::new(kind, text)
         }
     }
 
@@ -75,6 +85,47 @@ impl Record {
 }
 
 impl Event {
+    pub fn new(kind: Kind, text: &str) -> Event {
+        Event {
+            kind,
+            text: text.to_string(),
+            line: None,
+            ts: None,
+            tool_name: None,
+            proxy_name: None,
+            args: None,
+            call_id: None,
+            is_error: None,
+            status: None,
+            exit_code: None,
+            output: None,
+            item_id: None,
+            run_id: None,
+            from_voice: None,
+        }
+    }
+
+    /// Reads the fields that `to_json` writes.
+    pub fn from_json(value: &Value) -> Option<Event> {
+        let field = |name: &str| value.get(name).and_then(Value::as_text).map(|t| t.to_string());
+        Some(Event {
+            line: value.get("line").and_then(Value::as_integer),
+            ts: field("ts"),
+            tool_name: field("tool_name"),
+            proxy_name: field("proxy_name"),
+            args: value.get("args").filter(|args| **args != Value::Null).cloned(),
+            call_id: field("call_id"),
+            is_error: value.get("is_error").and_then(Value::as_bool),
+            status: field("status"),
+            exit_code: value.get("exit_code").and_then(Value::as_integer),
+            output: field("output"),
+            item_id: field("item_id"),
+            run_id: field("run_id"),
+            from_voice: value.get("from_voice").and_then(Value::as_bool),
+            ..Event::new(Kind::from_name(value.get("kind")?.as_text()?)?, &field("text")?)
+        })
+    }
+
     /// Returns the fields that have a value.
     pub fn to_json(&self) -> Value {
         let number = |value: i64| Value::Number(value.to_string());
@@ -92,6 +143,9 @@ impl Event {
             ("status", named(&self.status)),
             ("exit_code", self.exit_code.map(number)),
             ("output", named(&self.output)),
+            ("item_id", named(&self.item_id)),
+            ("run_id", named(&self.run_id)),
+            ("from_voice", self.from_voice.map(Value::Bool)),
         ];
         let mut out = Vec::new();
         for (name, value) in fields {
