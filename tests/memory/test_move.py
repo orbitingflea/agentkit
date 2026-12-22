@@ -89,7 +89,7 @@ def store(tmp_path: Path) -> _Store:
     return _Store(tmp_path)
 
 
-def test_move_deletes_the_item_and_records_the_page(store: _Store) -> None:
+def test_move_deletes_the_item_without_pushing_the_page_path(store: _Store) -> None:
     assert store.move() == 0
 
     assert not store.item_path.exists()
@@ -103,7 +103,7 @@ def test_move_deletes_the_item_and_records_the_page(store: _Store) -> None:
         check=True,
     ).stdout
     assert store.item in log
-    assert "docs/trip.md" in log
+    assert "trip.md" not in log
 
 
 def test_move_keeps_what_the_page_does_not_state(store: _Store) -> None:

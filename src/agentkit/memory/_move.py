@@ -77,7 +77,8 @@ def move_item_to_page(
         state_dir=state_dir,
     )
     verb = "move" if keep is None else "move part of"
-    page_name = "/".join(page.parts[-3:])
+    # The synced pool is pushed, so its history must not name local paths.
+    destination = str(page) if pool is Pool.LOCAL else "a doc page"
     return publish(
         PublishRequest(
             pool=pool,
@@ -87,7 +88,7 @@ def move_item_to_page(
             read_deps=plan.read_deps,
             synced_read_deps=plan.synced_read_deps,
             synced_root=synced_root,
-            commit_message=f"agentkit-memory: {verb} {item_id} to {page_name}",
+            commit_message=f"agentkit-memory: {verb} {item_id} to {destination}",
         )
     )
 
