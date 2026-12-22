@@ -1,7 +1,7 @@
 use crate::rows::{payload, table};
 use crate::voice;
 use events::text::{filled, is_blank, strip};
-use json::Value;
+use json::{Value, object, text};
 use std::collections::BTreeMap;
 
 const TABLE: &str = "fork_tree_chat_nodes";
@@ -79,11 +79,7 @@ fn shown<'a>(id: &str, cards: &[Card<'a>], places: &BTreeMap<&str, usize>) -> Op
     None
 }
 
-fn quoted(ids: impl Iterator<Item = String>) -> String {
-    ids.map(|id| format!("`{id}`")).collect::<Vec<String>>().join(", ")
-}
-
-fn heading(card: &Card, cards: &[Card], places: &BTreeMap<&str, usize>) -> String {
+fn parents(card: &Card, cards: &[Card], places: &BTreeMap<&str, usize>) -> Vec<String> {
     let mut parents: Vec<String> = Vec::new();
     for parent in &card.parents {
         let parent = shown(parent, cards, places).unwrap_or(card.id);
@@ -91,20 +87,15 @@ fn heading(card: &Card, cards: &[Card], places: &BTreeMap<&str, usize>) -> Strin
             parents.push(parent.to_string());
         }
     }
-    let (first, rest) = card.role.split_at(card.role.chars().next().map_or(0, |c| c.len_utf8()));
-    let role = first.to_uppercase() + &rest.to_lowercase();
-    let mut out = format!("### {role} `{}`", card.id);
-    if !parents.is_empty() {
-        out += &format!(" · Reply to {}", quoted(parents.into_iter()));
-    }
-    if !card.parts.is_empty() {
-        out += &format!(" · Consolidates {}", quoted(card.parts.iter().cloned()));
-    }
-    out
+    parents
 }
 
-/// Writes the cards of a thread's tree chat that no other card replaced.
-pub fn write(tables: &Value) -> Option<String> {
+fn texts(items: &[String]) -> Value {
+    Value::List(items.iter().map(|item| text(item)).collect())
+}
+
+/// Lists the cards of a thread's tree chat that no other card replaced.
+pub fn cards(tables: &Value) -> Option<Vec<Value>> {
     let rows = tables.get(TABLE).and_then(Value::as_list).map_or(&[][..], |rows| rows.as_slice());
     let voices = if rows.is_empty() { BTreeMap::new() } else { recordings(tables)? };
     let mut cards = Vec::new();
@@ -127,18 +118,15 @@ pub fn write(tables: &Value) -> Option<String> {
     }
     let mut visible: Vec<&Card> = cards.iter().filter(|card| card.merged_into.is_empty()).collect();
     visible.sort_by_key(|card| (card.seq, card.id));
-    let mut blocks = Vec::new();
-    for card in visible {
-        blocks.push(heading(card, &cards, &places));
-        if !card.quote.is_empty() {
-            blocks.push(format!("> {}", card.quote.replace('\n', "\n> ")));
-        }
-        if !card.body.is_empty() {
-            blocks.push(card.body.clone());
-        }
-    }
-    if blocks.is_empty() {
-        return Some(String::new());
-    }
-    Some(format!("## Design Tree\n\n{}", blocks.join("\n\n")))
+    let show = |card: &Card| {
+        object(vec![
+            ("id", text(card.id)),
+            ("role", text(card.role)),
+            ("text", text(&card.body)),
+            ("quote", text(card.quote)),
+            ("parents", texts(&parents(card, &cards, &places))),
+            ("parts", texts(&card.parts)),
+        ])
+    };
+    Some(visible.into_iter().map(show).collect())
 }
