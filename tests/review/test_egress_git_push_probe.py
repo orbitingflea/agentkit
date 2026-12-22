@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 from pathlib import Path
@@ -9,19 +10,21 @@ from typing import Any
 
 import pytest
 
-from agentkit.review._egress import git_push_commits
+from agentkit.review import SeatRequest, SeatResult
+from agentkit.review._egress import git_push_commits, run_git_push_gate
 from agentkit.review._egress.git_push_commits import (
     negotiate_public_github_commits,
     negotiate_remote_commits,
 )
 
 
-def _git(cwd: Path, *args: str) -> str:
+def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     proc = subprocess.run(
         ["git", "-C", str(cwd), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=env,
     )
     return proc.stdout.strip()
 
@@ -190,3 +193,193 @@ def test_negotiate_remote_commits_live_and_fail_closed(tmp_path: Path) -> None:
         )
         == ()
     )
+
+
+def _dated_commit(
+    repo: Path, filename: str, content: str, message: str, ts: int
+) -> str:
+    (repo / filename).write_text(content, encoding="utf-8")
+    _git(repo, "add", filename)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": f"{ts} +0000",
+        "GIT_COMMITTER_DATE": f"{ts} +0000",
+    }
+    _git(repo, "commit", "-m", message, env=env)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_branches(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "init", "-b", "main", str(work)], check=True, capture_output=True
+    )
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "remote", "add", "origin", str(bare))
+
+    base = _dated_commit(work, "base.txt", "base\n", "base", 1700000000)
+    _dated_commit(
+        work,
+        "fork_old.txt",
+        "published fork SECRET_LEAK\n",
+        "fork published SECRET_LEAK",
+        1700001000,
+    )
+    for idx in range(4):
+        _dated_commit(work, f"f{idx}.txt", f"f{idx}\n", f"fork {idx}", 1700001001 + idx)
+    fork_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "main")
+
+    _git(work, "checkout", "-b", "upstream-main", base)
+    _dated_commit(
+        work,
+        "up_old.txt",
+        "published upstream SECRET_LEAK\n",
+        "upstream published SECRET_LEAK",
+        1700002000,
+    )
+    for idx in range(25):
+        _dated_commit(
+            work, f"u{idx}.txt", f"u{idx}\n", f"upstream {idx}", 1700002001 + idx
+        )
+    up_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "upstream-main")
+
+    host_toml = host_config_writer(
+        "host.toml",
+        runs_database=tmp_path / "runs.sqlite",
+        profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "judge"},
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "inline"\n'
+            'classifier = "fast"\n'
+            "gate_all_git_remotes = true\n"
+            "[classifiers.gate]\n"
+            'question = "Allow?"\n'
+            'choices = [{name="pass",meaning="ok"},{name="reject",meaning="bad"}]\n'
+            "[[push_gate.checks]]\n"
+            'classifier = "gate"\n'
+            'block_choices = ["reject"]\n'
+        ),
+    )
+
+    def _run_gate(*push_args: str) -> tuple[int, str, list[str], list[str]]:
+        prompts: list[str] = []
+        diffs: list[str] = []
+
+        def _runner(req: SeatRequest) -> SeatResult:
+            if req.seat.name == "fast":
+                prompts.append(req.prompt)
+                if "SECRET_LEAK" in req.prompt:
+                    return SeatResult(
+                        reply='{"choice": "leak", "reason": "found SECRET_LEAK"}'
+                    )
+                return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
+            code = next(iter(req.mounts.values()))
+            diffs.append(_git(code, "diff", "--cached", "--name-only", "HEAD"))
+            return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+
+        err = io.StringIO()
+        rc = run_git_push_gate(
+            ["-C", str(work), "push", *push_args],
+            host_config=host_toml,
+            runner_override={"fake": _runner},
+            stderr=err,
+        )
+        return rc, err.getvalue(), prompts, diffs
+
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "1700003000 +0000",
+        "GIT_COMMITTER_DATE": "1700003000 +0000",
+    }
+
+    _git(work, "checkout", "-b", "catch-up", fork_tip)
+    _git(
+        work, "merge", "--no-ff", "upstream-main", "-m", "merge upstream", env=merge_env
+    )
+    rc, err, prompts, diffs = _run_gate("origin", "catch-up")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "merge upstream" in prompts[0]
+    assert diffs == []
+
+    _git(work, "checkout", "-b", "catch-up-plus")
+    _dated_commit(work, "local_top.txt", "clean local\n", "clean follow-up", 1700003010)
+    rc, err, prompts, diffs = _run_gate("origin", "catch-up-plus")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "clean follow-up" in prompts[0]
+    assert diffs == ["local_top.txt"]
+
+    _git(work, "checkout", "-b", "diamond-right", up_tip)
+    _dated_commit(work, "right_local.txt", "right\n", "right local", 1700002500)
+    _git(work, "checkout", "-b", "diamond", fork_tip)
+    _dated_commit(work, "left_local.txt", "left\n", "left local", 1700001500)
+    _git(
+        work,
+        "merge",
+        "--no-ff",
+        "diamond-right",
+        "-m",
+        "diamond merge",
+        env=merge_env,
+    )
+    rc, err, prompts, diffs = _run_gate("origin", "diamond")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "left local" in prompts[0] and "right local" in prompts[0]
+    assert sorted(diffs[0].splitlines()) == ["left_local.txt", "right_local.txt"]
+
+    _git(work, "checkout", "upstream-main")
+    _git(work, "merge", "--no-ff", "main", "-m", "merge older main", env=merge_env)
+    rc, err, prompts, diffs = _run_gate("origin", "upstream-main")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "merge older main" in prompts[0]
+    assert diffs == []
+
+    _git(work, "checkout", "-b", "unpublished-side", base)
+    _dated_commit(
+        work,
+        "unpub.txt",
+        "unpublished SECRET_LEAK\n",
+        "unpublished leak",
+        1700001200,
+    )
+    _git(work, "checkout", "-b", "catch-up-unpub", up_tip)
+    _git(
+        work,
+        "merge",
+        "--no-ff",
+        "unpublished-side",
+        "-m",
+        "merge unpublished",
+        env=merge_env,
+    )
+    rc, err, _prompts, _diffs = _run_gate("origin", "catch-up-unpub")
+    assert rc == 1 and "SECRET_LEAK" in err
+
+    _git(work, "checkout", "-b", "catch-up-evil", fork_tip)
+    _git(work, "merge", "--no-ff", "--no-commit", "upstream-main", env=merge_env)
+    _dated_commit(
+        work,
+        "base.txt",
+        "evil resolution SECRET_LEAK\n",
+        "evil merge",
+        1700003020,
+    )
+    rc, err, _prompts, _diffs = _run_gate("origin", "catch-up-evil")
+    assert rc == 1 and "SECRET_LEAK" in err
