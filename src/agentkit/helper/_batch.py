@@ -289,6 +289,17 @@ class Batch:
         """Move the bookmark, or keep the batch for the plugins that did not finish."""
         from agentkit.agent import SessionViewError, settle_round
 
+        checkpoint = self.transcript.checkpoint() if self.transcript else None
+        state = self._state
+        state["handled_plugins"] = list(self.handled_plugins)
+        state["handled_for"] = [f.name for f in self.files]
+        state.pop("handled_tx", None)
+        if checkpoint is not None:
+            state["handled_tx"] = checkpoint
+        if ran_at is not None:
+            state["partial_turn"] = PartialTurn(
+                ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
+            )
         try:
             after = settle_round(
                 self.bound,
@@ -314,17 +325,7 @@ class Batch:
             )
         if after.saves:
             return self._save_bookmark(talk, ran_at, after.clears_queue)
-        checkpoint = self.transcript.checkpoint() if self.transcript else None
-        state = self._state
-        state["handled_plugins"] = list(self.handled_plugins)
         state["partial_tries"] = self.partial_tries = after.tries
-        state["handled_for"] = [f.name for f in self.files]
-        if checkpoint is not None:
-            state["handled_tx"] = checkpoint
-        if ran_at is not None:
-            state["partial_turn"] = PartialTurn(
-                ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
-            )
         return self.retain(reason, clear_crashes=clear_crashes, drop_talk=drop_talk)
 
     def finish_idle(

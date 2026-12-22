@@ -14,7 +14,7 @@ Build `agentkit-helper-hook` with `cargo build --release --manifest-path hooks-r
 
 The hook checks `launches` and `when` before loading plugins or the agent launcher. It writes each event under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`) before starting workers. Only one worker can drain a given session and helper at a time.
 
-Workers use `systemd-run --user` for an independent service. The detached `setsid` fallback stays in the caller's cgroup and can stop with it. Workers save progress before removing queued events. The saved position moves on only when each plugin has finished the batch, or when the log names each plugin that was skipped after its last try or a permanent error. `agentkit-session-reader` decides this with a proven rule. If it cannot run, the batch stays queued. The sweep retries pending work after a failure or interruption and prunes stale files.
+Workers use `systemd-run --user` for an independent service. The detached `setsid` fallback stays in the caller's cgroup and can stop with it. Workers save progress before removing queued events. The saved position moves on only when each plugin has finished the batch, or when the log names each plugin that was skipped after its last try or a permanent error. `agentkit-session-reader` decides this with a proven rule. If it cannot run, the batch is retried like any other failure. The sweep retries pending work after a failure or interruption and prunes stale files.
 
 ## Plugins
 
