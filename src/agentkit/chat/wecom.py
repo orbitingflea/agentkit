@@ -87,6 +87,9 @@ def _download_media(
         data = resp.read(MAX_DOWNLOAD_BYTES + 1)
         if len(data) > MAX_DOWNLOAD_BYTES:
             raise ValueError(f"media exceeds {MAX_DOWNLOAD_BYTES} bytes")
+        raw_len = resp.headers.get("Content-Length")
+        if raw_len and raw_len.strip().isdigit() and len(data) < int(raw_len.strip()):
+            raise ValueError("media download truncated before Content-Length")
         raw_name = resp.headers.get_filename() or ""
     default_ext = {"image": "image.bin", "video": "video.mp4"}.get(
         media.kind, "file.bin"
@@ -97,7 +100,7 @@ def _download_media(
     if media.aeskey:
         data = decrypt_wecom_media(data, media.aeskey)
     media_dir.mkdir(parents=True, exist_ok=True)
-    safe_id = sanitize_filename(msgid, fallback="msg")[:40]
+    safe_id = hashlib.sha256(msgid.encode("utf-8")).hexdigest()[:16]
     target = media_dir / f"{safe_id}_{index}_{filename}"
     target.write_bytes(data)
     return target
@@ -125,7 +128,7 @@ class WeComAdapter:
     ) -> None:
         segment(project, "project")
         self._project = project
-        self._media_dir = Path(data_dir) / "wecom_media"
+        self._media_dir = Path(data_dir).resolve() / "wecom_media"
         self._allowed = (
             None if allowed_user_ids is None else frozenset(allowed_user_ids)
         )
