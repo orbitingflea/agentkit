@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import stat
-from collections import deque
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,13 +17,9 @@ from agentkit._source_hash import (
     read_regular_file_bytes,
     slice_bytes_lines,
 )
-from agentkit._stream_limits import (
-    DEFAULT_MAX_LINE_BYTES,
-    DEFAULT_TAIL_MAX_BYTES,
-    DEFAULT_TAIL_MAX_ITEMS,
-    STREAM_CHUNK_BYTES,
-)
+from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import ConfigError, SessionViewError
+from agentkit.agent._session_reader import decode_event, decode_events, read_answer
 from agentkit.agent._session_stream_types import (
     FileSessionCursor,
     ResolvedSessionExcerpt,
@@ -38,19 +32,12 @@ from agentkit.agent._session_stream_types import (
     extract_iso_date,
     extract_record_iso_date,
 )
-from agentkit.agent._view import _read_regular_file_bytes
 from agentkit.agent._view_archive import (
     resolve_archive_config,
     resolve_archived_for_session_id,
 )
-from agentkit.agent._view_decode import (
-    decode_json_line,
-    decode_transcript_bytes,
-    filter_session_events,
-)
-from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_types import SessionEvent, check_positive_int
-from agentkit.agent._view_work import estimate_event_work_tokens
+from agentkit.agent._view_render import render_trace_event
+from agentkit.agent._view_types import check_positive_int
 
 
 def _file_stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -74,114 +61,9 @@ def open_transcript_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result
             os.close(fd)
 
 
-def _read_complete_line(
-    fh: BinaryIO, remaining: int, digest: Any
-) -> tuple[bytes | None, int, Any, bool]:
-    raw_line = fh.readline(min(remaining, DEFAULT_MAX_LINE_BYTES + 1))
-    if not raw_line:
-        return None, 0, digest, False
-    consumed = len(raw_line)
-    if raw_line.endswith(b"\n"):
-        digest.update(raw_line)
-        return raw_line[:-1], consumed, digest, False
-    if consumed <= DEFAULT_MAX_LINE_BYTES:
-        return None, 0, digest, True
-    oversized = digest.copy()
-    oversized.update(raw_line)
-    left = remaining - consumed
-    while left > 0 and (part := fh.readline(min(left, STREAM_CHUNK_BYTES))):
-        left -= len(part)
-        consumed += len(part)
-        oversized.update(part)
-        if part.endswith(b"\n"):
-            return None, consumed, oversized, False
-    return None, 0, digest, True
-
-
-class _FileWindow:
-    def __init__(self, path: Path, max_items: int):
-        self.path = path
-        self.lines = 0
-        self.offset = 0
-        self.digest = hashlib.sha256()
-        self.pending_agy_calls: deque[str] = deque()
-        self.rows: deque[tuple[SessionEvent, int]] = deque()
-        self.max_items = max_items
-        self.size = 0
-
-    def extend(self, decoded: Sequence[SessionEvent], consumed: int) -> None:
-        events = filter_session_events(decoded, "trace")
-        if not events:
-            return
-        weight = max(1, consumed // len(events))
-        for event in events:
-            self.rows.append((event, weight))
-            self.size += weight
-            while len(self.rows) > self.max_items or self.size > DEFAULT_TAIL_MAX_BYTES:
-                self.size -= self.rows.popleft()[1]
-
-    def scan(
-        self,
-        fh: BinaryIO,
-        end: int,
-        *,
-        context_after: int | None,
-        work_limit: int | None = None,
-    ) -> tuple[int, bool]:
-        work = 0
-        while self.offset < end and (work_limit is None or work < work_limit):
-            body, consumed, self.digest, pending = _read_complete_line(
-                fh, end - self.offset, self.digest
-            )
-            if not consumed:
-                return work, pending
-            self.offset += consumed
-            self.lines += 1
-            if body is None:
-                self.pending_agy_calls.clear()
-                work += (consumed + 3) // 4
-            elif body:
-                decoded, _ = decode_json_line(
-                    body,
-                    line=self.lines,
-                    pending_agy_calls=self.pending_agy_calls,
-                    path=self.path,
-                )
-                if context_after is not None and self.lines > context_after:
-                    self.extend(decoded, consumed)
-                    work += sum(map(estimate_event_work_tokens, decoded))
-        return work, False
-
-
-def _decode_file_events(
-    scan: bytes,
-    *,
-    path: Path,
-    through_line: int,
-) -> tuple[tuple[str, ...], list[tuple[int, str, str | None]], int]:
-    if not scan:
-        return (), [], 0
-    scan_lines = tuple(scan.decode("utf-8", errors="replace").split("\n")[:-1])
-    decoded = decode_transcript_bytes(scan, path=path)
-    rows: list[tuple[int, str, str | None]] = []
-    for ev in filter_session_events(decoded, "trace"):
-        if ev.line is None or ev.line < 1 or ev.line > len(scan_lines):
-            continue
-        text = render_session_view((ev,), view="trace")
-        if not text:
-            continue
-        as_of = extract_iso_date(ev.ts) or extract_record_iso_date(
-            scan_lines[ev.line - 1]
-        )
-        rows.append((ev.line, text, as_of))
-    if not any(line_no > through_line for line_no, _, _ in rows):
-        return scan_lines, rows, 0
-    unread_work = sum(
-        estimate_event_work_tokens(ev)
-        for ev in decoded
-        if ev.line is not None and ev.line > through_line and ev.kind != "control"
-    )
-    return scan_lines, rows, unread_work
+def _make_cursor(place: Sequence[Any], inode: int) -> FileSessionCursor:
+    offset, digest = place
+    return FileSessionCursor(byte_offset=offset, prefix_sha256=digest, inode=inode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,104 +114,63 @@ class FileSessionTarget:
         except OSError:
             return False
 
+    def _ask(self, op: str, cursor: SessionCursor | None, **options: Any) -> Any:
+        if cursor is not None and not isinstance(cursor, FileSessionCursor):
+            raise ConfigError("file session target requires a file cursor")
+        place = cursor if cursor is not None else FileSessionCursor()
+        return read_answer(
+            {
+                "op": op,
+                "path": self.path,
+                "byte_offset": place.byte_offset,
+                "prefix_sha256": place.prefix_sha256,
+                "inode": place.inode,
+                **options,
+            }
+        )
+
     def unread_work(
         self,
         cursor: SessionCursor,
     ) -> int | None:
-        if not isinstance(cursor, FileSessionCursor):
-            raise ConfigError("file session target requires a file cursor")
-        offset = cursor.byte_offset
-        if offset <= 0:
-            return None
-        path = Path(self.path)
-        with open_transcript_file(path) as (fh, st):
-            if st.st_size < offset or not cursor.matches_inode(st.st_ino):
-                return None
-            stamp = _file_stamp(st)
-            fh.seek(offset - 1)
-            raw = fh.read(st.st_size - (offset - 1))
-            if (
-                len(raw) != st.st_size - (offset - 1)
-                or _file_stamp(os.fstat(fh.fileno())) != stamp
-            ):
-                return None
-        if not raw.startswith(b"\n"):
-            return None
-        tail = raw[1:]
-        complete_tail = tail[: tail.rfind(b"\n") + 1]
-        if not complete_tail:
-            return 0
-        _, _, unread_work = _decode_file_events(
-            complete_tail, path=path, through_line=0
-        )
-        return unread_work
+        return self._ask("unread_work", cursor)
 
     def read(
         self,
         *,
         cursor: SessionCursor | None = None,
     ) -> SessionStreamBatch | None:
-        if cursor is not None and not isinstance(cursor, FileSessionCursor):
-            raise ConfigError("file session target requires a file cursor")
-        cur = cursor if cursor is not None else FileSessionCursor()
-        path = Path(self.path)
-        with open_transcript_file(path) as (fh, st):
-            stamp = _file_stamp(st)
-            raw_full = fh.read(st.st_size)
-            if (
-                len(raw_full) != st.st_size
-                or _file_stamp(os.fstat(fh.fileno())) != stamp
-            ):
-                return None
-
-        source_id = header_hash8_bytes(raw_full)
-        complete = raw_full[: raw_full.rfind(b"\n") + 1]
-        has_pending = len(complete) != len(raw_full)
-
-        digest = hashlib.sha256()
-        cursors: list[FileSessionCursor] = []
-        through_line = 0
-        scan_pos = 0
-        while scan_pos < len(complete):
-            next_pos = complete.index(b"\n", scan_pos) + 1
-            digest.update(memoryview(complete)[scan_pos:next_pos])
-            scan_pos = next_pos
-            hex_digest = digest.hexdigest()
-            cursors.append(
-                FileSessionCursor(
-                    byte_offset=scan_pos, prefix_sha256=hex_digest, inode=st.st_ino
+        answer = self._ask("read", cursor)
+        if answer is None:
+            return None
+        lines = answer["source"].split("\n")[:-1]
+        inode = answer["stamp"][1]
+        events: list[SessionStreamEvent] = []
+        for fields, place in zip(answer["events"], answer["cursors"], strict=True):
+            cursor_after = _make_cursor(place, inode)
+            for event in map(decode_event, fields):
+                assert event.line is not None
+                events.append(
+                    SessionStreamEvent(
+                        seq=event.line,
+                        text=render_trace_event(event),
+                        as_of=extract_iso_date(event.ts)
+                        or extract_record_iso_date(lines[event.line - 1]),
+                        cursor_after=cursor_after,
+                    )
                 )
-            )
-            if (
-                cur.byte_offset > 0
-                and cur.matches_inode(st.st_ino)
-                and scan_pos == cur.byte_offset
-                and hex_digest == cur.prefix_sha256
-            ):
-                through_line = len(cursors)
-
-        raw_lines, rows, unread_work = _decode_file_events(
-            complete, path=path, through_line=through_line
-        )
-        events = tuple(
-            SessionStreamEvent(
-                seq=line_no,
-                text=text,
-                as_of=as_of,
-                cursor_after=cursors[line_no - 1],
-            )
-            for line_no, text, as_of in rows
-        )
         return SessionStreamBatch(
             target=self,
-            events=events,
-            through_seq=through_line,
-            unread_work_tokens=unread_work,
-            has_pending=has_pending,
-            end_cursor=cursors[-1] if cursors else FileSessionCursor(),
-            quiet_stamp=stamp,
-            source_id=source_id,
-            source_lines=dict(enumerate(raw_lines, start=1)),
+            events=tuple(events),
+            through_seq=answer["through_line"],
+            unread_work_tokens=answer["unread_work"],
+            has_pending=answer["has_pending"],
+            end_cursor=(
+                _make_cursor(answer["end"], inode) if lines else FileSessionCursor()
+            ),
+            quiet_stamp=tuple(answer["stamp"]),
+            source_id=answer["source_id"],
+            source_lines=dict(enumerate(lines, start=1)),
         )
 
     def read_tail(
@@ -340,61 +181,31 @@ class FileSessionTarget:
         context_after: int | None = None,
         max_items: int = DEFAULT_TAIL_MAX_ITEMS,
     ) -> SessionStreamTail:
-        if cursor is not None and not isinstance(cursor, FileSessionCursor):
-            raise ConfigError("file session target requires a file cursor")
         if work_limit is not None:
             check_positive_int(work_limit, "work_limit")
         check_positive_int(max_items, "max_items")
 
-        path = Path(self.path)
-        with open_transcript_file(path) as (fh, st):
-            start_stamp = _file_stamp(st)
-            window = _FileWindow(path, max_items)
-            continued = False
-            if (
-                cursor is not None
-                and cursor.byte_offset > 0
-                and cursor.matches_inode(st.st_ino)
-                and cursor.prefix_sha256
-                and st.st_size >= cursor.byte_offset
-            ):
-                window.scan(fh, cursor.byte_offset, context_after=context_after)
-                continued = (
-                    window.offset == cursor.byte_offset
-                    and window.digest.hexdigest() == cursor.prefix_sha256
-                )
-                if not continued:
-                    fh.seek(0)
-                    window = _FileWindow(path, max_items)
-            work_tokens, has_pending = window.scan(
-                fh, st.st_size, context_after=0, work_limit=work_limit
-            )
-            end_st = os.fstat(fh.fileno())
-
-        has_more = not has_pending and window.offset < end_st.st_size
-        end_cursor = FileSessionCursor(
-            byte_offset=window.offset,
-            inode=st.st_ino,
-            prefix_sha256=window.digest.hexdigest() if window.offset > 0 else "",
+        answer = self._ask(
+            "tail",
+            cursor,
+            work_limit=work_limit,
+            context_after=context_after,
+            max_items=max_items,
         )
+        _, inode, size, modified_ns, _ = answer["stamp"]
+        end_cursor = _make_cursor(answer["end"], inode)
         return SessionStreamTail(
             target=self,
-            events=tuple(ev for ev, _ in window.rows),
+            events=decode_events(answer),
             end_cursor=end_cursor,
-            continued=continued,
-            end_seq=window.lines,
-            file_size=st.st_size if work_limit is None else window.offset,
-            modified_at=st.st_mtime,
-            has_pending=has_pending,
-            has_more=has_more,
-            work_tokens=work_tokens,
-            quiet_stamp=(
-                start_stamp
-                if not has_pending
-                and not has_more
-                and _file_stamp(end_st) == start_stamp
-                else ()
-            ),
+            continued=answer["continued"],
+            end_seq=answer["lines"],
+            file_size=size if work_limit is None else end_cursor.byte_offset,
+            modified_at=modified_ns / 1e9,
+            has_pending=answer["has_pending"],
+            has_more=answer["has_more"],
+            work_tokens=answer["work"],
+            quiet_stamp=tuple(answer["stamp"]) if answer["is_quiet"] else (),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -501,8 +312,8 @@ def _load_archived_session_bytes(
         )
         if match is None:
             return None
-        data = match.read() if match.read else _read_regular_file_bytes(match.path)
-    except (ConfigError, SessionViewError):
+        data = match.read() if match.read else match.path.read_bytes()
+    except (ConfigError, SessionViewError, OSError):
         return None
     return f"archive:{match.path}", data
 

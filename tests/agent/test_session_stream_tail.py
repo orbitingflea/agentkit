@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import threading
 import tracemalloc
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,6 @@ from agentkit.agent import (
     T3SessionCursor,
     T3SessionTarget,
 )
-from agentkit.agent import _session_stream_file as stream_file
 from agentkit.agent._proc import ProcOutcome
 
 
@@ -165,7 +166,7 @@ def test_file_read_tail_oversized_line_rolling_cap_and_validation(
 
 
 def test_file_read_tail_resumes_agy_call_id_and_rejects_mid_read_rewrite_quiet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     agy = tmp_path / "transcript_full.jsonl"
     agy.write_text(
@@ -195,25 +196,22 @@ def test_file_read_tail_resumes_agy_call_id_and_rejects_mid_read_rewrite_quiet(
 
     race_file = tmp_path / "race.jsonl"
     race_file.write_text(
-        _jsonl([{"role": "user", "content": "old text"}]), encoding="utf-8"
+        _jsonl([{"role": "user", "content": "old text"}] * 5000), encoding="utf-8"
     )
     race_tgt = FileSessionTarget.from_input(race_file)
-    orig_decode = stream_file.decode_json_line
-    mutated = False
+    is_read = threading.Event()
 
-    def _mutate_mid_read(*args: Any, **kwargs: Any) -> Any:
-        nonlocal mutated
-        if not mutated:
-            mutated = True
-            race_file.write_text(
-                _jsonl([{"role": "user", "content": "new text"}]), encoding="utf-8"
-            )
-            st = race_file.stat()
-            os.utime(race_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        return orig_decode(*args, **kwargs)
+    def _change_until_read() -> None:
+        for step in itertools.count():
+            os.utime(race_file, ns=(step, step))
+            if is_read.is_set():
+                return
 
-    monkeypatch.setattr(stream_file, "decode_json_line", _mutate_mid_read)
+    writer = threading.Thread(target=_change_until_read)
+    writer.start()
     raced = race_tgt.read_tail()
+    is_read.set()
+    writer.join()
     assert raced.quiet_stamp == () and not race_tgt.is_quiet(raced.quiet_stamp)
 
 

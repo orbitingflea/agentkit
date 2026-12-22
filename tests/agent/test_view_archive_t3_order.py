@@ -232,7 +232,6 @@ def test_only_matching_rows_are_retained(
 
 
 def test_archive_reader_interfaces(tmp_path: Path) -> None:
-    from collections import deque
 
     from agentkit.agent._view_archive import (
         ArchiveConfig,
@@ -251,7 +250,7 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
         t3_member_name,
     )
     from agentkit.agent._view_archive_t3 import _aliases, _decode, read_t3_archive
-    from agentkit.agent._view_decode import _decode_record
+    from agentkit.agent._view_snapshot import decode_jsonl_session_view
 
     data = t3.fixture()
     raw = t3.write(tmp_path, data)
@@ -281,8 +280,6 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
         print(f"{path}\tclaude\t{t3.NATIVE}\towner\tverified\t", file=out)
     match = resolve_archived_for_path(path, config)
     assert match and match == resolve_archived_for_session_id(t3.NATIVE, config)
-    events, provider = _decode_record(
-        record, line=1, pending_agy_calls=deque(), path=path
-    )
-    assert provider == match.provider == view_provider_name("claude")
-    assert events[0].text == "native"
+    view = decode_jsonl_session_view(path.read_bytes(), view="activity", path=path)
+    assert view.provider == match.provider == view_provider_name("claude")
+    assert view.events[0].text == "native"

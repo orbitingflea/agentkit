@@ -10,6 +10,7 @@ import test_view_archive_t3 as t3
 from fake_t3 import serve_t3
 
 import agentkit.agent
+from agentkit.agent import _view_decode
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import ARCHIVE_DIR_ENV, ARCHIVE_INDEX_ENV
@@ -158,15 +159,7 @@ def test_unreadable_transcript_is_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _thread(monkeypatch)
-    path = _archive(tmp_path)
-    real_open = os.open
-
-    def deny(file: Any, *args: Any, **kwargs: Any) -> int:
-        if Path(file) == path:
-            raise PermissionError("denied")
-        return real_open(file, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", deny)
+    _archive(tmp_path).chmod(0)
     with pytest.raises(agentkit.agent.SessionViewError, match="denied"):
         agentkit.agent.read_session_view(thread_id=WORKER)
 
@@ -177,6 +170,7 @@ def test_live_view_never_reads_archive(
     _thread(monkeypatch)
     path = _archive(tmp_path)
     real_open = os.open
+    real_ask = _view_decode.read_answer
     reads = []
 
     def count(file: Any, *args: Any, **kwargs: Any) -> int:
@@ -184,7 +178,12 @@ def test_live_view_never_reads_archive(
             reads.append(Path(file))
         return real_open(file, *args, **kwargs)
 
+    def ask(request: Any, body: bytes = b"") -> Any:
+        reads.append(Path(request["path"]))
+        return real_ask(request, body)
+
     monkeypatch.setattr(os, "open", count)
+    monkeypatch.setattr(_view_decode, "read_answer", ask)
     live = ProcOutcome(
         0, b'{"items":[{"kind":"user","text":"live"}]}', b"", False, False
     )

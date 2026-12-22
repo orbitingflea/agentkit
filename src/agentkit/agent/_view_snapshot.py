@@ -9,10 +9,7 @@ from typing import Any
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._session_reader import decode_events, read_answer
 from agentkit.agent._view_chat import READER_TEMPLATES
-from agentkit.agent._view_decode import (
-    decode_transcript_bytes_with_meta,
-    filter_session_events,
-)
+from agentkit.agent._view_decode import read_file_view
 from agentkit.agent._view_types import (
     SessionSourceKind,
     SessionView,
@@ -60,6 +57,29 @@ def decode_t3_session_view(
     return make_t3_view(answer, resolved_view)
 
 
+def read_file_session_view(
+    path: Path | str | None,
+    data: bytes | None = None,
+    *,
+    source: SessionSourceKind,
+    view: SessionViewKind,
+    start_line: int = 1,
+    end_line: int | None = None,
+    limit: int | None = None,
+) -> SessionView:
+    """Return the view of a transcript file, or of its bytes when the caller has them."""
+    answer = read_file_view(
+        path, data, view=view, start_line=start_line, end_line=end_line, limit=limit
+    )
+    return SessionView(
+        source=source,
+        view=view,
+        events=decode_events(answer),
+        provider=answer["provider"],
+        total_lines=answer["total_lines"],
+    )
+
+
 def decode_jsonl_session_view(
     data: bytes,
     *,
@@ -75,19 +95,12 @@ def decode_jsonl_session_view(
     validate_line_range(start_line, end_line)
     if limit is not None:
         check_positive_int(limit, "limit")
-    decoded, provider, total_lines = decode_transcript_bytes_with_meta(
+    return read_file_session_view(
+        path,
         data,
-        start_line=start_line,
-        end_line=end_line,
-        path=path,
-    )
-    projected = filter_session_events(decoded, resolved_view)
-    if limit is not None:
-        projected = projected[-limit:]
-    return SessionView(
         source=source,
         view=resolved_view,
-        events=projected,
-        provider=provider,
-        total_lines=total_lines,
+        start_line=start_line,
+        end_line=end_line,
+        limit=limit,
     )

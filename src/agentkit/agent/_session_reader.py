@@ -6,15 +6,20 @@ import json
 import os
 import shutil
 from collections.abc import Generator, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
-from agentkit.agent._errors import SessionViewError, _T3UnavailableError
-from agentkit.agent._proc import ManagedProcess, spawn_process
+from agentkit.agent._errors import (
+    SessionViewError,
+    _MissingFileError,
+    _T3UnavailableError,
+)
+from agentkit.agent._proc import open_program
 from agentkit.agent._view_types import SessionEvent
 
 PROGRAM = "agentkit-session-reader"
+_ERRORS = {"missing": _MissingFileError, "unavailable": _T3UnavailableError}
 
 
 def t3_server_dir(base_dir: str | None) -> str:
@@ -24,43 +29,53 @@ def t3_server_dir(base_dir: str | None) -> str:
     return os.path.normpath(os.path.abspath(os.path.expanduser(base_dir)))
 
 
-def read_pages(request: Mapping[str, Any]) -> Generator[Mapping[str, Any]]:
+def read_pages(request: Mapping[str, Any], body: bytes = b"") -> Generator[Any]:
     """Yield the pages for one request, each read only when the caller asks for it."""
     program = os.environ.get("AGENTKIT_SESSION_READER_BIN") or shutil.which(PROGRAM)
     if not program:
         raise SessionViewError(f"{PROGRAM} is not installed")
     try:
-        process = spawn_process([program], env=os.environ, pipe_stdout=True)
+        with open_program(program) as (requests, answers):
+            _send(requests, json.dumps(request).encode() + b"\n" + body)
+            while (answer := _read_answer(answers)) is not None:
+                yield answer["page"]
+                _send(requests, b"\n")
     except OSError as exc:
-        raise SessionViewError(f"could not start {PROGRAM}: {exc}") from exc
-    try:
-        process.write_stdin(json.dumps(request).encode() + b"\n")
-        while (answer := _read_answer(process)) is not None:
-            yield answer["page"]
-            process.write_stdin(b"\n")
-    finally:
-        process.stop()
+        raise SessionViewError(f"could not run {PROGRAM}: {exc}") from exc
 
 
-def read_answer(request: Mapping[str, Any]) -> Mapping[str, Any]:
+def read_answer(request: Mapping[str, Any], body: bytes = b"") -> Any:
     """Return the one page that answers a request."""
-    with closing(read_pages(request)) as pages:
+    with closing(read_pages(request, body)) as pages:
         return next(pages)
+
+
+def decode_event(fields: Mapping[str, Any]) -> SessionEvent:
+    """Return one event with the work that the reader estimated for it."""
+    known = dict(fields)
+    work = known.pop("work_tokens")
+    event = SessionEvent(**known)
+    object.__setattr__(event, "work_tokens", work)
+    return event
 
 
 def decode_events(answer: Mapping[str, Any]) -> tuple[SessionEvent, ...]:
     """Return the events of one answer."""
-    return tuple(SessionEvent(**event) for event in answer["events"])
+    return tuple(map(decode_event, answer["events"]))
 
 
-def _read_answer(process: ManagedProcess) -> Mapping[str, Any] | None:
-    line = process.read_line()
-    if not line.endswith(b"\n"):
+def _send(stream: IO[bytes], data: bytes) -> None:
+    with suppress(BrokenPipeError):
+        stream.write(data)
+        stream.flush()
+
+
+def _read_answer(stream: IO[bytes]) -> Mapping[str, Any] | None:
+    line = stream.readline().decode()
+    if not line.endswith("\n"):
         raise SessionViewError(f"{PROGRAM} stopped before the end")
     answer = json.loads(line)
     if answer is None or "error" not in answer:
         return answer
     error = answer["error"]
-    if error["type"] == "unavailable":
-        raise _T3UnavailableError(error["message"])
-    raise SessionViewError(error["message"])
+    raise _ERRORS.get(error["type"], SessionViewError)(error["message"])

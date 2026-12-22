@@ -8,7 +8,12 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import FileSessionCursor, FileSessionTarget, SessionEvent
+from agentkit.agent import (
+    FileSessionCursor,
+    FileSessionTarget,
+    SessionEvent,
+    estimate_event_work_tokens,
+)
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -387,35 +392,13 @@ def test_no_unread_trace_events_clears_trigger_without_waking(tmp_path: Path) ->
     assert bm_cleared is not None and bm_cleared.stop_at is None
 
 
-def test_successful_output_is_counted_once_across_drains(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agentkit.agent import _session_stream_file as stream_file
-
+def test_successful_output_is_counted_once_across_drains(tmp_path: Path) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _cfg(synced, state)
     output = "x" * 2000 + "\u2028more content"
     rows = _claude_rows(output)[:3]
     path = _write_jsonl(tmp_path / "work.jsonl", rows)
-    events = [
-        SessionEvent(kind="user", text="Check file.", line=1),
-        SessionEvent(kind="tool_call", text="Read file", line=2),
-        SessionEvent(kind="tool_result", text="", output=output, line=3),
-    ]
-    monkeypatch.setattr(
-        stream_file, "decode_transcript_bytes", lambda _d, **_k: tuple(events)
-    )
-    monkeypatch.setattr(
-        stream_file,
-        "filter_session_events",
-        lambda data, _v: tuple(e for e in data if e.kind != "tool_result"),
-    )
-    monkeypatch.setattr(
-        stream_file,
-        "estimate_event_work_tokens",
-        lambda e: 500 if e.kind == "tool_result" else 1,
-    )
     tgt = FileSessionTarget.from_input(path)
     key = record_target_trigger(
         state, cfg.paths.layout, tgt, session="test", stop_at=1000, now=1000
@@ -439,28 +422,18 @@ def test_successful_output_is_counted_once_across_drains(
         and "Check file." in prompts[0]
         and "x" * 2000 not in prompts[0]
     )
-    events.append(SessionEvent(kind="assistant", text="Done.", line=4))
     _write_jsonl(path, _claude_rows(output))
     bm = load_bookmark(bookmark_path(state, key))
     assert bm is not None and isinstance(bm.cursor, FileSessionCursor)
     next_batch = tgt.read(cursor=bm.cursor)
     assert next_batch is not None and next_batch.through_seq == 3
-    assert next_batch.unread_work_tokens == 1
+    done = SessionEvent(kind="assistant", text="Done.")
+    assert next_batch.unread_work_tokens == estimate_event_work_tokens(done)
 
 
-@pytest.mark.parametrize("line,text", [(1, "  "), (3, "out of range")])
-def test_wake_requires_a_renderable_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: int, text: str
-) -> None:
-    from agentkit.agent import _session_stream_file as stream_file
-
-    path = _write_jsonl(tmp_path / "t.jsonl", [{}, {}])
-    trace = SessionEvent(line=line, kind="user", text=text)
-    output = SessionEvent(line=2, kind="tool_result", text="", output="x" * 2000)
-    monkeypatch.setattr(
-        stream_file, "decode_transcript_bytes", lambda _d, **_k: (trace, output)
-    )
-    monkeypatch.setattr(stream_file, "filter_session_events", lambda _e, _v: (trace,))
-    monkeypatch.setattr(stream_file, "estimate_event_work_tokens", lambda _e: 500)
+def test_wake_requires_a_renderable_message(tmp_path: Path) -> None:
+    rows = _claude_rows("x" * 2000)[2:3]
+    rows.append({"type": "user", "message": {"role": "user", "content": "  "}})
+    path = _write_jsonl(tmp_path / "t.jsonl", rows)
     batch = FileSessionTarget.from_input(path).read()
     assert batch is not None and not batch.events and not batch.unread_work_tokens

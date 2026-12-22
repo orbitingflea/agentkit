@@ -12,10 +12,11 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import IO
 
 KILL_GRACE_SECONDS = 2.0
 _PROC = Path("/proc")
@@ -78,11 +79,6 @@ class ManagedProcess:
                 return False
             return self._write_stdin_unlocked(data)
 
-    def read_line(self) -> bytes:
-        """Return the next line of a piped stdout, or no bytes at its end."""
-        stream = self._proc.stdout
-        return b"" if stream is None else stream.readline()
-
     def stop(
         self,
         *,
@@ -106,25 +102,39 @@ class ManagedProcess:
             if entered:
                 self._close_stdin_unlocked()
                 _stop_group(self._proc)
-                if self._proc.stdout is not None:
-                    self._proc.stdout.close()
 
 
 def spawn_process(
     argv: Sequence[str],
     *,
     env: Mapping[str, str],
-    pipe_stdout: bool = False,
 ) -> ManagedProcess:
     proc = subprocess.Popen(
         list(argv),
         stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE if pipe_stdout else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=dict(env),
         start_new_session=True,
     )
     return ManagedProcess(proc)
+
+
+@contextlib.contextmanager
+def open_program(program: str) -> Generator[tuple[IO[bytes], IO[bytes]]]:
+    """Run one program that starts no others, and give its input and output pipes."""
+    proc = subprocess.Popen(
+        [program],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdin and proc.stdout
+    try:
+        yield proc.stdin, proc.stdout
+    finally:
+        proc.kill()
+        proc.communicate()
 
 
 def _find_memrun(path: str | None = None) -> str | None:

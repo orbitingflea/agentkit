@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import errno
 import math
 import os
-import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
+from agentkit.agent._errors import (
+    ConfigError,
+    SessionViewError,
+    _MissingFileError,
+    _T3UnavailableError,
+)
 from agentkit.agent._session_reader import read_answer, read_pages, t3_server_dir
 from agentkit.agent._view_archive import (
     ArchiveConfig,
@@ -25,10 +28,7 @@ from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_snapshot import (
-    decode_jsonl_session_view,
-    make_t3_view,
-)
+from agentkit.agent._view_snapshot import make_t3_view, read_file_session_view
 from agentkit.agent._view_types import (
     SessionSourceKind,
     SessionView,
@@ -242,26 +242,6 @@ def _read_thread_archive(
     raise SessionViewError({"thread_id": thread_id, "missing": sessions})
 
 
-def _read_regular_file_bytes(path: Path) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise SessionViewError(f"could not open transcript {path}: {exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise SessionViewError(f"transcript is not a regular file: {path}")
-        with open(fd, "rb", closefd=False) as fh:
-            return fh.read()
-    except SessionViewError:
-        raise
-    except OSError as exc:
-        raise SessionViewError(f"could not read transcript {path}: {exc}") from exc
-    finally:
-        os.close(fd)
-
-
 def _read_file_session_view(
     file: Path | ArchiveMatch,
     *,
@@ -272,15 +252,14 @@ def _read_file_session_view(
     limit: int | None,
 ) -> SessionView:
     match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
-    data = match.read() if match.read else _read_regular_file_bytes(match.path)
-    session_view = decode_jsonl_session_view(
-        data,
+    session_view = read_file_session_view(
+        match.path,
+        match.read() if match.read else None,
+        source=source,
         view=view,
         start_line=start_line,
         end_line=end_line,
         limit=limit,
-        path=match.path,
-        source=source,
     )
     if session_view.provider is None and match.provider is not None:
         return replace(session_view, provider=match.provider)
@@ -310,13 +289,7 @@ def _read_local_session_view(
             end_line=end_line,
             limit=limit,
         )
-    except SessionViewError as exc:
-        cause = exc.__cause__
-        if not isinstance(cause, OSError) or cause.errno not in {
-            errno.ENOENT,
-            errno.ENOTDIR,
-        }:
-            raise
+    except _MissingFileError as exc:
         try:
             cfg = resolve_archive_config(
                 archive_dir=archive_dir, archive_index=archive_index

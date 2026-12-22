@@ -17,6 +17,7 @@ from agentkit.agent._view_types import (
     check_positive_int,
 )
 
+ERROR_MAX_CHARS = 400
 _BULKY_ARG_MAX_CHARS = 200
 _SCALAR_ARG_MAX_CHARS = 500
 _NO_CLIP_ARG_KEYS = frozenset(
@@ -217,6 +218,18 @@ def _format_event_lines(
     return []
 
 
+def render_trace_event(event: SessionEvent) -> str:
+    """Render one event of the trace view."""
+    lines = _format_event_lines(
+        event,
+        effective_view="trace",
+        user_max_chars=None,
+        assistant_max_chars=None,
+        error_max_chars=ERROR_MAX_CHARS,
+    )
+    return "\n".join(line for _, line in lines)
+
+
 def _tail_join(seq: Sequence[str], limit: int) -> tuple[str, int]:
     if not seq or limit <= 0:
         return "", len(seq)
@@ -245,7 +258,7 @@ def render_session_view(
     max_chars: int | None = None,
     user_max_chars: int | None = None,
     assistant_max_chars: int | None = None,
-    error_max_chars: int = 400,
+    error_max_chars: int = ERROR_MAX_CHARS,
     preserve_last_user: bool = False,
 ) -> str:
     """Render a SessionView or SessionEvent sequence into compact readable text."""
