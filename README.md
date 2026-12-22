@@ -13,10 +13,10 @@ agentkit task create --title "Try agentkit" --overview "Read the task list"
 agentkit task list
 ```
 
-Memory, helpers and `agentkit view` read sessions with a separate program for x86-64 Linux. Build it with [Bazel](https://bazel.build) and put it on your `PATH`. Build it again when you update agentkit.
+Memory, helpers and `agentkit view` read sessions with a separate program for x86-64 Linux. It is written in [Rattle](https://github.com/anthropics/rattle). Check out Rattle at the commit that `session-reader/MODULE.bazel` names and build its compiler. Then build the program with [Bazel](https://bazel.build) and put it on your `PATH`. Build it again when you update agentkit.
 
 ```sh
-(cd session-reader && bazel build //reader && install -D bazel-bin/reader/reader ~/.local/bin/agentkit-session-reader)
+(cd session-reader && bazel build --override_module=rattle=<Rattle checkout>/rattle //reader && install -D bazel-bin/reader/reader ~/.local/bin/agentkit-session-reader)
 ```
 
 The core uses the Python standard library. Install `.[discord]` or `.[t3code]` for those [chat adapters](docs/chat.md). [Sandboxed runs](docs/agent.md) need Linux and Bubblewrap. External launch hooks are off unless you set `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK`.
