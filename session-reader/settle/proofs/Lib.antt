@@ -98,7 +98,8 @@ settle-returns known =
         , (λ _. grind)
         , (λ clears. (grind, grind only (clears, way.value-is)))
         , (λ _ ends. grind only (ends, way.value-is))
-        , (λ no. grind only (no, way.value-is)))
+        , (λ no. grind only (no, way.value-is))
+        , (λ _. grind))
     | inr way ↦
       let none : now.skipped ≡ [] = grind in
       (λ saves. grind only (saves, way.value-is)
@@ -110,5 +111,6 @@ settle-returns known =
           absurd (missing (done name known-plugin)))
         , (λ clears. grind only (clears, way.value-is))
         , (λ saves _. grind only (saves, way.value-is))
-        , (λ _. (λ counts. grind, λ counts. grind)))
+        , (λ _. (λ counts. grind, λ counts. grind))
+        , (λ saves. grind only (saves, way.value-is)))
   ]

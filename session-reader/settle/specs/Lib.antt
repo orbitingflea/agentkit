@@ -29,3 +29,4 @@ Settled plugins finished round tries limit after =
     × (after.clears_queue ≡ true → (after.saves ≡ true) × (round.has_more ≡ false))
     × (after.saves ≡ true → round.has_more ≡ false → after.clears_queue ≡ true)
     × (after.saves ≡ false → (round.counts ≡ true → after.tries ≡ tries + 1) × (round.counts ≡ false → after.tries ≡ tries))
+    × (after.saves ≡ true → after.tries ≡ 0)

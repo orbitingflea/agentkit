@@ -18,7 +18,7 @@ pub struct Round {
     pub has_more: bool,
 }
 
-/// What to do after a round. `skipped` names the plugins that the bookmark leaves behind.
+/// What to do after a round. `skipped` names the plugins that the bookmark leaves behind. `tries` starts again when the bookmark moves.
 #[derive(Drop)]
 pub struct Outcome {
     pub saves: bool,
