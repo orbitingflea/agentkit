@@ -15,14 +15,14 @@ const REFRESH_SECONDS: f64 = 300.0;
 pub struct Access {
     host: String,
     token: String,
-    deadline: Instant,
+    time: Duration,
     origin: String,
     base_dir: Option<String>,
     cache: String,
     seconds: String,
 }
 
-/// The message for a read that took more than `seconds`.
+/// The message for a request that took more than `seconds`.
 pub fn timed_out(seconds: &str) -> Fault {
     Fault::View(format!("t3 timed out after {seconds}s"))
 }
@@ -81,7 +81,7 @@ impl Access {
         let mut access = Access {
             host,
             token: String::new(),
-            deadline: Instant::now() + time,
+            time,
             origin: origin.to_string(),
             base_dir: base_dir.map(|path| path.to_string()),
             cache,
@@ -115,11 +115,7 @@ impl Access {
         }
         words.extend(["--scope", "orchestration:read"]);
         words.extend(["--label", "agentkit-session-view", "--json"]);
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(timed_out(&self.seconds));
-        }
-        let outcome = match command::run(&words, left) {
+        let outcome = match command::run(&words, self.time) {
             Ok(outcome) => outcome,
             Err(Failure::TimedOut) => return Err(timed_out(&self.seconds)),
             Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
@@ -141,9 +137,10 @@ impl Access {
         Ok(())
     }
 
-    /// Sends one GET request with the current permission.
+    /// Sends one GET request with the current permission. The time limit is for this request only.
     pub fn get(&self, target: &str) -> Result<Response, Fault> {
-        http::get(&self.host, target, &self.token, self.deadline).map_err(|why| match why {
+        let deadline = Instant::now() + self.time;
+        http::get(&self.host, target, &self.token, deadline).map_err(|why| match why {
             http::Failure::TimedOut => timed_out(&self.seconds),
             http::Failure::Failed(why) => {
                 Fault::Unavailable(format!("could not reach t3 HTTP server: {why}"))
