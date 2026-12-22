@@ -1,0 +1,21 @@
+use json::Value;
+
+const PREFIX: &str = "orchestration_v2_projection_";
+
+/// Returns the rows of one table of T3's thread records.
+pub fn table<'a>(tables: &'a Value, name: &str) -> &'a [Value] {
+    let rows = tables.get(&format!("{PREFIX}{name}")).and_then(Value::as_list);
+    rows.map_or(&[], |rows| rows.as_slice())
+}
+
+/// Parses the record in a row, which must be of the same thread.
+pub fn payload(row: &Value) -> Option<Value> {
+    let record = json::parse(row.get("payload_json")?.as_text()?)?;
+    let is_same = record.get("threadId").map_or(true, |id| Some(id) == row.get("thread_id"));
+    if matches!(record, Value::Object(_)) && is_same { Some(record) } else { None }
+}
+
+/// Returns a field of the first record that has it.
+pub fn find<'a>(records: &[&'a Value], name: &str) -> Option<&'a Value> {
+    records.iter().find_map(|record| record.get(name))
+}

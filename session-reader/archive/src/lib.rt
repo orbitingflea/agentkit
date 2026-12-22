@@ -1,0 +1,8 @@
+//! Parts of a stored T3 thread, read from the rows of its tables.
+
+#![dialect(Rust)]
+
+pub mod merge;
+mod rows;
+pub mod tree;
+pub mod voice;

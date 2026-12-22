@@ -1,0 +1,132 @@
+use crate::rows::{payload, table};
+use crate::voice;
+use events::text::{filled, is_blank, strip};
+use json::{Value, object, text};
+use std::collections::BTreeMap;
+
+const TABLE: &str = "fork_tree_chat_nodes";
+const VOICE_MESSAGE: &str = "message:silent:tree-chat:";
+
+struct Card<'a> {
+    id: &'a str,
+    seq: i64,
+    role: &'a str,
+    body: String,
+    quote: &'a str,
+    parents: Vec<String>,
+    parts: Vec<String>,
+    merged_into: &'a str,
+}
+
+fn optional<'a>(row: &'a Value, name: &str) -> Option<&'a str> {
+    match row.get(name) {
+        None | Some(Value::Null) => Some(""),
+        Some(value) => value.as_text(),
+    }
+}
+
+fn required<'a>(row: &'a Value, name: &str) -> Option<&'a str> {
+    row.get(name)?.as_text().filter(|text| !text.is_empty())
+}
+
+fn ids(row: &Value, name: &str) -> Option<Vec<String>> {
+    let text = optional(row, name)?;
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for id in json::parse(text)?.as_list()? {
+        out.push(id.as_text().filter(|id| !is_blank(id))?.to_string());
+    }
+    Some(out)
+}
+
+/// Finds the recordings of each card, which T3 keeps in a hidden message.
+fn recordings(tables: &Value) -> Option<BTreeMap<String, Value>> {
+    let mut out = BTreeMap::new();
+    for name in ["turn_items", "messages"] {
+        for row in table(tables, name) {
+            let record = payload(row)?;
+            let id = filled(row.get("message_id")).or(filled(record.get("messageId")));
+            let card = id.as_ref().and_then(|id| id.strip_prefix(VOICE_MESSAGE));
+            let voices = record.get("voiceTranscripts").filter(|voices| voices.as_fields().is_some());
+            out.extend(card.zip(voices).map(|(card, voices)| (card.to_string(), voices.clone())));
+        }
+    }
+    Some(out)
+}
+
+fn body(row: &Value, voices: Option<&Value>) -> Option<String> {
+    let written = row.get("text")?.as_text()?;
+    let voice = optional(row, "voice_attachment_json")?;
+    if voice.is_empty() {
+        return Some(written.to_string());
+    }
+    let voice = json::parse(voice)?;
+    let id = required(&voice, "attachmentId")?;
+    Some(voice::card(written, voices.and_then(|voices| voices.get(id))))
+}
+
+fn shown<'a>(id: &str, cards: &[Card<'a>], places: &BTreeMap<&str, usize>) -> Option<&'a str> {
+    let mut id = id;
+    for _ in cards {
+        let card = &cards[*places.get(id)?];
+        if card.merged_into.is_empty() {
+            return Some(card.id);
+        }
+        id = card.merged_into;
+    }
+    None
+}
+
+fn parents(card: &Card, cards: &[Card], places: &BTreeMap<&str, usize>) -> Vec<String> {
+    let mut parents: Vec<String> = Vec::new();
+    for parent in &card.parents {
+        let parent = shown(parent, cards, places).unwrap_or(card.id);
+        if parent != card.id && !parents.iter().any(|known| known == parent) {
+            parents.push(parent.to_string());
+        }
+    }
+    parents
+}
+
+fn texts(items: &[String]) -> Value {
+    Value::List(items.iter().map(|item| text(item)).collect())
+}
+
+/// Lists the cards of a thread's tree chat that no other card replaced.
+pub fn cards(tables: &Value) -> Option<Vec<Value>> {
+    let rows = tables.get(TABLE).and_then(Value::as_list).map_or(&[][..], |rows| rows.as_slice());
+    let voices = if rows.is_empty() { BTreeMap::new() } else { recordings(tables)? };
+    let mut cards = Vec::new();
+    let mut places = BTreeMap::new();
+    for row in rows {
+        let id = required(row, "id")?;
+        if places.insert(id, cards.len()).is_some() {
+            return None;
+        }
+        cards.push(Card {
+            id,
+            seq: row.get("seq")?.as_integer()?,
+            role: required(row, "role")?,
+            body: body(row, voices.get(id))?,
+            quote: strip(optional(row, "quote")?),
+            parents: ids(row, "parents_json")?,
+            parts: ids(row, "consolidated_from_json")?,
+            merged_into: optional(row, "consolidated_by_id")?,
+        });
+    }
+    let mut visible: Vec<&Card> = cards.iter().filter(|card| card.merged_into.is_empty()).collect();
+    visible.sort_by_key(|card| (card.seq, card.id));
+    let show = |card: &Card| {
+        object(vec![
+            ("id", text(card.id)),
+            ("role", text(card.role)),
+            ("text", text(&card.body)),
+            ("quote", text(card.quote)),
+            ("parents", texts(&parents(card, &cards, &places))),
+            ("parts", texts(&card.parts)),
+        ])
+    };
+    Some(visible.into_iter().map(show).collect())
+}
