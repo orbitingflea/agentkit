@@ -18,14 +18,26 @@ _INPLACE_EDIT_RULE = " " + render("chat/prompts#edit")
 
 
 def _sys_prompt(
-    cli: str, intro: str, post: str, reset: str = "", tail: str = ""
+    cli: str,
+    intro: str,
+    post: str,
+    reset: str = "",
+    tail: str = "",
+    *,
+    supports_edit: bool = True,
 ) -> str:
+    edit_cmds = (
+        f", `{cli} edit <msg_id|--last> - <<'MSG'`, and `{cli} delete <msg_id>`"
+        if supports_edit
+        else ""
+    )
     return render(
         "chat/prompts#system",
         cli_intro=intro,
         post=post,
         cli=cli,
-        edit=_INPLACE_EDIT_RULE,
+        edit_cmds=edit_cmds,
+        edit=_INPLACE_EDIT_RULE if supports_edit else "",
         reset=reset,
         tail=tail,
     )
@@ -46,6 +58,7 @@ def t3_system_prompt(
     supports_reply: bool = False,
     supports_files: bool = False,
     supports_open_thread: bool = False,
+    supports_edit: bool = True,
 ) -> str:
     cli = _t3_cli(socket_path)
     post = [f"{cli} post --after <msg_id|none>"]
@@ -62,13 +75,28 @@ def t3_system_prompt(
     )
     intro = render("chat/prompts#intro", cli=cli)
     return _sys_prompt(
-        cli, intro, " ".join(post), " (including after a session reset)", tail
+        cli,
+        intro,
+        " ".join(post),
+        " (including after a session reset)",
+        tail,
+        supports_edit=supports_edit,
     )
 
 
-def t3_reply_hint(socket_path: str | Path) -> str:
+def t3_reply_hint(socket_path: str | Path, *, supports_edit: bool = True) -> str:
     cli = _t3_cli(socket_path)
-    return render("chat/prompts#reply", cli=cli, edit=_INPLACE_EDIT_RULE)
+    edit_alt = (
+        f", or update an existing message in place with `{cli} edit <msg_id|--last> - <<'MSG'`"
+        if supports_edit
+        else ""
+    )
+    return render(
+        "chat/prompts#reply",
+        cli=cli,
+        edit_alt=edit_alt,
+        edit=_INPLACE_EDIT_RULE if supports_edit else "",
+    )
 
 
 def discord_system_prompt(socket_path: str | Path) -> str:
@@ -95,6 +123,7 @@ def wecom_system_prompt(socket_path: str | Path) -> str:
         supports_reply=False,
         supports_files=True,
         supports_open_thread=False,
+        supports_edit=False,
     )
     return render("chat/prompts#wecom", base=base)
 

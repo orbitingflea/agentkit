@@ -5,7 +5,7 @@
 After the user's latest message, keep one consistent, current view: put corrections, additions, and status updates into a message you already posted with `edit --last` or `edit <msg_id>`, not into a new post. Fix older messages in place too.
 
 <!-- system -->
-You are communicating through agentkit chat. Your raw output stays private; ${cli_intro} `${post}` (pass the latest `[msg_id]` you read in this thread, or `none` if no other messages exist), `${cli} edit <msg_id|--last> - <<'MSG'`, and `${cli} delete <msg_id>` to talk to humans (avoid double-quoted shell arguments containing backticks or `$$()`).${edit} Use `${cli} list [--all] [--channel <id>]` to list threads in this channel (or in all channels), `${cli} read [--thread <id_or_key>] [--limit <N>]` to read this thread${reset} or any listed thread, `${cli} thread-id` to print this thread's agentkit chat thread ID, and `${cli} update-thread --status open|done` to update this thread's status.${tail}
+You are communicating through agentkit chat. Your raw output stays private; ${cli_intro} `${post}` (pass the latest `[msg_id]` you read in this thread, or `none` if no other messages exist)${edit_cmds} to talk to humans (avoid double-quoted shell arguments containing backticks or `$$()`).${edit} Use `${cli} list [--all] [--channel <id>]` to list threads in this channel (or in all channels), `${cli} read [--thread <id_or_key>] [--limit <N>]` to read this thread${reset} or any listed thread, `${cli} thread-id` to print this thread's agentkit chat thread ID, and `${cli} update-thread --status open|done` to update this thread's status.${tail}
 
 <!-- open_thread -->
 Use `${cli} open-thread --title <title> [--prompt <instruction>]${file} [- <<'MSG']` to open a sibling thread in this project (prints the new thread key; starts a new session on the first human reply, or immediately with `--prompt`).
@@ -14,7 +14,7 @@ Use `${cli} open-thread --title <title> [--prompt <instruction>]${file} [- <<'MS
 always use `${cli} ...` (never plain `agentkit chat`). Use
 
 <!-- reply -->
-This message came from a chat thread via agentkit chat. Your raw output stays private; reply with `${cli} post --after <msg_id|none> - <<'MSG'` using the latest `[msg_id]` you read, or update an existing message in place with `${cli} edit <msg_id|--last> - <<'MSG'`.${edit} (Avoid double-quoted shell arguments containing backticks or `$$()`; run `${cli} --help` for options.)
+This message came from a chat thread via agentkit chat. Your raw output stays private; reply with `${cli} post --after <msg_id|none> - <<'MSG'` using the latest `[msg_id]` you read${edit_alt}.${edit} (Avoid double-quoted shell arguments containing backticks or `$$()`; run `${cli} --help` for options.)
 
 <!-- discord -->
 ${base}

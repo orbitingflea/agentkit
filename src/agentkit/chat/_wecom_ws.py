@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -241,6 +242,10 @@ class WeComWSClient:
                 ev_type = ev.get("eventtype") if isinstance(ev, dict) else None
                 logger.info("WeCom event callback: %s", ev_type)
                 if ev_type == "disconnected_event":
+                    logger.error(
+                        "WeCom connection displaced by another client; stopping without reconnecting"
+                    )
+                    self._stop_event.set()
                     await ws.close()
                     return
 
@@ -261,7 +266,22 @@ class WeComWSClient:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = fut
         try:
-            await ws.send(json.dumps(payload, ensure_ascii=False))
+            await asyncio.wait_for(
+                ws.send(json.dumps(payload, ensure_ascii=False)), timeout=timeout
+            )
+        except TimeoutError as exc:
+            self._pending.pop(req_id, None)
+            with contextlib.suppress(Exception):
+                await ws.close()
+            err = TimeoutError(f"WeCom {cmd} timed out writing to WebSocket")
+            if is_delivery:
+                raise DeliveryUnknown(err) from exc
+            raise err from exc
+        except ConnectionError as exc:
+            self._pending.pop(req_id, None)
+            if is_delivery:
+                raise DeliveryUnknown(exc) from exc
+            raise
         except Exception:
             self._pending.pop(req_id, None)
             raise
@@ -299,7 +319,18 @@ class WeComWSClient:
         fut = asyncio.run_coroutine_threadsafe(
             self._rpc(ws, cmd, body, timeout=wait, is_delivery=is_delivery), loop
         )
-        return fut.result(timeout=wait + 5.0)
+        try:
+            return fut.result(timeout=wait + 5.0)
+        except concurrent.futures.TimeoutError as exc:
+            fut.cancel()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda sock=ws: asyncio.ensure_future(sock.close())
+                )
+            err = TimeoutError(f"WeCom {cmd} timed out waiting for event loop")
+            if is_delivery:
+                raise DeliveryUnknown(err) from exc
+            raise err from exc
 
     def send_markdown(self, chatid: str, content: str) -> str:
         """Send a markdown message via `aibot_send_msg` and return its `req_id`."""

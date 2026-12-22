@@ -2,7 +2,7 @@
 
 `agentkit chat` connects chat threads to agent sessions. Run `agentkit chat --help` for session commands and `agentkit chat t3 --help` for the T3 Code bridge. The Python API lives in `agentkit.chat`.
 
-The core needs only Python 3.11 or later. From the repository root, install `pip install '.[t3code]'` for the T3 Code, web, or Zulip bridge. Use `pip install '.[discord]'` for Discord.
+The core needs only Python 3.11 or later. From the repository root, install `pip install '.[t3code]'` for the T3 Code, web, Zulip, or WeCom bridge (WeCom encrypted media decryption also requires the `openssl` CLI on `PATH`). Use `pip install '.[discord]'` for Discord.
 
 ## Architecture
 
@@ -84,7 +84,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 - `WeComAdapter(bot_id=..., secret=..., data_dir=..., project="wecom", allowed_user_ids=None, ws_url=..., send_timeout=15.0, heartbeat_interval=30.0)` connects to the WeCom AI Bot WebSocket gateway (`wss://openws.work.weixin.qq.com`) using `aibot_subscribe` and heartbeats (`ping`), mapping each internal group (`chatid`) and direct message (`from.userid`) to one `agentkit chat` `Thread` under `project`.
 - Inbound `aibot_msg_callback` messages handle `text`, `voice`, `image`, `file`, `video`, `mixed`, and `quote` payloads, deduplicating by `msgid`, optionally restricting senders via `allowed_user_ids`, and downloading/decrypting AES-256-CBC media into `<data_dir>/wecom_media/`. Outbound `send` splits markdown text into UTF-8 chunks via `aibot_send_msg` and uploads attachments via `aibot_upload_media_init` / `chunk` / `finish` (`supports_files=True`, `supports_reply=False`, `can_edit=False`).
-- `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs `WeComAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge`, `T3FailureWatcher`, and optional `autotitle` using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN` (requires `agentkit[t3code]`).
+- `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs `WeComAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge`, `T3FailureWatcher`, and optional `autotitle` using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN` (requires `agentkit[t3code]` and the `openssl` CLI on `PATH` for decrypting inbound media).
 
 ### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)
 

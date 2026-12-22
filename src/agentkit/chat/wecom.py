@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import importlib.util
 import logging
 import os
 import queue
 import signal
-import subprocess
 import sys
 import threading
 import urllib.parse
@@ -35,6 +35,8 @@ from agentkit.chat._wecom_wire import (
     ENV_WECOM_CONFIG,
     ENV_WECOM_SECRET,
     MAX_DOWNLOAD_BYTES,
+    MAX_UPLOAD_CHUNKS,
+    UPLOAD_CHUNK_BYTES,
     InboundMedia,
     InboundMessage,
     decrypt_wecom_media,
@@ -140,6 +142,7 @@ class WeComAdapter:
         self._client.set_on_message(self._on_ws_frame)
         self._router: Router | None = None
         self._seen: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
+        self._in_flight: set[str] = set()
         self._seen_lock = threading.Lock()
         self._queue: queue.Queue[InboundMessage | None] = queue.Queue()
         self._worker: threading.Thread | None = None
@@ -182,12 +185,19 @@ class WeComAdapter:
         if project != self._project:
             raise ValueError(f"unknown WeCom project {project!r}")
         chunks = split_markdown(text) if text.strip() else []
+        if not chunks and not files:
+            raise ValueError("WeCom send requires non-empty text or attachments")
+        max_upload_bytes = UPLOAD_CHUNK_BYTES * MAX_UPLOAD_CHUNKS
         sent_ids: list[str] = []
         try:
             for chunk in chunks:
                 sent_ids.append(self._client.send_markdown(key, chunk))
             for name, stream in files:
-                data = stream.read()
+                data = stream.read(max_upload_bytes + 1)
+                if len(data) > max_upload_bytes:
+                    raise ValueError(
+                        f"attachment {name!r} exceeds WeCom upload limit ({max_upload_bytes} bytes)"
+                    )
                 sent_ids.append(self._client.upload_and_send_media(key, name, data))
         except DeliveryUnknown as exc:
             if sent_ids:
@@ -211,9 +221,9 @@ class WeComAdapter:
         if self._allowed is not None and msg.userid not in self._allowed:
             return
         with self._seen_lock:
-            if msg.msgid in self._seen:
+            if msg.msgid in self._seen or msg.msgid in self._in_flight:
                 return
-            self._seen[msg.msgid] = True
+            self._in_flight.add(msg.msgid)
         self._queue.put(msg)
 
     def _worker_loop(self) -> None:
@@ -221,15 +231,21 @@ class WeComAdapter:
             msg = self._queue.get()
             if msg is None:
                 return
+            delivered = False
             try:
-                self._deliver_inbound(msg)
+                delivered = self._deliver_inbound(msg)
             except Exception:
                 logger.exception("Failed to deliver WeCom message %s", msg.msgid)
+            finally:
+                with self._seen_lock:
+                    self._in_flight.discard(msg.msgid)
+                    if delivered:
+                        self._seen[msg.msgid] = True
 
-    def _deliver_inbound(self, msg: InboundMessage) -> None:
+    def _deliver_inbound(self, msg: InboundMessage) -> bool:
         router = self._router
         if router is None:
-            return
+            return False
         saved: list[tuple[str, str]] = []
         for idx, item in enumerate(msg.media):
             try:
@@ -241,7 +257,7 @@ class WeComAdapter:
                     timeout=self._send_timeout,
                 )
                 saved.append((item.kind, f"saved: {path}"))
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 logger.warning("Failed to download WeCom %s: %s", item.kind, exc)
                 saved.append((item.kind, f"download failed: {exc}"))
         text = format_inbound_text(msg, saved)
@@ -253,6 +269,7 @@ class WeComAdapter:
             title=title,
             ext_id=msg.msgid,
         )
+        return True
 
     def run(self) -> None:
         """Start the inbound worker and run the WeCom WebSocket loop until `stop()`."""
@@ -264,7 +281,7 @@ class WeComAdapter:
             self._client.run_forever()
         finally:
             self._queue.put(None)
-            self._worker.join(timeout=5.0)
+            self._worker.join()
 
     def stop(self) -> None:
         """Stop the WebSocket client and inbound worker."""
@@ -327,7 +344,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             **t3_kwargs,
             token=os.environ.get(ENV_T3_TOKEN, ""),
             system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path),
+            reply_hint=t3_reply_hint(config.socket_path, supports_edit=False),
         )
         adapter = WeComAdapter(
             bot_id=bot_id,

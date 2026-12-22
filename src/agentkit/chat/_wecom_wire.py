@@ -303,17 +303,20 @@ def split_markdown(text: str, max_bytes: int = MAX_MARKDOWN_BYTES) -> list[str]:
             cut = 1
         window = remaining[:cut]
         split_at = -1
+        skip = 0
         for sep in ("\n\n", "\n", " "):
             idx = window.rfind(sep)
             if idx > 0:
-                split_at = idx + (len(sep) if sep != " " else 0)
+                split_at = idx
+                skip = len(sep)
                 break
         if split_at <= 0:
             split_at = cut
+            skip = 0
         chunk = remaining[:split_at].rstrip()
         if chunk:
             chunks.append(chunk)
-        remaining = remaining[split_at:].lstrip("\n ")
+        remaining = remaining[split_at + skip :]
     return chunks
 
 
@@ -340,23 +343,28 @@ def decrypt_wecom_media(encrypted: bytes, aeskey: str) -> bytes:
     if len(key) != 32:
         raise ValueError(f"expected 32-byte AES key, got {len(key)} bytes")
     iv = key[:16]
-    proc = subprocess.run(
-        [
-            "openssl",
-            "enc",
-            "-d",
-            "-aes-256-cbc",
-            "-nopad",
-            "-K",
-            key.hex(),
-            "-iv",
-            iv.hex(),
-        ],
-        input=encrypted,
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "openssl",
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-nopad",
+                "-K",
+                key.hex(),
+                "-iv",
+                iv.hex(),
+            ],
+            input=encrypted,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError("openssl media decryption timed out") from None
+    except FileNotFoundError:
+        raise ValueError("openssl executable not found on PATH") from None
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"openssl AES-256-CBC decrypt failed: {err}")

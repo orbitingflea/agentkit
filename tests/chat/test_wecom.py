@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import http.client
 import http.server
 import io
 import json
-import os
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +20,6 @@ from test_wecom_wire import encrypt_wecom
 
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat._prompts import wecom_system_prompt
-from agentkit.chat._wecom_wire import (
-    ENV_WECOM_BOT_ID,
-    ENV_WECOM_CONFIG,
-    ENV_WECOM_SECRET,
-)
 from agentkit.chat._wecom_ws import (
     CMD_EVENT_CALLBACK,
     CMD_MSG_CALLBACK,
@@ -37,7 +33,7 @@ from agentkit.chat._wecom_ws import (
     WeComWSClient,
 )
 from agentkit.chat.testing import MockRuntime
-from agentkit.chat.wecom import WeComAdapter, cli_entrypoint
+from agentkit.chat.wecom import WeComAdapter
 
 
 class _FakeWeComGateway:
@@ -89,6 +85,13 @@ class _FakeWeComGateway:
         ws = self._active_ws
         assert ws is not None, "no connected WeCom client"
         fut = asyncio.run_coroutine_threadsafe(ws.send(json.dumps(frame)), self._loop)
+        fut.result(timeout=5.0)
+
+    def close_active(self) -> None:
+        assert self._loop is not None
+        ws = self._active_ws
+        assert ws is not None, "no connected WeCom client"
+        fut = asyncio.run_coroutine_threadsafe(ws.close(), self._loop)
         fut.result(timeout=5.0)
 
     def _run(self) -> None:
@@ -218,10 +221,14 @@ class _FakeWeComGateway:
                 self._active_ws = None
 
 
+def _msg_frame(req_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    return {"cmd": CMD_MSG_CALLBACK, "headers": {"req_id": req_id}, "body": body}
+
+
 def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
     gateway = _FakeWeComGateway()
     gateway.start()
-    key = os.urandom(32)
+    key = bytes(range(32))
     img_bytes = b"\x89PNG\r\n\x1a\nfake-image-payload"
     encrypted_img, aeskey = encrypt_wecom(img_bytes, key)
 
@@ -275,51 +282,31 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
             assert adapter.client.wait_ready(5.0)
 
             gateway.push_frame(
-                {
-                    "cmd": CMD_MSG_CALLBACK,
-                    "headers": {"req_id": "cb-0"},
-                    "body": {
+                _msg_frame(
+                    "cb-0",
+                    {
                         "msgid": "ignored-1",
                         "chattype": "single",
                         "from": {"userid": "stranger"},
                         "msgtype": "text",
                         "text": {"content": "should be ignored"},
                     },
-                }
+                )
             )
+            group_body = {
+                "msgid": "msg-group-1",
+                "chattype": "group",
+                "chatid": "wr-team-1",
+                "from": {"userid": "bob"},
+                "msgtype": "text",
+                "text": {"content": "@bot hello team"},
+            }
+            gateway.push_frame(_msg_frame("cb-1", group_body))
+            gateway.push_frame(_msg_frame("cb-1-dup", group_body))
             gateway.push_frame(
-                {
-                    "cmd": CMD_MSG_CALLBACK,
-                    "headers": {"req_id": "cb-1"},
-                    "body": {
-                        "msgid": "msg-group-1",
-                        "chattype": "group",
-                        "chatid": "wr-team-1",
-                        "from": {"userid": "bob"},
-                        "msgtype": "text",
-                        "text": {"content": "@bot hello team"},
-                    },
-                }
-            )
-            gateway.push_frame(
-                {
-                    "cmd": CMD_MSG_CALLBACK,
-                    "headers": {"req_id": "cb-1-dup"},
-                    "body": {
-                        "msgid": "msg-group-1",
-                        "chattype": "group",
-                        "chatid": "wr-team-1",
-                        "from": {"userid": "bob"},
-                        "msgtype": "text",
-                        "text": {"content": "@bot hello team"},
-                    },
-                }
-            )
-            gateway.push_frame(
-                {
-                    "cmd": CMD_MSG_CALLBACK,
-                    "headers": {"req_id": "cb-2"},
-                    "body": {
+                _msg_frame(
+                    "cb-2",
+                    {
                         "msgid": "msg-dm-1",
                         "chattype": "single",
                         "from": {"userid": "alice"},
@@ -329,7 +316,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
                             "aeskey": aeskey,
                         },
                     },
-                }
+                )
             )
 
             assert turn_event.wait(5.0)
@@ -373,6 +360,16 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
             core.post("wecom", "wr-team-1", long_reply)
             core.post("wecom", "wr-team-1", long_reply)
 
+            with pytest.raises(ValueError, match="non-empty"):
+                adapter.send("wecom", "wr-team-1", "   \n  ")
+
+            gateway.close_active()
+            deadline = time.monotonic() + 5.0
+            while gateway.connections < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert gateway.connections >= 2
+
+            conns_before = gateway.connections
             gateway.push_frame(
                 {
                     "cmd": CMD_EVENT_CALLBACK,
@@ -383,10 +380,9 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
                     },
                 }
             )
-            deadline = time.monotonic() + 5.0
-            while gateway.connections < 2 and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert gateway.connections >= 2
+            run_thread.join(timeout=5.0)
+            assert not run_thread.is_alive()
+            assert gateway.connections == conns_before
     finally:
         adapter.stop()
         run_thread.join(timeout=5.0)
@@ -458,18 +454,101 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
         timeout_gw.stop()
 
 
-def test_wecom_cli_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
+def test_wecom_retry_after_delivery_failure_and_incomplete_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv(ENV_WECOM_CONFIG, raising=False)
-    monkeypatch.delenv(ENV_WECOM_BOT_ID, raising=False)
-    monkeypatch.delenv(ENV_WECOM_SECRET, raising=False)
-    assert cli_entrypoint([]) == 2
-    assert "pass --config" in capsys.readouterr().err
+    gateway = _FakeWeComGateway()
+    gateway.start()
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path / "data",
+        ws_url=gateway.url,
+        send_timeout=5.0,
+    )
+    calls: list[str] = []
+    done = threading.Event()
 
-    cfg = tmp_path / "cfg.json"
-    cfg.write_text("{}", encoding="utf-8")
-    assert cli_entrypoint(["--config", str(cfg)]) == 2
-    assert ENV_WECOM_BOT_ID in capsys.readouterr().err
+    def _incomplete_read(*args: Any, **kwargs: Any) -> Any:
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _incomplete_read)
+
+    attempts = 0
+    with (
+        Core(data_dir=tmp_path / "data", adapter=adapter) as core,
+        Router(core, runtime=MockRuntime(), data_dir=tmp_path / "data") as router,
+    ):
+        real_on_message = router.on_message
+
+        def _flaky_on_message(
+            project: str,
+            key: str,
+            text: str,
+            *,
+            title: str | None = None,
+            ext_id: str = "",
+        ) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient router failure")
+            real_on_message(project, key, text, title=title, ext_id=ext_id)
+            calls.append(text)
+            if len(calls) >= 2:
+                done.set()
+
+        monkeypatch.setattr(router, "on_message", _flaky_on_message)
+        adapter.bind(router)
+        t = threading.Thread(target=adapter.run, daemon=True)
+        t.start()
+        try:
+            assert adapter.client.wait_ready(5.0)
+            msg_frame = {
+                "cmd": CMD_MSG_CALLBACK,
+                "headers": {"req_id": "r1"},
+                "body": {
+                    "msgid": "retry-1",
+                    "chattype": "single",
+                    "from": {"userid": "alice"},
+                    "msgtype": "text",
+                    "text": {"content": "hello retry"},
+                },
+            }
+            gateway.push_frame(msg_frame)
+            deadline = time.monotonic() + 5.0
+            while attempts < 1 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            gateway.push_frame(msg_frame)
+            gateway.push_frame(
+                {
+                    "cmd": CMD_MSG_CALLBACK,
+                    "headers": {"req_id": "r2"},
+                    "body": {
+                        "msgid": "inc-1",
+                        "chattype": "single",
+                        "from": {"userid": "alice"},
+                        "msgtype": "mixed",
+                        "mixed": {
+                            "msg_item": [
+                                {
+                                    "msgtype": "text",
+                                    "text": {"content": "caption text"},
+                                },
+                                {
+                                    "msgtype": "image",
+                                    "image": {"url": "http://127.0.0.1:1/img.png"},
+                                },
+                            ]
+                        },
+                    },
+                }
+            )
+            assert done.wait(5.0)
+            assert "[alice] hello retry" in calls[0]
+            assert "caption text" in calls[1]
+            assert "download failed:" in calls[1]
+        finally:
+            adapter.stop()
+            t.join(timeout=5.0)
+            gateway.stop()

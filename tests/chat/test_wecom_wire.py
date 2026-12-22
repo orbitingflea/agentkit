@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from agentkit.chat._prompts import (
+    t3_reply_hint,
+    t3_system_prompt,
+    wecom_system_prompt,
+)
 from agentkit.chat._wecom_wire import (
+    ENV_WECOM_BOT_ID,
+    ENV_WECOM_CONFIG,
+    ENV_WECOM_SECRET,
     classify_media_type,
     decrypt_wecom_media,
     format_inbound_text,
@@ -18,6 +26,7 @@ from agentkit.chat._wecom_wire import (
     parse_callback_message,
     split_markdown,
 )
+from agentkit.chat.wecom import cli_entrypoint
 
 
 def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
@@ -90,21 +99,50 @@ def test_wire_parse_and_format() -> None:
     assert group.media[0].aeskey == "abc"
 
 
-def test_wire_split_and_crypto() -> None:
+def test_wire_split_and_crypto(monkeypatch: pytest.MonkeyPatch) -> None:
     text = ("你好世界\n\n" * 600).strip()
     chunks = split_markdown(text, max_bytes=300)
     assert len(chunks) > 5
     assert all(len(c.encode("utf-8")) <= 300 for c in chunks)
+
+    indented = "header line\n    indented_code()\n    second_line()"
+    code_chunks = split_markdown(indented, max_bytes=20)
+    assert any(chunk.startswith("    indented_code()") for chunk in code_chunks)
+
     assert classify_media_type("photo.JPG") == "image"
     assert classify_media_type("report.pdf") == "file"
 
-    key = os.urandom(32)
+    key = bytes(range(32))
     payload = b"hello wecom media \x00\xff" * 7
     encrypted, aeskey = encrypt_wecom(payload, key)
     assert decrypt_wecom_media(encrypted, aeskey) == payload
 
     with pytest.raises(ValueError, match="padding"):
         decrypt_wecom_media(encrypted[:-1] + bytes([encrypted[-1] ^ 0xFF]), aeskey)
+
+    def _timeout(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["openssl", "-K", key.hex()], timeout=30)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    with pytest.raises(ValueError, match="timed out") as exc_info:
+        decrypt_wecom_media(encrypted, aeskey)
+    assert key.hex() not in str(exc_info.value)
+
+
+def test_wecom_prompts_omit_edit_and_delete(tmp_path: Path) -> None:
+    sock = tmp_path / "t3.sock"
+    sys_prompt = wecom_system_prompt(sock)
+    reply_hint = t3_reply_hint(sock, supports_edit=False)
+    assert "edit --last" not in sys_prompt
+    assert "edit <msg_id" not in sys_prompt
+    assert "delete <msg_id>" not in sys_prompt
+    assert "edit --last" not in reply_hint
+    assert "edit <msg_id" not in reply_hint
+
+    default_sys = t3_system_prompt(sock)
+    default_reply = t3_reply_hint(sock)
+    assert "edit --last" in default_sys
+    assert "edit --last" in default_reply
 
 
 def test_config_validation_and_secret_rejection(tmp_path: Path) -> None:
@@ -129,3 +167,20 @@ def test_config_validation_and_secret_rejection(tmp_path: Path) -> None:
     loaded = load_config(cfg)
     assert loaded.project == "wecom"
     assert loaded.allowed_user_ids == frozenset({"alice", "bob"})
+
+
+def test_wecom_cli_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv(ENV_WECOM_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_WECOM_BOT_ID, raising=False)
+    monkeypatch.delenv(ENV_WECOM_SECRET, raising=False)
+    assert cli_entrypoint([]) == 2
+    assert "pass --config" in capsys.readouterr().err
+
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}", encoding="utf-8")
+    assert cli_entrypoint(["--config", str(cfg)]) == 2
+    assert ENV_WECOM_BOT_ID in capsys.readouterr().err
