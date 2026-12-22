@@ -1,0 +1,83 @@
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, refl, true, ℕ, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.settle.specs use Covers, In, Settled, Text
+from Rattle.settle.types use Batch, Outcome, Round
+from std.Path use subst, sym, ◌∙◌
+
+-- One round of the helper. `worked` names the plugins that did their work in this round, `finished` those that count as done.
+abbrev pub Step : Type 0
+Step = record {
+  batch : Batch;
+  plugins : List Text;
+  worked : List Text;
+  finished : List Text;
+  round : Round;
+  tries : ℕ;
+  limit : ℕ;
+  after : Outcome;
+}
+
+-- What the helper keeps between rounds when the bookmark stays: the batch, and the plugins that finished it.
+abbrev pub Kept : Type 0
+Kept = Option (Batch × List Text)
+
+-- The helper may count a plugin as done only for work in this round, or for kept work on a batch that covers this one.
+abbrev pub Goes : Kept → Step → Kept → Type 0
+Goes before step after =
+  ((name : Text) → In name step.finished → In name step.worked
+      ⊎ ((old : Batch) × (names : List Text) × (before ≡ Some (old, names)) × Covers old step.batch × In name names))
+    × Settled step.plugins step.finished step.round step.tries step.limit step.after
+    × ((after ≡ None) ⊎ (after ≡ Some (step.batch, step.finished)))
+
+-- The newest round comes first. The helper starts with nothing kept.
+abbrev pub History : List Step → Kept → Type 0
+History [] kept = kept ≡ None
+History (step ∷ past) kept = (before : Kept) × History past before × Goes before step kept
+
+-- `name` did its work in some round, on a batch that covers `batch`.
+abbrev pub Did : Text → Batch → List Step → Type 0
+Did name batch [] = ⊥
+Did name batch (step ∷ past) = (In name step.worked × Covers step.batch batch) ⊎ Did name batch past
+
+covers-self : (batch : Batch) → Covers batch batch
+covers-self batch = (refl, λ _ inside. inside)
+
+covers-both : (a b c : Batch) → Covers a b → Covers b c → Covers a c
+covers-both a b c (ends, events) (ends-2, events-2) = (ends ∙ ends-2, λ event inside. events event (events-2 event inside))
+
+did-covers : (name : Text) (old new : Batch) (past : List Step) → Covers old new → Did name old past → Did name new past
+did-covers name old new [] covers did = elim did [ ]
+did-covers name old new (step ∷ past) covers (inl (worked, before)) = inl (worked, covers-both step.batch old new before covers)
+did-covers name old new (step ∷ past) covers (inr rest) = inr (did-covers name old new past covers rest)
+
+kept-did
+  : (history : List Step) (kept : Kept) (old : Batch) (names : List Text) (name : Text)
+    → History history kept → kept ≡ Some (old, names) → In name names → Did name old history
+kept-did [] kept old names name none is inside = absurd (grind only (none, is))
+kept-did (step ∷ past) kept old names name (before, run, goes) is inside = elim goes.2 [
+  | inl none ↦ absurd (grind only (none, is))
+  | inr same ↦
+    let batch : step.batch ≡ old = grind only (same, is) in
+    let list : names ≡ step.finished = grind only (same, is) in
+    elim (goes.0 name (subst (λ l. In name l) list inside)) [
+      | inl worked ↦ inl (worked, subst (λ b. Covers step.batch b) batch (covers-self step.batch))
+      | inr (older, held, was, covers, there) ↦
+        inr (did-covers name older old past (subst (λ b. Covers older b) batch covers) (kept-did past before older held name run was there))
+    ]
+]
+
+-- When the bookmark moves, each plugin has really worked on all of this content, in this round or an earlier one, or the
+-- helper names it as skipped.
+pub none-lost
+  : (step : Step) (past : List Step) (kept : Kept) (name : Text)
+    → History (step ∷ past) kept
+    → step.after.saves ≡ true
+    → In name step.plugins
+    → Did name step.batch (step ∷ past) ⊎ In name step.after.skipped
+none-lost step past kept name (before, run, goes) saves inside = elim (goes.1.0 saves name inside) [
+  | inl done ↦ elim (goes.0 name done) [
+      | inl worked ↦ inl (inl (worked, covers-self step.batch))
+      | inr (old, names, is, covers, there) ↦
+        inl (inr (did-covers name old step.batch past covers (kept-did past before old names name run is there)))
+    ]
+  | inr skipped ↦ inr skipped
+]

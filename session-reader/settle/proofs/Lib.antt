@@ -1,0 +1,116 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+pub mod Story
+
+from RattleGenerated.Prelude use [], false, inl, inr, true, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, same_or_not
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.settle.crate.needs use
+    covers-loop-i-preserved-goal, covers-returns-clause-yes-goal, covers-returns-then-not-eq-clause-no-goal, has-loop-i-preserved-goal,
+    has-returns-clause-no-goal, has-returns-then-eq-clause-yes-goal, settle-returns-goal, unfinished-loop-i-preserved-goal,
+    unfinished-returns-goal
+from Rattle.settle.crate.proofs.Steps use in-front, in-last, in-snoc, some-in
+from Rattle.settle.specs use In
+from native.List use get_elem?
+from std.Path use subst, sym
+
+pub has-returns-then-eq-clause-yes {𝓁} : has-returns-then-eq-clause-yes-goal {𝓁}
+has-returns-then-eq-clause-yes known _ =
+  (known.loop-i.i, grind (text_eq-eq known.element-names.value known.args.name.now))
+
+pub has-loop-i-preserved {𝓁} : has-loop-i-preserved-goal {𝓁}
+has-loop-i-preserved known = grind (text_eq-eq known.element-names.value known.args.name.now)
+
+pub has-returns-clause-no {𝓁} : has-returns-clause-no-goal {𝓁}
+has-returns-clause-no known _ (i, at) = known.loop-i.invariant i (grind (at_bound known.args.names.now i at)) at
+
+pub covers-returns-then-not-eq-clause-no {𝓁} : covers-returns-then-not-eq-clause-no-goal {𝓁}
+covers-returns-then-not-eq-clause-no known = grind (text_eq-eq known.args.old.now.end known.args.new.now.end)
+
+pub covers-returns-clause-yes {𝓁} : covers-returns-clause-yes-goal {𝓁}
+covers-returns-clause-yes known _ =
+  (grind (text_eq-eq known.args.old.now.end known.args.new.now.end)
+    , λ event (i, at). known.loop-i.invariant i event (grind (at_bound known.args.new.now.events i at)) at)
+
+pub unfinished-loop-i-preserved {𝓁} : unfinished-loop-i-preserved-goal {𝓁}
+unfinished-loop-i-preserved known =
+  let plugins = known.args.plugins.now in
+  let was = known.loop-i.left in
+  let here = known.element-plugins.value in
+  let at-here = known.element-plugins.is in
+  let (seen, only) = known.loop-i.invariant in
+  elim known.if-not-has.branch [
+    | inl way ↦
+      let is : known.if-not-has.left ≡ was ++ [ here ] = grind in
+      let missing = known.has.ensures.no way.if-not-has.is in
+      (λ i name low at. elim (same_or_not i known.loop-i.i) [
+          | inl same ↦ inr (subst (λ l. In name l) (sym is) (subst (λ n. In n (was ++ [ here ])) grind (in-last was here)))
+          | inr differs ↦ elim (seen i name grind at) [
+              | inl done ↦ inl done
+              | inr left ↦ inr (subst (λ l. In name l) (sym is) (in-front name was here left))
+            ]
+        ]
+        , λ name inside. elim (in-snoc name was here (subst (λ l. In name l) is inside)) [
+          | inl before ↦ only name before
+          | inr same ↦ subst (λ n. In n plugins × (In n known.args.finished.now → ⊥)) (sym same) ((known.loop-i.i, at-here), missing)
+        ])
+    | inr way ↦
+      let is : known.if-not-has.left ≡ was = grind in
+      let done = known.has.ensures.yes way.if-not-has.is in
+      (λ i name low at. elim (same_or_not i known.loop-i.i) [
+          | inl same ↦ inl (subst (λ n. In n known.args.finished.now) grind done)
+          | inr differs ↦ elim (seen i name grind at) [
+              | inl done ↦ inl done
+              | inr left ↦ inr (subst (λ l. In name l) (sym is) left)
+            ]
+        ]
+        , λ name inside. only name (subst (λ l. In name l) is inside))
+  ]
+
+pub unfinished-returns {𝓁} : unfinished-returns-goal {𝓁}
+unfinished-returns known =
+  let (seen, only) = known.loop-i.invariant in
+  (λ name (i, at). seen i name (grind (at_bound known.args.plugins.now i at)) at, only)
+
+pub settle-returns {𝓁} : settle-returns-goal {𝓁}
+settle-returns known =
+  let plugins = known.args.plugins.now in
+  let finished = known.args.finished.now in
+  let left = known.unfinished-left.result in
+  let (all, only) = known.unfinished-left.ensures.value in
+  let now = known.after-if-is_empty.value in
+  let tried : known.if-counts.tried ≤ known.args.tries + 1 = grind in
+  elim known.after-if-is_empty.branch [
+    | inl way ↦
+      let why : (left ≡ []) ⊎ ((known.args.round.is_hopeless ≡ true) ⊎ ((known.args.round.counts ≡ true) × (known.args.limit ≤ known.args.tries + 1))) = grind in
+      let skipped : now.skipped ≡ left = grind in
+      (λ _ name inside. subst (λ l. In name finished ⊎ In name l) (sym skipped) (all name inside)
+        , (λ name inside.
+          let inside = subst (λ l. In name l) skipped inside in
+          let (known-plugin, missing) = only name inside in
+          (grind, known-plugin, missing, elim why [
+            | inl none ↦ absurd (grind (subst (λ l. In name l) none inside))
+            | inr why ↦ why
+          ]))
+        , (λ _. grind)
+        , (λ clears. (grind, grind only (clears, way.value-is)))
+        , (λ _ ends. grind only (ends, way.value-is))
+        , (λ no. grind only (no, way.value-is))
+        , (λ _. grind))
+    | inr way ↦
+      let none : now.skipped ≡ [] = grind in
+      (λ saves. grind only (saves, way.value-is)
+        , (λ name inside. absurd (grind (subst (λ l. In name l) none inside)))
+        , (λ done.
+          let filled : left ≡ [] → ⊥ = λ is. grind only (is, way.if-is_empty.is, known.is_empty.ensures.value) in
+          let (name, inside) = some-in left filled in
+          let (known-plugin, missing) = only name inside in
+          absurd (missing (done name known-plugin)))
+        , (λ clears. grind only (clears, way.value-is))
+        , (λ saves _. grind only (saves, way.value-is))
+        , (λ _. (λ counts. grind, λ counts. grind))
+        , (λ saves. grind only (saves, way.value-is)))
+  ]

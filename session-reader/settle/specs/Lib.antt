@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use Bool, List, Some, false, true, ℕ, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.settle.types use Batch, Outcome, Round
+from native.List use get_elem?
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub In : Text → List Text → Type 0
+In name list = (i : ℕ) × (get_elem? list i ≡ Some name)
+
+-- Work on `old` also counts for `new`: the content ends at the same place, and `new` has no other event.
+abbrev pub Covers : Batch → Batch → Type 0
+Covers old new = (old.end ≡ new.end) × ((event : Text) → In event new.events → In event old.events)
+
+abbrev pub Left : List Text → List Text → List Text → Type 0
+Left plugins finished left =
+  ((name : Text) → In name plugins → In name finished ⊎ In name left)
+    × ((name : Text) → In name left → In name plugins × (In name finished → ⊥))
+
+-- The bookmark moves only when each plugin has finished or is skipped by name. A plugin is skipped only when another try
+-- cannot help or the tries are used up. The queued events go only when the bookmark moves and no content is left.
+abbrev pub Settled : List Text → List Text → Round → ℕ → ℕ → Outcome → Type 0
+Settled plugins finished round tries limit after =
+  (after.saves ≡ true → (name : Text) → In name plugins → In name finished ⊎ In name after.skipped)
+    × ((name : Text) → In name after.skipped
+        → (after.saves ≡ true) × In name plugins × (In name finished → ⊥)
+          × ((round.is_hopeless ≡ true) ⊎ ((round.counts ≡ true) × (limit ≤ tries + 1))))
+    × (((name : Text) → In name plugins → In name finished) → after.saves ≡ true)
+    × (after.clears_queue ≡ true → (after.saves ≡ true) × (round.has_more ≡ false))
+    × (after.saves ≡ true → round.has_more ≡ false → after.clears_queue ≡ true)
+    × (after.saves ≡ false → (round.counts ≡ true → after.tries ≡ tries + 1) × (round.counts ≡ false → after.tries ≡ tries))
+    × (after.saves ≡ true → after.tries ≡ 0)

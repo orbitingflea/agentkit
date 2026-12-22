@@ -1,0 +1,31 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
+from Rattle.settle.specs use In, Text
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+
+snoc-at
+  : {A : Type 0} (list : List A) (i : ℕ) (a b : A)
+    → get_elem? (list ++ [ a ]) i ≡ Some b
+    → (get_elem? list i ≡ Some b) ⊎ (b ≡ a)
+snoc-at [] zero a b found = grind
+snoc-at [] (suc i) a b found = grind
+snoc-at (x ∷ list) zero a b found = grind
+snoc-at (x ∷ list) (suc i) a b found = grind (snoc-at list i a b found)
+
+pub in-front : (name : Text) (list : List Text) (last : Text) → In name list → In name (list ++ [ last ])
+in-front name list last (i, at) = (i, at_front list [ last ] i (at_bound list i at) ∙ at)
+
+pub in-last : (list : List Text) (last : Text) → In last (list ++ [ last ])
+in-last list last = (length list, at_end list last)
+
+pub in-snoc : (name : Text) (list : List Text) (last : Text) → In name (list ++ [ last ]) → In name list ⊎ (name ≡ last)
+in-snoc name list last (i, at) = elim (snoc-at list i last name at) [
+  | inl before ↦ inl (i, before)
+  | inr same ↦ inr same
+]
+
+pub some-in : (list : List Text) → (list ≡ [] → ⊥) → (name : Text) × In name list
+some-in [] filled = absurd (filled refl)
+some-in (name ∷ list) filled = (name, (0, refl))

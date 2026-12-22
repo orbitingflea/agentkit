@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, ℕ, ◌<◌, ◌≡◌, ◌⊎◌
+from Rattle.settle.crate.given use covers-given, has-given, unfinished-given
+from Rattle.settle.specs use In, Text
+from native.List use get_elem?
+
+abbrev pub has {𝓁} : has-given {𝓁, _}
+has = record {
+  loop-i = λ now. (i : ℕ) → i < now.i → get_elem? now.args.names.now i ≡ Some now.args.name.now → ⊥;
+}
+
+abbrev pub covers {𝓁} : covers-given {𝓁, _}
+covers = record {
+  loop-i = λ now. (i : ℕ) (event : Text) → i < now.i → get_elem? now.args.new.now.events i ≡ Some event → In event now.args.old.now.events;
+}
+
+abbrev pub unfinished {𝓁} : unfinished-given {𝓁, _}
+unfinished = record {
+  loop-i = λ now.
+    ((i : ℕ) (name : Text) → i < now.i → get_elem? now.args.plugins.now i ≡ Some name → In name now.args.finished.now ⊎ In name now.left)
+      × ((name : Text) → In name now.left → In name now.args.plugins.now × (In name now.args.finished.now → ⊥));
+}
