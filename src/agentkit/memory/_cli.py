@@ -38,6 +38,7 @@ from agentkit.memory._cli_ops import (
 )
 from agentkit.memory._cli_parser import _build_parser
 from agentkit.memory._conflicts import ConflictRecord
+from agentkit.memory._move import KeptText, move_item_to_page
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._store import resolve_target_pools
 
@@ -360,6 +361,30 @@ def _cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_move(args: argparse.Namespace) -> int:
+    store = _resolve_store_args(args)
+    kept = (args.keep_body, args.keep_summary, args.keep_keywords)
+    keep = None
+    if any(text is not None for text in kept):
+        if not all(text and text.strip() for text in kept):
+            raise ValidationError(
+                "--keep-body, --keep-summary, and --keep-keywords need text together"
+            )
+        keep = KeptText(*kept)
+    result = move_item_to_page(
+        store.layout, args.item_id, args.page, keep=keep, state_dir=store.state_dir
+    )
+    action = "deleted" if keep is None else "updated"
+    if args.as_json:
+        _print_json(
+            {"id": args.item_id, "action": action, "warnings": list(result.warnings)}
+        )
+    else:
+        print(f"ok: {action} {args.item_id}")
+        _print_warnings(result.warnings)
+    return 0
+
+
 def _cmd_source(args: argparse.Namespace) -> int:
     store = _resolve_store_args(args, require_store=False)
     roots = (*store.transcript_roots, *args.transcript_roots)
@@ -408,6 +433,7 @@ _COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "lint": _cmd_lint,
     "list": _cmd_list,
     "read": _cmd_read,
+    "move": _cmd_move,
     "source": _cmd_source,
     "compact": _cmd_compact,
     "drain": _cmd_drain,

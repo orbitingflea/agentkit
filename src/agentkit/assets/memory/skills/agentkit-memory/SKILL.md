@@ -1,13 +1,13 @@
 ---
 name: agentkit-memory
-description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), verifying primary sources (`agentkit memory source show`), or nudging background extraction (`agentkit memory nudge`).
+description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), verifying primary sources (`agentkit memory source show`), moving facts to docs (`agentkit memory move`), or nudging background extraction (`agentkit memory nudge`).
 ---
 
 # Agentkit memory
 
 ## Scope
 
-`agentkit memory` stores durable cross-session non-code knowledge in two pools: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts. Workers inspect items through the CLI and leave pool files under `v3/` read-only.
+`agentkit memory` stores durable cross-session non-code knowledge in two pools: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts. Workers use the CLI and leave pool files under `v3/` read-only.
 
 ## Structure
 
@@ -47,6 +47,13 @@ Verify the primary source excerpt behind an item or conflict:
 
 ```bash
 agentkit memory source show <id>
+```
+
+Delete an item, or keep remaining facts, after a doc page states the fact (refuses open conflicts):
+
+```bash
+agentkit memory move <id> --to <page>
+agentkit memory move <id> --to <page> --keep-body <text> --keep-summary <text> --keep-keywords <text>
 ```
 
 Queue a non-blocking extraction nudge when the user asks to remember, update, or forget something, or when a delegated task uncovers a durable non-code fact:
