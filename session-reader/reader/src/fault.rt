@@ -3,6 +3,7 @@ use json::{Value, object, text};
 /// Why a read failed.
 pub enum Fault {
     View(String),
+    Missing(String),
     Unavailable(String),
 }
 
@@ -10,6 +11,7 @@ impl Fault {
     pub fn to_json(&self) -> Value {
         let (kind, message) = match self {
             Fault::View(message) => ("view", message),
+            Fault::Missing(message) => ("missing", message),
             Fault::Unavailable(message) => ("unavailable", message),
         };
         object(vec![("error", object(vec![("type", text(kind)), ("message", text(message))]))])

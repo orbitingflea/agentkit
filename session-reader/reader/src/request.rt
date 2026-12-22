@@ -21,7 +21,7 @@ impl Request {
     }
 
     pub fn size(&self, name: &str) -> Option<usize> {
-        self.number(name).and_then(|value| usize::try_from(value).ok())
+        self.number(name).map(|value| value.max(0) as usize)
     }
 
     pub fn is_set(&self, name: &str) -> bool {
