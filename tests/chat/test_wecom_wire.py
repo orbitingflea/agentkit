@@ -1,0 +1,189 @@
+"""Unit tests for WeCom wire parsing, markdown splitting, crypto, and config."""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentkit.chat._prompts import (
+    t3_reply_hint,
+    t3_system_prompt,
+    wecom_system_prompt,
+)
+from agentkit.chat._wecom_wire import (
+    ENV_WECOM_BOT_ID,
+    ENV_WECOM_CONFIG,
+    ENV_WECOM_SECRET,
+    classify_media_type,
+    decrypt_wecom_media,
+    format_inbound_text,
+    load_config,
+    parse_callback_message,
+    sanitize_filename,
+    split_markdown,
+)
+from agentkit.chat.wecom import cli_entrypoint
+
+
+def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
+    pad_len = 32 - (len(plaintext) % 32)
+    padded = plaintext + bytes([pad_len]) * pad_len
+    proc = subprocess.run(
+        [
+            "openssl",
+            "enc",
+            "-e",
+            "-aes-256-cbc",
+            "-nopad",
+            "-K",
+            key_bytes.hex(),
+            "-iv",
+            key_bytes[:16].hex(),
+        ],
+        input=padded,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    return proc.stdout, base64.b64encode(key_bytes).decode("ascii").rstrip("=")
+
+
+def test_wire_parse_and_format() -> None:
+    single = parse_callback_message(
+        {
+            "msgid": "m1",
+            "chattype": "single",
+            "from": {"userid": "alice"},
+            "msgtype": "voice",
+            "voice": {"content": "hello by voice"},
+            "quote": {"msgtype": "text", "text": {"content": "earlier note"}},
+        }
+    )
+    assert single is not None
+    assert single.chatid == "alice"
+    assert single.text == "[voice] hello by voice"
+    assert single.quote_text == "earlier note"
+    formatted = format_inbound_text(single)
+    assert formatted == '[alice] [replying to: "earlier note"]\n[voice] hello by voice'
+
+    group = parse_callback_message(
+        {
+            "msgid": "m2",
+            "chattype": "group",
+            "chatid": "wr-group-1",
+            "from": {"userid": "bob"},
+            "msgtype": "mixed",
+            "mixed": {
+                "msg_item": [
+                    {"msgtype": "text", "text": {"content": "check this image"}},
+                    {
+                        "msgtype": "image",
+                        "image": {
+                            "url": "https://example.invalid/pic.png",
+                            "aeskey": "abc",
+                        },
+                    },
+                ]
+            },
+        }
+    )
+    assert group is not None
+    assert group.chatid == "wr-group-1"
+    assert group.text == "check this image"
+    assert len(group.media) == 1
+    assert group.media[0].kind == "image"
+    assert group.media[0].aeskey == "abc"
+
+
+def test_wire_split_and_crypto(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = ("你好世界\n\n" * 600).strip()
+    chunks = split_markdown(text, max_bytes=300)
+    assert len(chunks) > 5
+    assert all(len(c.encode("utf-8")) <= 300 for c in chunks)
+
+    indented = "header line\n    indented_code()\n    second_line()"
+    code_chunks = split_markdown(indented, max_bytes=20)
+    assert any(chunk.startswith("    indented_code()") for chunk in code_chunks)
+
+    assert classify_media_type("photo.JPG") == "image"
+    assert classify_media_type("report.pdf") == "file"
+    assert sanitize_filename("图片.png", fallback="image.bin") == "image.png"
+    assert classify_media_type(sanitize_filename("图片.png")) == "image"
+
+    key = bytes(range(32))
+    payload = b"hello wecom media \x00\xff" * 7
+    encrypted, aeskey = encrypt_wecom(payload, key)
+    assert decrypt_wecom_media(encrypted, aeskey) == payload
+
+    with pytest.raises(ValueError, match="padding"):
+        decrypt_wecom_media(encrypted[:-1] + bytes([encrypted[-1] ^ 0xFF]), aeskey)
+
+    def _timeout(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["openssl", "-K", key.hex()], timeout=30)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    with pytest.raises(ValueError, match="timed out") as exc_info:
+        decrypt_wecom_media(encrypted, aeskey)
+    assert key.hex() not in str(exc_info.value)
+
+
+def test_wecom_prompts_omit_edit_and_delete(tmp_path: Path) -> None:
+    sock = tmp_path / "t3.sock"
+    sys_prompt = wecom_system_prompt(sock)
+    reply_hint = t3_reply_hint(sock, supports_edit=False)
+    assert "edit --last" not in sys_prompt
+    assert "edit <msg_id" not in sys_prompt
+    assert "delete <msg_id>" not in sys_prompt
+    assert "edit --last" not in reply_hint
+    assert "edit <msg_id" not in reply_hint
+
+    default_sys = t3_system_prompt(sock)
+    default_reply = t3_reply_hint(sock)
+    assert "edit --last" in default_sys
+    assert "edit --last" in default_reply
+
+
+def test_config_validation_and_secret_rejection(tmp_path: Path) -> None:
+    cfg = tmp_path / "wecom.json"
+    base = {
+        "data_dir": str(tmp_path / "data"),
+        "socket_path": str(tmp_path / "t3.sock"),
+        "t3code": {
+            "base_url": "http://127.0.0.1:1",
+            "project_id": "proj-1",
+            "provider": "codex",
+            "model": "gpt-5-codex",
+        },
+    }
+    cfg.write_text(json.dumps({**base, "secret": "nope"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="must not hold secrets"):
+        load_config(cfg)
+
+    cfg.write_text(
+        json.dumps({**base, "allowed_user_ids": ["alice", "bob"]}), encoding="utf-8"
+    )
+    loaded = load_config(cfg)
+    assert loaded.project == "wecom"
+    assert loaded.allowed_user_ids == frozenset({"alice", "bob"})
+
+
+def test_wecom_cli_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv(ENV_WECOM_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_WECOM_BOT_ID, raising=False)
+    monkeypatch.delenv(ENV_WECOM_SECRET, raising=False)
+    assert cli_entrypoint([]) == 2
+    assert "pass --config" in capsys.readouterr().err
+
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}", encoding="utf-8")
+    assert cli_entrypoint(["--config", str(cfg)]) == 2
+    assert ENV_WECOM_BOT_ID in capsys.readouterr().err
