@@ -1,0 +1,77 @@
+use crate::event::{Event, Kind, Record};
+use crate::text::{filled, is_blank};
+use crate::{outcome, tool, user};
+use json::Value;
+use std::collections::VecDeque;
+
+fn planner(step: &Value, base: &Record, open_calls: &mut VecDeque<String>) -> Vec<Event> {
+    let field = |name: &str| {
+        step.get(name).and_then(Value::as_text).filter(|text| !is_blank(text))
+    };
+    let mut out = Vec::new();
+    out.extend(field("thinking").map(|text| base.event(Kind::Thinking, text)));
+    let answer = field("response").or_else(|| field("text")).or_else(|| field("content"));
+    out.extend(answer.map(|text| base.event(Kind::Assistant, text)));
+    let Some(calls) = step.get("tool_calls").and_then(Value::as_list) else {
+        return out;
+    };
+    open_calls.clear();
+    for (index, item) in calls.iter().enumerate() {
+        let Some(name) = filled(item.get("name")) else {
+            continue;
+        };
+        let raw = item.get("args").filter(|value| **value != Value::Null);
+        let call = tool::unwrap(&name, tool::agy_arguments(raw.or_else(|| item.get("arguments"))));
+        let place = format!("agy:{}:{index}", base.line.unwrap_or(0));
+        let call_id = filled(item.get("id")).unwrap_or(place);
+        open_calls.push_back(call_id.clone());
+        let mut event = base.event(Kind::ToolCall, "");
+        event.tool_name = Some(call.name);
+        event.proxy_name = call.proxy;
+        event.args = call.args;
+        event.call_id = Some(call_id);
+        out.push(event);
+    }
+    out
+}
+
+/// Decodes one Antigravity step. A result belongs to the oldest call that has no result yet.
+pub fn decode(step: &Value, line: Option<i64>, open_calls: &mut VecDeque<String>) -> Vec<Event> {
+    let base = Record { line, ts: filled(step.get("created_at")), status: filled(step.get("status")) };
+    let field = |name: &str| step.get(name).and_then(Value::as_text);
+    let content = field("content").filter(|text| !is_blank(text));
+    let kind = field("type").unwrap_or("");
+    if kind == "SYSTEM_MESSAGE" || field("source") == Some("SYSTEM_SDK") {
+        return content.into_iter().map(|text| base.event(Kind::Control, text)).collect();
+    }
+    match kind {
+        "USER_INPUT" => {
+            let (text, is_wrapped) = user::unwrap_agy(content.unwrap_or(""));
+            base.events(user::classify(text, is_wrapped))
+        }
+        "PLANNER_RESPONSE" => planner(step, &base, open_calls),
+        "GENERIC" => {
+            let (end, output) = outcome::agy(step);
+            let mut event =
+                base.event(Kind::ToolResult, if end.is_error { &end.excerpt } else { "" });
+            event.call_id = open_calls.pop_front();
+            event.is_error = Some(end.is_error);
+            event.exit_code = end.exit_code;
+            event.output = Some(output);
+            vec![event]
+        }
+        _ => {
+            let error = field("error").filter(|text| !is_blank(text));
+            let is_failed = outcome::is_failed(base.status.as_deref());
+            let text = error.or(if is_failed { content } else { None });
+            let mut out = Vec::new();
+            if let Some(text) = text {
+                let mut event = base.event(Kind::ToolResult, text);
+                event.is_error = Some(true);
+                event.output = Some(text.to_string());
+                out.push(event);
+            }
+            out
+        }
+    }
+}

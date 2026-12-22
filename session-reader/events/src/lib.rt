@@ -2,9 +2,12 @@
 
 #![dialect(Rust)]
 
+mod agy;
 mod claude;
+mod codex;
 mod decode;
 mod event;
+mod outcome;
 pub mod text;
 mod tool;
 mod user;

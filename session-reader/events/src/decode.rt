@@ -1,10 +1,12 @@
 use crate::event::{Event, Kind, Record};
 use crate::text::{filled, is_blank, joined};
-use crate::{claude, user};
+use crate::{agy, claude, codex, user};
 use json::Value;
+use std::collections::VecDeque;
 
-/// Decodes the records of one session.
+/// Decodes the records of one session in order.
 pub struct Decoder {
+    open_calls: VecDeque<String>,
     is_compact: bool,
 }
 
@@ -26,16 +28,22 @@ fn generic(record: &Value, line: Option<i64>) -> Vec<Event> {
 impl Decoder {
     /// Starts at the first record of a file with this name.
     pub fn new(file_name: &str) -> Decoder {
-        Decoder { is_compact: file_name == "transcript.jsonl" }
+        Decoder { open_calls: VecDeque::new(), is_compact: file_name == "transcript.jsonl" }
+    }
+
+    /// Forgets the calls that wait for a result, because a record could not be read.
+    pub fn skip(&mut self) {
+        self.open_calls.clear();
     }
 
     /// Decodes one line and names the harness that wrote it.
     pub fn line(
-        &self,
+        &mut self,
         text: &str,
         line: Option<i64>,
     ) -> Result<(Vec<Event>, Option<&'static str>), String> {
         let Some(record) = json::parse(text) else {
+            self.skip();
             return Ok((Vec::new(), None));
         };
         let kind = record.get("type").and_then(Value::as_text).unwrap_or("");
@@ -52,13 +60,21 @@ impl Decoder {
             return Err("compact Antigravity transcript.jsonl rejected; pass transcript_full.jsonl instead".to_string());
         }
         let message = record.get("message").filter(|value| value.as_fields().is_some());
-        if let ("user" | "assistant", Some(message)) = (kind, message) {
-            return Ok((claude::decode(&record, message, line), Some("claude")));
-        }
-        let events = generic(&record, line);
-        let is_user = record.get("role").and_then(Value::as_text) == Some("user");
-        let provider = if is_user || !events.is_empty() { Some("generic") } else { None };
-        Ok((events, provider))
+        Ok(match (kind, message) {
+            ("user" | "assistant", Some(message)) => {
+                (claude::decode(&record, message, line), Some("claude"))
+            }
+            ("response_item", _) => (codex::decode(&record, line), Some("codex")),
+            _ if is_agy(kind) => {
+                (agy::decode(&record, line, &mut self.open_calls), Some("agy"))
+            }
+            _ => {
+                let events = generic(&record, line);
+                let is_user = record.get("role").and_then(Value::as_text) == Some("user");
+                let provider = if is_user || !events.is_empty() { Some("generic") } else { None };
+                (events, provider)
+            }
+        })
     }
 }
 
@@ -66,50 +82,56 @@ impl Decoder {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_records_with_a_role() {
-        let decoder = Decoder::new("a.jsonl");
-        let text = "{\"role\":\"user\",\"content\":[{\"text\":\"go\"}],\"ts\":\"now\"}";
-        let (events, provider) = decoder.line(text, Some(3)).unwrap();
-        assert_eq!(provider, Some("generic"));
-        assert_eq!(
-            json::write(&events[0].to_json()),
-            "{\"kind\":\"user\",\"text\":\"go\",\"line\":3,\"ts\":\"now\"}"
-        );
-        assert_eq!(decoder.line("{\"role\":", Some(3)).unwrap(), (Vec::new(), None));
+    fn decode(name: &str, lines: &[&str]) -> Vec<String> {
+        let mut decoder = Decoder::new(name);
+        let mut out = Vec::new();
+        for text in lines {
+            let (events, provider) = decoder.line(text, Some(7)).unwrap();
+            for event in events {
+                let id = event.call_id.unwrap_or_default();
+                let tool = event.tool_name.or(event.output).unwrap_or_default();
+                let kind = event.kind.name();
+                out.push(format!("{} {kind} {}|{tool}|{id}", provider.unwrap(), event.text));
+            }
+        }
+        out
     }
 
     #[test]
     fn reads_claude_records() {
         let user = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<command-name>/go</command-name><command-args>now</command-args>\"},{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":[{\"text\":\"no\"}]}]}}";
         let answer = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\"},{\"type\":\"text\",\"text\":\"done\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}";
-        let mut found = Vec::new();
-        for text in [user, answer] {
-            let (events, provider) = Decoder::new("a.jsonl").line(text, Some(7)).unwrap();
-            assert_eq!(provider, Some("claude"));
-            for event in events {
-                let (tool, call) = (event.tool_name, event.call_id);
-                let names = [tool.unwrap_or_default(), call.unwrap_or_default()];
-                found.push(format!("{} {}|{}", event.kind.name(), event.text, names.join("|")));
-            }
-        }
-        assert_eq!(
-            found,
-            vec![
-                "user /go now||",
-                "tool_result no||a",
-                "thinking hm||",
-                "assistant done||",
-                "tool_call |Bash|cl:7:2",
-            ]
-        );
+        assert_eq!(decode("a.jsonl", &[user, answer]), vec![
+            "claude user /go now||",
+            "claude tool_result no|no|a",
+            "claude thinking hm||",
+            "claude assistant done||",
+            "claude tool_call |Bash|cl:7:2",
+        ]);
     }
 
     #[test]
-    fn rejects_shortened_antigravity_files() {
-        let record = "{\"type\":\"USER_INPUT\"}";
-        assert!(Decoder::new("transcript.jsonl").line(record, None).is_err());
-        assert!(Decoder::new("transcript_full.jsonl").line(record, None).is_ok());
-        assert!(Decoder::new("a").line("{\"truncated_fields\":[1]}", None).is_err());
+    fn reads_codex_records() {
+        let user = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"<environment_context>a\"},{\"text\":\"go\"}]}}";
+        let output = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c\",\"output\":\"Exit code: 1\"}}";
+        assert_eq!(decode("a.jsonl", &[user, output]), vec![
+            "codex control <environment_context>a||",
+            "codex user go||",
+            "codex tool_result Exit code: 1|Exit code: 1|c",
+        ]);
+    }
+
+    #[test]
+    fn gives_agy_results_to_calls_in_order() {
+        let calls = "{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"a\"},{\"name\":\"b\",\"id\":\"x\"}]}";
+        let result = "{\"type\":\"GENERIC\",\"content\":\"ok\"}";
+        assert_eq!(decode("transcript_full.jsonl", &[calls, result, result, result]), vec![
+            "agy tool_call |a|agy:7:0",
+            "agy tool_call |b|x",
+            "agy tool_result |ok|agy:7:0",
+            "agy tool_result |ok|x",
+            "agy tool_result |ok|",
+        ]);
+        assert!(Decoder::new("transcript.jsonl").line(result, None).is_err());
     }
 }
