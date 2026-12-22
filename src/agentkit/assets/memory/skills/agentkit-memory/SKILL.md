@@ -49,7 +49,7 @@ Verify the primary source excerpt behind an item or conflict:
 agentkit memory source show <id>
 ```
 
-Delete an item, or keep remaining facts, after a doc page states the fact (refuses open conflicts):
+Delete an item, or keep remaining facts, after a doc page states the fact (refuses unresolved conflicts):
 
 ```bash
 agentkit memory move <id> --to <page>

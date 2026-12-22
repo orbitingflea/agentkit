@@ -17,6 +17,7 @@ from agentkit.memory import (
     mint_repo_source,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._routing import format_channel
 
 _SOURCE = mint_repo_source("booking.txt", 1, 1, "booked")
@@ -140,8 +141,9 @@ def test_move_refuses_a_page_inside_the_pool(store: _Store) -> None:
     assert store.item_path.exists()
 
 
+@pytest.mark.parametrize("since", ["unchanged", "edited", "merged"])
 def test_move_refuses_a_synced_item_in_a_cross_pool_conflict(
-    store: _Store, tmp_path: Path
+    store: _Store, tmp_path: Path, capsys: pytest.CaptureFixture[str], since: str
 ) -> None:
     local = tmp_path / "local"
     init_v3_pool(local, Pool.LOCAL)
@@ -158,8 +160,20 @@ def test_move_refuses_a_synced_item_in_a_cross_pool_conflict(
         revises=[store.item],
         synced_root=store.pool,
     )
+    if since == "edited":
+        text = store.item_path.read_text(encoding="utf-8")
+        store.item_path.write_text(text.replace("Friday", "Monday"), encoding="utf-8")
+    elif since == "merged":
+        old_id, old_path = store.item, store.item_path
+        store.item = store.append("The hotel is booked until Monday.")
+        old_path.unlink()
+        redirect = RedirectEntry(old_id, (store.item,), "2026-12-13")
+        (store.pool / "v3" / "redirects.tsv").write_text(
+            format_redirects([redirect]), encoding="utf-8"
+        )
     assert store.move("--local", str(local)) == 2
     assert store.item_path.exists()
+    assert "unresolved conflict" in capsys.readouterr().err
 
 
 def test_move_refuses_an_item_in_an_open_conflict(
@@ -168,4 +182,4 @@ def test_move_refuses_an_item_in_an_open_conflict(
     store.append("The hotel is booked until Sunday.", revises=(store.item,))
     assert store.move() == 2
     assert store.item_path.exists()
-    assert "open conflict" in capsys.readouterr().err
+    assert "unresolved conflict" in capsys.readouterr().err
