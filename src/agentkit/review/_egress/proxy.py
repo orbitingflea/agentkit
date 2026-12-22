@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import http.client
 import os
-import re
 import socket
 import socketserver
 import sqlite3
@@ -30,57 +30,86 @@ from agentkit.review._egress.github_http import (
 )
 from agentkit.review._egress.http_wire import (
     BadHttpRequest,
+    BlockedHostError,
     UpstreamForwarder,
     UpstreamRequest,
     UpstreamResponse,
     default_https_forwarder,
     read_http_request,
+    resolve_public_addrs,
     write_http_response,
 )
 from agentkit.review._workflow.privacy import execute_privacy_check
 
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
-_RESULTS_RECEIVER = "results-receiver.actions.githubusercontent.com"
-_DOWNLOAD_HOSTS = {
-    _RESULTS_RECEIVER,
-    "codeload.github.com",
-    "objects.githubusercontent.com",
-    "raw.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-}
+_MAX_REDIRECTS = 10
+_PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
+_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+_PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-range",
+        "if-unmodified-since",
+        "range",
+        "user-agent",
+    }
+)
 
 
-def _download_redirect(
-    request: UpstreamRequest, response: UpstreamResponse
+def _public_read_headers(
+    headers: Iterable[tuple[str, str]],
+) -> tuple[tuple[str, str], ...]:
+    return tuple((k, v) for k, v in headers if k.lower() in _PUBLIC_READ_HEADERS)
+
+
+def _redirect_request(
+    request: UpstreamRequest,
+    response: UpstreamResponse,
+    *,
+    preserve_host: str | None = None,
 ) -> UpstreamRequest | None:
     if (
-        request.host not in ("api.github.com", "github.com", _RESULTS_RECEIVER)
-        or request.method not in ("GET", "HEAD")
+        request.method not in _PUBLIC_READ_METHODS
         or request.body
-        or response.status not in (301, 302, 303, 307, 308)
+        or response.status not in _REDIRECT_STATUSES
     ):
         return None
     locations = [v for k, v in response.headers if k.lower() == "location"]
     if len(locations) != 1:
         return None
-    url = urlsplit(locations[0])
-    host = url.netloc.lower()
-    if url.scheme != "https" or host == request.host:
+    try:
+        url = urlsplit(locations[0].strip())
+        port = url.port
+    except ValueError:
         return None
-    if not (
-        host in _DOWNLOAD_HOSTS
-        or re.fullmatch(r"[a-z0-9]+\.blob\.core\.windows\.net", host)
+    if (
+        url.scheme.lower() != "https"
+        or url.username is not None
+        or url.password is not None
+    ):
+        return None
+    host = (url.hostname or "").lower()
+    if (
+        port not in (None, 443)
+        or not host
+        or any(ch in host for ch in " \t\r\n/@\\")
+        or (preserve_host is not None and host.rstrip(".") == preserve_host.rstrip("."))
     ):
         return None
     target = url.path or "/"
     if url.query:
-        target += "?" + url.query
-    headers = tuple(
-        (k, v)
-        for k, v in request.headers
-        if k.lower() in ("range", "if-range", "accept-encoding")
+        target = f"{target}?{url.query}"
+    if any(ch in target for ch in "\r\n"):
+        return None
+    return UpstreamRequest(
+        request.method, host, target, _public_read_headers(request.headers), b""
     )
-    return UpstreamRequest(request.method, host, target, headers, b"")
 
 
 def _prepare_socket_path(socket_path: Path) -> None:
@@ -149,13 +178,25 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             return
         method, host, path, query, headers, body = parsed
         is_graphql = method == "POST" and path.rstrip("/") == "/graphql"
+        target = f"{path}?{query}" if query else path
 
         allowed_hosts = proxy.effective_allowed_hosts()
         if host not in allowed_hosts:
-            self._send_json_error(
-                403,
-                f"Blocked by privacy gate: upstream host {host!r} is not allowed",
-                is_graphql=is_graphql,
+            if method not in _PUBLIC_READ_METHODS or body:
+                self._send_json_error(
+                    403,
+                    f"Blocked by privacy gate: upstream host {host!r} is not allowed",
+                    is_graphql=is_graphql,
+                )
+                return
+            self._forward_and_write(
+                UpstreamRequest(
+                    method, host, target, _public_read_headers(headers), b""
+                ),
+                path=path,
+                observe=False,
+                is_graphql=False,
+                allowed_hosts=allowed_hosts,
             )
             return
 
@@ -199,24 +240,58 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 )
                 return
 
-        target = f"{path}?{query}" if query else path
-        request = UpstreamRequest(method, host, target, tuple(headers), body)
+        self._forward_and_write(
+            UpstreamRequest(method, host, target, tuple(headers), body),
+            path=path,
+            observe=plan is None,
+            is_graphql=is_graphql,
+            allowed_hosts=allowed_hosts,
+        )
+
+    def _forward_and_write(
+        self,
+        request: UpstreamRequest,
+        *,
+        path: str,
+        observe: bool,
+        is_graphql: bool,
+        allowed_hosts: frozenset[str],
+    ) -> None:
+        proxy = self._proxy()
+        hops = 0
         with contextlib.ExitStack() as stack:
             try:
                 while True:
+                    if request.host not in allowed_hosts:
+                        request = dataclasses.replace(
+                            request,
+                            resolved_addrs=resolve_public_addrs(request.host, 443),
+                        )
                     response = proxy.forwarder(request)
                     stack.callback(response.close)
-                    redirect = _download_redirect(request, response)
+                    preserve_host = (
+                        request.host
+                        if hops == 0 and request.host in allowed_hosts
+                        else None
+                    )
+                    redirect = _redirect_request(
+                        request, response, preserve_host=preserve_host
+                    )
                     if redirect is None:
                         break
+                    hops += 1
+                    if hops > _MAX_REDIRECTS:
+                        self._send_json_error(
+                            502,
+                            f"Upstream request to {request.host} failed: too many redirects",
+                            is_graphql=is_graphql,
+                        )
+                        return
                     stack.close()
                     request = redirect
+                    observe = False
                 payload = response.body
-                if (
-                    plan is None
-                    and request.host == host
-                    and 200 <= response.status < 300
-                ):
+                if observe and 200 <= response.status < 300:
                     if not isinstance(payload, bytes):
                         payload = payload.read()
                     encodings = [
@@ -227,13 +302,20 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     proxy.node_cache.observe_response(
                         path, ", ".join(encodings) or None, payload
                     )
+            except BlockedHostError as exc:
+                self._send_json_error(
+                    403,
+                    f"Blocked by privacy gate: {exc}",
+                    is_graphql=is_graphql,
+                )
+                return
             except (
                 OSError,
                 http.client.HTTPException,
                 RuntimeError,
                 ValueError,
             ) as exc:
-                detail = f": {exc}" if request.host == host else ""
+                detail = f": {exc}" if hops == 0 else ""
                 self._send_json_error(
                     502,
                     f"Upstream request to {request.host} failed: {type(exc).__name__}{detail}",
@@ -247,7 +329,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 reason=response.reason,
                 headers=response.headers,
                 body=payload,
-                omit_body=method == "HEAD",
+                omit_body=request.method == "HEAD",
             )
 
     def _send_json_error(self, status: int, message: str, *, is_graphql: bool) -> None:

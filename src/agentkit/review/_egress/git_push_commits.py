@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +39,7 @@ _DIFF_TREE_ARGS = (
 )
 _GITHUB_PUBLIC_HOSTS: tuple[str, ...] = ("github.com", "ssh.github.com")
 _PROBE_TIMEOUT_SECONDS = 15.0
+_MAX_STALE_FRONTIER_PROBES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +241,7 @@ def negotiate_public_github_commits(
 
 def _list_commits(
     repo_path: Path, head_commit: str, excluded_commits: Sequence[str]
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], dict[str, tuple[str, ...]]]:
     lines = [head_commit, *(f"^{sha}" for sha in dict.fromkeys(excluded_commits))]
     out = run_git(
         repo_path,
@@ -248,16 +249,64 @@ def _list_commits(
         "--reverse",
         "--date-order",
         "--boundary",
+        "--parents",
         "--stdin",
         stdin=("\n".join(lines) + "\n").encode("ascii"),
     ).stdout
-    commits, boundary = [], []
+    commits: list[str] = []
+    boundary: list[str] = []
+    parents: dict[str, tuple[str, ...]] = {}
     for line in out.decode("ascii").splitlines():
-        if line.startswith("-"):
-            boundary.append(line[1:])
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0].startswith("-"):
+            boundary.append(parts[0][1:])
         else:
-            commits.append(line)
-    return commits, boundary
+            commits.append(parts[0])
+            parents[parts[0]] = tuple(parts[1:])
+    return commits, boundary, parents
+
+
+def _mark_ancestors(
+    start: str, parents: Mapping[str, tuple[str, ...]], seen: set[str]
+) -> None:
+    stack = [start]
+    while stack:
+        sha = stack.pop()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        stack.extend(p for p in parents.get(sha, ()) if p in parents and p not in seen)
+
+
+def _next_negotiation_frontier(
+    commits: Sequence[str],
+    parents: Mapping[str, tuple[str, ...]],
+    tried: set[str],
+) -> str | None:
+    boundary_of: dict[str, frozenset[str]] = {}
+    for sha in commits:
+        reached: set[str] = set()
+        for parent in parents[sha]:
+            if parent in boundary_of:
+                reached.update(boundary_of[parent])
+            else:
+                reached.add(parent)
+        boundary_of[sha] = frozenset(reached)
+
+    for sha in reversed(commits):
+        sha_boundary = boundary_of[sha]
+        if not sha_boundary:
+            continue
+        for parent in parents[sha]:
+            if (
+                parent in boundary_of
+                and parent not in tried
+                and boundary_of[parent] < sha_boundary
+            ):
+                return parent
+    return None
 
 
 def _branch_target(
@@ -324,40 +373,65 @@ def _select_unscanned_commits(
         with contextlib.suppress(InputError):
             excluded.append(resolve_commit(repo_path, update.remote_sha))
 
-    commits, boundary = _list_commits(repo_path, head_commit, excluded)
+    commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
     if not commits:
         return commits, None
 
-    for slug in (None, *other_github_slugs):
-        key = (slug or "same", head_commit)
+    def _probe(slug: str | None, tip: str) -> tuple[str, ...]:
+        key = (slug or "same", tip)
         if key not in negotiate_cache:
             negotiate_cache[key] = (
-                negotiate_remote_commits(
-                    real_git, global_opts, cwd, remote_url, head_commit
-                )
+                negotiate_remote_commits(real_git, global_opts, cwd, remote_url, tip)
                 if slug is None
                 else negotiate_public_github_commits(
                     repo_path,
                     slug,
-                    head_commit,
+                    tip,
                     real_git=real_git,
                     scratch_root=scratch_root,
                 )
             )
-        if acks := negotiate_cache[key]:
-            excluded.extend(acks)
-            commits, boundary = _list_commits(repo_path, head_commit, excluded)
+        return negotiate_cache[key]
+
+    for slug in (None, *other_github_slugs):
+        tried: set[str] = {head_commit}
+        acks = _probe(slug, head_commit)
+        if not acks:
+            if slug is None and check_branch:
+                refs = _run_remote_git(
+                    [real_git, *global_opts, "ls-remote", "--", remote_url],
+                    cwd=cwd,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                )
+                if refs is None or refs.returncode or refs.stdout:
+                    raise InputError(
+                        "cannot negotiate a remote base for push gate checks"
+                    )
+                check_branch = False
+            continue
+
+        excluded.extend(acks)
+        commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
+        if not commits:
+            return commits, None
+
+        stale = 0
+        while (
+            stale < _MAX_STALE_FRONTIER_PROBES
+            and (tip := _next_negotiation_frontier(commits, parents, tried)) is not None
+        ):
+            tip_acks = _probe(slug, tip)
+            if not tip_acks:
+                _mark_ancestors(tip, parents, tried)
+                stale += 1
+                continue
+            tried.add(tip)
+            prev_count = len(commits)
+            excluded.extend(tip_acks)
+            commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
             if not commits:
                 return commits, None
-        elif slug is None and check_branch:
-            refs = _run_remote_git(
-                [real_git, *global_opts, "ls-remote", "--", remote_url],
-                cwd=cwd,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
-            if refs is None or refs.returncode or refs.stdout:
-                raise InputError("cannot negotiate a remote base for push gate checks")
-            check_branch = False
+            stale = 0 if len(commits) < prev_count else stale + 1
     if not check_branch:
         return commits, None
     return commits, _branch_target(

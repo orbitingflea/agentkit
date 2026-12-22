@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import shutil
+import socket
 import ssl
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ from urllib.parse import urlsplit
 
 _MAX_HEADER_BYTES = 64 * 1024
 _DEFAULT_UPSTREAM_TIMEOUT = 60.0
+_LOCAL_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
 _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
     {
         "connection",
@@ -27,6 +30,13 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 )
 
 
+ResolvedAddress = tuple[int, int, int, tuple[Any, ...]]
+
+
+class BlockedHostError(ValueError):
+    """Raised when an upstream host targets a local or non-public address."""
+
+
 @dataclass(frozen=True, slots=True)
 class UpstreamRequest:
     """Validated outbound HTTP request passed to the HTTPS forwarder."""
@@ -36,6 +46,7 @@ class UpstreamRequest:
     target: str
     headers: tuple[tuple[str, str], ...]
     body: bytes
+    resolved_addrs: tuple[ResolvedAddress, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +57,7 @@ class UpstreamResponse:
     reason: str
     headers: tuple[tuple[str, str], ...]
     body: bytes | http.client.HTTPResponse
-    connection: http.client.HTTPSConnection | None = None
+    connection: http.client.HTTPConnection | None = None
 
     def close(self) -> None:
         if not isinstance(self.body, bytes):
@@ -67,13 +78,54 @@ class BadHttpRequest(ValueError):
         self.message = message
 
 
+def is_public_ip(raw: str) -> bool:
+    """Return True only for globally routable unicast IPv4/IPv6 addresses."""
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.scope_id is not None or ip.sixtofour is not None:
+            return False
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+
+def resolve_public_addrs(host: str, port: int = 443) -> tuple[ResolvedAddress, ...]:
+    """Resolve host once and reject any local or non-public address."""
+    bare = host.rstrip(".").lower()
+    if not bare or bare == "localhost" or bare.endswith(_LOCAL_HOST_SUFFIXES):
+        raise BlockedHostError(f"upstream host {host!r} is not a public host")
+    try:
+        ipaddress.ip_address(bare)
+    except ValueError:
+        pass
+    else:
+        if not is_public_ip(bare):
+            raise BlockedHostError(f"upstream host {host!r} is not a public host")
+    infos = socket.getaddrinfo(bare, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"no addresses resolved for {host!r}")
+    addrs: list[ResolvedAddress] = []
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        if family not in (socket.AF_INET, socket.AF_INET6) or not is_public_ip(
+            str(sockaddr[0])
+        ):
+            raise BlockedHostError(
+                f"upstream host {host!r} resolved to a non-public address"
+            )
+        addrs.append((int(family), int(socktype), proto, sockaddr))
+    return tuple(dict.fromkeys(addrs))
+
+
 def _parse_host_header(raw_host: str) -> str:
     value = raw_host.strip().lower()
     if not value or any(ch in value for ch in " \t\r\n/@"):
         raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
     if ":" in value:
         host_part, _, port_part = value.rpartition(":")
-        if port_part not in ("80", "443") or not host_part:
+        if port_part not in ("80", "443") or not host_part or ":" in host_part:
             raise BadHttpRequest(403, f"disallowed upstream port in Host: {raw_host!r}")
         value = host_part
     return value
@@ -215,19 +267,66 @@ def read_http_request(
     return method.upper(), host, path, query, headers, body
 
 
+class _PinnedHTTPSConnection(http.client.HTTPConnection):
+    """TLS HTTPConnection pinned to pre-validated socket addresses."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        addrs: tuple[ResolvedAddress, ...],
+        *,
+        timeout: float,
+        context: ssl.SSLContext,
+    ) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._addrs = addrs
+        self._context = context
+
+    def connect(self) -> None:
+        last_err: OSError | None = None
+        for family, socktype, proto, sockaddr in self._addrs:
+            sock: socket.socket | None = None
+            try:
+                sock = socket.socket(family, socktype, proto)
+                if self.timeout is not None:
+                    sock.settimeout(self.timeout)
+                sock.connect(sockaddr)
+            except OSError as exc:
+                last_err = exc
+                if sock is not None:
+                    sock.close()
+                continue
+            try:
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                return
+            except BaseException:
+                sock.close()
+                raise
+        raise last_err or OSError(f"no upstream addresses for {self.host!r}")
+
+
 def default_https_forwarder(
     req: UpstreamRequest,
     *,
     timeout: float = _DEFAULT_UPSTREAM_TIMEOUT,
 ) -> UpstreamResponse:
     """Forward one validated request upstream over HTTPS (port 443)."""
-    ctx = ssl.create_default_context()
-    conn = http.client.HTTPSConnection(req.host, 443, timeout=timeout, context=ctx)
+    context = ssl.create_default_context()
+    conn: http.client.HTTPConnection = (
+        _PinnedHTTPSConnection(
+            req.host, 443, req.resolved_addrs, timeout=timeout, context=context
+        )
+        if req.resolved_addrs is not None
+        else http.client.HTTPSConnection(
+            req.host, 443, timeout=timeout, context=context
+        )
+    )
     try:
         conn.putrequest(
             req.method, req.target, skip_host=True, skip_accept_encoding=True
         )
-        conn.putheader("Host", req.host)
+        conn.putheader("Host", f"[{req.host}]" if ":" in req.host else req.host)
         for name, val in req.headers:
             low = name.lower()
             if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
