@@ -24,6 +24,7 @@ from agentkit.chat._wecom_wire import (
     format_inbound_text,
     load_config,
     parse_callback_message,
+    sanitize_filename,
     split_markdown,
 )
 from agentkit.chat.wecom import cli_entrypoint
@@ -111,6 +112,8 @@ def test_wire_split_and_crypto(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert classify_media_type("photo.JPG") == "image"
     assert classify_media_type("report.pdf") == "file"
+    assert sanitize_filename("图片.png", fallback="image.bin") == "image.png"
+    assert classify_media_type(sanitize_filename("图片.png")) == "image"
 
     key = bytes(range(32))
     payload = b"hello wecom media \x00\xff" * 7

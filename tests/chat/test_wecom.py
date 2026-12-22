@@ -235,7 +235,10 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
     class _MediaHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             self.send_response(200)
-            self.send_header("Content-Disposition", 'attachment; filename="cat.png"')
+            self.send_header(
+                "Content-Disposition",
+                "attachment; filename*=UTF-8''%E5%9B%BE%E7%89%87.png",
+            )
             self.end_headers()
             self.wfile.write(encrypted_img)
 
@@ -312,7 +315,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
                         "from": {"userid": "alice"},
                         "msgtype": "image",
                         "image": {
-                            "url": f"http://127.0.0.1:{media_port}/cat.png",
+                            "url": f"http://127.0.0.1:{media_port}/download",
                             "aeskey": aeskey,
                         },
                     },
@@ -323,8 +326,8 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
             time.sleep(0.25)
             assert len(seen_turns) == 2
             assert "[bob] @bot hello team" in seen_turns[0][1]
-            assert "cat.png" in seen_turns[1][1]
-            saved_files = list((data_dir / "wecom_media").glob("*cat.png"))
+            assert ".png" in seen_turns[1][1]
+            saved_files = list((data_dir / "wecom_media").glob("*.png"))
             assert len(saved_files) == 1
             assert saved_files[0].read_bytes() == img_bytes
             assert gateway.pings >= 1

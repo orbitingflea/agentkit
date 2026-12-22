@@ -326,10 +326,20 @@ def classify_media_type(filename: str) -> str:
 
 
 def sanitize_filename(name: str, fallback: str = "attachment") -> str:
-    """Return a filesystem-safe single path component."""
+    """Return a filesystem-safe single path component, preserving safe extensions."""
     base = Path(name).name if name else ""
-    cleaned = _SAFE_NAME_RE.sub("_", base).strip("._")
-    return cleaned[:120] or fallback
+    if not base:
+        return fallback
+    p = Path(base)
+    stem = _SAFE_NAME_RE.sub("_", p.stem).strip("._")
+    suffix = _SAFE_NAME_RE.sub("", p.suffix)
+    if suffix and not suffix.startswith("."):
+        suffix = ""
+    if not stem and not suffix:
+        return fallback
+    default_stem = Path(fallback).stem if fallback else ""
+    safe_stem = (stem or default_stem or "file")[:100]
+    return f"{safe_stem}{suffix[:20]}"
 
 
 def decrypt_wecom_media(encrypted: bytes, aeskey: str) -> bytes:

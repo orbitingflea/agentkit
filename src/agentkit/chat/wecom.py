@@ -86,15 +86,12 @@ def _download_media(
         data = resp.read(MAX_DOWNLOAD_BYTES + 1)
         if len(data) > MAX_DOWNLOAD_BYTES:
             raise ValueError(f"media exceeds {MAX_DOWNLOAD_BYTES} bytes")
-        disp = resp.headers.get("Content-Disposition", "")
-    filename = ""
-    if "filename=" in disp:
-        raw = disp.split("filename=", 1)[1].split(";", 1)[0].strip().strip('"')
-        filename = sanitize_filename(raw, fallback="")
+        raw_name = resp.headers.get_filename() or ""
+    default_ext = {"image": "image.bin", "video": "video.mp4"}.get(
+        media.kind, "file.bin"
+    )
+    filename = sanitize_filename(raw_name, fallback="") if raw_name else ""
     if not filename:
-        default_ext = {"image": "image.bin", "video": "video.mp4"}.get(
-            media.kind, "file.bin"
-        )
         filename = _filename_from_url(media.url, fallback=default_ext)
     if media.aeskey:
         data = decrypt_wecom_media(data, media.aeskey)
@@ -373,6 +370,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 runtime=runtime,
                 socket_path=config.socket_path,
                 system_prompt=prompt,
+                max_open_threads=0,
                 validate_bind_session=runtime.validate_session,
                 core_factory=Core,
                 router_factory=Router,
