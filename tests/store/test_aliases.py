@@ -117,7 +117,7 @@ def test_alias_crud_ownership_conflicts_and_rollback(
     with pytest.raises(StoreValidationError):
         store.bind_aliases(first.artifact_id, "alice", ())
     with pytest.raises(StoreValidationError, match="too many aliases"):
-        store.bind_aliases(first.artifact_id, "alice", ("t3:t1",) * 257)
+        store.bind_aliases(first.artifact_id, "alice", ("t3:t1",) * 1025)
 
     def fail_aliases(*_args: object, **_kwargs: object) -> None:
         raise sqlite3.OperationalError("simulated insert failure")

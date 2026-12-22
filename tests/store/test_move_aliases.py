@@ -84,7 +84,7 @@ def test_failed_transfer_does_not_modify_any_record(
         ([], ["label:one"], 400),
         (["doc:b"], ["doc:b"], 400),
         (["doc:b"], ["invalid"], 400),
-        (["doc:b"], ["label:one"] * 256, 400),
+        (["doc:b"], ["label:one"] * 1024, 400),
         (["doc:b", "doc:a"], ["label:one"], 409),
         (["doc:b"], ["label:one", "label:other"], 403),
         (["doc:x"], ["label:one"], 403),
