@@ -10,6 +10,7 @@ from agentkit.memory._compactor_context import load_pool_snapshot
 from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._ids import pool_for_item_id
 from agentkit.memory._publish import PublishRequest, PublishResult, publish
+from agentkit.memory._routing import load_routing
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,21 +33,28 @@ def move_item_to_page(
     """Delete `item_id`, or rewrite it to `keep`, because `page` now holds the fact."""
     if not page.is_file():
         raise ValidationError(f"doc page not found: {page}")
+    page = page.resolve()
+    if any(
+        root is not None and page.is_relative_to(root.resolve())
+        for root in (layout.synced, layout.local)
+    ):
+        raise ValidationError(f"doc page is inside a memory pool: {page}")
     pool = pool_for_item_id(item_id)
     pool_root = layout.pool_root(pool)
     if pool_root is None:
         raise ValidationError(f"{pool.value} pool is not configured")
     synced_root = layout.synced if pool is Pool.LOCAL else None
-    snap = load_pool_snapshot(
-        pool_root, pool, synced_root=synced_root, state_dir=state_dir
-    )
+    routing = load_routing(layout.synced, layout.local, state_dir=state_dir)
     if any(
         rec.status == "open" and item_id in (rec.id_a, rec.id_b)
-        for rec in snap.routing.conflicts
+        for rec in routing.conflicts
     ):
         raise ValidationError(
             f"{item_id} is in an open conflict; move it after the Compactor resolves it"
         )
+    snap = load_pool_snapshot(
+        pool_root, pool, synced_root=synced_root, state_dir=state_dir
+    )
     operation = (
         {"op": "delete_item", "id": item_id, "reason": "superseded"}
         if keep is None
@@ -69,7 +77,7 @@ def move_item_to_page(
         state_dir=state_dir,
     )
     verb = "move" if keep is None else "move part of"
-    page_name = "/".join(page.resolve().parts[-3:])
+    page_name = "/".join(page.parts[-3:])
     return publish(
         PublishRequest(
             pool=pool,

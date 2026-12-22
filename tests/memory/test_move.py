@@ -133,6 +133,35 @@ def test_move_needs_an_existing_page(store: _Store) -> None:
     assert store.item_path.exists()
 
 
+def test_move_refuses_a_page_inside_the_pool(store: _Store) -> None:
+    link = store.page.with_name("link.md")
+    link.symlink_to(store.item_path)
+    assert store.move(page=link) == 2
+    assert store.item_path.exists()
+
+
+def test_move_refuses_a_synced_item_in_a_cross_pool_conflict(
+    store: _Store, tmp_path: Path
+) -> None:
+    local = tmp_path / "local"
+    init_v3_pool(local, Pool.LOCAL)
+    append_item(
+        local,
+        Pool.LOCAL,
+        state_dir=store.state,
+        host_tag="a1",
+        keywords="hotel",
+        summary="Hotel booking",
+        sources=[_SOURCE],
+        body="The hotel is booked until Sunday.",
+        as_of="2026-12-13",
+        revises=[store.item],
+        synced_root=store.pool,
+    )
+    assert store.move("--local", str(local)) == 2
+    assert store.item_path.exists()
+
+
 def test_move_refuses_an_item_in_an_open_conflict(
     store: _Store, capsys: pytest.CaptureFixture[str]
 ) -> None:
