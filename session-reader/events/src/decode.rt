@@ -1,0 +1,85 @@
+use crate::event::{Event, Kind, Record};
+use crate::text::{filled, is_blank, joined};
+use crate::user;
+use json::Value;
+
+/// Decodes the records of one session.
+pub struct Decoder {
+    is_compact: bool,
+}
+
+fn is_agy(kind: &str) -> bool {
+    kind.chars().any(|c| c.is_uppercase()) && !kind.chars().any(|c| c.is_lowercase())
+}
+
+fn generic(record: &Value, line: Option<i64>) -> Vec<Event> {
+    let ts = filled(record.get("timestamp")).or_else(|| filled(record.get("ts")));
+    let base = Record { line, ts, status: None };
+    let text = joined(record.get("content"));
+    match record.get("role").and_then(Value::as_text) {
+        Some("user") => base.events(user::classify(&text, false)),
+        Some("assistant") if !is_blank(&text) => vec![base.event(Kind::Assistant, &text)],
+        _ => Vec::new(),
+    }
+}
+
+impl Decoder {
+    /// Starts at the first record of a file with this name.
+    pub fn new(file_name: &str) -> Decoder {
+        Decoder { is_compact: file_name == "transcript.jsonl" }
+    }
+
+    /// Decodes one line and names the harness that wrote it.
+    pub fn line(
+        &self,
+        text: &str,
+        line: Option<i64>,
+    ) -> Result<(Vec<Event>, Option<&'static str>), String> {
+        let Some(record) = json::parse(text) else {
+            return Ok((Vec::new(), None));
+        };
+        let kind = record.get("type").and_then(Value::as_text).unwrap_or("");
+        let is_short = record.get("truncated_fields").is_some_and(|fields| match fields {
+            Value::Null | Value::Bool(false) => false,
+            Value::List(items) => !items.is_empty(),
+            Value::Object(fields) => !fields.is_empty(),
+            _ => true,
+        });
+        if is_short {
+            return Err("compact or truncated Antigravity transcript rejected (record contains truncated_fields); pass transcript_full.jsonl instead".to_string());
+        }
+        if self.is_compact && is_agy(kind) {
+            return Err("compact Antigravity transcript.jsonl rejected; pass transcript_full.jsonl instead".to_string());
+        }
+        let events = generic(&record, line);
+        let is_user = record.get("role").and_then(Value::as_text) == Some("user");
+        let provider = if is_user || !events.is_empty() { Some("generic") } else { None };
+        Ok((events, provider))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_records_with_a_role() {
+        let decoder = Decoder::new("a.jsonl");
+        let text = "{\"role\":\"user\",\"content\":[{\"text\":\"go\"}],\"ts\":\"now\"}";
+        let (events, provider) = decoder.line(text, Some(3)).unwrap();
+        assert_eq!(provider, Some("generic"));
+        assert_eq!(
+            json::write(&events[0].to_json()),
+            "{\"kind\":\"user\",\"text\":\"go\",\"line\":3,\"ts\":\"now\"}"
+        );
+        assert_eq!(decoder.line("{\"role\":", Some(3)).unwrap(), (Vec::new(), None));
+    }
+
+    #[test]
+    fn rejects_shortened_antigravity_files() {
+        let record = "{\"type\":\"USER_INPUT\"}";
+        assert!(Decoder::new("transcript.jsonl").line(record, None).is_err());
+        assert!(Decoder::new("transcript_full.jsonl").line(record, None).is_ok());
+        assert!(Decoder::new("a").line("{\"truncated_fields\":[1]}", None).is_err());
+    }
+}

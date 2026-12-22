@@ -1,0 +1,166 @@
+use crate::event::Kind;
+use crate::text::{is_space, strip};
+
+const T3_OPEN: &str = "<t3_code_instructions>";
+const T3_CLOSE: &str = "</t3_code_instructions>";
+const HANDOFF_MARK: &str = "\n\nUser message:\n";
+const UNREAD_INBOX: &str = "You have unread inbox message(s). Check and address them.";
+
+fn drop_blocks<'a>(text: &'a str, names: &[&str]) -> &'a str {
+    let mut text = text;
+    let mut next = 0;
+    while next < names.len() {
+        let name = names[next];
+        next += 1;
+        if !text.ends_with(&format!("</{name}>")) {
+            continue;
+        }
+        if let Some(start) = text.rfind(&format!("<{name}>")) {
+            text = strip(&text[..start]);
+            next = 0;
+        }
+    }
+    text
+}
+
+fn inside<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.strip_prefix(&format!("<{name}>"))?.strip_suffix(&format!("</{name}>")).map(strip)
+}
+
+/// Removes the Antigravity envelope and tells whether there was one.
+pub fn unwrap_agy(raw: &str) -> (&str, bool) {
+    let text = strip(raw);
+    match inside(drop_blocks(text, &["USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"]), "USER_REQUEST") {
+        Some(inner) => (inner, true),
+        None => (text, false),
+    }
+}
+
+fn after_external(text: &str) -> Option<&str> {
+    let (name, rest) = text.strip_prefix('<')?.split_once('>')?;
+    let is_name = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if !is_name || name.strip_prefix("external_")?.is_empty() {
+        return None;
+    }
+    let (_, rest) = rest.split_once(&format!("</{name}>"))?;
+    Some(rest.trim_start_matches(is_space)).filter(|rest| rest.starts_with(T3_OPEN))
+}
+
+fn unwrap_t3(raw: &str, is_wrapped: bool) -> &str {
+    let mut text = strip(raw);
+    let mut is_wrapped = is_wrapped;
+    if is_wrapped {
+        text = after_external(text).unwrap_or(text);
+    }
+    if text.starts_with(T3_OPEN) {
+        is_wrapped = true;
+        if let Some((_, rest)) = text.split_once(T3_CLOSE) {
+            text = strip(rest);
+        }
+    }
+    if is_wrapped || text.starts_with("<user_request>") {
+        text = drop_blocks(text, &["t3_chat_mode", "runtime_info"]);
+    }
+    inside(text, "user_request").unwrap_or(text)
+}
+
+fn ends_report(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(|c: char| c == ':' || c == '.' || is_space(c))
+}
+
+/// Whether T3 wrote this text to report on a delegated task.
+fn is_delegated(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("Delegated task") else {
+        return false;
+    };
+    let rest = rest.strip_prefix('s').unwrap_or(rest);
+    let body = rest.trim_start_matches(is_space);
+    if body.len() == rest.len() || body.is_empty() {
+        return false;
+    }
+    let line = body.find('\n').unwrap_or(body.len());
+    let first = body.chars().next().map_or(0, |c| c.len_utf8());
+    let after = |mark: &str| -> Vec<&str> {
+        let found = body.match_indices(mark).filter(|(at, _)| first <= *at && *at < line);
+        found.map(|(at, _)| &body[at + mark.len()..]).collect()
+    };
+    let states = ["[completed]", "[failed]", "[cancelled]", "[interrupted]"];
+    let ends = ["reached a terminal state", "reached terminal state"];
+    let asks = [
+        "asked a question and is still working.",
+        "is blocked on a question and cannot continue until it is answered.",
+    ];
+    states.iter().any(|mark| after(mark).into_iter().any(ends_report))
+        || ends.iter().any(|mark| {
+            after(mark)
+                .into_iter()
+                .any(|rest| ends_report(rest) || rest.strip_prefix('s').is_some_and(ends_report))
+        })
+        || asks.iter().any(|mark| !after(mark).is_empty())
+}
+
+fn after_banner(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("[T3 Code:")?;
+    let end = rest.find(|c: char| c == '\n' || c == ']')?;
+    rest[end..].strip_prefix(']')
+}
+
+/// Removes what T3 adds to a user message and tells who wrote the message.
+pub fn classify(raw: &str, is_wrapped: bool) -> Vec<(Kind, String)> {
+    let mut text = unwrap_t3(raw, is_wrapped);
+    let mut parts = Vec::new();
+    if text.starts_with("Context handoff (") {
+        if let Some((handoff, rest)) = text.split_once(HANDOFF_MARK) {
+            parts.push((Kind::Control, strip(handoff).to_string()));
+            text = strip(rest);
+        }
+    }
+    if text.is_empty() {
+        return parts;
+    }
+    let banner = after_banner(text).map(strip);
+    let kind = if text.starts_with("<task-notification>") {
+        Kind::Notice
+    } else if banner.is_some_and(|body| body.is_empty() || body == UNREAD_INBOX) {
+        Kind::Control
+    } else if is_delegated(banner.unwrap_or(text)) {
+        Kind::Notice
+    } else if banner.is_some() {
+        Kind::AgentMessage
+    } else if text == "/compact" || text.starts_with("/compact ") {
+        Kind::Control
+    } else {
+        Kind::User
+    };
+    parts.push((kind, text.to_string()));
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(text: &str) -> &'static str {
+        classify(text, false).last().map_or("", |(kind, _)| kind.name())
+    }
+
+    #[test]
+    fn tells_who_wrote_a_message() {
+        assert_eq!(kind("  build it "), "user");
+        assert_eq!(kind("/compact now"), "control");
+        assert_eq!(kind("[T3 Code: from another thread] hello"), "agent_message");
+        assert_eq!(kind("[T3 Code: inbox] "), "control");
+        assert_eq!(kind("Delegated task \"a\" [completed]: ok"), "notice");
+        assert_eq!(kind("Delegated tasks a, b reached terminal states."), "notice");
+        assert_eq!(kind("Delegated task a [completed]ok"), "user");
+        assert_eq!(kind("Delegated task a\n[completed]"), "user");
+    }
+
+    #[test]
+    fn removes_what_t3_adds() {
+        let raw = "<t3_code_instructions>a</t3_code_instructions>\n<user_request>go</user_request>\n<runtime_info>b</runtime_info>";
+        assert_eq!(classify(raw, false)[0].1, "go");
+        assert_eq!(classify("<external_x>a</external_x> <t3_code_instructions>b</t3_code_instructions> go", true)[0].1, "go");
+        assert_eq!(classify("Context handoff (a)\n\nUser message:\ngo", false)[1].1, "go");
+    }
+}

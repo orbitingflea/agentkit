@@ -1,0 +1,11 @@
+//! The common format of session events, and how each record becomes such events.
+
+#![dialect(Rust)]
+
+mod decode;
+mod event;
+pub mod text;
+mod user;
+
+pub use decode::Decoder;
+pub use event::{Event, Kind};

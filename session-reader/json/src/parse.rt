@@ -10,6 +10,13 @@ pub fn parse(text: &str) -> Option<Value> {
     if reader.at == reader.bytes.len() { Some(value) } else { None }
 }
 
+/// Parses the value that starts at one byte and returns it with the position after it.
+pub fn parse_at(text: &str, start: usize) -> Option<(Value, usize)> {
+    let mut reader = Reader { text, bytes: text.as_bytes(), at: start };
+    let value = reader.value(0)?;
+    Some((value, reader.at))
+}
+
 struct Reader<'a> {
     text: &'a str,
     bytes: &'a [u8],

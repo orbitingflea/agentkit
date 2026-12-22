@@ -1,0 +1,63 @@
+//! Text rules that match Python's `str`.
+
+use json::Value;
+
+/// Whether Python's `str.split` splits at this character.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Removes the whitespace at both ends, as Python's `str.strip` does.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(is_space)
+}
+
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(is_space)
+}
+
+/// Whether a word of a regular expression ends before this text.
+pub fn ends_word(rest: &str) -> bool {
+    !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
+/// Reads a whole number at the start of the text and returns the text after it.
+pub fn leading_integer(text: &str) -> Option<(i64, &str)> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = &text[..text.len() - rest.len()];
+    Some((number.parse::<i64>().ok()?, rest))
+}
+
+/// Returns the text of a non-empty string value.
+pub fn filled(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_text).filter(|text| !text.is_empty()).map(|text| text.to_string())
+}
+
+/// Returns each text in message content, which is a string or a list of blocks.
+pub fn blocks<'a>(content: Option<&'a Value>) -> Vec<&'a str> {
+    match content {
+        Some(Value::Text(text)) => vec![text.as_str()],
+        Some(Value::List(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let text = match item {
+                    Value::Text(text) => Some(text.as_str()),
+                    block => block.get("text").and_then(Value::as_text),
+                };
+                out.extend(text);
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Joins the texts in message content that are not blank.
+pub fn joined(content: Option<&Value>) -> String {
+    if let Some(Value::Text(text)) = content {
+        return text.clone();
+    }
+    let filled: Vec<&str> = blocks(content).into_iter().filter(|text| !is_blank(text)).collect();
+    filled.join("\n")
+}

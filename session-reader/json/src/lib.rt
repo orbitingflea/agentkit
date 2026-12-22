@@ -5,7 +5,7 @@
 mod parse;
 mod write;
 
-pub use parse::parse;
+pub use parse::{parse, parse_at};
 pub use write::write;
 
 /// One JSON value. A number keeps its source text.
@@ -47,6 +47,13 @@ impl Value {
     pub fn as_list(&self) -> Option<&Vec<Value>> {
         match self {
             Value::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn as_fields(&self) -> Option<&Vec<(String, Value)>> {
+        match self {
+            Value::Object(fields) => Some(fields),
             _ => None,
         }
     }
