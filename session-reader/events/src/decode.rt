@@ -1,6 +1,6 @@
 use crate::event::{Event, Kind, Record};
 use crate::text::{filled, is_blank, joined};
-use crate::user;
+use crate::{claude, user};
 use json::Value;
 
 /// Decodes the records of one session.
@@ -51,6 +51,10 @@ impl Decoder {
         if self.is_compact && is_agy(kind) {
             return Err("compact Antigravity transcript.jsonl rejected; pass transcript_full.jsonl instead".to_string());
         }
+        let message = record.get("message").filter(|value| value.as_fields().is_some());
+        if let ("user" | "assistant", Some(message)) = (kind, message) {
+            return Ok((claude::decode(&record, message, line), Some("claude")));
+        }
         let events = generic(&record, line);
         let is_user = record.get("role").and_then(Value::as_text) == Some("user");
         let provider = if is_user || !events.is_empty() { Some("generic") } else { None };
@@ -73,6 +77,32 @@ mod tests {
             "{\"kind\":\"user\",\"text\":\"go\",\"line\":3,\"ts\":\"now\"}"
         );
         assert_eq!(decoder.line("{\"role\":", Some(3)).unwrap(), (Vec::new(), None));
+    }
+
+    #[test]
+    fn reads_claude_records() {
+        let user = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<command-name>/go</command-name><command-args>now</command-args>\"},{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":[{\"text\":\"no\"}]}]}}";
+        let answer = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\"},{\"type\":\"text\",\"text\":\"done\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}";
+        let mut found = Vec::new();
+        for text in [user, answer] {
+            let (events, provider) = Decoder::new("a.jsonl").line(text, Some(7)).unwrap();
+            assert_eq!(provider, Some("claude"));
+            for event in events {
+                let (tool, call) = (event.tool_name, event.call_id);
+                let names = [tool.unwrap_or_default(), call.unwrap_or_default()];
+                found.push(format!("{} {}|{}", event.kind.name(), event.text, names.join("|")));
+            }
+        }
+        assert_eq!(
+            found,
+            vec![
+                "user /go now||",
+                "tool_result no||a",
+                "thinking hm||",
+                "assistant done||",
+                "tool_call |Bash|cl:7:2",
+            ]
+        );
     }
 
     #[test]
