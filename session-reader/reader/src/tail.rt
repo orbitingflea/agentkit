@@ -3,37 +3,16 @@ use crate::file::{feed, hex, numbers, open, stamp, unread};
 use crate::reply::{list, number};
 use crate::request::Request;
 use crate::transcript::{decoder, trace};
+use crate::window::Window;
 use events::{Decoder, Event};
 use json::{Value, object, text};
-use progress::{Entry, advance};
 use sha256::Sha256;
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use views::work;
 
 const MAX_LINE_BYTES: usize = 512_000;
-const MAX_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 500;
-
-struct Window {
-    rows: VecDeque<(Event, u64)>,
-    size: u64,
-    max_items: usize,
-}
-
-impl Window {
-    fn push(&mut self, events: Vec<Event>, bytes: u64) {
-        let weight = (bytes / events.len().max(1) as u64).max(1);
-        for event in events {
-            self.rows.push_back((event, weight));
-            self.size += weight;
-            while self.rows.len() > self.max_items || self.size > MAX_WINDOW_BYTES {
-                self.size -= self.rows.pop_front().map_or(0, |(_, weight)| weight);
-            }
-        }
-    }
-}
 
 struct Line {
     body: Option<Vec<u8>>,
@@ -51,20 +30,15 @@ struct Scan {
     window: Window,
 }
 
-struct Stop {
-    work: u64,
-    has_pending: bool,
-}
-
 impl Scan {
-    fn new(file: File, path: &str, max_items: usize) -> Scan {
+    fn new(file: File, path: &str, window: Window) -> Scan {
         Scan {
             input: BufReader::new(file),
             decoder: decoder(path),
             digest: Sha256::new(),
             offset: 0,
             lines: 0,
-            window: Window { rows: VecDeque::new(), size: 0, max_items },
+            window,
         }
     }
 
@@ -111,9 +85,8 @@ impl Scan {
         }
     }
 
-    fn run(&mut self, path: &str, end: u64, context: i64, limit: u64) -> Result<Stop, Fault> {
-        let mut total = 0;
-        while self.offset < end && total < limit {
+    fn run(&mut self, path: &str, end: u64, context: i64) -> Result<(), Fault> {
+        while self.offset < end && !self.window.is_full() {
             let line = self.next_line(end).map_err(|error| unread(path, error))?;
             if line.size == 0 {
                 break;
@@ -127,22 +100,20 @@ impl Scan {
                 None => line.size.div_ceil(4),
                 Some(_) => events.iter().map(work).sum(),
             };
-            let position = self.offset + line.size - 1;
-            let entry = Entry { position, finalized: line.is_complete, work };
-            let (stop, done) = advance(self.offset, limit - total, &[entry])
-                .ok_or(Fault::View(format!("cannot follow transcript {path}")))?;
-            if stop == self.offset {
-                return Ok(Stop { work: total, has_pending: true });
+            let mut shown = trace(events);
+            let is_silent = line.body.is_some() && shown.is_empty();
+            if self.lines < context {
+                shown.clear();
             }
-            self.offset = stop;
+            let position = self.offset + line.size - 1;
+            if !self.window.push(position, line.is_complete, work, is_silent, shown, line.size) {
+                break;
+            }
+            self.offset += line.size;
             self.digest = line.digest;
             self.lines += 1;
-            total += done;
-            if self.lines > context {
-                self.window.push(trace(events), line.size);
-            }
         }
-        Ok(Stop { work: total, has_pending: false })
+        Ok(())
     }
 }
 
@@ -155,35 +126,38 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     let bookmark = request.size("byte_offset").unwrap_or(0) as u64;
     let known = request.text("prefix_sha256").unwrap_or_default();
     let inode = request.number("inode").unwrap_or(0);
-    let mut scan = Scan::new(open(&path, false)?, &path, max_items);
+    let window = |bookmark| Window::new(0, bookmark, limit, max_items);
+    let mut scan = Scan::new(open(&path, false)?, &path, window(Some(bookmark)));
     let before = stamp(scan.input.get_mut()).map_err(failed)?;
-    let mut continued = false;
+    let size = before[2] as u64;
     let is_same_file = inode == 0 || inode == before[1];
-    if bookmark > 0 && is_same_file && !known.is_empty() && before[2] as u64 >= bookmark {
-        let context = request.number("context_after").unwrap_or(i64::MAX);
-        scan.run(&path, bookmark, context, u64::MAX)?;
+    let mut continued = false;
+    if bookmark > 0 && is_same_file && !known.is_empty() && size >= bookmark {
+        scan.run(&path, bookmark, request.number("context_after").unwrap_or(i64::MAX))?;
         continued = scan.offset == bookmark && hex(&scan.digest) == known;
-        if !continued {
-            let mut file = scan.input.into_inner();
-            file.seek(SeekFrom::Start(0)).map_err(failed)?;
-            scan = Scan::new(file, &path, max_items);
-        }
     }
-    let stop = scan.run(&path, before[2] as u64, 0, limit)?;
-    let after = stamp(scan.input.get_mut()).map_err(failed)?;
-    let has_more = !stop.has_pending && scan.offset < after[2] as u64;
-    let is_quiet = !stop.has_pending && !has_more && after == before;
+    if !continued {
+        let mut file = scan.input.into_inner();
+        file.seek(SeekFrom::Start(0)).map_err(failed)?;
+        scan = Scan::new(file, &path, window(None));
+    }
+    scan.run(&path, size, 0)?;
+    let is_unchanged = stamp(scan.input.get_mut()).map_err(failed)? == before;
+    let (reading, events) = scan.window.close(is_unchanged && scan.offset == size)?;
+    if reading.next != scan.offset {
+        return Err(Fault::View(format!("cannot follow transcript {path}")));
+    }
     let digest = if scan.offset > 0 { hex(&scan.digest) } else { String::new() };
-    let events: Vec<Event> = scan.window.rows.into_iter().map(|(event, _)| event).collect();
     Ok(object(vec![
         ("events", list(&events)),
         ("end", Value::List(vec![number(scan.offset as i64), text(&digest)])),
         ("continued", Value::Bool(continued)),
         ("lines", number(scan.lines)),
         ("stamp", numbers(&before)),
-        ("is_quiet", Value::Bool(is_quiet)),
-        ("has_pending", Value::Bool(stop.has_pending)),
-        ("has_more", Value::Bool(has_more)),
-        ("work", number(stop.work as i64)),
+        ("is_quiet", Value::Bool(!reading.has_pending && !reading.has_more)),
+        ("omitted", number(reading.omitted.len() as i64)),
+        ("has_pending", Value::Bool(reading.has_pending)),
+        ("has_more", Value::Bool(reading.has_more)),
+        ("work", number(reading.work as i64)),
     ]))
 }

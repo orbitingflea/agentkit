@@ -2,6 +2,7 @@ use crate::fault::Fault;
 use crate::file::{feed, hex, numbers, open, read_sent, read_up_to, stamp, unread};
 use crate::reply::{list, number};
 use crate::request::Request;
+use bookmark::{Entry, settle};
 use events::{Decoder, Event};
 use json::{Value, object, text};
 use sha256::Sha256;
@@ -113,32 +114,42 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     let (mut start, mut line, mut through) = (0, 0i64, 0i64);
     let mut events = Vec::new();
     let mut cursors = Vec::new();
-    let (mut unread_work, mut has_unread) = (0, false);
+    let mut continued = None;
+    let (mut entries, mut delivered) = (Vec::new(), Vec::new());
     for end in line_ends(&bytes) {
         line += 1;
         feed(&mut digest, &bytes[start..=end]);
-        let body = &bytes[start..end];
+        let (from, position) = (start as u64, end as u64);
+        let body = String::from_utf8_lossy(&bytes[start..end]);
         start = end + 1;
         if is_same_file && start as i64 == bookmark && hex(&digest) == known {
             through = line;
-            (unread_work, has_unread) = (0, false);
+            continued = Some(start as u64);
         }
-        if body.is_empty() {
-            continue;
-        }
-        let body = String::from_utf8_lossy(body);
-        let (found, _) = decoder.line(&body, Some(line)).map_err(Fault::View)?;
-        if line > through {
-            unread_work += found.iter().map(work).sum::<u64>();
-        }
+        let found = if body.is_empty() {
+            Vec::new()
+        } else {
+            decoder.line(&body, Some(line)).map_err(Fault::View)?.0
+        };
+        let work = found.iter().map(work).sum();
         let mut shown = trace(found);
         shown.retain(is_shown);
-        if !shown.is_empty() {
-            has_unread |= line > through;
+        let is_silent = shown.is_empty();
+        entries.push(Entry { from, position, finalized: true, is_silent, work });
+        if !is_silent {
+            delivered.push(position);
             cursors.push(Value::List(vec![number(start as i64), text(&hex(&digest))]));
             events.push(list(&shown));
         }
     }
+    if start < bytes.len() {
+        let (from, position) = (start as u64, bytes.len() as u64 - 1);
+        entries.push(Entry { from, position, finalized: false, is_silent: false, work: 0 });
+    }
+    let reading = settle(0, continued, u64::MAX, &entries, true, &delivered)
+        .filter(|reading| reading.next == start as u64 && reading.omitted.is_empty())
+        .ok_or(Fault::View(format!("cannot follow transcript {path}")))?;
+    let has_unread = delivered.last().is_some_and(|last| *last >= continued.unwrap_or(0));
     let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
     let mut header = Sha256::new();
     feed(&mut header, &first[..first.len().min(HEADER_BYTES)]);
@@ -149,8 +160,8 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         ("cursors", Value::List(cursors)),
         ("end", Value::List(vec![number(start as i64), text(&end_digest)])),
         ("through_line", number(through)),
-        ("unread_work", number(if has_unread { unread_work as i64 } else { 0 })),
-        ("has_pending", Value::Bool(start < bytes.len())),
+        ("unread_work", number(if has_unread { reading.work as i64 } else { 0 })),
+        ("has_pending", Value::Bool(reading.has_pending)),
         ("stamp", numbers(&before)),
         ("source_id", text(&hex(&header)[..8])),
     ]))

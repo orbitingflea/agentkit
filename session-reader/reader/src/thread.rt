@@ -2,9 +2,10 @@ use crate::fault::Fault;
 use crate::reply::{list, number};
 use crate::request::Request;
 use crate::t3::{self, Pages};
+use crate::transcript::trace;
+use crate::window::Window;
 use events::{Event, item};
 use json::{Value, object, text};
-use progress::{Entry, advance};
 use std::collections::VecDeque;
 use views::{View, project, work};
 
@@ -109,57 +110,43 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
 /// Reads the finished items after a bookmark, and moves the bookmark behind them. It gives the last position only when it reached the end of the thread.
 pub fn follow(request: &Request) -> Result<Value, Fault> {
     let bookmark = request.number("after_position").unwrap_or(-1).max(-1);
-    let mut next = (bookmark + 1) as u64;
     let context = request.number("context_after").map_or(bookmark, |line| bookmark.min(line - 1));
+    let context = context.max(-1);
     let limit = request.size("work_limit").map_or(u64::MAX, |limit| limit as u64);
     let max_items = request.size("max_items").unwrap_or(usize::MAX);
-    let mut pages = Pages::open(request, Some(context.max(-1)), request.number("limit"))?;
-    let mut events = VecDeque::new();
-    let (mut total, mut has_pending, mut has_more) = (0u64, false, false);
+    let mut pages = Pages::open(request, Some(context), request.number("limit"))?;
+    let mut window =
+        Window::new((context + 1) as u64, Some((bookmark + 1) as u64), limit, max_items);
     let mut last = Value::Null;
-    while let Some(page) = pages.next()? {
-        let mut fresh = Vec::new();
-        let mut entries = Vec::new();
-        let goes_on = page.get("hasMore").and_then(Value::as_bool) == Some(true);
+    let mut is_end = false;
+    'pages: while !window.is_full() {
+        let Some(page) = pages.next()? else { break };
+        is_end = page.get("hasMore").and_then(Value::as_bool) != Some(true);
         let mut items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
         items.sort_by_key(position);
+        last = items.last().filter(|_| is_end).map_or(Value::Null, |item| number(position(item)));
         for item in &items {
             let position = position(item);
-            last = if goes_on { Value::Null } else { number(position) };
             let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
                 "t3 item missing required boolean 'finalized'".to_string(),
             ))?;
             let event = Event { line: Some(position + 1), ..parse(item)? };
-            if (position as u64) < next {
-                events.push_back(event);
-                continue;
+            let is_silent = trace(vec![event.clone()]).is_empty();
+            let work = work(&event);
+            if !window.push(position as u64, finalized, work, is_silent, vec![event], 0) {
+                is_end = false;
+                break 'pages;
             }
-            entries.push(Entry { position: position as u64, finalized, work: work(&event) });
-            fresh.push(event);
-        }
-        let (stop, done) = advance(next, limit - total, &entries)
-            .ok_or(Fault::View("t3 item missing required 'position'".to_string()))?;
-        total += done;
-        next = stop;
-        let kept = entries.iter().filter(|entry| entry.position < stop).count();
-        events.extend(fresh.into_iter().take(kept));
-        while events.len() > max_items {
-            events.pop_front();
-        }
-        let is_full = total >= limit;
-        has_pending = !is_full && kept < entries.len();
-        has_more = is_full && (kept < entries.len() || goes_on);
-        if has_pending || has_more {
-            break;
         }
     }
-    let events: Vec<Event> = events.into_iter().collect();
+    let (reading, events) = window.close(is_end)?;
     Ok(object(vec![
         ("events", list(&events)),
-        ("position", number(next as i64 - 1)),
+        ("position", number(reading.next as i64 - 1)),
         ("last", last),
-        ("work", number(total as i64)),
-        ("has_pending", Value::Bool(has_pending)),
-        ("has_more", Value::Bool(has_more)),
+        ("work", number(reading.work as i64)),
+        ("omitted", number(reading.omitted.len() as i64)),
+        ("has_pending", Value::Bool(reading.has_pending)),
+        ("has_more", Value::Bool(reading.has_more)),
     ]))
 }

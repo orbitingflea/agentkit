@@ -46,7 +46,7 @@ class StreamSnapshot(NamedTuple):
     def delta(self, seen: int) -> str:
         from agentkit.agent import render_session_view
 
-        return render_session_view(
+        text = render_session_view(
             [
                 event
                 for event in self.source.events
@@ -58,6 +58,9 @@ class StreamSnapshot(NamedTuple):
             assistant_max_chars=400,
             preserve_last_user=True,
         )
+        if self.source.omitted:
+            return f"(at least {self.source.omitted} earlier entries are not shown)\n{text}"
+        return text
 
 
 def read_snapshot(
@@ -104,7 +107,7 @@ def read_snapshot(
         if not tail.work_tokens:
             if tail.has_pending:
                 raise ValueError("transcript ends in an unfinished record")
-            return Work.EMPTY
+            return Work.WAIT if more else Work.EMPTY
         more = more or tail.has_pending or not quiet
     read_from = mark.get("committed_line", 0) if tail.continued else 0
     return StreamSnapshot(tail, read_from, min(seen, read_from), more, size)

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fake_t3 import serve_t3
 
+from agentkit.agent import FileSessionTarget
 from agentkit.agent._proc import ProcOutcome
 from agentkit.helper import Plugin, _cli
 from agentkit.helper._root import Root
@@ -297,3 +299,33 @@ def test_t3_waits_for_voice_and_delivers_only_finalized_text(
     assert _cli.batch(root, conf)
     assert fake_agent.session_turns[1]["prompt"] == "User: next message"
     assert tree.read_state(root)["mark"]["cursor"] == {"kind": "t3", "position": 1}
+
+
+def test_empty_read_of_a_changing_file_keeps_its_event(
+    work: Any, tree: Any, clock: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, root, hook, sweep, _ = work
+    hook()
+    clock.advance(600)
+    read_tail = FileSessionTarget.read_tail
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            FileSessionTarget,
+            "read_tail",
+            lambda self, **options: replace(read_tail(self, **options), has_more=True),
+        )
+        sweep(False)
+    assert tree.queue_files(root)
+    sweep(False)
+    assert not tree.queue_files(root)
+
+
+def test_delta_tells_how_many_entries_are_missing(
+    work: Any, tree: Any, fake_agent: Any
+) -> None:
+    tx, _, hook, sweep, _ = work
+    tree.append_transcript(tx, [*(f"m{i}" for i in range(501)), "a" * 120000])
+    hook()
+    sweep(True)
+    prompt = fake_agent.session_turns[-1]["prompt"]
+    assert "(at least 2 earlier entries are not shown)" in prompt

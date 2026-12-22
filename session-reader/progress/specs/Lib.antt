@@ -1,8 +1,0 @@
-from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use List, [], true, ℕ, ⊤, ◌<◌, ◌∷◌, ◌≡◌
-from Rattle.progress.types use Entry
-
--- Everything before `stop` is finished.
-abbrev pub Settled : ℕ → List Entry → Type 0
-Settled _ [] = ⊤
-Settled stop (entry ∷ rest) = (entry.position < stop → entry.finalized ≡ true) × Settled stop rest

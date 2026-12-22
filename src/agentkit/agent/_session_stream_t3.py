@@ -199,6 +199,7 @@ class T3SessionTarget:
             end_seq=end + 1,
             has_pending=answer["has_pending"],
             has_more=answer["has_more"],
+            omitted=answer["omitted"],
             work_tokens=answer["work"],
             quiet_stamp=() if is_open else (end,),
         )

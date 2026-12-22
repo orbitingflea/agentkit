@@ -242,6 +242,7 @@ class SessionStreamTail:
     continued: bool
     has_pending: bool
     has_more: bool
+    omitted: int
     work_tokens: int
     quiet_stamp: tuple[int, ...]
     end_seq: int = 0
