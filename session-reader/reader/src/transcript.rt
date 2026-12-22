@@ -1,5 +1,5 @@
 use crate::fault::Fault;
-use crate::file::{feed, hex, numbers, open, read_up_to, stamp, unread};
+use crate::file::{feed, hex, numbers, open, read_sent, read_up_to, stamp, unread};
 use crate::reply::{list, number};
 use crate::request::Request;
 use events::{Decoder, Event};
@@ -62,7 +62,7 @@ fn select<'a>(bytes: &'a [u8], ends: &[usize], request: &Request) -> Vec<(i64, O
 pub fn view(request: &Request) -> Result<Value, Fault> {
     let path = request.text("path").unwrap_or_default();
     let bytes = match request.size("size") {
-        Some(size) => read_up_to(std::io::stdin(), size),
+        Some(size) => read_sent(size),
         None => {
             let file = open(&path, true)?;
             let size = stamp(&file).map_err(|error| unread(&path, error))?[2];

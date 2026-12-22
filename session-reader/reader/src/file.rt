@@ -67,6 +67,13 @@ pub fn read_up_to(mut input: impl Read, size: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Reads the `size` bytes that the caller sends behind the request.
+pub fn read_sent(size: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; size];
+    io::stdin().read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Returns the digest of the bytes so far in hexadecimal.
 pub fn hex(digest: &Sha256) -> String {
     digest.fork().finalize().iter().map(|byte| format!("{byte:02x}")).collect()
