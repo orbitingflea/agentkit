@@ -33,7 +33,7 @@ _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ARTIFACTS_PREFIX = "/v1/artifacts/"
 _ALIASES_SUFFIX = "/aliases"
 _CHUNK_SIZE = 64 * 1024
-_MAX_ALIAS_BODY_BYTES = 64 * 1024
+_MAX_ALIAS_BODY_BYTES = 256 * 1024
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 
 _DOMAIN_ERROR_STATUS: tuple[tuple[type[StoreError], int], ...] = (

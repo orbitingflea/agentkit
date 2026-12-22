@@ -138,7 +138,7 @@ def test_file_write_precondition_applies_only_to_existing_owned_artifacts(
 ) -> None:
     alice, bob = clients
     path = _write(tmp_path / "payload", b"one")
-    aliases = [f"doc:{i}" for i in range(256)]
+    aliases = [f"doc:{i}" for i in range(512)]
     first = alice.upsert_file_by_aliases(
         aliases, path, content_type="text/plain", if_content_type="text/plain"
     )
