@@ -1,0 +1,73 @@
+use std::ffi::c_int;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+unsafe extern "C" {
+    /// Outside assumption: given bytes that end with a zero byte, the C library runs them in a
+    /// shell and returns the shell's wait status.
+    safe fn system(command: &[u8; 16384]) -> c_int
+        requires { specs.Ends command.now };
+}
+
+pub struct Outcome {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub enum Failure {
+    TimedOut,
+    NotStarted(String),
+}
+
+fn shell(text: &str) -> Option<i32> {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 16384 {
+        return None;
+    }
+    let mut line = [0u8; 16384];
+    for i in 0..bytes.len() {
+        line[i] = bytes[i];
+    }
+    line[16383] = 0;
+    let status = system(&line);
+    if status & 0x7f == 0 { Some((status >> 8) & 0xff) } else { None }
+}
+
+fn quote(word: &str) -> String {
+    format!("'{}'", word.replace("'", "'\\''"))
+}
+
+fn read_text(path: &str) -> String {
+    match fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Runs a program with no input and stops it, with its children, when the time is over.
+pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
+    let dir = format!("{}/agentkit-{}-{nanos}", std::env::temp_dir().display(), std::process::id());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|error| Failure::NotStarted(error.to_string()))?;
+    let (out, err) = (format!("{dir}/out"), format!("{dir}/err"));
+    let quoted: Vec<String> = words.iter().map(|word| quote(word)).collect();
+    let code = shell(&format!(
+        "exec /usr/bin/timeout -k 2 {:.3} {} </dev/null >{} 2>{}",
+        time.as_secs_f64().max(0.001),
+        quoted.join(" "),
+        quote(&out),
+        quote(&err),
+    ));
+    let (stdout, stderr) = (read_text(&out), read_text(&err));
+    let _ = fs::remove_dir_all(&dir);
+    match code {
+        Some(124) => Err(Failure::TimedOut),
+        Some(126 | 127) | None => Err(Failure::NotStarted(stderr)),
+        Some(code) => Ok(Outcome { code, stdout, stderr }),
+    }
+}

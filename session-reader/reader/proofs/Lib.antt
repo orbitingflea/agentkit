@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], length, ℕ, ◌∷◌, ◌<◌, ◌≡◌
+from native.List use get_elem?, set
+from Rattle.reader.crate.needs use command-shell-system-status-requires-goal
+
+set-same : (list : List ℕ) (i a : ℕ) → i < length list → get_elem? (set list i a) i ≡ Some a
+set-same [] i a inside = grind
+set-same (x ∷ list) zero a inside = grind_qf
+set-same (x ∷ list) (suc i) a inside = grind_qf (set-same list i a grind)
+
+pub command-shell-system-status-requires {𝓁} : command-shell-system-status-requires-goal {𝓁}
+command-shell-system-status-requires known = set-same known.loop-i.line 16383 0 grind

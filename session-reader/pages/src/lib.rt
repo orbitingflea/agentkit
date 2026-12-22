@@ -1,0 +1,18 @@
+//! The order of session pages.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// Returns where to read next, or `None` when an item was already read or is out of order.
+pub fn follow(next: u64, positions: &[u64]) -> Option<u64>
+    ensures { (end : ℕ) → result ≡ Some end → specs.Follows next positions.now end }
+{
+    let mut end = next;
+    for &position in positions {
+        if position < end || position == u64::MAX {
+            return None;
+        }
+        end = position + 1;
+    }
+    Some(end)
+}
