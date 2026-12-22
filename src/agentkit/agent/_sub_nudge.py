@@ -194,10 +194,7 @@ def scan_transcript_for_reads(
     if last_nl < 0:
         return confirmed, current_path, offset
 
-    for raw_line in chunk[: last_nl + 1].splitlines():
-        outputs = decode_tool_outputs(raw_line)
-        if not outputs:
-            continue
+    for outputs in decode_tool_outputs(chunk[: last_nl + 1].splitlines()):
         for out in outputs:
             for path, needed in list(unmatched.items()):
                 needed.difference_update([a for a in needed if a in out])

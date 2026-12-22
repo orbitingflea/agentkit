@@ -96,7 +96,11 @@ from agentkit.agent._types import (
     WorkspaceKind,
 )
 from agentkit.agent._view import read_session_view, render_session_view
-from agentkit.agent._view_decode import decode_transcript_bytes, filter_session_events
+from agentkit.agent._view_decode import (
+    decode_transcript_bytes,
+    estimate_event_work_tokens,
+    filter_session_events,
+)
 from agentkit.agent._view_snapshot import (
     decode_jsonl_session_view,
     decode_t3_session_view,
@@ -110,7 +114,6 @@ from agentkit.agent._view_types import (
     SessionView,
     SessionViewKind,
 )
-from agentkit.agent._view_work import estimate_event_work_tokens
 
 __all__ = [
     "BUILT_IN_RUNNERS",

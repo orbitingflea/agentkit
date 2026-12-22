@@ -31,7 +31,7 @@ from agentkit.agent._view import (
 from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
-from agentkit.agent._view_render import render_session_view
+from agentkit.agent._view_render import render_trace_event
 from agentkit.agent._view_types import SessionEvent, check_positive_int
 
 
@@ -58,8 +58,8 @@ def _read_t3_batch(
     )
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
-    for ev in events:
-        text = render_session_view((ev,), view="trace")
+    for ev in filter_session_events(events, "trace"):
+        text = render_trace_event(ev)
         if not text:
             continue
         assert ev.line is not None
@@ -299,8 +299,8 @@ def _resolve_t3_source_excerpt(
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
     texts = [
         rendered
-        for ev in selected
-        if (rendered := render_session_view((ev,), view="trace"))
+        for ev in filter_session_events(selected, "trace")
+        if (rendered := render_trace_event(ev))
     ]
     if not texts:
         return ResolvedSessionExcerpt(found=False, reason="source_empty")

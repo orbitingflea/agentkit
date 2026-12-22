@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import threading
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +15,7 @@ import pytest
 
 import agentkit.memory._slots as slots_mod
 from agentkit.agent import FileSessionCursor, FileSessionTarget
+from agentkit.agent import _session_stream_file as stream
 from agentkit.memory import (
     AgentKitMemoryError,
     CompactorConfig,
@@ -236,6 +241,28 @@ def _message(provider: str, text: str) -> bytes:
     return (json.dumps(row, ensure_ascii=False) + "\n").encode()
 
 
+@contextmanager
+def _changing(path: Path) -> Generator[None]:
+    data = path.read_bytes()
+    path.write_bytes(data + b"\n" * 5_000_000)
+    is_done = threading.Event()
+
+    def change() -> None:
+        for step in itertools.count(path.stat().st_mtime_ns):
+            os.utime(path, ns=(step, step))
+            if is_done.is_set():
+                return
+
+    writer = threading.Thread(target=change)
+    writer.start()
+    try:
+        yield
+    finally:
+        is_done.set()
+        writer.join()
+        path.write_bytes(data)
+
+
 class _Conversation:
     def __init__(self, root: Path, data: bytes):
         synced = root / "synced"
@@ -283,16 +310,14 @@ class _Conversation:
 def test_recheck_only_unprocessed_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    from agentkit.agent import _session_stream_file as decoder
+    ask = stream.read_answer
+    reads: list[str] = []
 
-    decode = decoder.decode_transcript_bytes
-    reads: list[bytes] = []
+    def observe(request: Mapping[str, Any]) -> Any:
+        reads.append(request["op"])
+        return ask(request)
 
-    def observe(data: bytes, **kwargs: Any) -> Any:
-        reads.append(data)
-        return decode(data, **kwargs)
-
-    monkeypatch.setattr(decoder, "decode_transcript_bytes", observe)
+    monkeypatch.setattr(stream, "read_answer", observe)
 
     chat = _Conversation(tmp_path, _message(provider, "old 消息" * 300) * 8)
     chat.check()
@@ -300,14 +325,11 @@ def test_recheck_only_unprocessed_messages(
     record_target_trigger(
         chat.state, chat.cfg.paths.layout, chat.target, stop_at=101, now=101
     )
-    pending = b""
     for text in ("first", "second", "third", "fourth"):
-        message = _message(provider, text)
-        chat.append(message)
-        pending += message
+        chat.append(_message(provider, text))
         reads.clear()
         chat.check(102)
-        assert reads == [pending]
+        assert reads == ["unread_work"]
         assert len(chat.prompts) == 1
     reads.clear()
     chat.check(701)
@@ -413,19 +435,10 @@ def test_no_acknowledgement_for_an_unstable_read(
     chat = _Conversation(tmp_path, _message("codex", "first"))
     bookmark = bookmark_path(chat.state, chat.key)
     before = bookmark.read_bytes()
-    initial = chat.path.stat()
-    fstat = os.fstat
-
-    def append_during_read(fd: int) -> os.stat_result:
-        st = fstat(fd)
-        if os.path.samestat(initial, st) and initial.st_size == st.st_size:
-            chat.append(_message("codex", "second"))
-        return st
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "fstat", append_during_read)
+    with _changing(chat.path):
         chat.check()
     assert not chat.prompts and bookmark.read_bytes() == before
+    chat.append(_message("codex", "second"))
     chat.check()
     assert len(chat.prompts) == 1
     assert "first" in chat.prompts[0] and "second" in chat.prompts[0]
@@ -524,18 +537,7 @@ def test_first_manual_read_interrupted_by_a_write_is_retried(
     chat = _Conversation(tmp_path, _message("claude", "initial"))
     path = tmp_path / "manual.jsonl"
     path.write_bytes(_message("claude", "first"))
-    original = path.stat()
-    fstat = os.fstat
-
-    def append(fd: int) -> os.stat_result:
-        st = fstat(fd)
-        if os.path.samestat(st, original) and st.st_size == original.st_size:
-            with path.open("ab") as out:
-                out.write(_message("claude", "second"))
-        return st
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "fstat", append)
+    with _changing(path):
         extract_session(
             tmp_path / "synced",
             None,
@@ -546,6 +548,8 @@ def test_first_manual_read_interrupted_by_a_write_is_retried(
             runner_override={"fake": chat._run},
         )
     assert not chat.prompts
+    with path.open("ab") as out:
+        out.write(_message("claude", "second"))
     chat.key = target_key(chat.cfg.paths.layout, FileSessionTarget.from_input(path))
     assert chat.due(101)
     chat.check(101)
@@ -559,12 +563,11 @@ def test_waiting_drainer_opens_the_transcript_only_after_getting_a_slot(
 ) -> None:
     chat = _Conversation(tmp_path, _message("claude", "first"))
     opened = []
-    original = os.open
+    ask = stream.read_answer
 
-    def observe(path: Any, *args: Any, **kwargs: Any) -> int:
-        if path == chat.path:
-            opened.append(path)
-        return original(path, *args, **kwargs)
+    def observe(request: Mapping[str, Any]) -> Any:
+        opened.append(request["path"])
+        return ask(request)
 
     def acquire(*args: Any, **kwargs: Any) -> slots_mod.SlotLease:
         assert not opened
@@ -580,7 +583,7 @@ def test_waiting_drainer_opens_the_transcript_only_after_getting_a_slot(
         return slots_mod.acquire_slot_blocking(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "open", observe)
+        patch.setattr(stream, "read_answer", observe)
         patch.setattr("agentkit.memory._drain.acquire_slot_blocking", acquire)
         chat.check()
     assert opened

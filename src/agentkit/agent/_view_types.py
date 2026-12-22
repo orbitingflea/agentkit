@@ -82,8 +82,15 @@ def _plain_json(value: Any) -> Any:
     return value
 
 
+class _Estimated:
+    """Slot for the work that the reader estimated for an event."""
+
+    __slots__ = ("work_tokens",)
+    work_tokens: int
+
+
 @dataclass(frozen=True, slots=True)
-class SessionEvent:
+class SessionEvent(_Estimated):
     """One normalized event decoded from a local transcript or T3 thread view."""
 
     kind: SessionEventKind
