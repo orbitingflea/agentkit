@@ -67,10 +67,13 @@ class ResticArchive:
         return proc
 
     def list_blobs(self) -> dict[str, str]:
-        """Return the snapshot ID holding each archived blob."""
+        """Return the snapshot ID holding each blob, from complete snapshots only."""
         proc = self._run("snapshots", "--json", "--no-lock")
         blobs: dict[str, str] = {}
         for snapshot in json.loads(proc.stdout):
+            # Restic keeps a snapshot, and exits with an error, when it cannot read a file.
+            if snapshot["summary"]["total_files_processed"] != len(snapshot["paths"]):
+                continue
             for path in snapshot["paths"]:
                 if match := _BLOB_PATH_RE.search(path):
                     blobs[match[1]] = snapshot["id"]
@@ -91,8 +94,13 @@ class ResticArchive:
             stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
 
-    def restore(self, blobs: Iterable[str], target: Path) -> None:
-        """Restore blobs below target at their content-addressed paths."""
+    def restore(
+        self, blobs: Iterable[str], target: Path, *, use_cache: bool = True
+    ) -> None:
+        """Restore blobs below target at their content-addressed paths.
+
+        Without the local cache, every byte comes from the repository.
+        """
         wanted = set(blobs)
         known = self._snapshot_by_blob
         if not wanted <= known.keys():
@@ -108,6 +116,7 @@ class ResticArchive:
                 snapshot,
                 "--quiet",
                 "--no-lock",
+                *(() if use_cache else ("--no-cache",)),
                 f"--target={target.absolute()}",
                 "--include-file=/dev/stdin",
                 stdin="".join(patterns).encode(),

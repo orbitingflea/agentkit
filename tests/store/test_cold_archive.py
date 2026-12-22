@@ -259,11 +259,21 @@ def test_bad_cold_read_is_an_error_not_wrong_content(
     assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_damaged_pack_blocks_eviction(tmp_path: Path, repo: _Repo) -> None:
+@pytest.mark.parametrize("cached", [False, True], ids=["content", "metadata"])
+def test_damaged_pack_blocks_eviction(
+    tmp_path: Path, repo: _Repo, cached: bool
+) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     sha = _put_bytes(store, "9" * 32, os.urandom(4096))
     store.sync_cold()
-    packs = [p for p in (repo.path / "data").rglob("*") if p.is_file()]
+    # Restic caches only the packs with directory metadata.
+    cache = {p.name for p in (tmp_path / "restic-cache").rglob("data/*/*")}
+    packs = [
+        p
+        for p in (repo.path / "data").rglob("*")
+        if p.is_file() and (p.name in cache) == cached
+    ]
+    assert packs
     for pack in packs:
         pack.chmod(0o600)
         pack.write_bytes(bytes(pack.stat().st_size))
@@ -271,6 +281,25 @@ def test_damaged_pack_blocks_eviction(tmp_path: Path, repo: _Repo) -> None:
     with pytest.raises(StoreError, match="restic restore failed"):
         store.sync_cold(max_cache_bytes=0)
     assert store.blob_path(sha).exists()
+
+
+def test_blob_missing_from_a_partial_snapshot_is_archived_again(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "7" * 32, b"unreadable once")
+    store.blob_path(sha).chmod(0)
+    with pytest.raises(StoreError, match="exit code 3"):
+        store.sync_cold()
+    assert len(repo.snapshot_ids()) == 1
+    assert repo.archive.list_blobs() == {}
+
+    store.blob_path(sha).chmod(0o600)
+    assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 15)
+    opened = store.open_artifact("7" * 32)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"unreadable once"
 
 
 def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:

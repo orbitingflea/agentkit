@@ -47,7 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cold-repo",
         nargs=2,
         metavar=("REPOSITORY", "PASSWORD_FILE"),
-        help="Read evicted blobs from this restic repository.",
+        help="Read evicted blobs from this restic URL or absolute path.",
     )
 
     sync_cmd = sub.add_parser(
@@ -60,7 +60,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs=2,
         metavar=("REPOSITORY", "PASSWORD_FILE"),
         required=True,
-        help="Back up to this initialized restic repository.",
+        help="Back up to this initialized restic URL or absolute path.",
     )
     sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
     sync_cmd.add_argument("--json", action="store_true", dest="as_json")

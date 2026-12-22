@@ -239,16 +239,18 @@ class LocalStore:
         """Resolve alias and open the matching blob handle, fetching from cold storage if needed."""
         return self._open_resolved(lambda: self.get_artifact_by_alias(alias))
 
-    def _restore_verified(self, blobs: Collection[str], target: Path) -> None:
+    def _restore_verified(
+        self, blobs: Collection[str], target: Path, *, use_cache: bool
+    ) -> None:
         assert self.cold_archive is not None
-        self.cold_archive.restore(blobs, target)
+        self.cold_archive.restore(blobs, target, use_cache=use_cache)
         for sha256 in blobs:
             if _sha256_file(target / blob_relpath(sha256)) != sha256:
                 raise StoreError(f"cold blob integrity mismatch for {sha256}")
 
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
         with tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp:
-            self._restore_verified([sha256], Path(tmp))
+            self._restore_verified([sha256], Path(tmp), use_cache=True)
             restored = Path(tmp) / blob_relpath(sha256)
             restored.touch()
             dest = self.blob_path(sha256)
@@ -307,32 +309,33 @@ class LocalStore:
 
     def _evict_hot_cache(
         self,
-        archived: Collection[str],
         max_cache_bytes: int | None,
         readback_dir: Path,
     ) -> tuple[int, int]:
+        assert self.cold_archive is not None
         if max_cache_bytes is None:
             return 0, 0
         total_bytes = 0
-        candidates: list[tuple[int, str, int]] = []
+        blobs: list[tuple[int, str, int]] = []
         for path in self.blobs_dir.glob("*/*"):
             try:
                 stat = path.stat()
             except FileNotFoundError:
                 continue
             total_bytes += stat.st_size
-            if path.name in archived:
-                candidates.append((stat.st_mtime_ns, path.name, stat.st_size))
+            blobs.append((stat.st_mtime_ns, path.name, stat.st_size))
         if total_bytes <= max_cache_bytes:
             return 0, 0
+        archived = self.cold_archive.list_blobs()
         excess = total_bytes - max_cache_bytes * 7 // 8
         batch: dict[str, int] = {}
-        for _mtime_ns, sha256, size in sorted(candidates):
+        for _mtime_ns, sha256, size in sorted(blobs):
             if excess <= 0:
                 break
-            batch[sha256] = size
-            excess -= size
-        self._restore_verified(batch, readback_dir)
+            if sha256 in archived:
+                batch[sha256] = size
+                excess -= size
+        self._restore_verified(batch, readback_dir, use_cache=False)
         for sha256 in batch:
             self.blob_path(sha256).unlink(missing_ok=True)
         return len(batch), sum(batch.values())
@@ -351,9 +354,7 @@ class LocalStore:
             )
             self.cold_archive.backup(root)
             evicted_blobs, evicted_bytes = self._evict_hot_cache(
-                self.cold_archive.list_blobs(),
-                max_cache_bytes,
-                sync_dir / "readback",
+                max_cache_bytes, sync_dir / "readback"
             )
         return SyncResult(
             uploaded_blobs=uploaded,
