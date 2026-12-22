@@ -46,11 +46,11 @@ def move_item_to_page(
     synced_root = layout.synced if pool is Pool.LOCAL else None
     routing = load_routing(layout.synced, layout.local, state_dir=state_dir)
     if any(
-        rec.status == "open" and item_id in (rec.id_a, rec.id_b)
+        item_id in (rec.id_a, rec.id_b, *rec.resolved_partner_ids)
         for rec in routing.conflicts
     ):
         raise ValidationError(
-            f"{item_id} is in an open conflict; move it after the Compactor resolves it"
+            f"{item_id} is in an unresolved conflict; move it after the Compactor resolves it"
         )
     snap = load_pool_snapshot(
         pool_root, pool, synced_root=synced_root, state_dir=state_dir
