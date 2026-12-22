@@ -204,6 +204,7 @@ class FileSessionTarget:
             modified_at=modified_ns / 1e9,
             has_pending=answer["has_pending"],
             has_more=answer["has_more"],
+            omitted=answer["omitted"],
             work_tokens=answer["work"],
             quiet_stamp=tuple(answer["stamp"]) if answer["is_quiet"] else (),
         )

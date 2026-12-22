@@ -176,7 +176,7 @@ def test_read_session_view_t3_forwarding_and_base_dir_precedence(
                     "callId": "call-1",
                     "isError": None,
                     "status": "completed",
-                    "output": None,
+                    "output": "done",
                 },
             ],
             "error": None,
@@ -207,6 +207,7 @@ def test_read_session_view_t3_forwarding_and_base_dir_precedence(
     assert v1.events[0].line is None and v1.events[0].item_id == "it-1"
     assert v1.events[1].tool_name == "delegate_task"
     assert v1.events[1].proxy_name == "call_mcp_tool"
+    assert v1.events[1].output is None
 
     monkeypatch.setenv("T3CODE_BASE_DIR", "/env/t3-base")
     agentkit.agent.read_session_view(thread_id="thr-1", view="messages", limit=5)

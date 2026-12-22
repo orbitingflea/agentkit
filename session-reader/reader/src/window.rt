@@ -1,0 +1,84 @@
+use crate::fault::Fault;
+use bookmark::{Entry, Reading, settle};
+use events::Event;
+use std::collections::VecDeque;
+
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+struct Row {
+    position: u64,
+    events: Vec<Event>,
+    size: u64,
+}
+
+/// What was read of a session, with the latest entries that fit the limits.
+pub struct Window {
+    first: u64,
+    bookmark: Option<u64>,
+    limit: u64,
+    max_items: usize,
+    entries: Vec<Entry>,
+    rows: VecDeque<Row>,
+    work: u64,
+    count: usize,
+    size: u64,
+}
+
+impl Window {
+    /// Starts to read at `first`; `bookmark` is the old one if it still fits the session.
+    pub fn new(first: u64, bookmark: Option<u64>, limit: u64, max_items: usize) -> Window {
+        Window {
+            first,
+            bookmark,
+            limit,
+            max_items,
+            entries: Vec::new(),
+            rows: VecDeque::new(),
+            work: 0,
+            count: 0,
+            size: 0,
+        }
+    }
+
+    /// Adds the entry at this position; gives `false` when the reading must stop before it.
+    pub fn push(
+        &mut self,
+        position: u64,
+        finalized: bool,
+        work: u64,
+        is_silent: bool,
+        events: Vec<Event>,
+        size: u64,
+    ) -> bool {
+        let from = self.entries.last().map_or(self.first, |entry| entry.position + 1);
+        let is_new = position >= self.bookmark.unwrap_or(self.first);
+        self.entries.push(Entry { from, position, finalized, is_silent, work });
+        if is_new && (!finalized || self.work >= self.limit) {
+            return false;
+        }
+        if is_new {
+            self.work = self.work.saturating_add(work);
+        }
+        if !events.is_empty() {
+            self.count += events.len();
+            self.size += size;
+            self.rows.push_back(Row { position, events, size });
+        }
+        while self.rows.len() > 1 && (self.count > self.max_items || self.size > MAX_BYTES) {
+            if let Some(row) = self.rows.pop_front() {
+                self.count -= row.events.len();
+                self.size -= row.size;
+            }
+        }
+        true
+    }
+
+    /// Gives the new bookmark and the events for the caller; `is_end` tells that the session has nothing after the last entry.
+    pub fn close(self, is_end: bool) -> Result<(Reading, Vec<Event>), Fault> {
+        let delivered: Vec<u64> = self.rows.iter().map(|row| row.position).collect();
+        let reading =
+            settle(self.first, self.bookmark, self.limit, &self.entries, is_end, &delivered)
+                .ok_or(Fault::View("the session has entries out of order".to_string()))?;
+        Ok((reading, self.rows.into_iter().flat_map(|row| row.events).collect()))
+    }
+}

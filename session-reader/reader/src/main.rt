@@ -15,6 +15,7 @@ mod tail;
 mod text;
 mod thread;
 mod transcript;
+mod window;
 
 use fault::Fault;
 use json::{Value, object};

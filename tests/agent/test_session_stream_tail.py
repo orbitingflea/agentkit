@@ -136,11 +136,13 @@ def test_file_read_tail_oversized_line_rolling_cap_and_validation(
     assert peak < 4 * 1024 * 1024
     assert t1.work_tokens >= DEFAULT_MAX_LINE_BYTES // 4
     assert [ev.text for ev in t1.events] == ["m4", "m5", "after-big"]
+    assert t1.omitted == 5
 
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(_jsonl([{"role": "user", "content": "next"}]))
     t2 = tgt.read_tail(cursor=t1.end_cursor)
     assert t2.continued is True and [ev.text for ev in t2.events] == ["next"]
+    assert t2.omitted == 0
 
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(oversized)
@@ -213,6 +215,30 @@ def test_file_read_tail_resumes_agy_call_id_and_rejects_mid_read_rewrite_quiet(
     is_read.set()
     writer.join()
     assert raced.quiet_stamp == () and not race_tgt.is_quiet(raced.quiet_stamp)
+    assert raced.has_more is True
+    settled = race_tgt.read_tail()
+    assert settled.has_more is False and race_tgt.is_quiet(settled.quiet_stamp)
+
+
+def test_file_read_tail_keeps_whole_lines_within_the_byte_limit(tmp_path: Path) -> None:
+    path = tmp_path / "wide.jsonl"
+    small = [{"type": "text", "text": f"s{i}"} for i in range(50)]
+    rows = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [*small, {"type": "text", "text": f"{i}" + "x" * 400_000}]
+            },
+        }
+        for i in range(8)
+    ]
+    path.write_text(_jsonl(rows), encoding="utf-8")
+    tail = FileSessionTarget.from_input(path).read_tail()
+    assert sum(len(ev.text) for ev in tail.events) < 2 * 1024 * 1024
+    lines = sorted({ev.line for ev in tail.events if ev.line is not None})
+    assert lines == list(range(8 - len(lines) + 1, 9))
+    assert tail.omitted == 8 - len(lines) > 0
+    assert len({sum(ev.line == n for ev in tail.events) for n in lines}) == 1
 
 
 def test_t3_read_tail_pagination_pending_work_limit_and_errors(
@@ -257,6 +283,7 @@ def test_t3_read_tail_pagination_pending_work_limit_and_errors(
     assert [ev.text for ev in t3.events] == ["a3"]
 
     full_tail = tgt.read_tail(max_items=2)
+    assert (t1.omitted, t2.omitted, full_tail.omitted) == (0, 0, 2)
     assert [ev.text for ev in full_tail.events] == [items_state[2]["text"], "a3"]
     assert full_tail.end_cursor == T3SessionCursor(position=3)
 

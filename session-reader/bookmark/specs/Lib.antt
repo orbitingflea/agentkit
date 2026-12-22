@@ -1,0 +1,49 @@
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.bookmark.types use Entry, Reading
+from native.List use get_elem?
+
+-- What a session has at each position: whether the entry there is finished, and whether it has nothing to show.
+abbrev pub Session : Type 0
+Session = ℕ → Option (Bool × Bool)
+
+-- Outside assumption on T3 and on files: each answer is true. The session has the entry at its position and nothing
+-- between it and the place where the source began to look. After an answer that says that it was the last one, the
+-- session has nothing more. A finished entry keeps its position.
+abbrev pub Received : Session → ℕ → List Entry → Bool → Type 0
+Received session first [] is_end = is_end ≡ true → (p : ℕ) → first ≤ p → session p ≡ None
+Received session first (entry ∷ rest) is_end =
+  ((p : ℕ) → entry.from ≤ p → p < entry.position → session p ≡ None)
+    × (session entry.position ≡ Some (entry.finalized, entry.is_silent))
+    × Received session (suc entry.position) rest is_end
+
+-- With no bookmark that fits, the reading answers for the session from the place where it began.
+abbrev pub begin : ℕ → Option ℕ → ℕ
+begin first None = first
+begin first (Some bookmark) = bookmark
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In p list = (i : ℕ) × (get_elem? list i ≡ Some p)
+
+-- Each entry between two bookmarks is finished, and the caller gets it or hears that it is missing.
+abbrev pub Accounted : Session → ℕ → ℕ → List ℕ → List ℕ → Type 0
+Accounted session start next delivered omitted =
+  (p : ℕ) (finalized is_silent : Bool)
+    → start ≤ p
+    → p < next
+    → session p ≡ Some (finalized, is_silent)
+    → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered ⊎ In p omitted))
+
+-- The first entry after the bookmark is not finished.
+abbrev pub Blocked : Session → ℕ → Type 0
+Blocked session next =
+  (p : ℕ) × (is_silent : Bool) × (next ≤ p) × (session p ≡ Some (false, is_silent))
+    × ((q : ℕ) → next ≤ q → q < p → session q ≡ None)
+
+abbrev pub Sound : Session → ℕ → List ℕ → Reading → Type 0
+Sound session start delivered reading =
+  (start ≤ reading.next)
+    × Accounted session start reading.next delivered reading.omitted
+    × ((p : ℕ) → In p delivered → p < reading.next)
+    × (reading.has_pending ≡ true → Blocked session reading.next)
+    × (reading.has_pending ≡ false → reading.has_more ≡ false → (p : ℕ) → reading.next ≤ p → session p ≡ None)

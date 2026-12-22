@@ -1,0 +1,60 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from RattleGenerated.Prelude use [], false, inl, inr, length, ◌<◌, ◌∷◌, ◌≡◌
+from Rattle.bookmark.crate.needs use settle-loop-entry-preserved-goal, settle-returns-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.bookmark.crate.proofs.Steps use Step, right-step, rows-step
+from Rattle.bookmark.specs use Blocked, Received, Sound, begin
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from std.Path use subst, sym, ◌∙◌
+
+pub settle-loop-entry-preserved {𝓁} : settle-loop-entry-preserved-goal {𝓁}
+settle-loop-entry-preserved known =
+  let args = known.args in
+  let was = known.loop-entry in
+  let now = known.after-if-is_full in
+  let entry = known.in-Some.field-0.now in
+  let step
+    : Step known.unwrap_or-start.result was.next now.next was.row now.row entry args.delivered.now was.omitted now.omitted now.is_full was.is_full
+        now.has_pending was.has_pending = grind in
+  let (low, near, reached, rows, holds) = was.invariant in
+  let from-seen = known.if-from-seen.is in
+  let order = known.if-position-seen.is in
+  let left : was.entry-iterator ≡ entry ∷ known.borrow-next.new = grind in
+  (grind, grind, grind
+    , rows-step known.unwrap_or-start.result was.seen was.next now.next was.row now.row entry args.delivered.now was.omitted now.omitted now.is_full
+        was.is_full now.has_pending was.has_pending step low near order rows
+    , λ session received.
+        let (rest, told, stuck) = holds session received in
+        let rest = subst (λ list. Received session was.seen list args.is_end) left rest in
+        let (told, stuck) = right-step session known.unwrap_or-start.result was.seen was.next now.next was.row now.row entry known.borrow-next.new args.is_end
+              args.delivered.now was.omitted now.omitted now.is_full was.is_full now.has_pending was.has_pending step from-seen order
+              near reached rest (told, stuck) in
+        (grind only (rest, known.seen.is), told, stuck))
+
+pub settle-returns {𝓁} : settle-returns-goal {𝓁}
+settle-returns known = λ reading is session received.
+  let args = known.args in
+  let was = known.loop-entry in
+  let (low, _, reached, rows, holds) = was.invariant in
+  let (rest, told, stuck) = holds session received in
+  let left : was.entry-iterator ≡ [] = grind in
+  let rest = subst (λ list. Received session was.seen list args.is_end) left rest in
+  let next : reading.next ≡ was.next = grind only is in
+  let omitted : reading.omitted ≡ was.omitted = grind only is in
+  let pending : reading.has_pending ≡ was.has_pending = grind only is in
+  let begins : begin args.first args.bookmark ≡ known.unwrap_or-start.result = grind in
+  subst (λ start. Sound session start args.delivered.now reading) (sym begins)
+  (grind only (low, next)
+    , λ p finalized is_silent from-start below at. grind only (told p finalized is_silent from-start (omega only (below, next)) at, omitted)
+    , λ p (i, at).
+        let inside : i < was.row = grind only (at_bound args.delivered.now i at, known.if-row-len-2.is, known.len-2.ensures.value) in
+        omega only (rows i p inside at, next)
+    , λ blocked. subst (λ n. Blocked session n) (sym next) (stuck (sym pending ∙ blocked))
+    , λ clear done p after.
+        let free : was.is_full ≡ false = grind in
+        let still : was.has_pending ≡ false = sym pending ∙ clear in
+        rest grind p (omega only (reached free still, next, after)))

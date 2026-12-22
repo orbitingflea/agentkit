@@ -7,10 +7,10 @@ rattle_binary(
     o3 = True,
     deps = [
         "//archive",
+        "//bookmark",
         "//events",
         "//json",
         "//pages",
-        "//progress",
         "//views",
         "@rattle//library/std",
         "@rattle_sha256//:sha256",

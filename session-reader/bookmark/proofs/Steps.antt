@@ -1,0 +1,174 @@
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], false, inl, inr, length, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.bookmark.specs use Accounted, Blocked, In, Received, Session
+from Rattle.bookmark.types use Entry
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
+from native.Decide use dec_lt
+from native.List use get_elem?
+from std.Path use subst, sym, ◌∙◌
+
+pub in-front : (p : ℕ) (front back : List ℕ) → In p front → In p (front ++ back)
+in-front p front back (i, at) = (i, at_front front back i (at_bound front i at) ∙ at)
+
+pub in-end : (p : ℕ) (front : List ℕ) → In p (front ++ [ p ])
+in-end p front = (length front, at_end front p)
+
+-- How the entry is told to the caller.
+abbrev pub Told : Entry → List ℕ → List ℕ → List ℕ → Type 0
+Told entry delivered omitted after =
+  (In entry.position delivered × (after ≡ omitted))
+    ⊎ (((entry.is_silent ≡ true) × (after ≡ omitted)) ⊎ (after ≡ omitted ++ [ entry.position ]))
+
+pub accounted-take
+  : (session : Session) (start seen next : ℕ) (entry : Entry) (rest : List Entry) (is_end : Bool)
+    (delivered omitted after : List ℕ)
+    → Received session seen (entry ∷ rest) is_end
+    → Accounted session start next delivered omitted
+    → entry.from ≤ next
+    → entry.finalized ≡ true
+    → Told entry delivered omitted after
+    → Accounted session start (suc entry.position) delivered after
+accounted-take session start seen next entry rest is_end delivered omitted after (gap, here, _) before near done told
+    p finalized is_silent from-start below at =
+  elim (dec_lt p next) [
+    | yes old ↦ keep told (before p finalized is_silent from-start old at)
+    | no new ↦
+      elim (dec_lt p entry.position) [
+        | yes early ↦ absurd (grind only (gap p (omega only (near, new)) early, at))
+        | no late ↦
+          let same : p ≡ entry.position = omega only (below, late) in
+          last same told
+      ]
+  ]
+  where
+    keep
+      : Told entry delivered omitted after
+        → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered ⊎ In p omitted))
+        → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered ⊎ In p after))
+    keep _ (f, inl s) = (f, inl s)
+    keep _ (f, inr (inl d)) = (f, inr (inl d))
+    keep (inl (_, is)) (f, inr (inr (i, o))) = (f, inr (inr (i, grind only (is, o))))
+    keep (inr (inl (_, is))) (f, inr (inr (i, o))) = (f, inr (inr (i, grind only (is, o))))
+    keep (inr (inr is)) (f, inr (inr o)) =
+      let (i, there) = in-front p omitted [ entry.position ] o in
+      (f, inr (inr (i, grind only (is, there))))
+    last
+      : p ≡ entry.position
+        → Told entry delivered omitted after
+        → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered ⊎ In p after))
+    last same (inl ((i, d), _)) = (grind only (same, at, here, done), inr (inl (i, grind only (d, same))))
+    last same (inr (inl (s, _))) = (grind only (same, at, here, done), inl (grind only (same, at, here, s)))
+    last same (inr (inr is)) =
+      let (i, there) = in-end entry.position omitted in
+      (grind only (same, at, here, done), inr (inr (i, grind only (is, there, same))))
+
+pub blocked
+  : (session : Session) (seen next : ℕ) (entry : Entry) (rest : List Entry) (is_end : Bool)
+    → Received session seen (entry ∷ rest) is_end
+    → entry.from ≤ next
+    → next ≤ entry.position
+    → entry.finalized ≡ false
+    → Blocked session next
+blocked session seen next entry rest is_end (gap, here, _) near below unfinished =
+  (entry.position, entry.is_silent, below, grind only (here, unfinished), λ q from until. gap q (omega only (near, from)) until)
+
+-- What one entry does to the reading.
+abbrev pub Step
+  : (start next now row after-row : ℕ) (entry : Entry) (delivered omitted after : List ℕ)
+    (is_full was_full has_pending was_pending : Bool) → Type 0
+Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending =
+  ((now ≡ next) × (after-row ≡ row) × (after ≡ omitted) × (has_pending ≡ was_pending)
+      × ((is_full ≡ true) ⊎ (has_pending ≡ true)))
+    ⊎ (((now ≡ next) × (after-row ≡ row) × (after ≡ omitted) × (was_full ≡ false) × (was_pending ≡ false)
+          × (has_pending ≡ true) × (start ≤ entry.position) × (entry.finalized ≡ false))
+      ⊎ (((was_full ≡ false) × (was_pending ≡ false) × (has_pending ≡ false) × (now ≡ next) × (after ≡ omitted)
+            × (entry.position < start)
+            × ((after-row ≡ row) ⊎ ((after-row ≡ suc row) × (get_elem? delivered row ≡ Some entry.position))))
+        ⊎ ((was_full ≡ false) × (was_pending ≡ false) × (has_pending ≡ false) × (now ≡ suc entry.position)
+            × (start ≤ entry.position) × (entry.finalized ≡ true)
+            × (((after-row ≡ suc row) × (get_elem? delivered row ≡ Some entry.position) × (after ≡ omitted))
+              ⊎ ((after-row ≡ row)
+                × (((entry.is_silent ≡ true) × (after ≡ omitted)) ⊎ (after ≡ omitted ++ [ entry.position ])))))))
+
+-- What holds of a reading for one session, before and after each entry.
+abbrev pub Right : Session → ℕ → ℕ → List ℕ → List ℕ → Bool → Type 0
+Right session start next delivered omitted has_pending =
+  Accounted session start next delivered omitted × (has_pending ≡ true → Blocked session next)
+
+pub right-step
+  : (session : Session) (start seen next now row after-row : ℕ) (entry : Entry) (rest : List Entry) (is_end : Bool)
+    (delivered omitted after : List ℕ) (is_full was_full has_pending was_pending : Bool)
+    → Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending
+    → entry.from ≡ seen
+    → seen ≤ entry.position
+    → ((next ≡ start) ⊎ (next ≤ seen))
+    → (was_full ≡ false → was_pending ≡ false → seen ≤ next)
+    → Received session seen (entry ∷ rest) is_end
+    → Right session start next delivered omitted was_pending
+    → Right session start now delivered after has_pending
+right-step session start seen next now row after-row entry rest is_end delivered omitted after is_full was_full has_pending
+    was_pending step from-seen order near reached received (told, stuck) = go step
+  where
+    move : now ≡ next → after ≡ omitted → Accounted session start now delivered after
+    move same kept =
+      subst (λ n. Accounted session start n delivered after) (sym same)
+        (subst (λ list. Accounted session start next delivered list) (sym kept) told)
+    tell
+      : ((after-row ≡ suc row) × (get_elem? delivered row ≡ Some entry.position) × (after ≡ omitted))
+          ⊎ ((after-row ≡ row)
+            × (((entry.is_silent ≡ true) × (after ≡ omitted)) ⊎ (after ≡ omitted ++ [ entry.position ])))
+        → Told entry delivered omitted after
+    tell (inl (_, at, kept)) = inl ((row, at), kept)
+    tell (inr (_, inl silent)) = inr (inl silent)
+    tell (inr (_, inr more)) = inr (inr more)
+    go
+      : Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending
+        → Right session start now delivered after has_pending
+    go (inl (same, _, kept, pending, _)) =
+      (move same kept, λ is. subst (Blocked session) (sym same) (stuck (sym pending ∙ is)))
+    go (inr (inl (same, _, kept, free, clear, _, new, unfinished))) =
+      (move same kept, λ _. subst (Blocked session) (sym same)
+        (blocked session seen next entry rest is_end received (omega only (from-seen, reached free clear)) (omega only (near, new, order))
+          unfinished))
+    go (inr (inr (inl (_, _, clear, same, kept, _, _)))) = (move same kept, λ is. absurd (grind only (clear, is)))
+    go (inr (inr (inr (free, still, clear, same, new, done, how)))) =
+      (subst (λ n. Accounted session start n delivered after) (sym same)
+        (accounted-take session start seen next entry rest is_end delivered omitted after received told
+          (omega only (from-seen, reached free still)) done (tell how)), λ is. absurd (grind only (clear, is)))
+
+pub rows-step
+  : (start seen next now row after-row : ℕ) (entry : Entry) (delivered omitted after : List ℕ)
+    (is_full was_full has_pending was_pending : Bool)
+    → Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending
+    → start ≤ next
+    → ((next ≡ start) ⊎ (next ≤ seen))
+    → seen ≤ entry.position
+    → ((i p : ℕ) → i < row → get_elem? delivered i ≡ Some p → p < next)
+    → (i p : ℕ) → i < after-row → get_elem? delivered i ≡ Some p → p < now
+rows-step start seen next now row after-row entry delivered omitted after is_full was_full has_pending was_pending step low near
+    order before i p below at = go step
+  where
+    last : get_elem? delivered row ≡ Some entry.position → ¬ (i < row) → after-row ≡ suc row → p ≡ entry.position
+    last there above grown =
+      let same : i ≡ row = omega only (below, above, grown) in
+      grind only (same, there, at)
+    old : i < row → next ≤ now → p < now
+    old earlier up = omega only (before i p earlier at, up)
+    go
+      : Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending → p < now
+    go (inl (same, rows, _, _, _)) = old (omega only (below, rows)) (omega only same)
+    go (inr (inl (same, rows, _, _, _, _, _, _))) = old (omega only (below, rows)) (omega only same)
+    go (inr (inr (inl (_, _, _, same, _, _, inl rows)))) = old (omega only (below, rows)) (omega only same)
+    go (inr (inr (inl (_, _, _, same, _, early, inr (grown, there))))) =
+      elim (dec_lt i row) [
+        | yes earlier ↦ old earlier (omega only same)
+        | no above ↦ omega only (last there above grown, early, low, same)
+      ]
+    go (inr (inr (inr (_, _, _, same, new, _, inl (grown, there, _))))) =
+      elim (dec_lt i row) [
+        | yes earlier ↦ old earlier (omega only (same, near, order, new))
+        | no above ↦ omega only (last there above grown, same)
+      ]
+    go (inr (inr (inr (_, _, _, same, new, _, inr (rows, _))))) =
+      old (omega only (below, rows)) (omega only (same, near, order, new))

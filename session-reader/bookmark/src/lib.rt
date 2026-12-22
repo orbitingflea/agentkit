@@ -1,0 +1,80 @@
+//! How far a reading of a session may move its bookmark, and what it may say about the entries before it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// One entry of a session: a T3 item, or a line of a file at the offset of its last byte. `from` is where the source began to look for it.
+#[derive(Copy, Clone)]
+pub struct Entry {
+    pub from: u64,
+    pub position: u64,
+    pub finalized: bool,
+    pub is_silent: bool,
+    pub work: u64,
+}
+
+/// The new bookmark, and the entries before it that the caller does not get.
+#[derive(Drop)]
+pub struct Reading {
+    pub next: u64,
+    pub work: u64,
+    pub omitted: Vec<u64>,
+    pub has_pending: bool,
+    pub has_more: bool,
+}
+
+/// Judges what was read from `first` on. `bookmark` is the old one if it still fits the session, and `delivered` has the positions of the entries for the caller. It returns `None` when something is missing between two entries, or when `delivered` does not fit them.
+pub fn settle(
+    first: u64,
+    bookmark: Option<u64>,
+    limit: u64,
+    entries: &[Entry],
+    is_end: bool,
+    delivered: &[u64],
+) -> Option<Reading>
+    ensures {
+        (reading : types.Reading) → result ≡ Some reading → (session : specs.Session)
+            → specs.Received session first entries.now is_end
+            → specs.Sound session (specs.begin first bookmark) delivered.now reading
+    }
+{
+    let start = bookmark.unwrap_or(first);
+    let mut seen = first;
+    let mut next = start;
+    let mut work = 0u64;
+    let mut omitted = Vec::new();
+    let mut is_full = false;
+    let mut has_pending = false;
+    let mut row = 0;
+    if first > start {
+        return None;
+    }
+    for &entry in entries {
+        if entry.from != seen || entry.position < seen || entry.position == u64::MAX {
+            return None;
+        }
+        seen = entry.position + 1;
+        let is_new = entry.position >= start;
+        if is_full || has_pending {
+        } else if is_new && work >= limit {
+            is_full = true;
+        } else if is_new && !entry.finalized {
+            has_pending = true;
+        } else {
+            if is_new {
+                next = seen;
+                work = work.saturating_add(entry.work);
+            }
+            if row < delivered.len() && delivered[row] == entry.position {
+                row += 1;
+            } else if is_new && !entry.is_silent {
+                omitted.push(entry.position);
+            }
+        }
+    }
+    if row != delivered.len() {
+        return None;
+    }
+    let has_more = is_full || (!has_pending && !is_end);
+    Some(Reading { next, work, omitted, has_pending, has_more })
+}
