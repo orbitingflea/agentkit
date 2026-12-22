@@ -358,7 +358,7 @@ def _run_single_stateless(
 def run_stateless(b: Batch) -> bool:
     cur = b.cursor(b.transcript.read_from) if b.transcript else None
     loaded = b.plugins
-    if len(b.bound) == 1 and len(loaded) == 1:
+    if len(b.bound) == 1 and len(loaded) == 1 and not b.handled_plugins:
         req_fn = getattr(loaded[0][2], "requests", None)
         if callable(req_fn):
             return _run_batch_requests(b, cur, loaded[0], req_fn)

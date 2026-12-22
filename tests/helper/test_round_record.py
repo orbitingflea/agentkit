@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from agentkit import agent
-from agentkit.helper import Plugin, _batch, _cli, _config
+from agentkit.helper import BatchRequest, Plugin, _batch, _cli, _config
 
 
 def test_plugin_that_finished_without_the_transcript_runs_again_with_it(
@@ -59,7 +59,9 @@ def test_plugin_that_finished_without_the_transcript_runs_again_with_it(
     assert saw_transcript == [True, False, True]
 
 
+@pytest.mark.parametrize("is_batch", [False, True])
 def test_finished_plugin_does_not_run_again_after_the_reader_failed(
+    is_batch: bool,
     tree: Any,
     fake_agent: Any,
     clock: Any,
@@ -67,8 +69,18 @@ def test_finished_plugin_does_not_run_again_after_the_reader_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock.set(1_000_000.0)
-    mod = plugin.register(Plugin(lambda _c: "PRE", lambda _c: "go", lambda _c, _r: ()))
-    conf = tree.conf({"p": mod}, workspace="transcript")
+    replies: list[Any] = []
+
+    def _handle(_c: Any, r: Any) -> tuple[()]:
+        replies.append(r)
+        return ()
+
+    item = Plugin(lambda _c: "PRE", lambda _c: "go", _handle)
+    if is_batch:
+        requests = [BatchRequest("only", None, "go")]
+        item = item._replace(prompt=lambda _c: None, requests=lambda _c: requests)
+    conf = tree.conf({"p": plugin.register(item)}, workspace="transcript")
+    conf["helper"]["light"]["stateless"] = is_batch
     tx = tree.write_transcript("reader.jsonl", ["L1"])
     root = tree.root_for("s-reader", "light")
     tree.enqueue(
@@ -88,4 +100,4 @@ def test_finished_plugin_does_not_run_again_after_the_reader_failed(
 
     clock.advance(_config.RETRY_S + 1.0)
     assert _cli.batch(root, conf) is True
-    assert len(fake_agent.session_turns) == 1
+    assert len(replies) == 1
