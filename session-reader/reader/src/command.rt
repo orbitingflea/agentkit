@@ -1,5 +1,6 @@
 use std::ffi::c_int;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -32,21 +33,26 @@ fn shell(text: &str) -> Option<i32> {
     }
     line[16383] = 0;
     let status = system(&line);
-    if status & 0x7f == 0 { Some((status >> 8) & 0xff) } else { None }
+    let signal = status & 0x7f;
+    Some(if signal == 0 { (status >> 8) & 0xff } else { 128 + signal })
 }
 
 fn quote(word: &str) -> String {
     format!("'{}'", word.replace("'", "'\\''"))
 }
 
-fn read_text(path: &str) -> String {
-    match fs::read(path) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) => String::new(),
-    }
+fn create(path: &str) -> Result<File, Failure> {
+    let file = File::options().read(true).write(true).create_new(true).open(path);
+    file.map_err(|error| Failure::NotStarted(error.to_string()))
 }
 
-/// Runs a program with no input and stops it, with its children, when the time is over.
+fn read_text(mut file: File) -> String {
+    let mut bytes = Vec::new();
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Runs a program with no input and kills it, with its children, when the time is over.
 pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
     let dir = format!("{}/agentkit-{}-{nanos}", std::env::temp_dir().display(), std::process::id());
@@ -55,18 +61,19 @@ pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
         .create(&dir)
         .map_err(|error| Failure::NotStarted(error.to_string()))?;
     let (out, err) = (format!("{dir}/out"), format!("{dir}/err"));
+    let (stdout, stderr) = (create(&out)?, create(&err)?);
     let quoted: Vec<String> = words.iter().map(|word| quote(word)).collect();
     let code = shell(&format!(
-        "exec /usr/bin/timeout -k 2 {:.3} {} </dev/null >{} 2>{}",
-        time.as_secs_f64().max(0.001),
-        quoted.join(" "),
+        "exec </dev/null >{} 2>{}; rm -r {}; exec /usr/bin/timeout -s KILL {:.3} {}",
         quote(&out),
         quote(&err),
+        quote(&dir),
+        time.as_secs_f64().max(0.001),
+        quoted.join(" "),
     ));
-    let (stdout, stderr) = (read_text(&out), read_text(&err));
-    let _ = fs::remove_dir_all(&dir);
+    let (stdout, stderr) = (read_text(stdout), read_text(stderr));
     match code {
-        Some(124) => Err(Failure::TimedOut),
+        Some(137) => Err(Failure::TimedOut),
         Some(126 | 127) | None => Err(Failure::NotStarted(stderr)),
         Some(code) => Ok(Outcome { code, stdout, stderr }),
     }
