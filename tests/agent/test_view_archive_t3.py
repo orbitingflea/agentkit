@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 
@@ -43,7 +43,7 @@ def public_view(
         }
         return ProcOutcome(0, encode(response).encode(), b"", False, False)
 
-    monkeypatch.setattr(_view, "run_process", show)
+    serve_t3(monkeypatch, show)
 
 
 def fixture(uid: str = THREAD, version: int = 1) -> dict[str, Any]:
@@ -214,7 +214,7 @@ def test_archive_only_and_native_precedence(
     live = ProcOutcome(
         0, b'{"items":[{"kind":"user","text":"live"}]}', b"", False, False
     )
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
+    serve_t3(monkeypatch, lambda *a, **kw: live)
     assert agentkit.agent.read_session_view(thread_id=THREAD).events[0].text == "live"
     for key, flags, expected in (
         (NATIVE, ["--archive-only"], "original"),

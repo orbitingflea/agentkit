@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import (
     extract_path_query,
@@ -82,7 +82,7 @@ def test_direct_dir_prefers_transcript_full_over_compact_without_provider_hint(
             memory_exceeded=False,
         )
 
-    monkeypatch.setattr(_view, "run_process", fake_run)
+    serve_t3(monkeypatch, fake_run)
     view = agentkit.agent.read_session_view(
         thread_id=UID, view="messages", archive_dir=arc
     )
@@ -105,7 +105,7 @@ def test_archive_fallback_error_preserves_original_error_detail(
             memory_exceeded=False,
         )
 
-    monkeypatch.setattr(_view, "run_process", fake_run)
+    serve_t3(monkeypatch, fake_run)
     with pytest.raises(agentkit.agent.SessionViewError) as exc_info:
         agentkit.agent.read_session_view(thread_id=UID, archive_dir=missing_arc)
     msg = str(exc_info.value)

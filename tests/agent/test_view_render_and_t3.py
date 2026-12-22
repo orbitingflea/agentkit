@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 
@@ -183,7 +183,7 @@ def test_read_session_view_t3_forwarding_and_base_dir_precedence(
         }
         return _outcome(0, json.dumps(payload))
 
-    monkeypatch.setattr(_view, "run_process", fake_run_process)
+    serve_t3(monkeypatch, fake_run_process)
     monkeypatch.delenv("T3CODE_BASE_DIR", raising=False)
     monkeypatch.setenv("T3CODE_HOME", "/env/t3-home")
 
@@ -255,9 +255,8 @@ def test_read_session_view_t3_fail_loud(
     def _mock(
         rc: int, stdout: str, stderr: str = "", *, timed_out: bool = False
     ) -> None:
-        monkeypatch.setattr(
-            _view,
-            "run_process",
+        serve_t3(
+            monkeypatch,
             lambda _cmd, **_kw: _outcome(rc, stdout, stderr, timed_out=timed_out),
         )
 
@@ -301,7 +300,7 @@ def test_read_session_view_t3_fail_loud(
     def _raise_missing(*_a: Any, **_kw: Any) -> Any:
         raise FileNotFoundError("t3")
 
-    monkeypatch.setattr(_view, "run_process", _raise_missing)
+    serve_t3(monkeypatch, _raise_missing)
     with pytest.raises(agentkit.agent.SessionViewError, match="could not start t3"):
         agentkit.agent.read_session_view(thread_id="thr-1")
 
@@ -463,9 +462,8 @@ def test_t3_tool_call_inline_errors_outputs_and_bare_compact(
             "items": items,
             "error": None,
         }
-        monkeypatch.setattr(
-            _view,
-            "run_process",
+        serve_t3(
+            monkeypatch,
             lambda _cmd, **_kw: _outcome(0, json.dumps(payload)),
         )
 

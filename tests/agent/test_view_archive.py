@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import (
@@ -547,9 +547,8 @@ def test_thread_id_and_cli_fallback_via_config_env_and_flags(
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(
-        _view,
-        "run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: _outcome(
             1, "", f"Thread {UID_AGY} is no longer available."
         ),
@@ -569,16 +568,12 @@ def test_thread_id_and_cli_fallback_via_config_env_and_flags(
     with pytest.raises(agentkit.agent.SessionViewError, match="t3 exited 1"):
         agentkit.agent.read_session_view(thread_id=UID_AGY, environment_id="env-remote")
 
-    monkeypatch.setattr(
-        _view, "run_process", lambda _cmd, **_kw: _outcome(0, "not-json")
-    )
+    serve_t3(monkeypatch, lambda _cmd, **_kw: _outcome(0, "not-json"))
     with pytest.raises(agentkit.agent.SessionViewError, match="invalid JSON"):
         agentkit.agent.read_session_view(thread_id=UID_AGY)
 
     os.unlink(tmp_path / ".agentkit" / "config.json")
-    monkeypatch.setattr(
-        _view, "run_process", lambda _cmd, **_kw: _outcome(1, "", "not found")
-    )
+    serve_t3(monkeypatch, lambda _cmd, **_kw: _outcome(1, "", "not found"))
     assert (
         main(
             [

@@ -78,6 +78,11 @@ class ManagedProcess:
                 return False
             return self._write_stdin_unlocked(data)
 
+    def read_line(self) -> bytes:
+        """Return the next line of a piped stdout, or no bytes at its end."""
+        stream = self._proc.stdout
+        return b"" if stream is None else stream.readline()
+
     def stop(
         self,
         *,
@@ -101,17 +106,20 @@ class ManagedProcess:
             if entered:
                 self._close_stdin_unlocked()
                 _stop_group(self._proc)
+                if self._proc.stdout is not None:
+                    self._proc.stdout.close()
 
 
 def spawn_process(
     argv: Sequence[str],
     *,
     env: Mapping[str, str],
+    pipe_stdout: bool = False,
 ) -> ManagedProcess:
     proc = subprocess.Popen(
         list(argv),
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if pipe_stdout else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=dict(env),
         start_new_session=True,
