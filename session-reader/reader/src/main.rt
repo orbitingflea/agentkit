@@ -10,6 +10,7 @@ mod http;
 mod reply;
 mod request;
 mod t3;
+mod tail;
 mod text;
 mod thread;
 mod transcript;
@@ -56,6 +57,7 @@ fn answer(request: &Request) -> Result<(), Fault> {
         Some("view") => transcript::view(request)?,
         Some("read") => transcript::read(request)?,
         Some("unread_work") => transcript::unread_work(request)?,
+        Some("tail") => tail::read(request)?,
         Some("filter") => convert::filter(request)?,
         Some("outputs") => convert::outputs(request)?,
         _ => return Err(Fault::View("the request has no known 'op'".to_string())),
