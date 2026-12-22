@@ -1,6 +1,6 @@
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
-use std::time::Instant;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
 
 pub struct Response {
     pub status: u32,
@@ -21,6 +21,22 @@ fn failure(error: std::io::Error) -> Failure {
     }
 }
 
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(ErrorKind::TimedOut.into()) } else { Ok(left) }
+}
+
+fn connect(host: &str, deadline: Instant) -> std::io::Result<TcpStream> {
+    let mut answer = Err(ErrorKind::NotFound.into());
+    for address in host.to_socket_addrs()? {
+        answer = TcpStream::connect_timeout(&address, time_left(deadline)?);
+        if answer.is_ok() {
+            break;
+        }
+    }
+    answer
+}
+
 /// Percent-encodes one query value, with `+` for a space.
 pub fn encode(value: &str) -> String {
     let mut out = String::new();
@@ -38,18 +54,17 @@ pub fn encode(value: &str) -> String {
 
 /// Sends one GET request to `host` and reads the answer. It does not follow redirects.
 pub fn get(host: &str, target: &str, token: &str, deadline: Instant) -> Result<Response, Failure> {
-    let mut stream = TcpStream::connect(host).map_err(failure)?;
+    let mut stream = connect(host, deadline).map_err(failure)?;
     let request = format!(
         "GET {target} HTTP/1.0\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n\r\n"
     );
+    let left = time_left(deadline).map_err(failure)?;
+    stream.set_write_timeout(Some(left)).map_err(failure)?;
     stream.write_all(request.as_bytes()).map_err(failure)?;
     let mut bytes = Vec::new();
     let mut part = vec![0u8; 65536];
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Failure::TimedOut);
-        }
+        let left = time_left(deadline).map_err(failure)?;
         stream.set_read_timeout(Some(left)).map_err(failure)?;
         let count = stream.read(&mut part).map_err(failure)?;
         if count == 0 {
