@@ -132,9 +132,6 @@ def prepare_partial(state: State, files: set[str]) -> None:
         state.get("handled_plugins") or state.get("partial_tries")
     ):
         clear_partial(state)
-    elif not files <= previous:
-        state.pop("handled_plugins", None)
-        state.pop("handled_tx", None)
 
 
 def _has_partial(state: State) -> bool:

@@ -53,8 +53,13 @@ def read_regular_text(path: Path) -> str:
         os.close(fd)
 
 
+def json_text(payload: Any) -> str:
+    """Return the JSON text that a state file holds for this value."""
+    return json.dumps(payload, default=methodcaller("to_dict"))
+
+
 def atomic_write_json(path: Path, payload: Any) -> None:
-    data = json.dumps(payload, default=methodcaller("to_dict")).encode("utf-8")
+    data = json_text(payload).encode("utf-8")
     fd = -1
     tmp: Path | None = None
     for _ in range(8):

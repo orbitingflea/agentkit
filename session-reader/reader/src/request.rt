@@ -35,6 +35,10 @@ impl Request {
         self.value.get(name) == Some(&Value::Bool(true))
     }
 
+    pub fn all(&self) -> &Value {
+        &self.value
+    }
+
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.value.get(name)
     }

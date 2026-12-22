@@ -73,14 +73,14 @@ def load_plugins(
     log: logging.Logger,
     max_input_tokens: int | None = None,
     state: State | None = None,
-) -> tuple[list[_LoadedItem], int, list[str]]:
-    bound_count = 0
+) -> tuple[list[_LoadedItem], list[str], list[str]]:
+    bound: list[str] = []
     loaded: list[_LoadedItem] = []
     failed: list[str] = []
     for name, row in conf.get("plugin", {}).items():
         if row.get("helper") != helper_name:
             continue
-        bound_count += 1
+        bound.append(name)
         try:
             plugin: Plugin = importlib.import_module(row["entry"]).PLUGIN
             pre_text = (
@@ -101,7 +101,7 @@ def load_plugins(
             if name not in handled:
                 failed.append(name)
             log.exception("plugin %s failed", name)
-    return loaded, bound_count, failed
+    return loaded, bound, failed
 
 
 def tools_and_preamble(items: list[_LoadedItem]) -> tuple[list[str], str]:

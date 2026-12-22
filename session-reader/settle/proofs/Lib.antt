@@ -99,6 +99,7 @@ settle-returns known =
         , (λ clears. (grind, grind only (clears, way.value-is)))
         , (λ _ ends. grind only (ends, way.value-is))
         , (λ no. grind only (no, way.value-is))
+        , (λ _. grind)
         , (λ _. grind))
     | inr way ↦
       let none : now.skipped ≡ [] = grind in
@@ -112,5 +113,9 @@ settle-returns known =
         , (λ clears. grind only (clears, way.value-is))
         , (λ saves _. grind only (saves, way.value-is))
         , (λ _. (λ counts. grind, λ counts. grind))
-        , (λ saves. grind only (saves, way.value-is)))
+        , (λ saves. grind only (saves, way.value-is))
+        , (λ why. absurd (elim why [
+          | inl hopeless ↦ grind
+          | inr spent ↦ grind
+        ])))
   ]

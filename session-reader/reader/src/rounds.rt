@@ -1,0 +1,44 @@
+use crate::fault::Fault;
+use crate::request::Request;
+use json::{Value, object, text};
+use settle::{Batch, Round};
+
+fn names(value: &Value, name: &str) -> Result<Vec<String>, Fault> {
+    let missing = || Fault::View(format!("the request has no names in '{name}'"));
+    let mut out = Vec::new();
+    for item in value.get(name).and_then(Value::as_list).ok_or_else(missing)? {
+        out.push(item.as_text().ok_or_else(missing)?.to_string());
+    }
+    Ok(out)
+}
+
+fn batch(request: &Request, name: &str) -> Result<Batch, Fault> {
+    let missing = || Fault::View(format!("the request has no batch '{name}'"));
+    let value = request.value(name).ok_or_else(missing)?;
+    let end = value.get("end").and_then(Value::as_text).ok_or_else(missing)?.to_string();
+    Ok(Batch { events: names(value, "events")?, end })
+}
+
+/// Says whether a plugin that finished one batch has also finished another.
+pub fn covers(request: &Request) -> Result<Value, Fault> {
+    let covers = settle::covers(&batch(request, "old")?, &batch(request, "new")?);
+    Ok(object(vec![("covers", Value::Bool(covers))]))
+}
+
+/// Says what follows a round of a helper.
+pub fn settle(request: &Request) -> Result<Value, Fault> {
+    let round = Round {
+        counts: request.is_set("counts"),
+        is_hopeless: request.is_set("is_hopeless"),
+        has_more: request.is_set("has_more"),
+    };
+    let count = |name: &str| request.size(name).unwrap_or(0) as u64;
+    let (plugins, finished) = (names(request.all(), "plugins")?, names(request.all(), "finished")?);
+    let after = settle::settle(&plugins, &finished, round, count("tries"), count("limit"));
+    Ok(object(vec![
+        ("saves", Value::Bool(after.saves)),
+        ("clears_queue", Value::Bool(after.clears_queue)),
+        ("skipped", Value::List(after.skipped.iter().map(|name| text(name)).collect())),
+        ("tries", Value::Number(after.tries.to_string())),
+    ]))
+}

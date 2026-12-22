@@ -94,6 +94,8 @@ def _setup_subproc_fixture(
         "from types import SimpleNamespace\n"
         "class SessionViewError(Exception): pass\n"
         "def prepare_hook_batch(events): return None, events, False\n"
+        "def settle_round(*args, **kw):\n"
+        "    return SimpleNamespace(saves=True, clears_queue=True, skipped=[], tries=0)\n"
         "class _O:\n"
         "    def __init__(self, *a, **kw): pass\n"
         "HostWorkspace = McpServer = AllowlistTools = LaunchConfig = _O\n"
