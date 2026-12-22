@@ -1,0 +1,81 @@
+//! JSON as Python's `json` module reads and writes it.
+
+#![dialect(Rust)]
+
+mod parse;
+mod write;
+
+pub use parse::parse;
+pub use write::write;
+
+/// One JSON value. A number keeps its source text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    List(Vec<Value>),
+    Object(Vec<(String, Value)>),
+}
+
+impl Value {
+    /// Returns a field of an object. The last field with a repeated name wins.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        match self {
+            Value::Object(fields) => {
+                fields.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn as_integer(&self) -> Option<i64> {
+        match self {
+            Value::Number(text) => text.parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_float(&self) -> Option<f64> {
+        match self {
+            Value::Number(text) => text.parse::<f64>().ok(),
+            _ => None,
+        }
+    }
+}
+
+/// Builds an object from field names and values.
+pub fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut named = Vec::new();
+    for (name, value) in fields {
+        named.push((name.to_string(), value));
+    }
+    Value::Object(named)
+}
+
+/// Builds a text value.
+pub fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
