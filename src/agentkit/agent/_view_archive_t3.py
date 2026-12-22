@@ -28,11 +28,12 @@ def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def check_t3_thread(
-    thread_id: str, tables: Mapping[str, Iterable[Mapping[str, Any]]]
+    thread_id: str, tables: Mapping[str, Iterable[dict[str, Any]]]
 ) -> frozenset[tuple[str, str]]:
     """Check the stored rows of a T3 thread without keeping them.
 
-    Return the driver and native ID of each session that the rows prove.
+    Each row is a dict of JSON values. Return the driver and native ID of each
+    session that the rows prove.
     """
 
     def lines() -> Iterator[bytes]:
