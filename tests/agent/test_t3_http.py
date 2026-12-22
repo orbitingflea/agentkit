@@ -283,12 +283,27 @@ def test_long_t3_reads_use_bounded_http_pages(
         partial = target.read_tail(max_items=120, work_limit=1)
         assert partial.has_more and partial.end_seq == 1
         assert pages() == [(-1, 100)]
+        start, end = T3SessionCursor(position=0), T3SessionCursor(position=200)
+        whole, rest = target.unread_work(start), target.unread_work(end)
+        assert whole and rest
+        seen.clear()
+        partial = target.read_tail(cursor=start, work_limit=whole - rest)
+        assert partial.has_more and partial.end_cursor == end
+        assert pages() == [(0, 100)]
         view = read_session_view(
             thread_id="long", base_dir=tmp_path, view="trace", limit=101
         )
         assert view.error == "run failed"
         assert [e.text for e in view.events] == [str(i) for i in range(104, 205)]
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
+        for limit in (1, 2):
+            view = read_session_view(
+                thread_id="long", base_dir=tmp_path, view="trace", limit=limit
+            )
+            assert [e.text for e in view.events] == [
+                str(i) for i in range(205 - limit, 205)
+            ]
+        seen.clear()
 
         items[-1]["parentItemId"] = "parent"
         messages = read_session_view(

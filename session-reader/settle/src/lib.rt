@@ -1,0 +1,81 @@
+//! Whether a helper may move its bookmark past the content that its plugins were given.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// What the plugins of one batch are given: the queued events, and the content up to `end`.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct Batch {
+    pub events: Vec<String>,
+    pub end: String,
+}
+
+/// How one round over a batch went. `counts` says that it used up one try. `is_hopeless` says that another try cannot help. `has_more` says that the session goes on after the batch.
+#[derive(Copy, Clone)]
+pub struct Round {
+    pub counts: bool,
+    pub is_hopeless: bool,
+    pub has_more: bool,
+}
+
+/// What to do after a round. `skipped` names the plugins that the bookmark leaves behind.
+#[derive(Drop)]
+pub struct Outcome {
+    pub saves: bool,
+    pub clears_queue: bool,
+    pub skipped: Vec<String>,
+    pub tries: u64,
+}
+
+fn has(names: &[String], name: &String) -> bool
+    ensures yes { result ≡ true → specs.In name.now names.now }
+    ensures no { result ≡ false → specs.In name.now names.now → ⊥ }
+{
+    for i in 0..names.len() {
+        if names[i] == *name {
+            return true;
+        }
+    }
+    false
+}
+
+/// Says whether a plugin that finished `old` has also finished `new`.
+pub fn covers(old: &Batch, new: &Batch) -> bool
+    ensures yes { result ≡ true → specs.Covers old.now new.now }
+    ensures no { result ≡ false → specs.Covers old.now new.now → ⊥ }
+{
+    if old.end != new.end {
+        return false;
+    }
+    for i in 0..new.events.len() {
+        if !has(&old.events, &new.events[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn unfinished(plugins: &[String], finished: &[String]) -> Vec<String>
+    ensures { specs.Left plugins.now finished.now result }
+{
+    let mut left = Vec::new();
+    for i in 0..plugins.len() {
+        if !has(finished, &plugins[i]) {
+            left.push(plugins[i].clone());
+        }
+    }
+    left
+}
+
+/// Decides what follows a round, after `tries` earlier rounds that counted.
+pub fn settle(plugins: &[String], finished: &[String], round: Round, tries: u64, limit: u64) -> Outcome
+    ensures { specs.Settled plugins.now finished.now round tries limit result }
+{
+    let left = unfinished(plugins, finished);
+    let tried = if round.counts { tries.saturating_add(1) } else { tries };
+    if left.is_empty() || round.is_hopeless || (round.counts && tried >= limit) {
+        Outcome { saves: true, clears_queue: !round.has_more, skipped: left, tries: 0 }
+    } else {
+        Outcome { saves: false, clears_queue: false, skipped: Vec::new(), tries: tried }
+    }
+}
