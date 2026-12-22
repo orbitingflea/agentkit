@@ -192,6 +192,8 @@ def test_wecom_cli_errors(
 def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    import os
+    import signal
     import threading
     import time
 
@@ -223,6 +225,7 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
     monkeypatch.setenv(ENV_WECOM_SECRET, "sec-test")
 
     saw_ready = threading.Event()
+    finished = threading.Event()
 
     def _stop_after_ready() -> None:
         deadline = time.monotonic() + 5.0
@@ -232,22 +235,26 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
             time.sleep(0.05)
         if gw.connections >= 1 and sock_path.exists():
             saw_ready.set()
-        gw.push_frame(
-            {
-                "cmd": CMD_EVENT_CALLBACK,
-                "headers": {"req_id": "ev-stop"},
-                "body": {
-                    "msgtype": "event",
-                    "event": {"eventtype": "disconnected_event"},
-                },
-            }
-        )
+            gw.push_frame(
+                {
+                    "cmd": CMD_EVENT_CALLBACK,
+                    "headers": {"req_id": "ev-stop"},
+                    "body": {
+                        "msgtype": "event",
+                        "event": {"eventtype": "disconnected_event"},
+                    },
+                }
+            )
+        if not finished.wait(5.0):
+            os.kill(os.getpid(), signal.SIGTERM)
 
     stopper = threading.Thread(target=_stop_after_ready, daemon=True)
     stopper.start()
     try:
         assert cli_entrypoint(["--config", str(cfg)]) == 0
+        finished.set()
         stopper.join(timeout=5.0)
         assert saw_ready.is_set()
     finally:
+        finished.set()
         gw.stop()

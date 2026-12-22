@@ -425,9 +425,11 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
     t.start()
     try:
         assert adapter.client.wait_ready(5.0)
+        assert not adapter.owns_project("wecom-private")
+        dm_proj = adapter.chat_project("single", "alice")
         with pytest.raises(PartialDelivery) as p_err:
             adapter.send(
-                "wecom",
+                dm_proj,
                 "alice",
                 "first",
                 files=[("a.txt", io.BytesIO(b"hello"))],
@@ -452,7 +454,7 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
     try:
         assert t_adapter.client.wait_ready(5.0)
         with pytest.raises(DeliveryUnknown):
-            t_adapter.send("wecom", "alice", "hello")
+            t_adapter.send(t_adapter.chat_project("single", "alice"), "alice", "hello")
     finally:
         t_adapter.stop()
         t2.join(timeout=5.0)

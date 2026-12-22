@@ -10,6 +10,7 @@ import importlib.util
 import logging
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -128,6 +129,9 @@ class WeComAdapter:
     ) -> None:
         segment(project, "project")
         self._project = project
+        self._project_re = re.compile(
+            rf"^{re.escape(project)}-(?:group|dm)-[0-9a-f]{{12}}$"
+        )
         self._media_dir = Path(data_dir).resolve() / "wecom_media"
         self._allowed = (
             None if allowed_user_ids is None else frozenset(allowed_user_ids)
@@ -159,12 +163,12 @@ class WeComAdapter:
         self._router = router
 
     def list_channels(self) -> list[Channel]:
-        """Return the configured WeCom channel."""
-        return [Channel(self._project, f"#{self._project}")]
+        """Return empty static channels; active per-chat projects come from Core."""
+        return []
 
     def owns_project(self, project: str) -> bool:
-        """Return whether `project` belongs to this WeCom adapter."""
-        return project == self._project or project.startswith(f"{self._project}-")
+        """Return whether `project` is an isolated WeCom chat project for this adapter."""
+        return bool(self._project_re.fullmatch(project))
 
     def chat_project(self, chattype: str, chatid: str) -> str:
         """Return the isolated per-chat project name for a WeCom conversation."""
