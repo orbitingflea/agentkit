@@ -1,0 +1,235 @@
+use crate::Value;
+
+const MAX_DEPTH: usize = 512;
+
+/// Parses one JSON text. A surrogate escape without its pair becomes `?`.
+pub fn parse(text: &str) -> Option<Value> {
+    let mut reader = Reader { text, bytes: text.as_bytes(), at: 0 };
+    let value = reader.value(0)?;
+    reader.skip_space();
+    if reader.at == reader.bytes.len() { Some(value) } else { None }
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn skip_space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.at += 1;
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn word(&mut self, word: &str, value: Value) -> Option<Value> {
+        if !self.bytes[self.at..].starts_with(word.as_bytes()) {
+            return None;
+        }
+        self.at += word.len();
+        Some(value)
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        self.skip_space();
+        match self.peek()? {
+            b'"' => self.string().map(Value::Text),
+            b'{' => self.object(depth),
+            b'[' => self.list(depth),
+            b't' => self.word("true", Value::Bool(true)),
+            b'f' => self.word("false", Value::Bool(false)),
+            b'n' => self.word("null", Value::Null),
+            b'N' => self.word("NaN", Value::Number("NaN".to_string())),
+            b'I' => self.word("Infinity", Value::Number("Infinity".to_string())),
+            _ => self.number(),
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Option<Value> {
+        self.at += 1;
+        let mut fields = Vec::new();
+        self.skip_space();
+        if self.take(b'}') {
+            return Some(Value::Object(fields));
+        }
+        loop {
+            self.skip_space();
+            if self.peek() != Some(b'"') {
+                return None;
+            }
+            let name = self.string()?;
+            self.skip_space();
+            if !self.take(b':') {
+                return None;
+            }
+            let value = self.value(depth + 1)?;
+            fields.push((name, value));
+            self.skip_space();
+            if self.take(b'}') {
+                return Some(Value::Object(fields));
+            }
+            if !self.take(b',') {
+                return None;
+            }
+        }
+    }
+
+    fn list(&mut self, depth: usize) -> Option<Value> {
+        self.at += 1;
+        let mut items = Vec::new();
+        self.skip_space();
+        if self.take(b']') {
+            return Some(Value::List(items));
+        }
+        loop {
+            items.push(self.value(depth + 1)?);
+            self.skip_space();
+            if self.take(b']') {
+                return Some(Value::List(items));
+            }
+            if !self.take(b',') {
+                return None;
+            }
+        }
+    }
+
+    fn digits(&mut self) -> bool {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        self.at > start
+    }
+
+    fn number(&mut self) -> Option<Value> {
+        let start = self.at;
+        self.take(b'-');
+        if self.at > start && self.peek() == Some(b'I') {
+            return self.word("Infinity", Value::Number("-Infinity".to_string()));
+        }
+        if !self.take(b'0') && !self.digits() {
+            return None;
+        }
+        if self.take(b'.') && !self.digits() {
+            return None;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if !self.digits() {
+                return None;
+            }
+        }
+        Some(Value::Number(self.text[start..self.at].to_string()))
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.at += 1;
+        let mut out = String::new();
+        loop {
+            let start = self.at;
+            while matches!(self.peek(), Some(byte) if byte >= 0x20 && byte != b'"' && byte != b'\\') {
+                self.at += 1;
+            }
+            out.push_str(&self.text[start..self.at]);
+            if self.take(b'"') {
+                return Some(out);
+            }
+            if !self.take(b'\\') {
+                return None;
+            }
+            let kind = self.peek()?;
+            self.at += 1;
+            match kind {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\u{8}'),
+                b'f' => out.push('\u{c}'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => out.push(self.unicode()?),
+                _ => return None,
+            }
+        }
+    }
+
+    fn hex(&mut self) -> Option<u32> {
+        let mut code = 0;
+        for _ in 0..4 {
+            let digit = (self.peek()? as char).to_digit(16)?;
+            code = code * 16 + digit;
+            self.at += 1;
+        }
+        Some(code)
+    }
+
+    fn unicode(&mut self) -> Option<char> {
+        let first = self.hex()?;
+        if (0xd800..0xdc00).contains(&first) && self.bytes[self.at..].starts_with(b"\\u") {
+            let start = self.at;
+            self.at += 2;
+            let second = self.hex()?;
+            if (0xdc00..0xe000).contains(&second) {
+                return char::from_u32(0x10000 + (first - 0xd800) * 0x400 + (second - 0xdc00));
+            }
+            self.at = start;
+        }
+        Some(char::from_u32(first).unwrap_or('?'))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_numbers_as_written() {
+        let value = parse(" [1, 12345678901234567890123, 1.50, NaN, -Infinity] ").unwrap();
+        let mut texts = Vec::new();
+        for item in value.as_list().unwrap() {
+            if let Value::Number(text) = item {
+                texts.push(text.clone());
+            }
+        }
+        assert_eq!(texts.join(" "), "1 12345678901234567890123 1.50 NaN -Infinity");
+    }
+
+    #[test]
+    fn joins_pairs_and_replaces_lone_surrogates() {
+        let value = parse("\"\\ud83d\\ude00 \\ud83d \\ude00 \\ud83d\\u0041\"").unwrap();
+        assert_eq!(value.as_text(), Some("\u{1f600} ? ? ?A"));
+    }
+
+    #[test]
+    fn refuses_what_python_refuses() {
+        for text in ["", "01", "1.", "[1,]", "{\"a\":1,}", "\"\t\"", "\"\\x\"", "1 2", "'a'", "-"] {
+            assert!(parse(text).is_none());
+        }
+    }
+
+    #[test]
+    fn last_repeated_name_wins() {
+        let value = parse("{\"a\":1,\"a\":2}").unwrap();
+        assert_eq!(value.get("a").and_then(Value::as_integer), Some(2));
+    }
+}
