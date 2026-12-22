@@ -28,7 +28,7 @@ def read_file_view(
     }
     if data is None:
         return read_answer(request)
-    return read_answer({**request, "size": len(data)}, data)
+    return read_answer({**request, "size": len(data)}, [data])
 
 
 def decode_transcript_bytes(

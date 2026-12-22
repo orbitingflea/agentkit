@@ -10,6 +10,7 @@ mod tree;
 mod turns;
 mod voice;
 
+pub use check::Check;
 use events::{Event, Kind};
 use events::text::filled;
 use json::Value;
@@ -51,10 +52,8 @@ fn failures(tables: &Value) -> Option<Vec<Event>> {
 
 /// Decodes a stored thread, or gives nothing when it is damaged.
 pub fn decode(data: &Value, is_for_messages: bool) -> Option<Thread> {
+    check::check(data)?;
     let tables = data.get("tables")?;
-    if !check::is_valid(tables, data) {
-        return None;
-    }
     let mut messages = Messages::open(tables)?;
     let turns = turns::decode(tables, &mut messages, is_for_messages)?;
     let mut extra = messages.unused()?;

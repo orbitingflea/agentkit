@@ -1,5 +1,9 @@
-use crate::rows::{payload, table};
+use crate::rows::{PREFIX, payload};
+use crate::turns;
 use json::Value;
+use std::collections::BTreeMap;
+
+const ROLES: [&str; 3] = ["user", "assistant", "system"];
 
 fn is_base64(text: &str) -> bool {
     let body = text.trim_end_matches('=');
@@ -25,40 +29,142 @@ fn is_row(table: &str, row: &Value, thread: &Value) -> bool {
     is_owned && row.as_fields().is_some_and(|fields| fields.iter().all(|(_, value)| is_cell(value)))
 }
 
-fn native_id(reference: Option<&Value>, driver: &str) -> Option<String> {
+/// Returns the ID in a strong reference to a session of the driver. Such a reference must have one.
+fn native_id(reference: Option<&Value>, driver: &str) -> Option<Option<String>> {
     let field = |name: &str| reference.and_then(|reference| reference.get(name)?.as_text());
-    let is_strong = field("driver") == Some(driver) && field("strength") == Some("strong");
-    field("nativeId").filter(|_| is_strong).map(|id| id.to_string())
+    if field("driver") != Some(driver) || field("strength") != Some("strong") {
+        return Some(None);
+    }
+    field("nativeId").map(|id| Some(id.to_string()))
 }
 
-fn aliases(tables: &Value, thread: &Value) -> Option<Vec<(String, String)>> {
-    let mut drivers = Vec::new();
-    let mut out = Vec::new();
-    for row in table(tables, "provider_threads") {
+/// Checks the rows of one thread one at a time, and keeps only what later rows need.
+pub struct Check {
+    thread: Value,
+    table: String,
+    heads: usize,
+    drivers: BTreeMap<String, String>,
+    aliases: Vec<(String, String)>,
+    /// The role of each stored message that no turn showed yet.
+    roles: BTreeMap<String, String>,
+    turn: Option<(i64, String)>,
+}
+
+impl Check {
+    pub fn new(thread: &Value) -> Check {
+        Check {
+            thread: thread.clone(),
+            table: String::new(),
+            heads: 0,
+            drivers: BTreeMap::new(),
+            aliases: Vec::new(),
+            roles: BTreeMap::new(),
+            turn: None,
+        }
+    }
+
+    /// Checks the next row. The tables must be in the order of their names, because a row can
+    /// refer to a row of an earlier table.
+    pub fn add(&mut self, table: &str, row: &Value) -> Option<()> {
+        if table.is_empty() || table < self.table.as_str() || !is_row(table, row, &self.thread) {
+            return None;
+        }
+        if table != self.table {
+            self.table = table.to_string();
+        }
+        match table.strip_prefix(PREFIX) {
+            Some("threads") => self.add_head(row),
+            Some("provider_threads") => self.add_provider(row),
+            Some("run_attempts") => self.add_attempt(row),
+            Some("subagents") => self.add_task(row),
+            Some("messages") => self.add_message(row),
+            Some("turn_items") => self.add_turn(row),
+            Some("runs" | "nodes") if row.get("status").and_then(Value::as_text) == Some("failed") => {
+                payload(row).map(|_| ())
+            }
+            _ => Some(()),
+        }
+    }
+
+    /// Returns the other names of the thread that the rows support, each with its driver.
+    pub fn finish(self) -> Option<Vec<(String, String)>> {
+        if self.heads == 1 { Some(self.aliases) } else { None }
+    }
+
+    fn add_head(&mut self, row: &Value) -> Option<()> {
+        self.heads += 1;
+        let is_same = payload(row)?.get("id").map_or(true, |id| *id == self.thread);
+        if is_same { Some(()) } else { None }
+    }
+
+    fn add_provider(&mut self, row: &Value) -> Option<()> {
         let driver = row.get("driver")?.as_text()?;
-        drivers.push((row.get("provider_thread_id")?, driver));
-        let found = native_id(payload(row)?.get("nativeThreadRef"), driver);
-        out.extend(found.map(|id| (driver.to_string(), id)));
+        let id = row.get("provider_thread_id")?.as_text()?;
+        self.drivers.insert(id.to_string(), driver.to_string());
+        let found = native_id(payload(row)?.get("nativeThreadRef"), driver)?;
+        self.aliases.extend(found.map(|id| (driver.to_string(), id)));
+        Some(())
     }
-    for row in table(tables, "run_attempts") {
+
+    fn add_attempt(&mut self, row: &Value) -> Option<()> {
         let record = payload(row)?;
-        let id = record.get("nativeThreadId").and_then(Value::as_text);
-        let parent = row.get("provider_thread_id");
-        let driver = drivers.iter().find(|(provider, _)| Some(*provider) == parent);
-        out.extend(id.zip(driver).map(|(id, (_, driver))| (driver.to_string(), id.to_string())));
+        let id = match record.get("nativeThreadId") {
+            None | Some(Value::Null) => None,
+            Some(id) => Some(id.as_text()?).filter(|id| !id.is_empty()),
+        };
+        let provider = row.get("provider_thread_id").and_then(Value::as_text);
+        let driver = provider.and_then(|provider| self.drivers.get(provider));
+        self.aliases.extend(driver.zip(id).map(|(driver, id)| (driver.clone(), id.to_string())));
+        Some(())
     }
-    for row in table(tables, "subagents") {
-        if row.get("child_thread_id") != Some(thread) {
-            continue;
+
+    fn add_task(&mut self, row: &Value) -> Option<()> {
+        if row.get("child_thread_id") != Some(&self.thread) {
+            return Some(());
         }
         let task = payload(row)?;
         let driver = task.get("driver").and_then(Value::as_text);
-        if task.get("childThreadId") == Some(thread) && driver == Some("claudeAgent") {
-            let found = native_id(task.get("nativeTaskRef"), "claudeAgent");
-            out.extend(found.map(|id| ("claudeAgent".to_string(), id)));
+        if task.get("childThreadId") == Some(&self.thread) && driver == Some("claudeAgent") {
+            let found = native_id(task.get("nativeTaskRef"), "claudeAgent")?;
+            self.aliases.extend(found.map(|id| ("claudeAgent".to_string(), id)));
         }
+        Some(())
     }
-    Some(out)
+
+    fn add_message(&mut self, row: &Value) -> Option<()> {
+        let id = row.get("message_id")?.as_text()?;
+        let role = row.get("role")?.as_text().filter(|role| ROLES.contains(role))?;
+        let record = payload(row)?;
+        record.get("text")?.as_text()?;
+        let is_same = |name: &str, own: &str| {
+            record.get(name).map_or(true, |value| value.as_text() == Some(own))
+        };
+        let is_known = self.roles.insert(id.to_string(), role.to_string()).is_some();
+        if is_same("id", id) && is_same("role", role) && !is_known { Some(()) } else { None }
+    }
+
+    fn add_turn(&mut self, row: &Value) -> Option<()> {
+        let id = row.get("turn_item_id")?.as_text()?;
+        let place = Some((row.get("ordinal")?.as_integer()?, id.to_string()));
+        let record = payload(row)?;
+        let kind = row.get("type")?.as_text()?;
+        if place <= self.turn || record.get("type")?.as_text()? != kind {
+            return None;
+        }
+        self.turn = place;
+        let Some(role) = turns::role(kind) else {
+            return turns::event(row, &record, false).map(|_| ());
+        };
+        let stored = self.roles.remove(record.get("messageId")?.as_text()?);
+        let is_complete = match stored {
+            Some(stored) => (stored == "assistant") == (role == "assistant"),
+            None => {
+                record.get("textOmitted") != Some(&Value::Bool(true))
+                    && record.get("text")?.as_text().is_some()
+            }
+        };
+        if is_complete { Some(()) } else { None }
+    }
 }
 
 fn is_filled(value: &Value) -> bool {
@@ -75,25 +181,24 @@ fn are_aliases_known(metadata: &Value, known: &[(String, String)]) -> bool {
     metadata.get("aliases").and_then(Value::as_list).is_some_and(|all| all.iter().all(is_known))
 }
 
-/// Whether every row is of this thread, and the rows support each other name of the thread.
-pub fn is_valid(tables: &Value, data: &Value) -> bool {
-    let (Some(thread), Some(metadata)) = (data.get("thread_id"), data.get("metadata")) else {
-        return false;
-    };
-    let is_table = |(name, rows): &(String, Value)| {
-        let rows = rows.as_list();
-        !name.is_empty() && rows.is_some_and(|rows| rows.iter().all(|row| is_row(name, row, thread)))
-    };
-    let [head] = table(tables, "threads") else {
-        return false;
-    };
-    let is_same = |head: Value| head.get("id").map_or(true, |id| id == thread);
-    let gaps = metadata.get("gaps").and_then(Value::as_list);
-    tables.as_fields().is_some_and(|tables| tables.iter().all(is_table))
-        && payload(head).is_some_and(is_same)
+/// Checks a whole thread, and that its rows support each other name in its metadata.
+pub fn check(data: &Value) -> Option<()> {
+    let metadata = data.get("metadata")?;
+    let mut tables: Vec<&(String, Value)> = data.get("tables")?.as_fields()?.iter().collect();
+    tables.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut check = Check::new(data.get("thread_id")?);
+    for (name, rows) in tables {
+        for row in rows.as_list().filter(|_| !name.is_empty())? {
+            check.add(name, row)?;
+        }
+    }
+    let known = check.finish()?;
+    let gaps = metadata.get("gaps")?.as_list()?;
+    let is_valid = data.has_unique_names()
         && metadata.get("snapshot").is_some_and(is_filled)
-        && gaps.is_some_and(|gaps| gaps.iter().all(is_filled))
-        && aliases(tables, thread).is_some_and(|known| are_aliases_known(metadata, &known))
+        && gaps.iter().all(is_filled)
+        && are_aliases_known(metadata, &known);
+    if is_valid { Some(()) } else { None }
 }
 
 #[test]
@@ -105,4 +210,26 @@ fn accepts_only_plain_cells() {
     for text in ["true", "[]", "{}", "{\"base64\":\"@@\"}", "{\"base64\":\"AP8\"}", "{\"base64\":1}"] {
         assert!(!is_accepted(text), "{text}");
     }
+}
+
+#[test]
+fn checks_rows_in_the_order_of_their_tables() {
+    let row = |text: &str| json::parse(&format!("{{\"thread_id\":\"t\",{text}}}")).unwrap();
+    let message = row(r#""message_id":"m","role":"user","payload_json":"{\"text\":\"a\"}""#);
+    let turn = row(
+        r#""turn_item_id":"1","ordinal":1,"type":"user_message","payload_json":"{\"type\":\"user_message\",\"messageId\":\"m\",\"textOmitted\":true}""#,
+    );
+    let name = |table: &str| format!("{PREFIX}{table}");
+
+    let mut check = Check::new(&json::text("t"));
+    assert!(check.add(&name("messages"), &message).is_some());
+    assert!(check.add(&name("threads"), &row(r#""payload_json":"{}""#)).is_some());
+    assert!(check.add(&name("turn_items"), &turn).is_some());
+    assert!(check.add(&name("turn_items"), &turn).is_none());
+    assert!(check.add(&name("messages"), &message).is_none());
+    assert_eq!(check.finish(), Some(Vec::new()));
+
+    let mut check = Check::new(&json::text("t"));
+    assert!(check.add(&name("turn_items"), &turn).is_none());
+    assert_eq!(check.finish(), None);
 }

@@ -60,52 +60,53 @@ fn is_finished_here(row: &Value, record: &Value) -> bool {
         && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
 }
 
-/// Decodes the turns of a thread, which must be in order.
+/// Returns the author of a turn that is a message.
+pub fn role(kind: &str) -> Option<&str> {
+    kind.strip_suffix("_message").filter(|role| matches!(*role, "user" | "assistant"))
+}
+
+fn is_call(kind: &str) -> bool {
+    inputs(kind).is_some() || matches!(kind, "command_execution" | "dynamic_tool")
+}
+
+/// Decodes a turn that is not a message.
+pub fn event(row: &Value, record: &Value, is_for_messages: bool) -> Option<Event> {
+    let kind = row.get("type")?.as_text()?;
+    let whole = |name: &str| record.get(name)?.as_text();
+    let raw = row.get("payload_json")?.as_text()?;
+    let mut ts = filled(record.get("startedAt")).or(filled(row.get("updated_at")));
+    let event = match kind {
+        "reasoning" => Event::new(Kind::Thinking, whole("text")?),
+        "proposed_plan" => Event::new(Kind::Assistant, whole("markdown")?),
+        "error" => Event { is_error: Some(true), ..Event::new(Kind::ToolResult, raw) },
+        _ if !is_call(kind) => Event::new(Kind::Notice, raw),
+        _ => {
+            if is_for_messages {
+                let end = filled(record.get("completedAt"));
+                ts = end.or(filled(row.get("updated_at"))).or(ts);
+            }
+            call(kind, row, record)?
+        }
+    };
+    let (item_id, run_id) = (filled(row.get("turn_item_id")), filled(row.get("run_id")));
+    Some(Event { ts, item_id, run_id, ..event })
+}
+
+/// Decodes the turns of a thread.
 pub fn decode(
     tables: &Value,
     messages: &mut Messages,
     is_for_messages: bool,
 ) -> Option<Vec<Event>> {
-    let mut previous = None;
     let mut out = Vec::new();
     for row in table(tables, "turn_items") {
-        let id = row.get("turn_item_id")?.as_text()?;
-        let place = Some((row.get("ordinal")?.as_integer()?, id));
-        if place <= previous {
-            return None;
-        }
-        previous = place;
         let record = payload(row)?;
         let kind = row.get("type")?.as_text()?;
-        if record.get("type")?.as_text()? != kind {
-            return None;
+        if let Some(role) = role(kind) {
+            out.extend(messages.turn(role, row, &record)?);
+        } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record) {
+            out.push(event(row, &record, is_for_messages)?);
         }
-        let whole = |name: &str| record.get(name)?.as_text();
-        let raw = row.get("payload_json")?.as_text()?;
-        let mut ts = filled(record.get("startedAt")).or(filled(row.get("updated_at")));
-        let event = match kind {
-            "user_message" | "assistant_message" => {
-                let role = kind.trim_end_matches("_message");
-                out.extend(messages.turn(role, row, &record)?);
-                continue;
-            }
-            "reasoning" => Event::new(Kind::Thinking, whole("text")?),
-            "proposed_plan" => Event::new(Kind::Assistant, whole("markdown")?),
-            "error" => Event { is_error: Some(true), ..Event::new(Kind::ToolResult, raw) },
-            _ if inputs(kind).is_none() && !matches!(kind, "command_execution" | "dynamic_tool") => {
-                Event::new(Kind::Notice, raw)
-            }
-            _ if is_for_messages && !is_finished_here(row, &record) => continue,
-            _ => {
-                if is_for_messages {
-                    let end = filled(record.get("completedAt"));
-                    ts = end.or(filled(row.get("updated_at"))).or(ts);
-                }
-                call(kind, row, &record)?
-            }
-        };
-        let run_id = filled(row.get("run_id"));
-        out.push(Event { ts, item_id: Some(id.to_string()), run_id, ..event });
     }
     Some(out)
 }

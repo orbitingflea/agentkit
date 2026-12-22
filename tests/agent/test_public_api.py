@@ -77,6 +77,7 @@ EXPECTED_ALL = (
     "auth_file_secrets",
     "build_mounts_map",
     "check_input_limit",
+    "check_t3_thread",
     "decode_jsonl_session_view",
     "decode_t3_session_view",
     "decode_transcript_bytes",
@@ -95,6 +96,7 @@ EXPECTED_ALL = (
     "read_call",
     "read_session_view",
     "read_subscriptions",
+    "read_t3_archive",
     "render_session_view",
     "resolve_hook_batch_target",
     "resolve_hook_session_target",
@@ -105,6 +107,7 @@ EXPECTED_ALL = (
     "run_restoration",
     "save_call",
     "subscribe",
+    "unique_json_object",
     "unsubscribe",
     "validate_mounts",
 )
@@ -484,6 +487,16 @@ def test_public_callable_signatures() -> None:
         _pos("data"),
         _kw("view", "trace"),
         _kw("limit", None),
+    )
+    assert _sig(agentkit.agent.check_t3_thread) == (_pos("thread_id"), _pos("tables"))
+    assert _sig(agentkit.agent.unique_json_object) == (_pos("pairs"),)
+    assert _sig(agentkit.agent.read_t3_archive) == (
+        _pos("config"),
+        _pos("uid"),
+        _kw("view"),
+        _kw("limit"),
+        _kw("primary_only", False),
+        _kw("index", None),
     )
     assert _sig(agentkit.agent.decode_transcript_bytes) == (
         _pos("data"),

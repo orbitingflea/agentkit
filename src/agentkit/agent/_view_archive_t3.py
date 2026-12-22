@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from agentkit._markdown import render
@@ -16,6 +17,35 @@ from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_types import SessionView, SessionViewKind
 
 _TREE = "agent/design_tree"
+
+
+def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object for `object_pairs_hook`, and reject a repeated field name."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a field name is repeated")
+    return fields
+
+
+def check_t3_thread(
+    thread_id: str, tables: Mapping[str, Iterable[Mapping[str, Any]]]
+) -> frozenset[tuple[str, str]]:
+    """Check the stored rows of a T3 thread without keeping them.
+
+    Return the driver and native ID of each session that the rows prove.
+    """
+
+    def lines() -> Iterator[bytes]:
+        for name in sorted(tables):
+            for row in tables[name]:
+                yield json.dumps([name, row]).encode() + b"\n"
+        yield b"null\n"
+
+    try:
+        known = read_answer({"op": "check", "thread_id": thread_id}, lines())
+    except SessionViewError as exc:
+        raise SessionViewError({"t3thread1": thread_id, "error": str(exc)}) from exc
+    return frozenset(map(tuple, known))
 
 
 class ThreadArchive(NamedTuple):
@@ -62,7 +92,7 @@ def _decode(
         "templates": READER_TEMPLATES,
     }
     try:
-        answer = read_answer(request, raw)
+        answer = read_answer(request, [raw])
     except SessionViewError as exc:
         raise SessionViewError(
             {"t3thread1": src.uid, "version": src.version, "error": str(exc)}
