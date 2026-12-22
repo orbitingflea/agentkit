@@ -1,0 +1,178 @@
+use crate::command::{self, Failure};
+use crate::fault::Fault;
+use crate::text::{compact, strip};
+use json::Value;
+use std::time::Duration;
+
+/// One T3 thread and the part of it to read.
+pub struct Pages {
+    thread: String,
+    base_dir: Option<String>,
+    environment: Option<String>,
+    view: String,
+    item: Option<String>,
+    after: Option<i64>,
+    end: Option<i64>,
+    limit: Option<i64>,
+    page_size: Option<i64>,
+    seconds: String,
+    time: Duration,
+    is_done: bool,
+}
+
+fn view_fault(message: &str) -> Fault {
+    Fault::View(message.to_string())
+}
+
+impl Pages {
+    /// Starts the read that a request describes.
+    pub fn open(request: &Value) -> Result<Pages, Fault> {
+        let field = |name: &str| request.get(name).and_then(Value::as_text).map(|t| t.to_string());
+        let number = |name: &str| request.get(name).and_then(Value::as_integer);
+        let (Some(thread), Some(view)) = (field("thread_id"), field("view")) else {
+            return Err(view_fault("the request has no thread or view"));
+        };
+        let seconds = match request.get("timeout_seconds") {
+            Some(Value::Number(text)) => text.clone(),
+            _ => "60.0".to_string(),
+        };
+        let time = Duration::try_from_secs_f64(seconds.parse::<f64>().unwrap_or(60.0))
+            .unwrap_or(Duration::MAX);
+        let (after, limit) = (number("after_position"), number("limit"));
+        let end = match (after, limit) {
+            (Some(after), Some(count)) => Some(after.saturating_add(count)),
+            _ => None,
+        };
+        Ok(Pages {
+            thread,
+            base_dir: field("base_dir"),
+            environment: field("environment_id"),
+            view,
+            item: field("item_id"),
+            after,
+            end,
+            limit,
+            page_size: number("page_size"),
+            seconds,
+            time,
+            is_done: false,
+        })
+    }
+
+    /// Reads the next page, or returns `None` after the last one.
+    pub fn next(&mut self) -> Result<Option<Value>, Fault> {
+        if self.is_done {
+            return Ok(None);
+        }
+        let count = match (self.after, self.page_size) {
+            (Some(_), Some(size)) => Some(self.limit.map_or(size, |limit| limit.min(size))),
+            _ => self.limit,
+        };
+        let page = self.run(count)?;
+        self.check_thread(&page)?;
+        let (Some(after), Some(_)) = (self.after, self.page_size) else {
+            self.is_done = true;
+            return Ok(Some(page));
+        };
+        let more = page.get("hasMore").and_then(Value::as_bool);
+        let more = more.ok_or(view_fault("t3 response missing required boolean 'hasMore'"))?;
+        let positions = positions(&page)?;
+        if more && positions.is_empty() {
+            return Err(view_fault("t3 paginated stream reported hasMore with empty items"));
+        }
+        let next = pages::follow((after + 1) as u64, &positions)
+            .ok_or(view_fault("t3 paginated stream returned non-advancing position"))?;
+        let after = next as i64 - 1;
+        self.after = Some(after);
+        self.is_done = !more;
+        if let Some(end) = self.end {
+            self.is_done = self.is_done || after >= end;
+            self.limit = Some(end - after);
+        }
+        Ok(Some(page))
+    }
+
+    fn run(&self, count: Option<i64>) -> Result<Value, Fault> {
+        let after = self.after.map(|after| after.to_string());
+        let count_text = count.map(|count| count.to_string());
+        let mut words = vec!["t3", "thread", "show"];
+        if let Some(path) = &self.base_dir {
+            words.extend(["--base-dir", path.as_str()]);
+        }
+        if let Some(environment) = &self.environment {
+            words.extend(["--environment", environment.as_str()]);
+        }
+        words.extend(["--view", self.view.as_str()]);
+        if let Some(item) = &self.item {
+            words.extend(["--item-id", item.as_str()]);
+        } else if self.after == Some(-1) && count.is_none() {
+            words.push("--all");
+        } else if let Some(after) = &after {
+            words.extend(["--after-position", after.as_str()]);
+            if let Some(count) = &count_text {
+                words.extend(["--limit", count.as_str()]);
+            }
+        } else if let Some(count) = &count_text {
+            words.extend(["--messages", count.as_str()]);
+        }
+        words.extend(["--json", "--", self.thread.as_str()]);
+        let outcome = match command::run(&words, self.time) {
+            Ok(outcome) => outcome,
+            Err(Failure::TimedOut) => {
+                return Err(Fault::View(format!("t3 timed out after {}s", self.seconds)));
+            }
+            Err(Failure::NotStarted(why)) => {
+                let why = compact(&why, 500);
+                return Err(Fault::Unavailable(format!("could not start t3: {why}")));
+            }
+        };
+        if outcome.code == 0 {
+            return self.parse(&outcome.stdout);
+        }
+        let mut why = compact(&outcome.stderr, 500);
+        if why.is_empty() {
+            why = compact(&outcome.stdout, 500);
+        }
+        let mark = if why.is_empty() { "" } else { ": " };
+        Err(Fault::Unavailable(format!("t3 exited {}{mark}{why}", outcome.code)))
+    }
+
+    fn parse(&self, text: &str) -> Result<Value, Fault> {
+        let page = json::parse(text).ok_or(view_fault("t3 returned invalid JSON"))?;
+        if !matches!(page, Value::Object(_)) {
+            return Err(view_fault("t3 returned a non-object JSON payload"));
+        }
+        match page.get("items") {
+            Some(Value::List(_)) => Ok(page),
+            Some(_) => Err(view_fault("t3 response 'items' field is not a list")),
+            None => {
+                let view = &self.view;
+                Err(Fault::View(format!("t3 response missing 'items' list for view '{view}'")))
+            }
+        }
+    }
+
+    fn check_thread(&self, page: &Value) -> Result<(), Fault> {
+        let thread = page.get("thread").and_then(|thread| thread.get("threadId")?.as_text());
+        match thread.map(strip) {
+            Some(id) if !id.is_empty() && id != self.thread => {
+                Err(Fault::View(format!("t3 returned mismatched threadId: '{id}'")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn positions(page: &Value) -> Result<Vec<u64>, Fault> {
+    let mut positions = Vec::new();
+    for item in page.get("items").and_then(Value::as_list).unwrap_or(&Vec::new()) {
+        if !matches!(item, Value::Object(_)) {
+            return Err(view_fault("t3 returned a non-object item entry"));
+        }
+        match item.get("position").and_then(Value::as_integer) {
+            Some(position) if position >= 0 => positions.push(position as u64),
+            _ => return Err(view_fault("t3 item missing required 'position'")),
+        }
+    }
+    Ok(positions)
+}

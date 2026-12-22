@@ -1,0 +1,7 @@
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use List, [], ℕ, ◌≡◌, ◌≤◌, ◌∷◌
+
+-- Each position is at or after the place to read next, and `end` is just after the last one.
+abbrev pub Follows : ℕ → List ℕ → ℕ → Type 0
+Follows next [] end = next ≡ end
+Follows next (position ∷ rest) end = (next ≤ position) × Follows (suc position) rest end

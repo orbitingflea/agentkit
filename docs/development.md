@@ -6,7 +6,7 @@ From the repository root with a Python virtual environment active, run
 python -m pip install -e '.[dev]'
 cargo build --release --locked --workspace --manifest-path hooks-rs/Cargo.toml
 cargo test --locked --workspace --manifest-path hooks-rs/Cargo.toml
-(cd session-reader && bazel build //...)
+(cd session-reader && bazel build //... && install -D bazel-bin/reader/reader out/agentkit-session-reader)
 export AGENTKIT_HOOKS_RUNNER_BIN="$PWD/hooks-rs/target/release/agentkit-hooks-runner"
 python -m pytest
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)

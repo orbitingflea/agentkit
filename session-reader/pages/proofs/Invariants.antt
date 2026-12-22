@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ
+from Rattle.pages.crate.given use follow-given
+from Rattle.pages.specs use Follows
+
+abbrev pub follow {𝓁} : follow-given {𝓁, _}
+follow = record {
+  loop-position = λ now. (stop : ℕ)
+    → Follows now.end now.position-iterator stop → Follows now.next now.positions.now stop;
+}

@@ -1,0 +1,25 @@
+/// Whether Python's `str.split` splits at this character.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Removes the whitespace at both ends, as Python's `str.strip` does.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(is_space)
+}
+
+/// Joins the words with single spaces and shortens the result to `limit` characters.
+pub fn compact(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    for word in text.split(is_space).filter(|word| !word.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.chars().count() <= limit {
+        return out;
+    }
+    let short: String = out.chars().take(limit - 1).collect();
+    format!("{}…", short.trim_end_matches(is_space))
+}

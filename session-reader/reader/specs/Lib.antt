@@ -1,0 +1,6 @@
+from RattleGenerated.Prelude use List, Some, ℕ, ◌≡◌
+from native.List use get_elem?
+
+-- The command has a zero byte at its end.
+abbrev pub Ends : List ℕ → Type 0
+Ends bytes = get_elem? bytes 16383 ≡ Some 0

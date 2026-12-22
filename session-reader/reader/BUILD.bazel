@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "reader",
+    axioms = ["reader::command::system"],
+    cc_deps = [],
+    o3 = True,
+    deps = [
+        "//json",
+        "//pages",
+        "@rattle//library/std",
+    ],
+)
