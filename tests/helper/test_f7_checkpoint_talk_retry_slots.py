@@ -162,6 +162,24 @@ def test_d4a_turn1_failure_leaves_talk_unset_and_prior_crash_retain_drops_talk_a
     assert "PRE_D4A" in fake_agent.session_turns[-1]["prompt"]
 
 
+def test_no_answer_about_the_bookmark_keeps_the_batch(
+    tree: Any, clock: Any, plugin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock.set(1_000_000.0)
+    mod = plugin.register(Plugin(lambda _c: "pre", lambda _c: "", lambda _c, _r: ()))
+    conf = tree.conf({"p": mod}, workspace="empty")
+    root = tree.root_for("s-rule", "light")
+    tree.enqueue("s-rule", "light", tree.event(session_id="s-rule"), name="1.json")
+    with monkeypatch.context() as patch:
+        patch.setenv("AGENTKIT_SESSION_READER_BIN", "/missing/reader")
+        assert _cli.batch(root, conf) is False
+    assert tree.queue_files(root) == ["1.json"]
+
+    clock.advance(_config.RETRY_S + 1.0)
+    assert _cli.batch(root, conf) is True
+    assert tree.queue_files(root) == []
+
+
 @pytest.mark.parametrize(
     "fault", ["partial_load", "partial_prompt", "partial_handle", "omitted_key"]
 )

@@ -227,7 +227,8 @@ def _run_batch_requests(
         return b.retain(f"plugin {name} requests failed", clear_crashes=False)
 
     if not reqs:
-        return b.commit(talk=None, ran_at=None)
+        b.handled_plugins.append(name)
+        return b.finish_idle(talk=None)
 
     tools, _ = b.tools_and_preamble([item])
     max_rounds = _config.helper_max_rounds(b.helper)
@@ -342,12 +343,13 @@ def _run_single_stateless(
     if rec.status != "ok":
         error_kind = getattr(rec, "error_kind", None)
         if error_kind in _PERMANENT_ERRORS:
-            b.log.warning(
-                "drop stateless batch for %s: permanent error %r",
-                b.root.helper,
-                error_kind,
+            return b.settle(
+                f"permanent error {error_kind!r}",
+                talk=None,
+                ran_at=done_at,
+                clear_crashes=True,
+                is_hopeless=True,
             )
-            return b.commit(talk=None, ran_at=done_at)
         return b.retain(f"turn status {rec.status!r}", clear_crashes=True)
 
     return b.finish_turn(active, rec, talk=None, ran_at=done_at)
@@ -356,7 +358,7 @@ def _run_single_stateless(
 def run_stateless(b: Batch) -> bool:
     cur = b.cursor(b.transcript.read_from) if b.transcript else None
     loaded = b.plugins
-    if b.bound_count == 1 and len(loaded) == 1:
+    if len(b.bound) == 1 and len(loaded) == 1:
         req_fn = getattr(loaded[0][2], "requests", None)
         if callable(req_fn):
             return _run_batch_requests(b, cur, loaded[0], req_fn)

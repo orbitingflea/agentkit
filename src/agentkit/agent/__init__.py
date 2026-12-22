@@ -21,6 +21,12 @@ from agentkit.agent._mounts import (
     build_mounts_map,
     validate_mounts,
 )
+from agentkit.agent._rounds import (
+    RoundBatch,
+    RoundOutcome,
+    round_covers,
+    settle_round,
+)
 from agentkit.agent._sandbox import auth_file_secrets
 from agentkit.agent._scrub import SecretScrubber
 from agentkit.agent._session_stream import (
@@ -149,6 +155,8 @@ __all__ = [
     "McpServer",
     "OneShotRequest",
     "ResolvedSessionExcerpt",
+    "RoundBatch",
+    "RoundOutcome",
     "RunnerFn",
     "RunnerKind",
     "RunnerResult",
@@ -208,9 +216,11 @@ __all__ = [
     "resolve_max_input_tokens",
     "resolve_session_source_excerpt",
     "resolve_subscription_scope",
+    "round_covers",
     "run",
     "run_restoration",
     "save_call",
+    "settle_round",
     "subscribe",
     "unique_json_object",
     "unsubscribe",

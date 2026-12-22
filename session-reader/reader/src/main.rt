@@ -10,6 +10,7 @@ mod file;
 mod http;
 mod reply;
 mod request;
+mod rounds;
 mod t3;
 mod tail;
 mod text;
@@ -64,6 +65,8 @@ fn answer(request: &Request) -> Result<(), Fault> {
         Some("tail") => tail::read(request)?,
         Some("filter") => convert::filter(request)?,
         Some("outputs") => convert::outputs(request)?,
+        Some("covers") => rounds::covers(request)?,
+        Some("settle") => rounds::settle(request)?,
         _ => return Err(Fault::View("the request has no known 'op'".to_string())),
     };
     send_page(page);

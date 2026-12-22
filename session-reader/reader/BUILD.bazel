@@ -11,6 +11,7 @@ rattle_binary(
         "//events",
         "//json",
         "//pages",
+        "//settle",
         "//views",
         "@rattle//library/std",
         "@rattle_sha256//:sha256",

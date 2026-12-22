@@ -23,6 +23,7 @@ from agentkit.helper import (
     _deliver,
     _reply,
 )
+from agentkit.helper._fs import json_text
 from agentkit.helper._launch import LaunchDistribution, parse_launch_distribution
 from agentkit.helper._reply import _ActiveItem, _LoadedItem
 from agentkit.helper._root import (
@@ -143,13 +144,13 @@ def _retain_state(
 
 
 def _finish_files(
-    root: Root, state: State, files: list[Path], *, more: bool = False
+    root: Root, state: State, files: list[Path], *, clears_queue: bool = True
 ) -> bool:
     state["crashes"] = {}
     state["first_fail"] = {}
     state["retry_at"] = 0.0
     clear_partial(state)
-    if more:
+    if not clears_queue:
         _clear_delivered(state)
         root.save(state)
         return True
@@ -176,7 +177,7 @@ class Batch:
     events: tuple[HookEvent, ...]
     transcript: StreamSnapshot | None
     plugins: list[_LoadedItem]
-    bound_count: int
+    bound: list[str]
     failed_plugins: list[str]
     handled_plugins: list[str]
     partial_tries: int
@@ -274,7 +275,7 @@ class Batch:
             if not post.key:
                 keyless_idx += 1
 
-    def settle_partial(
+    def settle(
         self,
         reason: str,
         *,
@@ -282,31 +283,48 @@ class Batch:
         ran_at: float | None,
         clear_crashes: bool,
         drop_talk: bool = False,
-        count_try: bool = True,
+        counts: bool = True,
+        is_hopeless: bool = False,
     ) -> bool:
-        if count_try:
-            self.partial_tries += 1
-        if count_try and self.partial_tries >= _config.MAX_TRIES:
-            self.log.warning(
-                "exhausted partial plugin retries (%d/%d) for %s; skipping plugins: %s",
-                self.partial_tries,
-                _config.MAX_TRIES,
-                self.root.helper,
-                ", ".join(self.failed_plugins),
+        """Move the bookmark, or keep the batch for the plugins that did not finish."""
+        from agentkit.agent import SessionViewError, settle_round
+
+        try:
+            after = settle_round(
+                self.bound,
+                self.handled_plugins,
+                counts=counts,
+                is_hopeless=is_hopeless,
+                has_more=self.transcript is not None and self.transcript.more,
+                tries=self.partial_tries,
+                limit=_config.MAX_TRIES,
             )
-            return self.commit(talk=talk, ran_at=ran_at)
+        except SessionViewError as exc:
+            return self.retain(
+                f"no bookmark rule: {exc}",
+                clear_crashes=clear_crashes,
+                drop_talk=drop_talk,
+            )
+        if after.skipped:
+            self.log.warning(
+                "bookmark of %s moves on, skipping plugins %s: %s",
+                self.root.helper,
+                ", ".join(after.skipped),
+                reason,
+            )
+        if after.saves:
+            return self._save_bookmark(talk, ran_at, after.clears_queue)
+        checkpoint = self.transcript.checkpoint() if self.transcript else None
         state = self._state
-        if self.handled_plugins or self.partial_tries:
-            checkpoint = self.transcript.checkpoint() if self.transcript else None
-            state["handled_plugins"] = list(self.handled_plugins)
-            state["partial_tries"] = self.partial_tries
-            state["handled_for"] = [f.name for f in self.files]
-            if checkpoint is not None:
-                state["handled_tx"] = checkpoint
-            if ran_at is not None:
-                state["partial_turn"] = PartialTurn(
-                    ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
-                )
+        state["handled_plugins"] = list(self.handled_plugins)
+        state["partial_tries"] = self.partial_tries = after.tries
+        state["handled_for"] = [f.name for f in self.files]
+        if checkpoint is not None:
+            state["handled_tx"] = checkpoint
+        if ran_at is not None:
+            state["partial_turn"] = PartialTurn(
+                ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
+            )
         return self.retain(reason, clear_crashes=clear_crashes, drop_talk=drop_talk)
 
     def finish_idle(
@@ -316,17 +334,15 @@ class Batch:
         drop_talk: bool = False,
         fail_reason: str = "all plugin prompts failed",
     ) -> bool:
-        if not self.failed_plugins:
-            return self.commit(talk=talk)
-        if self.handled_plugins:
-            return self.settle_partial(
-                f"partial plugin failure ({', '.join(self.failed_plugins)})",
-                talk=talk,
-                ran_at=None,
-                clear_crashes=False,
-                drop_talk=drop_talk,
-            )
-        return self.retain(fail_reason, clear_crashes=False, drop_talk=drop_talk)
+        if self.failed_plugins and not self.handled_plugins:
+            return self.retain(fail_reason, clear_crashes=False, drop_talk=drop_talk)
+        return self.settle(
+            f"partial plugin failure ({', '.join(self.failed_plugins)})",
+            talk=talk,
+            ran_at=None,
+            clear_crashes=False,
+            drop_talk=drop_talk,
+        )
 
     def finish_turn(
         self,
@@ -366,17 +382,14 @@ class Batch:
             not self.handled_plugins or err == "unparseable merged reply"
         ):
             return self.retain(err, clear_crashes=True, drop_talk=drop_talk)
-        if err is not None or self.failed_plugins:
-            reason = err or f"partial plugin failure ({', '.join(self.failed_plugins)})"
-            return self.settle_partial(
-                reason,
-                talk=talk,
-                ran_at=ran_at,
-                clear_crashes=True,
-                drop_talk=drop_talk,
-                count_try=not retry_batch,
-            )
-        return self.commit(talk=talk, ran_at=ran_at)
+        return self.settle(
+            err or f"partial plugin failure ({', '.join(self.failed_plugins)})",
+            talk=talk,
+            ran_at=ran_at,
+            clear_crashes=True,
+            drop_talk=drop_talk,
+            counts=not retry_batch,
+        )
 
     def retain(
         self, reason: str, *, clear_crashes: bool, drop_talk: bool = False
@@ -392,7 +405,9 @@ class Batch:
             drop_talk=drop_talk,
         )
 
-    def commit(self, *, talk: Talk | None, ran_at: float | None = None) -> bool:
+    def _save_bookmark(
+        self, talk: Talk | None, ran_at: float | None, clears_queue: bool
+    ) -> bool:
         state, snap = self._state, self.transcript
         state["talk"] = talk
         mark = state["mark"]
@@ -416,9 +431,7 @@ class Batch:
                 mark["line"] = snap.source.end_seq if pt["seen"] == checkpoint else 0
             else:
                 mark["line"] = snap.mark_seen
-        return _finish_files(
-            self.root, state, self.files, more=snap is not None and snap.more
-        )
+        return _finish_files(self.root, state, self.files, clears_queue=clears_queue)
 
 
 def admit(
@@ -490,14 +503,20 @@ def admit(
                 return _early_retain(f"transcript unreadable: {exc}")
             log.exception("transcript delta extraction failed for %s", target.origin)
 
-    if (snap.checkpoint() if snap else None) != state.get("handled_tx"):
-        if snap is not None and scheduled and not snap.source.continued:
-            state["talk"] = None
-            clear_partial(state)
-        else:
-            state.pop("handled_plugins", None)
-            state.pop("handled_tx", None)
+    end, old_end = snap.checkpoint() if snap else None, state.get("handled_tx")
+    if snap and scheduled and not snap.source.continued and end != old_end:
+        state["talk"] = None
+        clear_partial(state)
     hp = state.get("handled_plugins", [])
+    if hp:
+        from agentkit.agent import RoundBatch, round_covers
+
+        old = RoundBatch(state.get("handled_for", []), json_text(old_end))
+        try:
+            if not round_covers(old, RoundBatch(fnames, json_text(end))):
+                hp = []
+        except SessionViewError as exc:
+            return _early_retain(f"no bookmark rule: {exc}")
     base = snap.cursor() if snap else None
 
     path = snap.source.file_path if snap else None
@@ -508,7 +527,7 @@ def admit(
     )
     cwd.mkdir(parents=True, exist_ok=True)
     max_in = _agent.resolve_max_input_tokens(dist, h)
-    loaded, bound_count, load_failed = _reply.load_plugins(
+    loaded, bound, load_failed = _reply.load_plugins(
         conf,
         root.helper,
         evs,
@@ -530,7 +549,7 @@ def admit(
         evs,
         snap,
         loaded,
-        bound_count,
+        bound,
         load_failed,
         list(hp),
         state.get("partial_tries", 0),

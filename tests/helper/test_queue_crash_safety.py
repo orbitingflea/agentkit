@@ -54,6 +54,9 @@ def _write_fake_agentkit(pkg_dir: Path, reply: str = "OK") -> None:
 
             class SessionViewError(Exception): pass
             def prepare_hook_batch(events): return None, events, False
+            def settle_round(plugins, finished, **_):
+                saves = set(plugins) <= set(finished)
+                return SimpleNamespace(saves=saves, clears_queue=saves, skipped=[], tries=1)
 
             class HostWorkspace:
                 def __init__(self, cwd, writable):
