@@ -1,0 +1,108 @@
+use crate::rows::{payload, table};
+use json::Value;
+
+fn is_base64(text: &str) -> bool {
+    let body = text.trim_end_matches('=');
+    let is_digit = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/';
+    text.len() % 4 == 0 && text.len() - body.len() <= 2 && body.bytes().all(is_digit)
+}
+
+fn is_cell(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Text(_) => true,
+        Value::Number(text) => text.parse::<f64>().is_ok_and(|number| number.is_finite()),
+        Value::Object(fields) => {
+            let bytes = value.get("base64").and_then(Value::as_text);
+            fields.len() == 1 && bytes.is_some_and(is_base64)
+        }
+        _ => false,
+    }
+}
+
+fn is_row(table: &str, row: &Value, thread: &Value) -> bool {
+    let is_child = table.ends_with("_subagents") && row.get("child_thread_id") == Some(thread);
+    let is_owned = row.get("thread_id") == Some(thread) || is_child;
+    is_owned && row.as_fields().is_some_and(|fields| fields.iter().all(|(_, value)| is_cell(value)))
+}
+
+fn native_id(reference: Option<&Value>, driver: &str) -> Option<String> {
+    let field = |name: &str| reference.and_then(|reference| reference.get(name)?.as_text());
+    let is_strong = field("driver") == Some(driver) && field("strength") == Some("strong");
+    field("nativeId").filter(|_| is_strong).map(|id| id.to_string())
+}
+
+fn aliases(tables: &Value, thread: &Value) -> Option<Vec<(String, String)>> {
+    let mut drivers = Vec::new();
+    let mut out = Vec::new();
+    for row in table(tables, "provider_threads") {
+        let driver = row.get("driver")?.as_text()?;
+        drivers.push((row.get("provider_thread_id")?, driver));
+        let found = native_id(payload(row)?.get("nativeThreadRef"), driver);
+        out.extend(found.map(|id| (driver.to_string(), id)));
+    }
+    for row in table(tables, "run_attempts") {
+        let record = payload(row)?;
+        let id = record.get("nativeThreadId").and_then(Value::as_text);
+        let parent = row.get("provider_thread_id");
+        let driver = drivers.iter().find(|(provider, _)| Some(*provider) == parent);
+        out.extend(id.zip(driver).map(|(id, (_, driver))| (driver.to_string(), id.to_string())));
+    }
+    for row in table(tables, "subagents") {
+        if row.get("child_thread_id") != Some(thread) {
+            continue;
+        }
+        let task = payload(row)?;
+        let driver = task.get("driver").and_then(Value::as_text);
+        if task.get("childThreadId") == Some(thread) && driver == Some("claudeAgent") {
+            let found = native_id(task.get("nativeTaskRef"), "claudeAgent");
+            out.extend(found.map(|id| ("claudeAgent".to_string(), id)));
+        }
+    }
+    Some(out)
+}
+
+fn is_filled(value: &Value) -> bool {
+    value.as_text().is_some_and(|text| !text.is_empty())
+}
+
+fn are_aliases_known(metadata: &Value, known: &[(String, String)]) -> bool {
+    let is_known = |alias: &Value| match alias.as_list().map(|parts| parts.as_slice()) {
+        Some([Value::Text(driver), Value::Text(id)]) => {
+            known.iter().any(|(known_driver, known_id)| known_driver == driver && known_id == id)
+        }
+        _ => false,
+    };
+    metadata.get("aliases").and_then(Value::as_list).is_some_and(|all| all.iter().all(is_known))
+}
+
+/// Whether every row is of this thread, and the rows support each other name of the thread.
+pub fn is_valid(tables: &Value, data: &Value) -> bool {
+    let (Some(thread), Some(metadata)) = (data.get("thread_id"), data.get("metadata")) else {
+        return false;
+    };
+    let is_table = |(name, rows): &(String, Value)| {
+        let rows = rows.as_list();
+        !name.is_empty() && rows.is_some_and(|rows| rows.iter().all(|row| is_row(name, row, thread)))
+    };
+    let [head] = table(tables, "threads") else {
+        return false;
+    };
+    let is_same = |head: Value| head.get("id").map_or(true, |id| id == thread);
+    let gaps = metadata.get("gaps").and_then(Value::as_list);
+    tables.as_fields().is_some_and(|tables| tables.iter().all(is_table))
+        && payload(head).is_some_and(is_same)
+        && metadata.get("snapshot").is_some_and(is_filled)
+        && gaps.is_some_and(|gaps| gaps.iter().all(is_filled))
+        && aliases(tables, thread).is_some_and(|known| are_aliases_known(metadata, &known))
+}
+
+#[test]
+fn accepts_only_plain_cells() {
+    let is_accepted = |text: &str| is_cell(&json::parse(text).unwrap());
+    for text in ["null", "\"a\"", "0.125", "4611686018427387904", "{\"base64\":\"AP8=\"}"] {
+        assert!(is_accepted(text), "{text}");
+    }
+    for text in ["true", "[]", "{}", "{\"base64\":\"@@\"}", "{\"base64\":\"AP8\"}", "{\"base64\":1}"] {
+        assert!(!is_accepted(text), "{text}");
+    }
+}

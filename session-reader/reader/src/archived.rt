@@ -1,0 +1,28 @@
+use crate::fault::Fault;
+use crate::file::read_sent;
+use crate::reply::{list, number};
+use crate::request::Request;
+use json::{Value, object};
+use views::{View, project};
+
+const HEADER: [&str; 4] = ["format", "metadata", "thread_id", "version"];
+
+/// Reads one view of a stored T3 thread, which the caller sends after the request.
+pub fn read(request: &Request) -> Result<Value, Fault> {
+    let invalid = || Fault::View("the stored thread is not valid".to_string());
+    let view = request.view()?;
+    let bytes = read_sent(request.size("size").unwrap_or(0))
+        .map_err(|error| Fault::View(format!("could not read the stored thread: {error}")))?;
+    let data = std::str::from_utf8(&bytes).ok().and_then(json::parse).ok_or_else(invalid)?;
+    if HEADER.iter().any(|name| data.get(name).is_none() || data.get(name) != request.value(name)) {
+        return Err(invalid());
+    }
+    let thread = archive::decode(&data, view == View::Messages).ok_or_else(invalid)?;
+    let events = request.latest(project(thread.events, view, &request.templates()));
+    let rows = thread.rows.into_iter().map(|(name, count)| (name, number(count))).collect();
+    Ok(object(vec![
+        ("events", list(&events)),
+        ("rows", Value::Object(rows)),
+        ("tree", Value::List(thread.tree)),
+    ]))
+}
