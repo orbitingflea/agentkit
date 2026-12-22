@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
-from agentkit.store._archive import RcloneArchive
+from agentkit.store._archive import ResticArchive
 from agentkit.store._storage import LocalStore, StagedBlob
 from agentkit.store._tokens import authenticate
 from agentkit.store._types import (
@@ -346,7 +346,7 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8765,
     max_bytes: int | None = DEFAULT_MAX_BYTES,
-    cold_archive: RcloneArchive | None = None,
+    cold_archive: ResticArchive | None = None,
 ) -> StoreServer:
     """Create a StoreServer bound to host:port."""
     store = LocalStore(data_dir, cold_archive=cold_archive)

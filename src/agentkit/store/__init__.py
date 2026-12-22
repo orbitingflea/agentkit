@@ -1,6 +1,6 @@
 """Authenticated local artifact store."""
 
-from agentkit.store._archive import RcloneArchive
+from agentkit.store._archive import ResticArchive
 from agentkit.store._client import StoreClient, resolve_client_config
 from agentkit.store._native import sync_native
 from agentkit.store._server import StoreServer, serve
@@ -46,7 +46,7 @@ __all__ = [
     "ArtifactPreconditionError",
     "ClientConfig",
     "LocalStore",
-    "RcloneArchive",
+    "ResticArchive",
     "StagedBlob",
     "StoreClient",
     "StoreError",

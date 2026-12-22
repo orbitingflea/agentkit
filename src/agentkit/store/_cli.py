@@ -15,7 +15,7 @@ from agentkit.agent import (
     default_transcript_roots,
     render_session_view,
 )
-from agentkit.store._archive import RcloneArchive
+from agentkit.store._archive import ResticArchive
 from agentkit.store._client import StoreClient, resolve_client_config_path
 from agentkit.store._native import sync_native
 from agentkit.store._server import DEFAULT_MAX_BYTES, serve
@@ -43,14 +43,25 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--host", default="127.0.0.1")
     serve_cmd.add_argument("--port", type=int, default=8765)
     serve_cmd.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
-    serve_cmd.add_argument("--cold-remote", default=None)
+    serve_cmd.add_argument(
+        "--cold-repo",
+        nargs=2,
+        metavar=("REPOSITORY", "PASSWORD_FILE"),
+        help="Read evicted blobs from this restic repository.",
+    )
 
     sync_cmd = sub.add_parser(
         "sync",
         help="Back up local store blobs and catalog to cold storage and evict hot cache.",
     )
     sync_cmd.add_argument("--data-dir", type=Path, required=True)
-    sync_cmd.add_argument("--cold-remote", required=True)
+    sync_cmd.add_argument(
+        "--cold-repo",
+        nargs=2,
+        metavar=("REPOSITORY", "PASSWORD_FILE"),
+        required=True,
+        help="Back up to this initialized restic repository.",
+    )
     sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
     sync_cmd.add_argument("--json", action="store_true", dest="as_json")
 
@@ -146,15 +157,19 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _open_archive(cold_repo: Sequence[str]) -> ResticArchive:
+    repository, password_file = cold_repo
+    return ResticArchive(repository, Path(password_file))
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
-    cold_archive = RcloneArchive(args.cold_remote) if args.cold_remote else None
     server = serve(
         data_dir=args.data_dir,
         tokens_path=args.tokens,
         host=args.host,
         port=args.port,
         max_bytes=args.max_bytes,
-        cold_archive=cold_archive,
+        cold_archive=_open_archive(args.cold_repo) if args.cold_repo else None,
     )
 
     def _stop(_signum: int, _frame: object) -> None:
@@ -172,10 +187,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
-    store = LocalStore(
-        args.data_dir,
-        cold_archive=RcloneArchive(args.cold_remote),
-    )
+    store = LocalStore(args.data_dir, cold_archive=_open_archive(args.cold_repo))
     result = store.sync_cold(max_cache_bytes=args.max_cache_bytes)
     if args.as_json:
         print(json.dumps(result.to_dict(), sort_keys=True))

@@ -1,82 +1,114 @@
-"""Rclone-backed cold archive for content-addressed blobs and catalog snapshots."""
+"""Append-only restic archive for content-addressed blobs and catalog snapshots."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 from agentkit.store._types import StoreError
 
-_RCLONE_DIR_NOT_FOUND = 3
+_BLOB_PATH_RE = re.compile(r"/blobs/[0-9a-f]{2}/([0-9a-f]{64})$")
+_RCLONE_ARGS = "serve restic --stdio --append-only --drive-use-trash=false"
+_PACK_SIZE_MIB = 64
 
 
-class RcloneArchive:
-    """Cold archive storing blobs by content hash and catalog snapshots via rclone."""
+def blob_relpath(sha256: str) -> Path:
+    """Return the relative path that names a blob locally and in the archive."""
+    return Path("blobs", sha256[:2], sha256)
 
-    def __init__(self, remote: str, *, rclone_bin: str = "rclone") -> None:
-        normalized = remote.strip().rstrip("/")
-        if not normalized:
-            raise StoreError("cold archive remote must not be empty")
-        self.remote = normalized
-        self._prefix = normalized if normalized.endswith(":") else f"{normalized}/"
-        self.rclone_bin = rclone_bin
 
-    def _remote_path(self, rel: str) -> str:
-        return f"{self._prefix}{rel}"
+class ResticArchive:
+    """Archive whose snapshot paths identify blobs by content hash.
 
-    def _blob_remote(self, sha256: str) -> str:
-        return self._remote_path(f"blobs/{sha256[:2]}/{sha256}")
+    The repository is a restic URL or an absolute path.
+    """
+
+    def __init__(
+        self,
+        repository: str,
+        password_file: Path,
+        *,
+        restic_bin: str = "restic",
+    ) -> None:
+        self._command = (
+            restic_bin,
+            "--repo",
+            repository,
+            "--password-file",
+            str(password_file.absolute()),
+            "--option",
+            f"rclone.args={_RCLONE_ARGS}",
+        )
+        self._snapshot_by_blob: dict[str, str] = {}
 
     def _run(
-        self,
-        *args: str,
-        ok_codes: tuple[int, ...] = (0,),
-    ) -> subprocess.CompletedProcess[str]:
+        self, *args: str, cwd: Path | None = None, stdin: bytes = b""
+    ) -> subprocess.CompletedProcess[bytes]:
         try:
             proc = subprocess.run(
-                [self.rclone_bin, *args],
-                stdin=subprocess.DEVNULL,
+                [*self._command, *args],
+                cwd=cwd,
+                input=stdin,
                 capture_output=True,
-                text=True,
                 check=False,
             )
         except OSError as exc:
-            raise StoreError(f"failed to run {self.rclone_bin}: {exc}") from exc
-        if proc.returncode not in ok_codes:
-            detail = proc.stderr.strip() or f"exit code {proc.returncode}"
-            raise StoreError(f"rclone {args[0]} failed: {detail}")
+            raise StoreError(f"failed to run {self._command[0]}: {exc}") from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode(errors="replace").strip()
+            raise StoreError(
+                f"restic {args[0]} failed with exit code {proc.returncode}: {detail}"
+            )
         return proc
 
-    def list_blobs(self) -> dict[str, int]:
-        """List archived blob sizes keyed by relative shard path (<shard>/<sha256>)."""
-        proc = self._run(
-            "lsjson",
-            "-R",
-            "--files-only",
-            self._remote_path("blobs"),
-            ok_codes=(0, _RCLONE_DIR_NOT_FOUND),
-        )
-        if proc.returncode == _RCLONE_DIR_NOT_FOUND:
-            return {}
-        try:
-            entries = json.loads(proc.stdout)
-        except ValueError as exc:
-            raise StoreError(f"invalid rclone lsjson output: {exc}") from exc
-        return {entry["Path"]: entry["Size"] for entry in entries}
+    def list_blobs(self) -> dict[str, str]:
+        """Return the snapshot ID holding each archived blob."""
+        proc = self._run("snapshots", "--json", "--no-lock")
+        blobs: dict[str, str] = {}
+        for snapshot in json.loads(proc.stdout):
+            for path in snapshot["paths"]:
+                if match := _BLOB_PATH_RE.search(path):
+                    blobs[match[1]] = snapshot["id"]
+        self._snapshot_by_blob = blobs
+        return blobs
 
-    def put_blob(self, sha256: str, src_path: Path) -> None:
-        """Upload one local blob to its content-addressed cold path."""
-        self._run("copyto", str(src_path), self._blob_remote(sha256))
-
-    def get_blob(self, sha256: str, dest_path: Path) -> None:
-        """Download one content-addressed blob from cold storage into dest_path."""
-        self._run("copyto", self._blob_remote(sha256), str(dest_path))
-
-    def put_catalog(self, src_path: Path, snapshot_name: str) -> None:
-        """Upload an immutable SQLite catalog snapshot to cold storage."""
+    def backup(self, root: Path) -> None:
+        """Store every file below root as one snapshot."""
+        files = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
         self._run(
-            "copyto",
-            str(src_path),
-            self._remote_path(f"catalogs/{snapshot_name}"),
+            "backup",
+            "--quiet",
+            "--no-scan",
+            "--host=agentkit-store",
+            f"--pack-size={_PACK_SIZE_MIB}",
+            "--files-from-raw=-",
+            cwd=root,
+            stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
+
+    def restore(self, blobs: Iterable[str], target: Path) -> None:
+        """Restore blobs below target at their content-addressed paths."""
+        wanted = set(blobs)
+        known = self._snapshot_by_blob
+        if not wanted <= known.keys():
+            known = self.list_blobs()
+        if missing := wanted - known.keys():
+            raise StoreError(f"cold blob not found: {min(missing)}")
+        by_snapshot: defaultdict[str, list[str]] = defaultdict(list)
+        for sha256 in sorted(wanted):
+            by_snapshot[known[sha256]].append(f"/{blob_relpath(sha256)}\n")
+        for snapshot, patterns in by_snapshot.items():
+            self._run(
+                "restore",
+                snapshot,
+                "--quiet",
+                "--no-lock",
+                f"--target={target.absolute()}",
+                "--include-file=/dev/stdin",
+                stdin="".join(patterns).encode(),
+            )
