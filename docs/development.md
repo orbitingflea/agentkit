@@ -12,3 +12,7 @@ python -m pytest
 ```
 
 The end-to-end settings test needs the native runner and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`.
+
+## Git stat cache on ext4
+
+Staging two trees through a single git index on ext4 can miss a same-size edit with preserved mtime because ext4 often gives the second copy the inode numbers that the first copy released. Use a fresh git index per tree when diffing or patching copied trees on ext4.
