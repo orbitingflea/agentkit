@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import logging
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -86,6 +88,9 @@ def _download_media(
         data = resp.read(MAX_DOWNLOAD_BYTES + 1)
         if len(data) > MAX_DOWNLOAD_BYTES:
             raise ValueError(f"media exceeds {MAX_DOWNLOAD_BYTES} bytes")
+        raw_len = resp.headers.get("Content-Length")
+        if raw_len and raw_len.strip().isdigit() and len(data) < int(raw_len.strip()):
+            raise ValueError("media download truncated before Content-Length")
         raw_name = resp.headers.get_filename() or ""
     default_ext = {"image": "image.bin", "video": "video.mp4"}.get(
         media.kind, "file.bin"
@@ -96,7 +101,7 @@ def _download_media(
     if media.aeskey:
         data = decrypt_wecom_media(data, media.aeskey)
     media_dir.mkdir(parents=True, exist_ok=True)
-    safe_id = sanitize_filename(msgid, fallback="msg")[:40]
+    safe_id = hashlib.sha256(msgid.encode("utf-8")).hexdigest()[:16]
     target = media_dir / f"{safe_id}_{index}_{filename}"
     target.write_bytes(data)
     return target
@@ -124,7 +129,10 @@ class WeComAdapter:
     ) -> None:
         segment(project, "project")
         self._project = project
-        self._media_dir = Path(data_dir) / "wecom_media"
+        self._project_re = re.compile(
+            rf"^{re.escape(project)}-(?:group|dm)-[0-9a-f]{{12}}$"
+        )
+        self._media_dir = Path(data_dir).resolve() / "wecom_media"
         self._allowed = (
             None if allowed_user_ids is None else frozenset(allowed_user_ids)
         )
@@ -155,12 +163,18 @@ class WeComAdapter:
         self._router = router
 
     def list_channels(self) -> list[Channel]:
-        """Return the configured WeCom channel."""
-        return [Channel(self._project, f"#{self._project}")]
+        """Return empty static channels; active per-chat projects come from Core."""
+        return []
 
     def owns_project(self, project: str) -> bool:
-        """Return whether `project` belongs to this WeCom adapter."""
-        return project == self._project
+        """Return whether `project` is an isolated WeCom chat project for this adapter."""
+        return bool(self._project_re.fullmatch(project))
+
+    def chat_project(self, chattype: str, chatid: str) -> str:
+        """Return the isolated per-chat project name for a WeCom conversation."""
+        kind = "group" if chattype == "group" else "dm"
+        digest = hashlib.sha256(chatid.encode("utf-8")).hexdigest()[:12]
+        return f"{self._project}-{kind}-{digest}"
 
     def can_edit(self, ext_id: str, text: str, *, allow_append: bool = False) -> bool:
         """WeCom AI Bot messages cannot be edited in place."""
@@ -179,7 +193,7 @@ class WeComAdapter:
         files: Sequence[tuple[str, BinaryIO]] = (),
     ) -> str:
         """Send markdown text chunks and optional attachments to WeCom `chatid` `key`."""
-        if project != self._project:
+        if not self.owns_project(project):
             raise ValueError(f"unknown WeCom project {project!r}")
         chunks = split_markdown(text) if text.strip() else []
         if not chunks and not files:
@@ -260,7 +274,7 @@ class WeComAdapter:
         text = format_inbound_text(msg, saved)
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
         router.on_message(
-            self._project,
+            self.chat_project(msg.chattype, msg.chatid),
             msg.chatid,
             text,
             title=title,
@@ -370,7 +384,6 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 runtime=runtime,
                 socket_path=config.socket_path,
                 system_prompt=prompt,
-                max_open_threads=0,
                 validate_bind_session=runtime.validate_session,
                 core_factory=Core,
                 router_factory=Router,

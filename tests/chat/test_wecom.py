@@ -326,16 +326,18 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
             time.sleep(0.25)
             assert len(seen_turns) == 2
             assert "[bob] @bot hello team" in seen_turns[0][1]
+            assert "Other open threads" not in seen_turns[1][1]
             assert ".png" in seen_turns[1][1]
             saved_files = list((data_dir / "wecom_media").glob("*.png"))
             assert len(saved_files) == 1
             assert saved_files[0].read_bytes() == img_bytes
             assert gateway.pings >= 1
 
+            group_proj = adapter.chat_project("group", "wr-team-1")
             attach = tmp_path / "reply.png"
             attach.write_bytes(b"png-bytes-123")
             msg_id = core.post(
-                "wecom",
+                group_proj,
                 "wr-team-1",
                 "reply text",
                 files=[str(attach)],
@@ -357,14 +359,14 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
 
             assert not adapter.can_edit("any", "anything")
             with pytest.raises(ValueError, match="does not support editing"):
-                core.edit("wecom", "wr-team-1", msg_id, "updated")
+                core.edit(group_proj, "wr-team-1", msg_id, "updated")
 
             long_reply = "repeated outbound text long enough for repost guard " * 6
-            core.post("wecom", "wr-team-1", long_reply)
-            core.post("wecom", "wr-team-1", long_reply)
+            core.post(group_proj, "wr-team-1", long_reply)
+            core.post(group_proj, "wr-team-1", long_reply)
 
             with pytest.raises(ValueError, match="non-empty"):
-                adapter.send("wecom", "wr-team-1", "   \n  ")
+                adapter.send(group_proj, "wr-team-1", "   \n  ")
 
             gateway.close_active()
             deadline = time.monotonic() + 5.0
@@ -423,9 +425,11 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
     t.start()
     try:
         assert adapter.client.wait_ready(5.0)
+        assert not adapter.owns_project("wecom-private")
+        dm_proj = adapter.chat_project("single", "alice")
         with pytest.raises(PartialDelivery) as p_err:
             adapter.send(
-                "wecom",
+                dm_proj,
                 "alice",
                 "first",
                 files=[("a.txt", io.BytesIO(b"hello"))],
@@ -450,7 +454,7 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
     try:
         assert t_adapter.client.wait_ready(5.0)
         with pytest.raises(DeliveryUnknown):
-            t_adapter.send("wecom", "alice", "hello")
+            t_adapter.send(t_adapter.chat_project("single", "alice"), "alice", "hello")
     finally:
         t_adapter.stop()
         t2.join(timeout=5.0)

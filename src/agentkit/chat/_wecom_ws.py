@@ -258,6 +258,8 @@ class WeComWSClient:
         timeout: float,
         is_delivery: bool = False,
     ) -> dict[str, Any]:
+        from websockets.exceptions import WebSocketException
+
         req_id = f"{cmd}_{uuid.uuid4().hex[:12]}"
         payload: dict[str, Any] = {"cmd": cmd, "headers": {"req_id": req_id}}
         if body is not None:
@@ -277,7 +279,7 @@ class WeComWSClient:
             if is_delivery:
                 raise DeliveryUnknown(err) from exc
             raise err from exc
-        except ConnectionError as exc:
+        except (ConnectionError, WebSocketException) as exc:
             self._pending.pop(req_id, None)
             if is_delivery:
                 raise DeliveryUnknown(exc) from exc
