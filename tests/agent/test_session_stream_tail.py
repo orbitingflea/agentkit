@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 from agentkit._stream_limits import (
     DEFAULT_MAX_LINE_BYTES,
@@ -237,7 +238,7 @@ def test_t3_read_tail_pagination_pending_work_limit_and_errors(
         payload = {"thread": {"threadId": "thr-1"}, "items": page, "hasMore": has_more}
         return ProcOutcome(0, json.dumps(payload).encode("utf-8"), b"", False, False)
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", fake_run)
+    serve_t3(monkeypatch, fake_run)
     tgt = T3SessionTarget(thread_id="thr-1", base_dir=str(tmp_path))
 
     t1 = tgt.read_tail(max_items=2)
@@ -283,8 +284,8 @@ def test_t3_read_tail_pagination_pending_work_limit_and_errors(
             "non-advancing",
         ),
     ):
-        monkeypatch.setattr(
-            "agentkit.agent._view.run_process",
+        serve_t3(
+            monkeypatch,
             lambda _cmd, payload=bad_payload, **_kw: ProcOutcome(
                 0, json.dumps(payload).encode("utf-8"), b"", False, False
             ),
@@ -311,7 +312,7 @@ def test_t3_command_batch_stops_at_earliest_pending_position(
         body = json.dumps({"items": [it for it in items if it["position"] > after]})
         return ProcOutcome(0, body.encode(), b"", False, False)
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", show)
+    serve_t3(monkeypatch, show)
     target = T3SessionTarget(thread_id="voice", base_dir=str(tmp_path))
     batch = target.read()
     assert batch.has_pending

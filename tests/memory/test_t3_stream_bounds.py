@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 from agentkit.agent import T3SessionCursor, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
@@ -102,7 +103,7 @@ def test_t3_idle_and_pending_reads_skip_full_history_and_bound_quiet_check(
             False,
         )
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", _fake_t3)
+    serve_t3(monkeypatch, _fake_t3)
 
     target = T3SessionTarget(thread_id="thr-ctrl")
     key = target_key(cfg.paths.layout, target)
@@ -179,7 +180,7 @@ def test_t3_source_excerpt_bounds_page_limit(
             False,
         )
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", _fake_t3)
+    serve_t3(monkeypatch, _fake_t3)
 
     resolved = resolve_source("t3:thr-ex#pos:9-11#sha:000000000000")
     assert resolved.reason == "digest_mismatch"

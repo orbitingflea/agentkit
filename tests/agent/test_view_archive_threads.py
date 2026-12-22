@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 import test_view_archive_t3 as t3
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import ARCHIVE_DIR_ENV, ARCHIVE_INDEX_ENV
@@ -41,7 +41,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
     monkeypatch.setenv(ARCHIVE_DIR_ENV, str(tmp_path / "archive"))
     monkeypatch.setenv(ARCHIVE_INDEX_ENV, str(tmp_path / "index.tsv"))
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: ABSENT)
+    serve_t3(monkeypatch, lambda *a, **kw: ABSENT)
 
 
 def _thread(
@@ -188,11 +188,11 @@ def test_live_view_never_reads_archive(
     live = ProcOutcome(
         0, b'{"items":[{"kind":"user","text":"live"}]}', b"", False, False
     )
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
+    serve_t3(monkeypatch, lambda *a, **kw: live)
     result = agentkit.agent.read_session_view(thread_id=WORKER)
     assert [e.text for e in result.events] == ["live"]
     assert reads == []
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: ABSENT)
+    serve_t3(monkeypatch, lambda *a, **kw: ABSENT)
     assert agentkit.agent.read_session_view(thread_id=NATIVE).source == "archive"
     assert path in reads and tmp_path / "index.tsv" in reads
 
@@ -275,7 +275,7 @@ def test_hidden_tool_items_cannot_trigger_archive_fallback(
         "sessionViewV1": {"empty": True},
     }
     live = ProcOutcome(0, json.dumps(payload).encode(), b"", False, False)
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: live)
+    serve_t3(monkeypatch, lambda *a, **kw: live)
     result = agentkit.agent.read_session_view(thread_id=WORKER, view="messages")
     assert result.source == "t3" and not result.events
 
@@ -286,7 +286,7 @@ def test_unsealed_thread_keeps_t3_error(
     _empty_thread(tmp_path, monkeypatch, WORKER)
     t3.write(tmp_path, t3.fixture(WORKER))
     failure = ProcOutcome(0, b'{"items":[],"error":"failed"}', b"", False, False)
-    monkeypatch.setattr(_view, "run_process", lambda *a, **kw: failure)
+    serve_t3(monkeypatch, lambda *a, **kw: failure)
     assert agentkit.agent.read_session_view(thread_id=WORKER).error == "failed"
     t3.public_view(monkeypatch, WORKER, {"empty": True}, error="unavailable")
     assert agentkit.agent.read_session_view(thread_id=WORKER).error == "unavailable"

@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 import test_view_archive_t3 as t3
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._proc import ProcOutcome
@@ -543,9 +543,8 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
             "designTreeMarkdown": f"## Design Tree\n\n### User `t1`\n\n{FAILED}"
         },
     }
-    monkeypatch.setattr(
-        _view,
-        "run_process",
+    serve_t3(
+        monkeypatch,
         lambda *a, **kw: ProcOutcome(
             0, json.dumps(response).encode(), b"", False, False
         ),

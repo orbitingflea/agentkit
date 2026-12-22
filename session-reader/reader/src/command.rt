@@ -64,7 +64,7 @@ pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
     let (stdout, stderr) = (create(&out)?, create(&err)?);
     let quoted: Vec<String> = words.iter().map(|word| quote(word)).collect();
     let code = shell(&format!(
-        "exec </dev/null >{} 2>{}; rm -r {}; exec /usr/bin/timeout -s KILL {:.3} {}",
+        "exec </dev/null >{} 2>{}; /bin/rm -r {}; exec /usr/bin/timeout -s KILL {:.3} {}",
         quote(&out),
         quote(&err),
         quote(&dir),

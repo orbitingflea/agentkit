@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 import agentkit.agent
-from agentkit.agent import _view
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 
@@ -32,7 +32,7 @@ def _live(monkeypatch: pytest.MonkeyPatch, *items: dict[str, Any]) -> None:
         }
         return ProcOutcome(0, json.dumps(response).encode(), b"", False, False)
 
-    monkeypatch.setattr(_view, "run_process", show)
+    serve_t3(monkeypatch, show)
 
 
 def test_tree_only_messages(
@@ -286,7 +286,7 @@ def test_local_limit_after_repeated_deliveries(
             items = items[-int(cmd[cmd.index("--messages") + 1]) :]
         return ProcOutcome(0, json.dumps({"items": items}).encode(), b"", False, False)
 
-    monkeypatch.setattr(_view, "run_process", show)
+    serve_t3(monkeypatch, show)
     view = agentkit.agent.read_session_view(thread_id="demo", view="messages", limit=2)
     assert [e.text for e in view.events] == [
         "direct",

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import test_view_archive_t3 as t3
+from fake_t3 import serve_t3
 
 from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
@@ -178,7 +179,7 @@ def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
             False,
         )
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", fake_run)
+    serve_t3(monkeypatch, fake_run)
     tgt = T3SessionTarget(thread_id="thr-1", base_dir=str(tmp_path))
     assert tgt.check() == "live"
     assert parse_session_target(tgt.to_dict()) == tgt
@@ -290,8 +291,8 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
     assert file_ok.excerpt == excerpt
     assert file_ok.resolved_path == str(tr)
 
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps(
@@ -488,8 +489,8 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
     ]
     monkeypatch.undo()
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps({"thread": {"threadId": uid}, "items": live_cmd_items}).encode(
@@ -511,8 +512,8 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
     live_plan_loc = live_batch.source_locator(6, 6, live_plan_excerpt)
     live_combo_loc = live_batch.source_locator(1, 5, live_combo_excerpt)
 
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(1, b"", b"thread not found", False, False),
     )
 
@@ -550,8 +551,8 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
         is False
     )
 
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps({"thread": {"threadId": "wrong-thr"}, "items": []}).encode(
@@ -571,8 +572,8 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
 def test_t3_stream_validates_thread_id_and_locators(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps({"thread": {"threadId": "other-thr"}, "items": []}).encode(
@@ -596,8 +597,8 @@ def test_t3_stream_validates_thread_id_and_locators(
             "finalized": True,
         },
     ]
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda cmd, **_kw: ProcOutcome(
             0,
             json.dumps(

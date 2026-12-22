@@ -7,6 +7,7 @@ python -m pip install -e '.[dev]'
 cargo build --release --locked --workspace --manifest-path hooks-rs/Cargo.toml
 cargo test --locked --workspace --manifest-path hooks-rs/Cargo.toml
 (cd session-reader && bazel build //... && install -D bazel-bin/reader/reader out/agentkit-session-reader)
+export AGENTKIT_SESSION_READER_BIN="$PWD/session-reader/out/agentkit-session-reader"
 export AGENTKIT_HOOKS_RUNNER_BIN="$PWD/hooks-rs/target/release/agentkit-hooks-runner"
 python -m pytest
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)
@@ -14,7 +15,7 @@ python -m pytest
 
 The end-to-end settings test needs the native runner and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`.
 
-The session reader in `session-reader/` is written in [Rattle](https://github.com/anthropics/rattle) and needs Bazel. `(cd session-reader && bazel test //...)` builds it, checks its proofs and runs its tests. It runs on x86-64 Linux.
+The session reader in `session-reader/` is written in [Rattle](https://github.com/anthropics/rattle) and needs Bazel. `(cd session-reader && bazel test //...)` builds it, checks its proofs and runs its tests. It runs on x86-64 Linux. An installed agentkit finds the program `agentkit-session-reader` on `PATH`.
 
 ## Git stat cache on ext4
 

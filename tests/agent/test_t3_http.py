@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
@@ -187,7 +188,7 @@ def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback(
         ).encode("utf-8")
         return ProcOutcome(0, body, b"", False, False)
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", _fake_cli)
+    serve_t3(monkeypatch, _fake_cli)
     for bad_origin in ("https://example.com:6070", "http://127.0.0.1:notaport"):
         bad_base = tmp_path / f"bad-{len(cli_calls)}"
         _write_runtime(bad_base, bad_origin)
@@ -241,8 +242,8 @@ def test_long_t3_reads_use_bounded_http_pages(
         "agentkit.agent._t3_http.run_process",
         lambda *a, **kw: ProcOutcome(0, token.encode(), b"", False, False),
     )
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda *a, **kw: pytest.fail("unexpected t3 thread show"),
     )
     items = [_make_item(i * 2, str(i)) for i in range(205)]

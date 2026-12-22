@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
 from agentkit.agent import FileSessionTarget, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
@@ -139,7 +140,7 @@ def test_t3_hook_watermark_hold_extract_and_source_show_e2e(
             False,
         )
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", fake_t3)
+    serve_t3(monkeypatch, fake_t3)
 
     prompts: list[str] = []
     voice_quote = "Always deploy blue-green releases for voice service."
@@ -232,8 +233,8 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps(
@@ -414,8 +415,8 @@ def test_t3_stream_errors_surface_and_selector_fails_closed(
     fake_cursor = type("_Cur", (), {"path": str(decoy)})()
     assert target_from_ctx([{"launch": "t3-thread"}], fake_cursor) is None
 
-    monkeypatch.setattr(
-        "agentkit.agent._view.run_process",
+    serve_t3(
+        monkeypatch,
         lambda _cmd, **_kw: ProcOutcome(
             0,
             json.dumps(
@@ -522,7 +523,7 @@ def test_cross_run_overlap_context_preserved_for_file_and_t3(
             False,
         )
 
-    monkeypatch.setattr("agentkit.agent._view.run_process", _fake_t3)
+    serve_t3(monkeypatch, _fake_t3)
     t3_prompts: list[str] = []
 
     def _t3_runner(req: OrganizerRequest) -> OrganizerResult:
