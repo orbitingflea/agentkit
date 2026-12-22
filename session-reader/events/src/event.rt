@@ -1,0 +1,104 @@
+use json::{Value, text};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    User,
+    AgentMessage,
+    Notice,
+    Control,
+    Assistant,
+    ToolCall,
+    ToolResult,
+    Thinking,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::User => "user",
+            Kind::AgentMessage => "agent_message",
+            Kind::Notice => "notice",
+            Kind::Control => "control",
+            Kind::Assistant => "assistant",
+            Kind::ToolCall => "tool_call",
+            Kind::ToolResult => "tool_result",
+            Kind::Thinking => "thinking",
+        }
+    }
+}
+
+/// One event of a session, whatever its source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub kind: Kind,
+    pub text: String,
+    pub line: Option<i64>,
+    pub ts: Option<String>,
+    pub tool_name: Option<String>,
+    pub proxy_name: Option<String>,
+    pub args: Option<Value>,
+    pub call_id: Option<String>,
+    pub is_error: Option<bool>,
+    pub status: Option<String>,
+    pub exit_code: Option<i64>,
+    pub output: Option<String>,
+}
+
+/// What all events of one record share.
+pub struct Record {
+    pub line: Option<i64>,
+    pub ts: Option<String>,
+    pub status: Option<String>,
+}
+
+impl Record {
+    pub fn event(&self, kind: Kind, text: &str) -> Event {
+        Event {
+            kind,
+            text: text.to_string(),
+            line: self.line,
+            ts: self.ts.clone(),
+            tool_name: None,
+            proxy_name: None,
+            args: None,
+            call_id: None,
+            is_error: None,
+            status: self.status.clone(),
+            exit_code: None,
+            output: None,
+        }
+    }
+
+    pub fn events(&self, parts: Vec<(Kind, String)>) -> Vec<Event> {
+        parts.iter().map(|(kind, body)| self.event(*kind, body)).collect()
+    }
+}
+
+impl Event {
+    /// Returns the fields that have a value.
+    pub fn to_json(&self) -> Value {
+        let number = |value: i64| Value::Number(value.to_string());
+        let named = |value: &Option<String>| value.as_ref().map(|value| text(value));
+        let fields = [
+            ("kind", Some(text(self.kind.name()))),
+            ("text", Some(text(&self.text))),
+            ("line", self.line.map(number)),
+            ("ts", named(&self.ts)),
+            ("tool_name", named(&self.tool_name)),
+            ("proxy_name", named(&self.proxy_name)),
+            ("args", self.args.clone()),
+            ("call_id", named(&self.call_id)),
+            ("is_error", self.is_error.map(Value::Bool)),
+            ("status", named(&self.status)),
+            ("exit_code", self.exit_code.map(number)),
+            ("output", named(&self.output)),
+        ];
+        let mut out = Vec::new();
+        for (name, value) in fields {
+            if let Some(value) = value {
+                out.push((name.to_string(), value));
+            }
+        }
+        Value::Object(out)
+    }
+}
