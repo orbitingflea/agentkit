@@ -45,19 +45,27 @@ _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 _MAX_REDIRECTS = 10
 _PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
-_CREDENTIAL_HEADERS: frozenset[str] = frozenset(
+_PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
     {
-        "authorization",
-        "proxy-authorization",
-        "cookie",
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-range",
+        "if-unmodified-since",
+        "range",
+        "user-agent",
     }
 )
 
 
-def _strip_credentials(
+def _public_read_headers(
     headers: Iterable[tuple[str, str]],
 ) -> tuple[tuple[str, str], ...]:
-    return tuple((k, v) for k, v in headers if k.lower() not in _CREDENTIAL_HEADERS)
+    return tuple((k, v) for k, v in headers if k.lower() in _PUBLIC_READ_HEADERS)
 
 
 def _redirect_request(
@@ -100,7 +108,7 @@ def _redirect_request(
     if any(ch in target for ch in "\r\n"):
         return None
     return UpstreamRequest(
-        request.method, host, target, _strip_credentials(request.headers), b""
+        request.method, host, target, _public_read_headers(request.headers), b""
     )
 
 
@@ -182,7 +190,9 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 )
                 return
             self._forward_and_write(
-                UpstreamRequest(method, host, target, _strip_credentials(headers), b""),
+                UpstreamRequest(
+                    method, host, target, _public_read_headers(headers), b""
+                ),
                 path=path,
                 observe=False,
                 is_graphql=False,
@@ -248,9 +258,9 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         allowed_hosts: frozenset[str],
     ) -> None:
         proxy = self._proxy()
+        hops = 0
         with contextlib.ExitStack() as stack:
             try:
-                hops = 0
                 while True:
                     if request.host not in allowed_hosts:
                         request = dataclasses.replace(
@@ -271,7 +281,12 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                         break
                     hops += 1
                     if hops > _MAX_REDIRECTS:
-                        raise RuntimeError("too many redirects")
+                        self._send_json_error(
+                            502,
+                            f"Upstream request to {request.host} failed: too many redirects",
+                            is_graphql=is_graphql,
+                        )
+                        return
                     stack.close()
                     request = redirect
                     observe = False
@@ -300,9 +315,10 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 RuntimeError,
                 ValueError,
             ) as exc:
+                detail = f": {exc}" if hops == 0 else ""
                 self._send_json_error(
                     502,
-                    f"Upstream request to {request.host} failed: {type(exc).__name__}: {exc}",
+                    f"Upstream request to {request.host} failed: {type(exc).__name__}{detail}",
                     is_graphql=is_graphql,
                 )
                 return

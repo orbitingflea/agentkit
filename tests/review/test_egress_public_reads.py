@@ -166,6 +166,8 @@ def test_proxy_allows_public_bodyless_reads_and_strips_credentials(
                     "Authorization": "Bearer ghp_secret",
                     "Proxy-Authorization": "Basic c2VjcmV0",
                     "Cookie": "session=secret",
+                    "X-API-Key": "custom-secret",
+                    "X-Private": "private-value",
                     "Range": "bytes=0-10",
                     "If-Range": '"etag-1"',
                     "Accept-Encoding": "gzip",
@@ -196,6 +198,8 @@ def test_proxy_allows_public_bodyless_reads_and_strips_credentials(
     assert "authorization" not in lower_headers
     assert "proxy-authorization" not in lower_headers
     assert "cookie" not in lower_headers
+    assert "x-api-key" not in lower_headers
+    assert "x-private" not in lower_headers
     assert lower_headers["range"] == "bytes=0-10"
     assert lower_headers["if-range"] == '"etag-1"'
     assert lower_headers["accept-encoding"] == "gzip"

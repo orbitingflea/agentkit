@@ -290,6 +290,8 @@ def test_proxy_follows_public_https_redirects(
                     "Authorization": "Bearer gh-token",
                     "Proxy-Authorization": "Basic c2VjcmV0",
                     "Cookie": "sid=secret",
+                    "X-API-Key": "custom-secret",
+                    "X-Private": "private-value",
                     "Range": "bytes=0-7",
                     "Accept-Encoding": "gzip",
                 },
@@ -320,6 +322,8 @@ def test_proxy_follows_public_https_redirects(
         assert "authorization" not in lower_headers
         assert "proxy-authorization" not in lower_headers
         assert "cookie" not in lower_headers
+        assert "x-api-key" not in lower_headers
+        assert "x-private" not in lower_headers
         assert lower_headers["range"] == "bytes=0-7"
         assert lower_headers["accept-encoding"] == "gzip"
 
@@ -553,3 +557,48 @@ def test_proxy_bounds_redirect_hops(
         assert body == b"done"
     else:
         assert b"too many redirects" in body
+
+
+def test_proxy_redacts_redirect_hop_exception_detail(
+    tmp_path: Path,
+    host_config_writer: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: list(_PUBLIC_ADDR_INFO))
+    calls = 0
+
+    def forward(req: UpstreamRequest) -> UpstreamResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return UpstreamResponse(
+                302,
+                "Found",
+                (
+                    (
+                        "Location",
+                        "https://storage.example.com/archive.zip?sig=secret_token_123",
+                    ),
+                ),
+                b"",
+            )
+        raise http.client.InvalidURL(
+            "URL can't contain control characters: /archive.zip?sig=secret_token_123"
+        )
+
+    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        sock_path = Path(folder) / "proxy.sock"
+        with PrivacyProxyServer(
+            sock_path, host_config=config, forwarder=forward
+        ) as srv:
+            conn = _UnixHTTPConnection(sock_path, "api.github.com")
+            conn.request("GET", "/repos/acme/app/actions/artifacts/7/zip")
+            srv.handle_request()
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+
+    assert resp.status == 502
+    assert b"InvalidURL" in body
+    assert b"secret_token_123" not in body
