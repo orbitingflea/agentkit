@@ -1,4 +1,5 @@
 use crate::fault::Fault;
+use events::Event;
 use json::Value;
 use views::{Templates, View};
 
@@ -22,6 +23,12 @@ impl Request {
 
     pub fn size(&self, name: &str) -> Option<usize> {
         self.number(name).map(|value| value.max(0) as usize)
+    }
+
+    /// Keeps the last events, as many as the caller wants.
+    pub fn latest(&self, mut events: Vec<Event>) -> Vec<Event> {
+        let extra = events.len().saturating_sub(self.size("limit").unwrap_or(events.len()));
+        events.split_off(extra)
     }
 
     pub fn is_set(&self, name: &str) -> bool {

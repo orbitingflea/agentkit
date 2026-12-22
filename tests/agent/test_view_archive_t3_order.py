@@ -249,7 +249,7 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
         load_member,
         t3_member_name,
     )
-    from agentkit.agent._view_archive_t3 import _aliases, _decode, read_t3_archive
+    from agentkit.agent._view_archive_t3 import _decode, read_t3_archive
     from agentkit.agent._view_snapshot import decode_jsonl_session_view
 
     data = t3.fixture()
@@ -257,9 +257,6 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
     index = tmp_path / "index.tsv"
     config = ArchiveConfig(archive_index=index, pack_dir=tmp_path)
     assert isinstance(config, Config)
-    assert _aliases(data["tables"], t3.THREAD) == set(
-        map(tuple, data["metadata"]["aliases"])
-    )
     for uid in (t3.THREAD, t3.CHILD):
         (row,) = read_matching_index_rows(index, uid, "t3")
         assert row.rel == t3_member_name(t3.THREAD)

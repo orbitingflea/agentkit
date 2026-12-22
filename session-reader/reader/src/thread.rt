@@ -43,9 +43,7 @@ fn show<'a>(
             events.push(parse(item)?);
         }
     }
-    let mut events = project(events, view, &request.templates());
-    let extra = events.len().saturating_sub(request.size("limit").unwrap_or(events.len()));
-    Ok(events.split_off(extra))
+    Ok(request.latest(project(events, view, &request.templates())))
 }
 
 fn answer(page: &Value, events: &[Event], metadata: Value, is_empty: bool, view: View) -> Value {

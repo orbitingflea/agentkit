@@ -2,6 +2,7 @@
 #![dialect(Rust)]
 
 mod access;
+mod archived;
 mod command;
 mod convert;
 mod fault;
@@ -54,6 +55,7 @@ fn answer(request: &Request) -> Result<(), Fault> {
         Some("thread") => thread::read(request)?,
         Some("snapshot") => thread::snapshot(request)?,
         Some("follow") => thread::follow(request)?,
+        Some("archive") => archived::read(request)?,
         Some("view") => transcript::view(request)?,
         Some("read") => transcript::read(request)?,
         Some("unread_work") => transcript::unread_work(request)?,

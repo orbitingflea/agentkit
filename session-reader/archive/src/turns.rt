@@ -1,0 +1,111 @@
+use crate::message::Messages;
+use crate::rows::{payload, table};
+use events::text::filled;
+use events::{Event, Kind, arguments, unwrap};
+use json::{Value, object};
+
+fn inputs(kind: &str) -> Option<&'static [&'static str]> {
+    match kind {
+        "file_change" => Some(&["fileName", "additions", "deletions", "changes"]),
+        "file_search" => Some(&["pattern"]),
+        "web_search" => Some(&["patterns"]),
+        "subagent" => Some(&["prompt", "childThreadId", "providerInstanceId"]),
+        _ => None,
+    }
+}
+
+fn given(kind: &str, record: &Value) -> Option<Option<Value>> {
+    let input = record.get("input");
+    Some(match kind {
+        "command_execution" => Some(object(vec![("command", json::text(input?.as_text()?))])),
+        "dynamic_tool" => arguments(Some(input?)),
+        _ => {
+            let named = |name: &&'static str| record.get(name).map(|value| (*name, value.clone()));
+            Some(object(inputs(kind)?.iter().filter_map(named).collect()))
+        }
+    })
+}
+
+fn output(record: &Value) -> Option<String> {
+    let found = ["output", "result", "results"].iter().find_map(|name| record.get(name))?;
+    match found {
+        Value::Null => None,
+        Value::Text(text) => Some(text.clone()),
+        value => Some(json::write(value)),
+    }
+}
+
+fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
+    let name = filled(record.get("toolName")).unwrap_or(kind.to_string());
+    let call = unwrap(&name, given(kind, record)?);
+    let exit_code = record.get("exitCode").and_then(Value::as_integer);
+    let has_failed = row.get("status").and_then(Value::as_text) == Some("failed")
+        || exit_code.unwrap_or(0) != 0
+        || record.get("outputIndicatesFailure") == Some(&Value::Bool(true));
+    Some(Event {
+        tool_name: Some(call.name),
+        proxy_name: call.proxy,
+        args: call.args,
+        output: output(record),
+        exit_code,
+        is_error: Some(has_failed),
+        ..Event::new(Kind::ToolCall, "")
+    })
+}
+
+fn is_finished_here(row: &Value, record: &Value) -> bool {
+    let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
+    let status = row.get("status");
+    is_absent(record.get("parentItemId"))
+        && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
+}
+
+/// Decodes the turns of a thread, which must be in order.
+pub fn decode(
+    tables: &Value,
+    messages: &mut Messages,
+    is_for_messages: bool,
+) -> Option<Vec<Event>> {
+    let mut previous = None;
+    let mut out = Vec::new();
+    for row in table(tables, "turn_items") {
+        let id = row.get("turn_item_id")?.as_text()?;
+        let place = Some((row.get("ordinal")?.as_integer()?, id));
+        if place <= previous {
+            return None;
+        }
+        previous = place;
+        let record = payload(row)?;
+        let kind = row.get("type")?.as_text()?;
+        if record.get("type")?.as_text()? != kind {
+            return None;
+        }
+        let whole = |name: &str| record.get(name)?.as_text();
+        let raw = row.get("payload_json")?.as_text()?;
+        let mut ts = filled(record.get("startedAt")).or(filled(row.get("updated_at")));
+        let event = match kind {
+            "user_message" | "assistant_message" => {
+                let role = kind.trim_end_matches("_message");
+                out.extend(messages.turn(role, row, &record)?);
+                continue;
+            }
+            "reasoning" => Event::new(Kind::Thinking, whole("text")?),
+            "proposed_plan" => Event::new(Kind::Assistant, whole("markdown")?),
+            "error" => Event { is_error: Some(true), ..Event::new(Kind::ToolResult, raw) },
+            _ if inputs(kind).is_none() && !matches!(kind, "command_execution" | "dynamic_tool") => {
+                Event::new(Kind::Notice, raw)
+            }
+            _ if is_for_messages && !is_finished_here(row, &record) => continue,
+            _ => {
+                if is_for_messages {
+                    let end = filled(record.get("completedAt"));
+                    ts = end.or(filled(row.get("updated_at"))).or(ts);
+                }
+                call(kind, row, &record)?
+            }
+        };
+        let run_id = filled(row.get("run_id"));
+        out.push(Event { ts, item_id: Some(id.to_string()), run_id, ..event });
+    }
+    Some(out)
+}

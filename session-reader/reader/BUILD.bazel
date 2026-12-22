@@ -6,6 +6,7 @@ rattle_binary(
     cc_deps = [],
     o3 = True,
     deps = [
+        "//archive",
         "//events",
         "//json",
         "//pages",

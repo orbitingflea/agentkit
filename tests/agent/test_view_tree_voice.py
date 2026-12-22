@@ -9,7 +9,6 @@ import test_view_archive_t3 as t3
 
 import agentkit.agent
 from agentkit.agent._errors import SessionViewError
-from agentkit.agent._view_voice import render_t3_tree_voice_text
 
 PENDING = "[Voice message: transcription pending]"
 FAILED = "[Voice message: transcription failed]"
@@ -273,26 +272,6 @@ def test_malformed_tree_voice_attachment_json_fails_on_messages(
     assert agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace").events
     with pytest.raises(SessionViewError):
         agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
-
-
-def test_render_t3_tree_voice_text_cases() -> None:
-    assert render_t3_tree_voice_text("", None) == PENDING
-    assert (
-        render_t3_tree_voice_text("Note", {"status": "failed"}) == f"Note\n\n{FAILED}"
-    )
-    assert (
-        render_t3_tree_voice_text(
-            "  Note  ", {"status": "completed", "transcript": "  Hi  "}
-        )
-        == "Note\n\nHi"
-    )
-    assert (
-        render_t3_tree_voice_text("Note", {"status": "completed", "transcript": ""})
-        == "Note"
-    )
-    assert (
-        render_t3_tree_voice_text("", {"status": "completed", "transcript": ""}) == ""
-    )
 
 
 def test_turn_only_silent_tree_trigger_is_hidden_and_hydrates_voice(

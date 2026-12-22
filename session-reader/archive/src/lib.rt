@@ -1,8 +1,68 @@
-//! Parts of a stored T3 thread, read from the rows of its tables.
+//! A stored T3 thread, read from the rows of its tables.
 
 #![dialect(Rust)]
 
-pub mod merge;
+mod check;
+mod merge;
+mod message;
 mod rows;
-pub mod tree;
-pub mod voice;
+mod tree;
+mod turns;
+mod voice;
+
+use events::{Event, Kind};
+use events::text::filled;
+use json::Value;
+use message::Messages;
+use rows::{payload, table};
+
+/// What a stored thread shows.
+pub struct Thread {
+    pub events: Vec<Event>,
+    pub tree: Vec<Value>,
+    pub rows: Vec<(String, i64)>,
+}
+
+fn failures(tables: &Value) -> Option<Vec<Event>> {
+    let mut out = Vec::new();
+    for name in ["runs", "run_attempts", "nodes"] {
+        for row in table(tables, name) {
+            if row.get("status").and_then(Value::as_text) != Some("failed") {
+                continue;
+            }
+            let details = payload(row)?;
+            let times = [
+                row.get("completed_at"),
+                details.get("completedAt"),
+                row.get("started_at"),
+                details.get("startedAt"),
+                row.get("requested_at"),
+            ];
+            out.push(Event {
+                is_error: Some(true),
+                ts: times.into_iter().find_map(filled),
+                run_id: filled(row.get("run_id")),
+                ..Event::new(Kind::ToolResult, row.get("payload_json")?.as_text()?)
+            });
+        }
+    }
+    Some(out)
+}
+
+/// Decodes a stored thread, or gives nothing when it is damaged.
+pub fn decode(data: &Value, is_for_messages: bool) -> Option<Thread> {
+    let tables = data.get("tables")?;
+    if !check::is_valid(tables, data) {
+        return None;
+    }
+    let mut messages = Messages::open(tables)?;
+    let turns = turns::decode(tables, &mut messages, is_for_messages)?;
+    let mut extra = messages.unused()?;
+    extra.extend(failures(tables)?);
+    let tree = if is_for_messages { tree::cards(tables)? } else { Vec::new() };
+    let mut rows = Vec::new();
+    for (name, items) in tables.as_fields()? {
+        rows.push((name.clone(), items.as_list()?.len() as i64));
+    }
+    Some(Thread { events: merge::merge(turns, extra), tree, rows })
+}

@@ -84,12 +84,11 @@ pub fn view(request: &Request) -> Result<Value, Fault> {
         events.extend(found);
         provider = provider.or(harness);
     }
-    let mut events = project(events, request.view()?, &request.templates());
-    let extra = events.len().saturating_sub(request.size("limit").unwrap_or(events.len()));
+    let events = request.latest(project(events, request.view()?, &request.templates()));
     let base = request.number("tail_start_line").unwrap_or(1).max(1);
     let lines = if ends.is_empty() { 0 } else { base + ends.len() as i64 - 1 };
     Ok(object(vec![
-        ("events", list(&events.split_off(extra))),
+        ("events", list(&events)),
         ("provider", provider.map_or(Value::Null, text)),
         ("total_lines", number(lines)),
     ]))
