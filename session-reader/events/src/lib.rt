@@ -2,9 +2,11 @@
 
 #![dialect(Rust)]
 
+mod claude;
 mod decode;
 mod event;
 pub mod text;
+mod tool;
 mod user;
 
 pub use decode::Decoder;

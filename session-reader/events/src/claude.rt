@@ -1,0 +1,111 @@
+use crate::event::{Event, Kind, Record};
+use crate::text::{blocks, filled, is_blank, joined, strip};
+use crate::{tool, user};
+use json::Value;
+
+const CONTROLS: [&str; 5] = [
+    "<local-command-stdout>",
+    "<local-command-caveat>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "[Request interrupted by user",
+];
+
+fn tag(text: &str, name: &str) -> String {
+    let after = text.split_once(&format!("<{name}>")).map_or("", |(_, rest)| rest);
+    let body = after.split_once(&format!("</{name}>")).map_or("", |(body, _)| body);
+    strip(body).to_string()
+}
+
+fn user_text(raw: &str) -> Vec<(Kind, String)> {
+    let text = strip(raw);
+    let control = vec![(Kind::Control, text.to_string())];
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if CONTROLS.iter().any(|start| text.starts_with(start)) {
+        return control;
+    }
+    if text.starts_with("<command-name>") || text.starts_with("<command-message>") {
+        let (name, args) = (tag(text, "command-name"), tag(text, "command-args"));
+        if matches!(name.to_lowercase().as_str(), "" | "/clear" | "/compact") {
+            return control;
+        }
+        let command = if args.is_empty() { name } else { format!("{name} {args}") };
+        return user::classify(&command, false);
+    }
+    user::classify(text, false)
+}
+
+fn result(block: &Value, base: &Record) -> Event {
+    let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+    let output = joined(block.get("content"));
+    let mut event = base.event(Kind::ToolResult, if is_error { &output } else { "" });
+    event.call_id = filled(block.get("tool_use_id"));
+    event.is_error = Some(is_error);
+    event.output = Some(output);
+    event
+}
+
+fn assistant_block(block: &Value, index: usize, base: &Record) -> Option<Event> {
+    let field = |name: &str| {
+        block.get(name).and_then(Value::as_text).filter(|text| !is_blank(text))
+    };
+    match block.get("type").and_then(Value::as_text)? {
+        "thinking" => {
+            Some(base.event(Kind::Thinking, field("thinking").or_else(|| field("text"))?))
+        }
+        "text" => Some(base.event(Kind::Assistant, field("text")?)),
+        "tool_use" => {
+            let call = tool::unwrap(&filled(block.get("name"))?, tool::arguments(block.get("input")));
+            let mut event = base.event(Kind::ToolCall, "");
+            event.tool_name = Some(call.name);
+            event.proxy_name = call.proxy;
+            event.args = call.args;
+            let place = format!("cl:{}:{index}", base.line.unwrap_or(0));
+            event.call_id = Some(filled(block.get("id")).unwrap_or(place));
+            Some(event)
+        }
+        _ => None,
+    }
+}
+
+/// Decodes one Claude Code record of a user or an assistant.
+pub fn decode(record: &Value, message: &Value, line: Option<i64>) -> Vec<Event> {
+    let base = Record { line, ts: filled(record.get("timestamp")), status: None };
+    let is_set = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
+    let is_user = record.get("type").and_then(Value::as_text) == Some("user");
+    let is_hidden =
+        is_set("isMeta") || is_set("isCompactSummary") || is_set("isVisibleInTranscriptOnly");
+    let content = message.get("content");
+    let mut out = Vec::new();
+    if is_set("isSidechain") || (is_user && is_hidden) {
+        let text = joined(content);
+        if !is_blank(&text) {
+            out.push(base.event(Kind::Control, strip(&text)));
+        }
+        return out;
+    }
+    let items = match content {
+        Some(Value::List(items)) => items,
+        _ if is_user => {
+            return base.events(blocks(content).into_iter().flat_map(user_text).collect());
+        }
+        _ => {
+            let texts = blocks(content).into_iter().filter(|text| !is_blank(text));
+            return texts.map(|text| base.event(Kind::Assistant, text)).collect();
+        }
+    };
+    for (index, block) in items.iter().enumerate() {
+        if !is_user {
+            out.extend(assistant_block(block, index, &base));
+            continue;
+        }
+        match (block.get("type").and_then(Value::as_text), block.get("text")) {
+            (Some("text"), Some(Value::Text(text))) => out.extend(base.events(user_text(text))),
+            (Some("tool_result"), _) => out.push(result(block, &base)),
+            _ => {}
+        }
+    }
+    out
+}

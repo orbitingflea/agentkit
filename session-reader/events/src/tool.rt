@@ -1,0 +1,142 @@
+use crate::text::{is_blank, strip};
+use json::Value;
+
+fn is_t3_server(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "t3-code" | "t3_code")
+}
+
+fn agy_argument(value: &Value) -> Value {
+    let Value::Text(text) = value else {
+        return value.clone();
+    };
+    let is_string = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
+    if !is_string && !text.starts_with('{') && !text.starts_with('[') {
+        return value.clone();
+    }
+    json::parse(text).unwrap_or(value.clone())
+}
+
+/// Decodes the arguments of an Antigravity call, where each value can be JSON text.
+pub fn agy_arguments(raw: Option<&Value>) -> Option<Value> {
+    match raw {
+        Some(Value::Object(fields)) => {
+            let decode = |(name, value): &(String, Value)| (name.clone(), agy_argument(value));
+            Some(Value::Object(fields.iter().map(decode).collect()))
+        }
+        _ => arguments(raw),
+    }
+}
+
+/// Decodes the arguments of a call, which are an object or JSON text.
+pub fn arguments(raw: Option<&Value>) -> Option<Value> {
+    match raw? {
+        Value::Object(fields) => Some(Value::Object(fields.clone())),
+        Value::Text(text) => match json::parse(strip(text)) {
+            Some(Value::Object(fields)) => Some(Value::Object(fields)),
+            _ => Some(Value::Text(text.clone())),
+        },
+        _ => None,
+    }
+}
+
+/// A tool call without the tools that only pass it on.
+pub struct Call {
+    pub name: String,
+    pub proxy: Option<String>,
+    pub args: Option<Value>,
+}
+
+fn first<'a>(args: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    names.iter().filter_map(|name| args.get(name)).find(|value| **value != Value::Null)
+}
+
+fn first_name(args: &Value, names: &[&str]) -> Option<String> {
+    let text = first(args, names)?.as_text()?;
+    if is_blank(text) { None } else { Some(strip(text).to_string()) }
+}
+
+fn inner_arguments(value: Option<&Value>) -> Option<Value> {
+    let parsed = match value {
+        None => Value::Object(Vec::new()),
+        Some(Value::Text(text)) => json::parse(text)?,
+        Some(value) => value.clone(),
+    };
+    if matches!(parsed, Value::Object(_)) { Some(parsed) } else { None }
+}
+
+fn passed_on(args: Option<&Value>, proxy: &str) -> Option<Call> {
+    let args = args?;
+    let name = strip(args.get("name")?.as_text()?);
+    if matches!(name, "" | "tool_call" | "tool_search") {
+        return None;
+    }
+    let inner = match args.get("arguments") {
+        None => Value::Object(Vec::new()),
+        Some(Value::Object(fields)) => Value::Object(fields.clone()),
+        Some(_) => return None,
+    };
+    Some(Call { name: name.to_string(), proxy: Some(proxy.to_string()), args: Some(inner) })
+}
+
+fn mcp_call(args: &Value) -> Option<Call> {
+    let server = first_name(args, &["ServerName", "server_name", "server"])?;
+    let tool = first_name(args, &["ToolName", "tool_name", "tool", "name"])?;
+    let names = ["Arguments", "ToolArguments", "arguments", "args", "input"];
+    let inner = inner_arguments(first(args, &names))?;
+    let is_t3 = is_t3_server(&server);
+    if is_t3 && tool == "tool_call" {
+        if let Some(call) = passed_on(Some(&inner), "call_mcp_tool/tool_call") {
+            return Some(call);
+        }
+    }
+    let name = if is_t3 { tool } else { format!("{server}/{tool}") };
+    Some(Call { name, proxy: Some("call_mcp_tool".to_string()), args: Some(inner) })
+}
+
+fn is_t3_proxy(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        let parts: Vec<&str> = rest.split("__").collect();
+        return parts.len() == 2 && is_t3_server(parts[0]) && parts[1] == "tool_call";
+    }
+    let lower = name.to_lowercase();
+    name == "tool_call" || lower == "mcp_t3-code_tool_call" || lower == "mcp_t3_code_tool_call"
+}
+
+/// Finds the tool that a call is for, through the proxies of Antigravity and T3.
+pub fn unwrap(raw_name: &str, args: Option<Value>) -> Call {
+    let name = strip(raw_name);
+    let found = match &args {
+        Some(fields @ Value::Object(_)) if name == "call_mcp_tool" => mcp_call(fields),
+        _ if is_t3_proxy(name) => passed_on(args.as_ref(), name),
+        _ => None,
+    };
+    found.unwrap_or(Call { name: name.to_string(), proxy: None, args })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unwrapped(name: &str, args: &str) -> String {
+        let call = unwrap(name, json::parse(args));
+        let args = json::write(&call.args.unwrap_or(Value::Null));
+        format!("{} {} {args}", call.name, call.proxy.unwrap_or_default())
+    }
+
+    #[test]
+    fn finds_the_tool_behind_a_proxy() {
+        assert_eq!(
+            unwrapped("mcp__t3-code__tool_call", "{\"name\":\"bash\",\"arguments\":{\"a\":1}}"),
+            "bash mcp__t3-code__tool_call {\"a\":1}"
+        );
+        assert_eq!(
+            unwrapped("call_mcp_tool", "{\"ServerName\":\"docs\",\"ToolName\":\"find\",\"Arguments\":\"{\\\"a\\\":1}\"}"),
+            "docs/find call_mcp_tool {\"a\":1}"
+        );
+        assert_eq!(
+            unwrapped("call_mcp_tool", "{\"server\":\"t3-code\",\"tool\":\"tool_call\",\"args\":{\"name\":\"bash\"}}"),
+            "bash call_mcp_tool/tool_call {}"
+        );
+        assert_eq!(unwrapped("tool_call", "{\"name\":\"tool_search\"}"), "tool_call  {\"name\":\"tool_search\"}");
+    }
+}
