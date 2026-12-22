@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import os
-from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
+from agentkit.agent._session_reader import decode_events, read_answer
 from agentkit.agent._session_stream_types import (
     ResolvedSessionExcerpt,
     SessionCursor,
@@ -26,73 +26,63 @@ from agentkit.agent._view import (
     DEFAULT_T3_TIMEOUT_SECONDS,
     _resolve_t3_base_dir,
     iter_t3_pages,
+    make_t3_request,
 )
 from agentkit.agent._view_archive import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_session_view
-from agentkit.agent._view_snapshot import parse_t3_item, t3_position
 from agentkit.agent._view_types import SessionEvent, check_positive_int
-from agentkit.agent._view_work import estimate_event_work_tokens
 
 
-def _parse_t3_stream_item(raw: object) -> tuple[SessionEvent, int, bool]:
-    event = parse_t3_item(raw)
-    assert isinstance(raw, Mapping)
-    position = t3_position(raw)
-    raw_finalized = raw.get("finalized")
-    if not isinstance(raw_finalized, bool):
-        raise SessionViewError("t3 item missing required boolean 'finalized'")
-    return event, position, raw_finalized
+def _follow(
+    thread_id: str, *, base_dir: str | None, **options: Any
+) -> tuple[tuple[SessionEvent, ...], Mapping[str, Any]]:
+    answer = read_answer(
+        make_t3_request("follow", thread_id, base_dir=base_dir, **options)
+    )
+    return decode_events(answer), answer
 
 
 def _read_t3_batch(
     target: T3SessionTarget,
     *,
-    after_position: int,
+    context_after: int | None,
     cur_pos: int,
 ) -> SessionStreamBatch:
-    pages = iter_t3_pages(
-        target.thread_id, base_dir=target.base_dir, after_position=after_position
+    events, answer = _follow(
+        target.thread_id,
+        base_dir=target.base_dir,
+        after_position=cur_pos,
+        context_after=context_after,
     )
-    items = (item for page in pages for item in sorted(page["items"], key=t3_position))
-    through_seq = max(0, cur_pos + 1)
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
-    has_pending = False
-    last_finalized_pos = cur_pos
-    unread_work = 0
-    for item in items:
-        ev, pos, finalized = _parse_t3_stream_item(item)
-        if not finalized:
-            has_pending = True
-            break
-        last_finalized_pos = max(last_finalized_pos, pos)
+    for ev in events:
         text = render_session_view((ev,), view="trace")
         if not text:
             continue
-        seq = pos + 1
+        assert ev.line is not None
         events_list.append(
             SessionStreamEvent(
-                seq=seq,
+                seq=ev.line,
                 text=text,
                 as_of=extract_iso_date(ev.ts),
-                cursor_after=T3SessionCursor(position=pos),
+                cursor_after=T3SessionCursor(position=ev.line - 1),
                 item_id=ev.item_id,
             )
         )
-        source_lines[seq] = text
-        if seq > through_seq:
-            unread_work += estimate_event_work_tokens(ev)
+        source_lines[ev.line] = text
 
+    end = answer["position"]
     return SessionStreamBatch(
         target=target,
         events=tuple(events_list),
-        through_seq=through_seq,
-        unread_work_tokens=unread_work,
-        has_pending=has_pending,
-        end_cursor=T3SessionCursor(position=last_finalized_pos),
-        quiet_stamp=(last_finalized_pos,) if not has_pending else (),
+        through_seq=max(0, cur_pos + 1),
+        unread_work_tokens=answer["work"],
+        has_pending=answer["has_pending"],
+        end_cursor=T3SessionCursor(position=end),
+        quiet_stamp=() if answer["has_pending"] else (end,),
         source_id=target.thread_id,
         source_lines=source_lines,
     )
@@ -158,7 +148,7 @@ class T3SessionTarget:
         if cursor.position < 0:
             return None
         return _read_t3_batch(
-            self, after_position=cursor.position, cur_pos=cursor.position
+            self, context_after=None, cur_pos=cursor.position
         ).unread_work_tokens
 
     def read(
@@ -170,10 +160,10 @@ class T3SessionTarget:
             raise ConfigError("t3 session target requires a t3 cursor")
         cur_pos = cursor.position if cursor is not None else -1
         if cur_pos >= 0:
-            tail_batch = _read_t3_batch(self, after_position=cur_pos, cur_pos=cur_pos)
+            tail_batch = _read_t3_batch(self, context_after=None, cur_pos=cur_pos)
             if not tail_batch.has_unread:
                 return tail_batch
-        return _read_t3_batch(self, after_position=-1, cur_pos=cur_pos)
+        return _read_t3_batch(self, context_after=0, cur_pos=cur_pos)
 
     def read_tail(
         self,
@@ -189,51 +179,28 @@ class T3SessionTarget:
             check_positive_int(work_limit, "work_limit")
         check_positive_int(max_items, "max_items")
 
-        continued = cursor is not None and cursor.position >= 0
-        last_finalized_pos = cursor.position if continued else -1
-        page_after = last_finalized_pos
-        if context_after is not None:
-            page_after = min(page_after, context_after - 1)
-        events: deque[SessionEvent] = deque(maxlen=max_items)
-        work_tokens = 0
-        has_pending = False
-        has_more = False
-
-        for page in iter_t3_pages(
+        start = cursor.position if cursor is not None else -1
+        events, answer = _follow(
             self.thread_id,
             base_dir=self.base_dir,
-            after_position=page_after,
+            after_position=start,
+            work_limit=work_limit,
+            context_after=context_after,
+            max_items=max_items,
             page_size=max_items,
-        ):
-            items = page["items"]
-            for idx, item in enumerate(items):
-                ev, pos, finalized = _parse_t3_stream_item(item)
-                if not finalized:
-                    has_pending = True
-                    break
-                events.append(replace(ev, line=pos + 1))
-                if pos <= last_finalized_pos:
-                    continue
-                last_finalized_pos = pos
-                work_tokens += estimate_event_work_tokens(ev)
-                if work_limit is not None and work_tokens >= work_limit:
-                    has_more = idx + 1 < len(items) or page["hasMore"]
-                    break
-            if has_pending or has_more:
-                break
-
+        )
+        end = answer["position"]
+        is_open = answer["has_pending"] or answer["has_more"]
         return SessionStreamTail(
             target=self,
-            events=tuple(events),
-            end_cursor=T3SessionCursor(position=last_finalized_pos),
-            continued=continued,
-            end_seq=last_finalized_pos + 1,
-            has_pending=has_pending,
-            has_more=has_more,
-            work_tokens=work_tokens,
-            quiet_stamp=(
-                (last_finalized_pos,) if not has_pending and not has_more else ()
-            ),
+            events=events,
+            end_cursor=T3SessionCursor(position=end),
+            continued=start >= 0,
+            end_seq=end + 1,
+            has_pending=answer["has_pending"],
+            has_more=answer["has_more"],
+            work_tokens=answer["work"],
+            quiet_stamp=() if is_open else (end,),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -261,12 +228,12 @@ def _resolve_t3_source_excerpt(
     source_label = f"t3:{thread_id}"
 
     try:
-        pages = iter_t3_pages(
+        events, answer = _follow(
             thread_id,
             base_dir=resolved_base,
             item_id=item_id,
             after_position=(
-                pos_start - 1 if item_id is None and pos_start is not None else None
+                pos_start - 1 if item_id is None and pos_start is not None else -1
             ),
             limit=(
                 max(1, end - pos_start + 1)
@@ -275,20 +242,21 @@ def _resolve_t3_source_excerpt(
             ),
             timeout_seconds=timeout_seconds,
         )
-        parsed = [_parse_t3_stream_item(raw) for page in pages for raw in page["items"]]
         if item_id is not None:
-            matched = [entry for entry in parsed if entry[0].item_id == item_id]
-        elif pos_start is not None and end is not None:
-            matched = [entry for entry in parsed if pos_start <= entry[1] <= end]
-            if parsed and (not matched or max(pos for _, pos, _ in matched) < end):
+            selected = [ev for ev in events if ev.item_id == item_id]
+            is_whole = bool(selected)
+        else:
+            assert end is not None
+            if answer["last"] is not None and answer["last"] < end:
                 return ResolvedSessionExcerpt(
                     found=False, reason="line_range_out_of_bounds"
                 )
-        else:
-            matched = []
-        if any(not fin for _, _, fin in matched):
+            selected = [
+                ev for ev in events if ev.line is not None and ev.line <= end + 1
+            ]
+            is_whole = answer["position"] >= end
+        if answer["has_pending"] and not is_whole:
             return ResolvedSessionExcerpt(found=False, reason="source_unfinalized")
-        selected = [ev for ev, _, _ in sorted(matched, key=lambda entry: entry[1])]
     except _T3UnavailableError:
         selected = []
     except SessionViewError:

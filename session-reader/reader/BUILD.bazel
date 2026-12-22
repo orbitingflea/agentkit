@@ -6,8 +6,11 @@ rattle_binary(
     cc_deps = [],
     o3 = True,
     deps = [
+        "//events",
         "//json",
         "//pages",
+        "//progress",
+        "//views",
         "@rattle//library/std",
         "@rattle_sha256//:sha256",
     ],

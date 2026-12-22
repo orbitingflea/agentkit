@@ -1,4 +1,6 @@
+use crate::fault::Fault;
 use json::Value;
+use views::{Templates, View};
 
 /// What the caller asks for.
 pub struct Request {
@@ -18,7 +20,33 @@ impl Request {
         self.value.get(name).and_then(Value::as_integer)
     }
 
+    pub fn size(&self, name: &str) -> Option<usize> {
+        self.number(name).and_then(|value| usize::try_from(value).ok())
+    }
+
+    pub fn is_set(&self, name: &str) -> bool {
+        self.value.get(name) == Some(&Value::Bool(true))
+    }
+
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.value.get(name)
+    }
+
+    pub fn view(&self) -> Result<View, Fault> {
+        let name = self.text("view").unwrap_or_default();
+        View::from_name(&name).ok_or(Fault::View(format!("unknown view: '{name}'")))
+    }
+
+    /// Returns the texts that the caller puts around messages, which the messages view removes.
+    pub fn templates(&self) -> Templates {
+        let texts = |name: &str| {
+            let list = self.value.get("templates").and_then(|value| value.get(name)?.as_list());
+            let mut out = Vec::new();
+            for item in list.unwrap_or(&Vec::new()) {
+                out.extend(item.as_text().map(|text| text.to_string()));
+            }
+            out
+        };
+        Templates { thread_lists: texts("thread_lists"), preambles: texts("preambles") }
     }
 }

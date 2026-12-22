@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, true, false, ℕ, ◌≡◌, ◌≤◌
+from Rattle.progress.crate.given use advance-given
+from Rattle.progress.specs use Settled
+
+abbrev pub advance {𝓁} : advance-given {𝓁, _}
+advance = record {
+  loop-entry = λ now. (now.next ≤ now.stop) × (now.stop ≤ now.seen)
+    × ((e : ℕ) → now.stop ≤ e → (now.done ≡ true → e ≡ now.stop)
+        → Settled e now.entry-iterator → Settled e now.entries.now);
+}

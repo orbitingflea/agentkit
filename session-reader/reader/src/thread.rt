@@ -1,0 +1,167 @@
+use crate::fault::Fault;
+use crate::reply::{list, number};
+use crate::request::Request;
+use crate::t3::{self, Pages};
+use events::{Event, item};
+use json::{Value, object, text};
+use progress::{Entry, advance};
+use std::collections::VecDeque;
+use views::{View, project, work};
+
+fn parse(item: &Value) -> Result<Event, Fault> {
+    item::decode(item).map_err(Fault::View)
+}
+
+fn position(item: &Value) -> i64 {
+    item.get("position").and_then(Value::as_integer).unwrap_or(-1)
+}
+
+fn is_child(item: &Value) -> bool {
+    item.get("parentItemId").and_then(Value::as_text).is_some_and(|parent| !parent.is_empty())
+}
+
+fn metadata(page: &Value) -> Result<Value, Fault> {
+    let thread = page.get("thread").and_then(|thread| thread.get("threadId")?.as_text());
+    match page.get("sessionViewV1") {
+        None => Ok(object(Vec::new())),
+        Some(Value::Object(fields)) if fields.is_empty() || thread.unwrap_or("") != "" => {
+            Ok(Value::Object(fields.clone()))
+        }
+        _ => Err(Fault::View("t3 returned invalid sessionViewV1 metadata".to_string())),
+    }
+}
+
+/// Makes the view of whole items, which T3 has not reduced to a view.
+fn show<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    view: View,
+    request: &Request,
+) -> Result<Vec<Event>, Fault> {
+    let mut events = Vec::new();
+    for item in items {
+        if view != View::Messages || !is_child(item) {
+            events.push(parse(item)?);
+        }
+    }
+    let mut events = project(events, view, &request.templates());
+    let extra = events.len().saturating_sub(request.size("limit").unwrap_or(events.len()));
+    Ok(events.split_off(extra))
+}
+
+fn answer(page: &Value, events: &[Event], metadata: Value, is_empty: bool, view: View) -> Value {
+    let mut thread = page.get("thread").and_then(Value::as_fields).cloned();
+    let provider = page.get("thread").and_then(|thread| thread.get("providerInstanceId")?.as_text());
+    let provider = provider.filter(|name| !name.is_empty()).map_or(Value::Null, text);
+    let tree = metadata.get("designTreeMarkdown").and_then(Value::as_text).unwrap_or("");
+    if view == View::Messages && !tree.is_empty() {
+        thread.get_or_insert_default().push(("design_tree_markdown".to_string(), text(tree)));
+    }
+    let error = page.get("error").filter(|error| matches!(error, Value::Text(_)));
+    object(vec![
+        ("events", list(events)),
+        ("thread", thread.map_or(Value::Null, Value::Object)),
+        ("provider", provider),
+        ("error", error.cloned().unwrap_or(Value::Null)),
+        ("metadata", metadata),
+        ("is_empty", Value::Bool(is_empty)),
+    ])
+}
+
+/// Makes one view of the saved JSON of a whole T3 thread.
+pub fn snapshot(request: &Request) -> Result<Value, Fault> {
+    let view = request.view()?;
+    let page = t3::parse(
+        &request.text("data").unwrap_or_default(),
+        &request.text("view").unwrap_or_default(),
+    )?;
+    let details = metadata(&page)?;
+    let items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
+    let events = show(items.iter(), view, request)?;
+    Ok(answer(&page, &events, details, items.is_empty(), view))
+}
+
+/// Reads one view of a T3 thread.
+pub fn read(request: &Request) -> Result<Value, Fault> {
+    let view = request.view()?;
+    let is_remote = request.text("environment_id").is_some();
+    let is_local_chat = view == View::Messages && !is_remote;
+    let latest = if is_local_chat { None } else { request.size("limit") };
+    let after = if request.is_set("all_items") && latest.is_none() { Some(-1) } else { None };
+    let mut pages = Pages::open(request, after, latest.map(|count| count as i64))?;
+    let mut last = Value::Null;
+    let mut items = VecDeque::new();
+    while let Some(page) = pages.next()? {
+        for item in page.get("items").and_then(Value::as_list).unwrap_or(&Vec::new()) {
+            items.push_back(item.clone());
+            if latest.is_some_and(|count| items.len() > count) {
+                items.pop_front();
+            }
+        }
+        last = page;
+    }
+    let details = if is_remote { object(Vec::new()) } else { metadata(&last)? };
+    let events = if is_local_chat {
+        show(items.iter(), view, request)?
+    } else {
+        items.iter().map(parse).collect::<Result<Vec<Event>, Fault>>()?
+    };
+    Ok(answer(&last, &events, details, items.is_empty(), view))
+}
+
+/// Reads the finished items after a bookmark, and moves the bookmark behind them. It gives the last position only when it reached the end of the thread.
+pub fn follow(request: &Request) -> Result<Value, Fault> {
+    let bookmark = request.number("after_position").unwrap_or(-1).max(-1);
+    let mut next = (bookmark + 1) as u64;
+    let context = request.number("context_after").map_or(bookmark, |line| bookmark.min(line - 1));
+    let limit = request.size("work_limit").map_or(u64::MAX, |limit| limit as u64);
+    let max_items = request.size("max_items").unwrap_or(usize::MAX);
+    let mut pages = Pages::open(request, Some(context.max(-1)), request.number("limit"))?;
+    let mut events = VecDeque::new();
+    let (mut total, mut has_pending, mut has_more) = (0u64, false, false);
+    let mut last = Value::Null;
+    while let Some(page) = pages.next()? {
+        let mut fresh = Vec::new();
+        let mut entries = Vec::new();
+        let goes_on = page.get("hasMore").and_then(Value::as_bool) == Some(true);
+        let mut items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
+        items.sort_by_key(position);
+        for item in &items {
+            let position = position(item);
+            last = if goes_on { Value::Null } else { number(position) };
+            let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
+                "t3 item missing required boolean 'finalized'".to_string(),
+            ))?;
+            let event = Event { line: Some(position + 1), ..parse(item)? };
+            if (position as u64) < next {
+                events.push_back(event);
+                continue;
+            }
+            entries.push(Entry { position: position as u64, finalized, work: work(&event) });
+            fresh.push(event);
+        }
+        let (stop, done) = advance(next, limit - total, &entries)
+            .ok_or(Fault::View("t3 item missing required 'position'".to_string()))?;
+        total += done;
+        next = stop;
+        let kept = entries.iter().filter(|entry| entry.position < stop).count();
+        events.extend(fresh.into_iter().take(kept));
+        while events.len() > max_items {
+            events.pop_front();
+        }
+        let is_full = total >= limit;
+        has_pending = !is_full && kept < entries.len();
+        has_more = is_full && (kept < entries.len() || goes_on);
+        if has_pending || has_more {
+            break;
+        }
+    }
+    let events: Vec<Event> = events.into_iter().collect();
+    Ok(object(vec![
+        ("events", list(&events)),
+        ("position", number(next as i64 - 1)),
+        ("last", last),
+        ("work", number(total as i64)),
+        ("has_pending", Value::Bool(has_pending)),
+        ("has_more", Value::Bool(has_more)),
+    ]))
+}

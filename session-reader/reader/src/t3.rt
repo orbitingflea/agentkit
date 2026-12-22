@@ -138,7 +138,7 @@ impl Pages {
             let why = "could not reach t3 HTTP server: the response is incomplete";
             return Err(Fault::Unavailable(why.to_string()));
         }
-        self.parse(&String::from_utf8_lossy(&response.body))
+        parse(&String::from_utf8_lossy(&response.body), &self.view)
     }
 
     fn run(&self, count: Option<i64>) -> Result<Value, Fault> {
@@ -171,7 +171,7 @@ impl Pages {
             Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
         };
         if outcome.code == 0 {
-            return self.parse(&outcome.stdout);
+            return parse(&outcome.stdout, &self.view);
         }
         let mut why = compact(&outcome.stderr, 500);
         if why.is_empty() {
@@ -181,21 +181,6 @@ impl Pages {
         Err(Fault::Unavailable(format!("t3 exited {}{mark}{why}", outcome.code)))
     }
 
-    fn parse(&self, text: &str) -> Result<Value, Fault> {
-        let page = json::parse(text).ok_or(view_fault("t3 returned invalid JSON"))?;
-        if !matches!(page, Value::Object(_)) {
-            return Err(view_fault("t3 returned a non-object JSON payload"));
-        }
-        match page.get("items") {
-            Some(Value::List(_)) => Ok(page),
-            Some(_) => Err(view_fault("t3 response 'items' field is not a list")),
-            None => {
-                let view = &self.view;
-                Err(Fault::View(format!("t3 response missing 'items' list for view '{view}'")))
-            }
-        }
-    }
-
     fn check_thread(&self, page: &Value) -> Result<(), Fault> {
         let thread = page.get("thread").and_then(|thread| thread.get("threadId")?.as_text());
         match thread.map(strip) {
@@ -203,6 +188,21 @@ impl Pages {
                 Err(Fault::View(format!("t3 returned mismatched threadId: '{id}'")))
             }
             _ => Ok(()),
+        }
+    }
+}
+
+/// Reads the JSON that T3 writes for one view.
+pub fn parse(text: &str, view: &str) -> Result<Value, Fault> {
+    let page = json::parse(text).ok_or(view_fault("t3 returned invalid JSON"))?;
+    if !matches!(page, Value::Object(_)) {
+        return Err(view_fault("t3 returned a non-object JSON payload"));
+    }
+    match page.get("items") {
+        Some(Value::List(_)) => Ok(page),
+        Some(_) => Err(view_fault("t3 response 'items' field is not a list")),
+        None => {
+            Err(Fault::View(format!("t3 response missing 'items' list for view '{view}'")))
         }
     }
 }

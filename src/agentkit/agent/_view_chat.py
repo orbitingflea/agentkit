@@ -34,6 +34,7 @@ _PREAMBLES = (
     "Messages already in this thread:",
     "[Session rebuilt after reset.",
 )
+READER_TEMPLATES = {"thread_lists": _THREAD_LISTS, "preambles": _PREAMBLES}
 _COMMANDS = {
     "run_command": "CommandLine",
     "exec_command": "cmd",

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_t3 import serve_t3
 
-from agentkit.agent import _session_stream_t3
+from agentkit.agent._proc import ProcOutcome
 from agentkit.helper import Plugin, _cli
 from agentkit.helper._root import Root
 
@@ -253,12 +254,17 @@ def test_t3_waits_for_voice_and_delivers_only_finalized_text(
         }
     ]
 
-    def show(thread_id: str, **kw: Any) -> Iterator[dict[str, Any]]:
-        assert thread_id == "thread" and kw.get("view", "trace") == "trace"
-        assert kw["page_size"] > 0
-        yield {"hasMore": False, "items": items[kw["after_position"] + 1 :]}
+    def show(command: list[str], **_kw: Any) -> ProcOutcome:
+        assert "thread" in command and "trace" in command
+        after = int(command[command.index("--after-position") + 1])
+        page = {
+            "thread": {"threadId": "thread"},
+            "hasMore": False,
+            "items": items[after + 1 :],
+        }
+        return ProcOutcome(0, json.dumps(page).encode(), b"", False, False)
 
-    monkeypatch.setattr(_session_stream_t3, "iter_t3_pages", show)
+    serve_t3(monkeypatch, show)
 
     def prompt(ctx: Any) -> str:
         assert ctx.cursor is not None
