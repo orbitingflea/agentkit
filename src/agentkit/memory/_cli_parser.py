@@ -136,6 +136,20 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_state_dir(read_cmd)
     _flag(read_cmd, "--no-log", render("memory/cli#telemetry"))
 
+    move_cmd = sub.add_parser("move", help=render("memory/cli#move"))
+    move_cmd.add_argument("item_id", help=render("memory/cli#identifier"))
+    move_cmd.add_argument(
+        "--to",
+        type=Path,
+        required=True,
+        dest="page",
+        help="Existing doc page that states the fact.",
+    )
+    for part in ("body", "summary", "keywords"):
+        move_cmd.add_argument(f"--keep-{part}", help=render("memory/cli#keep"))
+    _add_pool_store_args(move_cmd)
+    _add_state_dir(move_cmd)
+
     source_cmd = sub.add_parser(
         "source",
         help="Resolve and verify anchored source excerpts (issuing receipts in Compactor runs).",

@@ -19,6 +19,12 @@ Initialize empty v3 pool layout(s) (`v3/store.toml`, `items/`, `channels/global.
 <!-- identifier -->
 Host-namespaced v3 item identifier (`s-<11b32>` or `l-<11b32>`).
 
+<!-- move -->
+Delete an item, or only part of it, after a doc page states the fact.
+
+<!-- keep -->
+Keep the item with this text instead of deleting it (pass all three `--keep-*` options).
+
 <!-- telemetry -->
 Skip appending to `telemetry.jsonl`.
 
