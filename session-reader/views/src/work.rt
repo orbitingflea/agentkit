@@ -1,0 +1,54 @@
+use events::text::{is_blank, strip};
+use events::{Event, Kind};
+use json::Value;
+
+fn size(text: &str) -> u64 {
+    let ascii = text.bytes().filter(|byte| byte.is_ascii()).count();
+    ((ascii + 3) / 4 + text.chars().count() - ascii) as u64
+}
+
+/// Estimates in tokens how much an event says.
+pub fn work(event: &Event) -> u64 {
+    let text = strip(&event.text);
+    let output = strip(event.output.as_deref().unwrap_or(""));
+    match event.kind {
+        Kind::Control => 0,
+        Kind::ToolCall => {
+            let args = match &event.args {
+                None => String::new(),
+                Some(Value::Object(fields)) if fields.is_empty() => String::new(),
+                Some(Value::Text(args)) => args.clone(),
+                Some(args) => json::write(args),
+            };
+            size(event.tool_name.as_deref().unwrap_or("")) + size(&args) + size(output)
+        }
+        _ if output.contains(text) => size(output),
+        _ => size(output) + size(text),
+    }
+}
+
+/// Whether the text form of an event is not empty.
+pub fn is_shown(event: &Event) -> bool {
+    match event.kind {
+        Kind::ToolCall => true,
+        Kind::ToolResult => {
+            !is_blank(&event.text) || !is_blank(event.output.as_deref().unwrap_or(""))
+        }
+        _ => !is_blank(&event.text),
+    }
+}
+
+#[test]
+fn counts_each_text_once() {
+    let mut event = Event::new(Kind::ToolResult, " 12345 ");
+    assert_eq!(work(&event), 2);
+    event.output = Some("x 12345 \u{4e2d}\u{6587}".to_string());
+    assert_eq!(work(&event), 4);
+    event.kind = Kind::ToolCall;
+    event.args = json::parse("{\"a\": 1}");
+    assert_eq!(work(&event), 6);
+    event.args = json::parse("{}");
+    assert_eq!(work(&event), 4);
+    event.kind = Kind::Control;
+    assert_eq!(work(&event), 0);
+}

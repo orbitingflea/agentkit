@@ -1,0 +1,62 @@
+//! Views of session events.
+
+#![dialect(Rust)]
+
+mod work;
+
+pub use work::{is_shown, work};
+
+use events::{Event, Kind};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Trace,
+    Activity,
+}
+
+impl View {
+    pub fn from_name(name: &str) -> Option<View> {
+        match name {
+            "trace" => Some(View::Trace),
+            "activity" => Some(View::Activity),
+            _ => None,
+        }
+    }
+}
+
+fn trace(event: Event) -> Option<Event> {
+    let is_error = event.is_error == Some(true);
+    match event.kind {
+        Kind::ToolCall if !is_error => Some(Event { text: String::new(), output: None, ..event }),
+        Kind::User | Kind::AgentMessage | Kind::Assistant | Kind::ToolCall => Some(event),
+        Kind::ToolResult | Kind::Notice if is_error => Some(event),
+        _ => None,
+    }
+}
+
+/// Keeps the events of one view.
+pub fn project(events: Vec<Event>, view: View) -> Vec<Event> {
+    match view {
+        View::Activity => events,
+        View::Trace => events.into_iter().filter_map(trace).collect(),
+    }
+}
+
+#[test]
+fn trace_keeps_what_was_said_and_done() {
+    let mut call = Event::new(Kind::ToolCall, "run");
+    call.output = Some("out".to_string());
+    let mut failed = Event { is_error: Some(true), ..call.clone() };
+    let kinds = [Kind::User, Kind::Thinking, Kind::ToolResult, Kind::Notice, Kind::Control];
+    let mut events: Vec<Event> = kinds.into_iter().map(|kind| Event::new(kind, "x")).collect();
+    events.extend([call, failed.clone()]);
+    failed.kind = Kind::ToolResult;
+    events.push(failed);
+    let kept: Vec<(&str, String)> = events
+        .into_iter()
+        .filter_map(trace)
+        .map(|event| (event.kind.name(), event.output.unwrap_or(event.text)))
+        .collect();
+    let expected = [("user", "x"), ("tool_call", ""), ("tool_call", "out"), ("tool_result", "out")];
+    assert_eq!(kept, expected.map(|(kind, text)| (kind, text.to_string())));
+}
