@@ -34,7 +34,7 @@ def read_pages(request: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
 
 def _read_answer(process: ManagedProcess) -> Mapping[str, Any] | None:
     line = process.read_line()
-    if not line:
+    if not line.endswith(b"\n"):
         raise SessionViewError(f"{PROGRAM} stopped before the end")
     answer = json.loads(line)
     if answer is None or "error" not in answer:
