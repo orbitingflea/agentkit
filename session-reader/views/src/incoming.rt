@@ -1,0 +1,159 @@
+use events::{Event, Kind};
+
+pub const CHAT_COMMAND: &str = "agentkit chat";
+
+/// The fixed starts of chat prompts.
+#[derive(Clone, Debug, Default)]
+pub struct Templates {
+    pub thread_lists: Vec<String>,
+    pub preambles: Vec<String>,
+}
+
+/// Returns the length of the chat message ID at the start of the text, such as `m-12-0a1b2c`.
+pub fn id_length(text: &str) -> Option<usize> {
+    let digits = text.strip_prefix("m-")?;
+    let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == digits.len() {
+        return None;
+    }
+    let is_hex = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let bytes = rest.as_bytes();
+    let has_suffix = bytes.len() > 6 && bytes[0] == b'-' && bytes[1..7].iter().all(is_hex);
+    Some(text.len() - rest.len() + if has_suffix { 7 } else { 0 })
+}
+
+/// Names a message by its thread as well when its ID is unique only there.
+pub fn message_key(id: &str, thread: &str) -> String {
+    let is_local = !thread.is_empty() && id.matches('-').count() == 1;
+    if is_local { format!("{thread}/{id}") } else { id.to_string() }
+}
+
+/// Splits `[thread NAME] rest`.
+fn thread_prefix(text: &str) -> Option<(&str, &str)> {
+    let (name, rest) = text.strip_prefix("[thread ")?.split_once(']')?;
+    if name.is_empty() || name.contains('\n') {
+        return None;
+    }
+    Some((name, rest.strip_prefix(' ')?))
+}
+
+struct Header<'a> {
+    id: &'a str,
+    reply: &'a str,
+    start: usize,
+    end: usize,
+}
+
+fn reply_length(rest: &str) -> Option<usize> {
+    if rest.starts_with("] ") {
+        return Some(0);
+    }
+    if rest.starts_with(" reply ") {
+        return Some(7 + rest[7..].find("] ")?);
+    }
+    let target = 4 + id_length(rest.strip_prefix(" -> ")?)?;
+    if rest[target..].starts_with("] ") {
+        return Some(target);
+    }
+    let quote = rest[target..].strip_prefix(" \"")?;
+    Some(target + 3 + quote.find("\"] ")?)
+}
+
+fn header(line: &str, start: usize) -> Option<Header<'_>> {
+    let text = thread_prefix(line).map_or(line, |(_, rest)| rest);
+    let text = text.strip_prefix('[')?;
+    let id = id_length(text)?;
+    let reply = reply_length(&text[id..])?;
+    let end = start + line.len() - text.len() + id + reply + 2;
+    Some(Header { id: &text[..id], reply: &text[id..id + reply], start, end })
+}
+
+fn headers(text: &str) -> Vec<Header<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        out.extend(header(line, start));
+        start += line.len() + 1;
+    }
+    out
+}
+
+fn starts_with_any(text: &str, starts: &[String]) -> bool {
+    starts.iter().any(|start| text.starts_with(start.as_str()))
+}
+
+fn has_outside_line(body: &str) -> bool {
+    body.split('\n').skip(1).any(|line| !line.is_empty() && !line.starts_with("  "))
+}
+
+/// Returns the chat messages in a prompt with their keys, or `None` for a direct message.
+pub fn incoming(event: &Event, templates: &Templates) -> Option<Vec<(String, Event)>> {
+    let text = event.text.as_str();
+    let prefix = thread_prefix(text);
+    let (thread, content) = prefix.unwrap_or(("", text));
+    let has_preamble = starts_with_any(content, &templates.preambles);
+    let headers = headers(text);
+    if !has_preamble && !headers.first().is_some_and(|first| first.start == 0) {
+        return None;
+    }
+    let is_list = prefix.is_some() && starts_with_any(content, &templates.thread_lists);
+    if headers.is_empty() && !is_list {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (index, header) in headers.iter().enumerate() {
+        let stop = headers.get(index + 1).map_or(text.len(), |next| next.start);
+        let body = text[header.end..stop].trim_end_matches('\n');
+        if !has_preamble && has_outside_line(body) {
+            return None;
+        }
+        let (kind, body) = match body.strip_prefix("agent: ") {
+            Some(body) => (Kind::AgentMessage, body),
+            None => (Kind::User, body.strip_prefix("user: ").unwrap_or(body)),
+        };
+        let body = body.replace("\n  ", "\n");
+        let text = format!("[{CHAT_COMMAND} {}{}] {body}", header.id, header.reply);
+        out.push((message_key(header.id, thread), Event { kind, text, ..event.clone() }));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Option<Vec<(String, String)>> {
+        let templates = Templates {
+            thread_lists: vec!["Threads:\n- [".to_string()],
+            preambles: vec!["Threads:".to_string()],
+        };
+        let found = incoming(&Event::new(Kind::User, text), &templates)?;
+        Some(found.into_iter().map(|(key, event)| (key, event.text)).collect())
+    }
+
+    fn one(key: &str, text: &str) -> Option<Vec<(String, String)>> {
+        Some(vec![(key.to_string(), text.to_string())])
+    }
+
+    #[test]
+    fn reads_chat_messages() {
+        assert_eq!(read("[m-1] user: a"), one("m-1", "[agentkit chat m-1] a"));
+        assert_eq!(
+            read("[thread x] [m-1 -> m-2 \"a] b\"] agent: a\n  b\n"),
+            one("x/m-1", "[agentkit chat m-1 -> m-2 \"a] b\"] a\nb")
+        );
+        assert_eq!(
+            read("Threads:\nx\n[m-1-0a1b2c reply to y] z\nw"),
+            one("m-1-0a1b2c", "[agentkit chat m-1-0a1b2c reply to y] z\nw")
+        );
+        assert_eq!(read("[thread x] Threads:\n- [a"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn leaves_direct_messages() {
+        assert_eq!(read("look at [m-1] user: a"), None);
+        assert_eq!(read("[m-1] user: a\nnot indented"), None);
+        assert_eq!(read("Threads:\nnone"), None);
+        assert_eq!(read("[m-] x"), None);
+    }
+}

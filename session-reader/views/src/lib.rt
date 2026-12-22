@@ -1,15 +1,20 @@
-//! Views of session events.
+//! The three views of session events.
 
 #![dialect(Rust)]
 
+mod incoming;
+mod message;
+mod sent;
 mod work;
 
+pub use incoming::Templates;
 pub use work::{is_shown, work};
 
 use events::{Event, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
+    Messages,
     Trace,
     Activity,
 }
@@ -17,6 +22,7 @@ pub enum View {
 impl View {
     pub fn from_name(name: &str) -> Option<View> {
         match name {
+            "messages" => Some(View::Messages),
             "trace" => Some(View::Trace),
             "activity" => Some(View::Activity),
             _ => None,
@@ -35,10 +41,11 @@ fn trace(event: Event) -> Option<Event> {
 }
 
 /// Keeps the events of one view.
-pub fn project(events: Vec<Event>, view: View) -> Vec<Event> {
+pub fn project(events: Vec<Event>, view: View, templates: &Templates) -> Vec<Event> {
     match view {
         View::Activity => events,
         View::Trace => events.into_iter().filter_map(trace).collect(),
+        View::Messages => message::project(events, templates),
     }
 }
 

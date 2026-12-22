@@ -1,0 +1,227 @@
+use crate::incoming::{CHAT_COMMAND, id_length, message_key};
+use events::text::{is_blank, is_space, strip};
+use events::{Event, outcome};
+use json::Value;
+
+const RECEIPT_LINES: [&str; 6] = [
+    "Created At:",
+    "Completed At:",
+    "Duration:",
+    "Chunk ID:",
+    "Wall time:",
+    "Original token count:",
+];
+const SUCCESS: [&str; 3] =
+    ["Command exited with code 0.", "Process exited with code 0", "Exit code: 0"];
+
+/// Splits a shell command that has only literal words, or returns `None`.
+fn literal_words(command: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut rest = command.chars();
+    while let Some(c) = rest.next() {
+        if c == ' ' || c == '\t' {
+            out.extend(word.take());
+            continue;
+        }
+        let part = word.get_or_insert_with(String::new);
+        if c != '\'' && c != '"' {
+            if !c.is_alphanumeric() && !"_./,=@:+%-".contains(c) {
+                return None;
+            }
+            part.push(c);
+            continue;
+        }
+        loop {
+            let inner = rest.next()?;
+            if inner == c {
+                break;
+            }
+            if c == '"' && "$`\\".contains(inner) {
+                return None;
+            }
+            part.push(inner);
+        }
+    }
+    out.extend(word);
+    Some(out)
+}
+
+/// Finds the here-document that starts at the end of a line.
+fn document(line: &str) -> Option<(usize, bool, &str)> {
+    let line = line.trim_end_matches(|c: char| c == ' ' || c == '\t');
+    for (start, _) in line.char_indices() {
+        let Some(rest) = line[start..].strip_prefix("<<") else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(|c: char| c == ' ' || c == '\t');
+        let quoted = |quote: char| rest.strip_prefix(quote)?.strip_suffix(quote);
+        let found = quoted('\'').or_else(|| quoted('"'));
+        let word = found.unwrap_or(rest);
+        if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return Some((start, found.is_some(), word));
+        }
+    }
+    None
+}
+
+fn literal_arguments(command: &str) -> Option<Vec<String>> {
+    let command = strip(command);
+    let (head, tail) = command.split_once('\n').unwrap_or((command, ""));
+    let Some((start, is_quoted, word)) = document(head) else {
+        return literal_words(command);
+    };
+    let mut args = literal_words(&head[..start])?;
+    let body = tail.strip_suffix(word)?.strip_suffix('\n')?;
+    let is_expanded = !is_quoted && body.contains(|c: char| "$`\\".contains(c));
+    if is_expanded || body.split('\n').any(|line| line == word) {
+        return None;
+    }
+    if args.last().is_some_and(|last| last == "-") {
+        args.pop();
+    } else if args.iter().any(|arg| arg == "--file" || arg.starts_with("--file=")) {
+        return None;
+    }
+    args.push("--".to_string());
+    args.push(body.to_string());
+    Some(args)
+}
+
+fn program(word: &str) -> &str {
+    word.rsplit_once('/').map_or(word, |(_, name)| name)
+}
+
+fn command_arguments(command: &Value) -> Option<Vec<String>> {
+    let args = match command {
+        Value::Text(text) if text.contains(CHAT_COMMAND) => literal_arguments(text)?,
+        Value::List(items) => {
+            let words = items.iter().map(|item| item.as_text().map(|word| word.to_string()));
+            words.collect::<Option<Vec<String>>>()?
+        }
+        _ => return None,
+    };
+    let is_shell = args.len() == 3
+        && matches!(program(&args[0]), "bash" | "sh" | "zsh")
+        && matches!(args[1].as_str(), "-c" | "-lc");
+    if is_shell { literal_arguments(&args[2]) } else { Some(args) }
+}
+
+fn command_field(tool: &str) -> Option<&'static str> {
+    let tool = tool.to_lowercase();
+    if ["_bash", ".bash", "/bash", ":bash"].iter().any(|end| tool.ends_with(end)) {
+        return Some("command");
+    }
+    match tool.as_str() {
+        "run_command" => Some("CommandLine"),
+        "exec_command" => Some("cmd"),
+        "bash" | "command_execution" | "shell_command" | "shell" | "local_shell_call" => {
+            Some("command")
+        }
+        _ => None,
+    }
+}
+
+fn is_done(event: &Event) -> bool {
+    let status = event.status.as_deref().unwrap_or("").to_lowercase();
+    event.is_error != Some(true)
+        && event.exit_code.unwrap_or(0) == 0
+        && matches!(status.as_str(), "" | "completed" | "done" | "success")
+}
+
+/// Returns the message ID in the output of a chat command that worked.
+fn receipt(output: &str) -> Option<&str> {
+    let mut rest = outcome::skip_lines(strip(output), &RECEIPT_LINES);
+    if let Some(after) = SUCCESS.iter().find_map(|line| rest.strip_prefix(line)) {
+        rest = after.trim_start_matches(is_space);
+    }
+    rest = outcome::skip_lines(rest, &RECEIPT_LINES[5..]);
+    if let Some(after) = rest.strip_prefix("Command output:").or(rest.strip_prefix("Output:")) {
+        rest = after.trim_start_matches(is_space);
+    }
+    if id_length(rest) == Some(rest.len()) { Some(rest) } else { None }
+}
+
+/// Returns the key and text of the chat message that a command posted or edited.
+pub fn sent(call: &Event, result: &Event) -> Option<(String, String)> {
+    let field = command_field(call.tool_name.as_deref()?)?;
+    let args = command_arguments(call.args.as_ref()?.get(field)?)?;
+    if args.len() < 3 || program(&args[0]) != "agentkit" || args[1] != "chat" {
+        return None;
+    }
+    if !is_done(call) || !is_done(result) {
+        return None;
+    }
+    let id = receipt(result.output.as_deref()?)?;
+    let mut words = args[if args[2] == "t3" { 3 } else { 2 }..].iter().map(String::as_str);
+    let mut action = words.next()?;
+    if action == "--socket" {
+        words.next();
+        action = words.next()?;
+    } else if action.starts_with("--socket=") {
+        action = words.next()?;
+    }
+    if action != "post" && action != "edit" {
+        return None;
+    }
+    let mut texts: Vec<&str> = Vec::new();
+    let mut thread = "";
+    let mut is_last = false;
+    while let Some(word) = words.next() {
+        let (flag, value) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (word, None),
+        };
+        match flag {
+            "--thread" | "--channel" | "--after" | "--reply-to" | "--file" => {
+                let value = value.or_else(|| words.next()).unwrap_or("");
+                if flag == "--thread" {
+                    thread = value;
+                }
+                if flag == "--after" && value == id {
+                    return None;
+                }
+            }
+            _ if word == "--" => texts.extend(words.by_ref()),
+            _ if word == "--last" => is_last = true,
+            _ if word == "--force-no-edit" => {}
+            _ if word.starts_with("--") => return None,
+            _ => texts.push(word),
+        }
+    }
+    if action == "edit" && !is_last && (texts.is_empty() || texts.remove(0) != id) {
+        return None;
+    }
+    match texts.as_slice() {
+        [text] if *text != "-" && !is_blank(text) => {
+            Some((message_key(id, thread), format!("[{CHAT_COMMAND} {id}] {text}")))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_literal_commands() {
+        assert_eq!(literal_words("a 'b c'd \"\""), Some(vec!["a".into(), "b cd".into(), "".into()]));
+        assert_eq!(literal_words("a \"$b\""), None);
+        assert_eq!(literal_words("a; b"), None);
+        assert_eq!(
+            literal_arguments("post - <<'E'\n$x\nE"),
+            Some(vec!["post".into(), "--".into(), "$x".into()])
+        );
+        assert_eq!(literal_arguments("post <<E\n$x\nE"), None);
+    }
+
+    #[test]
+    fn reads_receipts() {
+        assert_eq!(receipt("m-1-00ff00\n"), Some("m-1-00ff00"));
+        assert_eq!(
+            receipt("Chunk ID: a\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nm-12"),
+            Some("m-12")
+        );
+        assert_eq!(receipt("m-1 more"), None);
+    }
+}

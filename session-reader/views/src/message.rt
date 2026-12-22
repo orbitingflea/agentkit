@@ -1,0 +1,93 @@
+use crate::incoming::{Templates, incoming};
+use crate::sent::sent;
+use events::{Event, Kind};
+use std::collections::HashMap;
+
+/// Keeps direct dialogue, and folds each edit of a chat message into its first delivery.
+pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut open_calls: HashMap<String, Event> = HashMap::new();
+    for event in events {
+        let call = match event.kind {
+            Kind::User => {
+                let is_voice = event.from_voice == Some(true);
+                match if is_voice { None } else { incoming(&event, templates) } {
+                    None => out.push(event),
+                    Some(messages) => {
+                        for (key, message) in messages {
+                            if !places.contains_key(&key) {
+                                places.insert(key, out.len());
+                                out.push(message);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            Kind::Assistant | Kind::AgentMessage => {
+                out.push(event);
+                continue;
+            }
+            Kind::ToolCall => match &event.call_id {
+                Some(id) if event.output.is_none() && !id.is_empty() => {
+                    open_calls.insert(id.clone(), event);
+                    continue;
+                }
+                _ => event.clone(),
+            },
+            Kind::ToolResult => {
+                match open_calls.remove(event.call_id.as_deref().unwrap_or("")) {
+                    Some(call) => call,
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        let Some((key, text)) = sent(&call, &event) else {
+            continue;
+        };
+        if let Some(&place) = places.get(&key) {
+            out[place].kind = Kind::Assistant;
+            out[place].text = text;
+            continue;
+        }
+        places.insert(key, out.len());
+        let ts = event.ts.or(call.ts);
+        out.push(Event { line: call.line, ts, run_id: call.run_id, ..Event::new(Kind::Assistant, &text) });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(command: &str, output: &str) -> Vec<Event> {
+        let args = json::object(vec![("command", json::text(command))]);
+        let id = Some("c".to_string());
+        vec![
+            Event {
+                tool_name: Some("Bash".to_string()),
+                args: Some(args),
+                call_id: id.clone(),
+                ..Event::new(Kind::ToolCall, "")
+            },
+            Event {
+                call_id: id,
+                output: Some(output.to_string()),
+                ..Event::new(Kind::ToolResult, "")
+            },
+        ]
+    }
+
+    #[test]
+    fn folds_an_edit_into_the_first_message() {
+        let mut events = call("agentkit chat post 'hello'", "m-1");
+        events.extend(vec![Event::new(Kind::User, "[m-2] user: hi\n  there")]);
+        events.extend(call("agentkit chat edit m-1 bye", "m-1"));
+        let out = project(events, &Templates::default());
+        let texts: Vec<&str> = out.iter().map(|event| event.text.as_str()).collect();
+        assert_eq!(texts, vec!["[agentkit chat m-1] bye", "[agentkit chat m-2] hi\nthere"]);
+    }
+}
