@@ -3,13 +3,16 @@
 
 mod access;
 mod command;
+mod convert;
 mod fault;
+mod file;
 mod http;
 mod reply;
 mod request;
 mod t3;
 mod text;
 mod thread;
+mod transcript;
 
 use fault::Fault;
 use json::{Value, object};
@@ -50,6 +53,11 @@ fn answer(request: &Request) -> Result<(), Fault> {
         Some("thread") => thread::read(request)?,
         Some("snapshot") => thread::snapshot(request)?,
         Some("follow") => thread::follow(request)?,
+        Some("view") => transcript::view(request)?,
+        Some("read") => transcript::read(request)?,
+        Some("unread_work") => transcript::unread_work(request)?,
+        Some("filter") => convert::filter(request)?,
+        Some("outputs") => convert::outputs(request)?,
         _ => return Err(Fault::View("the request has no known 'op'".to_string())),
     };
     send_page(page);

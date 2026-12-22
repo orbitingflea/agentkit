@@ -1,0 +1,29 @@
+--- a/src/lib.rt
++++ b/src/lib.rt
+@@ -636,6 +636,26 @@
+         }
+     }
+ 
++    /// Copies the computation, so that a caller can take the digest of a prefix.
++    #[total]
++    pub fn fork(&self) -> Sha256
++        ensures { result ≡ self.now }
++    {
++        Sha256 {
++            count: self.count,
++            state: self.state,
++            buf: self.buf,
++        }
++    }
++
++    /// Whether the message may grow by this number of bytes.
++    #[total]
++    pub fn has_room(&self, size: usize) -> bool
++        ensures { result ≡ true → self.now.0 + size < 2 ^ 61 }
++    {
++        size < (1usize << 61) - self.count
++    }
++
+     /// Append a chunk of message bytes.
+     ///
+     /// Empty chunks are allowed. The total message length must remain

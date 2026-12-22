@@ -1,0 +1,48 @@
+use crate::fault::Fault;
+use crate::reply::list;
+use crate::request::Request;
+use events::{Decoder, Event, Kind, embedded};
+use json::{Value, object, text};
+use views::project;
+
+fn items(request: &Request, name: &str) -> Result<Vec<Value>, Fault> {
+    let found = request.value(name).and_then(Value::as_list);
+    found.cloned().ok_or(Fault::View(format!("the request has no list '{name}'")))
+}
+
+/// Keeps the events of one view.
+pub fn filter(request: &Request) -> Result<Value, Fault> {
+    let mut events = Vec::new();
+    for item in items(request, "events")? {
+        let event = Event::from_json(&item);
+        events.push(event.ok_or(Fault::View("the request has an invalid event".to_string()))?);
+    }
+    let events = project(events, request.view()?, &request.templates());
+    Ok(object(vec![("events", list(&events))]))
+}
+
+fn line_outputs(line: &str) -> Vec<String> {
+    let Ok((events, harness)) = Decoder::new("").line(line, None) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for event in events {
+        let is_result = event.kind == Kind::ToolResult && event.is_error != Some(true);
+        for output in event.output.filter(|output| is_result && !output.is_empty()) {
+            let inner = if harness == Some("codex") { embedded::texts(&output) } else { Vec::new() };
+            out.push(output);
+            out.extend(inner);
+        }
+    }
+    out
+}
+
+/// Returns the tool outputs without errors in each line of a harness file.
+pub fn outputs(request: &Request) -> Result<Value, Fault> {
+    let mut out = Vec::new();
+    for line in items(request, "lines")? {
+        let found = line_outputs(line.as_text().unwrap_or(""));
+        out.push(Value::List(found.iter().map(|output| text(output)).collect()));
+    }
+    Ok(object(vec![("outputs", Value::List(out))]))
+}

@@ -1,0 +1,226 @@
+use crate::fault::Fault;
+use crate::file::{feed, hex, numbers, open, read_up_to, stamp, unread};
+use crate::reply::{list, number};
+use crate::request::Request;
+use events::{Decoder, Event};
+use json::{Value, object, text};
+use sha256::Sha256;
+use std::io::{Seek, SeekFrom};
+use views::{Templates, View, is_shown, project, work};
+
+const HEADER_BYTES: usize = 4096;
+
+/// Starts to decode the file with this path.
+pub fn decoder(path: &str) -> Decoder {
+    Decoder::new(path.rsplit('/').next().unwrap_or(""))
+}
+
+/// Keeps what the trace view shows.
+pub fn trace(events: Vec<Event>) -> Vec<Event> {
+    let none = Templates { thread_lists: Vec::new(), preambles: Vec::new() };
+    project(events, View::Trace, &none)
+}
+
+fn line_ends(bytes: &[u8]) -> Vec<usize> {
+    bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n').map(|(at, _)| at).collect()
+}
+
+fn select<'a>(bytes: &'a [u8], ends: &[usize], request: &Request) -> Vec<(i64, Option<&'a [u8]>)> {
+    let size = |name: &str| request.size(name).unwrap_or(usize::MAX);
+    let base = request.number("tail_start_line").unwrap_or(1).max(1);
+    let first = request.number("start_line").unwrap_or(1);
+    let last = request.number("end_line").unwrap_or(i64::MAX);
+    let max_scan = size("max_scan_bytes");
+    let max_line = size("max_line_bytes").min(max_scan);
+    let (mut visits, mut scanned) = (0, 0);
+    let mut out = Vec::new();
+    for (index, &end) in ends.iter().enumerate().rev() {
+        let line = base + index as i64;
+        if line > last {
+            continue;
+        }
+        if line < first || visits >= size("max_tail_lines") {
+            break;
+        }
+        visits += 1;
+        let start = if index == 0 { 0 } else { ends[index - 1] + 1 };
+        let length = end - start;
+        if length > max_line {
+            out.push((line, None));
+        } else if length > max_scan - scanned {
+            break;
+        } else if length > 0 {
+            out.push((line, Some(&bytes[start..end])));
+            scanned += length;
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Reads one view of the lines that the caller selects.
+pub fn view(request: &Request) -> Result<Value, Fault> {
+    let path = request.text("path").unwrap_or_default();
+    let bytes = match request.size("size") {
+        Some(size) => read_up_to(std::io::stdin(), size),
+        None => {
+            let file = open(&path, true)?;
+            let size = stamp(&file).map_err(|error| unread(&path, error))?[2];
+            read_up_to(&file, size as usize)
+        }
+    }
+    .map_err(|error| unread(&path, error))?;
+    let ends = line_ends(&bytes);
+    let mut decoder = decoder(&path);
+    let mut events = Vec::new();
+    let mut provider = None;
+    for (line, body) in select(&bytes, &ends, request) {
+        let Some(body) = body else {
+            decoder.skip();
+            continue;
+        };
+        let body = String::from_utf8_lossy(body);
+        let (found, harness) = decoder.line(&body, Some(line)).map_err(Fault::View)?;
+        events.extend(found);
+        provider = provider.or(harness);
+    }
+    let mut events = project(events, request.view()?, &request.templates());
+    let extra = events.len().saturating_sub(request.size("limit").unwrap_or(events.len()));
+    let base = request.number("tail_start_line").unwrap_or(1).max(1);
+    let lines = if ends.is_empty() { 0 } else { base + ends.len() as i64 - 1 };
+    Ok(object(vec![
+        ("events", list(&events.split_off(extra))),
+        ("provider", provider.map_or(Value::Null, text)),
+        ("total_lines", number(lines)),
+    ]))
+}
+
+/// Reads a whole file, its shown events, and the bookmark behind each of them; gives `null` when the file changes during the read.
+pub fn read(request: &Request) -> Result<Value, Fault> {
+    let path = request.text("path").unwrap_or_default();
+    let failed = |error| unread(&path, error);
+    let file = open(&path, false)?;
+    let before = stamp(&file).map_err(failed)?;
+    let bytes = read_up_to(&file, before[2] as usize).map_err(failed)?;
+    if bytes.len() as i64 != before[2] || stamp(&file).map_err(failed)? != before {
+        return Ok(Value::Null);
+    }
+    let bookmark = request.number("byte_offset").unwrap_or(0);
+    let known = request.text("prefix_sha256").unwrap_or_default();
+    let inode = request.number("inode").unwrap_or(0);
+    let is_same_file = inode == 0 || inode == before[1];
+    let mut decoder = decoder(&path);
+    let mut digest = Sha256::new();
+    let (mut start, mut line, mut through) = (0, 0i64, 0i64);
+    let mut events = Vec::new();
+    let mut cursors = Vec::new();
+    let (mut unread_work, mut has_unread) = (0, false);
+    for end in line_ends(&bytes) {
+        line += 1;
+        feed(&mut digest, &bytes[start..=end]);
+        let body = &bytes[start..end];
+        start = end + 1;
+        if is_same_file && start as i64 == bookmark && hex(&digest) == known {
+            through = line;
+            (unread_work, has_unread) = (0, false);
+        }
+        if body.is_empty() {
+            continue;
+        }
+        let body = String::from_utf8_lossy(body);
+        let (found, _) = decoder.line(&body, Some(line)).map_err(Fault::View)?;
+        if line > through {
+            unread_work += found.iter().map(work).sum::<u64>();
+        }
+        let mut shown = trace(found);
+        shown.retain(is_shown);
+        if !shown.is_empty() {
+            has_unread |= line > through;
+            cursors.push(Value::List(vec![number(start as i64), text(&hex(&digest))]));
+            events.push(list(&shown));
+        }
+    }
+    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+    let mut header = Sha256::new();
+    feed(&mut header, &first[..first.len().min(HEADER_BYTES)]);
+    let end_digest = if start == 0 { String::new() } else { hex(&digest) };
+    Ok(object(vec![
+        ("source", text(&String::from_utf8_lossy(&bytes[..start]))),
+        ("events", Value::List(events)),
+        ("cursors", Value::List(cursors)),
+        ("end", Value::List(vec![number(start as i64), text(&end_digest)])),
+        ("through_line", number(through)),
+        ("unread_work", number(if has_unread { unread_work as i64 } else { 0 })),
+        ("has_pending", Value::Bool(start < bytes.len())),
+        ("stamp", numbers(&before)),
+        ("source_id", text(&hex(&header)[..8])),
+    ]))
+}
+
+/// Estimates the work after a bookmark without a check of the text before it; gives `null` when the bookmark does not fit the file.
+pub fn unread_work(request: &Request) -> Result<Value, Fault> {
+    let path = request.text("path").unwrap_or_default();
+    let failed = |error| unread(&path, error);
+    let offset = request.number("byte_offset").unwrap_or(0);
+    if offset <= 0 {
+        return Ok(Value::Null);
+    }
+    let mut file = open(&path, false)?;
+    let before = stamp(&file).map_err(failed)?;
+    let inode = request.number("inode").unwrap_or(0);
+    if before[2] < offset || (inode != 0 && inode != before[1]) {
+        return Ok(Value::Null);
+    }
+    file.seek(SeekFrom::Start(offset as u64 - 1)).map_err(failed)?;
+    let size = before[2] - offset + 1;
+    let bytes = read_up_to(&file, size as usize).map_err(failed)?;
+    let is_whole = bytes.len() as i64 == size && stamp(&file).map_err(failed)? == before;
+    if !is_whole || bytes[0] != b'\n' {
+        return Ok(Value::Null);
+    }
+    let mut decoder = decoder(&path);
+    let (mut start, mut total, mut has_shown) = (1, 0, false);
+    for end in line_ends(&bytes[1..]) {
+        let body = &bytes[start..end + 1];
+        start = end + 2;
+        if !body.is_empty() {
+            let body = String::from_utf8_lossy(body);
+            let (found, _) = decoder.line(&body, None).map_err(Fault::View)?;
+            total += found.iter().map(work).sum::<u64>();
+            has_shown = has_shown || trace(found).iter().any(is_shown);
+        }
+    }
+    Ok(number(if has_shown { total as i64 } else { 0 }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINES: &str = "{\"role\":\"user\",\"content\":\"one\"}\n{\"role\":\"assistant\",\"content\":\"two\"}\n";
+
+    fn ask(path: &str, bookmark: &[(&'static str, Value)]) -> Request {
+        let mut fields = vec![("path", text(path))];
+        fields.extend(bookmark.iter().cloned());
+        Request::new(object(fields))
+    }
+
+    #[test]
+    fn continues_only_behind_unchanged_text() {
+        let path = format!("{}/session-{}.jsonl", std::env::temp_dir().display(), std::process::id());
+        std::fs::write(&path, LINES).unwrap();
+        let Ok(all) = read(&ask(&path, &[])) else { panic!("cannot read") };
+        assert_eq!(all.get("events").and_then(Value::as_list).map(Vec::len), Some(2));
+        let first = all.get("cursors").and_then(Value::as_list).unwrap()[0].as_list().unwrap().clone();
+        let bookmark = [("byte_offset", first[0].clone()), ("prefix_sha256", first[1].clone())];
+        let through = |path: &str| match read(&ask(path, &bookmark)) {
+            Ok(answer) => answer.get("through_line").and_then(Value::as_integer),
+            Err(_) => None,
+        };
+        assert_eq!(through(&path), Some(1));
+        std::fs::write(&path, LINES.replace("one", "new")).unwrap();
+        assert_eq!(through(&path), Some(0));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(read(&ask(&path, &[])), Err(Fault::Missing(_))));
+    }
+}
