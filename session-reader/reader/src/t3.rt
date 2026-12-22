@@ -1,8 +1,14 @@
+use crate::access::{Access, not_started, timed_out};
 use crate::command::{self, Failure};
 use crate::fault::Fault;
+use crate::http;
+use crate::request::Request;
 use crate::text::{compact, strip};
 use json::Value;
 use std::time::Duration;
+
+const MAX_PAGE: i64 = 100;
+const PATH: &str = "/api/fork/session-view";
 
 /// One T3 thread and the part of it to read.
 pub struct Pages {
@@ -17,6 +23,7 @@ pub struct Pages {
     page_size: Option<i64>,
     seconds: String,
     time: Duration,
+    access: Option<Access>,
     is_done: bool,
 }
 
@@ -25,36 +32,47 @@ fn view_fault(message: &str) -> Fault {
 }
 
 impl Pages {
-    /// Starts the read that a request describes.
-    pub fn open(request: &Value) -> Result<Pages, Fault> {
-        let field = |name: &str| request.get(name).and_then(Value::as_text).map(|t| t.to_string());
-        let number = |name: &str| request.get(name).and_then(Value::as_integer);
-        let (Some(thread), Some(view)) = (field("thread_id"), field("view")) else {
+    /// Starts to read the part `after` a position, or the latest `limit` items without one.
+    pub fn open(
+        request: &Request,
+        mut after: Option<i64>,
+        mut limit: Option<i64>,
+    ) -> Result<Pages, Fault> {
+        let (Some(thread), Some(view)) = (request.text("thread_id"), request.text("view")) else {
             return Err(view_fault("the request has no thread or view"));
         };
-        let seconds = match request.get("timeout_seconds") {
+        let seconds = match request.value("timeout_seconds") {
             Some(Value::Number(text)) => text.clone(),
             _ => "60.0".to_string(),
         };
         let time = Duration::try_from_secs_f64(seconds.parse::<f64>().unwrap_or(60.0))
             .unwrap_or(Duration::MAX);
-        let (after, limit) = (number("after_position"), number("limit"));
+        let (server_dir, base_dir) = (request.text("server_dir").unwrap_or_default(), request.text("base_dir"));
+        let access = Access::open(&server_dir, base_dir.as_deref(), time, &seconds)?;
+        let mut page_size = request.number("page_size");
+        if access.is_some() {
+            page_size = Some(page_size.unwrap_or(MAX_PAGE).min(MAX_PAGE));
+            if after.is_none() && limit.is_some_and(|count| count > MAX_PAGE) {
+                (after, limit) = (Some(-1), None);
+            }
+        }
         let end = match (after, limit) {
             (Some(after), Some(count)) => Some(after.saturating_add(count)),
             _ => None,
         };
         Ok(Pages {
             thread,
-            base_dir: field("base_dir"),
-            environment: field("environment_id"),
+            base_dir,
+            environment: request.text("environment_id"),
             view,
-            item: field("item_id"),
+            item: request.text("item_id"),
             after,
             end,
             limit,
-            page_size: number("page_size"),
+            page_size,
             seconds,
             time,
+            access,
             is_done: false,
         })
     }
@@ -68,7 +86,7 @@ impl Pages {
             (Some(_), Some(size)) => Some(self.limit.map_or(size, |limit| limit.min(size))),
             _ => self.limit,
         };
-        let page = self.run(count)?;
+        let page = if self.access.is_some() { self.fetch(count)? } else { self.run(count)? };
         self.check_thread(&page)?;
         let (Some(after), Some(_)) = (self.after, self.page_size) else {
             self.is_done = true;
@@ -90,6 +108,37 @@ impl Pages {
             self.limit = Some(end - after);
         }
         Ok(Some(page))
+    }
+
+    fn fetch(&mut self, count: Option<i64>) -> Result<Value, Fault> {
+        let mut query = format!("threadId={}&view={}", http::encode(&self.thread), self.view);
+        if let Some(environment) = &self.environment {
+            query.push_str(&format!("&environmentId={}", http::encode(environment)));
+        }
+        if let Some(item) = &self.item {
+            query.push_str(&format!("&itemId={}", http::encode(item)));
+        } else if let Some(after) = self.after {
+            query.push_str(&format!("&afterPosition={after}&limit={}", count.unwrap_or(MAX_PAGE)));
+        } else if let Some(count) = count {
+            query.push_str(&format!("&messages={count}"));
+        }
+        let target = format!("{PATH}?{query}");
+        let Some(access) = &mut self.access else {
+            return Err(view_fault("no T3 server"));
+        };
+        let mut response = access.get(&target)?;
+        if response.status == 401 {
+            access.renew()?;
+            response = access.get(&target)?;
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(refused(&response));
+        }
+        if !response.is_whole {
+            let why = "could not reach t3 HTTP server: the response is incomplete";
+            return Err(Fault::Unavailable(why.to_string()));
+        }
+        self.parse(&String::from_utf8_lossy(&response.body))
     }
 
     fn run(&self, count: Option<i64>) -> Result<Value, Fault> {
@@ -118,13 +167,8 @@ impl Pages {
         words.extend(["--json", "--", self.thread.as_str()]);
         let outcome = match command::run(&words, self.time) {
             Ok(outcome) => outcome,
-            Err(Failure::TimedOut) => {
-                return Err(Fault::View(format!("t3 timed out after {}s", self.seconds)));
-            }
-            Err(Failure::NotStarted(why)) => {
-                let why = compact(&why, 500);
-                return Err(Fault::Unavailable(format!("could not start t3: {why}")));
-            }
+            Err(Failure::TimedOut) => return Err(timed_out(&self.seconds)),
+            Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
         };
         if outcome.code == 0 {
             return self.parse(&outcome.stdout);
@@ -175,4 +219,16 @@ fn positions(page: &Value) -> Result<Vec<u64>, Fault> {
         }
     }
     Ok(positions)
+}
+
+fn refused(response: &http::Response) -> Fault {
+    let size = response.body.len().min(4096);
+    let body = String::from_utf8_lossy(&response.body[..size]).into_owned();
+    let parsed = json::parse(&body);
+    let message = parsed.as_ref().and_then(|data| data.get("message")?.as_text());
+    let mut why = compact(message.unwrap_or(&body), 500);
+    if why.is_empty() {
+        why = response.reason.clone();
+    }
+    Fault::Unavailable(format!("t3 HTTP {}: {why}", response.status))
 }

@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
-from agentkit.agent._session_reader import read_pages
-from agentkit.agent._t3_http import HTTP_MAX_PAGE_LIMIT, open_t3_http_reader
+from agentkit.agent._session_reader import read_pages, t3_server_dir
 from agentkit.agent._view_archive import (
     ArchiveConfig,
     ArchiveMatch,
@@ -32,7 +31,6 @@ from agentkit.agent._view_snapshot import (
     extract_t3_metadata,
     parse_t3_item,
     project_t3_items,
-    t3_position,
 )
 from agentkit.agent._view_types import (
     SessionSourceKind,
@@ -127,89 +125,20 @@ def iter_t3_pages(
     ):
         raise ConfigError(f"after_position must be an int >= -1: {after_position!r}")
 
-    http = open_t3_http_reader(
-        base_dir=base_dir, view=view, timeout_seconds=timeout_seconds
+    yield from read_pages(
+        {
+            "thread_id": thread_id,
+            "server_dir": t3_server_dir(base_dir),
+            "base_dir": base_dir,
+            "environment_id": environment_id,
+            "view": view,
+            "after_position": after_position,
+            "limit": limit,
+            "page_size": page_size,
+            "item_id": item_id,
+            "timeout_seconds": timeout_seconds,
+        }
     )
-    if http is None:
-        yield from read_pages(
-            {
-                "thread_id": thread_id,
-                "base_dir": base_dir,
-                "environment_id": environment_id,
-                "view": view,
-                "after_position": after_position,
-                "limit": limit,
-                "page_size": page_size,
-                "item_id": item_id,
-                "timeout_seconds": timeout_seconds,
-            }
-        )
-        return
-    page_size = min(page_size or HTTP_MAX_PAGE_LIMIT, HTTP_MAX_PAGE_LIMIT)
-    if after_position is None and limit is not None and limit > HTTP_MAX_PAGE_LIMIT:
-        after_position, limit = -1, None
-
-    end_position = (
-        after_position + limit
-        if after_position is not None and limit is not None
-        else None
-    )
-    while True:
-        count = limit
-        if after_position is not None and page_size is not None:
-            count = page_size if limit is None else min(limit, page_size)
-        params = {"threadId": thread_id, "view": view}
-        if environment_id is not None:
-            params["environmentId"] = environment_id
-        if item_id is not None:
-            params["itemId"] = item_id
-        elif after_position is not None:
-            params["afterPosition"] = str(after_position)
-            params["limit"] = str(count)
-        elif count is not None:
-            params["messages"] = str(count)
-        payload = http(params)
-
-        _check_t3_thread_id(payload, thread_id)
-        if after_position is None or page_size is None:
-            yield payload
-            return
-        more = payload.get("hasMore")
-        if not isinstance(more, bool):
-            raise SessionViewError("t3 response missing required boolean 'hasMore'")
-        items = payload["items"]
-        if more and not items:
-            raise SessionViewError(
-                "t3 paginated stream reported hasMore with empty items"
-            )
-        for item in items:
-            position = t3_position(item)
-            if position <= after_position:
-                raise SessionViewError(
-                    "t3 paginated stream returned non-advancing position"
-                )
-            after_position = position
-        yield payload
-        if not more:
-            return
-        if end_position is not None:
-            if after_position >= end_position:
-                return
-            limit = end_position - after_position
-
-
-def _check_t3_thread_id(payload: Mapping[str, Any], thread_id: str) -> None:
-    thread = payload.get("thread")
-    if isinstance(thread, Mapping):
-        returned = thread.get("threadId")
-        if (
-            isinstance(returned, str)
-            and returned.strip()
-            and returned.strip() != thread_id
-        ):
-            raise SessionViewError(
-                f"t3 returned mismatched threadId: {returned.strip()!r}"
-            )
 
 
 def _read_t3_session_view(

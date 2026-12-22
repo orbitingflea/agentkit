@@ -1,0 +1,97 @@
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
+
+pub struct Response {
+    pub status: u32,
+    pub reason: String,
+    pub body: Vec<u8>,
+    pub is_whole: bool,
+}
+
+pub enum Failure {
+    TimedOut,
+    Failed(String),
+}
+
+fn failure(error: std::io::Error) -> Failure {
+    match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => Failure::TimedOut,
+        _ => Failure::Failed(error.to_string()),
+    }
+}
+
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(ErrorKind::TimedOut.into()) } else { Ok(left) }
+}
+
+fn connect(host: &str, deadline: Instant) -> std::io::Result<TcpStream> {
+    let mut answer = Err(ErrorKind::NotFound.into());
+    for address in host.to_socket_addrs()? {
+        answer = TcpStream::connect_timeout(&address, time_left(deadline)?);
+        if answer.is_ok() {
+            break;
+        }
+    }
+    answer
+}
+
+/// Percent-encodes one query value, with `+` for a space.
+pub fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for &byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'~') {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Sends one GET request to `host` and reads the answer. It does not follow redirects.
+pub fn get(host: &str, target: &str, token: &str, deadline: Instant) -> Result<Response, Failure> {
+    let mut stream = connect(host, deadline).map_err(failure)?;
+    let request = format!(
+        "GET {target} HTTP/1.0\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n\r\n"
+    );
+    let left = time_left(deadline).map_err(failure)?;
+    stream.set_write_timeout(Some(left)).map_err(failure)?;
+    stream.write_all(request.as_bytes()).map_err(failure)?;
+    let mut bytes = Vec::new();
+    let mut part = vec![0u8; 65536];
+    loop {
+        let left = time_left(deadline).map_err(failure)?;
+        stream.set_read_timeout(Some(left)).map_err(failure)?;
+        let count = stream.read(&mut part).map_err(failure)?;
+        if count == 0 {
+            return read_response(&bytes).ok_or(Failure::Failed("bad HTTP response".to_string()));
+        }
+        bytes.extend_from_slice(&part[..count]);
+    }
+}
+
+fn read_response(bytes: &[u8]) -> Option<Response> {
+    let end = bytes.windows(4).position(|part| part == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let body = bytes[end + 4..].to_vec();
+    let mut lines = head.split("\r\n");
+    let mut words = lines.next()?.splitn(3, ' ');
+    if !words.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    let status = words.next()?.parse::<u32>().ok()?;
+    let reason = words.next().unwrap_or("").to_string();
+    let mut is_whole = true;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                is_whole = value.trim().parse::<usize>().ok()? <= body.len();
+            }
+        }
+    }
+    Some(Response { status, reason, body, is_whole })
+}

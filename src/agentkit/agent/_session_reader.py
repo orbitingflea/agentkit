@@ -6,12 +6,20 @@ import json
 import os
 import shutil
 from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 from agentkit.agent._errors import SessionViewError, _T3UnavailableError
 from agentkit.agent._proc import ManagedProcess, spawn_process
 
 PROGRAM = "agentkit-session-reader"
+
+
+def t3_server_dir(base_dir: str | None) -> str:
+    """Return the absolute data directory of the local T3 server."""
+    if base_dir is None:
+        return str(Path.home() / ".t3")
+    return os.path.normpath(os.path.abspath(os.path.expanduser(base_dir)))
 
 
 def read_pages(request: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:

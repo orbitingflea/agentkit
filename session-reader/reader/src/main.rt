@@ -1,13 +1,17 @@
 //! Answers one request for session content on standard input, with one JSON value per line and `null` at the end.
 #![dialect(Rust)]
 
+mod access;
 mod command;
 mod fault;
+mod http;
+mod request;
 mod t3;
 mod text;
 
 use fault::Fault;
 use json::{Value, object};
+use request::Request;
 use std::io::Write;
 
 fn read_line() -> Option<String> {
@@ -23,8 +27,9 @@ fn send(value: &Value) -> bool {
     writeln!(out, "{}", json::write(value)).is_ok() && out.flush().is_ok()
 }
 
-fn send_pages(request: &Value) -> Result<(), Fault> {
-    let mut pages = t3::Pages::open(request)?;
+fn send_pages(request: &Request) -> Result<(), Fault> {
+    let (after, limit) = (request.number("after_position"), request.number("limit"));
+    let mut pages = t3::Pages::open(request, after, limit)?;
     while let Some(page) = pages.next()? {
         if !send(&object(vec![("page", page)])) || read_line().is_none() {
             break;
@@ -36,7 +41,7 @@ fn send_pages(request: &Value) -> Result<(), Fault> {
 fn main() {
     let request = read_line().and_then(|line| json::parse(&line));
     let answer = match request {
-        Some(request) => send_pages(&request),
+        Some(request) => send_pages(&Request::new(request)),
         None => Err(Fault::View("the request is not JSON".to_string())),
     };
     send(&match answer {
