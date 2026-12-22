@@ -328,4 +328,4 @@ def test_delta_tells_how_many_entries_are_missing(
     hook()
     sweep(True)
     prompt = fake_agent.session_turns[-1]["prompt"]
-    assert "(2 earlier entries are not shown)" in prompt
+    assert "(at least 2 earlier entries are not shown)" in prompt

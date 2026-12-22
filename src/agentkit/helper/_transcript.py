@@ -59,7 +59,7 @@ class StreamSnapshot(NamedTuple):
             preserve_last_user=True,
         )
         if self.source.omitted:
-            return f"({self.source.omitted} earlier entries are not shown)\n{text}"
+            return f"(at least {self.source.omitted} earlier entries are not shown)\n{text}"
         return text
 
 

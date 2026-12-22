@@ -86,7 +86,7 @@ impl Scan {
     }
 
     fn run(&mut self, path: &str, end: u64, context: i64) -> Result<(), Fault> {
-        while self.offset < end {
+        while self.offset < end && !self.window.is_full() {
             let line = self.next_line(end).map_err(|error| unread(path, error))?;
             if line.size == 0 {
                 break;

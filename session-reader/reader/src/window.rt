@@ -40,6 +40,11 @@ impl Window {
         }
     }
 
+    /// Tells that the work limit is reached, so there is no need to read on.
+    pub fn is_full(&self) -> bool {
+        self.work >= self.limit
+    }
+
     /// Adds the entry at this position; gives `false` when the reading must stop before it.
     pub fn push(
         &mut self,
@@ -53,7 +58,7 @@ impl Window {
         let from = self.entries.last().map_or(self.first, |entry| entry.position + 1);
         let is_new = position >= self.bookmark.unwrap_or(self.first);
         self.entries.push(Entry { from, position, finalized, is_silent, work });
-        if is_new && (!finalized || self.work >= self.limit) {
+        if is_new && (!finalized || self.is_full()) {
             return false;
         }
         if is_new {

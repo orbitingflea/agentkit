@@ -99,10 +99,10 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         last = page;
     }
     let details = if is_remote { object(Vec::new()) } else { metadata(&last)? };
-    let events = if is_remote && view == View::Messages {
-        items.iter().map(parse).collect::<Result<Vec<Event>, Fault>>()?
-    } else {
+    let events = if is_local_chat {
         show(items.iter(), view, request)?
+    } else {
+        items.iter().map(parse).collect::<Result<Vec<Event>, Fault>>()?
     };
     Ok(answer(&last, &events, details, items.is_empty(), view))
 }
@@ -119,7 +119,8 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
         Window::new((context + 1) as u64, Some((bookmark + 1) as u64), limit, max_items);
     let mut last = Value::Null;
     let mut is_end = false;
-    'pages: while let Some(page) = pages.next()? {
+    'pages: while !window.is_full() {
+        let Some(page) = pages.next()? else { break };
         is_end = page.get("hasMore").and_then(Value::as_bool) != Some(true);
         let mut items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
         items.sort_by_key(position);
