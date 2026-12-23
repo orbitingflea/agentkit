@@ -41,7 +41,7 @@ For every mix of requests, reads and syncs, also if a sync stops at any point an
 - Different content has different SHA-256 hashes.
 - Access tokens have not leaked.
 
-The store takes care of the rest, and `tests/store/` checks it: requests, reads and the first two steps of a sync hold the same lock, only one sync runs at a time, each read-back starts with an empty cache, and no command removes snapshots.
+The store takes care of the rest, and `tests/store/` checks it: requests, reads and the first two steps of a sync hold the same lock, only one sync or merge of packs runs at a time, each read-back starts with an empty cache, and no command removes snapshots.
 
 ## Lines
 

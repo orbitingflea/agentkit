@@ -8,13 +8,16 @@ import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from agentkit.store._types import StoreError
 
 _BLOB_PATH_RE = re.compile(r"/blobs/[0-9a-f]{2}/([0-9a-f]{64})$")
-_RCLONE_ARGS = "serve restic --stdio --append-only --drive-use-trash=false"
+_RCLONE_ARGS = "serve restic --stdio --drive-use-trash=false"
 _PACK_SIZE_MIB = 64
+_SMALL_PACK_MIB = 48
+_PARALLEL_RESTORES = 4
 
 
 def blob_relpath(sha256: str) -> Path:
@@ -42,17 +45,20 @@ class ResticArchive:
             repository,
             "--password-file",
             str(password_file.absolute()),
-            "--option",
-            f"rclone.args={_RCLONE_ARGS}",
         )
         self.snapshot_by_blob: dict[str, str] = {}
 
     def _run(
-        self, *args: str, cwd: Path | None = None, stdin: bytes = b""
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        stdin: bytes = b"",
+        may_delete: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
+        rclone_args = _RCLONE_ARGS if may_delete else f"{_RCLONE_ARGS} --append-only"
         try:
             proc = subprocess.run(
-                [*self._command, *args],
+                [*self._command, f"--option=rclone.args={rclone_args}", *args],
                 cwd=cwd,
                 input=stdin,
                 capture_output=True,
@@ -117,8 +123,9 @@ class ResticArchive:
         by_snapshot: defaultdict[str, list[str]] = defaultdict(list)
         for sha256 in sorted(wanted):
             by_snapshot[known[sha256]].append(f"/{blob_relpath(sha256)}\n")
-        for snapshot, patterns in by_snapshot.items():
-            self._run(
+
+        def restore_from(snapshot: str) -> None:
+            command = [
                 "restore",
                 snapshot,
                 "--quiet",
@@ -126,5 +133,29 @@ class ResticArchive:
                 *((f"--cache-dir={cache_dir.absolute()}",) if cache_dir else ()),
                 f"--target={target.absolute()}",
                 "--include-file=/dev/stdin",
-                stdin="".join(patterns).encode(),
-            )
+            ]
+            patterns = "".join(by_snapshot[snapshot]).encode()
+            try:
+                self._run(*command, stdin=patterns)
+            except StoreError:
+                # A merge can delete a pack after restic has looked up its place.
+                self._run(*command, stdin=patterns)
+
+        with ThreadPoolExecutor(_PARALLEL_RESTORES) as pool:
+            list(pool.map(restore_from, by_snapshot))
+
+    def merge_packs(self) -> None:
+        """Rewrite small packs as large ones, and keep every snapshot.
+
+        No backup may run at the same time.
+        """
+        # A backup that was killed leaves a lock, which would stop the merge.
+        self._run("unlock", "--quiet")
+        self._run(
+            "prune",
+            "--quiet",
+            f"--pack-size={_PACK_SIZE_MIB}",
+            f"--repack-smaller-than={_SMALL_PACK_MIB}M",
+            "--max-unused=unlimited",
+            may_delete=True,
+        )

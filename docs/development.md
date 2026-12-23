@@ -15,7 +15,7 @@ python -m pytest
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)
 ```
 
-The end-to-end settings test needs the native runner and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`. The store's cold storage tests need `restic` 0.17 or later on `PATH`.
+The end-to-end settings test needs the native runner and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`. The store's cold storage tests need `restic` 0.18 or later on `PATH`.
 
 The session reader in `session-reader/` and the [decisions of the artifact store](../store-core/README.md) in `store-core/` are written in [Rattle](https://github.com/anthropics/rattle) and need Bazel. Check out Rattle at the commit that `session-reader/MODULE.bazel` names, build its compiler, and set `RATTLE` to that checkout. The same commands with `bazel test` in place of `bazel build` check the proofs and run the tests. The programs run on x86-64 Linux. An installed agentkit finds `agentkit-session-reader` and `agentkit-store-core` on `PATH`.
 

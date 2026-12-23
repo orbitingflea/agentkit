@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import signal
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -64,6 +65,40 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
     sync_cmd.add_argument("--json", action="store_true", dest="as_json")
+
+    merge_cmd = sub.add_parser(
+        "merge-packs", help="Merge small files in cold storage into large ones."
+    )
+    merge_cmd.add_argument("--data-dir", type=Path, required=True)
+    merge_cmd.add_argument(
+        "--cold-repo",
+        nargs=2,
+        metavar=("REPOSITORY", "PASSWORD_FILE"),
+        required=True,
+        help="Merge files in this restic URL or absolute path.",
+    )
+
+    export_cmd = sub.add_parser(
+        "export",
+        help="Run a command on the content of many artifacts, one batch at a time.",
+        description="Run COMMAND in a temporary directory with one batch of artifacts. "
+        "Each file has the ID of its artifact as its name. The directory is deleted "
+        "before the next batch. The exit status is the highest one of all batches.",
+    )
+    export_cmd.add_argument("--data-dir", type=Path, required=True)
+    export_cmd.add_argument(
+        "--cold-repo",
+        nargs=2,
+        metavar=("REPOSITORY", "PASSWORD_FILE"),
+        help="Read evicted blobs from this restic URL or absolute path.",
+    )
+    export_cmd.add_argument(
+        "--ids",
+        type=Path,
+        metavar="FILE",
+        help="Export only the artifact IDs in this file. Default: every artifact.",
+    )
+    export_cmd.add_argument("program", nargs="+", metavar="COMMAND")
 
     token_cmd = sub.add_parser("token", help="Manage server access tokens.")
     token_sub = token_cmd.add_subparsers(dest="token_command", required=True)
@@ -201,6 +236,21 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_export(args: argparse.Namespace) -> int:
+    store = LocalStore(
+        args.data_dir,
+        cold_archive=_open_archive(args.cold_repo) if args.cold_repo else None,
+    )
+    ids = args.ids.read_text(encoding="utf-8").split() if args.ids else None
+    status = 0
+    for batch in store.export(ids):
+        proc = subprocess.run(
+            args.program, cwd=batch, stdin=subprocess.DEVNULL, check=False
+        )
+        status = max(status, abs(proc.returncode))
+    return status
+
+
 def _cmd_token(args: argparse.Namespace) -> int:
     if args.token_command == "issue":
         if not args.name.strip():
@@ -316,6 +366,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_serve(args)
         if args.command == "sync":
             return _cmd_sync(args)
+        if args.command == "merge-packs":
+            archive = _open_archive(args.cold_repo)
+            LocalStore(args.data_dir, cold_archive=archive).merge_packs()
+            return 0
+        if args.command == "export":
+            return _cmd_export(args)
         if args.command == "token":
             return _cmd_token(args)
         if args.command == "login":
