@@ -1,0 +1,177 @@
+-- Facts on lists and on the choice of files.
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use Greater, IsSorted, nat_cmp
+from Rattle.core.specs.Derive.Paths use nat-greater
+from Rattle.sync.specs.Base use Chosen, In, Missing, OldestFirst, Picks, Reorders, Text, end, enough, names, size, skip, take
+from Rattle.sync.types use Content, File
+from native.List use get_elem?, length-append as lengths
+from std.List use Permᴰ
+use std.List.Permᴰ
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub in-pushed : {A : Type 0} (list : List A) (last item : A) → In item (list ++ [ last ]) → In item list ⊎ (item ≡ last)
+in-pushed [] _ _ (inl is) = inr is
+in-pushed [] _ _ (inr later) = absurd later
+in-pushed (_ ∷ _) _ _ (inl is) = inl (inl is)
+in-pushed (_ ∷ rest) last item (inr later) = elim (in-pushed rest last item later) [
+  | inl inside ↦ inl (inr inside)
+  | inr is ↦ inr is
+]
+
+pub pushed-in : {A : Type 0} (list : List A) (last item : A) → In item list ⊎ (item ≡ last) → In item (list ++ [ last ])
+pushed-in [] _ _ (inr is) = inl is
+pushed-in [] _ _ (inl inside) = absurd inside
+pushed-in (_ ∷ _) _ _ (inl (inl is)) = inl is
+pushed-in (_ ∷ rest) last item (inl (inr inside)) = inr (pushed-in rest last item (inl inside))
+pushed-in (_ ∷ rest) last item (inr is) = inr (pushed-in rest last item (inr is))
+
+-- `names` are those that the archive doesn't have, of `contents` up to `left`.
+pub record Collected (contents left : List Content) (names : List Text) : Type 0 where
+  pub among : (content : Content) → In content left → In content contents
+  pub from-contents : (name : Text)
+    → In name names
+    → (content : Content) × In content contents × (content.sha256 ≡ name) × (content.is_archived ≡ false)
+  pub all : (content : Content)
+    → In content contents
+    → content.is_archived ≡ false
+    → In content.sha256 names ⊎ In content left
+  pub fewer : length names + length left ≤ length contents
+
+pub collected-start : (contents : List Content) → Collected contents contents []
+collected-start contents = record {
+  among = λ _ inside. inside;
+  from-contents = λ _ inside. absurd inside;
+  all = λ _ inside _. inr inside;
+  fewer = omega;
+}
+
+pub collected-end : {contents : List Content} {names : List Text} → Collected contents [] names → Missing contents names
+collected-end so-far =
+  ( so-far.from-contents
+  , λ content inside local. elim (so-far.all content inside local) [ inl named ↦ named | inr left ↦ absurd left ]
+  )
+
+pub collected-skip
+  : {contents left : List Content} {names : List Text} {content : Content}
+    → content.is_archived ≡ true
+    → Collected contents (content ∷ left) names
+    → Collected contents left names
+collected-skip archived so-far = record {
+  among = λ other inside. so-far.among other (inr inside);
+  from-contents = so-far.from-contents;
+  all = λ other inside local. elim (so-far.all other inside local) [
+    | inl named ↦ inl named
+    | inr (inl is) ↦ absurd (grind only (is, local, archived))
+    | inr (inr later) ↦ inr later
+  ];
+  fewer = let before = so-far.fewer in omega;
+}
+
+pub collected-take
+  : {contents left : List Content} {names : List Text} {content : Content}
+    → content.is_archived ≡ false
+    → Collected contents (content ∷ left) names
+    → Collected contents left (names ++ [ content.sha256 ])
+collected-take {names} {content} local so-far = record {
+  among = λ other inside. so-far.among other (inr inside);
+  from-contents = λ name inside. elim (in-pushed names content.sha256 name inside) [
+    | inl earlier ↦ so-far.from-contents name earlier
+    | inr is ↦ (content, so-far.among content (inl refl), sym is, local)
+  ];
+  all = λ other inside other-local. elim (so-far.all other inside other-local) [
+    | inl named ↦ inl (pushed-in names content.sha256 other.sha256 (inl named))
+    | inr (inl is) ↦ inl (pushed-in names content.sha256 other.sha256 (inr (ap (λ one. one.sha256) is)))
+    | inr (inr later) ↦ inr later
+  ];
+  fewer = let before = so-far.fewer in let longer = lengths names [ content.sha256 ] in omega;
+}
+
+pub in-at : {A : Type 0} (list : List A) (item : A) → In item list → (i : ℕ) × (get_elem? list i ≡ Some item)
+in-at [] _ inside = absurd inside
+in-at (_ ∷ _) _ (inl is) = (0, ap Some (sym is))
+in-at (_ ∷ rest) item (inr inside) = let (i, at) = in-at rest item inside in (suc i, at)
+
+pub size-same : {files sorted : List File} → Reorders files sorted → size files ≡ size sorted
+size-same Permᴰ.nil = refl
+size-same (Permᴰ.cons is same) = let rest = size-same same in grind only (is, rest)
+size-same (Permᴰ.swap {a} {b} {l = files} one other) =
+  let left = ap (λ file. file.size) one in
+  let right = ap (λ file. file.size) other in
+  omega
+size-same (Permᴰ.trans first second) = size-same first ∙ size-same second
+
+pub picks-size : {excess : ℕ} {files picked : List File} → Picks excess files picked → size picked ≤ size files
+picks-size end = omega
+picks-size enough = omega
+picks-size (take _ _ rest) = let less = picks-size rest in omega
+picks-size (skip _ rest) = let less = picks-size rest in omega
+
+pub chosen-size : (limit : ℕ) (files picked : List File) → Chosen limit files picked → size picked ≤ size files
+chosen-size _ _ _ (inl (_, is)) = grind only (is)
+chosen-size _ _ _ (inr (_, sorted, same, _, picks)) =
+  let equal = size-same same in let less = picks-size picks in omega
+
+pub oldest-first : (files : List File) → IsSorted (λ x y. nat_cmp x.modified y.modified) files → OldestFirst files
+oldest-first [] _ = tt
+oldest-first (file ∷ files) sorted =
+  ( λ later inside.
+      let (i, at) = in-at files later inside in
+      let order = sorted 0 (suc i) file later omega refl at in
+      let cases : (file.modified ≤ later.modified) ⊎ (later.modified < file.modified) = omega in
+      elim cases [ inl fine ↦ fine | inr late ↦ absurd (order (nat-greater {0} late)) ]
+  , oldest-first files λ i j x y before one other. sorted (suc i) (suc j) x y omega one other
+  )
+
+pub picks-inside
+  : {excess : ℕ} {files picked : List File}
+    → Picks excess files picked
+    → (file : File)
+    → In file picked
+    → In file files × (file.is_archived ≡ true)
+picks-inside end _ inside = absurd inside
+picks-inside enough _ inside = absurd inside
+picks-inside (take _ archived _) _ (inl is) = (inl is, ap File.is_archived is ∙ archived)
+picks-inside (take _ _ rest) file (inr inside) = let (among, archived) = picks-inside rest file inside in (inr among, archived)
+picks-inside (skip _ rest) file inside = let (among, archived) = picks-inside rest file inside in (inr among, archived)
+
+-- The choice frees the excess, or takes every archived file.
+pub picks-enough
+  : {excess : ℕ} {files picked : List File}
+    → Picks excess files picked
+    → (excess ≤ size picked) ⊎ ((file : File) → In file files → file.is_archived ≡ true → In file picked)
+picks-enough end = inr λ _ inside _. inside
+picks-enough enough = inl omega
+picks-enough (take _ _ rest) = elim (picks-enough rest) [
+  | inl freed ↦ inl omega
+  | inr all ↦ inr λ file inside archived. elim inside [ inl is ↦ inl is | inr later ↦ inr (all file later archived) ]
+]
+picks-enough (skip local rest) = elim (picks-enough rest) [
+  | inl freed ↦ inl freed
+  | inr all ↦ inr λ file inside archived. elim inside [
+    | inl is ↦ absurd (grind only (is, archived, local))
+    | inr later ↦ all file later archived
+  ]
+]
+
+-- No archived file that stays is older than one that goes.
+pub picks-oldest
+  : {excess : ℕ} {files picked : List File}
+    → Picks excess files picked
+    → OldestFirst files
+    → (gone kept : File)
+    → In gone picked
+    → In kept files
+    → kept.is_archived ≡ true
+    → In kept picked ⊎ (gone.modified ≤ kept.modified)
+picks-oldest end _ _ _ inside _ _ = absurd inside
+picks-oldest enough _ _ _ inside _ _ = absurd inside
+picks-oldest (take _ _ _) _ _ _ _ (inl is) _ = inl (inl is)
+picks-oldest (take _ _ _) (first, _) gone kept (inl is) (inr later) _ =
+  let order = first kept later in inr (grind only (is, order))
+picks-oldest (take _ _ rest) (_, sorted) gone kept (inr inside) (inr later) archived =
+  elim (picks-oldest rest sorted gone kept inside later archived) [ inl too ↦ inl (inr too) | inr order ↦ inr order ]
+picks-oldest (skip local _) _ _ _ _ (inl is) archived = absurd (grind only (is, archived, local))
+picks-oldest (skip _ rest) (_, sorted) gone kept inside (inr later) archived =
+  picks-oldest rest sorted gone kept inside later archived

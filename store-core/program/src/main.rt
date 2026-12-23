@@ -1,16 +1,42 @@
-//! Answers one question on standard input with one line on standard output. Keeps no files.
+//! Answers one question about the catalog, or leads one sync, on standard input and output. Keeps no files.
 #![dialect(Rust)]
 
+mod conversation;
 mod question;
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
+fn read_line(input: &mut impl BufRead) -> Result<String, String> {
+    let mut line = String::new();
+    input.read_line(&mut line).map_err(|err| format!("read failed: {err}"))?;
+    match line.strip_suffix('\n') {
+        Some(line) => Ok(line.to_string()),
+        None => Err("the input ended too early".to_string()),
+    }
+}
+
+fn say(text: &str) -> Result<(), String> {
+    let mut output = io::stdout();
+    output.write_all(text.as_bytes()).and_then(|()| output.flush()).map_err(|err| format!("write failed: {err}"))
+}
+
 fn run() -> Result<(), String> {
-    let mut text = String::new();
-    io::stdin().read_to_string(&mut text).map_err(|err| format!("read failed: {err}"))?;
-    let reply = question::answer(&text)?;
-    io::stdout().write_all(reply.as_bytes()).map_err(|err| format!("write failed: {err}"))
+    let mut input = io::stdin().lock();
+    let mut first = read_line(&mut input)?;
+    if !first.starts_with("sync\t") {
+        first.push('\n');
+        input.read_to_string(&mut first).map_err(|err| format!("read failed: {err}"))?;
+        return say(&question::answer(&first)?);
+    }
+    let mut sync = conversation::start(&first)?;
+    loop {
+        say(&format!("{}\n", conversation::directive(&sync)))?;
+        if conversation::is_over(&sync) {
+            return Ok(());
+        }
+        sync = sync::step(sync, conversation::event(&read_line(&mut input)?)?);
+    }
 }
 
 fn main() -> ExitCode {

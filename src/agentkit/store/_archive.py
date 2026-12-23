@@ -35,6 +35,7 @@ class ResticArchive:
         *,
         restic_bin: str = "restic",
     ) -> None:
+        self.repository = repository
         self._command = (
             restic_bin,
             "--repo",

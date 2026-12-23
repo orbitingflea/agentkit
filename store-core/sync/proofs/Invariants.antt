@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, ◌++◌, ◌+◌, ◌≡◌
+from Rattle.sync.crate.given use damaged-given, is_inside-given, missing-given, names_of-given, overlaps-given, pick-given, total-given
+from Rattle.sync.specs use In, Inside, Overlaps, Path, Picks, Same, Text, names, size
+from Rattle.sync.specs.Lemmas.Files use Collected
+from Rattle.sync.types use File
+from std.Logic use ◌↔◌
+
+abbrev pub is_inside {𝓁} : is_inside-given {𝓁, _}
+is_inside = record { loop-name = λ now. Inside now.parts now.name-iterator ↔ Inside now.inner.now now.outer.now; }
+
+abbrev pub overlaps {𝓁} : overlaps-given {𝓁, _}
+overlaps = record {
+  loop-folder = λ now.
+    ((folder : Path) → In folder now.folder-iterator → In folder now.folders.now)
+      × (Overlaps now.repository.now now.folders.now → Overlaps now.repository.now now.folder-iterator);
+}
+
+abbrev pub missing {𝓁} : missing-given {𝓁, _}
+missing = record { loop-content = λ now. Collected now.contents.now now.content-iterator now.names; }
+
+abbrev pub damaged {𝓁} : damaged-given {𝓁, _}
+damaged = record {
+  loop-name = λ now.
+    ((name : Text) → In name now.name-iterator → In name now.names.now)
+      × (Same now.name-iterator now.hashes ↔ Same now.names.now now.found.now);
+}
+
+abbrev pub total {𝓁} : total-given {𝓁, _}
+total = record { loop-file = λ now. now.sum + size now.file-iterator ≡ size now.files.now; }
+
+abbrev pub pick {𝓁} : pick-given {𝓁, _}
+pick = record {
+  loop-file = λ now.
+    (rest : List File) → Picks now.left now.file-iterator rest → Picks now.excess now.files.now (now.picked ++ rest);
+}
+
+abbrev pub names_of {𝓁} : names_of-given {𝓁, _}
+names_of = record { loop-file = λ now. now.names ++ names now.file-iterator ≡ names now.files.now; }

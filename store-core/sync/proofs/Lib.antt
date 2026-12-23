@@ -1,0 +1,74 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], inl, inr, refl, ◌++◌, ◌∷◌, ◌≡◌, ◌<◌
+from Rattle.core.specs.Traits.Cmp use IsSorted, nat_cmp
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.sync.crate.needs use
+    missing-loop-content-preserved-goal, pick-loop-file-preserved-goal, pick-returns-goal,
+    sort_oldest_first-returns-clause-order-goal, surveyed-returns-in-None-2-goal
+from Rattle.sync.specs use Picks, enough, end, skip, take
+from Rattle.sync.specs.Lemmas.Files use
+    Collected, chosen-size, collected-end, collected-skip, collected-start, collected-take, oldest-first
+from std.List use append-nil, append_assoc
+from std.Path use subst, sym, ◌∙◌
+from Rattle.sync.types use File
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc, collected-start, collected-end)
+
+pub missing-loop-content-preserved {𝓁} : missing-loop-content-preserved-goal {𝓁}
+missing-loop-content-preserved known =
+  let content = known.in-Some.field-0.now in
+  let front : known.loop-content.content-iterator ≡ content ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let so-far = subst (λ left. Collected known.args.contents.now left known.loop-content.names) front known.loop-content.invariant in
+  elim known.if-not-is_archived.branch [
+    | inl way ↦
+      let pushed : known.loop-content.names ++ [ content.sha256 ] ≡ known.if-not-is_archived.names
+        = grind only (way.names-is, way.push.ensures.value, way.clone.ensures.value) in
+      subst (Collected known.args.contents.now known.borrow-next.new) pushed (collected-take way.if-not-is_archived.is so-far)
+    | inr way ↦
+      subst (Collected known.args.contents.now known.borrow-next.new) (sym way.names-is) (collected-skip way.if-not-is_archived.is so-far)
+  ]
+
+pub pick-loop-file-preserved {𝓁} : pick-loop-file-preserved-goal {𝓁}
+pick-loop-file-preserved known =
+  let file = known.in-Some.field-0.now in
+  let front : known.loop-file.file-iterator ≡ file ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let so-far = subst
+    (λ files. (rest : List File) → Picks known.loop-file.left files rest → Picks known.args.excess known.args.files.now (known.loop-file.picked ++ rest))
+    front
+    known.loop-file.invariant in
+  λ rest picks. elim known.if-is_archived.branch [
+    | inl way ↦
+      let now = subst (λ left. Picks left known.borrow-next.new rest) (way.left-is ∙ way.saturating_sub-left.ensures.value) picks in
+      let taken = so-far (file ∷ rest) (take omega way.if-is_archived.is now) in
+      let pushed : known.loop-file.picked ++ (file ∷ rest) ≡ known.if-is_archived.picked ++ rest
+        = grind only (way.picked-is, way.push.ensures.value, way.clone.ensures.value, append_assoc) in
+      subst (Picks known.args.excess known.args.files.now) pushed taken
+    | inr way ↦
+      let now = subst (λ left. Picks left known.borrow-next.new rest) way.left-is picks in
+      subst (λ picked. Picks known.args.excess known.args.files.now (picked ++ rest)) (sym way.picked-is) (so-far rest (skip way.if-is_archived.is now))
+  ]
+
+pub pick-returns {𝓁} : pick-returns-goal {𝓁}
+pick-returns known =
+  let done : Picks known.loop-file.left known.loop-file.file-iterator [] = elim known.after-loop-file.branch [
+    | inl way ↦ subst (λ left. Picks left known.loop-file.file-iterator []) (sym way.if-left-eq0.is) enough
+    | inr way ↦
+      let empty : known.loop-file.file-iterator ≡ [] = grind only (known.next.ensures.value, way.in-None.is) in
+      subst (λ files. Picks known.loop-file.left files []) (sym empty) end
+  ] in
+  subst (Picks known.args.excess known.args.files.now) (append-nil known.loop-file.picked) (known.loop-file.invariant [] done)
+
+pub sort_oldest_first-returns-clause-order {𝓁} : sort_oldest_first-returns-clause-order-goal {𝓁}
+sort_oldest_first-returns-clause-order known =
+  let sorted = (known.sort_by_key.ensures.sorts (λ file. file.modified) (λ _ _ _ _ _ is. grind only (is))).0 in
+  oldest-first known.args.files.new (subst (λ files. IsSorted (λ x y. nat_cmp x.modified y.modified) files) known.deref_mut.ensures.after sorted)
+
+pub surveyed-returns-in-None-2 {𝓁} : surveyed-returns-in-None-2-goal {𝓁}
+surveyed-returns-in-None-2 known =
+  let much = known.total.ensures.none known.in-None-total.is in
+  let less = chosen-size known.args.may_keep known.args.files known.in-Some.field-0 (known.choose.ensures.some known.in-Some.field-0 known.in-Some.is) in
+  (refl, inl (omega, refl, refl))

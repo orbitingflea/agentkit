@@ -1,0 +1,156 @@
+-- What the rules for one step promise about every history of syncs, writes and reads.
+from RattleGenerated.Prelude use List, None, Option, Some, inl, inr, ℕ, ⊤, ◌≡◌, ◌≢◌
+from Rattle.catalog.specs.Lemmas.Story use Whole, always-whole as catalog-whole
+from Rattle.catalog.specs.World use Sees, Step, bind, insert, next as then, replace, start as first
+from Rattle.catalog.types use Request
+from Rattle.sync.specs.Base use Begins, In, NextFrom, Path, Text
+from Rattle.sync.specs.Lemmas.Archive use Fits, always-fits, changes-keep, none-some
+from Rattle.sync.specs.World use
+    Cold, Good, Hot, Kept, Move, Reports, Run, advance, begin, decay, local, next, restore, start, whole, write
+from Rattle.sync.types use
+    BackUp, Capture, Counts, Delete, Event, Fail, Finish, Hash, Link, Phase, ReadBack, Survey, Sync
+from std.Path use ap, subst, sym, ◌∙◌
+
+whole-with
+  : (hot hot' : Hot) (cold cold' : Cold)
+    → (hot'.rows ≡ hot.rows)
+    → (hot'.leads ≡ hot.leads)
+    → ((name : Text) → Kept hot cold name → Kept hot' cold' name)
+    → Whole (whole hot cold)
+    → Whole (whole hot' cold')
+whole-with hot hot' _ _ rows leads keep before = record {
+  names = λ alias id at.
+    let (row, is) = before.names alias id (sym (ap (λ leads. leads alias) leads) ∙ at) in
+    (row, ap (λ rows. rows id) rows ∙ is);
+  files = λ id row at. keep row.sha256 (before.files id row (sym (ap (λ rows. rows id) rows) ∙ at));
+}
+
+sees-whole : {hot : Hot} (cold : Cold) {request : Request} → Sees (local hot) request → Sees (whole hot cold) request
+sees-whole _ sees = record { exact = sees.exact; held = sees.held; free = sees.free }
+
+-- A write that keeps the local files keeps the good copies.
+step-whole
+  : {hot hot' : Hot} (cold : Cold) {request : Request}
+    → Step request (local hot) (local hot')
+    → Step request (whole hot cold) (whole hot' cold)
+step-whole cold (insert id sha256 type taken sees free planned stores binds files) =
+  insert id sha256 type taken (sees-whole cold sees) free planned
+    (record { here = stores.here; elsewhere = stores.elsewhere; file = inl stores.file })
+    (record { here = binds.here; elsewhere = binds.elsewhere })
+    λ file kept. elim kept [ inl here ↦ inl (files file here) | inr archived ↦ inr archived ]
+step-whole cold (replace id sha256 type stale taken sees planned stores binds files) =
+  replace id sha256 type stale taken (sees-whole cold sees) planned
+    (record { here = stores.here; elsewhere = stores.elsewhere; file = inl stores.file })
+    (record { here = binds.here; elsewhere = binds.elsewhere })
+    λ file kept. elim kept [
+      | inl here ↦ elim (files file here) [ inl gone ↦ inl gone | inr stays ↦ inr (inl stays) ]
+      | inr archived ↦ inr (inr archived)
+    ]
+step-whole cold (bind artifact sees resolved same binds files) =
+  bind artifact (sees-whole cold sees) resolved same
+    (record { here = binds.here; elsewhere = binds.elsewhere })
+    λ file kept. elim kept [ inl here ↦ inl (files file here) | inr archived ↦ inr archived ]
+
+-- Each name leads to an artifact, and each artifact has a good copy. Each file that a sync must link is there.
+pub record Sound (hot : Hot) (cold : Cold) (phase : Phase) : Type 0 where
+  pub kept : Whole (whole hot cold)
+  pub linked : (names : List Text) → phase ≡ Link names → (name : Text) → In name names → Good hot.files name
+
+not-linked : {hot : Hot} {cold : Cold} {phase : Phase} → Whole (whole hot cold) → ((names : List Text) → phase ≢ Link names) → Sound hot cold phase
+not-linked kept other = record { kept = kept; linked = λ names is. absurd (other names is) }
+
+begin-free
+  : (limit : Option ℕ) (repository : Option Path) (folders : List Path) (after : Sync)
+    → Begins limit repository folders after
+    → (names : List Text)
+    → after.phase ≢ Link names
+begin-free _ _ _ _ (_, inl (_, _, _, phase)) names is = grind only (phase, is)
+begin-free _ _ _ _ (_, inr (_, phase)) names is = grind only (phase, is)
+
+next-linked
+  : (limit : Option ℕ) (counts : Counts) (phase : Phase) (event : Event) (after : Sync) (hot : Hot) (cold : Cold)
+    → Whole (whole hot cold)
+    → Reports phase hot cold event
+    → NextFrom limit counts phase event after
+    → (names : List Text)
+    → after.phase ≡ Link names
+    → (name : Text)
+    → In name names
+    → Good hot.files name
+next-linked limit counts Capture event after hot cold kept (is, _, source, _, absent) follows names link = λ name inside.
+  let (found, (known, _), _, phase, _, _, _, _) = subst (λ event. NextFrom limit counts Capture event after) is follows in
+  let same : names ≡ found = grind only (phase, link) in
+  let (content, within, named, local) = known name (subst (In name) same inside) in
+  let (id, row, at, holds) = source content within in
+  let sha : row.sha256 ≡ name = holds ∙ named in
+  elim (subst (Kept hot cold) sha (kept.files id row at)) [
+    | inl here ↦ here
+    | inr archived ↦ absurd (none-some (subst (λ name. cold.archive name ≡ None) named (absent content within local)) archived)
+  ]
+next-linked limit counts (Link found) event after _ _ _ (is, _) follows names link =
+  let (_, _, phase) = subst (λ event. NextFrom limit counts (Link found) event after) is follows in
+  absurd (grind only (phase, link))
+next-linked limit counts (Hash found) event after _ _ _ (_, is, _) follows names link =
+  elim (subst (λ event. NextFrom limit counts (Hash found) event after) is follows).2 [
+    | inl (_, phase) ↦ absurd (grind only (phase, link))
+    | inr (_, _, _, phase) ↦ absurd (grind only (phase, link))
+  ]
+next-linked None counts BackUp event after _ _ _ (is, _) follows names link =
+  let (_, _, phase) = subst (λ event. NextFrom None counts BackUp event after) is follows in
+  absurd (grind only (phase, link))
+next-linked (Some limit) counts BackUp event after _ _ _ (is, _) follows names link =
+  let (_, _, phase) = subst (λ event. NextFrom (Some limit) counts BackUp event after) is follows in
+  absurd (grind only (phase, link))
+next-linked limit counts (Survey may_keep) event after _ _ _ (_, is, _) follows names link =
+  elim (subst (λ event. NextFrom limit counts (Survey may_keep) event after) is follows).1 [
+    | inl (_, phase, _) ↦ absurd (grind only (phase, link))
+    | inr (inl (_, phase, _)) ↦ absurd (grind only (phase, link))
+    | inr (inr (_, _, phase, _, _, _, _)) ↦ absurd (grind only (phase, link))
+  ]
+next-linked limit counts (ReadBack found) event after _ _ _ (_, is, _) follows names link =
+  elim (subst (λ event. NextFrom limit counts (ReadBack found) event after) is follows).2 [
+    | inl (_, phase) ↦ absurd (grind only (phase, link))
+    | inr (_, _, _, phase) ↦ absurd (grind only (phase, link))
+  ]
+next-linked limit counts (Delete found) event after _ _ _ is follows names link =
+  let (_, _, phase) = subst (λ event. NextFrom limit counts (Delete found) event after) is follows in
+  absurd (grind only (phase, link))
+next-linked _ _ Finish _ _ _ _ _ report _ _ _ = absurd report
+next-linked _ _ (Fail _) _ _ _ _ _ report _ _ _ = absurd report
+
+sound-move
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → (Decay → ⊥)
+    → Move Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → Sound hot cold sync.phase
+    → Sound hot' cold' sync'.phase
+sound-move {cold} _ (write request free step) _ sound =
+  not-linked (catalog-whole {Asks = λ _. ⊤} (then request first tt (step-whole cold step)) sound.kept) free
+sound-move {hot} {cold} {sync} {hot'} _ (restore rows leads good) _ sound = record {
+  kept = whole-with hot hot' cold cold rows leads
+    (λ name kept. elim kept [
+      | inl here ↦ elim (good name) [ inl same ↦ inl (same ∙ here) | inr now ↦ inl now ]
+      | inr archived ↦ inr archived
+    ])
+    sound.kept;
+  linked = λ names is name inside. elim (good name) [ inl same ↦ same ∙ sound.linked names is name inside | inr now ↦ now ];
+}
+sound-move steady (decay decays _ _) _ _ = absurd (steady decays)
+sound-move {hot} {cold} {sync} {hot'} {cold'} {sync'} _ (begin limit repository folders rows leads changes begins) fits sound =
+  not-linked (whole-with hot hot' cold cold' rows leads (changes-keep sync.phase hot.files hot'.files cold cold' fits changes) sound.kept)
+    (begin-free limit repository folders sync' begins)
+sound-move {hot} {cold} {sync} {hot'} {cold'} {sync'} _ (advance event rows leads changes reports follows) fits sound =
+  let kept = whole-with hot hot' cold cold' rows leads (changes-keep sync.phase hot.files hot'.files cold cold' fits changes) sound.kept in
+  record { kept = kept; linked = next-linked sync.limit sync.counts sync.phase event sync' hot' cold' kept reports follows }
+
+pub always-sound
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → (Decay → ⊥)
+    → Run Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → Sound hot cold sync.phase
+    → Sound hot' cold' sync'.phase
+always-sound _ start _ sound = sound
+always-sound steady (next run move) fits sound =
+  sound-move steady move (always-fits run fits) (always-sound steady run fits sound)

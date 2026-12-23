@@ -5,6 +5,7 @@ rattle_binary(
     o3 = True,
     deps = [
         "//catalog",
+        "//sync",
         "@rattle//library/std",
     ],
 )
