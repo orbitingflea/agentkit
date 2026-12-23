@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import logging
+import os
 import subprocess
 import threading
 import urllib.error
@@ -74,26 +75,45 @@ def format_history_text(
     return "\n".join(lines)
 
 
-def _parse_rpc_body(raw: str, *, content_type: str, expected_id: int) -> dict[str, Any]:
+def _read_rpc_response(
+    resp: http.client.HTTPResponse, *, expected_id: int, max_bytes: int
+) -> dict[str, Any]:
+    content_type = resp.headers.get_content_type()
     if content_type == "text/event-stream":
-        for block in raw.replace("\r\n", "\n").split("\n\n"):
-            data_lines = [
-                line[6:] if line.startswith("data: ") else line[5:]
-                for line in block.splitlines()
-                if line.startswith("data:")
-            ]
-            payload = "\n".join(data_lines).strip()
-            if not payload:
-                continue
+        read_bytes = 0
+        data_lines: list[str] = []
+        while True:
+            raw_line = resp.readline(max_bytes - read_bytes + 1)
+            if not raw_line:
+                break
+            read_bytes += len(raw_line)
+            if read_bytes > max_bytes:
+                raise ValueError("WeCom Message MCP event stream exceeded size limit")
+            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if not line:
+                payload = "\n".join(data_lines).strip()
+                data_lines.clear()
+                if not payload:
+                    continue
+                parsed = json.loads(payload)
+                if isinstance(parsed, dict) and parsed.get("id") == expected_id:
+                    return parsed
+            elif line.startswith("data:"):
+                data_lines.append(line[6:] if line.startswith("data: ") else line[5:])
+        payload = "\n".join(data_lines).strip()
+        if payload:
             parsed = json.loads(payload)
             if isinstance(parsed, dict) and parsed.get("id") == expected_id:
                 return parsed
         raise RuntimeError(
             "WeCom Message MCP event stream ended without a matching response"
         )
+    raw = resp.read(max_bytes).decode("utf-8", errors="replace")
     parsed = json.loads(raw.strip())
     if not isinstance(parsed, dict):
         raise TypeError("WeCom Message MCP returned a non-object JSON-RPC payload")
+    if parsed.get("id") != expected_id:
+        raise RuntimeError("WeCom Message MCP returned mismatched JSON-RPC id")
     return parsed
 
 
@@ -156,6 +176,10 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
     )
 
 
+class _SessionExpiredError(RuntimeError):
+    """Raised when the MCP server rejects an expired session ID with HTTP 404."""
+
+
 class WeComMsgMcpClient:
     """Minimal Streamable HTTP JSON-RPC client for WeCom Message MCP read tools."""
 
@@ -173,8 +197,9 @@ class WeComMsgMcpClient:
         body: dict[str, Any],
         *,
         session_id: str | None,
+        expected_id: int | None = None,
         max_bytes: int = MAX_DOWNLOAD_BYTES * 2 + 1,
-    ) -> tuple[str, str, str | None]:
+    ) -> tuple[dict[str, Any], str | None]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -189,32 +214,39 @@ class WeComMsgMcpClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                raw = resp.read(max_bytes).decode("utf-8", errors="replace")
-                content_type = resp.headers.get_content_type()
                 new_sid = resp.headers.get("Mcp-Session-Id") or session_id
+                if expected_id is None:
+                    resp.read(max_bytes)
+                    return {}, new_sid
+                parsed = _read_rpc_response(
+                    resp, expected_id=expected_id, max_bytes=max_bytes
+                )
         except urllib.error.HTTPError as exc:
+            if exc.code == 404 and session_id:
+                raise _SessionExpiredError(
+                    "WeCom Message MCP session expired"
+                ) from None
             raise RuntimeError(f"WeCom Message MCP HTTP {exc.code}") from None
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise RuntimeError(
                 f"WeCom Message MCP transport error: {type(exc).__name__}"
             ) from None
-        return raw, content_type, new_sid
+        return parsed, new_sid
 
     def _post(
         self, method: str, params: dict[str, Any], *, session_id: str | None
     ) -> tuple[dict[str, Any], str | None]:
         self._req_id += 1
         req_id = self._req_id
-        raw, content_type, new_sid = self._send_rpc(
+        parsed, new_sid = self._send_rpc(
             {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params},
             session_id=session_id,
+            expected_id=req_id,
         )
-        parsed = _parse_rpc_body(raw, content_type=content_type, expected_id=req_id)
         if "error" in parsed:
             err = parsed["error"]
             code = err.get("code") if isinstance(err, dict) else None
-            msg = err.get("message") if isinstance(err, dict) else str(err)
-            raise RuntimeError(f"WeCom Message MCP error ({code}): {msg}")
+            raise RuntimeError(f"WeCom Message MCP error (code={code})")
         return parsed, new_sid
 
     def _initialize_locked(self) -> None:
@@ -247,7 +279,7 @@ class WeComMsgMcpClient:
                     )
                     self._session_id = sid
                     break
-                except RuntimeError:
+                except _SessionExpiredError:
                     self._session_id = None
                     if attempt == 1:
                         raise
@@ -269,9 +301,7 @@ class WeComMsgMcpClient:
             raise TypeError(f"WeCom Message MCP {name} content is not an object")
         errcode = body.get("errcode", 0)
         if errcode != 0:
-            raise RuntimeError(
-                f"WeCom Message MCP {name} failed: errcode={errcode} {body.get('errmsg', '')}".strip()
-            )
+            raise RuntimeError(f"WeCom Message MCP {name} failed (errcode={errcode})")
         return body
 
     def list_messages(
@@ -280,7 +310,7 @@ class WeComMsgMcpClient:
         """Fetch chronological group messages between `begin_ts` and `end_ts`."""
         begin_str = _fmt_beijing(begin_ts)
         end_str = _fmt_beijing(max(end_ts, begin_ts + 1))
-        collected: list[tuple[int, HistoryMessage]] = []
+        collected: list[HistoryMessage] = []
         cursor = ""
         for _ in range(_MAX_PAGES):
             args: dict[str, Any] = {
@@ -296,7 +326,7 @@ class WeComMsgMcpClient:
                 for item in raw_msgs:
                     parsed = _parse_history_item(item)
                     if parsed is not None:
-                        collected.append((len(collected), parsed))
+                        collected.append(parsed)
             next_cursor = body.get("next_cursor")
             if (
                 not body.get("has_more")
@@ -305,8 +335,12 @@ class WeComMsgMcpClient:
             ):
                 break
             cursor = next_cursor
-        collected.sort(key=lambda pair: (pair[1].ts, pair[0]))
-        return [msg for _, msg in collected]
+        else:
+            raise RuntimeError(
+                f"WeCom Message MCP chat_messages_list exceeded {_MAX_PAGES} pages"
+            )
+        collected.sort(key=lambda msg: msg.ts)
+        return collected
 
     def download_file(self, media_id: str) -> tuple[str, bytes]:
         """Fetch and base64-decode a media attachment by `media_id`."""
@@ -318,7 +352,7 @@ class WeComMsgMcpClient:
         encoded = file_path.get("content")
         if not isinstance(encoded, str) or not encoded:
             raise RuntimeError("message_files_get returned empty content")
-        raw = base64.b64decode(encoded)
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
         if len(raw) > MAX_DOWNLOAD_BYTES:
             raise ValueError(f"media exceeds {MAX_DOWNLOAD_BYTES} bytes")
         name = file_path.get("file_name") or item.get("file_name") or ""
@@ -327,6 +361,7 @@ class WeComMsgMcpClient:
 
 def _convert_amr_to_wav(source: Path) -> Path | None:
     wav_target = source.with_suffix(".wav")
+    tmp_wav = source.with_name(f"{source.stem}.converting.wav")
     try:
         proc = subprocess.run(
             [
@@ -336,26 +371,24 @@ def _convert_amr_to_wav(source: Path) -> Path | None:
                 "error",
                 "-i",
                 str(source),
-                str(wav_target),
+                str(tmp_wav),
             ],
             capture_output=True,
             timeout=_FFMPEG_TIMEOUT,
             check=False,
         )
-        if (
-            proc.returncode == 0
-            and wav_target.exists()
-            and wav_target.stat().st_size > 0
-        ):
-            source.unlink(missing_ok=True)
+        if proc.returncode == 0 and tmp_wav.exists() and tmp_wav.stat().st_size > 0:
+            os.replace(tmp_wav, wav_target)
+            if source != wav_target:
+                source.unlink(missing_ok=True)
             return wav_target
-        wav_target.unlink(missing_ok=True)
+        tmp_wav.unlink(missing_ok=True)
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         logger.warning(
             "ffmpeg failed to convert WeCom voice: %s", err or proc.returncode
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-        wav_target.unlink(missing_ok=True)
+        tmp_wav.unlink(missing_ok=True)
         logger.warning("ffmpeg unavailable for WeCom voice conversion: %s", exc)
     return None
 

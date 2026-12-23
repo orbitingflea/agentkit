@@ -31,8 +31,13 @@ class _FakeMcpServer:
         self.expire_session_once = False
         self.sse_mode = False
         self.sse_emit_notification = False
+        self.sse_keep_open = False
+        self.always_has_more = False
+        self.raw_file_content: dict[str, tuple[str, str]] = {}
+        self.tool_call_count = 0
         self._session_counter = 0
         self._valid_session = ""
+        self._keep_open_release = threading.Event()
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url = ""
@@ -77,12 +82,13 @@ class _FakeMcpServer:
                 params = req.get("params") or {}
                 name = params.get("name")
                 args = params.get("arguments") or {}
+                parent.tool_call_count += 1
                 if name == "chat_messages_list":
                     if parent.fail_next_list:
                         parent.fail_next_list = False
                         payload: dict[str, Any] = {
                             "errcode": 40014,
-                            "errmsg": "expired",
+                            "errmsg": "expired for apikey=secret-placeholder",
                         }
                     else:
                         chat_id = args.get("chat_id", "")
@@ -96,12 +102,24 @@ class _FakeMcpServer:
                         payload = {
                             "errcode": 0,
                             "errmsg": "ok",
-                            "has_more": False,
+                            "has_more": parent.always_has_more,
+                            "next_cursor": "next" if parent.always_has_more else "",
                             "messages": matched,
                         }
                 elif name == "message_files_get":
                     mid = args.get("media_id", "")
-                    if mid not in parent.files:
+                    if mid in parent.raw_file_content:
+                        fname, encoded = parent.raw_file_content[mid]
+                        payload = {
+                            "errcode": 0,
+                            "errmsg": "ok",
+                            "media_item": {
+                                "media_id": mid,
+                                "file_name": fname,
+                                "file_path": {"file_name": fname, "content": encoded},
+                            },
+                        }
+                    elif mid not in parent.files:
                         payload = {"errcode": 40007, "errmsg": "invalid media_id"}
                     else:
                         fname, raw = parent.files[mid]
@@ -137,19 +155,26 @@ class _FakeMcpServer:
                     self.send_header("Mcp-Session-Id", session_id)
                 if parent.sse_mode:
                     self.send_header("Content-Type", "text/event-stream")
-                    chunks: list[str] = []
+                    self.end_headers()
                     if parent.sse_emit_notification:
                         notif = {
                             "jsonrpc": "2.0",
                             "method": "notifications/progress",
                             "params": {"progress": 1},
                         }
-                        chunks.append(f"event: message\ndata: {json.dumps(notif)}\n\n")
-                    chunks.append(f"event: message\ndata: {json.dumps(obj)}\n\n")
-                    body = "".join(chunks).encode()
-                else:
-                    self.send_header("Content-Type", "application/json")
-                    body = json.dumps(obj).encode()
+                        self.wfile.write(
+                            f"event: message\ndata: {json.dumps(notif)}\n\n".encode()
+                        )
+                        self.wfile.flush()
+                    self.wfile.write(
+                        f"event: message\ndata: {json.dumps(obj)}\n\n".encode()
+                    )
+                    self.wfile.flush()
+                    if parent.sse_keep_open:
+                        parent._keep_open_release.wait(timeout=5.0)
+                    return
+                self.send_header("Content-Type", "application/json")
+                body = json.dumps(obj).encode()
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -163,6 +188,7 @@ class _FakeMcpServer:
         self._thread.start()
 
     def stop(self) -> None:
+        self._keep_open_release.set()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -174,6 +200,7 @@ def test_mcp_client_sse_json_mixed_and_secret_redaction(tmp_path: Path) -> None:
     mcp = _FakeMcpServer()
     mcp.sse_mode = True
     mcp.sse_emit_notification = True
+    mcp.sse_keep_open = True
     mcp.expire_session_once = True
     mcp.messages["wr-1"] = [
         {
@@ -227,9 +254,20 @@ def test_mcp_client_sse_json_mixed_and_secret_redaction(tmp_path: Path) -> None:
         assert json_msgs[0].text == "metadata: updated"
 
         mcp.fail_next_list = True
+        calls_before = mcp.tool_call_count
         with pytest.raises(RuntimeError) as exc_info:
             client.list_messages("wr-1", 1797980000, 1798020000)
         assert "secret-placeholder" not in str(exc_info.value)
+        assert mcp.tool_call_count == calls_before + 1
+
+        mcp.always_has_more = True
+        with pytest.raises(RuntimeError, match="exceeded"):
+            client.list_messages("wr-1", 1797980000, 1798020000)
+        mcp.always_has_more = False
+
+        mcp.raw_file_content["mid-bad-b64"] = ("bad.bin", "!!!not-base64!!!")
+        with pytest.raises(ValueError):
+            client.download_file("mid-bad-b64")
     finally:
         mcp.stop()
 
@@ -266,6 +304,27 @@ def test_save_history_media_voice_wav_and_write_error(
         assert saved_path.suffix == ".wav"
         assert saved_path.exists()
         assert not saved_path.with_suffix(".amr").exists()
+
+        def _missing_ffmpeg(*args: Any, **kwargs: Any) -> Any:
+            raise FileNotFoundError("ffmpeg")
+
+        monkeypatch.setattr(subprocess, "run", _missing_ffmpeg)
+        repeat = save_history_media(client, msg, media_dir=tmp_path / "media")
+        assert repeat[0][1].endswith(".amr")
+        assert saved_path.exists()
+
+        mcp.files["mid-amr-wav-name"] = ("misnamed.wav", b"#!AMR\nfake-amr-frames")
+        misnamed_msg = HistoryMessage(
+            send_time="2026-12-23 08:02:00",
+            ts=1797984120,
+            userid="u-alice",
+            user_name="Alice",
+            msg_type="voice",
+            media_ids=("mid-amr-wav-name",),
+        )
+        kept = save_history_media(client, misnamed_msg, media_dir=tmp_path / "media")
+        kept_path = Path(kept[0][1].removeprefix("saved: "))
+        assert kept_path.exists()
 
         blocked_dir = tmp_path / "not-a-dir"
         blocked_dir.write_text("file", encoding="utf-8")
