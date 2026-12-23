@@ -302,7 +302,9 @@ class WeComAdapter:
         if history is None:
             return None
         try:
-            items, next_cursor = history.fetch_new(chat_id)
+            items, next_cursor = history.fetch_new(
+                chat_id, allowed_user_ids=self._allowed
+            )
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             logger.warning("WeCom group history sync failed for %s: %s", chat_id, exc)
             return None
@@ -311,9 +313,6 @@ class WeComAdapter:
         active_floor = history.active_since_wall(chat_id) if wake else None
         wake_thread_id: str | None = None
         for item in items:
-            if self._allowed is not None and item.userid not in self._allowed:
-                history.mark_seen(chat_id, item)
-                continue
             saved_media = (
                 save_history_media(history.client, item, media_dir=self._media_dir)
                 if item.media_ids

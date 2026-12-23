@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +26,7 @@ _CLOCK_BUFFER_SECONDS = 60
 _MIN_FALLBACK_WINDOW_SECONDS = 60
 _SEEN_CAP = 512
 _WS_DEDUP_WINDOW_SECONDS = 30
+_MEDIA_WS_DEDUP_WINDOW_SECONDS = 3
 _WS_RETAIN_SECONDS = 180
 
 _DedupEntry = tuple[int, str, str]
@@ -37,13 +38,18 @@ def _norm_text(text: str) -> str:
 
 def _entries_match(ts: int, msg_type: str, norm_text: str, entry: _DedupEntry) -> bool:
     other_ts, other_type, other_norm = entry
-    if other_type != msg_type or abs(ts - other_ts) > _WS_DEDUP_WINDOW_SECONDS:
+    if other_type != msg_type:
         return False
+    delta = abs(ts - other_ts)
     if msg_type == "text":
-        return bool(norm_text) and other_norm == norm_text
-    if msg_type == "mixed":
-        return other_norm == norm_text if (other_norm and norm_text) else True
-    return True
+        return (
+            delta <= _WS_DEDUP_WINDOW_SECONDS
+            and bool(norm_text)
+            and other_norm == norm_text
+        )
+    if msg_type == "mixed" and other_norm and norm_text:
+        return delta <= _WS_DEDUP_WINDOW_SECONDS and other_norm == norm_text
+    return delta <= _MEDIA_WS_DEDUP_WINDOW_SECONDS
 
 
 def _consume_match(
@@ -303,7 +309,12 @@ class WeComHistoryTracker:
                     end_ts - cur_begin,
                 )
 
-    def fetch_new(self, chat_id: str) -> tuple[list[HistoryMessage], int | None]:
+    def fetch_new(
+        self,
+        chat_id: str,
+        *,
+        allowed_user_ids: Collection[str] | None = None,
+    ) -> tuple[list[HistoryMessage], int | None]:
         """Pull unseen messages since the persisted cursor without advancing it yet."""
         now = int(self._wall())
         end_ts = now + _CLOCK_BUFFER_SECONDS
@@ -325,7 +336,11 @@ class WeComHistoryTracker:
             for msg in fetched:
                 if max_ts is None or msg.ts > max_ts:
                     max_ts = msg.ts
-                if msg.fingerprint() in state.seen_fps:
+                fp = msg.fingerprint()
+                if fp in state.seen_fps:
+                    continue
+                if allowed_user_ids is not None and msg.userid not in allowed_user_ids:
+                    state.seen_fps[fp] = True
                     continue
                 unseen.append(msg)
             matched_idxs = _match_recent_ws(unseen, state.recent_ws)
@@ -340,12 +355,6 @@ class WeComHistoryTracker:
             else (None if had_cursor else max(0, now - _OVERLAP_SECONDS))
         )
         return fresh, next_cursor
-
-    def mark_seen(self, chat_id: str, msg: HistoryMessage) -> None:
-        """Record `msg` as seen without adding it to recent delivered history."""
-        with self._cond:
-            state = self._group_locked(chat_id)
-            state.seen_fps[msg.fingerprint()] = True
 
     def mark_delivered(self, chat_id: str, msg: HistoryMessage) -> None:
         """Record `msg` after ingestion for dedup and attachment skipping."""

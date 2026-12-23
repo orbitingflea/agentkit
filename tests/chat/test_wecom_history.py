@@ -530,7 +530,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
         gateway.stop()
 
 
-def test_ws_dedup_prefers_closest_timestamp_and_skips_disallowed_history(
+def test_ws_dedup_tight_media_window_and_allowlist_before_matching(
     tmp_path: Path,
 ) -> None:
     mcp = _FakeMcpServer()
@@ -552,22 +552,57 @@ def test_ws_dedup_prefers_closest_timestamp_and_skips_disallowed_history(
                 "msg_type": "image",
                 "image": {"media_id": "mid-alice-img"},
             },
-            {
-                "send_time": "2026-12-23 08:00:10",
-                "userid": "wo-open-bob",
-                "user_name": "Bob",
-                "msg_type": "image",
-                "image": {"media_id": "mid-bob-img"},
-            },
         ]
         tracker.record_ws_group_message("wr-1", "image", "", 1797984010)
         fresh, _ = tracker.fetch_new("wr-1")
         assert [m.userid for m in fresh] == ["wo-open-alice"]
+        tracker.mark_delivered("wr-1", fresh[0])
+        assert not tracker.consume_recent_history_match("wr-1", "image", "", 1797984010)
 
-        rejected = fresh[0]
-        tracker.mark_seen("wr-1", rejected)
-        assert not tracker.consume_recent_history_match("wr-1", "image", "", 1797984000)
-        again, _ = tracker.fetch_new("wr-1")
+        mcp.messages["wr-1"].extend(
+            [
+                {
+                    "send_time": "2026-12-23 08:00:08",
+                    "userid": "wo-open-alice",
+                    "user_name": "Alice",
+                    "msg_type": "image",
+                    "image": {"media_id": "mid-alice-img-2"},
+                },
+                {
+                    "send_time": "2026-12-23 08:00:10",
+                    "userid": "wo-open-bob",
+                    "user_name": "Bob",
+                    "msg_type": "image",
+                    "image": {"media_id": "mid-bob-img"},
+                },
+            ]
+        )
+        fresh_close, _ = tracker.fetch_new("wr-1")
+        assert [m.userid for m in fresh_close] == ["wo-open-alice"]
+
+        mcp.messages["wr-2"] = [
+            {
+                "send_time": "2026-12-23 08:00:20",
+                "userid": "wo-open-mallory",
+                "user_name": "Mallory",
+                "msg_type": "text",
+                "text": {"content": "@bot hello"},
+            },
+            {
+                "send_time": "2026-12-23 08:00:20",
+                "userid": "wo-open-bob",
+                "user_name": "Bob",
+                "msg_type": "text",
+                "text": {"content": "@bot hello"},
+            },
+        ]
+        tracker.record_ws_group_message("wr-2", "text", "@bot hello", 1797984020)
+        fresh_allowed, _ = tracker.fetch_new("wr-2", allowed_user_ids={"wo-open-bob"})
+        assert fresh_allowed == []
+        assert not tracker.consume_recent_history_match(
+            "wr-2", "text", "@bot hello", 1797984020
+        )
+        again, _ = tracker.fetch_new("wr-2", allowed_user_ids={"wo-open-bob"})
         assert again == []
     finally:
         mcp.stop()
