@@ -113,6 +113,7 @@ class ResticArchive:
 
         An empty cache_dir makes restic read everything from the repository. The
         default cache can hold metadata that is already damaged in the repository.
+        It also allows only one try, so that every file comes from a single restore.
         """
         wanted = set(blobs)
         known = self.snapshot_by_blob
@@ -138,6 +139,8 @@ class ResticArchive:
             try:
                 self._run(*command, stdin=patterns)
             except StoreError:
+                if cache_dir:
+                    raise
                 # A merge can delete a pack after restic has looked up its place.
                 self._run(*command, stdin=patterns)
 
