@@ -64,9 +64,17 @@ def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 @dataclass(frozen=True, slots=True)
 class StagedBlob:
-    """Temporary uploaded blob awaiting commit into the local store."""
+    """Uploaded blob, synced to disk, awaiting commit into the local store."""
 
     path: Path
     size: int
@@ -331,6 +339,7 @@ class LocalStore:
                     hasher.update(chunk)
                     handle.write(chunk)
                 handle.flush()
+                os.fsync(handle.fileno())
             yield StagedBlob(path=tmp_path, size=size, sha256=hasher.hexdigest())
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -362,9 +371,10 @@ class LocalStore:
                 _, artifact_id, *stale = change
             dest.parent.mkdir(parents=True, exist_ok=True)
             created_blob = not dest.exists()
-            if created_blob:
-                os.replace(staged.path, dest)
             try:
+                os.replace(staged.path, dest)
+                _fsync_dir(dest.parent)
+                _fsync_dir(self.blobs_dir)
                 if change == ["insert"]:
                     conn.execute(
                         "INSERT INTO artifacts "
