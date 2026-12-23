@@ -95,7 +95,12 @@ def _hook_batch_targets(
     fallback_target: SessionTarget | None = None,
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
-    t3_mode = any(_is_t3_thread_stream(ev) for ev in events)
+    fresh_mode = (
+        bool(events)
+        and isinstance(events[-1], Mapping)
+        and events[-1].get("scheduled_fresh") is True
+    )
+    t3_mode = not fresh_mode and any(_is_t3_thread_stream(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
@@ -105,7 +110,11 @@ def _hook_batch_targets(
         (latest_target, fallback_target),
         (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
     ):
-        if candidate is None or (t3_mode and candidate.kind != "t3"):
+        if (
+            candidate is None
+            or (t3_mode and candidate.kind != "t3")
+            or (fresh_mode and candidate.kind != "file")
+        ):
             continue
         yield candidate
 

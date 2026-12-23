@@ -109,11 +109,11 @@ def read_snapshot(
         quiet = now - max(last_hook.stat().st_mtime, tail.modified_at) >= idle
         if tail.work_tokens < limit and not quiet:
             return Work.WAIT
-        if not tail.work_tokens:
+        if not tail.work_tokens or (
+            not tail.continued and min_work is not None and tail.work_tokens < min_work
+        ):
             if tail.has_pending:
                 raise ValueError("transcript ends in an unfinished record")
-            return Work.WAIT if more else Work.EMPTY
-        if not tail.continued and min_work is not None and tail.work_tokens < min_work:
             return Work.WAIT if more else Work.EMPTY
         more = more or tail.has_pending or not quiet
     read_from = mark.get("committed_line", 0) if tail.continued else 0

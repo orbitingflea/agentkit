@@ -1,8 +1,9 @@
 mod common;
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::io::AsRawFd;
 
-use common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
+use common::{hex_encode, make_temp_dir, run_hook};
 
 fn b64url(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -24,6 +25,11 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
+fn make_t3_token(base_dir: &str, thread_id: &str) -> String {
+    let token_json = serde_json::json!({"b": base_dir, "t": thread_id}).to_string();
+    format!("agentkit:t3:v1:{}", b64url(token_json.as_bytes()))
+}
+
 #[test]
 fn t3_rotating_provider_sessions_share_one_thread_state_bucket() {
     let tmp = make_temp_dir("agentkit-helper-t3-bucket");
@@ -39,6 +45,7 @@ fn t3_rotating_provider_sessions_share_one_thread_state_bucket() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
+    let link_str = link_t3.display().to_string();
 
     fs::write(
         xdg_cfg.join("agentkit-helper/config.toml"),
@@ -55,11 +62,14 @@ helper = "watch"
     .unwrap();
 
     let thread_id = format!("thread:project:{}", "a".repeat(160));
+    let tok_link = make_t3_token(&link_str, &thread_id);
+    let tok_real = make_t3_token(&canon_t3, &thread_id);
     let ev_thread_1 = serde_json::json!({
         "event": "Stop",
         "launch": "t3-thread",
         "session_id": "provider-sid-1",
         "t3_thread_id": thread_id,
+        "inbox_target": tok_link,
     })
     .to_string();
     let ev_thread_2 = serde_json::json!({
@@ -67,17 +77,7 @@ helper = "watch"
         "launch": "t3-thread",
         "session_id": "provider-sid-2",
         "t3_thread_id": thread_id,
-    })
-    .to_string();
-
-    let token_json = serde_json::json!({"b": canon_t3, "t": thread_id}).to_string();
-    let encoded_token = format!("agentkit:t3:v1:{}", b64url(token_json.as_bytes()));
-    let ev_normal = serde_json::json!({
-        "event": "Stop",
-        "launch": "t3-thread",
-        "session_id": "provider-sid-3",
-        "t3_thread_id": thread_id,
-        "inbox_target": encoded_token,
+        "inbox_target": tok_real,
     })
     .to_string();
     let ev_corrupt = serde_json::json!({
@@ -86,6 +86,13 @@ helper = "watch"
         "session_id": "provider-sid-bad",
         "t3_thread_id": thread_id,
         "inbox_target": "agentkit:t3:v1:!!!corrupt!!!",
+    })
+    .to_string();
+    let ev_no_token = serde_json::json!({
+        "event": "Stop",
+        "launch": "t3-thread",
+        "session_id": "provider-sid-no-token",
+        "t3_thread_id": thread_id,
     })
     .to_string();
     let ev_scheduled_fresh = serde_json::json!({
@@ -97,16 +104,11 @@ helper = "watch"
     })
     .to_string();
 
-    let link_str = link_t3.display().to_string();
-    let env = [
-        ("T3CODE_BASE_DIR", link_str.as_str()),
-        ("T3CODE_HOME", ""),
-        ("PATH", "/nonexistent"),
-    ];
+    let env = [("PATH", "/nonexistent")];
     assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_thread_1, &env), 0);
     assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_thread_2, &env), 0);
-    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_normal, &env), 0);
     assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_corrupt, &env), 0);
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_no_token, &env), 0);
     assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_scheduled_fresh, &env), 0);
 
     let mut buckets: Vec<String> = fs::read_dir(xdg_state.join("agentkit-helper"))
@@ -116,17 +118,15 @@ helper = "watch"
         .collect();
     buckets.sort();
     let expected_fresh_bucket = hex_encode("scheduled-fresh-sid");
-    assert_eq!(
-        buckets.len(),
-        2,
-        "expected one shared T3 bucket + one isolated scheduled_fresh bucket, got: {buckets:?}"
-    );
+    let expected_no_token_bucket = hex_encode("provider-sid-no-token");
+    assert_eq!(buckets.len(), 3, "got buckets: {buckets:?}");
     let t3_bucket = buckets
         .iter()
         .find(|b| b.starts_with("t3-"))
         .expect("expected t3-<sha256> bucket");
     assert_eq!(t3_bucket.len(), 67);
     assert!(buckets.contains(&expected_fresh_bucket));
+    assert!(buckets.contains(&expected_no_token_bucket));
     assert_eq!(
         fs::read_dir(
             xdg_state
@@ -136,7 +136,7 @@ helper = "watch"
         )
         .unwrap()
         .count(),
-        3
+        2
     );
     assert_eq!(
         fs::read_dir(
@@ -154,61 +154,108 @@ helper = "watch"
 }
 
 #[test]
-fn hook_forwards_t3_base_dir_and_home_env_vars() {
-    let tmp = make_temp_dir("agentkit-helper-t3-env");
+fn t3_upgrade_migrates_legacy_root_atomically_and_resets_growth_across_rotation() {
+    let tmp = make_temp_dir("agentkit-helper-t3-migrate");
     let xdg_cfg = tmp.join("cfg");
     let xdg_state = tmp.join("state");
-    let fake_bin = tmp.join("bin");
+    let t3_base = tmp.join("t3-base");
     fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
-    fs::create_dir_all(&fake_bin).unwrap();
+    fs::create_dir_all(&t3_base).unwrap();
+    let canon_base = fs::canonicalize(&t3_base)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     fs::write(
         xdg_cfg.join("agentkit-helper/config.toml"),
         r#"
-[helper.light]
+[helper.watch]
 launches = ["t3-thread"]
-when = [{ events = ["Stop"], every_s = 0 }]
+when = [{ events = ["PostTool"], growth_bytes = 500, every_s = 0 }]
+work_tokens = 30000
+idle_s = 600
 [plugin.demo]
-entry = "demo.plugin"
-helper = "light"
+helper = "watch"
 "#,
     )
     .unwrap();
 
-    let ev = serde_json::json!({
-        "event": "Stop",
+    let tx1 = tmp.join("tx1.jsonl");
+    let tx2 = tmp.join("tx2.jsonl");
+    fs::write(&tx1, vec![b'x'; 50_100]).unwrap();
+    fs::write(&tx2, vec![b'y'; 600]).unwrap();
+
+    let legacy_root = xdg_state
+        .join("agentkit-helper")
+        .join(hex_encode("sid-old"))
+        .join("watch");
+    fs::create_dir_all(legacy_root.join("queue")).unwrap();
+    fs::write(
+        legacy_root.join("state.json"),
+        r#"{"mark":{"ran_at":100.0,"size_bytes":50000,"size_session":"sid-old"}}"#,
+    )
+    .unwrap();
+    fs::write(legacy_root.join("queue/0.json"), r#"{"event":"Stop"}"#).unwrap();
+
+    let tok = make_t3_token(&canon_base, "thr-upgrade");
+    let ev_old = serde_json::json!({
+        "event": "PostTool",
         "launch": "t3-thread",
-        "session_id": "sess-t3-env",
-        "t3_thread_id": "thr-env",
+        "session_id": "sid-old",
+        "t3_thread_id": "thr-upgrade",
+        "inbox_target": tok,
+        "transcript_path": tx1.display().to_string(),
     })
     .to_string();
+    let env = [("PATH", "/nonexistent")];
 
-    let fallback_log = tmp.join("fallback_t3_env.txt");
-    write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexit 1\n");
-    let fake_worker = fake_bin.join("agentkit");
-    write_exec_script(
-        &fake_worker,
-        &format!(
-            "#!/bin/sh\nprintf 'BASE=%s\\nHOME_T3=%s\\n' \"$T3CODE_BASE_DIR\" \"$T3CODE_HOME\" > \"{}\"\n",
-            fallback_log.display()
-        ),
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(legacy_root.join("lock"))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_old, &env), 0);
+    assert!(legacy_root.exists());
+    drop(lock_file);
+
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_old, &env), 0);
+    assert!(!legacy_root.exists());
+
+    let t3_bucket = fs::read_dir(xdg_state.join("agentkit-helper"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|name| name.starts_with("t3-"))
+        .expect("migrated t3 bucket");
+    let migrated_root = xdg_state
+        .join("agentkit-helper")
+        .join(&t3_bucket)
+        .join("watch");
+    assert!(migrated_root.join("state.json").exists());
+    assert_eq!(
+        fs::read_dir(migrated_root.join("queue")).unwrap().count(),
+        1
     );
 
-    let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
-    let worker_str = fake_worker.display().to_string();
-    let t3_base = tmp.join("t3-base").display().to_string();
-    let t3_home = tmp.join("t3-home").display().to_string();
-    let env = [
-        ("PATH", path_env.as_str()),
-        ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-        ("T3CODE_BASE_DIR", t3_base.as_str()),
-        ("T3CODE_HOME", t3_home.as_str()),
-    ];
-    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev, &env), 0);
-    let out = wait_for_file(&fallback_log, |s| !s.trim().is_empty());
-    assert!(out.contains(&format!("BASE={t3_base}\n")), "got: {out:?}");
-    assert!(out.contains(&format!("HOME_T3={t3_home}\n")), "got: {out:?}");
+    let ev_rotated = serde_json::json!({
+        "event": "PostTool",
+        "launch": "t3-thread",
+        "session_id": "sid-new",
+        "t3_thread_id": "thr-upgrade",
+        "inbox_target": tok,
+        "transcript_path": tx2.display().to_string(),
+    })
+    .to_string();
+    assert_eq!(run_hook(&xdg_cfg, &xdg_state, &ev_rotated, &env), 0);
+    assert_eq!(
+        fs::read_dir(migrated_root.join("queue")).unwrap().count(),
+        2
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -253,6 +253,11 @@ class Root:
                 mark.update(**checkpoint)
             if is_int(raw_mark.get("size_bytes")):
                 mark["size_bytes"] = raw_mark["size_bytes"]
+            if (
+                isinstance(raw_mark.get("size_session"), str)
+                and raw_mark["size_session"]
+            ):
+                mark["size_session"] = raw_mark["size_session"]
             if is_int(raw_mark.get("line")) and raw_mark["line"] >= 0:
                 mark["line"] = raw_mark["line"]
         raw_delivered = raw.get("delivered")

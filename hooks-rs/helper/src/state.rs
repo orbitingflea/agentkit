@@ -11,6 +11,7 @@ pub const RETRY_S: f64 = 60.0;
 pub struct HelperState {
     pub ran_at: f64,
     pub size_bytes: i128,
+    pub size_session: Option<String>,
     pub retry_at: f64,
 }
 
@@ -19,6 +20,7 @@ impl Default for HelperState {
         Self {
             ran_at: 0.0,
             size_bytes: 0,
+            size_session: None,
             retry_at: 0.0,
         }
     }
@@ -181,17 +183,22 @@ pub fn load_state(root: &Path, now: f64) -> HelperState {
     let Some(raw) = parsed.as_object() else {
         return HelperState::default();
     };
-    let (ran_at, size_bytes) = match raw.get("mark").and_then(Value::as_object) {
+    let (ran_at, size_bytes, size_session) = match raw.get("mark").and_then(Value::as_object) {
         Some(mark) => (
             clamp_deadline_ts(mark.get("ran_at"), now, 0.0),
             extract_exact_int(mark.get("size_bytes")),
+            mark.get("size_session")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         ),
-        None => (0.0, 0),
+        None => (0.0, 0, None),
     };
     let retry_at = clamp_deadline_ts(raw.get("retry_at"), now, RETRY_S);
     HelperState {
         ran_at,
         size_bytes,
+        size_session,
         retry_at,
     }
 }
@@ -244,7 +251,14 @@ pub fn due(
         return false;
     };
     let elapsed = now - state.ran_at;
-    let growth = i128::from(transcript_size) - state.size_bytes;
+    let baseline = match (
+        &state.size_session,
+        ev.get("session_id").and_then(Value::as_str),
+    ) {
+        (Some(saved), Some(cur)) if saved != cur => 0,
+        _ => state.size_bytes,
+    };
+    let growth = i128::from(transcript_size) - baseline;
 
     let Some(when_arr) = helper_cfg.get("when").and_then(toml::Value::as_array) else {
         return false;

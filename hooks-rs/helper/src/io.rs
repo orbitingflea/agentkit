@@ -169,44 +169,48 @@ pub fn enqueue_bytes(queue_dir: &Path, raw: &[u8]) -> io::Result<PathBuf> {
     enqueue_bytes_with(queue_dir, raw, |_| {})
 }
 
-fn try_probe_lock_with<F>(root: &Path, after_flock: F) -> bool
+fn try_acquire_lock_with<F>(root: &Path, after_flock: F) -> Option<File>
 where
     F: FnOnce(),
 {
     let lock_path = root.join("lock");
-    let Ok((file, fd_st)) = open_regular(
+    let (file, fd_st) = open_regular(
         &lock_path,
         libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
         0o600,
-    ) else {
-        return false;
-    };
-    // SAFETY: flock on a valid open file descriptor with LOCK_EX | LOCK_NB.
+    )
+    .ok()?;
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc != 0 {
-        return false;
+        return None;
     }
     after_flock();
-    let Ok(cpath) = path_to_cstring(&lock_path) else {
-        return false;
-    };
+    let cpath = path_to_cstring(&lock_path).ok()?;
     let mut path_st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: lstat on valid NUL-terminated path writes into path_st without following symlinks.
     if unsafe { libc::lstat(cpath.as_ptr(), path_st.as_mut_ptr()) } != 0 {
-        return false;
+        return None;
     }
-    // SAFETY: lstat succeeded and initialized path_st.
     let path_st = unsafe { path_st.assume_init() };
     let matches = (path_st.st_mode & libc::S_IFMT) == libc::S_IFREG
         && path_st.st_ino == fd_st.st_ino
         && path_st.st_dev == fd_st.st_dev;
-    // Lock releases when `file` drops here (matching Python `with r.lock() as got: pass`).
-    drop(file);
-    matches
+    matches.then_some(file)
+}
+
+pub(crate) fn try_acquire_lock(root: &Path) -> Option<File> {
+    try_acquire_lock_with(root, || {})
+}
+
+#[cfg(test)]
+fn try_probe_lock_with<F>(root: &Path, after_flock: F) -> bool
+where
+    F: FnOnce(),
+{
+    try_acquire_lock_with(root, after_flock).is_some()
 }
 
 pub fn try_probe_lock(root: &Path) -> bool {
-    try_probe_lock_with(root, || {})
+    try_acquire_lock(root).is_some()
 }
 
 #[cfg(test)]

@@ -132,11 +132,25 @@ helper = "watch"
         assert len(roots) == 1
         assert _cli.entrypoint(["run", str(roots[0])]) == 0
 
+    raw_tok_link = json.dumps(
+        {"b": str(link_t3), "t": thread_id}, separators=(",", ":")
+    ).encode()
+    tok_link = "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw_tok_link).decode(
+        "ascii"
+    ).rstrip("=")
+    raw_tok_real = json.dumps(
+        {"b": str(real_t3.resolve()), "t": thread_id}, separators=(",", ":")
+    ).encode()
+    tok_real = "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw_tok_real).decode(
+        "ascii"
+    ).rstrip("=")
+
     fire_hook(
         tree.event(
             session_id="provider-sid-1",
             launch="t3-thread",
             t3_thread_id=thread_id,
+            inbox_target=tok_link,
             event="Stop",
         )
     )
@@ -161,6 +175,7 @@ helper = "watch"
             session_id="provider-sid-2",
             launch="t3-thread",
             t3_thread_id=thread_id,
+            inbox_target=tok_real,
             event="Stop",
         )
     )
@@ -171,42 +186,14 @@ helper = "watch"
     assert "tick-2-only" in seen[-1][2]
     assert "tick-1" not in seen[-1][2]
     assert after_positions and min(after_positions) >= 1
-    assert inbox.records()[-1]["args"] == ["provider-sid-2", "-"]
-
-    raw_tok = json.dumps(
-        {"b": str(real_t3.resolve()), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    tok = "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw_tok).decode("ascii").rstrip(
-        "="
-    )
-    items.append(
-        {
-            "position": 3,
-            "itemId": "i3",
-            "kind": "user",
-            "text": "normal-turn-3",
-            "status": "completed",
-            "finalized": True,
-        }
-    )
-    after_positions.clear()
-    fire_hook(
-        tree.event(
-            session_id="provider-sid-3",
-            launch="t3-thread",
-            t3_thread_id=thread_id,
-            inbox_target=tok,
-            event="Stop",
-        )
-    )
-    clock.advance(601)
-    drain()
-    assert len(fake_agent.session_turns) == 4
-    assert seen[-1][:2] == (3, 4)
-    assert "normal-turn-3" in seen[-1][2]
-    assert "tick-1" not in seen[-1][2]
-    assert after_positions and min(after_positions) >= 2
-    assert inbox.records()[-1]["args"] == [tok, "-"]
+    assert inbox.records()[-1]["args"] == [tok_real, "-"]
+    t3_roots = [
+        p / "watch"
+        for p in tree.state_root.iterdir()
+        if p.name.startswith("t3-") and (p / "watch").is_dir()
+    ]
+    assert len(t3_roots) == 1
+    assert tree.read_state(t3_roots[0])["mark"]["size_session"] == "provider-sid-2"
 
 
 def test_min_work_tokens_and_t3_fresh_session_isolation(
@@ -350,6 +337,23 @@ helper = "watch"
     assert seen[-1][:3] == ("fresh-long", 0, 1)
     assert "long-fresh" in seen[-1][3]
     assert inbox.records()[-1]["args"] == ["fresh-long", "-"]
+
+    tx_pending = tree.write_transcript("pending.jsonl", ["short " + ("e" * 16000)])
+    with tx_pending.open("ab") as fh:
+        fh.write(b'{"type":"user","message":{"role":"user","content":"unfinished')
+    ev_pending = tree.event(
+        session_id="pending-short",
+        launch="t3-thread",
+        t3_thread_id="thr-watch",
+        scheduled_fresh=True,
+        transcript_path=str(tx_pending),
+        event="Stop",
+    )
+    fire_hook(ev_pending, tx_pending)
+    clock.advance(601)
+    sweep_all()
+    assert len(fake_agent.session_turns) == 3
+    assert tree.queue_files(tree.root_for("pending-short", "watch"))
 
     tx_val = tree.write_transcript("val.jsonl", ["hi"])
     ev_val = tree.event(transcript_path=str(tx_val))

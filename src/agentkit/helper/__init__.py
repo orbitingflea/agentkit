@@ -17,6 +17,7 @@ HookEvent = Config = Mapping[str, Any]
 class Mark(TypedDict, total=False):
     ran_at: float
     size_bytes: int
+    size_session: str
     line: int
     committed_line: int
     target: SessionTarget
