@@ -1,4 +1,5 @@
 use agentkit_hook_common::t3::sha256_hex;
+use agentkit_hooks_runner::adapters::{EventKind, EventWithoutLaunch};
 use agentkit_hooks_runner::launch::{classify_launch, InboxRoute, LaunchContext, LaunchFacts};
 use agentkit_hooks_runner::shapes::{random_hex, runner_paths, Agent, AgentLaunch, JsonObject};
 use serde_json::json;
@@ -42,12 +43,46 @@ fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
         raw.insert("t3Session".into(), invalid);
         assert_eq!(classify(&raw, &env, true).t3_thread_id, None);
     }
+    for bad_run_id in [json!(" "), json!("bad\0run"), json!(123)] {
+        let mut cont = identity.clone();
+        cont["runId"] = bad_run_id.clone();
+        raw.insert("t3Session".into(), cont);
+        let cont_launch = classify(&raw, &env, true);
+        assert_eq!(cont_launch.t3_main(), Some(("/srv/t3", "thread-1")));
+        assert_eq!(cont_launch.scheduled_fresh, Some(false));
+        assert_eq!(cont_launch.t3_run_id, None);
+
+        let mut bad_fresh = identity.clone();
+        bad_fresh["scheduledFresh"] = json!(true);
+        bad_fresh["runId"] = bad_run_id;
+        raw.insert("t3Session".into(), bad_fresh);
+        let fresh_launch = classify(&raw, &env, true);
+        assert_eq!(fresh_launch.t3_main(), Some(("/srv/t3", "thread-1")));
+        assert_eq!(fresh_launch.scheduled_fresh, Some(true));
+        assert_eq!(fresh_launch.t3_run_id, None);
+    }
     let mut fresh = identity;
     fresh["threadId"] = json!("thread:delegated-task:9");
     fresh["scheduledFresh"] = json!(true);
+    fresh["runId"] = json!("run:thread:9:ordinal:4");
     raw.insert("t3Session".into(), fresh);
     let launch = classify(&raw, &env, true);
     assert_eq!(launch.launch, AgentLaunch::T3Delegate);
+    assert_eq!(launch.t3_run_id.as_deref(), Some("run:thread:9:ordinal:4"));
+    let emitted = EventWithoutLaunch {
+        agent: Agent::Codex,
+        session_id: "native".into(),
+        cwd: "/tmp".into(),
+        transcript_path: None,
+        kind: EventKind::Stop {
+            last_assistant_message: String::new(),
+            stop_hook_active: false,
+        },
+    }
+    .to_hook_event_json(&launch, false, None);
+    assert_eq!(emitted["scheduled_fresh"], json!(true));
+    assert_eq!(emitted["t3_base_dir"], json!("/srv/t3"));
+    assert_eq!(emitted["t3_run_id"], json!("run:thread:9:ordinal:4"));
     let paths = runner_paths(Some("/srv/test"));
     let mut context = LaunchContext::with_launch(Agent::Codex, &raw, &paths, launch);
     assert_eq!(context.inbox_route("native"), &InboxRoute::Session);
@@ -69,13 +104,14 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
     let env = HashMap::from([("T3CODE_BASE_DIR".to_owned(), base_str.clone())]);
     let raw = JsonObject::new();
 
-    for (agent, argv, sid, tid, fresh) in [
+    for (agent, argv, sid, tid, fresh, run_id) in [
         (
             Agent::Codex,
             vec!["codex".into(), "app-server".into()],
             "codex-sid-1",
             "thread-codex",
             false,
+            None,
         ),
         (
             Agent::Claude,
@@ -87,6 +123,7 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
             "claude-sid-1",
             "thread:delegated-task:42",
             true,
+            Some("run:thread:42:ordinal:7"),
         ),
         (
             Agent::Agy,
@@ -94,6 +131,7 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
             "agy-sid-1",
             "thread-agy",
             false,
+            Some("ignored-when-not-fresh"),
         ),
     ] {
         let file = sessions_dir.join(format!(
@@ -101,11 +139,12 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
             agent.as_str(),
             sha256_hex(sid.as_bytes())
         ));
-        fs::write(
-            &file,
-            json!({"v": 1, "sessionId": sid, "threadId": tid, "scheduledFresh": fresh}).to_string(),
-        )
-        .unwrap();
+        let mut payload =
+            json!({"v": 1, "sessionId": sid, "threadId": tid, "scheduledFresh": fresh});
+        if let Some(rid) = run_id {
+            payload["runId"] = json!(rid);
+        }
+        fs::write(&file, payload.to_string()).unwrap();
         let launch = classify_launch(&LaunchFacts {
             agent,
             raw: &raw,
@@ -118,6 +157,7 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
         });
         assert_eq!(launch.t3_main(), Some((base_str.as_str(), tid)));
         assert_eq!(launch.scheduled_fresh, Some(fresh));
+        assert_eq!(launch.t3_run_id.as_deref(), if fresh { run_id } else { None });
     }
 
     let bad_file = sessions_dir.join(format!("codex-{}.json", sha256_hex(b"codex-bad")));

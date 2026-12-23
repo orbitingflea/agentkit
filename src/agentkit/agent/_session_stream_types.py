@@ -225,11 +225,22 @@ class SessionStreamBatch:
             and sanitize_source_session_id(matched[0].item_id) is not None
         ):
             loc_part = f"item:{matched[0].item_id}"
-        elif seq_start == seq_end:
-            loc_part = f"pos:{seq_start - 1}"
+            head_id = self.source_id
         else:
-            loc_part = f"pos:{seq_start - 1}-{seq_end - 1}"
-        return f"t3:{self.source_id}#{loc_part}#sha:{excerpt_digest(excerpt_text)}"
+            loc_part = (
+                f"pos:{seq_start - 1}"
+                if seq_start == seq_end
+                else f"pos:{seq_start - 1}-{seq_end - 1}"
+            )
+            if self.target.run_id is not None:
+                if sanitize_source_session_id(self.target.run_id) is None:
+                    raise ConfigError(
+                        f"invalid run_id in source locator: {self.target.run_id!r}"
+                    )
+                head_id = f"{self.source_id}@{self.target.run_id}"
+            else:
+                head_id = self.source_id
+        return f"t3:{head_id}#{loc_part}#sha:{excerpt_digest(excerpt_text)}"
 
 
 @dataclass(frozen=True, slots=True)

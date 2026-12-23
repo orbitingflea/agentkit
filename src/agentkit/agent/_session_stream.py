@@ -34,7 +34,12 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
         if kind == "t3" and isinstance(raw.get("thread_id"), str):
             raw_base = raw.get("base_dir")
             base_dir = raw_base if isinstance(raw_base, str) else None
-            return T3SessionTarget(thread_id=raw["thread_id"], base_dir=base_dir)
+            raw_run = raw.get("run_id")
+            if raw_run is not None and not isinstance(raw_run, str):
+                return None
+            return T3SessionTarget(
+                thread_id=raw["thread_id"], base_dir=base_dir, run_id=raw_run
+            )
     except ConfigError:
         return None
     return None
@@ -48,15 +53,35 @@ def _is_t3_launch(event: Any) -> bool:
     )
 
 
-def _is_t3_thread_stream(event: Any) -> bool:
-    return _is_t3_launch(event) and event.get("scheduled_fresh") is not True
-
-
 def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     """Return `(target, invalid)` for one hook event payload."""
     if not isinstance(event, Mapping):
         return None, False
-    if _is_t3_thread_stream(event):
+    if _is_t3_launch(event):
+        if event.get("scheduled_fresh") is True:
+            t3_tid = event.get("t3_thread_id")
+            t3_run_id = event.get("t3_run_id")
+            raw_base = event.get("t3_base_dir")
+            if raw_base is not None and not isinstance(raw_base, str):
+                return None, True
+            if (
+                isinstance(t3_tid, str)
+                and t3_tid.strip()
+                and isinstance(t3_run_id, str)
+                and t3_run_id.strip()
+            ):
+                try:
+                    return (
+                        T3SessionTarget(
+                            thread_id=t3_tid.strip(),
+                            base_dir=raw_base,
+                            run_id=t3_run_id.strip(),
+                        ),
+                        False,
+                    )
+                except ConfigError:
+                    return None, True
+            return None, True
         inbox_target = event.get("inbox_target")
         if isinstance(inbox_target, str) and inbox_target.strip().startswith(
             T3_TOKEN_PREFIX
@@ -95,12 +120,10 @@ def _hook_batch_targets(
     fallback_target: SessionTarget | None = None,
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
-    fresh_mode = (
-        bool(events)
-        and isinstance(events[-1], Mapping)
-        and events[-1].get("scheduled_fresh") is True
+    fresh_mode = any(
+        _is_t3_launch(ev) and ev.get("scheduled_fresh") is True for ev in events
     )
-    t3_mode = not fresh_mode and any(_is_t3_thread_stream(ev) for ev in events)
+    t3_mode = any(_is_t3_launch(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
@@ -113,7 +136,13 @@ def _hook_batch_targets(
         if (
             candidate is None
             or (t3_mode and candidate.kind != "t3")
-            or (fresh_mode and candidate.kind != "file")
+            or (
+                fresh_mode
+                and not (
+                    isinstance(candidate, T3SessionTarget)
+                    and candidate.run_id is not None
+                )
+            )
         ):
             continue
         yield candidate
@@ -186,6 +215,7 @@ def resolve_session_source_excerpt(
         assert ref.session_id is not None
         return _resolve_t3_source_excerpt(
             ref.session_id,
+            run_id=ref.run_id,
             item_id=ref.item_id,
             pos_start=ref.pos_start,
             pos_end=ref.pos_end,

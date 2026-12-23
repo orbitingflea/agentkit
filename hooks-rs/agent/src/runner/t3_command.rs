@@ -65,6 +65,9 @@ impl Request {
                 persists_cwd: Some(false),
             }),
         };
+        let t3_run_id = (self.scheduled_fresh == Some(true))
+            .then(|| self.run_id.as_str().map(str::to_owned))
+            .flatten();
         // T3 supplies the verified caller directly. The parent here is the server.
         let launch = Launch {
             launch: if self.subagent {
@@ -74,6 +77,7 @@ impl Request {
             },
             t3_thread_id: Some(self.thread_id),
             scheduled_fresh: self.scheduled_fresh,
+            t3_run_id,
             t3_base_dir: std::env::var("T3CODE_BASE_DIR")
                 .ok()
                 .as_deref()

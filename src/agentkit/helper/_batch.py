@@ -493,6 +493,15 @@ def admit(
     snap = None
     if target is None:
         if required:
+            if any(
+                ev.get("scheduled_fresh") is True and not ev.get("t3_run_id")
+                for ev in evs
+            ):
+                log.warning(
+                    "dropping scheduled_fresh batch for %s: missing t3_run_id "
+                    "(requires T3 Code with runId support)",
+                    root.helper,
+                )
             return _finish_files(root, state, files)
     else:
         try:

@@ -151,6 +151,12 @@ impl EventWithoutLaunch {
         }
         if launch.scheduled_fresh == Some(true) {
             obj.insert("scheduled_fresh".to_string(), Value::Bool(true));
+            if let Some(base_dir) = &launch.t3_base_dir {
+                obj.insert("t3_base_dir".to_string(), Value::String(base_dir.clone()));
+            }
+            if let Some(run_id) = &launch.t3_run_id {
+                obj.insert("t3_run_id".to_string(), Value::String(run_id.clone()));
+            }
         }
         if let Some(target) = inbox_target {
             obj.insert(

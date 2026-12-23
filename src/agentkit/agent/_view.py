@@ -95,6 +95,7 @@ def make_t3_request(
     thread_id: str,
     *,
     base_dir: str | None,
+    run_id: str | None = None,
     after_position: int | None = None,
     item_id: str | None = None,
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
@@ -111,6 +112,8 @@ def make_t3_request(
             f"timeout_seconds must be a finite number > 0: {timeout_seconds!r}"
         )
 
+    if run_id is not None:
+        run_id = _check_clean_str(run_id, "run_id")
     if item_id is not None:
         item_id = _check_clean_str(item_id, "item_id")
     if after_position is not None and (
@@ -123,6 +126,7 @@ def make_t3_request(
     return {
         "op": op,
         "thread_id": thread_id,
+        "run_id": run_id,
         "server_dir": t3_server_dir(base_dir),
         "base_dir": base_dir,
         "view": "trace",

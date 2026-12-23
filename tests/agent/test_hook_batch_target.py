@@ -10,6 +10,7 @@ import pytest
 from agentkit.agent import (
     FileSessionTarget,
     T3SessionTarget,
+    parse_session_target,
     resolve_hook_batch_target,
     resolve_hook_session_target,
 )
@@ -188,16 +189,35 @@ def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
         )
     ) == FileSessionTarget.from_input(new_file)
 
-    assert resolve_hook_batch_target(
-        (
-            {
-                "launch": "t3-thread",
-                "t3_thread_id": "thr-a",
-                "scheduled_fresh": True,
-                "transcript_path": str(new_file),
-            },
+    fresh_t3 = T3SessionTarget(
+        thread_id="thr-a", base_dir=str(t3_dir), run_id="run:thr-a:1"
+    )
+    fresh_t3_other = T3SessionTarget(
+        thread_id="thr-a", base_dir=str(t3_dir), run_id="run:thr-a:2"
+    )
+    assert fresh_t3.canonical_key != t3_a.canonical_key
+    assert fresh_t3.canonical_key != fresh_t3_other.canonical_key
+    assert fresh_t3.origin == "t3:thr-a#run:thr-a:1"
+    assert parse_session_target(fresh_t3.to_dict()) == fresh_t3
+    assert (
+        parse_session_target({"kind": "t3", "thread_id": "thr-a", "run_id": 123})
+        is None
+    )
+    assert (
+        resolve_hook_batch_target(
+            (
+                {
+                    "launch": "t3-thread",
+                    "t3_thread_id": "thr-a",
+                    "t3_base_dir": str(t3_dir),
+                    "t3_run_id": "run:thr-a:1",
+                    "scheduled_fresh": True,
+                    "transcript_path": str(new_file),
+                },
+            )
         )
-    ) == FileSessionTarget.from_input(new_file)
+        == fresh_t3
+    )
     assert (
         resolve_hook_batch_target(
             (
@@ -205,23 +225,54 @@ def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
                     "launch": "t3-thread",
                     "t3_thread_id": "thr-a",
                     "scheduled_fresh": True,
+                    "transcript_path": str(new_file),
                 },
             ),
             fallback_target=T3SessionTarget("thr-a"),
         )
         is None
     )
+    assert (
+        resolve_hook_batch_target(
+            (
+                {"launch": "t3-thread", "t3_thread_id": "thr-a"},
+                {
+                    "launch": "t3-thread",
+                    "t3_thread_id": "thr-a",
+                    "t3_base_dir": str(t3_dir),
+                    "t3_run_id": "run:thr-a:1",
+                    "scheduled_fresh": True,
+                    "transcript_path": str(new_file),
+                },
+            ),
+            fallback_target=T3SessionTarget("thr-a"),
+        )
+        == fresh_t3
+    )
+    assert (
+        resolve_hook_batch_target(
+            (
+                {
+                    "launch": "t3-thread",
+                    "t3_thread_id": "thr-a",
+                    "t3_base_dir": str(t3_dir),
+                    "t3_run_id": "run:thr-a:1",
+                    "scheduled_fresh": True,
+                },
+                {"event": "PostTool", "transcript_path": str(new_file)},
+            ),
+            fallback_target=T3SessionTarget("thr-a", base_dir=str(t3_dir)),
+        )
+        == fresh_t3
+    )
     assert resolve_hook_batch_target(
         (
-            {"launch": "t3-thread", "t3_thread_id": "thr-a"},
             {
-                "launch": "t3-thread",
-                "t3_thread_id": "thr-a",
+                "launch": "t3-subagent",
                 "scheduled_fresh": True,
                 "transcript_path": str(new_file),
             },
-        ),
-        fallback_target=T3SessionTarget("thr-a"),
+        )
     ) == FileSessionTarget.from_input(new_file)
 
 

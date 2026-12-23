@@ -57,6 +57,7 @@ fn classify_launch_matrix() {
             t3_thread_id: Some("thread-1".to_string()),
             t3_base_dir: Some("/srv/t3".to_string()),
             scheduled_fresh: None,
+            t3_run_id: None,
         }
     );
 
