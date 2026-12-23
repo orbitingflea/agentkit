@@ -258,6 +258,41 @@ def test_bad_cold_read_is_an_error_not_wrong_content(
     assert list(store.tmp_dir.iterdir()) == []
 
 
+def test_a_truncated_local_file_is_not_served(
+    tmp_path: Path, served: tuple[LocalStore, StoreClient]
+) -> None:
+    store, client = served
+    artifact = client.upload_bytes(b"whole content")
+    store.sync_cold()
+    path = store.blob_path(artifact.sha256)
+
+    path.write_bytes(b"whole")
+    with pytest.raises(StoreError, match="wrong size"):
+        LocalStore(store.data_dir).open_artifact(artifact.artifact_id)
+    assert client.download_bytes(artifact.artifact_id) == b"whole content"
+    assert path.read_bytes() == b"whole content"
+
+
+def test_a_cold_read_does_not_keep_replaced_content(
+    tmp_path: Path, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    old = _put_bytes(store, "test:a", b"old content")
+    store.sync_cold(max_cache_bytes=0)
+    restore = repo.archive.restore
+
+    def replace_during_restore(names: list[str], target: Path) -> None:
+        restore(names, target)
+        _put_bytes(store, "test:a", b"new content")
+
+    monkeypatch.setattr(repo.archive, "restore", replace_during_restore)
+    opened = store.open_artifact_by_alias("test:a")
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"old content"
+    assert not store.blob_path(old).exists()
+
+
 @pytest.mark.parametrize("cached", [False, True], ids=["content", "metadata"])
 def test_damaged_pack_blocks_eviction(
     tmp_path: Path, repo: _Repo, cached: bool
@@ -331,6 +366,33 @@ def test_a_repository_inside_the_store_is_refused(
         with pytest.raises(StoreError, match="share a directory"):
             store.sync_cold(max_cache_bytes=0)
     assert (data_dir / where / "config").is_file()
+
+
+def test_a_repository_in_a_linked_work_directory_is_refused(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "tmp").symlink_to(tmp_path, target_is_directory=True)
+    path = shutil.copytree(repo.path, tmp_path / ".sync")
+    archive = ResticArchive(str(path), repo.password_file)
+    store = LocalStore(tmp_path / "data", cold_archive=archive)
+    with pytest.raises(StoreError, match="share a directory"):
+        store.sync_cold()
+    assert (path / "config").is_file()
+
+
+def test_leftovers_that_stay_stop_a_sync(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    _put_bytes(store, "test:1", b"payload")
+    leftover = store.tmp_dir / ".sync" / "restic-cache"
+    (leftover / "file").mkdir(parents=True)
+    leftover.chmod(0o500)
+    try:
+        with pytest.raises(FileExistsError):
+            store.sync_cold(max_cache_bytes=0)
+    finally:
+        leftover.chmod(0o700)
+    assert repo.snapshot_ids() == []
 
 
 def test_only_one_sync_works_at_a_time_and_none_removes_snapshots(

@@ -1,6 +1,6 @@
 # Cold storage for the artifact store
 
-`agentkit store sync` copies the store to a [restic](https://restic.net) repository and can then free local disk space. `agentkit store serve` reads content from the repository when it is no longer on the local disk. Both need `restic` 0.17 or later and [`agentkit-store-core`](../store-core/README.md) on `PATH`, and an `rclone:` repository also needs `rclone`.
+`agentkit store sync` copies the store to a [restic](https://restic.net) repository and can then free local disk space. `agentkit store serve` reads content from the repository when the local file is gone or has the wrong size. Both need `restic` 0.17 or later and [`agentkit-store-core`](../store-core/README.md) on `PATH`, and an `rclone:` repository also needs `rclone`.
 
 Create the repository once. Keep a second copy of the password away from this machine. Nobody can read the repository without it.
 

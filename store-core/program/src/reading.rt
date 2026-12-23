@@ -1,0 +1,96 @@
+//! Text form of the rules for reads. See `store-core/README.md` for the lines.
+
+use reads::{Keep, Look, Token, keep, look, owner_of};
+
+use crate::question::flag;
+
+fn size(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("not a size: {text}"))
+}
+
+fn token(line: &str) -> Result<Token, String> {
+    match line.split_once('\t') {
+        Some((owner, sha256)) if !sha256.contains('\t') => {
+            Ok(Token { owner: owner.to_string(), sha256: sha256.to_string() })
+        }
+        _ => Err("a token has two fields".to_string()),
+    }
+}
+
+/// Answers the question on the first line, with `lines` after it.
+pub fn answer<'a>(question: &[&str], mut lines: impl Iterator<Item = &'a str>) -> Result<String, String> {
+    if let ["owner_of", sha256] = question {
+        let tokens = lines.map(token).collect::<Result<Vec<Token>, String>>()?;
+        return Ok(match owner_of(&tokens, &sha256.to_string()) {
+            Some(owner) => format!("owner\t{owner}\n"),
+            None => "unknown\n".to_string(),
+        });
+    }
+    if lines.next().is_some() {
+        return Err("too many lines".to_string());
+    }
+    let said = match question {
+        ["look", wanted, has_archive, local @ ..] => {
+            let local = match local {
+                [] => None,
+                [found] => Some(size(found)?),
+                _ => return Err("too many sizes".to_string()),
+            };
+            match look(size(wanted)?, local, flag(has_archive)?) {
+                Look::Serve => "serve\n",
+                Look::Fetch => "fetch\n",
+                Look::Lost => "lost\n",
+                Look::Damaged => "damaged\n",
+            }
+        }
+        ["keep", wanted, fetched, is_used] => {
+            match keep(&wanted.to_string(), &fetched.to_string(), flag(is_used)?) {
+                Keep::Publish => "publish\n",
+                Keep::Serve => "serve\n",
+                Keep::Refuse => "refuse\n",
+            }
+        }
+        _ => return Err("unknown question".to_string()),
+    };
+    Ok(said.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::question::answer;
+
+    fn check(text: &str, expected: &str) {
+        assert_eq!(answer(text).unwrap(), format!("{expected}\n"));
+    }
+
+    #[test]
+    fn only_a_local_file_of_the_right_size_is_served() {
+        check("look\t5\t1\t5\n", "serve");
+        check("look\t5\t0\t5\n", "serve");
+        check("look\t5\t1\t4\n", "fetch");
+        check("look\t5\t1\n", "fetch");
+        check("look\t5\t0\t4\n", "damaged");
+        check("look\t5\t0\n", "lost");
+    }
+
+    #[test]
+    fn a_fetched_file_needs_the_right_hash() {
+        check("keep\ta\ta\t1\n", "publish");
+        check("keep\ta\ta\t0\n", "serve");
+        check("keep\ta\tb\t1\n", "refuse");
+    }
+
+    #[test]
+    fn a_token_has_the_owner_of_its_hash() {
+        check("owner_of\tx\nalice\ty\nbob\tx\n", "owner\tbob");
+        check("owner_of\tz\nalice\ty\nbob\tx\n", "unknown");
+        check("owner_of\tz\n", "unknown");
+    }
+
+    #[test]
+    fn a_question_that_is_not_complete_is_an_error() {
+        for text in ["look\t5\n", "look\t5\t1\t4\t4\n", "look\t-1\t1\n", "look\t5\t1\nx\n", "keep\ta\ta\n", "owner_of\n", "owner_of\tx\nbob\n"] {
+            assert!(answer(text).is_err());
+        }
+    }
+}

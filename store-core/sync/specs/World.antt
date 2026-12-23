@@ -1,7 +1,9 @@
 -- The catalog, the local files and the archive, and what each move does to them.
-from RattleGenerated.Prelude use List, None, Option, Some, [], false, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.catalog.specs.World use Row, Step, World
 from Rattle.catalog.types use Request
+from Rattle.reads.specs use Keeps
+from Rattle.reads.types use Publish
 from Rattle.sync.specs.Base use Begins, In, Next, Path, Text
 from Rattle.sync.types use
     BackUp, BackedUp, Capture, Captured, Content, Delete, Deleted, Event, Fail, File, Finish, Hash, Hashed, Link, Linked,
@@ -93,11 +95,13 @@ pub data Move (Decay Faulty : Type 0) : Hot → Cold → Sync → Hot → Cold �
     → ((names : List Text) → sync.phase ≢ Link names)
     → Step request (local hot) (local hot')
     → Move Decay Faulty hot cold sync hot' cold sync
-  -- A read can put a checked copy from the archive back.
-  restore : {hot hot' : Hot} {cold : Cold} {sync : Sync}
+  -- A read can put a file from the archive back. The caller holds the store lock, so `is_used` is still true.
+  restore : {hot hot' : Hot} {cold : Cold} {sync : Sync} (wanted fetched : Text) (is_used : Bool)
+    → (is_used ≡ true → (id : Text) × (row : Row) × (hot.rows id ≡ Some row) × (row.sha256 ≡ wanted))
+    → Keeps wanted fetched is_used Publish
     → (hot'.rows ≡ hot.rows)
     → (hot'.leads ≡ hot.leads)
-    → ((name : Text) → (hot'.files name ≡ hot.files name) ⊎ Good hot'.files name)
+    → ((name : Text) → (hot'.files name ≡ hot.files name) ⊎ ((name ≡ wanted) × (hot'.files name ≡ Some fetched)))
     → Move Decay Faulty hot cold sync hot' cold sync
   -- A link is the same file as the local one, so both change. No file changes between its hash check and the end of the backup.
   decay : {hot hot' : Hot} {cold : Cold} {sync : Sync} (links : Files)

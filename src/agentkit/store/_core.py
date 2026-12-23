@@ -34,6 +34,11 @@ def _failure(returncode: int, stderr: bytes) -> StoreError:
     return StoreError(f"{PROGRAM} failed with {returncode}: {detail}")
 
 
+def unknown_answer(answer: Sequence[str]) -> StoreError:
+    """Return the error for an answer that does not fit the question."""
+    return StoreError(f"unknown answer from the store program: {answer}")
+
+
 def ask(lines: Iterable[Sequence[str]]) -> list[str]:
     """Return the fields of the program's answer to one question."""
     question = b"".join(map(_line, lines))

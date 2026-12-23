@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ℕ, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.reads.types use Damaged, Fetch, Keep, Look, Lost, Publish, Refuse, Token
+from Rattle.reads.types.Keep use Serve as Pass
+from Rattle.reads.types.Look use Serve
+pub from Rattle.catalog.specs use In, Text
+
+-- A token with this hash belongs to `owner`.
+abbrev pub Holds : List Token → Text → Text → Type 0
+Holds tokens sha256 owner = (token : Token) × In token tokens × (token.sha256 ≡ sha256) × (token.owner ≡ owner)
+
+-- A read gives back a local file only if it has the size in the catalog.
+abbrev pub Looks : ℕ → Option ℕ → Bool → Look → Type 0
+Looks size local has_archive look =
+  ((local ≡ Some size) × (look ≡ Serve))
+    ⊎ ((local ≢ Some size) × (has_archive ≡ true) × (look ≡ Fetch))
+    ⊎ ((local ≡ None) × (has_archive ≡ false) × (look ≡ Lost))
+    ⊎ ((found : ℕ) × (local ≡ Some found) × (found ≢ size) × (has_archive ≡ false) × (look ≡ Damaged))
+
+-- A read gives back a fetched file only if it has the right hash, and keeps it only if an artifact still has this content.
+abbrev pub Keeps : Text → Text → Bool → Keep → Type 0
+Keeps wanted fetched is_used keep =
+  ((fetched ≢ wanted) × (keep ≡ Refuse))
+    ⊎ ((fetched ≡ wanted) × (is_used ≡ true) × (keep ≡ Publish))
+    ⊎ ((fetched ≡ wanted) × (is_used ≡ false) × (keep ≡ Pass))

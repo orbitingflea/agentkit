@@ -1,8 +1,9 @@
-//! Answers one question about the catalog, or leads one sync, on standard input and output. Keeps no files.
+//! Answers one question of the store, or leads one sync, on standard input and output. Keeps no files.
 #![dialect(Rust)]
 
 mod conversation;
 mod question;
+mod reading;
 
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;

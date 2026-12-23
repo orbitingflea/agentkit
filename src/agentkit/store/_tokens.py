@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -13,6 +12,7 @@ import tempfile
 from collections.abc import Generator
 from pathlib import Path
 
+from agentkit.store._core import ask, unknown_answer
 from agentkit.store._types import ClientConfig, StoreError
 
 
@@ -93,13 +93,13 @@ def list_tokens(tokens_path: Path) -> list[str]:
 
 def authenticate(tokens_path: Path, token: str) -> str | None:
     """Return the token owner name if token matches a stored hash, else None."""
-    tokens = _load_tokens(tokens_path)
-    candidate = _hash_token(token)
-    matched: str | None = None
-    for name, stored_hash in tokens.items():
-        if hmac.compare_digest(stored_hash, candidate):
-            matched = name
-    return matched
+    match ask([("owner_of", _hash_token(token)), *_load_tokens(tokens_path).items()]):
+        case ["owner", name]:
+            return name
+        case ["unknown"]:
+            return None
+        case answer:
+            raise unknown_answer(answer)
 
 
 def default_client_config_path() -> Path:

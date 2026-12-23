@@ -2,6 +2,8 @@
 
 use catalog::{Artifact, Change, Name, Refusal, Request, Target, resolve, write};
 
+use crate::reading;
+
 pub fn flag(text: &str) -> Result<bool, String> {
     match text {
         "0" => Ok(false),
@@ -59,6 +61,9 @@ fn refusal(why: Refusal) -> String {
 pub fn answer(text: &str) -> Result<String, String> {
     let mut lines = text.split_terminator('\n');
     let question: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+    if let ["look" | "keep" | "owner_of", ..] = question.as_slice() {
+        return reading::answer(&question, lines);
+    }
     let owner = lines.next().ok_or("no owner")?.to_string();
     let wanted: Vec<&str> = lines.next().ok_or("no target")?.split('\t').collect();
     let target = target(&wanted)?;
