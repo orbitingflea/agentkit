@@ -373,7 +373,7 @@ class LocalStore:
 
     @contextlib.contextmanager
     def _exported(self, artifact_ids: Sequence[str]) -> Generator[Path]:
-        self._export_dir.mkdir()
+        self._export_dir.mkdir(mode=0o700)
         try:
             staged = self._export_dir / "staged"
             exported = self._export_dir / "exported"
