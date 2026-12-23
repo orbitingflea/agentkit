@@ -1,9 +1,8 @@
 #![allow(dead_code)]
 
-use agentkit_hooks_runner::inbox::{
-    session_folder_name, t3_folder_name, InboxClaim, InboxFacts, InboxItem,
-};
+use agentkit_hooks_runner::inbox::{session_folder_name, InboxClaim, InboxFacts, InboxItem};
 use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hook_common::t3::t3_folder_name;
 use agentkit_hooks_runner::shapes::{random_hex, Agent};
 use agentkit_hooks_runner::transcript::InboxSlot;
 use agentkit_hooks_runner::wake::WakeState;

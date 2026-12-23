@@ -1,9 +1,9 @@
 use super::tools::{resolved_path, tool_call};
 use super::{EventKind, EventWithoutLaunch, InboxEvent, Parsed, SessionEvent};
 use crate::shapes::{
-    string_opt, string_or, try_current_dir_string, Agent, Decision, HookEventName, JsonObject,
-    RunnerPaths,
+    string_opt, string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::t3::try_current_dir_string;
 use serde_json::{json, Value};
 
 fn block_output(native_event: &str, event: HookEventName, reason: &str) -> Value {

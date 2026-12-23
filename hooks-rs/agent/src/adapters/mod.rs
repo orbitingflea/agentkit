@@ -149,6 +149,9 @@ impl EventWithoutLaunch {
         if let Some(tid) = &launch.t3_thread_id {
             obj.insert("t3_thread_id".to_string(), Value::String(tid.clone()));
         }
+        if launch.scheduled_fresh == Some(true) {
+            obj.insert("scheduled_fresh".to_string(), Value::Bool(true));
+        }
         if let Some(target) = inbox_target {
             obj.insert(
                 "inbox_target".to_string(),

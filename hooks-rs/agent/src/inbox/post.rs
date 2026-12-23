@@ -9,9 +9,9 @@ use super::{
     MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
 };
 use crate::shapes::{
-    assert_clean_text, epoch_ms, js_trim, make_state_folder, path_join, random_hex, runner_paths,
-    sha256_hex, state_folder_exists,
+    epoch_ms, make_state_folder, path_join, random_hex, runner_paths, state_folder_exists,
 };
+use agentkit_hook_common::t3::{assert_clean_text, js_trim, sha256_hex};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

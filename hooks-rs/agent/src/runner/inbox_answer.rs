@@ -6,9 +6,10 @@ use crate::inbox::{
 };
 use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext};
 use crate::shapes::{
-    js_trim, log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
+    log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::t3::js_trim;
 use crate::transcript::InboxSlot;
 use serde_json::Value;
 

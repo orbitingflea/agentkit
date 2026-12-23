@@ -419,11 +419,16 @@ class Batch:
             mark["ran_at"] = pt["ran_at"]
         if snap is None:
             mark["size_bytes"] = 0
+            mark.pop("size_session", None)
             mark["line"] = 0
         else:
             checkpoint = snap.checkpoint()
             mark.update(**checkpoint)
             mark["size_bytes"] = snap.growth_size
+            if snap.source.target.kind == "t3":
+                mark["size_session"] = self.events[-1]["session_id"]
+            else:
+                mark.pop("size_session", None)
             if talk is None:
                 mark["line"] = 0
             elif ran_at is not None:

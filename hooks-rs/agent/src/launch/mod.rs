@@ -2,9 +2,10 @@ mod argv;
 mod process;
 
 use crate::shapes::{
-    canonicalize_base_dir, encode_t3_inbox_target, js_trim, or_logged, path_basename, path_join3,
-    sha256_hex, string_or, Agent, AgentLaunch, JsonObject, RunnerPaths,
+    encode_t3_inbox_target, or_logged, path_basename, path_join3, string_or, Agent, AgentLaunch,
+    JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::t3::{canonicalize_base_dir, js_trim, sha256_hex};
 use argv::{is_acp, is_headless};
 use process::agent_process;
 use serde_json::Value;

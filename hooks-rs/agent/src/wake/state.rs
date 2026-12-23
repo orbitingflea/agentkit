@@ -1,9 +1,10 @@
-use crate::inbox::{t3_folder_name, validate_t3_parts, TARGET_FILE, WAKE_FILE};
+use crate::inbox::{TARGET_FILE, WAKE_FILE};
 use crate::resume::ResumeResult;
 use crate::shapes::{
     parse_json_lenient_surrogates, path_join, read_state_file, JsonObject, RunnerPaths,
 };
 use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hook_common::t3::{t3_folder_name, validate_t3_parts};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

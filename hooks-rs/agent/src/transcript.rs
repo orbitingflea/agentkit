@@ -1,8 +1,8 @@
 use crate::shapes::{
-    is_no_entry, js_trim, parse_iso_date_ms, parse_json_lenient_surrogates, path_dirname, Agent,
-    JsonObject,
+    is_no_entry, parse_iso_date_ms, parse_json_lenient_surrogates, path_dirname, Agent, JsonObject,
 };
 use agentkit_hook_common::is_missing_file;
+use agentkit_hook_common::t3::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::CString;

@@ -10,7 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agentkit_hook_common::home::current_home;
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::modules::load_disabled_modules;
-use serde_json::Value;
+use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
+use serde_json::{Map, Value};
 
 pub use io::{atomic_write_bytes, enqueue_bytes, open_regular, try_probe_lock};
 pub use spawn::{resolve_worker_bin, spawn_workers_with_env};
@@ -73,6 +74,47 @@ fn plugin_disabled_by_module(entry: &str, disabled: &HashSet<String>) -> bool {
         return false;
     };
     disabled.contains(module)
+}
+
+pub fn state_bucket_name(ev_map: &Map<String, Value>, sid: &str) -> Option<String> {
+    let launch = ev_map.get("launch").and_then(Value::as_str);
+    let is_t3_thread = matches!(launch, Some("t3-thread" | "t3-delegate"))
+        && ev_map.get("scheduled_fresh").and_then(Value::as_bool) != Some(true);
+    if is_t3_thread {
+        if let Some(raw_inbox) = ev_map.get("inbox_target").and_then(Value::as_str) {
+            let trimmed = js_trim(raw_inbox);
+            if trimmed.starts_with(T3_TOKEN_PREFIX) {
+                let (_, _, folder) = decode_t3_target(trimmed).ok()?;
+                return Some(folder);
+            }
+        }
+    }
+    Some(io::hex_encode(sid.as_bytes()))
+}
+
+fn resolve_helper_root(state_home: &Path, bucket: &str, sid: &str, h_name: &str) -> PathBuf {
+    let base = state_home.join(bucket);
+    let root = base.join(h_name);
+    if !bucket.starts_with("t3-") || root.exists() {
+        return root;
+    }
+    let legacy_base = state_home.join(io::hex_encode(sid.as_bytes()));
+    let legacy_root = legacy_base.join(h_name);
+    if !fs::symlink_metadata(&legacy_root).is_ok_and(|m| m.is_dir()) {
+        return root;
+    }
+    let Some(_guard) = io::try_acquire_lock(&legacy_root) else {
+        return legacy_root;
+    };
+    if fs::create_dir_all(&base).is_ok() && fs::rename(&legacy_root, &root).is_ok() {
+        let _ = fs::remove_dir(&legacy_base);
+        return root;
+    }
+    if root.exists() {
+        root
+    } else {
+        legacy_root
+    }
 }
 
 pub fn run_hook_stdin(raw: &str) {
@@ -157,7 +199,9 @@ pub fn run_hook_stdin(raw: &str) {
     let Some(state_home) = agentkit_helper_home("XDG_STATE_HOME", ".local/state") else {
         return;
     };
-    let base = state_home.join(io::hex_encode(sid.as_bytes()));
+    let Some(bucket) = state_bucket_name(ev_map, sid) else {
+        return;
+    };
 
     let mut to_spawn: Vec<PathBuf> = Vec::new();
     for (h_name, h_val) in helpers {
@@ -167,7 +211,7 @@ pub fn run_hook_stdin(raw: &str) {
         let Some(h_cfg) = h_val.as_table() else {
             continue;
         };
-        let root = base.join(h_name);
+        let root = resolve_helper_root(&state_home, &bucket, sid, h_name);
         let now = now_epoch_secs();
         let st = load_state(&root, now);
         let q = root.join("queue");

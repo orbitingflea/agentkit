@@ -114,6 +114,7 @@ fn due_matches_python_boolean_growth_bytes_and_every_s() {
     let st = agentkit_helper_hook::HelperState {
         ran_at: 100.0,
         size_bytes: 500,
+        size_session: None,
         retry_at: 0.0,
     };
     let ev = serde_json::json!({"event": "PostTool", "launch": "t3-thread"})

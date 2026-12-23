@@ -135,6 +135,7 @@ fn load_state_matches_shared_parity_vectors() {
         let expected = HelperState {
             ran_at: expected_obj["ran_at"].as_f64().expect("expected ran_at"),
             size_bytes: json_as_i128(&expected_obj["size_bytes"], id),
+            size_session: None,
             retry_at: expected_obj["retry_at"]
                 .as_f64()
                 .expect("expected retry_at"),
@@ -159,6 +160,7 @@ fn due_matches_shared_parity_vectors() {
         let state = HelperState {
             ran_at: mark.get("ran_at").and_then(Value::as_f64).unwrap_or(0.0),
             size_bytes: mark.get("size_bytes").map_or(0, |v| json_as_i128(v, id)),
+            size_session: None,
             retry_at: 0.0,
         };
         let transcript_size = vec["transcript_size"]

@@ -48,11 +48,15 @@ def _is_t3_launch(event: Any) -> bool:
     )
 
 
+def _is_t3_thread_stream(event: Any) -> bool:
+    return _is_t3_launch(event) and event.get("scheduled_fresh") is not True
+
+
 def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     """Return `(target, invalid)` for one hook event payload."""
     if not isinstance(event, Mapping):
         return None, False
-    if _is_t3_launch(event):
+    if _is_t3_thread_stream(event):
         inbox_target = event.get("inbox_target")
         if isinstance(inbox_target, str) and inbox_target.strip().startswith(
             T3_TOKEN_PREFIX
@@ -91,7 +95,12 @@ def _hook_batch_targets(
     fallback_target: SessionTarget | None = None,
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
-    t3_mode = any(_is_t3_launch(ev) for ev in events)
+    fresh_mode = (
+        bool(events)
+        and isinstance(events[-1], Mapping)
+        and events[-1].get("scheduled_fresh") is True
+    )
+    t3_mode = not fresh_mode and any(_is_t3_thread_stream(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
@@ -101,7 +110,11 @@ def _hook_batch_targets(
         (latest_target, fallback_target),
         (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
     ):
-        if candidate is None or (t3_mode and candidate.kind != "t3"):
+        if (
+            candidate is None
+            or (t3_mode and candidate.kind != "t3")
+            or (fresh_mode and candidate.kind != "file")
+        ):
             continue
         yield candidate
 

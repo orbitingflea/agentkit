@@ -1,5 +1,8 @@
 use super::model::RunnerPaths;
 use agentkit_hook_common::home::current_home;
+use agentkit_hook_common::t3::{
+    normalize_posix_abs, real_path, resolve_single, try_current_dir_string,
+};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -14,52 +17,6 @@ pub fn is_directory(path: &str) -> bool {
 
 pub fn is_file(path: &str) -> bool {
     fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
-}
-
-pub fn try_current_dir_string() -> io::Result<String> {
-    let p = std::env::current_dir()?;
-    Ok(String::from_utf8_lossy(p.as_os_str().as_bytes()).into_owned())
-}
-
-pub fn normalize_posix_abs(raw: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in raw.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
-        }
-    }
-    if parts.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", parts.join("/"))
-    }
-}
-
-pub fn try_resolve_single(path: &str) -> io::Result<String> {
-    if path.starts_with('/') {
-        Ok(normalize_posix_abs(path))
-    } else {
-        let cwd = try_current_dir_string()?;
-        if path.is_empty() {
-            Ok(normalize_posix_abs(&cwd))
-        } else {
-            Ok(normalize_posix_abs(&format!("{cwd}/{path}")))
-        }
-    }
-}
-
-pub fn resolve_single(path: &str) -> String {
-    try_resolve_single(path).unwrap_or_else(|_| {
-        if path.is_empty() {
-            "/".to_string()
-        } else {
-            normalize_posix_abs(&format!("/{path}"))
-        }
-    })
 }
 
 pub fn try_resolve_from(base: &str, target: &str) -> io::Result<String> {
@@ -191,16 +148,6 @@ pub fn path_relative(from: &str, to: &str) -> String {
         out.push(part);
     }
     out.join("/")
-}
-
-pub fn real_path(path: &str) -> io::Result<String> {
-    let canon = fs::canonicalize(path)?;
-    Ok(String::from_utf8_lossy(canon.as_os_str().as_bytes()).into_owned())
-}
-
-pub fn canonicalize_base_dir(raw_path: &str) -> String {
-    let resolved = resolve_single(raw_path);
-    real_path(&resolved).unwrap_or(resolved)
 }
 
 pub fn getuid() -> u32 {

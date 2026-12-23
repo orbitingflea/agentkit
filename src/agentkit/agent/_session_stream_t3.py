@@ -99,11 +99,13 @@ class T3SessionTarget:
     def __post_init__(self) -> None:
         tid = _clean_nonempty(self.thread_id, "thread_id")
         raw_base = _resolve_t3_base_dir(self.base_dir)
-        bdir = (
-            os.path.normpath(os.path.abspath(os.path.expanduser(raw_base)))
-            if raw_base is not None
-            else None
-        )
+        bdir: str | None = None
+        if raw_base is not None:
+            resolved = os.path.normpath(os.path.abspath(os.path.expanduser(raw_base)))
+            try:
+                bdir = str(Path(resolved).resolve(strict=True))
+            except OSError:
+                bdir = resolved
         object.__setattr__(self, "thread_id", tid)
         object.__setattr__(self, "base_dir", bdir)
 

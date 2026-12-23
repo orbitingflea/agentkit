@@ -62,6 +62,7 @@ The command starts in the agent's working folder and gets one JSON object, a `Ho
 | `automated`              | all                                   | `true` when `AGENTKIT_AUTOMATED` is `"1"` (set by `agentkit`'s Python launcher); `false` otherwise. Independent of `headless-cli` vs `interactive-cli`; suppresses T3 thread claiming. |
 | `session_id`             | all                                   | The agent's id of the conversation.                                                        |
 | `t3_thread_id`           | all                                   | The T3 Code thread the agent works for. Only present when the runner found one.            |
+| `scheduled_fresh`        | all                                   | `true` for a T3 scheduled fresh-session run; omitted otherwise.                            |
 | `inbox_target`           | all                                   | Opaque `agentkit:t3:v1:...` inbox target for normal T3-managed runs; omitted for subagents, scheduled fresh-context runs, and non-T3 runs. |
 | `transcript_path`        | all                                   | Absolute path to the conversation transcript file. Only present when the agent reported one. |
 | `cwd`                    | all                                   | The working folder the agent reported, also when it no longer exists.                      |

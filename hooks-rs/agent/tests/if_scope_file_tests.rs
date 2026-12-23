@@ -1,6 +1,7 @@
 mod common;
 
-use agentkit_hooks_runner::inbox::{session_folder_name, t3_folder_name};
+use agentkit_hook_common::t3::t3_folder_name;
+use agentkit_hooks_runner::inbox::session_folder_name;
 use agentkit_hooks_runner::shapes::encode_t3_inbox_target;
 use common::{expected_usage, temp_dir, IF_SCOPE_FILE_USAGE};
 use serde_json::{json, Value};
