@@ -276,7 +276,8 @@ class WeComHistoryTracker:
     def fetch_new(self, chat_id: str) -> tuple[list[HistoryMessage], int | None]:
         """Pull unseen messages since the persisted cursor without advancing it yet."""
         now = int(self._wall())
-        lookback_floor = max(0, now - self._config.lookback_days * 86400)
+        end_ts = now + _CLOCK_BUFFER_SECONDS
+        lookback_floor = max(0, end_ts - self._config.lookback_days * 86400)
         with self._cond:
             state = self._group_locked(chat_id)
             had_cursor = state.cursor_ts is not None
@@ -285,7 +286,7 @@ class WeComHistoryTracker:
                 if state.cursor_ts is not None
                 else lookback_floor
             )
-        fetched = self._list_bounded(chat_id, begin_ts, now + _CLOCK_BUFFER_SECONDS)
+        fetched = self._list_bounded(chat_id, begin_ts, end_ts)
         fresh: list[HistoryMessage] = []
         max_ts: int | None = None
         with self._cond:

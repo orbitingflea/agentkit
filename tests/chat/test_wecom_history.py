@@ -79,7 +79,9 @@ def test_config_history_poll_validation_and_secret_rejection(tmp_path: Path) -> 
         load_config(cfg_path)
 
 
-def test_tracker_window_fairness_lookback_and_nontext_dedup(tmp_path: Path) -> None:
+def test_tracker_window_fairness_lookback_and_nontext_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mcp = _FakeMcpServer()
     mcp.start()
     mono_now = [100.0]
@@ -188,6 +190,24 @@ def test_tracker_window_fairness_lookback_and_nontext_dedup(tmp_path: Path) -> N
         reloaded.touch_active("wr-empty", wall_ts=int(wall_now[0]))
         assert reloaded.active_since_wall("wr-empty") == int(wall_now[0])
         assert reloaded._groups["wr-empty"].cursor_ts is None
+
+        seen_spans: list[int] = []
+        orig_list = client.list_messages
+
+        def _capture_list(chat_id: str, begin_ts: int, end_ts: int) -> Any:
+            seen_spans.append(end_ts - begin_ts)
+            return orig_list(chat_id, begin_ts, end_ts)
+
+        monkeypatch.setattr(client, "list_messages", _capture_list)
+        seven_day = WeComHistoryTracker(
+            client=client,
+            state_path=tmp_path / "seven.json",
+            config=WeComHistoryPollConfig(lookback_days=7),
+            wall_clock=lambda: wall_now[0],
+            mono_clock=lambda: mono_now[0],
+        )
+        seven_day.fetch_new("wr-fresh")
+        assert seen_spans == [7 * 86400]
     finally:
         mcp.stop()
 
