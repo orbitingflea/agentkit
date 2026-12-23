@@ -34,7 +34,7 @@ A merge writes the content of small packs into packs of about 64 MiB and then de
 agentkit store export --data-dir data --cold-repo rclone:drive:agentkit-store restic-password -- rg --files-with-matches --no-messages word
 ```
 
-The command runs once for each batch of up to 1 GiB, in a temporary directory with one file for each artifact. The name of each file is the artifact ID. The next batch replaces the directory, so the disk needs space for about two batches. Use `--ids FILE` to export only the artifact IDs in a file. Export checks the SHA-256 of every file before the command sees it, and stops at the first bad one. A failed command does not stop the next batch. The exit status is the highest one of all batches.
+The command runs once for each batch of up to 1 GiB, in a temporary directory with one file for each artifact. The name of each file is the artifact ID. An artifact larger than 1 GiB gets its own batch. The next batch replaces the directory, so the disk needs space for about two batches. Use `--ids FILE` to export only the artifact IDs in a file. Export checks the SHA-256 of every file before the command sees it, and stops at the first bad one. A failed command does not stop the next batch. The exit status is the highest one of all batches.
 
 ## Recovery
 

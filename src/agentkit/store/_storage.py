@@ -383,13 +383,8 @@ class LocalStore:
                 # A copy, so that the caller cannot change the store through a link.
                 copy = exported / artifact_id
                 shutil.copyfile(staged / blob_relpath(sha256), copy)
-                match ask([("keep", sha256, sha256_file(copy), "0")]):
-                    case ["serve"]:
-                        pass
-                    case ["refuse"]:
-                        raise StoreError(f"blob integrity mismatch for {sha256}")
-                    case answer:
-                        raise unknown_answer(answer)
+                if sha256_file(copy) != sha256:
+                    raise StoreError(f"blob integrity mismatch for {sha256}")
             shutil.rmtree(staged)
             yield exported
 
