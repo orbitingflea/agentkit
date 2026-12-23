@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import os
 import secrets
+import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Generator, Iterable, Sequence
@@ -32,6 +33,7 @@ from agentkit.store._types import (
 )
 
 _CHUNK_SIZE = 64 * 1024
+_EXPORT_BATCH_BYTES = 1 << 30
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -318,6 +320,81 @@ class LocalStore:
                 lambda: self._file_lock(".store.lock"),
                 max_cache_bytes,
             )
+
+    def merge_packs(self) -> None:
+        """Merge small packs in the cold archive while no sync runs."""
+        if self.cold_archive is None:
+            raise StoreError("cold archive is not configured")
+        with self._file_lock(".sync.lock"):
+            self.cold_archive.merge_packs()
+
+    def export(
+        self,
+        artifact_ids: Iterable[str] | None = None,
+        *,
+        batch_bytes: int = _EXPORT_BATCH_BYTES,
+    ) -> Generator[Path]:
+        """Yield directories with one file for each artifact, named by its ID.
+
+        Without IDs, export every artifact. Each directory goes away when the caller
+        asks for the next one. Local files and their order of eviction stay the same.
+        """
+        with self._connect() as conn:
+            rows = conn.execute("SELECT artifact_id, sha256, size FROM artifacts")
+            known = {row[0]: row[1:] for row in rows}
+        wanted = set(known if artifact_ids is None else artifact_ids)
+        if missing := wanted - known.keys():
+            raise ArtifactNotFoundError(f"artifact not found: {min(missing)}")
+        archived = self.cold_archive.list_blobs() if self.cold_archive else {}
+        batch: list[str] = []
+        total = 0
+        # Artifacts from the same snapshot go together, because each restore is slow.
+        for artifact_id in sorted(wanted, key=lambda i: archived.get(known[i][0], "")):
+            size = known[artifact_id][1]
+            if batch and total + size > batch_bytes:
+                with self._exported(batch) as directory:
+                    yield directory
+                batch, total = [], 0
+            batch.append(artifact_id)
+            total += size
+        if batch:
+            with self._exported(batch) as directory:
+                yield directory
+
+    @contextlib.contextmanager
+    def _exported(self, artifact_ids: Sequence[str]) -> Generator[Path]:
+        with tempfile.TemporaryDirectory(prefix=".export-", dir=self.tmp_dir) as tmp:
+            staged = Path(tmp) / "staged"
+            exported = Path(tmp) / "exported"
+            exported.mkdir()
+            content: dict[str, str] = {}
+            cold: set[str] = set()
+            with self._file_lock(".store.lock"), self._connect() as conn:
+                for artifact_id in artifact_ids:
+                    (sha256,) = conn.execute(
+                        "SELECT sha256 FROM artifacts WHERE artifact_id = ?",
+                        (artifact_id,),
+                    ).fetchone()
+                    content[artifact_id] = sha256
+                for sha256 in set(content.values()):
+                    link = staged / blob_relpath(sha256)
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.link(self.blob_path(sha256), link)
+                    except FileNotFoundError:
+                        cold.add(sha256)
+            if cold:
+                if self.cold_archive is None:
+                    raise StoreError(f"local blob not found: {min(cold)}")
+                self.cold_archive.restore(cold, staged)
+            for artifact_id, sha256 in content.items():
+                # A copy, so that the caller cannot change the store through a link.
+                copy = exported / artifact_id
+                shutil.copyfile(staged / blob_relpath(sha256), copy)
+                if sha256_file(copy) != sha256:
+                    raise StoreError(f"blob integrity mismatch for {sha256}")
+            shutil.rmtree(staged)
+            yield exported
 
     @contextlib.contextmanager
     def stage_upload(

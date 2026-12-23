@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from agentkit.store import (
+    ArtifactNotFoundError,
     LocalStore,
     ResticArchive,
     StoreClient,
@@ -24,6 +26,7 @@ from agentkit.store import (
     issue_token,
     serve,
 )
+from agentkit.store._sync import sha256_file
 
 _CONTENT_SQL = (
     "SELECT alias, sha256 FROM artifact_aliases "
@@ -441,6 +444,157 @@ def test_only_one_sync_works_at_a_time_and_none_removes_snapshots(
         if word in ("snapshots", "backup", "restore", "forget", "prune", "rewrite")
     ]
     assert commands == ["snapshots", "backup", "restore"] * 2
+
+
+def _data_packs(repo: _Repo) -> int:
+    return sum(p.is_file() for p in (repo.path / "data").rglob("*"))
+
+
+def test_a_merge_keeps_all_snapshots_and_content(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    content = {}
+    for n in range(12):
+        data = os.urandom(2048)
+        content[_put_bytes(store, "test:1", data)] = data
+        store.sync_cold()
+    snapshots = repo.snapshot_ids()
+    packs = _data_packs(repo)
+
+    # A backup that was killed leaves its lock.
+    with subprocess.Popen(
+        ["restic", f"--repo={repo.path}", f"--password-file={repo.password_file}"]
+        + ["backup", "--stdin"],
+        stdin=subprocess.PIPE,
+    ) as backup:
+        deadline = time.monotonic() + 30
+        while not list((repo.path / "locks").iterdir()):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        backup.kill()
+
+    command = [sys.executable, "-m", "agentkit", "store", "merge-packs"]
+    command += ["--data-dir", str(store.data_dir)]
+    command += ["--cold-repo", str(repo.path), str(repo.password_file)]
+    subprocess.run(command, check=True)
+
+    assert _data_packs(repo) < packs / 2
+    assert repo.snapshot_ids() == snapshots
+    repo.restic("check", "--read-data")
+    fresh = tmp_path / "fresh-cache"
+    repo.archive.restore(content, tmp_path / "out", cache_dir=fresh)
+    restored = {
+        p.name: p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file()
+    }
+    assert restored == content
+
+
+def test_a_merge_waits_for_a_sync(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    merge = threading.Thread(target=store.merge_packs)
+    with (store.data_dir / ".sync.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        merge.start()
+        merge.join(timeout=1.0)
+        assert merge.is_alive()
+    merge.join(timeout=60.0)
+    assert not merge.is_alive()
+
+
+def test_a_cold_read_tries_twice(tmp_path: Path, repo: _Repo) -> None:
+    failures = tmp_path / "failures"
+    restic = tmp_path / "restic"
+    restic.write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *" restore "*) if [ -s {failures} ]; then\n'
+        f"sed -i 1d {failures}; exit 1; fi;; esac\n"
+        'exec restic "$@"\n',
+        encoding="utf-8",
+    )
+    restic.chmod(0o700)
+    archive = ResticArchive(str(repo.path), repo.password_file, restic_bin=str(restic))
+    store = LocalStore(tmp_path / "data", cold_archive=archive)
+    failures.touch()
+    _put_bytes(store, "test:1", b"payload")
+    store.sync_cold(max_cache_bytes=0)
+
+    failures.write_text("1\n2\n", encoding="utf-8")
+    with pytest.raises(StoreError, match="restic restore failed"):
+        store.open_artifact_by_alias("test:1")
+    failures.write_text("1\n", encoding="utf-8")
+    opened = store.open_artifact_by_alias("test:1")
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"payload"
+
+
+def test_export_gives_every_artifact_in_batches(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    expected: dict[str, bytes] = {}
+    aliases: dict[str, str] = {}
+
+    def put(alias: str, data: bytes) -> None:
+        _put_bytes(store, alias, data)
+        artifact = store.get_artifact_by_alias(alias)
+        assert artifact is not None
+        expected[artifact.artifact_id] = data
+        aliases[artifact.artifact_id] = alias
+
+    for n in range(3):
+        put(f"test:{n}", bytes([n]) * 60)
+        store.sync_cold(max_cache_bytes=0)
+    put("test:same", bytes(60))
+    put("test:local", b"never archived")
+
+    exported: dict[str, bytes] = {}
+    local: list[Path] = []
+    sizes = []
+    for batch in store.export(batch_bytes=130):
+        files = list(batch.iterdir())
+        sizes.append(len(files))
+        for path in files:
+            exported[path.name] = path.read_bytes()
+            path.write_bytes(b"changed by the caller")
+        if len(sizes) == 1:
+            later = min(expected.keys() - exported.keys())
+            put(aliases[later], b"replaced during the export")
+            local = sorted(store.blobs_dir.glob("*/*"))
+    assert exported == expected
+    assert len(sizes) > 1
+    assert sorted(store.blobs_dir.glob("*/*")) == local
+    assert all(sha256_file(path) == path.name for path in local)
+    assert list(store.tmp_dir.iterdir()) == []
+    with pytest.raises(ArtifactNotFoundError):
+        next(store.export(["no-such-artifact"]))
+
+
+def test_export_stops_at_bad_content(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "test:1", b"right content")
+    repo.archive_as(sha, b"wrong content", tmp_path)
+    store.blob_path(sha).unlink()
+    with pytest.raises(StoreError, match=f"integrity mismatch for {sha}"):
+        next(store.export())
+    assert list(store.tmp_dir.iterdir()) == []
+
+
+def test_export_cli_runs_the_command_on_each_batch(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    ids = []
+    for alias in ("test:1", "test:2"):
+        _put_bytes(store, alias, alias.encode())
+        artifact = store.get_artifact_by_alias(alias)
+        assert artifact is not None
+        ids.append(artifact.artifact_id)
+    store.sync_cold(max_cache_bytes=0)
+    (tmp_path / "ids").write_text(f"{ids[1]}\n", encoding="utf-8")
+
+    command = [sys.executable, "-m", "agentkit", "store", "export"]
+    command += ["--data-dir", str(store.data_dir), "--ids", str(tmp_path / "ids")]
+    command += ["--cold-repo", str(repo.path), str(repo.password_file)]
+    command += ["--", "sh", "-c", "head -v -c 99 -- *; exit 3"]
+    proc = subprocess.run(command, text=True, capture_output=True, check=False)
+    assert proc.returncode == 3, proc.stderr
+    assert proc.stdout == f"==> {ids[1]} <==\ntest:2"
 
 
 def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:

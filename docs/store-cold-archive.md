@@ -1,6 +1,6 @@
 # Cold storage for the artifact store
 
-`agentkit store sync` copies the store to a [restic](https://restic.net) repository and can then free local disk space. `agentkit store serve` reads content from the repository when the local file is gone or has the wrong size. Both need `restic` 0.17 or later and [`agentkit-store-core`](../store-core/README.md) on `PATH`, and an `rclone:` repository also needs `rclone`.
+`agentkit store sync` copies the store to a [restic](https://restic.net) repository and can then free local disk space. `agentkit store serve` reads content from the repository when the local file is gone or has the wrong size. Both need `restic` 0.18 or later and [`agentkit-store-core`](../store-core/README.md) on `PATH`, and an `rclone:` repository also needs `rclone`.
 
 Create the repository once. Keep a second copy of the password away from this machine. Nobody can read the repository without it.
 
@@ -15,6 +15,26 @@ The repository must be on other storage than the store. Sync refuses a local rep
 Each sync adds one restic snapshot. It holds the whole catalog and the content that no earlier snapshot has. Snapshots are never complete copies of the store, so do not run `restic forget`: it can remove the only copy of content. Every version of an artifact that was current during a sync stays in the repository. Sync checks the SHA-256 of new content before the backup, and one damaged local file stops it.
 
 When local content is larger than `--max-cache-bytes`, sync picks the oldest archived files until seven eighths of the limit remain. It reads that whole batch back from the repository and checks every SHA-256 before it deletes any of it. One bad file stops the deletion of the batch and sync exits with an error. The read-back needs free disk space for the batch.
+
+## Merging small packs
+
+Restic stores content in files that it calls packs. Each sync adds at least one pack, and most of them are small. Merge them from time to time, for example once a month:
+
+```sh
+agentkit store merge-packs --data-dir data --cold-repo rclone:drive:agentkit-store restic-password
+```
+
+A merge writes the content of small packs into packs of about 64 MiB and then deletes the small ones. It keeps every snapshot and all of its content. This is the only command that asks `rclone` for permission to delete data. Syncs wait until the merge ends. Reads continue, and a read that loses its pack to the merge tries once more.
+
+## Bulk export
+
+`agentkit store export` runs a command on the content of many artifacts, without filling the local cache. This example prints the ID of each artifact that contains a word:
+
+```sh
+agentkit store export --data-dir data --cold-repo rclone:drive:agentkit-store restic-password -- rg --files-with-matches --no-messages word
+```
+
+The command runs once for each batch of up to 1 GiB, in a temporary directory with one file for each artifact. The name of each file is the artifact ID. An artifact larger than 1 GiB gets its own batch. The next batch replaces the directory, so the disk needs space for about two batches. Use `--ids FILE` to export only the artifact IDs in a file. Export checks the SHA-256 of every file before the command sees it, and stops at the first bad one. A failed command does not stop the next batch. The exit status is the highest one of all batches.
 
 ## Recovery
 
