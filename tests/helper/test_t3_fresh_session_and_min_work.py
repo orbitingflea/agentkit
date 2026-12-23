@@ -206,11 +206,40 @@ def test_min_work_tokens_and_t3_fresh_session_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hook_bin = _helper_hook_bin()
+    t3_base = tree.tmp / "t3-fresh-base"
+    t3_base.mkdir()
+    monkeypatch.setenv("T3CODE_BASE_DIR", str(t3_base))
 
-    def fail_t3(_cmd: list[str], **_kw: Any) -> ProcOutcome:
-        raise AssertionError("scheduled_fresh runs must never query the T3 thread")
+    thread_id = "thr-watch"
+    runs_items: dict[str, list[dict[str, Any]]] = {
+        "run:prior": [
+            {
+                "position": 0,
+                "itemId": "prior-0",
+                "kind": "assistant",
+                "text": "prior-run " + ("z" * 160000),
+                "status": "completed",
+                "finalized": True,
+            }
+        ],
+    }
+    seen_run_ids: list[str] = []
 
-    serve_t3(monkeypatch, fail_t3)
+    def show_run(command: list[str], **_kw: Any) -> ProcOutcome:
+        assert "--run-id" in command, f"scheduled_fresh must pass --run-id: {command}"
+        run_id = command[command.index("--run-id") + 1]
+        seen_run_ids.append(run_id)
+        after = int(command[command.index("--after-position") + 1])
+        page = {
+            "thread": {"threadId": thread_id},
+            "hasMore": False,
+            "items": [
+                it for it in runs_items.get(run_id, []) if it["position"] > after
+            ],
+        }
+        return ProcOutcome(0, json.dumps(page).encode(), b"", False, False)
+
+    serve_t3(monkeypatch, show_run)
 
     seen: list[tuple[str, int, int, str]] = []
 
@@ -251,11 +280,11 @@ helper = "watch"
         "XDG_CONFIG_HOME": str(tree.config_home),
         "XDG_STATE_HOME": str(tree.state_home),
         "XDG_DATA_HOME": str(tree.data_home),
-        "T3CODE_BASE_DIR": str(tree.tmp),
+        "T3CODE_BASE_DIR": str(t3_base),
         "PATH": "/nonexistent",
     }
 
-    def fire_hook(ev: dict[str, Any], tx_path: Path) -> None:
+    def fire_hook(ev: dict[str, Any], tx_path: Path | None = None) -> None:
         res = subprocess.run(
             [hook_bin],
             input=json.dumps(ev),
@@ -265,7 +294,8 @@ helper = "watch"
             check=False,
         )
         assert res.returncode == 0 and res.stdout == ""
-        os.utime(tx_path, (clock.now, clock.now))
+        if tx_path is not None:
+            os.utime(tx_path, (clock.now, clock.now))
         for queued in tree.state_root.glob("*/watch/queue/*.json"):
             os.utime(queued, (clock.now, clock.now))
 
@@ -304,13 +334,35 @@ helper = "watch"
     assert seen[-1][:3] == ("cont-1", 2, 3)
 
     for i in range(1, 4):
+        run_id = f"run:fresh-{i}"
+        runs_items[run_id] = [
+            {
+                "position": 0,
+                "itemId": f"f{i}-prompt",
+                "kind": "control",
+                "text": "scheduled prompt " + ("p" * 20000),
+                "status": "completed",
+                "finalized": True,
+            },
+            {
+                "position": 1,
+                "itemId": f"f{i}-tool",
+                "kind": "tool_call",
+                "toolName": "bash",
+                "args": {"command": "echo " + ("c" * 12000)},
+                "status": "completed",
+                "finalized": True,
+            },
+        ]
         tx_i = tree.write_transcript(
-            f"fresh-{i}.jsonl", [f"short-{i} " + ("c" * 16000)]
+            f"fresh-{i}.jsonl", [f"short-{i} " + ("x" * 200000)]
         )
         ev_i = tree.event(
             session_id=f"fresh-{i}",
             launch="t3-thread",
-            t3_thread_id="thr-watch",
+            t3_thread_id=thread_id,
+            t3_base_dir=str(t3_base),
+            t3_run_id=run_id,
             scheduled_fresh=True,
             transcript_path=str(tx_i),
             event="Stop",
@@ -320,36 +372,64 @@ helper = "watch"
         sweep_all()
         assert not tree.queue_files(tree.root_for(f"fresh-{i}", "watch"))
     assert len(fake_agent.session_turns) == 2
+    assert set(seen_run_ids) == {"run:fresh-1", "run:fresh-2", "run:fresh-3"}
 
-    long_tx = tree.write_transcript("fresh-long.jsonl", ["long-fresh " + ("d" * 44000)])
+    runs_items["run:fresh-long"] = [
+        {
+            "position": 0,
+            "itemId": "fl-0",
+            "kind": "assistant",
+            "text": "long-fresh " + ("d" * 44000),
+            "status": "completed",
+            "finalized": True,
+        }
+    ]
     long_ev = tree.event(
         session_id="fresh-long",
         launch="t3-thread",
-        t3_thread_id="thr-watch",
+        t3_thread_id=thread_id,
+        t3_base_dir=str(t3_base),
+        t3_run_id="run:fresh-long",
         scheduled_fresh=True,
-        transcript_path=str(long_tx),
         event="Stop",
     )
-    fire_hook(long_ev, long_tx)
+    fire_hook(long_ev)
     clock.advance(601)
     sweep_all()
     assert len(fake_agent.session_turns) == 3
     assert seen[-1][:3] == ("fresh-long", 0, 1)
     assert "long-fresh" in seen[-1][3]
+    assert "prior-run" not in seen[-1][3]
     assert inbox.records()[-1]["args"] == ["fresh-long", "-"]
 
-    tx_pending = tree.write_transcript("pending.jsonl", ["short " + ("e" * 16000)])
-    with tx_pending.open("ab") as fh:
-        fh.write(b'{"type":"user","message":{"role":"user","content":"unfinished')
+    runs_items["run:pending-short"] = [
+        {
+            "position": 0,
+            "itemId": "ps-0",
+            "kind": "assistant",
+            "text": "short " + ("e" * 12000),
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 1,
+            "itemId": "ps-1",
+            "kind": "assistant",
+            "text": "unfinished",
+            "status": "in_progress",
+            "finalized": False,
+        },
+    ]
     ev_pending = tree.event(
         session_id="pending-short",
         launch="t3-thread",
-        t3_thread_id="thr-watch",
+        t3_thread_id=thread_id,
+        t3_base_dir=str(t3_base),
+        t3_run_id="run:pending-short",
         scheduled_fresh=True,
-        transcript_path=str(tx_pending),
         event="Stop",
     )
-    fire_hook(ev_pending, tx_pending)
+    fire_hook(ev_pending)
     clock.advance(601)
     sweep_all()
     assert len(fake_agent.session_turns) == 3

@@ -36,10 +36,16 @@ from agentkit.agent._view_types import SessionEvent, check_positive_int
 
 
 def _follow(
-    thread_id: str, *, base_dir: str | None, **options: Any
+    thread_id: str,
+    *,
+    base_dir: str | None,
+    run_id: str | None = None,
+    **options: Any,
 ) -> tuple[tuple[SessionEvent, ...], Mapping[str, Any]]:
     answer = read_answer(
-        make_t3_request("follow", thread_id, base_dir=base_dir, **options)
+        make_t3_request(
+            "follow", thread_id, base_dir=base_dir, run_id=run_id, **options
+        )
     )
     return decode_events(answer), answer
 
@@ -53,6 +59,7 @@ def _read_t3_batch(
     events, answer = _follow(
         target.thread_id,
         base_dir=target.base_dir,
+        run_id=target.run_id,
         after_position=cur_pos,
         context_after=context_after,
     )
@@ -90,14 +97,18 @@ def _read_t3_batch(
 
 @dataclass(frozen=True, slots=True)
 class T3SessionTarget:
-    """Canonical address and stream reader for a live T3 thread."""
+    """Canonical address and stream reader for a live T3 thread or single run."""
 
     thread_id: str
     base_dir: str | None = None
+    run_id: str | None = None
     kind: ClassVar[Literal["t3"]] = "t3"
 
     def __post_init__(self) -> None:
         tid = _clean_nonempty(self.thread_id, "thread_id")
+        rid = (
+            _clean_nonempty(self.run_id, "run_id") if self.run_id is not None else None
+        )
         raw_base = _resolve_t3_base_dir(self.base_dir)
         bdir: str | None = None
         if raw_base is not None:
@@ -108,21 +119,34 @@ class T3SessionTarget:
                 bdir = resolved
         object.__setattr__(self, "thread_id", tid)
         object.__setattr__(self, "base_dir", bdir)
+        object.__setattr__(self, "run_id", rid)
 
     @property
     def canonical_key(self) -> str:
-        return f"t3\x00{self.base_dir or ''}\x00{self.thread_id}"
+        base = f"t3\x00{self.base_dir or ''}\x00{self.thread_id}"
+        return f"{base}\x00{self.run_id}" if self.run_id is not None else base
 
     @property
     def origin(self) -> str:
-        return f"t3:{self.thread_id}"
+        return (
+            f"t3:{self.thread_id}#{self.run_id}"
+            if self.run_id is not None
+            else f"t3:{self.thread_id}"
+        )
 
     def initial_cursor(self) -> T3SessionCursor:
         return T3SessionCursor()
 
     def check(self) -> SessionTargetStatus:
         try:
-            next(iter_t3_pages(self.thread_id, base_dir=self.base_dir, limit=0))
+            next(
+                iter_t3_pages(
+                    self.thread_id,
+                    base_dir=self.base_dir,
+                    run_id=self.run_id,
+                    limit=0,
+                )
+            )
             return "live"
         except (ConfigError, SessionViewError):
             return "unreadable"
@@ -134,6 +158,7 @@ class T3SessionTarget:
             pages = iter_t3_pages(
                 self.thread_id,
                 base_dir=self.base_dir,
+                run_id=self.run_id,
                 after_position=quiet_stamp[0],
                 limit=1,
             )
@@ -185,6 +210,7 @@ class T3SessionTarget:
         events, answer = _follow(
             self.thread_id,
             base_dir=self.base_dir,
+            run_id=self.run_id,
             after_position=start,
             work_limit=work_limit,
             context_after=context_after,
@@ -210,6 +236,8 @@ class T3SessionTarget:
         out: dict[str, Any] = {"kind": "t3", "thread_id": self.thread_id}
         if self.base_dir is not None:
             out["base_dir"] = self.base_dir
+        if self.run_id is not None:
+            out["run_id"] = self.run_id
         return out
 
 

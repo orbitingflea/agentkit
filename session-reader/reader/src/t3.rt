@@ -13,6 +13,7 @@ const PATH: &str = "/api/fork/session-view";
 /// One T3 thread and the part of it to read.
 pub struct Pages {
     thread: String,
+    run: Option<String>,
     base_dir: Option<String>,
     environment: Option<String>,
     view: String,
@@ -62,6 +63,7 @@ impl Pages {
         };
         Ok(Pages {
             thread,
+            run: request.text("run_id"),
             base_dir,
             environment: request.text("environment_id"),
             view,
@@ -115,6 +117,9 @@ impl Pages {
         if let Some(environment) = &self.environment {
             query.push_str(&format!("&environmentId={}", http::encode(environment)));
         }
+        if let Some(run) = &self.run {
+            query.push_str(&format!("&runId={}", http::encode(run)));
+        }
         if let Some(item) = &self.item {
             query.push_str(&format!("&itemId={}", http::encode(item)));
         } else if let Some(after) = self.after {
@@ -150,6 +155,9 @@ impl Pages {
         }
         if let Some(environment) = &self.environment {
             words.extend(["--environment", environment.as_str()]);
+        }
+        if let Some(run) = &self.run {
+            words.extend(["--run-id", run.as_str()]);
         }
         words.extend(["--view", self.view.as_str()]);
         if let Some(item) = &self.item {

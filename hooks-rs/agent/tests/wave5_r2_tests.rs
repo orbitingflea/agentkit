@@ -402,6 +402,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: None,
             t3_base_dir: None,
             scheduled_fresh: Some(false),
+            t3_run_id: None,
         },
     );
     assert_eq!(sub.inbox_route("s1"), &InboxRoute::None);
@@ -417,6 +418,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: None,
             t3_base_dir: None,
             scheduled_fresh: Some(false),
+            t3_run_id: None,
         },
     );
     assert_eq!(cli.inbox_route("s1"), &InboxRoute::Session);
@@ -434,6 +436,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some("thread-ok".to_string()),
             t3_base_dir: Some(base_str.clone()),
             scheduled_fresh: Some(false),
+            t3_run_id: None,
         },
     );
     assert!(t3_ok.allows_session_start_sweep("s1"));
@@ -457,6 +460,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some(bad_thread.clone()),
             t3_base_dir: Some(base_str.clone()),
             scheduled_fresh: Some(false),
+            t3_run_id: None,
         },
     );
     let expected_bad = InboxRoute::T3 {
@@ -478,6 +482,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some("thread-fresh".to_string()),
             t3_base_dir: Some(missing_base.to_str().unwrap().to_string()),
             scheduled_fresh: None,
+            t3_run_id: None,
         },
     );
     assert!(!fresh.allows_session_start_sweep("s1"));

@@ -12,7 +12,7 @@ Build `agentkit-helper-hook` with `cargo build --release --manifest-path hooks-r
 
 ## Work and recovery
 
-The hook checks `launches` and `when` before loading plugins or the agent launcher. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one thread state directory across session rotations; scheduled fresh-session runs (`scheduled_fresh = true`) stay isolated per session and read their local transcript. Only one worker drains a state directory and helper at a time.
+The hook checks `launches` and `when` before loading plugins or the agent launcher. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one thread state directory across session rotations; scheduled fresh-session runs (`scheduled_fresh = true`) stay isolated per session and read only their own T3 run (`t3_run_id`). Only one worker drains a state directory and helper at a time.
 
 With `work_tokens` and `idle_s`, optional `min_work_tokens` (`0 < min_work_tokens <= work_tokens`) keeps short sessions silent even after `idle_s`; once reached, normal `work_tokens` and `idle_s` tail checks apply.
 
@@ -22,6 +22,6 @@ Workers use `systemd-run --user` for an independent service; the `setsid` fallba
 
 A plugin exports `PLUGIN` with `preamble`, `prompt`, `handle`, `mcp_tools` and optional `requests`. `Ctx` supplies events, transcript position, options, input budget, recent delivery receipts and `final_round`.
 
-Helpers share one bounded trace per batch. For standalone sessions the cursor points into a local transcript. For normal T3 threads `cursor.path` is `None` and `cursor.delta` contains finalized thread text. A pending voice message keeps the batch queued. Their hook events omit `prompt` so plugins receive the transcription once.
+Helpers share one bounded trace per batch. For standalone sessions the cursor points into a local transcript. For T3 threads and T3 scheduled fresh-session runs `cursor.path` is `None` and `cursor.delta` contains finalized thread or run text. A pending voice message keeps the batch queued. Their hook events omit `prompt` so plugins receive the transcription once.
 
 Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` or `input_too_large`. Stateless helpers set `stateless = true` and use `agentkit.agent.run` for each turn. `requests(ctx)` can produce keyed requests for up to `max_rounds` rounds with `request_parallelism` concurrent calls. Both limits default to one. `handle(ctx, results)` can return an object with `agentkit_helper_control` set to `more_requests` or `retry_batch`.

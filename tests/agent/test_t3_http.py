@@ -178,6 +178,16 @@ def test_t3_http_caches_token_refreshes_on_401_and_handles_bounded_reads(
         assert any(r["query"].get("limit") == ["1"] for r in seen)
         assert any(r["query"].get("messages") == ["2"] for r in seen)
 
+        seen.clear()
+        run_target = T3SessionTarget(
+            thread_id="thr-http", base_dir=str(base_dir), run_id="run:thr/1"
+        )
+        assert run_target.check() == "live"
+        assert run_target.is_quiet((4,)) is True
+        tail = run_target.read_tail()
+        assert [ev.text for ev in tail.events] == [f"msg-{i}" for i in range(5)]
+        assert seen and all(r["query"].get("runId") == ["run:thr/1"] for r in seen)
+
 
 def test_t3_http_rejects_redirects_and_falls_back_on_non_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
