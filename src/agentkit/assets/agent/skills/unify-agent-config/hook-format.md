@@ -74,7 +74,7 @@ A tool call, a `ToolCall`, has one of five classes.
 
 | `tool_class` | Other fields                                                     | The agents' tools                                               |
 | ------------ | ---------------------------------------------------------------- | --------------------------------------------------------------- |
-| `shell`      | `command`, the command line.                                     | `Bash` on Claude Code and Codex, `run_command` on Antigravity.  |
+| `shell`      | `command`, the command line; optional `persists_cwd` (`false` when the shell does not keep `cwd` across calls, such as T3 unified bash). | `Bash` on Claude Code and Codex, `run_command` on Antigravity.  |
 | `edit`       | `files`, one `FileEdit` per file the call names. It can be empty. | See the list below.                                            |
 | `read`       | `file_path`, the file the call reads.                            | `Read` on Claude Code; `read_file`, `view_file` on Antigravity. |
 | `mcp`        | `server`, `tool`, and `tool_input` with the arguments of the call. | A tool of an MCP server.                                      |

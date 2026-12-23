@@ -64,6 +64,7 @@ impl Request {
             transcript_path: None,
             kind: EventKind::PreTool(ToolCall::Shell {
                 command: self.command,
+                persists_cwd: Some(false),
             }),
         };
         // T3 supplies the verified caller directly. The parent here is the server.

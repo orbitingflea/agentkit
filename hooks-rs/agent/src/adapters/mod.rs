@@ -162,9 +162,15 @@ impl EventWithoutLaunch {
 
 fn insert_tool_call(obj: &mut JsonObject, tc: &ToolCall) {
     match tc {
-        ToolCall::Shell { command } => {
+        ToolCall::Shell {
+            command,
+            persists_cwd,
+        } => {
             obj.insert("tool_class".to_string(), Value::String("shell".to_string()));
             obj.insert("command".to_string(), Value::String(command.clone()));
+            if let Some(persists) = persists_cwd {
+                obj.insert("persists_cwd".to_string(), Value::Bool(*persists));
+            }
         }
         ToolCall::Edit { files } => {
             obj.insert("tool_class".to_string(), Value::String("edit".to_string()));

@@ -1,6 +1,7 @@
 mod common;
 
-use agentkit_hooks_runner::shapes::encode_t3_inbox_target;
+use agentkit_hooks_runner::runner::run_hooks;
+use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, Agent};
 use common::{temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
@@ -97,6 +98,7 @@ fn t3_supplies_the_shell_event_and_does_not_execute_the_command() {
                 event,
                 json!({
                     "event":"PreTool","tool_class":"shell","command":req["command"],
+                    "persists_cwd":false,
                     "cwd":sb.work,"agent":agent,"session_id":"session-1","t3_thread_id":"thread-1",
                     "launch":launch,"automated":false
                 })
@@ -247,4 +249,48 @@ fn inbox_target_uses_the_verified_thread_and_omits_fresh_scheduled_runs() {
             assert!(capture(delegated, fresh).get("inbox_target").is_none());
         }
     }
+}
+
+#[test]
+fn shell_hook_skips_non_persistent_t3_bash_but_blocks_native_claude_bash() {
+    let sb = Sandbox::new();
+    let mut rule = shell(
+        r#"body=$(cat)
+printf '%s' "$body" > event.json
+case "$body" in
+    *'"persists_cwd":false'*) exit 0 ;;
+esac
+echo "blocked cd in persistent shell" >&2
+exit 2"#,
+    );
+    rule["agents"] = json!(["claude"]);
+    sb.user_rule("no_cd", rule);
+
+    for tool in ["bash", "t3_background_job_start"] {
+        let mut req = sb.request();
+        req["provider"] = json!("claudeAgent");
+        req["tool"] = json!(tool);
+        req["command"] = json!("cd /tmp && pwd");
+        assert_eq!(sb.decision(&req), json!({"decision":"allow"}));
+        let event: Value =
+            serde_json::from_slice(&fs::read(sb.work.join("event.json")).unwrap()).unwrap();
+        assert_eq!(event["persists_cwd"], json!(false));
+    }
+
+    let native_input = json!({
+        "session_id": "session-1",
+        "cwd": sb.work,
+        "tool_name": "Bash",
+        "tool_input": { "command": "cd /tmp && pwd" }
+    })
+    .to_string();
+    let stdout = run_hooks(Agent::Claude, "PreToolUse", &native_input, sb.home.to_str());
+    let reply: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        reply["hookSpecificOutput"]["permissionDecision"],
+        json!("deny")
+    );
+    let native_event: Value =
+        serde_json::from_slice(&fs::read(sb.work.join("event.json")).unwrap()).unwrap();
+    assert!(native_event.get("persists_cwd").is_none());
 }
