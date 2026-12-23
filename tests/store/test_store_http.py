@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -361,6 +362,37 @@ def test_replace_preserves_existing_blob_on_db_failure(
         store.replace_artifact(artifact_id, "alice", "text/plain", staged)
     assert not store.blob_path(failed_sha).exists()
     assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
+
+
+@pytest.mark.parametrize("leftover", [None, b"pay"], ids=["new", "interrupted"])
+def test_upload_is_on_disk_before_the_catalog_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leftover: bytes | None
+) -> None:
+    store = LocalStore(tmp_path / "data")
+    blob = store.blob_path(hashlib.sha256(b"payload").hexdigest())
+    if leftover is not None:
+        blob.parent.mkdir()
+        blob.write_bytes(leftover)
+    synced: set[int] = set()
+    real_fsync = os.fsync
+
+    def record_fsync(fd: int) -> None:
+        real_fsync(fd)
+        assert store.get_artifact_by_alias("test:1") is None
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            assert blob.read_bytes() == b"payload"
+        else:
+            assert info.st_size == len(b"payload")
+        synced.add(info.st_ino)
+
+    monkeypatch.setattr(os, "fsync", record_fsync)
+    chunks = iter([b"payload"])
+    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+        store.create_artifact("alice", "text/plain", staged, aliases=["test:1"])
+
+    assert blob.read_bytes() == b"payload"
+    assert synced == {p.stat().st_ino for p in (blob, blob.parent, store.blobs_dir)}
 
 
 def test_http_alias_upsert_resolve_bind_and_errors(
