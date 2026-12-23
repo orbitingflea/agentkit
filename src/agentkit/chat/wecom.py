@@ -23,7 +23,7 @@ from types import FrameType
 from typing import Any, BinaryIO
 
 from agentkit.chat._app import open_t3_stack, start_autotitle
-from agentkit.chat._bounded import BoundedDict
+from agentkit.chat._bounded import BoundedDict, KeyedLocks
 from agentkit.chat._core import Core
 from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
 from agentkit.chat._router import Router
@@ -169,7 +169,7 @@ class WeComAdapter:
         self._worker: threading.Thread | None = None
         self._poller: threading.Thread | None = None
         self._stopped = threading.Event()
-        self._history_lock = threading.Lock()
+        self._group_locks: KeyedLocks[str] = KeyedLocks()
         poll_cfg = history_poll or WeComHistoryPollConfig()
         mcp_client = history_client or (
             WeComMsgMcpClient(msg_mcp_url, timeout=poll_cfg.timeout)
@@ -298,19 +298,19 @@ class WeComAdapter:
 
     def _ingest_history_locked(
         self, router: Router, chat_id: str, *, wake: bool
-    ) -> int:
+    ) -> str | None:
         history = self._history
         if history is None:
-            return 0
+            return None
         try:
             items, next_cursor = history.fetch_new(chat_id)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             logger.warning("WeCom group history sync failed for %s: %s", chat_id, exc)
-            return 0
+            return None
         project = self.chat_project("group", chat_id)
         title = f"group {chat_id}"
-        last_thread_id: str | None = None
-        count = 0
+        active_floor = history.active_since_wall(chat_id) if wake else None
+        wake_thread_id: str | None = None
         for item in items:
             if self._allowed is not None and item.userid not in self._allowed:
                 history.mark_delivered(chat_id, item)
@@ -321,21 +321,20 @@ class WeComAdapter:
                 else []
             )
             text = format_history_text(item, saved_media)
+            addressed = wake and (active_floor is None or item.ts >= active_floor)
             ingested = router.ingest_message(
                 project,
                 chat_id,
                 text,
                 title=title,
                 ext_id=f"mcp:{item.fingerprint()}",
-                addressed=wake,
+                addressed=addressed,
             )
             history.mark_delivered(chat_id, item)
-            last_thread_id = ingested.thread.id
-            count += 1
+            if addressed:
+                wake_thread_id = ingested.thread.id
         history.advance_cursor(chat_id, next_cursor)
-        if wake and last_thread_id is not None:
-            router.wake(last_thread_id, sync=True)
-        return count
+        return wake_thread_id
 
     def _poll_loop(self) -> None:
         history = self._history
@@ -349,8 +348,10 @@ class WeComAdapter:
             if router is None:
                 continue
             try:
-                with self._history_lock:
-                    self._ingest_history_locked(router, chat_id, wake=True)
+                with self._group_locks.acquire(chat_id):
+                    wake_tid = self._ingest_history_locked(router, chat_id, wake=True)
+                if wake_tid is not None:
+                    router.wake(wake_tid, sync=True)
             except Exception:
                 logger.exception("WeCom history poll failed for %s", chat_id)
 
@@ -375,19 +376,31 @@ class WeComAdapter:
         text = format_inbound_text(msg, saved)
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
         if msg.chattype == "group" and self._history is not None:
-            with self._history_lock:
+            msg_ts = (
+                msg.create_time if msg.create_time is not None else int(time.time())
+            )
+            wake_tid: str | None = None
+            with self._group_locks.acquire(msg.chatid):
+                if self._history.consume_recent_history_match(
+                    msg.chatid, msg.userid, msg.msgtype, msg.text, msg_ts
+                ):
+                    self._history.touch_active(msg.chatid, wall_ts=msg_ts)
+                    return True
                 try:
                     self._ingest_history_locked(router, msg.chatid, wake=False)
                 except Exception:
                     logger.exception("WeCom group backfill failed for %s", msg.chatid)
-                router.on_message(
+                ingested = router.ingest_message(
                     self.chat_project(msg.chattype, msg.chatid),
                     msg.chatid,
                     text,
                     title=title,
                     ext_id=msg.msgid,
                 )
-                self._history.touch_active(msg.chatid)
+                wake_tid = ingested.thread.id
+                self._history.touch_active(msg.chatid, wall_ts=msg_ts)
+            if wake_tid is not None:
+                router.wake(wake_tid, sync=True)
         else:
             router.on_message(
                 self.chat_project(msg.chattype, msg.chatid),

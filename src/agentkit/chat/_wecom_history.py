@@ -12,20 +12,53 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentkit.chat._bounded import BoundedDict
-from agentkit.chat._wecom_mcp import HistoryMessage, WeComMsgMcpClient
+from agentkit.chat._wecom_mcp import (
+    HistoryMessage,
+    HistoryPageLimitError,
+    WeComMsgMcpClient,
+)
 from agentkit.chat._wecom_wire import WeComHistoryPollConfig
 
 logger = logging.getLogger("agentkit.chat.wecom")
 
 _OVERLAP_SECONDS = 2
 _CLOCK_BUFFER_SECONDS = 60
+_MIN_FALLBACK_WINDOW_SECONDS = 60
 _SEEN_CAP = 512
 _WS_DEDUP_WINDOW_SECONDS = 30
 _WS_RETAIN_SECONDS = 180
 
+_DedupEntry = tuple[int, str, str, str]
+
 
 def _norm_text(text: str) -> str:
     return "".join(text.split())
+
+
+def _entries_match(
+    ts: int, userid: str, msg_type: str, norm_text: str, entry: _DedupEntry
+) -> bool:
+    other_ts, other_user, other_type, other_norm = entry
+    if other_user != userid or abs(ts - other_ts) > _WS_DEDUP_WINDOW_SECONDS:
+        return False
+    if msg_type == "text":
+        return other_type == "text" and bool(norm_text) and other_norm == norm_text
+    if msg_type == "mixed":
+        return other_type == "mixed" and (
+            other_norm == norm_text if (other_norm and norm_text) else True
+        )
+    return other_type == msg_type
+
+
+def _consume_match(
+    entries: list[_DedupEntry], ts: int, userid: str, msg_type: str, text: str
+) -> bool:
+    norm = _norm_text(text)
+    for idx, entry in enumerate(entries):
+        if _entries_match(ts, userid, msg_type, norm, entry):
+            entries.pop(idx)
+            return True
+    return False
 
 
 @dataclass(slots=True)
@@ -35,8 +68,10 @@ class _GroupState:
         default_factory=lambda: BoundedDict(_SEEN_CAP)
     )
     active_since: float | None = None
+    active_since_wall: int | None = None
     next_poll_at: float | None = None
-    recent_ws: list[tuple[int, str, str, str]] = field(default_factory=list)
+    recent_ws: list[_DedupEntry] = field(default_factory=list)
+    recent_history: list[_DedupEntry] = field(default_factory=list)
 
 
 class WeComHistoryTracker:
@@ -58,7 +93,7 @@ class WeComHistoryTracker:
         self._mono = mono_clock
         self._cond = threading.Condition()
         self._groups: dict[str, _GroupState] = {}
-        self._load_cursors()
+        self._load_state()
 
     @property
     def client(self) -> WeComMsgMcpClient:
@@ -70,7 +105,7 @@ class WeComHistoryTracker:
         """Return whether the active-window poller has a positive total window."""
         return (self._config.fast_window + self._config.slow_window) > 0
 
-    def _load_cursors(self) -> None:
+    def _load_state(self) -> None:
         if not self._state_path.exists():
             return
         try:
@@ -78,23 +113,31 @@ class WeComHistoryTracker:
         except (OSError, ValueError) as exc:
             logger.warning("Ignoring corrupt WeCom history state: %s", exc)
             return
-        cursors = raw.get("cursors") if isinstance(raw, dict) else None
-        if not isinstance(cursors, dict):
+        groups = raw.get("groups") if isinstance(raw, dict) else None
+        if not isinstance(groups, dict):
             return
-        for chat_id, ts in cursors.items():
-            if (
-                isinstance(chat_id, str)
-                and isinstance(ts, int)
-                and not isinstance(ts, bool)
-            ):
-                self._groups[chat_id] = _GroupState(cursor_ts=ts)
+        for chat_id, entry in groups.items():
+            if not isinstance(chat_id, str) or not isinstance(entry, dict):
+                continue
+            state = self._group_locked(chat_id)
+            ts = entry.get("cursor_ts")
+            if isinstance(ts, int) and not isinstance(ts, bool):
+                state.cursor_ts = ts
+            fps = entry.get("seen_fps")
+            if isinstance(fps, list):
+                for fp in fps[-_SEEN_CAP:]:
+                    if isinstance(fp, str):
+                        state.seen_fps[fp] = True
 
-    def _save_cursors_locked(self) -> None:
+    def _save_state_locked(self) -> None:
         payload = {
-            "cursors": {
-                chat_id: state.cursor_ts
+            "groups": {
+                chat_id: {
+                    "cursor_ts": state.cursor_ts,
+                    "seen_fps": list(state.seen_fps),
+                }
                 for chat_id, state in self._groups.items()
-                if state.cursor_ts is not None
+                if state.cursor_ts is not None or state.seen_fps
             }
         }
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,21 +164,47 @@ class WeComHistoryTracker:
             state.recent_ws = [item for item in state.recent_ws if item[0] >= cutoff]
             state.recent_ws.append((ts, userid, msgtype, norm))
 
-    def touch_active(self, chat_id: str) -> None:
+    def consume_recent_history_match(
+        self, chat_id: str, userid: str, msgtype: str, text: str, ts: int
+    ) -> bool:
+        """Return True if a WS callback matches a message already ingested via polling."""
+        now = int(self._wall())
+        with self._cond:
+            state = self._group_locked(chat_id)
+            cutoff = now - _WS_RETAIN_SECONDS
+            state.recent_history = [
+                item for item in state.recent_history if item[0] >= cutoff
+            ]
+            return _consume_match(state.recent_history, ts, userid, msgtype, text)
+
+    def touch_active(self, chat_id: str, *, wall_ts: int | None = None) -> None:
         """Start or reset the two-stage active polling window for `chat_id`."""
         if not self.polling_enabled:
             return
-        now = self._mono()
+        now_mono = self._mono()
+        now_wall = int(self._wall()) if wall_ts is None else wall_ts
         first_interval = (
             self._config.fast_interval
             if self._config.fast_window > 0
             else self._config.slow_interval
         )
+        total_window = self._config.fast_window + self._config.slow_window
         with self._cond:
             state = self._group_locked(chat_id)
-            state.active_since = now
-            state.next_poll_at = now + first_interval
+            if (
+                state.active_since is None
+                or now_mono - state.active_since >= total_window
+            ):
+                state.active_since_wall = now_wall
+            state.active_since = now_mono
+            state.next_poll_at = now_mono + first_interval
             self._cond.notify_all()
+
+    def active_since_wall(self, chat_id: str) -> int | None:
+        """Return the wall-clock start of the active window for `chat_id`, if any."""
+        with self._cond:
+            state = self._groups.get(chat_id)
+            return None if state is None else state.active_since_wall
 
     def notify(self) -> None:
         """Wake a sleeping poll waiter during adapter shutdown."""
@@ -156,6 +225,7 @@ class WeComHistoryTracker:
                         continue
                     if now - state.active_since >= total_window:
                         state.active_since = None
+                        state.active_since_wall = None
                         state.next_poll_at = None
                         continue
                     if state.next_poll_at <= now:
@@ -176,6 +246,7 @@ class WeComHistoryTracker:
                     next_at = now + interval
                     if next_at - state.active_since >= total_window:
                         state.active_since = None
+                        state.active_since_wall = None
                         state.next_poll_at = None
                     else:
                         state.next_poll_at = next_at
@@ -183,6 +254,24 @@ class WeComHistoryTracker:
                 timeout = None if earliest is None else max(0.0, earliest - now)
                 self._cond.wait(timeout=timeout)
         return None
+
+    def _list_bounded(
+        self, chat_id: str, begin_ts: int, end_ts: int
+    ) -> list[HistoryMessage]:
+        cur_begin = begin_ts
+        while True:
+            try:
+                return self._client.list_messages(chat_id, cur_begin, end_ts)
+            except HistoryPageLimitError:
+                span = end_ts - cur_begin
+                if span <= _MIN_FALLBACK_WINDOW_SECONDS:
+                    raise
+                cur_begin = end_ts - max(_MIN_FALLBACK_WINDOW_SECONDS, span // 2)
+                logger.warning(
+                    "WeCom history for %s exceeded page limit; narrowing lookback window to %ds",
+                    chat_id,
+                    end_ts - cur_begin,
+                )
 
     def fetch_new(self, chat_id: str) -> tuple[list[HistoryMessage], int | None]:
         """Pull unseen messages since the persisted cursor without advancing it yet."""
@@ -196,27 +285,23 @@ class WeComHistoryTracker:
                 if state.cursor_ts is not None
                 else lookback_floor
             )
-        fetched = self._client.list_messages(
-            chat_id, begin_ts, now + _CLOCK_BUFFER_SECONDS
-        )
-        with self._cond:
-            state = self._group_locked(chat_id)
-            seen = set(state.seen_fps)
-            recent_ws = list(state.recent_ws)
+        fetched = self._list_bounded(chat_id, begin_ts, now + _CLOCK_BUFFER_SECONDS)
         fresh: list[HistoryMessage] = []
         max_ts: int | None = None
-        for msg in fetched:
-            if max_ts is None or msg.ts > max_ts:
-                max_ts = msg.ts
-            fp = msg.fingerprint()
-            if fp in seen:
-                continue
-            seen.add(fp)
-            if self._consume_matching_ws(msg, recent_ws):
-                with self._cond:
-                    self._group_locked(chat_id).seen_fps[fp] = True
-                continue
-            fresh.append(msg)
+        with self._cond:
+            state = self._group_locked(chat_id)
+            for msg in fetched:
+                if max_ts is None or msg.ts > max_ts:
+                    max_ts = msg.ts
+                fp = msg.fingerprint()
+                if fp in state.seen_fps:
+                    continue
+                if _consume_match(
+                    state.recent_ws, msg.ts, msg.userid, msg.msg_type, msg.text
+                ):
+                    state.seen_fps[fp] = True
+                    continue
+                fresh.append(msg)
         next_cursor = (
             max_ts
             if max_ts is not None
@@ -225,45 +310,37 @@ class WeComHistoryTracker:
         return fresh, next_cursor
 
     def mark_delivered(self, chat_id: str, msg: HistoryMessage) -> None:
-        """Cache `msg` in memory after ingestion to avoid re-downloading attachments."""
+        """Record `msg` after ingestion for dedup and attachment skipping."""
+        now = int(self._wall())
         with self._cond:
-            self._group_locked(chat_id).seen_fps[msg.fingerprint()] = True
+            state = self._group_locked(chat_id)
+            state.seen_fps[msg.fingerprint()] = True
+            cutoff = now - _WS_RETAIN_SECONDS
+            state.recent_history = [
+                item for item in state.recent_history if item[0] >= cutoff
+            ]
+            state.recent_history.append(
+                (msg.ts, msg.userid, msg.msg_type, _norm_text(msg.text))
+            )
 
     def advance_cursor(self, chat_id: str, cursor_ts: int | None) -> None:
-        """Persist `cursor_ts` after a fetched batch has been delivered."""
+        """Persist `cursor_ts` and `seen_fps` after a fetched batch has been delivered."""
         now = int(self._wall())
         with self._cond:
             state = self._group_locked(chat_id)
             cutoff = now - _WS_RETAIN_SECONDS
             state.recent_ws = [item for item in state.recent_ws if item[0] >= cutoff]
-            if cursor_ts is None:
-                return
-            updated = (
-                cursor_ts
-                if state.cursor_ts is None
-                else max(state.cursor_ts, cursor_ts)
-            )
-            if updated != state.cursor_ts:
-                state.cursor_ts = updated
-                self._save_cursors_locked()
-
-    @staticmethod
-    def _consume_matching_ws(
-        msg: HistoryMessage, recent_ws: list[tuple[int, str, str, str]]
-    ) -> bool:
-        norm = _norm_text(msg.text)
-        for idx, (ws_ts, ws_user, ws_type, ws_norm) in enumerate(recent_ws):
-            if ws_user != msg.userid or abs(msg.ts - ws_ts) > _WS_DEDUP_WINDOW_SECONDS:
-                continue
-            if msg.msg_type == "text":
-                matched = ws_type == "text" and bool(norm) and ws_norm == norm
-            elif msg.msg_type == "mixed":
-                matched = ws_type == "mixed" and (
-                    ws_norm == norm if (ws_norm and norm) else True
+            state.recent_history = [
+                item for item in state.recent_history if item[0] >= cutoff
+            ]
+            if cursor_ts is not None:
+                state.cursor_ts = (
+                    cursor_ts
+                    if state.cursor_ts is None
+                    else max(state.cursor_ts, cursor_ts)
                 )
-            else:
-                matched = ws_type == msg.msg_type
-            if matched:
-                recent_ws.pop(idx)
-                return True
-        return False
+            if state.cursor_ts is not None or state.seen_fps:
+                try:
+                    self._save_state_locked()
+                except OSError as exc:
+                    logger.warning("Failed to persist WeCom history state: %s", exc)

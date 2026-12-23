@@ -138,14 +138,42 @@ def test_tracker_window_fairness_lookback_and_nontext_dedup(tmp_path: Path) -> N
             },
         ]
         tracker.record_ws_group_message("wr-1", "u-alice", "image", "", 1797984005)
-        msgs, cursor_ts = tracker.fetch_new("wr-1")
+        msgs, _ = tracker.fetch_new("wr-1")
         assert len(msgs) == 1
         assert msgs[0].text == "morning check"
-        assert not state_file.exists()
 
-        tracker.mark_delivered("wr-1", msgs[0])
-        tracker.advance_cursor("wr-1", cursor_ts)
+        mcp.messages["wr-1"].append(
+            {
+                "send_time": "2026-12-23 08:00:10",
+                "userid": "u-alice",
+                "user_name": "Alice",
+                "msg_type": "image",
+                "image": {"media_id": "mid-img-second"},
+            }
+        )
+        second_msgs, cursor_ts2 = tracker.fetch_new("wr-1")
+        assert any(m.media_ids == ("mid-img-second",) for m in second_msgs)
+        for m in second_msgs:
+            tracker.mark_delivered("wr-1", m)
+        tracker.advance_cursor("wr-1", cursor_ts2)
         assert state_file.exists()
+
+        reloaded_same_time = WeComHistoryTracker(
+            client=client,
+            state_path=state_file,
+            config=cfg,
+            wall_clock=lambda: wall_now[0],
+            mono_clock=lambda: mono_now[0],
+        )
+        after_restart, _ = reloaded_same_time.fetch_new("wr-1")
+        assert not any(m.media_ids == ("mid-img-ws",) for m in after_restart)
+
+        assert tracker.consume_recent_history_match(
+            "wr-1", "u-alice", "image", "", 1797984010
+        )
+        assert not tracker.consume_recent_history_match(
+            "wr-1", "u-alice", "image", "", 1797984010
+        )
 
         wall_now[0] += 14 * 86400
         reloaded = WeComHistoryTracker(
@@ -157,6 +185,9 @@ def test_tracker_window_fairness_lookback_and_nontext_dedup(tmp_path: Path) -> N
         )
         later_msgs, _ = reloaded.fetch_new("wr-1")
         assert later_msgs == []
+        reloaded.touch_active("wr-empty", wall_ts=int(wall_now[0]))
+        assert reloaded.active_since_wall("wr-empty") == int(wall_now[0])
+        assert reloaded._groups["wr-empty"].cursor_ts is None
     finally:
         mcp.stop()
 
