@@ -92,10 +92,11 @@ class LocalStore:
         *,
         cold_archive: ResticArchive | None = None,
     ) -> None:
-        self.data_dir = data_dir
-        self.blobs_dir = data_dir / "blobs"
-        self.tmp_dir = data_dir / "tmp"
-        self.db_path = data_dir / "catalog.sqlite3"
+        # The caller can change the working directory later.
+        self.data_dir = data_dir.absolute()
+        self.blobs_dir = self.data_dir / "blobs"
+        self.tmp_dir = self.data_dir / "tmp"
+        self.db_path = self.data_dir / "catalog.sqlite3"
         self.cold_archive = cold_archive
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
