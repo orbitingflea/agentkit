@@ -88,7 +88,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
   - A mention first stores the messages missed since the last sync, at most `lookback_days` (1 to 7, default 7) back, as passive context, then wakes the agent.
   - A mention or bot reply also starts an active window. New group messages in it wake the agent without a mention, polled every 10 seconds for 15 minutes and then every 30 seconds for 15 more. The `history_poll` config object sets `fast_interval`, `fast_window`, `slow_interval`, `slow_window`, `lookback_days`, and `timeout`; setting both windows to `0` turns polling off.
   - History applies `allowed_user_ids` before it skips messages the WebSocket already delivered, matched by type and time (within 30 seconds for equal text, 3 seconds for media). AMR voice files become WAV when `ffmpeg` is available. Sync cursors persist in `<data_dir>/wecom_history_state.json`.
-- `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs the adapter with `Core`, `Router`, the T3 Code stack, and optional `autotitle`, using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN`. All chats on one bridge share one trust domain; set `allowed_user_ids` or run separate bots to isolate users.
+- `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs the adapter with `Core`, `Router`, the T3 Code stack, and optional `autotitle`, using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN`. Agents on one bridge can read all its chats, so `allowed_user_ids` does not isolate users; run separate bots for that.
 
 ### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)
 
