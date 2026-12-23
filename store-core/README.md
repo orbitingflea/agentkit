@@ -1,32 +1,49 @@
 # Decisions of the artifact store
 
-This program decides how the artifact store may change its catalog. It is written in [Rattle](https://github.com/anthropics/rattle). A proof checker confirms that the code follows the rules in `catalog/specs/`. If the code breaks a rule, the build fails.
+This program decides how the artifact store may change its catalog, and which local files a [sync to cold storage](../docs/store-cold-archive.md) archives and deletes. It is written in [Rattle](https://github.com/anthropics/rattle). A proof checker confirms that the code follows the rules in `catalog/specs/` and `sync/specs/`. If the code breaks a rule, the build fails.
 
-The program keeps no files and opens no database. `agentkit.store` takes the store lock, reads the facts for one request, and starts the program. It then makes the change that the answer names, or reports the refusal.
+The program keeps no files and opens no database. `agentkit.store` takes the locks, reads the facts, and starts the program. It then does what the program says, or reports the refusal.
 
-`catalog/specs/World.antt` describes the catalog and one step of change. `catalog/lemmas/Story.antt` proves the rules below for every sequence of steps.
+In each part, `specs/World.antt` describes the store and one step of change, and `lemmas/Story.antt` proves the rules below for every sequence of steps.
 
 ## What is proven
+
+For requests that change the catalog:
 
 - An owner's requests never change an artifact or a name of another owner.
 - An artifact keeps its ID and its owner. A new artifact never takes an ID that is in use.
 - A name goes to another artifact only by a request that lists it as `moving`.
-- Every name leads to an artifact, and the content of every artifact has a local file. A replaced file is deleted only if no other artifact has the same content.
 - The program refuses a request only for a reason that is true, and names that reason.
+
+For every mix of requests, reads and syncs, also if a sync stops at any point and a new one begins:
+
+- Every name leads to an artifact, and the content of every artifact has a good copy in the store or in the archive. This stays true if a backup stores wrong bytes.
+- A sync deletes a local file only after a read-back of the whole batch from the archive gave the right hashes.
+- Nothing in the archive changes or goes away. A sync never adds content that the archive has already.
+- A local file that was damaged before the hash check never gets into the archive.
+- After a sync, the archive has the content of every artifact in the catalog that the sync copied.
+- Every file that a sync wants to link is there, because the store lock covers the copy of the catalog and the links.
+- A sync deletes only archived files, the oldest first, until seven eighths of the limit remain or no archived file is left.
+- A sync does not begin if its repository is a local directory that contains the store or lies in it.
+- Each sync ends after at most seven steps.
 
 ## What is assumed
 
-- The store reports the catalog truthfully and makes exactly the change that it is told, with every requested name.
-- Only one request at a time changes the catalog. The store lock ensures this.
+- The store reports what it finds truthfully and does exactly what the program says.
+- The file system, the catalog database and the archive work normally and answer truthfully.
+- Nobody else deletes or changes what the archive holds. Its storage is separate from the local disk, and a read-back with an empty cache really comes from it.
 - Different content has different SHA-256 hashes.
 - Access tokens have not leaked.
-- The file system works normally.
 
-The rule about local files does not yet include cold storage.
+The store takes care of the rest, and `tests/store/` checks it: requests and the first two steps of a sync hold the same lock, only one sync runs at a time, each read-back starts with an empty cache, and no command removes snapshots.
 
-## Questions and answers
+## Lines
 
-A question and its answer are lines of fields with a tab between them. The store writes each field with percent encoding, so a field can contain any text. The program only compares fields and gives them back.
+Both sides write lines of fields with a tab between them. The store writes each field with percent encoding, so a field can contain any text.
+
+### Requests
+
+The store writes one question, and the program writes one answer.
 
 | Line | Fields |
 | --- | --- |
@@ -43,6 +60,22 @@ An artifact is five fields: ID, owner, hash, content type, and `1` if another ar
 | `replace`, ID, hash | Give this artifact the new content, then delete the file with this hash. Without a hash, delete nothing. |
 | `bind`, ID | Add the names to this artifact. |
 | `refused`, reason | Change nothing. The reason is `missing`, `foreign`, `conflict`, `wrong_type` or `id_taken`. `foreign` can also give the name that belongs to another owner. |
+
+### Syncs
+
+The store begins with the line `sync`, the limit for local files in bytes or an empty field, the repository, the path that the repository has if it is local, and the paths of the directories of the store. The program then writes a line with the next step, and the store answers each one with a report.
+
+| Step | What the store does | Report |
+| --- | --- | --- |
+| `capture` | Take the store lock and copy the catalog. | `captured`, then for each content in the copy its hash and `1` if it is archived or `0` if not |
+| `link`, hashes | Link these local files next to the copy, then release the store lock. | `linked` |
+| `hash`, hashes | Hash these links. | `hashed`, then the hashes in the same order |
+| `back_up` | Add the copy and the links to the archive. | `backed_up` |
+| `survey` | List the local files. | `surveyed`, then for each file its name, size, time of last use in nanoseconds, and `1` if it is archived or `0` if not |
+| `read_back`, hashes | Restore these files with an empty cache and hash them. | `restored`, then the hashes in the same order |
+| `delete`, hashes | Delete these local files. | `deleted` |
+| `finish`, counts | Nothing. The counts are new content, content that was archived before, deleted files and their bytes. | |
+| `fail`, reason | Nothing. The reason is `overlap`, `local_damage` or `archive_damage` with a hash, `too_large` or `out_of_order`. | |
 
 ## Build
 

@@ -282,23 +282,103 @@ def test_damaged_pack_blocks_eviction(
     assert store.blob_path(sha).exists()
 
 
-def test_blob_missing_from_a_partial_snapshot_is_archived_again(
-    tmp_path: Path, repo: _Repo
-) -> None:
+def test_an_incomplete_snapshot_archives_nothing(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     sha = _put_bytes(store, "test:7", b"unreadable once")
-    store.blob_path(sha).chmod(0)
+    path = store.blob_path(sha)
+    path.chmod(0)
     with pytest.raises(StoreError, match="exit code 3"):
-        store.sync_cold()
+        repo.archive.backup(store.data_dir)
     assert len(repo.snapshot_ids()) == 1
     assert repo.archive.list_blobs() == {}
+    with pytest.raises(PermissionError):
+        store.sync_cold()
+    assert len(repo.snapshot_ids()) == 1
 
-    store.blob_path(sha).chmod(0o600)
+    path.chmod(0o600)
     assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 15)
     opened = store.open_artifact_by_alias("test:7")
     assert opened is not None
     with opened[1] as handle:
         assert handle.read() == b"unreadable once"
+
+
+def test_a_damaged_local_file_is_not_archived(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    _put_bytes(store, "test:1", b"good payload")
+    bad = _put_bytes(store, "test:2", b"full payload")
+    store.blob_path(bad).write_bytes(b"Xull payload")
+    with pytest.raises(StoreError, match=f"local blob integrity mismatch for {bad}"):
+        store.sync_cold(max_cache_bytes=0)
+    assert repo.snapshot_ids() == []
+    assert len(list(store.blobs_dir.glob("*/*"))) == 2
+    # Only one step holds the store lock, and it ends with the failed sync.
+    store.blob_path(bad).write_bytes(b"full payload")
+    assert store.sync_cold() == SyncResult(2, 0, 0, 0)
+
+
+@pytest.mark.parametrize("where", ["", "blobs/repo", "..", "../link", "tmp/.sync"])
+def test_a_repository_inside_the_store_is_refused(
+    tmp_path: Path, repo: _Repo, where: str
+) -> None:
+    data_dir = tmp_path / "store" / "data"
+    LocalStore(data_dir)
+    (tmp_path / "store" / "link").symlink_to(data_dir / "tmp")
+    shutil.copytree(repo.path, data_dir / where, dirs_exist_ok=True)
+    for prefix in ("", "local:"):
+        archive = ResticArchive(f"{prefix}{data_dir / where}", repo.password_file)
+        store = LocalStore(data_dir, cold_archive=archive)
+        with pytest.raises(StoreError, match="share a directory"):
+            store.sync_cold(max_cache_bytes=0)
+    assert (data_dir / where / "config").is_file()
+
+
+def test_only_one_sync_works_at_a_time_and_none_removes_snapshots(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    log = tmp_path / "commands"
+    restic = tmp_path / "restic"
+    restic.write_text(
+        "#!/bin/sh\n"
+        f'echo "$$ $*" >> {log}\n'
+        'restic "$@"\n'
+        "code=$?\n"
+        f'echo "$$ end" >> {log}\n'
+        "exit $code\n",
+        encoding="utf-8",
+    )
+    restic.chmod(0o700)
+    archive = ResticArchive(str(repo.path), repo.password_file, restic_bin=str(restic))
+    data_dir = tmp_path / "data"
+    sha = _put_bytes(LocalStore(data_dir), "test:1", b"payload")
+    results: list[SyncResult] = []
+
+    def run() -> None:
+        store = LocalStore(data_dir, cold_archive=archive)
+        results.append(store.sync_cold(max_cache_bytes=0))
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60.0)
+    assert results == [SyncResult(1, 0, 1, 7), SyncResult(0, 1, 0, 0)]
+
+    store = LocalStore(data_dir, cold_archive=archive)
+    opened = store.open_artifact_by_alias("test:1")
+    assert opened is not None
+    opened[1].close()
+    assert store.blob_path(sha).exists()
+    lines = [line.split() for line in log.read_text().splitlines()]
+    starts, ends = lines[::2], lines[1::2]
+    assert [(line[0], "end") for line in starts] == [tuple(line) for line in ends]
+    commands = [
+        word
+        for line in starts
+        for word in line
+        if word in ("snapshots", "backup", "restore", "forget", "prune", "rewrite")
+    ]
+    assert commands == ["snapshots", "backup", "restore"] * 2
 
 
 def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:

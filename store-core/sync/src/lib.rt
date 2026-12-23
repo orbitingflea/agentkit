@@ -1,0 +1,280 @@
+//! Decides each step of a sync: what goes to the archive, and which local files may then go.
+//!
+//! The caller does what the phase names and reports what happened. The report gives the next phase.
+//!
+//! External assumptions (not checkable inside this module):
+//! 1. The caller does exactly what a phase names and reports truthfully.
+//! 2. The file system and the archive work normally and answer truthfully.
+//! 3. Nobody else deletes or changes what the archive holds.
+//! 4. The archive is on storage of its own, and a read-back with an empty cache really comes from it.
+//! 5. Different content has different SHA-256 hashes.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// Content that an artifact in the copied catalog has.
+#[derive(Drop)]
+pub struct Content {
+    pub sha256: String,
+    pub is_archived: bool,
+}
+
+#[derive(Clone, Drop)]
+pub struct File {
+    pub sha256: String,
+    pub size: u64,
+    pub modified: u64,
+    pub is_archived: bool,
+}
+
+#[derive(Drop)]
+pub enum Event {
+    Captured(Vec<Content>),
+    Linked,
+    /// The hash of each link, in the order of the request.
+    Hashed(Vec<String>),
+    BackedUp,
+    Surveyed(Vec<File>),
+    /// The hash of each file that the archive gave back, in the order of the request.
+    Restored(Vec<String>),
+    Deleted,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Failure {
+    Overlap,
+    /// The local file with this name has another hash.
+    LocalDamage(String),
+    /// The archive gave back a file with another hash.
+    ArchiveDamage(String),
+    TooLarge,
+    OutOfOrder,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Phase {
+    /// Take the store lock, copy the catalog, and report the content that it names.
+    Capture,
+    /// Link these local files, then release the store lock.
+    Link(Vec<String>),
+    /// Hash these links.
+    Hash(Vec<String>),
+    /// Add the links and the copied catalog to the archive.
+    BackUp,
+    /// Report the local files. They may keep this many bytes.
+    Survey(u64),
+    /// Read these files back from the archive and hash them.
+    ReadBack(Vec<String>),
+    /// Delete these local files.
+    Delete(Vec<String>),
+    Finish,
+    Fail(Failure),
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Counts {
+    pub uploaded: usize,
+    pub skipped: usize,
+    pub evicted: usize,
+    pub evicted_bytes: u64,
+}
+
+#[derive(Drop)]
+pub struct Sync {
+    pub limit: Option<u64>,
+    pub counts: Counts,
+    pub phase: Phase,
+}
+
+fn is_inside(inner: &Vec<String>, outer: &Vec<String>) -> bool
+    ensures { (result ≡ true) ↔ specs.Inside inner.now outer.now }
+{
+    let mut parts = inner.iter();
+    for name in outer {
+        match parts.next() {
+            Some(part) => if part != name { return false; },
+            None => return false,
+        }
+    }
+    true
+}
+
+fn overlaps(repository: &Vec<String>, folders: &Vec<Vec<String>>) -> bool
+    ensures { (result ≡ true) ↔ specs.Overlaps repository.now folders.now }
+{
+    for folder in folders {
+        if is_inside(repository, folder) || is_inside(folder, repository) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Starts a sync that may leave `limit` bytes of local files. `repository` is the path of a local repository, and
+/// `folders` are those of the store.
+pub fn begin(limit: Option<u64>, repository: &Option<Vec<String>>, folders: &Vec<Vec<String>>) -> Sync
+    ensures { specs.Begins limit repository.now folders.now result }
+{
+    let is_refused = match repository {
+        Some(path) => overlaps(path, folders),
+        None => false,
+    };
+    let counts = Counts { uploaded: 0, skipped: 0, evicted: 0, evicted_bytes: 0 };
+    Sync { limit, counts, phase: if is_refused { Phase::Fail(Failure::Overlap) } else { Phase::Capture } }
+}
+
+fn missing(contents: &Vec<Content>) -> Vec<String>
+    ensures { specs.Missing contents.now result }
+    ensures fewer { length result ≤ length contents.now }
+{
+    let mut names = Vec::new();
+    for content in contents {
+        if !content.is_archived {
+            names.push(content.sha256.clone());
+        }
+    }
+    names
+}
+
+fn damaged(names: &Vec<String>, found: &Vec<String>) -> Option<String>
+    ensures none { result ≡ None → specs.Same names.now found.now }
+    ensures some { (name : specs.Text) → result ≡ Some name → specs.In name names.now × ¬ specs.Same names.now found.now }
+{
+    let mut hashes = found.iter();
+    for name in names {
+        match hashes.next() {
+            Some(hash) => if hash != name { return Some(name.clone()); },
+            None => return Some(name.clone()),
+        }
+    }
+    None
+}
+
+fn total(files: &Vec<File>) -> Option<u64>
+    ensures some { (sum : ℕ) → result ≡ Some sum → sum ≡ specs.size files.now }
+    ensures none { result ≡ None → 2 ^ 64 ≤ specs.size files.now }
+{
+    let mut sum = 0u64;
+    for file in files {
+        match sum.checked_add(file.size) {
+            Some(next) => sum = next,
+            None => return None,
+        }
+    }
+    Some(sum)
+}
+
+/// Takes archived files in order until `excess` bytes are gone.
+fn pick(files: &Vec<File>, excess: u64) -> Vec<File>
+    ensures { specs.Picks excess files.now result }
+{
+    let mut left = excess;
+    let mut picked = Vec::new();
+    for file in files {
+        if left == 0 {
+            break;
+        }
+        if file.is_archived {
+            left = left.saturating_sub(file.size);
+            picked.push(file.clone());
+        }
+    }
+    picked
+}
+
+fn sort_oldest_first(files: &mut Vec<File>)
+    ensures order { specs.OldestFirst files.new }
+    ensures same { specs.Reorders files.old files.new }
+{
+    files.sort_by_key(|file| file.modified);
+}
+
+fn names_of(files: &Vec<File>) -> Vec<String>
+    ensures { result ≡ specs.names files.now }
+{
+    let mut names = Vec::new();
+    for file in files {
+        names.push(file.sha256.clone());
+    }
+    names
+}
+
+/// Chooses the files to delete. `None` means that the sizes have no sum.
+fn choose(mut files: Vec<File>, limit: u64) -> Option<Vec<File>>
+    ensures some { (picked : List types.File) → result ≡ Some picked → specs.Chosen limit files picked }
+    ensures none { result ≡ None → 2 ^ 64 ≤ specs.size files }
+{
+    let sum = match total(&files) {
+        Some(sum) => sum,
+        None => return None,
+    };
+    if sum <= limit {
+        return Some(Vec::new());
+    }
+    let goal = limit - limit.div_ceil(8);
+    sort_oldest_first(&mut files);
+    Some(pick(&files, sum - goal))
+}
+
+fn captured(limit: Option<u64>, contents: &Vec<Content>) -> Sync
+    ensures { specs.AfterCapture limit contents.now result }
+{
+    let names = missing(contents);
+    let uploaded = names.len();
+    let counts = Counts { uploaded, skipped: contents.len() - uploaded, evicted: 0, evicted_bytes: 0 };
+    Sync { limit, counts, phase: Phase::Link(names) }
+}
+
+/// Chooses what to delete, and says to read all of it back first.
+fn surveyed(limit: Option<u64>, counts: Counts, files: Vec<File>, may_keep: u64) -> Sync
+    ensures { specs.AfterSurvey limit counts files may_keep result }
+{
+    let picked = match choose(files, may_keep) {
+        Some(picked) => picked,
+        None => return Sync { limit, counts, phase: Phase::Fail(Failure::TooLarge) },
+    };
+    if picked.is_empty() {
+        return Sync { limit, counts, phase: Phase::Finish };
+    }
+    let evicted_bytes = match total(&picked) {
+        Some(sum) => sum,
+        None => return Sync { limit, counts, phase: Phase::Fail(Failure::TooLarge) },
+    };
+    let counts = Counts { uploaded: counts.uploaded, skipped: counts.skipped, evicted: picked.len(), evicted_bytes };
+    Sync { limit, counts, phase: Phase::ReadBack(names_of(&picked)) }
+}
+
+fn follow(limit: Option<u64>, phase: Phase, event: Event) -> Phase
+    ensures { specs.Follows limit phase event result }
+{
+    match (phase, event) {
+        (Phase::Link(names), Event::Linked) => Phase::Hash(names),
+        (Phase::Hash(names), Event::Hashed(found)) => match damaged(&names, &found) {
+            None => Phase::BackUp,
+            Some(name) => Phase::Fail(Failure::LocalDamage(name)),
+        },
+        (Phase::BackUp, Event::BackedUp) => match limit {
+            None => Phase::Finish,
+            Some(may_keep) => Phase::Survey(may_keep),
+        },
+        (Phase::ReadBack(names), Event::Restored(found)) => match damaged(&names, &found) {
+            None => Phase::Delete(names),
+            Some(name) => Phase::Fail(Failure::ArchiveDamage(name)),
+        },
+        (Phase::Delete(_), Event::Deleted) => Phase::Finish,
+        _ => Phase::Fail(Failure::OutOfOrder),
+    }
+}
+
+/// Gives the next phase after `event`. An event that doesn't answer the phase ends the sync.
+pub fn step(sync: Sync, event: Event) -> Sync
+    ensures next { specs.Next sync event result }
+    ensures ends { specs.steps_left result.phase ≤ specs.steps_left sync.phase - 1 }
+{
+    let Sync { limit, counts, phase } = sync;
+    match (phase, event) {
+        (Phase::Capture, Event::Captured(contents)) => captured(limit, &contents),
+        (Phase::Survey(may_keep), Event::Surveyed(files)) => surveyed(limit, counts, files, may_keep),
+        (phase, event) => Sync { limit, counts, phase: follow(limit, phase, event) },
+    }
+}

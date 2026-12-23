@@ -7,10 +7,9 @@ import fcntl
 import hashlib
 import os
 import secrets
-import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Collection, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import BinaryIO
 
 from agentkit.store._archive import ResticArchive, blob_relpath
 from agentkit.store._core import ask
+from agentkit.store._sync import sha256_file, sync
 from agentkit.store._types import (
     AliasConflictError,
     Artifact,
@@ -62,17 +62,6 @@ FROM artifacts AS t
 
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _sha256_file(path: Path) -> str:
-    hasher = hashlib.sha256()
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(_CHUNK_SIZE)
-            if not chunk:
-                break
-            hasher.update(chunk)
-    return hasher.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,19 +251,13 @@ class LocalStore:
         """Resolve alias and open the matching blob handle, fetching from cold storage if needed."""
         return self._open_resolved(lambda: self.get_artifact_by_alias(alias))
 
-    def _restore_verified(
-        self, blobs: Collection[str], target: Path, *, cache_dir: Path | None = None
-    ) -> None:
-        assert self.cold_archive is not None
-        self.cold_archive.restore(blobs, target, cache_dir=cache_dir)
-        for sha256 in blobs:
-            if _sha256_file(target / blob_relpath(sha256)) != sha256:
-                raise StoreError(f"cold blob integrity mismatch for {sha256}")
-
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
+        assert self.cold_archive is not None
         with tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp:
-            self._restore_verified([sha256], Path(tmp))
+            self.cold_archive.restore([sha256], Path(tmp))
             restored = Path(tmp) / blob_relpath(sha256)
+            if sha256_file(restored) != sha256:
+                raise StoreError(f"cold blob integrity mismatch for {sha256}")
             restored.touch()
             dest = self.blob_path(sha256)
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -286,107 +269,20 @@ class LocalStore:
                 raise
             return handle
 
-    @contextlib.contextmanager
-    def _sync_workspace(self) -> Generator[Path]:
-        sync_dir = self.tmp_dir / ".sync"
-        shutil.rmtree(sync_dir, ignore_errors=True)
-        sync_dir.mkdir()
-        try:
-            yield sync_dir
-        finally:
-            shutil.rmtree(sync_dir, ignore_errors=True)
-
-    def _snapshot_for_sync(
-        self,
-        root: Path,
-        archived: Collection[str],
-    ) -> tuple[int, int]:
-        snap_path = root / "catalog.sqlite3"
-        with self._file_lock(".store.lock"):
-            with self._connect() as src:
-                dst = sqlite3.connect(snap_path)
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close()
-            referenced = self._read_snapshot_blobs(snap_path)
-            pending = referenced.difference(archived)
-            for sha256 in pending:
-                pinned = root / blob_relpath(sha256)
-                pinned.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.link(self.blob_path(sha256), pinned)
-                except FileNotFoundError as exc:
-                    raise StoreError(
-                        f"missing local blob for snapshot: {sha256}"
-                    ) from exc
-        return len(pending), len(referenced) - len(pending)
-
-    def _read_snapshot_blobs(self, snapshot_path: Path) -> set[str]:
-        conn = sqlite3.connect(snapshot_path)
-        try:
-            rows = conn.execute("SELECT DISTINCT sha256 FROM artifacts").fetchall()
-        finally:
-            conn.close()
-        return {row[0] for row in rows}
-
-    def _evict_hot_cache(
-        self,
-        max_cache_bytes: int | None,
-        workspace: Path,
-    ) -> tuple[int, int]:
-        assert self.cold_archive is not None
-        if max_cache_bytes is None:
-            return 0, 0
-        total_bytes = 0
-        blobs: list[tuple[int, str, int]] = []
-        for path in self.blobs_dir.glob("*/*"):
-            try:
-                stat = path.stat()
-            except FileNotFoundError:
-                continue
-            total_bytes += stat.st_size
-            blobs.append((stat.st_mtime_ns, path.name, stat.st_size))
-        if total_bytes <= max_cache_bytes:
-            return 0, 0
-        archived = self.cold_archive.list_blobs()
-        excess = total_bytes - max_cache_bytes * 7 // 8
-        batch: dict[str, int] = {}
-        for _mtime_ns, sha256, size in sorted(blobs):
-            if excess <= 0:
-                break
-            if sha256 in archived:
-                batch[sha256] = size
-                excess -= size
-        self._restore_verified(
-            batch, workspace / "readback", cache_dir=workspace / "restic-cache"
-        )
-        for sha256 in batch:
-            self.blob_path(sha256).unlink(missing_ok=True)
-        return len(batch), sum(batch.values())
-
     def sync_cold(self, *, max_cache_bytes: int | None = None) -> SyncResult:
         """Archive new blobs with the catalog, then evict blobs verified by read-back."""
         if self.cold_archive is None:
             raise StoreError("cold archive is not configured")
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
-        with self._file_lock(".sync.lock"), self._sync_workspace() as sync_dir:
-            root = sync_dir / "snapshot"
-            root.mkdir()
-            uploaded, skipped = self._snapshot_for_sync(
-                root, self.cold_archive.list_blobs()
+        with self._file_lock(".sync.lock"):
+            return sync(
+                self.data_dir,
+                self.cold_archive,
+                self.tmp_dir / ".sync",
+                lambda: self._file_lock(".store.lock"),
+                max_cache_bytes,
             )
-            self.cold_archive.backup(root)
-            evicted_blobs, evicted_bytes = self._evict_hot_cache(
-                max_cache_bytes, sync_dir
-            )
-        return SyncResult(
-            uploaded_blobs=uploaded,
-            skipped_blobs=skipped,
-            evicted_blobs=evicted_blobs,
-            evicted_bytes=evicted_bytes,
-        )
 
     @contextlib.contextmanager
     def stage_upload(

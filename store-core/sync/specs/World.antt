@@ -1,0 +1,131 @@
+-- The catalog, the local files and the archive, and what each move does to them.
+from RattleGenerated.Prelude use List, None, Option, Some, [], false, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.catalog.specs.World use Row, Step, World
+from Rattle.catalog.types use Request
+from Rattle.sync.specs.Base use Begins, In, Next, Path, Text
+from Rattle.sync.types use
+    BackUp, BackedUp, Capture, Captured, Content, Delete, Deleted, Event, Fail, File, Finish, Hash, Hashed, Link, Linked,
+    Phase, ReadBack, Restored, Survey, Surveyed, Sync
+
+-- Files by name. Each name is a hash, and the value is the hash of what the file really holds.
+abbrev pub Files : Type 0
+Files = Text → Option Text
+
+abbrev pub Good : Files → Text → Type 0
+Good files name = files name ≡ Some name
+
+abbrev pub Exists : Files → Text → Type 0
+Exists files name = (hash : Text) × (files name ≡ Some hash)
+
+pub record Hot : Type 0 where
+  pub rows : Text → Option Row
+  pub leads : Text → Option Text
+  pub files : Files
+
+-- `copied` is the content that the copied catalog names.
+pub record Cold : Type 0 where
+  pub copied : List Content
+  pub links : Files
+  pub archive : Files
+
+abbrev pub Kept : Hot → Cold → Text → Type 0
+Kept hot cold name = Good hot.files name ⊎ Good cold.archive name
+
+abbrev pub local : Hot → World
+local hot = record { rows = hot.rows; leads = hot.leads; HasFile = Good hot.files }
+
+abbrev pub whole : Hot → Cold → World
+whole hot cold = record { rows = hot.rows; leads = hot.leads; HasFile = Kept hot cold }
+
+-- What the caller may change in a phase, also if it stops before the end. `Faulty` holds if a backup can store wrong bytes.
+abbrev pub Changes : Type 0 → Phase → Files → Cold → Files → Cold → Type 0
+Changes _ Capture files cold files' cold' = (files' ≡ files) × (cold'.archive ≡ cold.archive)
+Changes _ (Link names) files cold files' cold' =
+  (files' ≡ files)
+    × (cold'.archive ≡ cold.archive)
+    × (cold'.copied ≡ cold.copied)
+    × ((name hash : Text) → cold'.links name ≡ Some hash → In name names × (files name ≡ Some hash))
+Changes Faulty BackUp files cold files' cold' =
+  (files' ≡ files)
+    × (cold'.copied ≡ cold.copied)
+    × (cold'.links ≡ cold.links)
+    × ((name : Text)
+      → (cold'.archive name ≡ cold.archive name)
+        ⊎ ((hash stored : Text)
+          × (cold.links name ≡ Some hash)
+          × (cold'.archive name ≡ Some stored)
+          × ((stored ≡ hash) ⊎ Faulty)))
+Changes _ (Delete names) files cold files' cold' =
+  (cold' ≡ cold) × ((name : Text) → (files' name ≡ files name) ⊎ In name names)
+Changes _ _ files cold files' cold' = (files' ≡ files) × (cold' ≡ cold)
+
+abbrev pub Found : Files → List Text → List Text → Type 0
+Found _ [] [] = ⊤
+Found files (name ∷ names) (hash ∷ hashes) = (files name ≡ Some hash) × Found files names hashes
+Found _ _ _ = ⊥
+
+-- A true report at the end of a phase.
+abbrev pub Reports : Phase → Hot → Cold → Event → Type 0
+Reports Capture hot cold event =
+  (event ≡ Captured cold.copied)
+    × ((id : Text) (row : Row) → hot.rows id ≡ Some row → (content : Content) × In content cold.copied × (content.sha256 ≡ row.sha256))
+    × ((content : Content)
+      → In content cold.copied
+      → (id : Text) × (row : Row) × (hot.rows id ≡ Some row) × (row.sha256 ≡ content.sha256))
+    × ((content : Content) → In content cold.copied → content.is_archived ≡ true → Exists cold.archive content.sha256)
+    × ((content : Content) → In content cold.copied → content.is_archived ≡ false → cold.archive content.sha256 ≡ None)
+Reports (Link names) _ cold event = (event ≡ Linked) × ((name : Text) → In name names → Exists cold.links name)
+Reports (Hash names) _ cold event = (hashes : List Text) × (event ≡ Hashed hashes) × Found cold.links names hashes
+Reports BackUp _ cold event = (event ≡ BackedUp) × ((name : Text) → Exists cold.links name → Exists cold.archive name)
+Reports (Survey _) _ cold event =
+  (files : List File)
+    × (event ≡ Surveyed files)
+    × ((file : File) → In file files → file.is_archived ≡ true → Exists cold.archive file.sha256)
+Reports (ReadBack names) _ cold event = (hashes : List Text) × (event ≡ Restored hashes) × Found cold.archive names hashes
+Reports (Delete _) _ _ event = event ≡ Deleted
+Reports Finish _ _ _ = ⊥
+Reports (Fail _) _ _ _ = ⊥
+
+-- `Decay` holds if a local file can change by itself.
+pub data Move (Decay Faulty : Type 0) : Hot → Cold → Sync → Hot → Cold → Sync → Type 1 where
+  -- The store lock keeps writes away from the phase `Link`.
+  write : {hot hot' : Hot} {cold : Cold} {sync : Sync} (request : Request)
+    → ((names : List Text) → sync.phase ≢ Link names)
+    → Step request (local hot) (local hot')
+    → Move Decay Faulty hot cold sync hot' cold sync
+  -- A read can put a checked copy from the archive back.
+  restore : {hot hot' : Hot} {cold : Cold} {sync : Sync}
+    → (hot'.rows ≡ hot.rows)
+    → (hot'.leads ≡ hot.leads)
+    → ((name : Text) → (hot'.files name ≡ hot.files name) ⊎ Good hot'.files name)
+    → Move Decay Faulty hot cold sync hot' cold sync
+  -- A link is the same file as the local one, so both change. No file changes between its hash check and the end of the backup.
+  decay : {hot hot' : Hot} {cold : Cold} {sync : Sync} (links : Files)
+    → Decay
+    → (sync.phase ≢ BackUp)
+    → ((name : Text) → Exists links name → Exists cold.links name)
+    → (hot'.rows ≡ hot.rows)
+    → (hot'.leads ≡ hot.leads)
+    → Move Decay Faulty hot cold sync hot' (record { copied = cold.copied; links = links; archive = cold.archive }) sync
+  -- A new sync can begin at any time, also after one that stopped in the middle of a phase.
+  begin : {hot hot' : Hot} {cold cold' : Cold} {sync sync' : Sync}
+    (limit : Option ℕ) (repository : Option Path) (folders : List Path)
+    → (hot'.rows ≡ hot.rows)
+    → (hot'.leads ≡ hot.leads)
+    → Changes Faulty sync.phase hot.files cold hot'.files cold'
+    → Begins limit repository folders sync'
+    → Move Decay Faulty hot cold sync hot' cold' sync'
+  advance : {hot hot' : Hot} {cold cold' : Cold} {sync sync' : Sync} (event : Event)
+    → (hot'.rows ≡ hot.rows)
+    → (hot'.leads ≡ hot.leads)
+    → Changes Faulty sync.phase hot.files cold hot'.files cold'
+    → Reports sync.phase hot' cold' event
+    → Next sync event sync'
+    → Move Decay Faulty hot cold sync hot' cold' sync'
+
+pub data Run (Decay Faulty : Type 0) (hot : Hot) (cold : Cold) (sync : Sync) : Hot → Cold → Sync → Type 1 where
+  start : Run Decay Faulty hot cold sync hot cold sync
+  next : {hot' hot'' : Hot} {cold' cold'' : Cold} {sync' sync'' : Sync}
+    → Run Decay Faulty hot cold sync hot' cold' sync'
+    → Move Decay Faulty hot' cold' sync' hot'' cold'' sync''
+    → Run Decay Faulty hot cold sync hot'' cold'' sync''

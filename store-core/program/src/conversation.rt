@@ -1,0 +1,203 @@
+//! Text form of a sync. See `store-core/README.md` for the lines.
+
+use sync::{Content, Event, Failure, File, Phase, Sync, begin};
+
+use crate::question::flag;
+
+fn number(text: &str) -> Result<u64, String> {
+    text.parse::<u64>().map_err(|_| format!("not a number: {text}"))
+}
+
+fn parts(path: &str) -> Vec<String> {
+    path.split('/').filter(|part| !part.is_empty()).map(|part| part.to_string()).collect()
+}
+
+/// A repository is a local path, unless its text starts with the name of another kind of storage.
+fn is_local(repository: &str) -> bool {
+    match repository.split_once(':') {
+        None => true,
+        Some((kind, _)) => kind == "local" || kind.contains('/'),
+    }
+}
+
+fn hashes(fields: &[&str]) -> Vec<String> {
+    fields.iter().map(|sha256| sha256.to_string()).collect()
+}
+
+/// Starts a sync from the first line of a conversation.
+pub fn start(line: &str) -> Result<Sync, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    match fields.as_slice() {
+        ["sync", limit, repository, path, folders @ ..] => {
+            let limit = if limit.is_empty() { None } else { Some(number(limit)?) };
+            let path = if is_local(repository) { Some(parts(path)) } else { None };
+            let folders = folders.iter().map(|folder| parts(folder)).collect();
+            Ok(begin(limit, &path, &folders))
+        }
+        _ => Err("unknown start".to_string()),
+    }
+}
+
+/// Reads what the caller found or did.
+pub fn event(line: &str) -> Result<Event, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    match fields.as_slice() {
+        ["captured", rest @ ..] => {
+            let mut contents = Vec::new();
+            let mut rest = rest.iter();
+            while let Some(sha256) = rest.next() {
+                let is_archived = flag(rest.next().ok_or("incomplete content")?)?;
+                contents.push(Content { sha256: sha256.to_string(), is_archived });
+            }
+            Ok(Event::Captured(contents))
+        }
+        ["linked"] => Ok(Event::Linked),
+        ["hashed", found @ ..] => Ok(Event::Hashed(hashes(found))),
+        ["backed_up"] => Ok(Event::BackedUp),
+        ["surveyed", rest @ ..] => {
+            let mut files = Vec::new();
+            let mut rest = rest.iter();
+            while let Some(sha256) = rest.next() {
+                let size = number(rest.next().ok_or("incomplete file")?)?;
+                let modified = number(rest.next().ok_or("incomplete file")?)?;
+                let is_archived = flag(rest.next().ok_or("incomplete file")?)?;
+                files.push(File { sha256: sha256.to_string(), size, modified, is_archived });
+            }
+            Ok(Event::Surveyed(files))
+        }
+        ["restored", found @ ..] => Ok(Event::Restored(hashes(found))),
+        ["deleted"] => Ok(Event::Deleted),
+        _ => Err("unknown report".to_string()),
+    }
+}
+
+fn with_names(verb: &str, names: &[String]) -> String {
+    let mut line = verb.to_string();
+    for name in names {
+        line.push('\t');
+        line.push_str(name);
+    }
+    line
+}
+
+/// Tells the caller what to do now.
+pub fn directive(sync: &Sync) -> String {
+    match &sync.phase {
+        Phase::Capture => "capture".to_string(),
+        Phase::Link(names) => with_names("link", names),
+        Phase::Hash(names) => with_names("hash", names),
+        Phase::BackUp => "back_up".to_string(),
+        Phase::Survey(_) => "survey".to_string(),
+        Phase::ReadBack(names) => with_names("read_back", names),
+        Phase::Delete(names) => with_names("delete", names),
+        Phase::Finish => {
+            let counts = &sync.counts;
+            format!("finish\t{}\t{}\t{}\t{}", counts.uploaded, counts.skipped, counts.evicted, counts.evicted_bytes)
+        }
+        Phase::Fail(Failure::Overlap) => "fail\toverlap".to_string(),
+        Phase::Fail(Failure::LocalDamage(name)) => format!("fail\tlocal_damage\t{name}"),
+        Phase::Fail(Failure::ArchiveDamage(name)) => format!("fail\tarchive_damage\t{name}"),
+        Phase::Fail(Failure::TooLarge) => "fail\ttoo_large".to_string(),
+        Phase::Fail(Failure::OutOfOrder) => "fail\tout_of_order".to_string(),
+    }
+}
+
+/// Holds if the caller has nothing more to do.
+pub fn is_over(sync: &Sync) -> bool {
+    matches!(sync.phase, Phase::Finish | Phase::Fail(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use sync::step;
+
+    use super::{directive, event, is_over, start};
+
+    /// Runs a sync with these reports and checks what it says after each one.
+    fn check(limit: &str, first: &str, turns: &[(&str, &str)]) {
+        let mut sync = start(&format!("sync\t{limit}\trclone:drive:store\t/x/rclone:drive:store\t/data\t/data/blobs")).unwrap();
+        assert_eq!(directive(&sync), first);
+        for (report, expected) in turns {
+            assert!(!is_over(&sync));
+            sync = step(sync, event(report).unwrap());
+            assert_eq!(directive(&sync), *expected);
+        }
+        assert!(is_over(&sync));
+    }
+
+    #[test]
+    fn a_sync_without_a_limit_archives_only_new_content() {
+        check("", "capture", &[
+            ("captured\ta\t0\tb\t1\tc\t0", "link\ta\tc"),
+            ("linked", "hash\ta\tc"),
+            ("hashed\ta\tc", "back_up"),
+            ("backed_up", "finish\t2\t1\t0\t0"),
+        ]);
+    }
+
+    #[test]
+    fn a_sync_deletes_the_oldest_archived_files_after_a_read_back() {
+        check("16", "capture", &[
+            ("captured", "link"),
+            ("linked", "hash"),
+            ("hashed", "back_up"),
+            ("backed_up", "survey"),
+            ("surveyed\ta\t6\t3\t1\tb\t6\t1\t1\tc\t6\t0\t0", "read_back\tb"),
+            ("restored\tb", "delete\tb"),
+            ("deleted", "finish\t0\t0\t1\t6"),
+        ]);
+    }
+
+    #[test]
+    fn enough_space_ends_the_sync() {
+        check("18", "capture", &[
+            ("captured", "link"),
+            ("linked", "hash"),
+            ("hashed", "back_up"),
+            ("backed_up", "survey"),
+            ("surveyed\ta\t6\t3\t1\tb\t12\t1\t1", "finish\t0\t0\t0\t0"),
+        ]);
+    }
+
+    #[test]
+    fn damage_stops_the_sync() {
+        check("", "capture", &[
+            ("captured\ta\t0", "link\ta"),
+            ("linked", "hash\ta"),
+            ("hashed\tx", "fail\tlocal_damage\ta"),
+        ]);
+        check("0", "capture", &[
+            ("captured", "link"),
+            ("linked", "hash"),
+            ("hashed", "back_up"),
+            ("backed_up", "survey"),
+            ("surveyed\ta\t6\t3\t1\tb\t6\t1\t1", "read_back\tb\ta"),
+            ("restored\tb\tx", "fail\tarchive_damage\ta"),
+        ]);
+    }
+
+    #[test]
+    fn a_report_that_does_not_fit_stops_the_sync() {
+        check("", "capture", &[("deleted", "fail\tout_of_order")]);
+        for text in ["", "gone", "captured\ta", "captured\ta\t2", "surveyed\ta\t1\t1", "surveyed\ta\t-1\t1\t1"] {
+            assert!(event(text).is_err());
+        }
+        for text in ["", "sync", "sync\t-1\ta\t/a\t/data"] {
+            assert!(start(text).is_err());
+        }
+    }
+
+    #[test]
+    fn the_repository_must_be_away_from_the_store() {
+        let first = |repository: &str, path: &str| {
+            directive(&start(&format!("sync\t\t{repository}\t{path}\t/srv/data\t/disk/blobs")).unwrap())
+        };
+        for path in ["/srv/data", "/srv/data/repo", "/srv", "/", "/disk/blobs/x"] {
+            assert_eq!(first("/some/link", path), "fail\toverlap");
+            assert_eq!(first("local:/some/link", path), "fail\toverlap");
+            assert_eq!(first("./a:b", path), "fail\toverlap");
+        }
+        assert_eq!(first("/srv/data2", "/srv/data2"), "capture");
+        assert_eq!(first("rclone:drive:store", "/srv/data/rclone:drive:store"), "capture");
+    }
+}

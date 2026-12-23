@@ -1,0 +1,137 @@
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], false, length, true, ℕ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.catalog.specs use In, Text
+from Rattle.sync.types use
+    ArchiveDamage, BackUp, BackedUp, Capture, Captured, Content, Counts, Delete, Deleted, Event, Fail, Failure, File, Finish,
+    Hash, Hashed, Link, Linked, LocalDamage, OutOfOrder, Overlap, Phase, ReadBack, Restored, Survey, Surveyed, Sync, TooLarge
+pub from Rattle.catalog.specs use In, Text
+from std.List use Permᴰ
+
+abbrev pub Path : Type 0
+Path = List Text
+
+abbrev pub Inside : Path → Path → Type 0
+Inside inner outer = (rest : Path) × (inner ≡ outer ++ rest)
+
+abbrev pub Overlaps : Path → List Path → Type 0
+Overlaps repository folders =
+  (folder : Path) × In folder folders × (Inside repository folder ⊎ Inside folder repository)
+
+-- Only a repository that overlaps no folder of the store lets a sync begin.
+abbrev pub Begins : Option ℕ → Option Path → List Path → Sync → Type 0
+Begins limit repository folders sync =
+  (sync.limit ≡ limit)
+    × (((path : Path) × (repository ≡ Some path) × Overlaps path folders × (sync.phase ≡ Fail Overlap))
+      ⊎ (((path : Path) → repository ≡ Some path → ¬ Overlaps path folders) × (sync.phase ≡ Capture)))
+
+-- The names of the content that the archive doesn't have.
+abbrev pub Missing : List Content → List Text → Type 0
+Missing contents names =
+  ((name : Text) → In name names → (content : Content) × In content contents × (content.sha256 ≡ name) × (content.is_archived ≡ false))
+    × ((content : Content) → In content contents → content.is_archived ≡ false → In content.sha256 names)
+
+-- Every requested name was found, with its own hash.
+abbrev pub Same : List Text → List Text → Type 0
+Same [] _ = ⊤
+Same (_ ∷ _) [] = ⊥
+Same (name ∷ names) (hash ∷ found) = (hash ≡ name) × Same names found
+
+abbrev pub size : List File → ℕ
+size [] = 0
+size (file ∷ files) = file.size + size files
+
+abbrev pub names : List File → List Text
+names [] = []
+names (file ∷ files) = file.sha256 ∷ names files
+
+-- The same files in another order.
+abbrev pub Reorders : List File → List File → Type 0
+Reorders = Permᴰ
+
+abbrev pub OldestFirst : List File → Type 0
+OldestFirst [] = ⊤
+OldestFirst (file ∷ files) = ((later : File) → In later files → file.modified ≤ later.modified) × OldestFirst files
+
+-- `Picks excess files picked` goes through `files` in order and takes each archived one until `excess` bytes are gone.
+pub data Picks : ℕ → List File → List File → Type 0 where
+  end : {excess : ℕ} → Picks excess [] []
+  enough : {files : List File} → Picks 0 files []
+  take : {excess : ℕ} {file : File} {files picked : List File}
+    → 0 < excess
+    → file.is_archived ≡ true
+    → Picks (excess - file.size) files picked
+    → Picks excess (file ∷ files) (file ∷ picked)
+  skip : {excess : ℕ} {file : File} {files picked : List File}
+    → file.is_archived ≡ false
+    → Picks excess files picked
+    → Picks excess (file ∷ files) picked
+
+-- Files over the limit go oldest first, until seven eighths of the limit remain.
+abbrev pub Chosen : ℕ → List File → List File → Type 0
+Chosen limit files picked =
+  ((size files ≤ limit) × (picked ≡ []))
+    ⊎ ((sorted : List File)
+      × (limit < size files)
+      × Reorders files sorted
+      × OldestFirst sorted
+      × Picks (size files - limit * 7 / 8) sorted picked)
+
+abbrev pub AfterCapture : Option ℕ → List Content → Sync → Type 0
+AfterCapture limit contents after =
+  (names : List Text)
+    × Missing contents names
+    × (after.limit ≡ limit)
+    × (after.phase ≡ Link names)
+    × (after.counts.uploaded ≡ length names)
+    × (after.counts.uploaded + after.counts.skipped ≡ length contents)
+    × (after.counts.evicted ≡ 0)
+    × (after.counts.evicted_bytes ≡ 0)
+
+abbrev pub AfterSurvey : Option ℕ → Counts → List File → ℕ → Sync → Type 0
+AfterSurvey limit counts files may_keep after =
+  (after.limit ≡ limit)
+    × (((2 ^ 64 ≤ size files) × (after.phase ≡ Fail TooLarge) × (after.counts ≡ counts))
+      ⊎ (Chosen may_keep files [] × (after.phase ≡ Finish) × (after.counts ≡ counts))
+      ⊎ ((picked : List File)
+        × Chosen may_keep files picked
+        × (after.phase ≡ ReadBack (names picked))
+        × (after.counts.uploaded ≡ counts.uploaded)
+        × (after.counts.skipped ≡ counts.skipped)
+        × (after.counts.evicted ≡ length picked)
+        × (after.counts.evicted_bytes ≡ size picked)))
+
+-- Only a full match lets the sync go on.
+abbrev pub Checked : (Text → Failure) → List Text → List Text → Phase → Phase → Type 0
+Checked damage names found next after =
+  (Same names found × (after ≡ next))
+    ⊎ ((name : Text) × In name names × ¬ Same names found × (after ≡ Fail (damage name)))
+
+abbrev pub Follows : Option ℕ → Phase → Event → Phase → Type 0
+Follows _ (Link names) Linked after = after ≡ Hash names
+Follows _ (Hash names) (Hashed found) after = Checked LocalDamage names found BackUp after
+Follows None BackUp BackedUp after = after ≡ Finish
+Follows (Some may_keep) BackUp BackedUp after = after ≡ Survey may_keep
+Follows _ (ReadBack names) (Restored found) after = Checked ArchiveDamage names found (Delete names) after
+Follows _ (Delete _) Deleted after = after ≡ Finish
+Follows _ _ _ after = after ≡ Fail OutOfOrder
+
+abbrev pub NextFrom : Option ℕ → Counts → Phase → Event → Sync → Type 0
+NextFrom limit _ Capture (Captured contents) after = AfterCapture limit contents after
+NextFrom limit counts (Survey may_keep) (Surveyed files) after = AfterSurvey limit counts files may_keep after
+NextFrom limit counts phase event after =
+  (after.limit ≡ limit) × (after.counts ≡ counts) × Follows limit phase event after.phase
+
+abbrev pub Next : Sync → Event → Sync → Type 0
+Next sync event after = NextFrom sync.limit sync.counts sync.phase event after
+
+-- The number of reports before a sync ends, at most.
+abbrev pub steps_left : Phase → ℕ
+steps_left Capture = 7
+steps_left (Link _) = 6
+steps_left (Hash _) = 5
+steps_left BackUp = 4
+steps_left (Survey _) = 3
+steps_left (ReadBack _) = 2
+steps_left (Delete _) = 1
+steps_left Finish = 0
+steps_left (Fail _) = 0

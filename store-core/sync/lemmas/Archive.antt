@@ -1,0 +1,327 @@
+-- What a sync has reached in each phase, and what never happens to the archive.
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, inl, inr, refl, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.sync.specs.Base use Begins, In, NextFrom, Path, Same, Text
+from Rattle.sync.specs.World use
+    Changes, Cold, Exists, Files, Found, Good, Hot, Move, Reports, Run, advance, begin, decay, local, next, restore,
+    start, write
+from Rattle.sync.types use
+    BackUp, BackedUp, Capture, Content, Counts, Delete, Event, Fail, Finish, Hash, Link, Phase, ReadBack, Survey,
+    Sync
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Covered : Files → List Content → List Text → Type 0
+Covered archive copied names =
+  (content : Content) → In content copied → Exists archive content.sha256 ⊎ In content.sha256 names
+
+abbrev pub Archived : Cold → Type 0
+Archived cold = (content : Content) → In content cold.copied → Exists cold.archive content.sha256
+
+abbrev pub New : Files → List Text → Type 0
+New archive names = (name : Text) → In name names → archive name ≡ None
+
+abbrev pub Only : Files → List Text → Type 0
+Only links names = (name : Text) → Exists links name → In name names
+
+-- What a sync has reached in each phase.
+abbrev pub Fits : Cold → Phase → Type 0
+Fits _ Capture = ⊤
+Fits cold (Link names) = Covered cold.archive cold.copied names × New cold.archive names
+Fits cold (Hash names) = Covered cold.archive cold.copied names × New cold.archive names × Only cold.links names
+Fits cold BackUp =
+  (names : List Text)
+    × Covered cold.archive cold.copied names
+    × New cold.archive names
+    × Only cold.links names
+    × ((name : Text) → In name names → Good cold.links name)
+Fits cold (Survey _) = Archived cold
+Fits cold (ReadBack _) = Archived cold
+Fits cold (Delete names) = Archived cold × ((name : Text) → In name names → Good cold.archive name)
+Fits cold Finish = Archived cold
+Fits _ (Fail _) = ⊤
+
+flag : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+flag true = inl refl
+flag false = inr refl
+
+matched
+  : (files : Files) (names hashes : List Text)
+    → Found files names hashes
+    → Same names hashes
+    → (name : Text)
+    → In name names
+    → Good files name
+matched _ [] _ _ _ _ inside = absurd inside
+matched _ (_ ∷ _) [] found _ _ _ = absurd found
+matched files (_ ∷ _) (_ ∷ _) (at, _) (same, _) name (inl is) = ap files is ∙ at ∙ ap Some (same ∙ sym is)
+matched files (_ ∷ names) (_ ∷ hashes) (_, found) (_, same) name (inr later) = matched files names hashes found same name later
+
+ended
+  : (limit : Option ℕ) (counts : Counts) (after : Sync) (cold : Cold)
+    → Archived cold
+    → NextFrom limit counts BackUp BackedUp after
+    → Fits cold after.phase
+ended None _ _ cold archived (_, _, phase) = subst (Fits cold) (sym phase) archived
+ended (Some _) _ _ cold archived (_, _, phase) = subst (Fits cold) (sym phase) archived
+
+fits-next
+  : {Faulty : Type 0} (limit : Option ℕ) (counts : Counts) (phase : Phase) (event : Event) (after : Sync)
+    (hot : Hot) (cold : Cold) (files files' : Files) (cold' : Cold)
+    → Fits cold phase
+    → Changes Faulty phase files cold files' cold'
+    → Reports phase hot cold' event
+    → NextFrom limit counts phase event after
+    → Fits cold' after.phase
+fits-next limit counts Capture event after hot cold files files' cold' _ _ (is, _, _, archived, absent) follows =
+  let (names, (known, all), _, phase, _, _, _, _) = subst (λ event. NextFrom limit counts Capture event after) is follows in
+  subst (Fits cold') (sym phase)
+    ( λ content inside. elim (flag content.is_archived) [
+        | inl there ↦ inl (archived content inside there)
+        | inr local ↦ inr (all content inside local)
+      ]
+    , λ name inside.
+        let (content, within, same, local) = known name inside in
+        subst (λ name. cold'.archive name ≡ None) same (absent content within local)
+    )
+fits-next limit counts (Link names) event after hot cold files files' cold' (covered, new) (_, archive, copied, links) (is, _) follows =
+  let (_, _, phase) = subst (λ event. NextFrom limit counts (Link names) event after) is follows in
+  subst (Fits cold') (sym phase)
+    ( subst (λ archive. Covered archive cold'.copied names) (sym archive)
+        (subst (λ copied. Covered cold.archive copied names) (sym copied) covered)
+    , subst (λ archive. New archive names) (sym archive) new
+    , λ name (hash, at). (links name hash at).0
+    )
+fits-next limit counts (Hash names) event after hot cold files files' cold' fits (_, same-cold) (hashes, is, found) follows =
+  let (_, _, checked) = subst (λ event. NextFrom limit counts (Hash names) event after) is follows in
+  let (covered, new, only) = subst (λ cold. Fits cold (Hash names)) (sym same-cold) fits in
+  elim checked [
+    | inl (same, phase) ↦ subst (Fits cold') (sym phase) (names, covered, new, only, matched cold'.links names hashes found same)
+    | inr (_, _, _, phase) ↦ subst (Fits cold') (sym phase) tt
+  ]
+fits-next limit counts BackUp event after hot cold files files' cold' (names, covered, _, _, good) (_, copied, links, adds) (is, done) follows =
+  let archived : Archived cold' = λ content inside.
+    let within : In content cold.copied = subst (In content) copied inside in
+    elim (covered content within) [
+      | inl (hash, at) ↦ elim (adds content.sha256) [
+        | inl same ↦ (hash, same ∙ at)
+        | inr (_, stored, _, now, _) ↦ (stored, now)
+      ]
+      | inr named ↦
+        done content.sha256 (content.sha256, ap (λ links. links content.sha256) links ∙ good content.sha256 named)
+    ] in
+  ended limit counts after cold' archived (subst (λ event. NextFrom limit counts BackUp event after) is follows)
+fits-next limit counts (Survey may_keep) event after hot cold files files' cold' fits (_, same) (found, is, _) follows =
+  let archived = subst Archived (sym same) fits in
+  elim (subst (λ event. NextFrom limit counts (Survey may_keep) event after) is follows).1 [
+    | inl (_, phase, _) ↦ subst (Fits cold') (sym phase) tt
+    | inr (inl (_, phase, _)) ↦ subst (Fits cold') (sym phase) archived
+    | inr (inr (_, _, phase, _, _, _, _)) ↦ subst (Fits cold') (sym phase) archived
+  ]
+fits-next limit counts (ReadBack names) event after hot cold files files' cold' fits (_, same-cold) (hashes, is, found) follows =
+  let (_, _, checked) = subst (λ event. NextFrom limit counts (ReadBack names) event after) is follows in
+  let archived = subst Archived (sym same-cold) fits in
+  elim checked [
+    | inl (same, phase) ↦ subst (Fits cold') (sym phase) (archived, matched cold'.archive names hashes found same)
+    | inr (_, _, _, phase) ↦ subst (Fits cold') (sym phase) tt
+  ]
+fits-next limit counts (Delete names) event after hot cold files files' cold' (archived, _) (same, _) is follows =
+  let (_, _, phase) = subst (λ event. NextFrom limit counts (Delete names) event after) is follows in
+  subst (Fits cold') (sym phase) (subst Archived (sym same) archived)
+fits-next _ _ Finish _ _ _ _ _ _ _ _ _ report _ = absurd report
+fits-next _ _ (Fail _) _ _ _ _ _ _ _ _ _ report _ = absurd report
+
+fits-begin
+  : (limit : Option ℕ) (repository : Option Path) (folders : List Path) (after : Sync) (cold : Cold)
+    → Begins limit repository folders after
+    → Fits cold after.phase
+fits-begin _ _ _ _ cold (_, inl (_, _, _, phase)) = subst (Fits cold) (sym phase) tt
+fits-begin _ _ _ _ cold (_, inr (_, phase)) = subst (Fits cold) (sym phase) tt
+
+fits-decay
+  : (phase : Phase) (cold : Cold) (links : Files)
+    → (phase ≢ BackUp)
+    → ((name : Text) → Exists links name → Exists cold.links name)
+    → Fits cold phase
+    → Fits (record { copied = cold.copied; links = links; archive = cold.archive }) phase
+fits-decay Capture _ _ _ _ fits = fits
+fits-decay (Link _) _ _ _ _ fits = fits
+fits-decay (Hash _) _ _ _ stay (covered, new, only) = (covered, new, λ name exists. only name (stay name exists))
+fits-decay BackUp _ _ other _ _ = absurd (other refl)
+fits-decay (Survey _) _ _ _ _ fits = fits
+fits-decay (ReadBack _) _ _ _ _ fits = fits
+fits-decay (Delete _) _ _ _ _ fits = fits
+fits-decay Finish _ _ _ _ fits = fits
+fits-decay (Fail _) _ _ _ _ fits = fits
+
+fits-move
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → Move Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → Fits cold' sync'.phase
+fits-move (write _ _ _) fits = fits
+fits-move (restore _ _ _) fits = fits
+fits-move {cold} {sync} (decay links _ other links-stay _ _) fits = fits-decay sync.phase cold links other links-stay fits
+fits-move {cold'} {sync'} (begin limit repository folders _ _ _ begins) _ =
+  fits-begin limit repository folders sync' cold' begins
+fits-move {hot} {cold} {sync} {hot'} {cold'} {sync'} (advance event _ _ changes reports follows) fits =
+  fits-next sync.limit sync.counts sync.phase event sync' hot' cold hot.files hot'.files cold' fits changes reports follows
+
+pub always-fits
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → Run Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → Fits cold' sync'.phase
+always-fits start fits = fits
+always-fits (next run move) fits = fits-move move (always-fits run fits)
+
+pub none-some : {A : Type 0} {value : Option A} {item : A} → value ≡ None → value ≡ Some item → ⊥
+none-some none some = grind only (none, some)
+
+changes-stay
+  : {Faulty : Type 0} (phase : Phase) (files files' : Files) (cold cold' : Cold)
+    → Fits cold phase
+    → Changes Faulty phase files cold files' cold'
+    → (name hash : Text)
+    → cold.archive name ≡ Some hash
+    → cold'.archive name ≡ Some hash
+changes-stay Capture _ _ _ _ _ (_, same) name _ at = ap (λ archive. archive name) same ∙ at
+changes-stay (Link _) _ _ _ _ _ (_, same, _, _) name _ at = ap (λ archive. archive name) same ∙ at
+changes-stay (Hash _) _ _ _ _ _ (_, same) name _ at = ap (λ cold. cold.archive name) same ∙ at
+changes-stay BackUp _ _ _ _ (names, _, new, only, _) (_, _, _, adds) name _ at = elim (adds name) [
+  | inl same ↦ same ∙ at
+  | inr (hash, _, linked, _, _) ↦ absurd (none-some (new name (only name (hash, linked))) at)
+]
+changes-stay (Survey _) _ _ _ _ _ (_, same) name _ at = ap (λ cold. cold.archive name) same ∙ at
+changes-stay (ReadBack _) _ _ _ _ _ (_, same) name _ at = ap (λ cold. cold.archive name) same ∙ at
+changes-stay (Delete _) _ _ _ _ _ (same, _) name _ at = ap (λ cold. cold.archive name) same ∙ at
+changes-stay Finish _ _ _ _ _ (_, same) name _ at = ap (λ cold. cold.archive name) same ∙ at
+changes-stay (Fail _) _ _ _ _ _ (_, same) name _ at = ap (λ cold. cold.archive name) same ∙ at
+
+-- Nothing in the archive ever goes away or changes.
+pub archive-stays
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → Run Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → (name hash : Text)
+    → cold.archive name ≡ Some hash
+    → cold'.archive name ≡ Some hash
+archive-stays start _ _ _ at = at
+archive-stays (next run move) fits name hash at =
+  stays-move move (always-fits run fits) name hash (archive-stays run fits name hash at)
+  where
+    stays-move
+      : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+        → Move Decay Faulty hot cold sync hot' cold' sync'
+        → Fits cold sync.phase
+        → (name hash : Text)
+        → cold.archive name ≡ Some hash
+        → cold'.archive name ≡ Some hash
+    stays-move (write _ _ _) _ = λ _ _ at. at
+    stays-move (restore _ _ _) _ = λ _ _ at. at
+    stays-move (decay _ _ _ _ _ _) _ = λ _ _ at. at
+    stays-move {hot} {cold} {sync} {hot'} {cold'} (begin _ _ _ _ _ changes _) fits =
+      changes-stay sync.phase hot.files hot'.files cold cold' fits changes
+    stays-move {hot} {cold} {sync} {hot'} {cold'} (advance _ _ _ changes _ _) fits =
+      changes-stay sync.phase hot.files hot'.files cold cold' fits changes
+
+abbrev pub Right : Files → Type 0
+Right archive = (name hash : Text) → archive name ≡ Some hash → hash ≡ name
+
+some-same : {first second : Text} → Some first ≡ Some second → first ≡ second
+some-same is = grind only (is)
+
+changes-right
+  : {Faulty : Type 0} (phase : Phase) (files files' : Files) (cold cold' : Cold)
+    → (Faulty → ⊥)
+    → Fits cold phase
+    → Changes Faulty phase files cold files' cold'
+    → Right cold.archive
+    → Right cold'.archive
+changes-right Capture _ _ _ _ _ _ (_, same) = subst Right (sym same)
+changes-right (Link _) _ _ _ _ _ _ (_, same, _, _) = subst Right (sym same)
+changes-right (Hash _) _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
+changes-right BackUp _ _ _ _ sure (_, _, _, only, good) (_, _, _, adds) = λ right name hash at. elim (adds name) [
+  | inl same ↦ right name hash (sym same ∙ at)
+  | inr (held, stored, linked, now, exact) ↦
+    let own : held ≡ name = some-same (sym linked ∙ good name (only name (held, linked))) in
+    elim exact [
+      | inl exact ↦ some-same (sym at ∙ now) ∙ exact ∙ own
+      | inr faulty ↦ absurd (sure faulty)
+    ]
+]
+changes-right (Survey _) _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
+changes-right (ReadBack _) _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
+changes-right (Delete _) _ _ _ _ _ _ (same, _) = subst (λ cold. Right cold.archive) (sym same)
+changes-right Finish _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
+changes-right (Fail _) _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
+
+-- The archive holds only right content, also if local files are damaged before the hash check.
+pub always-right
+  : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+    → (Faulty → ⊥)
+    → Run Decay Faulty hot cold sync hot' cold' sync'
+    → Fits cold sync.phase
+    → Right cold.archive
+    → Right cold'.archive
+always-right _ start _ right = right
+always-right sure (next run move) fits right = right-move sure move (always-fits run fits) (always-right sure run fits right)
+  where
+    right-move
+      : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
+        → (Faulty → ⊥)
+        → Move Decay Faulty hot cold sync hot' cold' sync'
+        → Fits cold sync.phase
+        → Right cold.archive
+        → Right cold'.archive
+    right-move _ (write _ _ _) _ = λ right. right
+    right-move _ (restore _ _ _) _ = λ right. right
+    right-move _ (decay _ _ _ _ _ _) _ = λ right. right
+    right-move {hot} {cold} {sync} {hot'} {cold'} sure (begin _ _ _ _ _ changes _) fits =
+      changes-right sync.phase hot.files hot'.files cold cold' sure fits changes
+    right-move {hot} {cold} {sync} {hot'} {cold'} sure (advance _ _ _ changes _ _) fits =
+      changes-right sync.phase hot.files hot'.files cold cold' sure fits changes
+
+-- After a full sync, the archive holds the right content for each artifact in the copied catalog.
+pub finish-archives
+  : (cold : Cold) (sync : Sync)
+    → Fits cold sync.phase
+    → Right cold.archive
+    → sync.phase ≡ Finish
+    → (content : Content)
+    → In content cold.copied
+    → Good cold.archive content.sha256
+finish-archives cold _ fits right phase content inside =
+  let (hash, at) = subst (Fits cold) phase fits content inside in
+  at ∙ ap Some (right content.sha256 hash at)
+
+here-keeps
+  : {Faulty : Type 0} (phase : Phase) (files files' : Files) (cold cold' : Cold)
+    → Fits cold phase
+    → Changes Faulty phase files cold files' cold'
+    → (name : Text)
+    → Good files name
+    → Good files' name ⊎ Good cold'.archive name
+here-keeps Capture _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (Link _) _ _ _ _ _ (same, _, _, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (Hash _) _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps BackUp _ _ _ _ _ (same, _, _, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (Survey _) _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (ReadBack _) _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (Delete _) _ _ _ _ (_, good) (same, gone) name here = elim (gone name) [
+  | inl stays ↦ inl (stays ∙ here)
+  | inr inside ↦ inr (ap (λ cold. cold.archive name) same ∙ good name inside)
+]
+here-keeps Finish _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+here-keeps (Fail _) _ _ _ _ _ (same, _) name here = inl (ap (λ files. files name) same ∙ here)
+
+-- A good copy of each file stays, in the store or in the archive, also if a backup stores wrong bytes.
+pub changes-keep
+  : {Faulty : Type 0} (phase : Phase) (files files' : Files) (cold cold' : Cold)
+    → Fits cold phase
+    → Changes Faulty phase files cold files' cold'
+    → (name : Text)
+    → Good files name ⊎ Good cold.archive name
+    → Good files' name ⊎ Good cold'.archive name
+changes-keep phase files files' cold cold' fits changes name (inl here) =
+  here-keeps phase files files' cold cold' fits changes name here
+changes-keep phase files files' cold cold' fits changes name (inr archived) =
+  inr (changes-stay phase files files' cold cold' fits changes name name archived)
