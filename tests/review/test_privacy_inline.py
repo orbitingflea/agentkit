@@ -394,3 +394,59 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     )
     assert chain_digest != expected_sandbox
     assert chain_digest != reversed_chain_digest
+
+
+def test_inline_window_checks_primary_seat_not_unused_smaller_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fake_limit(
+        model: str,
+        _system: object,
+        _prompt: str,
+        *,
+        tools: object = None,
+        include_cli_overhead: bool = True,
+    ) -> str | None:
+        return "too large" if model == "small-fallback" else None
+
+    monkeypatch.setattr(
+        "agentkit.review._workflow.privacy_fast.check_input_limit", _fake_limit
+    )
+    host_toml = tmp_path / "host.toml"
+    host_toml.write_text(
+        "runs_database = false\n"
+        "calls_database = false\n"
+        "[retries]\n"
+        "waits_seconds = []\n"
+        "[profiles.primary]\n"
+        'runner = "claude"\n'
+        'model = "large-primary"\n'
+        "[profiles.fallback]\n"
+        'runner = "claude"\n'
+        'model = "small-fallback"\n'
+        "[profiles.recheck]\n"
+        'runner = "claude"\n'
+        'model = "recheck-model"\n'
+        "[privacy_check]\n"
+        'mode = "inline"\n'
+        'classifiers = [["primary", "fallback"]]\n'
+        'recheck_classifier = "recheck"\n',
+        encoding="utf-8",
+    )
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    (target_dir / "note.txt").write_text("clean content\n", encoding="utf-8")
+
+    seen: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        seen.append(req.seat.name)
+        return SeatResult(reply='{"choice": "clean", "reason": "ok"}')
+
+    res = privacy_check(
+        PathTarget(path=target_dir),
+        host_config=host_toml,
+        runner_override={"claude": _runner},
+    )
+    assert res.status == "ok" and res.choice == "clean"
+    assert seen == ["primary"]

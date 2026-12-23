@@ -26,7 +26,6 @@ from agentkit.review._config import (
     ClassifierSpec,
     HostConfig,
     SeatChain,
-    flatten_seat_chains,
 )
 from agentkit.review._store import PrivacyStage
 from agentkit.review._workflow.flows import _run_classify
@@ -175,7 +174,8 @@ def _fits_inline_window(
 ) -> bool:
     if _utf8_len(prompt) > max_bytes:
         return False
-    for seat in flatten_seat_chains(profiles):
+    for chain in profiles:
+        seat = chain[0]
         is_builtin = seat.runner not in custom_runners and (
             runner_override is None or seat.runner not in runner_override
         )
