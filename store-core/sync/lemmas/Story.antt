@@ -136,7 +136,7 @@ sound-move {hot} {cold} {sync} {hot'} _ (restore rows leads good) _ sound = reco
     sound.kept;
   linked = λ names is name inside. elim (good name) [ inl same ↦ same ∙ sound.linked names is name inside | inr now ↦ now ];
 }
-sound-move steady (decay decays _ _) _ _ = absurd (steady decays)
+sound-move steady (decay _ decays _ _ _ _) _ _ = absurd (steady decays)
 sound-move {hot} {cold} {sync} {hot'} {cold'} {sync'} _ (begin limit repository folders rows leads changes begins) fits sound =
   not-linked (whole-with hot hot' cold cold' rows leads (changes-keep sync.phase hot.files hot'.files cold cold' fits changes) sound.kept)
     (begin-free limit repository folders sync' begins)

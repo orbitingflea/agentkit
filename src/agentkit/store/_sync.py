@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import shutil
 import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -32,11 +33,13 @@ class _Steps:
     ) -> None:
         self._data_dir = data_dir
         self._archive = archive
+        self._work = work
         self._snapshot = work / "snapshot"
         self._readback = work / "readback"
         self._fresh_cache = work / "restic-cache"
         self._store_lock = store_lock
         self.held = contextlib.ExitStack()
+        self.workspace = contextlib.ExitStack()
         self.result: SyncResult | None = None
 
     def act(self, directive: list[str]) -> list[str] | None:
@@ -75,9 +78,11 @@ class _Steps:
         raise StoreError(f"unexpected step from the store program: {directive}")
 
     def _capture(self) -> list[str]:
+        shutil.rmtree(self._work, ignore_errors=True)
+        self.workspace.callback(shutil.rmtree, self._work, ignore_errors=True)
         archived = self._archive.list_blobs()
         self.held.enter_context(self._store_lock())
-        self._snapshot.mkdir()
+        self._snapshot.mkdir(parents=True)
         with (
             contextlib.closing(sqlite3.connect(self._data_dir / _CATALOG)) as source,
             contextlib.closing(sqlite3.connect(self._snapshot / _CATALOG)) as copy,
@@ -101,7 +106,7 @@ class _Steps:
         return ["linked"]
 
     def _survey(self) -> list[str]:
-        archived = self._archive.list_blobs()
+        archived = self._archive.snapshot_by_blob
         report = ["surveyed"]
         for path in sorted(self._data_dir.glob("blobs/*/*")):
             with contextlib.suppress(FileNotFoundError):
@@ -140,7 +145,7 @@ def sync(
         os.path.realpath(data_dir),
         os.path.realpath(data_dir / "blobs"),
     ]
-    with steps.held:
+    with steps.workspace, steps.held:
         follow(start, steps.act)
     assert steps.result is not None
     return steps.result

@@ -317,18 +317,20 @@ def test_a_damaged_local_file_is_not_archived(tmp_path: Path, repo: _Repo) -> No
     assert store.sync_cold() == SyncResult(2, 0, 0, 0)
 
 
-@pytest.mark.parametrize("where", ["", "blobs/repo", "..", "../link"])
+@pytest.mark.parametrize("where", ["", "blobs/repo", "..", "../link", "tmp/.sync"])
 def test_a_repository_inside_the_store_is_refused(
     tmp_path: Path, repo: _Repo, where: str
 ) -> None:
     data_dir = tmp_path / "store" / "data"
     LocalStore(data_dir)
     (tmp_path / "store" / "link").symlink_to(data_dir / "tmp")
+    shutil.copytree(repo.path, data_dir / where, dirs_exist_ok=True)
     for prefix in ("", "local:"):
         archive = ResticArchive(f"{prefix}{data_dir / where}", repo.password_file)
         store = LocalStore(data_dir, cold_archive=archive)
         with pytest.raises(StoreError, match="share a directory"):
             store.sync_cold(max_cache_bytes=0)
+    assert (data_dir / where / "config").is_file()
 
 
 def test_only_one_sync_works_at_a_time_and_none_removes_snapshots(
@@ -370,13 +372,13 @@ def test_only_one_sync_works_at_a_time_and_none_removes_snapshots(
     lines = [line.split() for line in log.read_text().splitlines()]
     starts, ends = lines[::2], lines[1::2]
     assert [(line[0], "end") for line in starts] == [tuple(line) for line in ends]
-    commands = {
+    commands = [
         word
         for line in starts
         for word in line
         if word in ("snapshots", "backup", "restore", "forget", "prune", "rewrite")
-    }
-    assert commands == {"snapshots", "backup", "restore"}
+    ]
+    assert commands == ["snapshots", "backup", "restore"] * 2
 
 
 def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:

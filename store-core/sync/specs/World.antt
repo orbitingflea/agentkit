@@ -99,11 +99,14 @@ pub data Move (Decay Faulty : Type 0) : Hot → Cold → Sync → Hot → Cold �
     → (hot'.leads ≡ hot.leads)
     → ((name : Text) → (hot'.files name ≡ hot.files name) ⊎ Good hot'.files name)
     → Move Decay Faulty hot cold sync hot' cold sync
-  decay : {hot hot' : Hot} {cold : Cold} {sync : Sync}
+  -- A link is the same file as the local one, so both change. No file changes between its hash check and the end of the backup.
+  decay : {hot hot' : Hot} {cold : Cold} {sync : Sync} (links : Files)
     → Decay
+    → (sync.phase ≢ BackUp)
+    → ((name : Text) → Exists links name → Exists cold.links name)
     → (hot'.rows ≡ hot.rows)
     → (hot'.leads ≡ hot.leads)
-    → Move Decay Faulty hot cold sync hot' cold sync
+    → Move Decay Faulty hot cold sync hot' (record { copied = cold.copied; links = links; archive = cold.archive }) sync
   -- A new sync can begin at any time, also after one that stopped in the middle of a phase.
   begin : {hot hot' : Hot} {cold cold' : Cold} {sync sync' : Sync}
     (limit : Option ℕ) (repository : Option Path) (folders : List Path)

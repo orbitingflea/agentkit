@@ -1,5 +1,5 @@
 -- What a sync has reached in each phase, and what never happens to the archive.
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, inl, inr, refl, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, inl, inr, refl, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.sync.specs.Base use Begins, In, NextFrom, Path, Same, Text
 from Rattle.sync.specs.World use
     Changes, Cold, Exists, Files, Found, Good, Hot, Move, Reports, Run, advance, begin, decay, local, next, restore,
@@ -136,6 +136,22 @@ fits-begin
 fits-begin _ _ _ _ cold (_, inl (_, _, _, phase)) = subst (Fits cold) (sym phase) tt
 fits-begin _ _ _ _ cold (_, inr (_, phase)) = subst (Fits cold) (sym phase) tt
 
+fits-decay
+  : (phase : Phase) (cold : Cold) (links : Files)
+    → (phase ≢ BackUp)
+    → ((name : Text) → Exists links name → Exists cold.links name)
+    → Fits cold phase
+    → Fits (record { copied = cold.copied; links = links; archive = cold.archive }) phase
+fits-decay Capture _ _ _ _ fits = fits
+fits-decay (Link _) _ _ _ _ fits = fits
+fits-decay (Hash _) _ _ _ stay (covered, new, only) = (covered, new, λ name exists. only name (stay name exists))
+fits-decay BackUp _ _ other _ _ = absurd (other refl)
+fits-decay (Survey _) _ _ _ _ fits = fits
+fits-decay (ReadBack _) _ _ _ _ fits = fits
+fits-decay (Delete _) _ _ _ _ fits = fits
+fits-decay Finish _ _ _ _ fits = fits
+fits-decay (Fail _) _ _ _ _ fits = fits
+
 fits-move
   : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
     → Move Decay Faulty hot cold sync hot' cold' sync'
@@ -143,7 +159,7 @@ fits-move
     → Fits cold' sync'.phase
 fits-move (write _ _ _) fits = fits
 fits-move (restore _ _ _) fits = fits
-fits-move (decay _ _ _) fits = fits
+fits-move {cold} {sync} (decay links _ other links-stay _ _) fits = fits-decay sync.phase cold links other links-stay fits
 fits-move {cold'} {sync'} (begin limit repository folders _ _ _ begins) _ =
   fits-begin limit repository folders sync' cold' begins
 fits-move {hot} {cold} {sync} {hot'} {cold'} {sync'} (advance event _ _ changes reports follows) fits =
@@ -201,7 +217,7 @@ archive-stays (next run move) fits name hash at =
         → cold'.archive name ≡ Some hash
     stays-move (write _ _ _) _ = λ _ _ at. at
     stays-move (restore _ _ _) _ = λ _ _ at. at
-    stays-move (decay _ _ _) _ = λ _ _ at. at
+    stays-move (decay _ _ _ _ _ _) _ = λ _ _ at. at
     stays-move {hot} {cold} {sync} {hot'} {cold'} (begin _ _ _ _ _ changes _) fits =
       changes-stay sync.phase hot.files hot'.files cold cold' fits changes
     stays-move {hot} {cold} {sync} {hot'} {cold'} (advance _ _ _ changes _ _) fits =
@@ -238,7 +254,7 @@ changes-right (Delete _) _ _ _ _ _ _ (same, _) = subst (λ cold. Right cold.arch
 changes-right Finish _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
 changes-right (Fail _) _ _ _ _ _ _ (_, same) = subst (λ cold. Right cold.archive) (sym same)
 
--- The archive holds only right content, also if local files are damaged.
+-- The archive holds only right content, also if local files are damaged before the hash check.
 pub always-right
   : {Decay Faulty : Type 0} {hot : Hot} {cold : Cold} {sync : Sync} {hot' : Hot} {cold' : Cold} {sync' : Sync}
     → (Faulty → ⊥)
@@ -258,7 +274,7 @@ always-right sure (next run move) fits right = right-move sure move (always-fits
         → Right cold'.archive
     right-move _ (write _ _ _) _ = λ right. right
     right-move _ (restore _ _ _) _ = λ right. right
-    right-move _ (decay _ _ _) _ = λ right. right
+    right-move _ (decay _ _ _ _ _ _) _ = λ right. right
     right-move {hot} {cold} {sync} {hot'} {cold'} sure (begin _ _ _ _ _ changes _) fits =
       changes-right sync.phase hot.files hot'.files cold cold' sure fits changes
     right-move {hot} {cold} {sync} {hot'} {cold'} sure (advance _ _ _ changes _ _) fits =

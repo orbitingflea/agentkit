@@ -7,7 +7,6 @@ import fcntl
 import hashlib
 import os
 import secrets
-import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Generator, Iterable, Sequence
@@ -270,27 +269,17 @@ class LocalStore:
                 raise
             return handle
 
-    @contextlib.contextmanager
-    def _sync_workspace(self) -> Generator[Path]:
-        sync_dir = self.tmp_dir / ".sync"
-        shutil.rmtree(sync_dir, ignore_errors=True)
-        sync_dir.mkdir()
-        try:
-            yield sync_dir
-        finally:
-            shutil.rmtree(sync_dir, ignore_errors=True)
-
     def sync_cold(self, *, max_cache_bytes: int | None = None) -> SyncResult:
         """Archive new blobs with the catalog, then evict blobs verified by read-back."""
         if self.cold_archive is None:
             raise StoreError("cold archive is not configured")
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
-        with self._file_lock(".sync.lock"), self._sync_workspace() as work:
+        with self._file_lock(".sync.lock"):
             return sync(
                 self.data_dir,
                 self.cold_archive,
-                work,
+                self.tmp_dir / ".sync",
                 lambda: self._file_lock(".store.lock"),
                 max_cache_bytes,
             )

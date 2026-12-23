@@ -45,7 +45,7 @@ class ResticArchive:
             "--option",
             f"rclone.args={_RCLONE_ARGS}",
         )
-        self._snapshot_by_blob: dict[str, str] = {}
+        self.snapshot_by_blob: dict[str, str] = {}
 
     def _run(
         self, *args: str, cwd: Path | None = None, stdin: bytes = b""
@@ -78,14 +78,15 @@ class ResticArchive:
             for path in snapshot["paths"]:
                 if match := _BLOB_PATH_RE.search(path):
                     blobs[match[1]] = snapshot["id"]
-        self._snapshot_by_blob = blobs
+        self.snapshot_by_blob = blobs
         return blobs
 
     def backup(self, root: Path) -> None:
         """Store every file below root as one snapshot."""
         files = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
-        self._run(
+        proc = self._run(
             "backup",
+            "--json",
             "--quiet",
             "--no-scan",
             "--host=agentkit-store",
@@ -94,6 +95,10 @@ class ResticArchive:
             cwd=root,
             stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
+        snapshot = json.loads(proc.stdout.splitlines()[-1])["snapshot_id"]
+        for path in files:
+            if match := _BLOB_PATH_RE.search(f"/{path}"):
+                self.snapshot_by_blob[match[1]] = snapshot
 
     def restore(
         self, blobs: Iterable[str], target: Path, *, cache_dir: Path | None = None
@@ -104,7 +109,7 @@ class ResticArchive:
         default cache can hold metadata that is already damaged in the repository.
         """
         wanted = set(blobs)
-        known = self._snapshot_by_blob
+        known = self.snapshot_by_blob
         if not wanted <= known.keys():
             known = self.list_blobs()
         if missing := wanted - known.keys():

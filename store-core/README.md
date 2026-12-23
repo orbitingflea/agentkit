@@ -20,7 +20,7 @@ For every mix of requests, reads and syncs, also if a sync stops at any point an
 - Every name leads to an artifact, and the content of every artifact has a good copy in the store or in the archive. This stays true if a backup stores wrong bytes.
 - A sync deletes a local file only after a read-back of the whole batch from the archive gave the right hashes.
 - Nothing in the archive changes or goes away. A sync never adds content that the archive has already.
-- A damaged local file never gets into the archive.
+- A local file that was damaged before the hash check never gets into the archive.
 - After a sync, the archive has the content of every artifact in the catalog that the sync copied.
 - Every file that a sync wants to link is there, because the store lock covers the copy of the catalog and the links.
 - A sync deletes only archived files, the oldest first, until seven eighths of the limit remain or no archived file is left.
