@@ -1,0 +1,26 @@
+# Cold storage for the artifact store
+
+`agentkit store sync` copies the store to a [restic](https://restic.net) repository and can then free local disk space. `agentkit store serve` reads content from the repository when it is no longer on the local disk. Both need `restic` 0.17 or later on `PATH`, and an `rclone:` repository also needs `rclone`.
+
+Create the repository once. Keep a second copy of the password away from this machine. Nobody can read the repository without it.
+
+```sh
+restic --repo rclone:drive:agentkit-store --password-file restic-password init
+agentkit store sync --data-dir data --cold-repo rclone:drive:agentkit-store restic-password --max-cache-bytes 8589934592
+agentkit store serve --data-dir data --tokens tokens.json --cold-repo rclone:drive:agentkit-store restic-password
+```
+
+Each sync adds one restic snapshot. It holds the whole catalog and the content that no earlier snapshot has. Snapshots are never complete copies of the store, so do not run `restic forget`: it can remove the only copy of content. Every version of an artifact that was current during a sync stays in the repository.
+
+When local content is larger than `--max-cache-bytes`, sync picks the oldest archived files until seven eighths of the limit remain. It reads that whole batch back from the repository and checks every SHA-256 before it deletes any of it. One bad file stops the deletion of the batch and sync exits with an error. The read-back needs free disk space for the batch.
+
+## Recovery
+
+`restic` alone can recover the store. The newest snapshot has the newest catalog, and content is at `/blobs/<first two hex digits>/<SHA-256>` in the snapshot that added it. Restore every snapshot into one empty directory, oldest first, to rebuild the data directory:
+
+```sh
+export RESTIC_REPOSITORY=rclone:drive:agentkit-store RESTIC_PASSWORD_FILE=restic-password
+restic snapshots --json | jq -r 'sort_by(.time)[].id' | while read -r id; do
+  restic restore "$id" --target data || exit 1
+done
+```

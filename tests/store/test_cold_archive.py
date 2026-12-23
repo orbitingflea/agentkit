@@ -9,69 +9,79 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
 
 from agentkit.store import (
     LocalStore,
-    RcloneArchive,
+    ResticArchive,
     StoreClient,
     StoreError,
     StoreHttpError,
+    SyncResult,
     issue_token,
     serve,
 )
 
-_FAKE_RCLONE = """#!{python}
-import json
-import shutil
-import sys
-from pathlib import Path
 
-args = sys.argv[1:]
-if args[:3] == ["lsjson", "-R", "--files-only"]:
-    root = Path(args[3])
-    if not root.exists():
-        print("directory not found", file=sys.stderr)
-        sys.exit(3)
-    entries = []
-    for path in sorted(root.rglob("*")):
-        if path.is_file():
-            entries.append(
-                {{
-                    "Path": path.relative_to(root).as_posix(),
-                    "Name": path.name,
-                    "Size": path.stat().st_size,
-                    "IsDir": False,
-                }}
-            )
-    print(json.dumps(entries))
-    sys.exit(0)
-if args[:1] == ["copyto"] and len(args) == 3:
-    src = Path(args[1])
-    dst = Path(args[2])
-    if not src.is_file():
-        print(f"not found: {{src}}", file=sys.stderr)
-        sys.exit(1)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    sys.exit(0)
-print(f"unsupported args: {{args}}", file=sys.stderr)
-sys.exit(1)
-"""
+class _Repo:
+    """A real restic repository in a local directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / "remote"
+        self.password_file = root / "restic-password"
+        self.archive = ResticArchive(str(self.path), self.password_file)
+
+    def restic(self, *args: str) -> bytes:
+        return subprocess.run(
+            [
+                "restic",
+                f"--repo={self.path}",
+                f"--password-file={self.password_file}",
+                *args,
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    def snapshot_ids(self) -> list[str]:
+        """Return snapshot IDs, oldest first."""
+        snapshots = json.loads(self.restic("snapshots", "--json"))
+        return [s["id"] for s in sorted(snapshots, key=lambda s: s["time"])]
+
+    def catalog_rows(self, snapshot: str, sql: str, scratch: Path) -> list[tuple]:
+        path = scratch / f"{snapshot}.sqlite3"
+        path.write_bytes(self.restic("dump", snapshot, "/catalog.sqlite3"))
+        conn = sqlite3.connect(path)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def archive_as(self, sha256: str, data: bytes, scratch: Path) -> None:
+        """Archive data under the path that names sha256."""
+        root = scratch / f"view-{sha256}"
+        path = root / "blobs" / sha256[:2] / sha256
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        self.archive.backup(root)
+
+
+@pytest.fixture(scope="session")
+def empty_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("empty-repo")
+    (root / "restic-password").write_text("test-only\n", encoding="utf-8")
+    _Repo(root).restic("init")
+    return root
 
 
 @pytest.fixture
-def rclone_bin(tmp_path: Path) -> str:
-    installed = shutil.which("rclone")
-    if installed is not None:
-        return installed
-    script = tmp_path / "bin" / "rclone"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(_FAKE_RCLONE.format(python=sys.executable), encoding="utf-8")
-    script.chmod(0o755)
-    return str(script)
+def repo(tmp_path: Path, empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> _Repo:
+    monkeypatch.setenv("RESTIC_CACHE_DIR", str(tmp_path / "restic-cache"))
+    shutil.copytree(empty_repo, tmp_path, dirs_exist_ok=True)
+    return _Repo(tmp_path)
 
 
 def _put_bytes(
@@ -88,369 +98,242 @@ def _put_bytes(
     return artifact.sha256
 
 
-def test_rclone_archive_remote_normalization(tmp_path: Path) -> None:
-    assert RcloneArchive("gdrive:store/")._remote_path("catalog.sqlite3") == (
-        "gdrive:store/catalog.sqlite3"
+@pytest.fixture
+def served(tmp_path: Path, repo: _Repo) -> Generator[tuple[LocalStore, StoreClient]]:
+    tokens_path = tmp_path / "tokens.json"
+    token = issue_token(tokens_path, "alice")
+    server = serve(
+        data_dir=tmp_path / "data",
+        tokens_path=tokens_path,
+        host="127.0.0.1",
+        port=0,
+        cold_archive=repo.archive,
     )
-    assert RcloneArchive("gdrive:store")._remote_path("blobs/ab/cd") == (
-        "gdrive:store/blobs/ab/cd"
-    )
-    assert RcloneArchive("gdrive:")._remote_path("catalog.sqlite3") == (
-        "gdrive:catalog.sqlite3"
-    )
-    assert RcloneArchive("gdrive:/")._remote_path("blobs") == "gdrive:blobs"
-    local = RcloneArchive(f"{tmp_path}/archive/")
-    assert local._remote_path("blobs") == f"{tmp_path}/archive/blobs"
-
-    for bad in ("", "   ", "/"):
-        with pytest.raises(StoreError, match="must not be empty"):
-            RcloneArchive(bad)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        yield server.store, StoreClient(f"http://{host}:{port}", token)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
 
 
-def test_sync_cold_uploads_blobs_catalog_and_is_idempotent(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
+def test_sync_archives_new_blobs_and_every_catalog(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     sha_a = _put_bytes(store, "a" * 32, b"alpha payload")
     sha_b = _put_bytes(store, "b" * 32, b"beta payload")
 
-    first = store.sync_cold()
-    assert first.uploaded_blobs == 2
-    assert first.skipped_blobs == 0
-    assert first.evicted_blobs == 0
-    assert first.evicted_bytes == 0
+    assert store.sync_cold() == SyncResult(2, 0, 0, 0)
+    assert store.sync_cold() == SyncResult(0, 2, 0, 0)
+    sha_c = _put_bytes(store, "a" * 32, b"alpha payload, longer")
+    assert store.sync_cold() == SyncResult(1, 1, 0, 0)
 
-    assert (remote_dir / "blobs" / sha_a[:2] / sha_a).read_bytes() == b"alpha payload"
-    assert (remote_dir / "blobs" / sha_b[:2] / sha_b).read_bytes() == b"beta payload"
-
-    catalogs = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
-    assert len(catalogs) == 1
-    conn = sqlite3.connect(catalogs[-1])
-    try:
-        rows = conn.execute(
-            "SELECT artifact_id, sha256 FROM artifacts ORDER BY artifact_id"
-        ).fetchall()
-    finally:
-        conn.close()
-    assert rows == [("a" * 32, sha_a), ("b" * 32, sha_b)]
-
-    second = store.sync_cold()
-    assert second.uploaded_blobs == 0
-    assert second.skipped_blobs == 2
-    assert second.evicted_blobs == 0
+    snapshots = repo.snapshot_ids()
+    sql = "SELECT artifact_id, sha256 FROM artifacts ORDER BY artifact_id"
+    old, new = [("a" * 32, sha_a), ("b" * 32, sha_b)], [
+        ("a" * 32, sha_c),
+        ("b" * 32, sha_b),
+    ]
+    assert [repo.catalog_rows(s, sql, tmp_path) for s in snapshots] == [old, old, new]
+    blobs = repo.archive.list_blobs()
+    assert blobs == {sha_a: snapshots[0], sha_b: snapshots[0], sha_c: snapshots[2]}
+    # The replaced version is gone locally and stays readable in the archive.
+    assert not store.blob_path(sha_a).exists()
+    repo.archive.restore([sha_a, sha_c], tmp_path / "out")
+    restored = {
+        p.name: p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file()
+    }
+    assert restored == {sha_a: b"alpha payload", sha_c: b"alpha payload, longer"}
 
 
-def test_sync_cold_reuploads_size_mismatch_and_blocks_eviction_on_corruption(
-    tmp_path: Path,
-    rclone_bin: str,
+def test_sync_after_local_loss_keeps_prior_catalogs(
+    tmp_path: Path, repo: _Repo
 ) -> None:
     data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
-    sha = _put_bytes(store, "1" * 32, b"full payload content")
-    assert store.sync_cold().uploaded_blobs == 1
-
-    remote_blob = remote_dir / "blobs" / sha[:2] / sha
-    remote_blob.write_bytes(b"short")
-    resync = store.sync_cold()
-    assert resync.uploaded_blobs == 1
-    assert resync.skipped_blobs == 0
-    assert remote_blob.read_bytes() == b"full payload content"
-
-    remote_blob.write_bytes(b"Xull payload content")
-    with pytest.raises(StoreError, match="integrity mismatch"):
-        store.sync_cold(max_cache_bytes=0)
-    assert store.blob_path(sha).read_bytes() == b"full payload content"
-    opened = store.open_artifact("1" * 32)
-    assert opened is not None
-    with opened[1] as handle:
-        assert handle.read() == b"full payload content"
-
-
-def test_sync_after_local_loss_preserves_prior_catalog_snapshots(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
+    store = LocalStore(data_dir, cold_archive=repo.archive)
     sha = _put_bytes(store, "e" * 32, b"preserved record")
     assert store.sync_cold().uploaded_blobs == 1
-    before = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
-    assert len(before) == 1
 
     shutil.rmtree(data_dir)
-    empty_store = LocalStore(data_dir, cold_archive=archive)
-    assert empty_store.sync_cold().uploaded_blobs == 0
-    after = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
-    assert len(after) == 2
-    assert before[0] in after
+    assert (
+        LocalStore(data_dir, cold_archive=repo.archive).sync_cold().uploaded_blobs == 0
+    )
 
-    conn = sqlite3.connect(before[0])
-    try:
-        rows = conn.execute("SELECT artifact_id, sha256 FROM artifacts").fetchall()
-    finally:
-        conn.close()
+    first, _second = repo.snapshot_ids()
+    rows = repo.catalog_rows(
+        first, "SELECT artifact_id, sha256 FROM artifacts", tmp_path
+    )
     assert rows == [("e" * 32, sha)]
 
 
-def test_eviction_and_cold_read_through_over_http(
-    tmp_path: Path,
-    rclone_bin: str,
+def test_eviction_and_cold_read_over_http(
+    tmp_path: Path, repo: _Repo, served: tuple[LocalStore, StoreClient]
 ) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    tokens_path = tmp_path / "tokens.json"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    token = issue_token(tokens_path, "alice")
+    store, client = served
+    artifacts = [client.upload_bytes(bytes([n]) * 60) for n in range(4)]
+    now = time.time()
+    for age, artifact in zip((400, 300, 200, 100), artifacts, strict=True):
+        os.utime(store.blob_path(artifact.sha256), (now - age, now - age))
 
-    server = serve(
-        data_dir=data_dir,
-        tokens_path=tokens_path,
-        host="127.0.0.1",
-        port=0,
-        cold_archive=archive,
+    # A separate archive object, like the separate sync process on a host.
+    sync_store = LocalStore(
+        tmp_path / "data",
+        cold_archive=ResticArchive(str(repo.path), repo.password_file),
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    client = StoreClient(f"http://{host}:{port}", token)
-    try:
-        a1 = client.upload_bytes(b"1" * 60, content_type="text/plain")
-        a2 = client.upload_bytes(b"2" * 60, content_type="text/plain")
-        a3 = client.upload_bytes(b"3" * 60, content_type="text/plain")
+    assert sync_store.sync_cold(max_cache_bytes=240) == SyncResult(4, 0, 0, 0)
+    # Over the budget, eviction goes on to seven eighths of it: 175 bytes.
+    assert sync_store.sync_cold(max_cache_bytes=200) == SyncResult(0, 4, 2, 120)
+    assert [store.blob_path(a.sha256).exists() for a in artifacts] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert sync_store.sync_cold(max_cache_bytes=200) == SyncResult(0, 4, 0, 0)
 
-        now = time.time()
-        os.utime(server.store.blob_path(a1.sha256), (now - 300, now - 300))
-        os.utime(server.store.blob_path(a2.sha256), (now - 200, now - 200))
-        os.utime(server.store.blob_path(a3.sha256), (now - 100, now - 100))
+    assert client.download_bytes(artifacts[0].artifact_id) == bytes(60)
+    assert store.blob_path(artifacts[0].sha256).read_bytes() == bytes(60)
+    assert list(store.tmp_dir.iterdir()) == []
 
-        sync_store = LocalStore(data_dir, cold_archive=archive)
-        res = sync_store.sync_cold(max_cache_bytes=120)
-        assert res.uploaded_blobs == 3
-        assert res.evicted_blobs == 1
-        assert res.evicted_bytes == 60
-        assert not server.store.blob_path(a1.sha256).exists()
-        assert server.store.blob_path(a2.sha256).exists()
-        assert server.store.blob_path(a3.sha256).exists()
-
-        res2 = sync_store.sync_cold(max_cache_bytes=120)
-        assert res2.uploaded_blobs == 0
-        assert res2.skipped_blobs == 3
-        assert res2.evicted_blobs == 0
-
-        assert client.download_bytes(a1.artifact_id) == b"1" * 60
-        assert server.store.blob_path(a1.sha256).read_bytes() == b"1" * 60
-        assert list((data_dir / "tmp").iterdir()) == []
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
+    # The blob just read is now the newest, so the next eviction keeps it.
+    assert sync_store.sync_cold(max_cache_bytes=120) == SyncResult(0, 4, 2, 120)
+    assert store.blob_path(artifacts[0].sha256).exists()
 
 
-def test_eviction_never_deletes_unarchived_blobs(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
+def test_eviction_handles_only_archived_blobs(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    orphans = {hashlib.sha256(d).hexdigest(): d for d in (b"archived", b"not archived")}
+    for sha, data in orphans.items():
+        store.blob_path(sha).parent.mkdir(parents=True, exist_ok=True)
+        store.blob_path(sha).write_bytes(data)
+    archived, unarchived = orphans
+    repo.archive_as(archived, b"archived", tmp_path)
 
-    archived_sha = _put_bytes(store, "a" * 32, b"archived-blob")
-    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
-    assert not store.blob_path(archived_sha).exists()
-
-    unarchived_sha = hashlib.sha256(b"not-in-cold").hexdigest()
-    unarchived_path = store.blob_path(unarchived_sha)
-    unarchived_path.parent.mkdir(parents=True, exist_ok=True)
-    unarchived_path.write_bytes(b"not-in-cold")
-
-    res = store.sync_cold(max_cache_bytes=0)
-    assert res.evicted_blobs == 0
-    assert unarchived_path.is_file()
+    assert store.sync_cold(max_cache_bytes=0) == SyncResult(0, 0, 1, 8)
+    assert not store.blob_path(archived).exists()
+    assert store.blob_path(unarchived).read_bytes() == b"not archived"
 
 
-def test_empty_initialized_store_still_evicts_archived_orphan(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
+def test_one_bad_readback_keeps_the_whole_batch(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    good = _put_bytes(store, "1" * 32, b"good payload")
+    bad = _put_bytes(store, "2" * 32, b"full payload")
+    repo.archive_as(bad, b"Xull payload", tmp_path)
 
-    orphan = b"already backed up orphan"
-    sha = hashlib.sha256(orphan).hexdigest()
-    local_path = store.blob_path(sha)
-    local_path.parent.mkdir(parents=True, exist_ok=True)
-    local_path.write_bytes(orphan)
-    archive.put_blob(sha, local_path)
-
-    res = store.sync_cold(max_cache_bytes=0)
-    assert res.uploaded_blobs == 0
-    assert res.skipped_blobs == 0
-    assert res.evicted_blobs == 1
-    assert res.evicted_bytes == len(orphan)
-    assert not local_path.exists()
+    with pytest.raises(StoreError, match=f"integrity mismatch for {bad}"):
+        store.sync_cold(max_cache_bytes=0)
+    assert store.blob_path(good).read_bytes() == b"good payload"
+    assert store.blob_path(bad).read_bytes() == b"full payload"
+    assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_missing_local_blob_and_corrupt_cold_blob_fail_loudly(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
-    sha = _put_bytes(store, "c" * 32, b"original")
-    store.blob_path(sha).unlink()
+def test_missing_local_blob_stops_the_backup(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    store.blob_path(_put_bytes(store, "c" * 32, b"original")).unlink()
     with pytest.raises(StoreError, match="missing local blob"):
         store.sync_cold()
-    assert not (remote_dir / "catalogs").exists()
+    assert repo.snapshot_ids() == []
 
-    sha2 = _put_bytes(store, "c" * 32, b"good data")
-    assert store.sync_cold().uploaded_blobs == 1
-    store.blob_path(sha2).unlink()
-    (remote_dir / "blobs" / sha2[:2] / sha2).write_bytes(b"corrupted")
+
+def test_bad_cold_read_is_an_error_not_wrong_content(
+    tmp_path: Path, repo: _Repo, served: tuple[LocalStore, StoreClient]
+) -> None:
+    store, client = served
+    wrong = client.upload_bytes(b"right content")
+    repo.archive_as(wrong.sha256, b"wrong content", tmp_path)
+    store.blob_path(wrong.sha256).unlink()
+    lost = client.upload_bytes(b"never archived")
+    store.blob_path(lost.sha256).unlink()
 
     with pytest.raises(StoreError, match="integrity mismatch"):
-        store.open_artifact("c" * 32)
-    assert not store.blob_path(sha2).exists()
-    assert list((data_dir / "tmp").iterdir()) == []
-
-
-def test_http_returns_500_on_corrupt_cold_blob(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    tokens_path = tmp_path / "tokens.json"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    token = issue_token(tokens_path, "alice")
-
-    server = serve(
-        data_dir=data_dir,
-        tokens_path=tokens_path,
-        host="127.0.0.1",
-        port=0,
-        cold_archive=archive,
-    )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    client = StoreClient(f"http://{host}:{port}", token)
-    try:
-        art = client.upload_bytes(b"valid payload")
-        LocalStore(data_dir, cold_archive=archive).sync_cold(max_cache_bytes=0)
-        (remote_dir / "blobs" / art.sha256[:2] / art.sha256).write_bytes(b"tampered")
+        store.open_artifact(wrong.artifact_id)
+    with pytest.raises(StoreError, match="cold blob not found"):
+        store.open_artifact(lost.artifact_id)
+    for artifact in (wrong, lost):
         with pytest.raises(StoreHttpError) as exc_info:
-            client.download_bytes(art.artifact_id)
+            client.download_bytes(artifact.artifact_id)
         assert exc_info.value.status == 500
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
+        assert not store.blob_path(artifact.sha256).exists()
+    assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_sync_cli_and_negative_cache_budget_rejected(
-    tmp_path: Path,
-    rclone_bin: str,
+@pytest.mark.parametrize("cached", [False, True], ids=["content", "metadata"])
+def test_damaged_pack_blocks_eviction(
+    tmp_path: Path, repo: _Repo, cached: bool
 ) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    store = LocalStore(
-        data_dir,
-        cold_archive=RcloneArchive(str(remote_dir), rclone_bin=rclone_bin),
-    )
-    sha = _put_bytes(store, "d" * 32, b"cli sync body")
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "9" * 32, os.urandom(4096))
+    store.sync_cold()
+    # Restic caches only the packs with directory metadata.
+    cache = {p.name for p in (tmp_path / "restic-cache").rglob("data/*/*")}
+    packs = [
+        p
+        for p in (repo.path / "data").rglob("*")
+        if p.is_file() and (p.name in cache) == cached
+    ]
+    assert packs
+    for pack in packs:
+        pack.chmod(0o600)
+        pack.write_bytes(bytes(pack.stat().st_size))
 
+    with pytest.raises(StoreError, match="restic restore failed"):
+        store.sync_cold(max_cache_bytes=0)
+    assert store.blob_path(sha).exists()
+
+
+def test_blob_missing_from_a_partial_snapshot_is_archived_again(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "7" * 32, b"unreadable once")
+    store.blob_path(sha).chmod(0)
+    with pytest.raises(StoreError, match="exit code 3"):
+        store.sync_cold()
+    assert len(repo.snapshot_ids()) == 1
+    assert repo.archive.list_blobs() == {}
+
+    store.blob_path(sha).chmod(0o600)
+    assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 15)
+    opened = store.open_artifact("7" * 32)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"unreadable once"
+
+
+def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "d" * 32, b"cli sync body")
     with pytest.raises(StoreError, match="non-negative"):
         store.sync_cold(max_cache_bytes=-1)
 
-    bin_dir = str(Path(rclone_bin).parent)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    def sync(repository: Path) -> subprocess.CompletedProcess[str]:
+        command = [sys.executable, "-m", "agentkit", "store", "sync", "--json"]
+        command += ["--data-dir", str(store.data_dir), "--max-cache-bytes", "0"]
+        command += ["--cold-repo", str(repository), str(repo.password_file)]
+        return subprocess.run(command, text=True, capture_output=True, check=False)
 
-    proc_ok = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "store",
-            "sync",
-            "--data-dir",
-            str(data_dir),
-            "--cold-remote",
-            str(remote_dir),
-            "--max-cache-bytes",
-            "0",
-            "--json",
-        ],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
-    payload = json.loads(proc_ok.stdout)
-    assert payload == {
+    failed = sync(tmp_path / "not-a-repository")
+    assert failed.returncode == 1
+    assert "restic snapshots failed" in failed.stderr
+    assert store.blob_path(sha).exists()
+
+    proc = sync(repo.path)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
         "evicted_blobs": 1,
         "evicted_bytes": len(b"cli sync body"),
         "skipped_blobs": 0,
         "uploaded_blobs": 1,
     }
     assert not store.blob_path(sha).exists()
-    assert (remote_dir / "blobs" / sha[:2] / sha).read_bytes() == b"cli sync body"
 
 
-def test_misplaced_remote_blob_is_reuploaded_to_correct_shard(
-    tmp_path: Path,
-    rclone_bin: str,
+def test_sync_succeeds_during_concurrent_replacements(
+    tmp_path: Path, repo: _Repo
 ) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
-    sha = _put_bytes(store, "f" * 32, b"shard placement check")
-    wrong_shard = "00" if sha[:2] != "00" else "ff"
-    wrong_path = remote_dir / "blobs" / wrong_shard / sha
-    wrong_path.parent.mkdir(parents=True, exist_ok=True)
-    wrong_path.write_bytes(b"shard placement check")
-
-    res = store.sync_cold(max_cache_bytes=0)
-    assert res.uploaded_blobs == 1
-    assert res.skipped_blobs == 0
-    assert res.evicted_blobs == 1
-    assert (
-        remote_dir / "blobs" / sha[:2] / sha
-    ).read_bytes() == b"shard placement check"
-    opened = store.open_artifact("f" * 32)
-    assert opened is not None
-    with opened[1] as handle:
-        assert handle.read() == b"shard placement check"
-
-
-def test_sync_cold_succeeds_during_concurrent_artifact_replacements(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    archive = RcloneArchive(str(remote_dir), rclone_bin=rclone_bin)
-    store = LocalStore(data_dir, cold_archive=archive)
-
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     _put_bytes(store, "2" * 32, b"initial-version")
     stop = threading.Event()
     errors: list[Exception] = []
@@ -473,81 +356,42 @@ def test_sync_cold_succeeds_during_concurrent_artifact_replacements(
         stop.set()
         thread.join(timeout=5.0)
     assert errors == []
-    assert len(list((remote_dir / "catalogs").glob("*.sqlite3"))) == 3
-    assert list((data_dir / "tmp").iterdir()) == []
+    assert len(repo.snapshot_ids()) == 3
+    assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_eviction_preserves_blob_when_archive_shares_data_dir(
-    tmp_path: Path,
-    rclone_bin: str,
+def test_sync_reclaims_hardlinks_from_interrupted_sync(
+    tmp_path: Path, repo: _Repo
 ) -> None:
-    data_dir = tmp_path / "data"
-    store = LocalStore(
-        data_dir,
-        cold_archive=RcloneArchive(str(data_dir), rclone_bin=rclone_bin),
-    )
-    sha = _put_bytes(store, "3" * 32, b"only-copy")
-
-    with pytest.raises(StoreError, match="alias local blobs"):
-        store.sync_cold(max_cache_bytes=0)
-
-    assert store.blob_path(sha).read_bytes() == b"only-copy"
-    assert not (data_dir / "catalogs").exists()
-    assert not (data_dir / "blobs" / ".sync-probe").exists()
-    assert list((data_dir / "tmp").iterdir()) == []
-
-
-def test_sync_reclaims_stale_hardlinks_from_interrupted_sync(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    data_dir = tmp_path / "data"
-    remote_dir = tmp_path / "remote"
-    store = LocalStore(
-        data_dir,
-        cold_archive=RcloneArchive(str(remote_dir), rclone_bin=rclone_bin),
-    )
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     sha = _put_bytes(store, "4" * 32, b"z" * 1024)
-    stale_dir = data_dir / "tmp" / ".sync"
-    stale_dir.mkdir(parents=True, exist_ok=True)
+    stale_dir = store.tmp_dir / ".sync"
+    stale_dir.mkdir()
     os.link(store.blob_path(sha), stale_dir / sha)
 
-    res = store.sync_cold(max_cache_bytes=0)
-    assert res.evicted_blobs == 1
+    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
     assert not store.blob_path(sha).exists()
-    assert list((data_dir / "tmp").iterdir()) == []
+    assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_open_artifact_by_alias_cold_archive_read_through(
-    tmp_path: Path,
-    rclone_bin: str,
-) -> None:
-    remote_dir = tmp_path / "remote"
-    store = LocalStore(
-        tmp_path / "data",
-        cold_archive=RcloneArchive(str(remote_dir), rclone_bin=rclone_bin),
-    )
+def test_cold_read_by_alias(tmp_path: Path, repo: _Repo) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     chunks = iter([b"cold-transcript-bytes"])
     with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
-        art = store.upsert_by_aliases(
+        artifact = store.upsert_by_aliases(
             "alice", "application/json", staged, ("t3:cold-1", "agy:native-1")
         )
     assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
-    assert not store.blob_path(art.sha256).exists()
 
-    catalogs = sorted((remote_dir / "catalogs").glob("*.sqlite3"))
-    conn = sqlite3.connect(catalogs[-1])
-    try:
-        rows = conn.execute(
-            "SELECT alias, artifact_id FROM artifact_aliases ORDER BY alias"
-        ).fetchall()
-    finally:
-        conn.close()
-    assert rows == [("agy:native-1", art.artifact_id), ("t3:cold-1", art.artifact_id)]
-
+    (snapshot,) = repo.snapshot_ids()
+    sql = "SELECT alias, artifact_id FROM artifact_aliases ORDER BY alias"
+    assert repo.catalog_rows(snapshot, sql, tmp_path) == [
+        ("agy:native-1", artifact.artifact_id),
+        ("t3:cold-1", artifact.artifact_id),
+    ]
     opened = store.open_artifact_by_alias("agy:native-1")
     assert opened is not None
     meta, handle = opened
     with handle:
         assert handle.read() == b"cold-transcript-bytes"
-    assert meta == art
+    assert meta == artifact
