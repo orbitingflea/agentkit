@@ -95,7 +95,6 @@ class LocalStore:
         self.data_dir = data_dir
         self.blobs_dir = data_dir / "blobs"
         self.tmp_dir = data_dir / "tmp"
-        self._export_dir = self.tmp_dir / ".export"
         self.db_path = data_dir / "catalog.sqlite3"
         self.cold_archive = cold_archive
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
@@ -343,7 +342,8 @@ class LocalStore:
         """
         with self._file_lock(".export.lock"):
             # An export that was killed leaves its files.
-            shutil.rmtree(self._export_dir, ignore_errors=True)
+            for leftover in self.tmp_dir.glob(".export-*"):
+                shutil.rmtree(leftover, ignore_errors=True)
             yield from self._export_batches(artifact_ids, batch_bytes)
 
     def _export_batches(
@@ -373,10 +373,9 @@ class LocalStore:
 
     @contextlib.contextmanager
     def _exported(self, artifact_ids: Sequence[str]) -> Generator[Path]:
-        self._export_dir.mkdir(mode=0o700)
-        try:
-            staged = self._export_dir / "staged"
-            exported = self._export_dir / "exported"
+        with tempfile.TemporaryDirectory(prefix=".export-", dir=self.tmp_dir) as tmp:
+            staged = Path(tmp) / "staged"
+            exported = Path(tmp) / "exported"
             exported.mkdir()
             content: dict[str, str] = {}
             cold: set[str] = set()
@@ -406,8 +405,6 @@ class LocalStore:
                     raise StoreError(f"blob integrity mismatch for {sha256}")
             shutil.rmtree(staged)
             yield exported
-        finally:
-            shutil.rmtree(self._export_dir)
 
     @contextlib.contextmanager
     def stage_upload(

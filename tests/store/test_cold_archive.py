@@ -551,7 +551,7 @@ def test_export_gives_every_artifact_in_batches(tmp_path: Path, repo: _Repo) -> 
     put("test:local", b"never archived")
 
     # An export that was killed leaves its files.
-    (store.tmp_dir / ".export" / "staged").mkdir(parents=True)
+    (store.tmp_dir / ".export-killed" / "staged").mkdir(parents=True)
     exported: dict[str, bytes] = {}
     local: list[Path] = []
     sizes = []
@@ -561,6 +561,10 @@ def test_export_gives_every_artifact_in_batches(tmp_path: Path, repo: _Repo) -> 
         for path in files:
             exported[path.name] = path.read_bytes()
             path.write_bytes(b"changed by the caller")
+        locked = batch / "locked"
+        locked.mkdir()
+        (locked / "file").touch()
+        locked.chmod(0o500)
         if len(sizes) == 1:
             later = min(expected.keys() - exported.keys())
             put(aliases[later], b"replaced during the export")
