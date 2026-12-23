@@ -37,13 +37,29 @@ fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
         ("sessionId", json!("other")),
         ("threadId", json!(" ")),
         ("scheduledFresh", json!("false")),
-        ("runId", json!(" ")),
-        ("runId", json!("bad\0run")),
     ] {
         let mut invalid = identity.clone();
         invalid[field] = value;
         raw.insert("t3Session".into(), invalid);
         assert_eq!(classify(&raw, &env, true).t3_thread_id, None);
+    }
+    for bad_run_id in [json!(" "), json!("bad\0run"), json!(123)] {
+        let mut cont = identity.clone();
+        cont["runId"] = bad_run_id.clone();
+        raw.insert("t3Session".into(), cont);
+        let cont_launch = classify(&raw, &env, true);
+        assert_eq!(cont_launch.t3_main(), Some(("/srv/t3", "thread-1")));
+        assert_eq!(cont_launch.scheduled_fresh, Some(false));
+        assert_eq!(cont_launch.t3_run_id, None);
+
+        let mut bad_fresh = identity.clone();
+        bad_fresh["scheduledFresh"] = json!(true);
+        bad_fresh["runId"] = bad_run_id;
+        raw.insert("t3Session".into(), bad_fresh);
+        let fresh_launch = classify(&raw, &env, true);
+        assert_eq!(fresh_launch.t3_main(), Some(("/srv/t3", "thread-1")));
+        assert_eq!(fresh_launch.scheduled_fresh, Some(true));
+        assert_eq!(fresh_launch.t3_run_id, None);
     }
     let mut fresh = identity;
     fresh["threadId"] = json!("thread:delegated-task:9");

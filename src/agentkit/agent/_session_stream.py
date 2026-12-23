@@ -121,9 +121,9 @@ def _hook_batch_targets(
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
     fresh_mode = any(
-        isinstance(ev, Mapping) and ev.get("scheduled_fresh") is True for ev in events
+        _is_t3_launch(ev) and ev.get("scheduled_fresh") is True for ev in events
     )
-    t3_mode = fresh_mode or any(_is_t3_launch(ev) for ev in events)
+    t3_mode = any(_is_t3_launch(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )
@@ -215,6 +215,7 @@ def resolve_session_source_excerpt(
         assert ref.session_id is not None
         return _resolve_t3_source_excerpt(
             ref.session_id,
+            run_id=ref.run_id,
             item_id=ref.item_id,
             pos_start=ref.pos_start,
             pos_end=ref.pos_end,

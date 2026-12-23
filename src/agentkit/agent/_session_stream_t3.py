@@ -244,6 +244,7 @@ class T3SessionTarget:
 def _resolve_t3_source_excerpt(
     thread_id: str,
     *,
+    run_id: str | None = None,
     item_id: str | None = None,
     pos_start: int | None = None,
     pos_end: int | None = None,
@@ -256,12 +257,15 @@ def _resolve_t3_source_excerpt(
     end = pos_end if pos_end is not None else pos_start
     resolved_base = _resolve_t3_base_dir(base_dir)
     selected: list[SessionEvent] = []
-    source_label = f"t3:{thread_id}"
+    source_label = (
+        f"t3:{thread_id}#{run_id}" if run_id is not None else f"t3:{thread_id}"
+    )
 
     try:
         events, answer = _follow(
             thread_id,
             base_dir=resolved_base,
+            run_id=run_id,
             item_id=item_id,
             after_position=(
                 pos_start - 1 if item_id is None and pos_start is not None else -1
@@ -307,8 +311,16 @@ def _resolve_t3_source_excerpt(
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")
         if archived is None:
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-        source_label = f"archive:t3:{thread_id}"
-        events = [ev for ev in archived.view.events if ev.item_id is not None]
+        source_label = (
+            f"archive:t3:{thread_id}#{run_id}"
+            if run_id is not None
+            else f"archive:t3:{thread_id}"
+        )
+        events = [
+            ev
+            for ev in archived.view.events
+            if ev.item_id is not None and (run_id is None or ev.run_id == run_id)
+        ]
         if item_id is not None:
             selected = [ev for ev in events if ev.item_id == item_id]
         elif pos_start is not None and end is not None:

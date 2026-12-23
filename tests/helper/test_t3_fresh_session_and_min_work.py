@@ -204,6 +204,7 @@ def test_min_work_tokens_and_t3_fresh_session_isolation(
     fake_agent: Any,
     inbox: Any,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     hook_bin = _helper_hook_bin()
     t3_base = tree.tmp / "t3-fresh-base"
@@ -434,6 +435,23 @@ helper = "watch"
     sweep_all()
     assert len(fake_agent.session_turns) == 3
     assert tree.queue_files(tree.root_for("pending-short", "watch"))
+
+    ev_no_run = tree.event(
+        session_id="fresh-no-run",
+        launch="t3-thread",
+        t3_thread_id=thread_id,
+        t3_base_dir=str(t3_base),
+        scheduled_fresh=True,
+        event="Stop",
+    )
+    fire_hook(ev_no_run)
+    clock.advance(601)
+    no_run_root = tree.root_for("fresh-no-run", "watch")
+    with caplog.at_level("WARNING"):
+        assert _cli.entrypoint(["run", str(no_run_root)]) == 0
+    assert len(fake_agent.session_turns) == 3
+    assert not tree.queue_files(no_run_root)
+    assert "missing t3_run_id" in caplog.text
 
     tx_val = tree.write_transcript("val.jsonl", ["hi"])
     ev_val = tree.event(transcript_path=str(tx_val))

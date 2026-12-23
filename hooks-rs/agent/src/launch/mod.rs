@@ -247,7 +247,7 @@ pub(crate) struct T3Session {
     pub thread_id: String,
     pub scheduled_fresh: bool,
     #[serde(default)]
-    pub run_id: Option<String>,
+    pub run_id: Option<Value>,
 }
 
 fn read_public_t3_session(agent: Agent, session_id: &str, base_dir: &str) -> Option<Value> {
@@ -281,16 +281,12 @@ pub(crate) fn t3_session(
         return None;
     }
     let session: T3Session = serde_json::from_value(value).ok()?;
-    let valid_run_id = session.run_id.as_deref().is_none_or(|id| {
-        !id.is_empty() && js_trim(id) == id && !id.contains('\0')
-    });
     (session.v == 1
         && !js_trim(session_id).is_empty()
         && session.session_id == session_id
         && !session.thread_id.is_empty()
         && js_trim(&session.thread_id) == session.thread_id
-        && !session.thread_id.contains('\0')
-        && valid_run_id)
+        && !session.thread_id.contains('\0'))
     .then_some(session)
 }
 
@@ -300,7 +296,12 @@ fn t3_identity(
 ) -> Option<(String, Option<bool>, Option<String>)> {
     let encoded = facts.env.get("T3CODE_SESSION").map(String::as_str);
     if let Some(session) = t3_session(facts.agent, facts.raw, facts.session_id, encoded, base_dir) {
-        let run_id = session.scheduled_fresh.then_some(session.run_id).flatten();
+        let run_id = session
+            .scheduled_fresh
+            .then_some(session.run_id)
+            .flatten()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .filter(|id| !id.is_empty() && js_trim(id) == id && !id.contains('\0'));
         return Some((session.thread_id, Some(session.scheduled_fresh), run_id));
     }
     if facts.raw.contains_key("t3Session") || encoded.is_some() || facts.agent == Agent::Codex {

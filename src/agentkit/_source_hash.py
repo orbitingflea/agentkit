@@ -19,7 +19,7 @@ _SESSION_SOURCE_RE = re.compile(
 )
 _FILE_SOURCE_RE = re.compile(r"^file:([0-9a-f]{8})#L([1-9]\d*)(?:-L([1-9]\d*))?\Z")
 _T3_ITEM_SOURCE_RE = re.compile(r"^t3:([^\s@#]+)#item:([^\s@#]+)\Z")
-_T3_POS_SOURCE_RE = re.compile(r"^t3:([^\s@#]+)#pos:(\d+)(?:-(\d+))?\Z")
+_T3_POS_SOURCE_RE = re.compile(r"^t3:([^\s@#]+)(?:@([^\s@#]+))?#pos:(\d+)(?:-(\d+))?\Z")
 _URL_HEAD_RE = re.compile(r"^https?://\S+\Z")
 _ISSUE_HEAD_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9]\d*\Z")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -39,6 +39,7 @@ class SourceRef:
     line_start: int | None = None
     line_end: int | None = None
     item_id: str | None = None
+    run_id: str | None = None
     pos_start: int | None = None
     pos_end: int | None = None
     target: str = ""
@@ -117,8 +118,8 @@ def parse_source_locator(raw: str) -> SourceRef:
                 item_id=item_m.group(2),
             )
         if pos_m := _T3_POS_SOURCE_RE.match(head):
-            ps = int(pos_m.group(2))
-            pe = int(pos_m.group(3)) if pos_m.group(3) else ps
+            ps = int(pos_m.group(3))
+            pe = int(pos_m.group(4)) if pos_m.group(4) else ps
             if pe < ps:
                 raise ValueError(f"invalid t3 position range: {raw!r}")
             return SourceRef(
@@ -126,6 +127,7 @@ def parse_source_locator(raw: str) -> SourceRef:
                 raw=text,
                 sha12=sha12,
                 session_id=pos_m.group(1),
+                run_id=pos_m.group(2),
                 pos_start=ps,
                 pos_end=pe,
             )

@@ -265,6 +265,15 @@ def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
         )
         == fresh_t3
     )
+    assert resolve_hook_batch_target(
+        (
+            {
+                "launch": "t3-subagent",
+                "scheduled_fresh": True,
+                "transcript_path": str(new_file),
+            },
+        )
+    ) == FileSessionTarget.from_input(new_file)
 
 
 def test_memory_hooks_and_selector_keep_live_target_and_skip_t3_check(
