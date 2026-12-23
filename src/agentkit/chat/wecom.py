@@ -273,7 +273,6 @@ class WeComAdapter:
         if msg.chattype == "group" and self._history is not None:
             self._history.record_ws_group_message(
                 msg.chatid,
-                msg.userid,
                 msg.msgtype,
                 msg.text,
                 msg.create_time if msg.create_time is not None else int(time.time()),
@@ -382,7 +381,7 @@ class WeComAdapter:
             wake_tid: str | None = None
             with self._group_locks.acquire(msg.chatid):
                 if self._history.consume_recent_history_match(
-                    msg.chatid, msg.userid, msg.msgtype, msg.text, msg_ts
+                    msg.chatid, msg.msgtype, msg.text, msg_ts
                 ):
                     self._history.touch_active(msg.chatid, wall_ts=msg_ts)
                     return True

@@ -139,7 +139,7 @@ def test_tracker_window_fairness_lookback_and_nontext_dedup(
                 "image": {"media_id": "mid-img-ws"},
             },
         ]
-        tracker.record_ws_group_message("wr-1", "u-alice", "image", "", 1797984005)
+        tracker.record_ws_group_message("wr-1", "image", "", 1797984005)
         msgs, _ = tracker.fetch_new("wr-1")
         assert len(msgs) == 1
         assert msgs[0].text == "morning check"
@@ -170,12 +170,8 @@ def test_tracker_window_fairness_lookback_and_nontext_dedup(
         after_restart, _ = reloaded_same_time.fetch_new("wr-1")
         assert not any(m.media_ids == ("mid-img-ws",) for m in after_restart)
 
-        assert tracker.consume_recent_history_match(
-            "wr-1", "u-alice", "image", "", 1797984010
-        )
-        assert not tracker.consume_recent_history_match(
-            "wr-1", "u-alice", "image", "", 1797984010
-        )
+        assert tracker.consume_recent_history_match("wr-1", "image", "", 1797984010)
+        assert not tracker.consume_recent_history_match("wr-1", "image", "", 1797984010)
 
         wall_now[0] += 14 * 86400
         reloaded = WeComHistoryTracker(
