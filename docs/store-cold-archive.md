@@ -16,16 +16,17 @@ When local content is larger than `--max-cache-bytes`, sync picks the oldest arc
 
 ## Recovery
 
-`restic` alone can recover the store. The newest snapshot has the newest catalog, and content is at `/blobs/<first two hex digits>/<SHA-256>` in the snapshot that added it. Restore every snapshot into one empty directory, oldest first, to rebuild the data directory. This needs Bash and `jq`:
+`restic` alone can recover the store. The newest snapshot has the newest catalog, and content is at `/blobs/<first two hex digits>/<SHA-256>` in the snapshot that added it. Restore every complete snapshot into one empty directory, oldest first, to rebuild the data directory. This needs Bash and `jq`:
 
 ```bash
 set -o pipefail
 export RESTIC_REPOSITORY=rclone:drive:agentkit-store RESTIC_PASSWORD_FILE=restic-password
-restic snapshots --json | jq -r 'sort_by(.time)[].id' | while read -r id; do
+complete='map(select(.summary.total_files_processed == (.paths | length)))'
+restic snapshots --json | jq -r "$complete | sort_by(.time)[].id" | while read -r id; do
   restic restore "$id" --target data || exit 1
 done
 ```
 
 The commands succeeded only if the last exit status is 0.
 
-A sync that cannot read some local content fails, but its snapshot stays in the repository with a catalog that names the missing content. If the newest snapshot is such a snapshot, you can use the catalog before it instead: repeat the recovery in a new empty directory and leave the newest snapshot out.
+A sync that cannot read some local content fails and leaves an incomplete snapshot. Its catalog can name content that is not in the repository, so these commands skip it. The next successful sync stores all current content again where needed.
