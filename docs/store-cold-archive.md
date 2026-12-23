@@ -22,7 +22,7 @@ When local content is larger than `--max-cache-bytes`, sync picks the oldest arc
 set -o pipefail
 export RESTIC_REPOSITORY=rclone:drive:agentkit-store RESTIC_PASSWORD_FILE=restic-password
 complete='map(select(.summary.total_files_processed == (.paths | length)))'
-restic snapshots --json | jq -r "$complete | sort_by(.time)[].id" | while read -r id; do
+restic snapshots --json | jq -er "$complete | sort_by(.time)[].id" | while read -r id; do
   restic restore "$id" --target data || exit 1
 done
 ```
