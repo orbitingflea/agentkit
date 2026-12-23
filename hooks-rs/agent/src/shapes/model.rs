@@ -100,6 +100,8 @@ pub struct FileEdit {
 pub enum ToolCall {
     Shell {
         command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        persists_cwd: Option<bool>,
     },
     Edit {
         files: Vec<FileEdit>,

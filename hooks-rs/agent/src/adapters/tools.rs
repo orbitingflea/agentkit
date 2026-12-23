@@ -353,6 +353,7 @@ pub(super) fn tool_call(
     if kind == Some(NativeToolKind::Shell) || monitor_command {
         return Ok(ToolCall::Shell {
             command: string_or(first_present(args, command_keys(agent)), "").to_string(),
+            persists_cwd: None,
         });
     }
     if kind == Some(NativeToolKind::Read) {

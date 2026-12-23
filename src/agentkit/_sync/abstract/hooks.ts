@@ -16,6 +16,7 @@ export type ToolCall =
   | {
       readonly tool_class: "shell";
       readonly command: string;
+      readonly persists_cwd?: boolean;
     }
   | {
       readonly tool_class: "edit";
