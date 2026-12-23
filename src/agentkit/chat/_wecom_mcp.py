@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -40,12 +40,14 @@ class HistoryMessage:
     msg_type: str
     text: str = ""
     media_ids: tuple[str, ...] = ()
+    occurrence: int = 0
 
     def fingerprint(self) -> str:
         """Return a stable content hash for deduplicating overlapping history queries."""
-        joined_media = ",".join(self.media_ids)
-        raw = f"{self.send_time}\0{self.userid}\0{self.msg_type}\0{self.text}\0{joined_media}"
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        media_part = f"media:{len(self.media_ids)}" if self.media_ids else ""
+        raw = f"{self.send_time}\0{self.userid}\0{self.msg_type}\0{self.text}\0{media_part}"
+        base = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        return base if self.occurrence == 0 else f"{base}#{self.occurrence}"
 
 
 def _fmt_beijing(ts: float) -> str:
@@ -344,7 +346,14 @@ class WeComMsgMcpClient:
                 f"WeCom Message MCP chat_messages_list exceeded {_MAX_PAGES} pages"
             )
         collected.sort(key=lambda msg: msg.ts)
-        return collected
+        counts: dict[str, int] = {}
+        numbered: list[HistoryMessage] = []
+        for msg in collected:
+            base_fp = msg.fingerprint()
+            occ = counts.get(base_fp, 0)
+            counts[base_fp] = occ + 1
+            numbered.append(replace(msg, occurrence=occ) if occ else msg)
+        return numbered
 
     def download_file(self, media_id: str) -> tuple[str, bytes]:
         """Fetch and base64-decode a media attachment by `media_id`."""

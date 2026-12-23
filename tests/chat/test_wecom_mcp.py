@@ -33,8 +33,11 @@ class _FakeMcpServer:
         self.sse_emit_notification = False
         self.sse_keep_open = False
         self.always_has_more = False
+        self.rotate_media_ids = False
         self.raw_file_content: dict[str, tuple[str, str]] = {}
         self.tool_call_count = 0
+        self._media_seq = 0
+        self._rotated_media: dict[str, str] = {}
         self._session_counter = 0
         self._valid_session = ""
         self._keep_open_release = threading.Event()
@@ -95,7 +98,7 @@ class _FakeMcpServer:
                         begin = args.get("begin_time", "")
                         end = args.get("end_time", "")
                         matched = [
-                            m
+                            parent._format_message(m)
                             for m in parent.messages.get(chat_id, [])
                             if begin <= m["send_time"] <= end
                         ]
@@ -108,8 +111,9 @@ class _FakeMcpServer:
                         }
                 elif name == "message_files_get":
                     mid = args.get("media_id", "")
-                    if mid in parent.raw_file_content:
-                        fname, encoded = parent.raw_file_content[mid]
+                    resolved_mid = parent._rotated_media.get(mid, mid)
+                    if resolved_mid in parent.raw_file_content:
+                        fname, encoded = parent.raw_file_content[resolved_mid]
                         payload = {
                             "errcode": 0,
                             "errmsg": "ok",
@@ -119,10 +123,10 @@ class _FakeMcpServer:
                                 "file_path": {"file_name": fname, "content": encoded},
                             },
                         }
-                    elif mid not in parent.files:
+                    elif resolved_mid not in parent.files:
                         payload = {"errcode": 40007, "errmsg": "invalid media_id"}
                     else:
-                        fname, raw = parent.files[mid]
+                        fname, raw = parent.files[resolved_mid]
                         payload = {
                             "errcode": 0,
                             "errmsg": "ok",
@@ -186,6 +190,31 @@ class _FakeMcpServer:
         self.url = f"http://127.0.0.1:{port}/mcp/v2/bot/msg?apikey=secret-placeholder"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
+
+    def _rotate_id(self, media_id: str) -> str:
+        self._media_seq += 1
+        rotated = f"{media_id}-r{self._media_seq}"
+        self._rotated_media[rotated] = media_id
+        return rotated
+
+    def _format_message(self, msg: dict[str, Any]) -> dict[str, Any]:
+        if not self.rotate_media_ids:
+            return msg
+        cloned = json.loads(json.dumps(msg))
+        mtype = cloned.get("msg_type") or cloned.get("msgtype")
+        if mtype in ("voice", "image", "file", "video") and isinstance(
+            cloned.get(mtype), dict
+        ):
+            mid = cloned[mtype].get("media_id")
+            if isinstance(mid, str) and mid:
+                cloned[mtype]["media_id"] = self._rotate_id(mid)
+        elif mtype == "mixed" and isinstance(cloned.get("mixed"), dict):
+            for entry in cloned["mixed"].get("msg_item") or []:
+                if isinstance(entry, dict) and isinstance(entry.get("image"), dict):
+                    mid = entry["image"].get("media_id")
+                    if isinstance(mid, str) and mid:
+                        entry["image"]["media_id"] = self._rotate_id(mid)
+        return cloned
 
     def stop(self) -> None:
         self._keep_open_release.set()

@@ -28,37 +28,64 @@ _SEEN_CAP = 512
 _WS_DEDUP_WINDOW_SECONDS = 30
 _WS_RETAIN_SECONDS = 180
 
-_DedupEntry = tuple[int, str, str, str]
+_DedupEntry = tuple[int, str, str]
 
 
 def _norm_text(text: str) -> str:
     return "".join(text.split())
 
 
-def _entries_match(
-    ts: int, userid: str, msg_type: str, norm_text: str, entry: _DedupEntry
-) -> bool:
-    other_ts, other_user, other_type, other_norm = entry
-    if other_user != userid or abs(ts - other_ts) > _WS_DEDUP_WINDOW_SECONDS:
+def _entries_match(ts: int, msg_type: str, norm_text: str, entry: _DedupEntry) -> bool:
+    other_ts, other_type, other_norm = entry
+    if other_type != msg_type or abs(ts - other_ts) > _WS_DEDUP_WINDOW_SECONDS:
         return False
     if msg_type == "text":
-        return other_type == "text" and bool(norm_text) and other_norm == norm_text
+        return bool(norm_text) and other_norm == norm_text
     if msg_type == "mixed":
-        return other_type == "mixed" and (
-            other_norm == norm_text if (other_norm and norm_text) else True
-        )
-    return other_type == msg_type
+        return other_norm == norm_text if (other_norm and norm_text) else True
+    return True
 
 
 def _consume_match(
-    entries: list[_DedupEntry], ts: int, userid: str, msg_type: str, text: str
+    entries: list[_DedupEntry], ts: int, msg_type: str, text: str
 ) -> bool:
     norm = _norm_text(text)
+    best_idx = -1
+    best_delta = _WS_DEDUP_WINDOW_SECONDS + 1
     for idx, entry in enumerate(entries):
-        if _entries_match(ts, userid, msg_type, norm, entry):
-            entries.pop(idx)
-            return True
+        if _entries_match(ts, msg_type, norm, entry):
+            delta = abs(ts - entry[0])
+            if delta < best_delta:
+                best_idx = idx
+                best_delta = delta
+    if best_idx >= 0:
+        entries.pop(best_idx)
+        return True
     return False
+
+
+def _match_recent_ws(
+    candidates: list[HistoryMessage], recent_ws: list[_DedupEntry]
+) -> set[int]:
+    pairs: list[tuple[int, int, int]] = []
+    for msg_idx, msg in enumerate(candidates):
+        norm = _norm_text(msg.text)
+        for ws_idx, entry in enumerate(recent_ws):
+            if _entries_match(msg.ts, msg.msg_type, norm, entry):
+                pairs.append((abs(msg.ts - entry[0]), msg_idx, ws_idx))
+    pairs.sort()
+    matched_msgs: set[int] = set()
+    consumed_ws: set[int] = set()
+    for _, msg_idx, ws_idx in pairs:
+        if msg_idx in matched_msgs or ws_idx in consumed_ws:
+            continue
+        matched_msgs.add(msg_idx)
+        consumed_ws.add(ws_idx)
+    if consumed_ws:
+        recent_ws[:] = [
+            entry for idx, entry in enumerate(recent_ws) if idx not in consumed_ws
+        ]
+    return matched_msgs
 
 
 @dataclass(slots=True)
@@ -153,7 +180,7 @@ class WeComHistoryTracker:
         return state
 
     def record_ws_group_message(
-        self, chat_id: str, userid: str, msgtype: str, text: str, ts: int
+        self, chat_id: str, msgtype: str, text: str, ts: int
     ) -> None:
         """Record a WebSocket group message at arrival so history queries skip duplicating it."""
         now = int(self._wall())
@@ -162,10 +189,10 @@ class WeComHistoryTracker:
             state = self._group_locked(chat_id)
             cutoff = now - _WS_RETAIN_SECONDS
             state.recent_ws = [item for item in state.recent_ws if item[0] >= cutoff]
-            state.recent_ws.append((ts, userid, msgtype, norm))
+            state.recent_ws.append((ts, msgtype, norm))
 
     def consume_recent_history_match(
-        self, chat_id: str, userid: str, msgtype: str, text: str, ts: int
+        self, chat_id: str, msgtype: str, text: str, ts: int
     ) -> bool:
         """Return True if a WS callback matches a message already ingested via polling."""
         now = int(self._wall())
@@ -175,7 +202,10 @@ class WeComHistoryTracker:
             state.recent_history = [
                 item for item in state.recent_history if item[0] >= cutoff
             ]
-            return _consume_match(state.recent_history, ts, userid, msgtype, text)
+            matched = _consume_match(state.recent_history, ts, msgtype, text)
+            if matched:
+                _consume_match(state.recent_ws, ts, msgtype, text)
+            return matched
 
     def touch_active(self, chat_id: str, *, wall_ts: int | None = None) -> None:
         """Start or reset the two-stage active polling window for `chat_id`."""
@@ -291,24 +321,31 @@ class WeComHistoryTracker:
         max_ts: int | None = None
         with self._cond:
             state = self._group_locked(chat_id)
+            unseen: list[HistoryMessage] = []
             for msg in fetched:
                 if max_ts is None or msg.ts > max_ts:
                     max_ts = msg.ts
-                fp = msg.fingerprint()
-                if fp in state.seen_fps:
+                if msg.fingerprint() in state.seen_fps:
                     continue
-                if _consume_match(
-                    state.recent_ws, msg.ts, msg.userid, msg.msg_type, msg.text
-                ):
-                    state.seen_fps[fp] = True
-                    continue
-                fresh.append(msg)
+                unseen.append(msg)
+            matched_idxs = _match_recent_ws(unseen, state.recent_ws)
+            for idx, msg in enumerate(unseen):
+                if idx in matched_idxs:
+                    state.seen_fps[msg.fingerprint()] = True
+                else:
+                    fresh.append(msg)
         next_cursor = (
             max_ts
             if max_ts is not None
             else (None if had_cursor else max(0, now - _OVERLAP_SECONDS))
         )
         return fresh, next_cursor
+
+    def mark_seen(self, chat_id: str, msg: HistoryMessage) -> None:
+        """Record `msg` as seen without adding it to recent delivered history."""
+        with self._cond:
+            state = self._group_locked(chat_id)
+            state.seen_fps[msg.fingerprint()] = True
 
     def mark_delivered(self, chat_id: str, msg: HistoryMessage) -> None:
         """Record `msg` after ingestion for dedup and attachment skipping."""
@@ -320,9 +357,7 @@ class WeComHistoryTracker:
             state.recent_history = [
                 item for item in state.recent_history if item[0] >= cutoff
             ]
-            state.recent_history.append(
-                (msg.ts, msg.userid, msg.msg_type, _norm_text(msg.text))
-            )
+            state.recent_history.append((msg.ts, msg.msg_type, _norm_text(msg.text)))
 
     def advance_cursor(self, chat_id: str, cursor_ts: int | None) -> None:
         """Persist `cursor_ts` and `seen_fps` after a fetched batch has been delivered."""
