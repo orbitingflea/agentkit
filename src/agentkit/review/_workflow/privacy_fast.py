@@ -19,13 +19,13 @@ from agentkit.review import (
     ClassifyResult,
     RunnerFn,
     RunnerSpec,
-    SeatProfile,
     StepFailure,
 )
 from agentkit.review._config import (
     BUILTIN_PRIVACY_COMMAND,
     ClassifierSpec,
     HostConfig,
+    SeatChain,
 )
 from agentkit.review._store import PrivacyStage
 from agentkit.review._workflow.flows import _run_classify
@@ -166,7 +166,7 @@ def build_inline_privacy_prompt(
 
 def _fits_inline_window(
     prompt: str,
-    profiles: Sequence[SeatProfile],
+    profiles: Sequence[SeatChain],
     custom_runners: Mapping[str, RunnerSpec],
     runner_override: Mapping[str, RunnerFn] | None,
     *,
@@ -174,7 +174,8 @@ def _fits_inline_window(
 ) -> bool:
     if _utf8_len(prompt) > max_bytes:
         return False
-    for seat in profiles:
+    for chain in profiles:
+        seat = chain[0]
         is_builtin = seat.runner not in custom_runners and (
             runner_override is None or seat.runner not in runner_override
         )
@@ -198,7 +199,7 @@ def _run_escalated_sandbox(
     spec: ClassifierSpec,
     ws: FrozenWorkspace,
     scrubber: SecretScrubber,
-    classifiers: tuple[SeatProfile, ...],
+    classifiers: tuple[SeatChain, ...],
     min_classifiers: int | None,
     *,
     repo_slug: str | None,
@@ -276,7 +277,7 @@ def run_fast_privacy_stage(
     spec: ClassifierSpec,
     ws: FrozenWorkspace,
     scrubber: SecretScrubber,
-    classifiers: tuple[SeatProfile, ...],
+    classifiers: tuple[SeatChain, ...],
     min_classifiers: int | None,
     *,
     repo_slug: str | None,

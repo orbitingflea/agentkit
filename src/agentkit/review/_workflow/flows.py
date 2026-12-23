@@ -17,11 +17,15 @@ from agentkit.review import (
     Finding,
     JudgedFinding,
     ReviewResult,
-    SeatProfile,
     StepFailure,
     Vote,
 )
-from agentkit.review._config import ClassifierSpec, CodeReviewSpec, HostConfig
+from agentkit.review._config import (
+    ClassifierSpec,
+    CodeReviewSpec,
+    HostConfig,
+    SeatChain,
+)
 from agentkit.review._workflow.prompts import (
     _classify_prompt,
     _dedupe_prompt,
@@ -89,9 +93,8 @@ def _seed_shuffle(items: list[tuple[str, str]], input_id: str) -> list[Finding]:
 
 
 def _tally_classify_reports(
-    reports: Sequence[SeatReport[tuple[str, str]]],
+    slot_reports: Sequence[Sequence[SeatReport[tuple[str, str]]]],
     *,
-    seat_counts: Mapping[str, int],
     choice_order: Mapping[str, int],
     req_classifiers: int,
     stage: str = "classify",
@@ -103,22 +106,24 @@ def _tally_classify_reports(
     dict[str, str],
     list[StepFailure],
 ]:
+    seat_counts = Counter(rep.seat.name for reps in slot_reports for rep in reps)
     ballots: dict[str, str] = {}
     reasons: dict[str, str] = {}
     failures: list[StepFailure] = []
-    for idx, rep in enumerate(reports, start=1):
-        base_key = (
-            rep.seat.name
-            if seat_counts[rep.seat.name] == 1
-            else f"{rep.seat.name}#{idx}"
-        )
-        key = f"{base_key}{ballot_suffix}" if ballot_suffix else base_key
-        if isinstance(rep.outcome, Ok):
-            ch, rsn = rep.outcome.value
-            ballots[key] = ch
-            reasons[key] = rsn
-        else:
-            failures.append(StepFailure(stage, base_key, rep.outcome.error))
+    for idx, reps in enumerate(slot_reports, start=1):
+        for rep in reps:
+            base_key = (
+                rep.seat.name
+                if seat_counts[rep.seat.name] == 1
+                else f"{rep.seat.name}#{idx}"
+            )
+            key = f"{base_key}{ballot_suffix}" if ballot_suffix else base_key
+            if isinstance(rep.outcome, Ok):
+                ch, rsn = rep.outcome.value
+                ballots[key] = ch
+                reasons[key] = rsn
+            else:
+                failures.append(StepFailure(stage, base_key, rep.outcome.error))
     if not ballots:
         reason = "; ".join(f"{f.seat}: {f.error}" for f in failures)
         return "failed", None, reason, ballots, failures
@@ -147,7 +152,7 @@ def _run_classify(
     spec: ClassifierSpec,
     ws: FrozenWorkspace,
     seats: SeatRunner,
-    profiles: tuple[SeatProfile, ...],
+    profiles: tuple[SeatChain, ...],
     min_classifiers: int | None = None,
     *,
     repo_slug: str | None = None,
@@ -163,7 +168,6 @@ def _run_classify(
     )
     allowed = {c.name for c in spec.choices}
     choice_order = {c.name: i for i, c in enumerate(spec.choices)}
-    seat_counts = Counter(s.name for s in profiles)
     req_classifiers = len(profiles) if min_classifiers is None else min_classifiers
 
     reports = seats.ask_all(
@@ -171,7 +175,6 @@ def _run_classify(
     )
     status, choice, reason, ballots, failures = _tally_classify_reports(
         reports,
-        seat_counts=seat_counts,
         choice_order=choice_order,
         req_classifiers=req_classifiers,
     )
@@ -222,12 +225,13 @@ def _run_find_vote(
             reminder=_resolve_reminder(status, findings, spec, host),
         )
 
-    for rep in seats.ask_all("find", panel.finders, find_p, _parse_find):
-        if isinstance(rep.outcome, Ok):
-            ok_finders += 1
-            raw_items.extend(rep.outcome.value)
-        else:
-            failures.append(StepFailure("find", rep.seat.name, rep.outcome.error))
+    for slot_reps in seats.ask_all("find", panel.finders, find_p, _parse_find):
+        for rep in slot_reps:
+            if isinstance(rep.outcome, Ok):
+                ok_finders += 1
+                raw_items.extend(rep.outcome.value)
+            else:
+                failures.append(StepFailure("find", rep.seat.name, rep.outcome.error))
 
     if ok_finders == 0:
         return _review_result("failed")
@@ -262,18 +266,19 @@ def _run_find_vote(
     ballots_by_id: dict[str, list[Vote]] = {f.id: [] for f in kept}
     ok_voters = 0
 
-    for rep in seats.ask_all(
+    for slot_reps in seats.ask_all(
         "vote",
         panel.voters,
         vote_p,
         lambda s: _parse_vote(s, expected_ids, allowed_verdicts),
     ):
-        if isinstance(rep.outcome, Ok):
-            ok_voters += 1
-            for fid, (verdict, reason) in rep.outcome.value.items():
-                ballots_by_id[fid].append(Vote(rep.seat.name, verdict, reason))
-        else:
-            failures.append(StepFailure("vote", rep.seat.name, rep.outcome.error))
+        for rep in slot_reps:
+            if isinstance(rep.outcome, Ok):
+                ok_voters += 1
+                for fid, (verdict, reason) in rep.outcome.value.items():
+                    ballots_by_id[fid].append(Vote(rep.seat.name, verdict, reason))
+            else:
+                failures.append(StepFailure("vote", rep.seat.name, rep.outcome.error))
 
     if ok_voters == 0:
         return _review_result("failed")

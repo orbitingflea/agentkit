@@ -43,6 +43,7 @@ from agentkit.review._config import (
     _expand_abs_path,
     check_boundaries,
     collect_review_md,
+    flatten_seat_chains,
     load_host_config,
     load_optional_project_config,
     load_project_config,
@@ -398,7 +399,7 @@ def _classify_plan(
     return (
         spec.name,
         "classify",
-        host.panel.classifiers,
+        flatten_seat_chains(host.panel.classifiers),
         config_files,
         lambda run_id, ws, seats: _run_classify(
             run_id,
@@ -451,7 +452,11 @@ def execute_review(
         return (
             "code-review",
             "find-dedupe-vote",
-            (*host.panel.finders, *host.panel.dedupers, *host.panel.voters),
+            (
+                *flatten_seat_chains(host.panel.finders),
+                *host.panel.dedupers,
+                *flatten_seat_chains(host.panel.voters),
+            ),
             (
                 *project.files_read,
                 *spec.rules_files,

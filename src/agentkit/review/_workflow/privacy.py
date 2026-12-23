@@ -32,6 +32,7 @@ from agentkit.review._config import (
     HostConfig,
     _expand_abs_path,
     check_boundaries,
+    flatten_seat_chains,
     load_host_config,
 )
 from agentkit.review._git import infer_github_repo_slug, parse_repo_slug
@@ -263,7 +264,7 @@ def execute_privacy_check(
         raise ConfigError(
             "host.toml [privacy_check].classifier(s) or [panel].classifier(s) must be set for privacy-check"
         )
-    preflight_seats = (
+    preflight_seats = flatten_seat_chains(
         (*classifiers, *host.privacy_check.recheck_classifiers)
         if host.privacy_check.mode == "inline"
         else classifiers
@@ -444,7 +445,7 @@ def execute_privacy_recheck(
         resolved_slug = resolve_privacy_repo_slug(resolved, repo_slug)
         spec, rules_digest = _policy_for_slug(host, resolved_slug)
 
-    preflight_runners(recheck_seats, host.runners, runner_override)
+    preflight_runners(flatten_seat_chains(recheck_seats), host.runners, runner_override)
     slug_key = resolved_slug or ""
     scrubber = initial_scrubber(host.harnesses)
 

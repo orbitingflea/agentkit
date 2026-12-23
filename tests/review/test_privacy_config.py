@@ -99,11 +99,14 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
     )
     host = load_host_config(host_path)
     pc = host.privacy_check
-    assert [s.name for s in pc.classifiers] == ["fast"]
+    assert [[s.name for s in chain] for chain in pc.classifiers] == [["fast"]]
     assert pc.effective_classifiers(
         host.panel.classifiers, host.panel.min_classifiers
     ) == (pc.classifiers, None)
-    assert [s.name for s in pc.recheck_classifiers] == ["strong", "alt"]
+    assert [[s.name for s in chain] for chain in pc.recheck_classifiers] == [
+        ["strong"],
+        ["alt"],
+    ]
     assert pc.min_recheck_classifiers == 1
     assert pc.secrets_only_repos == frozenset({"owner/personal-mem"})
     assert pc.is_secrets_only("owner/personal-mem")

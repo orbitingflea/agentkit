@@ -75,9 +75,9 @@ class PrivacyCheckConfig:
     """Host-owned [privacy_check] rules, seats, secrets-only exceptions, and recheck seats."""
 
     spec: ClassifierSpec = field(default_factory=_default_privacy_spec)
-    classifiers: tuple[SeatProfile, ...] = ()
+    classifiers: tuple[tuple[SeatProfile, ...], ...] = ()
     min_classifiers: int | None = None
-    recheck_classifiers: tuple[SeatProfile, ...] = ()
+    recheck_classifiers: tuple[tuple[SeatProfile, ...], ...] = ()
     min_recheck_classifiers: int | None = None
     secrets_only_repos: frozenset[str] = field(default_factory=frozenset)
     secrets_only_spec: ClassifierSpec | None = None
@@ -125,9 +125,9 @@ class PrivacyCheckConfig:
 
     def effective_classifiers(
         self,
-        panel_classifiers: tuple[SeatProfile, ...],
+        panel_classifiers: tuple[tuple[SeatProfile, ...], ...],
         panel_min_classifiers: int | None,
-    ) -> tuple[tuple[SeatProfile, ...], int | None]:
+    ) -> tuple[tuple[tuple[SeatProfile, ...], ...], int | None]:
         if self.classifiers:
             return self.classifiers, self.min_classifiers
         min_cls = (
@@ -225,7 +225,7 @@ def _parse_privacy_check(
     host_dir: Path,
     panel_classifier_count: int,
     pick_one_or_many: Callable[
-        [Mapping[str, Any], str, str, str], tuple[SeatProfile, ...]
+        [Mapping[str, Any], str, str, str], tuple[tuple[SeatProfile, ...], ...]
     ],
     source_paths: set[Path],
 ) -> PrivacyCheckConfig:

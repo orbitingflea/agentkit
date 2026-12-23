@@ -81,15 +81,15 @@ class PrPublishConfig:
     def effective_redactors(
         self,
         panel_dedupers: tuple[SeatProfile, ...],
-        panel_finders: tuple[SeatProfile, ...],
+        panel_finders: tuple[tuple[SeatProfile, ...], ...],
     ) -> tuple[SeatProfile, ...]:
-        """Return configured redactors, falling back to panel dedupers or first finder."""
+        """Return configured redactors, falling back to panel dedupers or first finder chain."""
         if self.redactors:
             return self.redactors
         if panel_dedupers:
             return panel_dedupers
         if panel_finders:
-            return (panel_finders[0],)
+            return panel_finders[0]
         return ()
 
 
