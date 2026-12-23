@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeAlias
 
 from agentkit.agent import default_ledger_path
 from agentkit.review import (
@@ -43,6 +43,7 @@ from agentkit.review._config.values import (
     _as_pos_int,
     _as_quantile,
     _as_str,
+    _as_str_chain_list,
     _as_str_list,
     _as_table,
     _expand_abs_path,
@@ -70,14 +71,22 @@ class HostLimits:
     scratch_dir: Path = Path("/tmp")
 
 
+SeatChain: TypeAlias = tuple[SeatProfile, ...]
+
+
+def flatten_seat_chains(chains: Iterable[SeatChain]) -> tuple[SeatProfile, ...]:
+    """Flatten ordered seat fallback chains into every referenced SeatProfile."""
+    return tuple(seat for chain in chains for seat in chain)
+
+
 @dataclass(frozen=True, slots=True)
 class PanelConfig:
     """Machine-wide reviewer seat panel declared in host.toml."""
 
-    finders: tuple[SeatProfile, ...] = ()
-    dedupers: tuple[SeatProfile, ...] = ()
-    voters: tuple[SeatProfile, ...] = ()
-    classifiers: tuple[SeatProfile, ...] = ()
+    finders: tuple[SeatChain, ...] = ()
+    dedupers: SeatChain = ()
+    voters: tuple[SeatChain, ...] = ()
+    classifiers: tuple[SeatChain, ...] = ()
     vote_quantile: float = 0.5
     min_finders: int | None = None
     min_voters: int | None = None
@@ -342,10 +351,44 @@ def load_host_config(path: Path) -> HostConfig:
             return (_pick(_as_str(tbl[singular], where), where),)
         return ()
 
-    finders = _pick_list(panel_tbl, "finders", "panel")
+    def _pick_chain_list(
+        tbl: Mapping[str, Any], key: str, prefix: str, *, non_empty: bool = False
+    ) -> tuple[SeatChain, ...]:
+        raw = tbl[key] if non_empty else tbl.get(key, [])
+        raw_chains = _as_str_chain_list(raw, f"{prefix}.{key}", non_empty=non_empty)
+        result: list[SeatChain] = []
+        for i, names in enumerate(raw_chains):
+            if len(names) == 1 and isinstance(raw[i], str):
+                result.append((_pick(names[0], f"{prefix}.{key}[{i}]"),))
+            else:
+                result.append(
+                    tuple(
+                        _pick(n, f"{prefix}.{key}[{i}][{j}]")
+                        for j, n in enumerate(names)
+                    )
+                )
+        return tuple(result)
+
+    def _pick_one_or_many_chains(
+        tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
+    ) -> tuple[SeatChain, ...]:
+        if singular in tbl and plural in tbl:
+            raise ConfigError(
+                f"{prefix}: specify either {singular} or {plural}, not both"
+            )
+        if plural in tbl:
+            return _pick_chain_list(tbl, plural, prefix, non_empty=True)
+        if singular in tbl:
+            where = f"{prefix}.{singular}"
+            return ((_pick(_as_str(tbl[singular], where), where),),)
+        return ()
+
+    finders = _pick_chain_list(panel_tbl, "finders", "panel")
     dedupers = _pick_one_or_many(panel_tbl, "deduper", "dedupers", "panel")
-    voters = _pick_list(panel_tbl, "voters", "panel")
-    classifiers = _pick_one_or_many(panel_tbl, "classifier", "classifiers", "panel")
+    voters = _pick_chain_list(panel_tbl, "voters", "panel")
+    classifiers = _pick_one_or_many_chains(
+        panel_tbl, "classifier", "classifiers", "panel"
+    )
     panel = PanelConfig(
         finders=finders,
         dedupers=dedupers,
@@ -395,7 +438,7 @@ def load_host_config(path: Path) -> HostConfig:
             pwhere=f"{label}.privacy_check",
             host_dir=host_dir,
             panel_classifier_count=len(panel.classifiers),
-            pick_one_or_many=_pick_one_or_many,
+            pick_one_or_many=_pick_one_or_many_chains,
             source_paths=source_paths,
         )
         if "privacy_check" in doc

@@ -380,3 +380,17 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     ).hexdigest()
     assert inline_digest != legacy_inline
     assert inline_digest != sandbox_digest
+
+    alt = SeatProfile(name="alt", runner="fake", model="m2")
+    single_chain_digest = privacy_rules_digest(
+        spec, secrets_only=False, classifiers=((seat,),), mode="sandbox"
+    )
+    assert single_chain_digest == expected_sandbox
+    chain_digest = privacy_rules_digest(
+        spec, secrets_only=False, classifiers=((seat, alt),), mode="sandbox"
+    )
+    reversed_chain_digest = privacy_rules_digest(
+        spec, secrets_only=False, classifiers=((alt, seat),), mode="sandbox"
+    )
+    assert chain_digest != expected_sandbox
+    assert chain_digest != reversed_chain_digest

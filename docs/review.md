@@ -61,6 +61,7 @@ model = "gpt-6.2-sol"
 
 [panel]
 finders = ["agy", "claude", "codex"]
+# finders = [["codex", "claude"]] # nested list is one seat with ordered fallbacks
 deduper = "claude"
 # dedupers = ["claude", "codex"] # ordered fallback list (mutually exclusive with deduper)
 voters = ["agy", "codex"]
@@ -68,6 +69,7 @@ voters = ["agy", "codex"]
 # min_voters = 2 # optional, defaults to all voters
 # vote_quantile = 0.5 # optional, defaults to 0.5
 classifier = "agy"
+# classifiers = [["agy", "claude"]] # ordered fallback chain for a classifier seat
 # min_classifiers = 1 # optional, defaults to all classifiers
 ```
 
@@ -77,7 +79,7 @@ Each `[harnesses.<runner>]` table accepts three optional lists of strings:
 - `pass_env` lists host environment variable names to copy into the sandbox.
 - `secret_env` copies host environment variables like `pass_env` and adds best-effort masking in outputs and logs. Masking replaces literal values of at least 8 characters and their JSON-escaped form. Use `secret_env` instead of `auth_files` when a runner uses an API key.
 
-Each `[profiles.<name>]` table defines a seat with `runner`, `model`, and an optional `effort` that defaults to `"high"`. Set `runner` to `claude`, `codex`, `agy`, or a custom runner. In `[panel]`, `finders` and `voters` take lists of profile names. Use `deduper` for one deduplicator seat or `dedupers` for an ordered fallback list (tried in order until one succeeds), and `classifier` or `classifiers` for `classify` and `privacy-check`. Deduplication runs only when more than one finder succeeds and more than one finding is reported. Optional positive integers `min_finders`, `min_voters`, and `min_classifiers` set the minimum successful seats needed for `status = "ok"` (each defaults to all configured seats in that stage and cannot exceed that count). Failed seat attempts still appear in `step_failures` even when the quorum is met.
+Each `[profiles.<name>]` table defines a seat with `runner`, `model`, and an optional `effort` that defaults to `"high"`. Set `runner` to `claude`, `codex`, `agy`, or a custom runner. In `[panel]`, `finders`, `voters`, and `classifiers` (and `[privacy_check]` `classifiers` and `recheck_classifiers`) take lists of seat slots, where each slot is either a profile name or a non-empty ordered fallback list of distinct profile names (for example `[["codex", "claude"]]`) tried in order until one succeeds. Use `deduper` for one deduplicator seat or `dedupers` for an ordered fallback list, and `classifier` or `classifiers` for `classify` and `privacy-check`. Deduplication runs only when more than one finder slot succeeds and more than one finding is reported. Optional positive integers `min_finders`, `min_voters`, and `min_classifiers` set the minimum successful seat slots needed for `status = "ok"` (each defaults to all configured slots in that stage and cannot exceed that count). Failed seat attempts still appear in `step_failures` even when a fallback succeeds or the quorum is met.
 
 ## Verdicts and voting
 

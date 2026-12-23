@@ -64,6 +64,35 @@ def _as_str_list(
     return items
 
 
+def _as_str_chain_list(
+    val: object, where: str, *, non_empty: bool = False
+) -> tuple[tuple[str, ...], ...]:
+    if not isinstance(val, list):
+        raise ConfigError(f"{where}: expected list of profile names or fallback chains")
+    if non_empty and not val:
+        raise ConfigError(f"{where}: must not be empty")
+    chains: list[tuple[str, ...]] = []
+    for i, item in enumerate(val):
+        item_where = f"{where}[{i}]"
+        if isinstance(item, str):
+            chains.append((_as_str(item, item_where),))
+        elif isinstance(item, list):
+            names = _as_str_list(item, item_where, non_empty=True)
+            seen: set[str] = set()
+            for name in names:
+                if name in seen:
+                    raise ConfigError(
+                        f"{item_where}: duplicate profile {name!r} in fallback chain"
+                    )
+                seen.add(name)
+            chains.append(names)
+        else:
+            raise ConfigError(
+                f"{item_where}: expected profile name or non-empty list of profile names"
+            )
+    return tuple(chains)
+
+
 def _as_bool(val: object, where: str) -> bool:
     if not isinstance(val, bool):
         raise ConfigError(f"{where}: expected bool")

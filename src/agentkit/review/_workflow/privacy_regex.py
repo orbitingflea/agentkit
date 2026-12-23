@@ -16,6 +16,7 @@ from agentkit.review._config import (
     ClassifierSpec,
     PrivacyMode,
     PrivacyRegexRule,
+    SeatChain,
 )
 from agentkit.review._workspace import FrozenWorkspace
 from agentkit.review._workspace.tree import walk_tree
@@ -27,13 +28,25 @@ _OLD_RANGE_RE = re.compile(r"-(\d+)(?:,(\d+))?")
 _NEW_RANGE_RE = re.compile(r"\+(\d+)(?:,(\d+))?")
 
 
+def _seat_entry(seat: SeatProfile) -> list[str]:
+    return [seat.name, seat.runner, seat.model, seat.effort]
+
+
+def _seat_slot_entry(slot: SeatProfile | SeatChain) -> object:
+    if isinstance(slot, SeatProfile):
+        return _seat_entry(slot)
+    if len(slot) == 1:
+        return _seat_entry(slot[0])
+    return [_seat_entry(seat) for seat in slot]
+
+
 def privacy_rules_digest(
     spec: ClassifierSpec,
     *,
     secrets_only: bool,
-    classifiers: tuple[SeatProfile, ...] = (),
+    classifiers: Sequence[SeatProfile | SeatChain] = (),
     min_classifiers: int | None = None,
-    recheck_classifiers: tuple[SeatProfile, ...] = (),
+    recheck_classifiers: Sequence[SeatProfile | SeatChain] = (),
     min_recheck_classifiers: int | None = None,
     mode: PrivacyMode = "sandbox",
     regex_rules: tuple[PrivacyRegexRule, ...] = (),
@@ -47,14 +60,12 @@ def privacy_rules_digest(
     )
     payload: dict[str, object] = {
         "choices": [[c.name, c.meaning] for c in spec.choices],
-        "classifiers": [[s.name, s.runner, s.model, s.effort] for s in classifiers],
+        "classifiers": [_seat_slot_entry(s) for s in classifiers],
         "min_classifiers": eff_min,
         "min_recheck_classifiers": eff_recheck_min,
         "mode": mode,
         "question": spec.question,
-        "recheck_classifiers": [
-            [s.name, s.runner, s.model, s.effort] for s in recheck_classifiers
-        ],
+        "recheck_classifiers": [_seat_slot_entry(s) for s in recheck_classifiers],
         "regex_rules": [
             [r.name, r.pattern, r.allow, r.allow_self_repo, r.secrets_only]
             for r in regex_rules

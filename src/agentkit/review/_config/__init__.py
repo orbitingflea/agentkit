@@ -9,7 +9,9 @@ from agentkit.review._config.host import (
     HostLimits,
     PanelConfig,
     PrivacyCheckConfig,
+    SeatChain,
     check_boundaries,
+    flatten_seat_chains,
     load_host_config,
 )
 from agentkit.review._config.pr import (
@@ -81,8 +83,10 @@ __all__ = [
     "ProjectSource",
     "PushGateCheck",
     "PushGateConfig",
+    "SeatChain",
     "check_boundaries",
     "collect_review_md",
+    "flatten_seat_chains",
     "load_host_config",
     "load_optional_project_config",
     "load_project_config",

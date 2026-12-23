@@ -248,34 +248,50 @@ class SeatRunner:
 
         return _report(Failed(last_error or "exhausted attempts"))
 
+    def _ask_chain(
+        self,
+        stage: str,
+        chain: Sequence[SeatProfile],
+        base_prompt: str,
+        parser: Callable[[str], _T],
+    ) -> list[SeatReport[_T]]:
+        reports: list[SeatReport[_T]] = []
+        for seat in chain:
+            rep = self._ask_one(stage, seat, base_prompt, parser)
+            reports.append(rep)
+            if isinstance(rep.outcome, Ok) or self._cancel.is_set():
+                break
+        return reports
+
     def ask_all(
         self,
         stage: str,
-        seats: Sequence[SeatProfile],
+        seats: Sequence[Sequence[SeatProfile]],
         prompt: str,
         parser: Callable[[str], _T],
-    ) -> list[SeatReport[_T]]:
-        """Run all seats in parallel and merge immutable SeatReports in seat order."""
+    ) -> list[list[SeatReport[_T]]]:
+        """Run all seat chains in parallel and merge immutable SeatReports in slot order."""
         if not seats:
             return []
         if (err := self._check_stage_prompt(prompt)) is not None:
-            return [SeatReport(seat, Failed(err), (), ()) for seat in seats]
+            return [[SeatReport(chain[0], Failed(err), (), ())] for chain in seats]
 
         self._started = True
         if self._pool is None:
             self._pool = ThreadPoolExecutor(
                 max_workers=max(1, self.host.limits.max_parallel)
             )
-        futs: list[Future[SeatReport[_T]]] = [
-            self._pool.submit(self._ask_one, stage, seat, prompt, parser)
-            for seat in seats
+        futs: list[Future[list[SeatReport[_T]]]] = [
+            self._pool.submit(self._ask_chain, stage, chain, prompt, parser)
+            for chain in seats
         ]
-        reports: list[SeatReport[_T]] = []
+        slot_reports: list[list[SeatReport[_T]]] = []
         for fut in futs:
-            rep = fut.result()
-            self._record_report(rep)
-            reports.append(rep)
-        return reports
+            reps = fut.result()
+            for rep in reps:
+                self._record_report(rep)
+            slot_reports.append(reps)
+        return slot_reports
 
     def ask_first(
         self,
