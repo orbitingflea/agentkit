@@ -64,6 +64,30 @@ def _consume_match(
     return False
 
 
+def _match_recent_ws(
+    candidates: list[HistoryMessage], recent_ws: list[_DedupEntry]
+) -> set[int]:
+    pairs: list[tuple[int, int, int]] = []
+    for msg_idx, msg in enumerate(candidates):
+        norm = _norm_text(msg.text)
+        for ws_idx, entry in enumerate(recent_ws):
+            if _entries_match(msg.ts, msg.msg_type, norm, entry):
+                pairs.append((abs(msg.ts - entry[0]), msg_idx, ws_idx))
+    pairs.sort()
+    matched_msgs: set[int] = set()
+    consumed_ws: set[int] = set()
+    for _, msg_idx, ws_idx in pairs:
+        if msg_idx in matched_msgs or ws_idx in consumed_ws:
+            continue
+        matched_msgs.add(msg_idx)
+        consumed_ws.add(ws_idx)
+    if consumed_ws:
+        recent_ws[:] = [
+            entry for idx, entry in enumerate(recent_ws) if idx not in consumed_ws
+        ]
+    return matched_msgs
+
+
 @dataclass(slots=True)
 class _GroupState:
     cursor_ts: int | None = None
@@ -297,22 +321,34 @@ class WeComHistoryTracker:
         max_ts: int | None = None
         with self._cond:
             state = self._group_locked(chat_id)
+            unseen: list[HistoryMessage] = []
+            batch_fps: set[str] = set()
             for msg in fetched:
                 if max_ts is None or msg.ts > max_ts:
                     max_ts = msg.ts
                 fp = msg.fingerprint()
-                if fp in state.seen_fps:
+                if fp in state.seen_fps or fp in batch_fps:
                     continue
-                if _consume_match(state.recent_ws, msg.ts, msg.msg_type, msg.text):
-                    state.seen_fps[fp] = True
-                    continue
-                fresh.append(msg)
+                batch_fps.add(fp)
+                unseen.append(msg)
+            matched_idxs = _match_recent_ws(unseen, state.recent_ws)
+            for idx, msg in enumerate(unseen):
+                if idx in matched_idxs:
+                    state.seen_fps[msg.fingerprint()] = True
+                else:
+                    fresh.append(msg)
         next_cursor = (
             max_ts
             if max_ts is not None
             else (None if had_cursor else max(0, now - _OVERLAP_SECONDS))
         )
         return fresh, next_cursor
+
+    def mark_seen(self, chat_id: str, msg: HistoryMessage) -> None:
+        """Record `msg` as seen without adding it to recent delivered history."""
+        with self._cond:
+            state = self._group_locked(chat_id)
+            state.seen_fps[msg.fingerprint()] = True
 
     def mark_delivered(self, chat_id: str, msg: HistoryMessage) -> None:
         """Record `msg` after ingestion for dedup and attachment skipping."""

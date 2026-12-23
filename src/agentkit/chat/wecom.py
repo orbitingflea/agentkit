@@ -312,7 +312,7 @@ class WeComAdapter:
         wake_thread_id: str | None = None
         for item in items:
             if self._allowed is not None and item.userid not in self._allowed:
-                history.mark_delivered(chat_id, item)
+                history.mark_seen(chat_id, item)
                 continue
             saved_media = (
                 save_history_media(history.client, item, media_dir=self._media_dir)

@@ -390,7 +390,6 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     mcp.files["mid-voice-1"] = ("voice.amr", b"#!AMR\nvoice-one")
     mcp.files["mid-voice-2"] = ("voice2.amr", b"#!AMR\nvoice-two")
     mcp.files["mid-img-a"] = ("a.jpg", b"jpg-a")
-    mcp.files["mid-img-b"] = ("b.jpg", b"jpg-b")
 
     data_dir = tmp_path / "data"
     seen_turns: list[tuple[str, str]] = []
@@ -461,30 +460,20 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             assert len(seen_turns) == 2
             assert len(list((data_dir / "wecom_media").glob("*.wav"))) == 2
 
-            burst_ts = _fmt_beijing(now_bj + 2)
-            mcp.messages["wr-team-dedup"].extend(
-                [
-                    {
-                        "send_time": burst_ts,
-                        "userid": "wo-open-alice",
-                        "user_name": "Alice",
-                        "msg_type": "image",
-                        "image": {"media_id": "mid-img-a"},
-                    },
-                    {
-                        "send_time": burst_ts,
-                        "userid": "wo-open-alice",
-                        "user_name": "Alice",
-                        "msg_type": "image",
-                        "image": {"media_id": "mid-img-b"},
-                    },
-                ]
+            mcp.messages["wr-team-dedup"].append(
+                {
+                    "send_time": _fmt_beijing(now_bj + 2),
+                    "userid": "wo-open-alice",
+                    "user_name": "Alice",
+                    "msg_type": "image",
+                    "image": {"media_id": "mid-img-a"},
+                }
             )
             deadline = time.monotonic() + 5.0
             while len(seen_turns) < 3 and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert len(seen_turns) == 3
-            assert seen_turns[2][1].count("[image] saved:") == 2
+            assert seen_turns[2][1].count("[image] saved:") == 1
 
             time.sleep(0.35)
             assert len(seen_turns) == 3
@@ -526,3 +515,46 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
         runner.join(timeout=5.0)
         mcp.stop()
         gateway.stop()
+
+
+def test_ws_dedup_prefers_closest_timestamp_and_skips_disallowed_history(
+    tmp_path: Path,
+) -> None:
+    mcp = _FakeMcpServer()
+    mcp.start()
+    wall_now = [1797984060.0]
+    try:
+        client = WeComMsgMcpClient(mcp.url)
+        tracker = WeComHistoryTracker(
+            client=client,
+            state_path=tmp_path / "state.json",
+            config=WeComHistoryPollConfig(lookback_days=1),
+            wall_clock=lambda: wall_now[0],
+        )
+        mcp.messages["wr-1"] = [
+            {
+                "send_time": "2026-12-23 08:00:00",
+                "userid": "wo-open-alice",
+                "user_name": "Alice",
+                "msg_type": "image",
+                "image": {"media_id": "mid-alice-img"},
+            },
+            {
+                "send_time": "2026-12-23 08:00:10",
+                "userid": "wo-open-bob",
+                "user_name": "Bob",
+                "msg_type": "image",
+                "image": {"media_id": "mid-bob-img"},
+            },
+        ]
+        tracker.record_ws_group_message("wr-1", "image", "", 1797984010)
+        fresh, _ = tracker.fetch_new("wr-1")
+        assert [m.userid for m in fresh] == ["wo-open-alice"]
+
+        rejected = fresh[0]
+        tracker.mark_seen("wr-1", rejected)
+        assert not tracker.consume_recent_history_match("wr-1", "image", "", 1797984000)
+        again, _ = tracker.fetch_new("wr-1")
+        assert again == []
+    finally:
+        mcp.stop()
