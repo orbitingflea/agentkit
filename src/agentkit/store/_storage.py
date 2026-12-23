@@ -240,17 +240,17 @@ class LocalStore:
         return self._open_resolved(lambda: self.get_artifact_by_alias(alias))
 
     def _restore_verified(
-        self, blobs: Collection[str], target: Path, *, use_cache: bool
+        self, blobs: Collection[str], target: Path, *, cache_dir: Path | None = None
     ) -> None:
         assert self.cold_archive is not None
-        self.cold_archive.restore(blobs, target, use_cache=use_cache)
+        self.cold_archive.restore(blobs, target, cache_dir=cache_dir)
         for sha256 in blobs:
             if _sha256_file(target / blob_relpath(sha256)) != sha256:
                 raise StoreError(f"cold blob integrity mismatch for {sha256}")
 
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
         with tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp:
-            self._restore_verified([sha256], Path(tmp), use_cache=True)
+            self._restore_verified([sha256], Path(tmp))
             restored = Path(tmp) / blob_relpath(sha256)
             restored.touch()
             dest = self.blob_path(sha256)
@@ -310,7 +310,7 @@ class LocalStore:
     def _evict_hot_cache(
         self,
         max_cache_bytes: int | None,
-        readback_dir: Path,
+        workspace: Path,
     ) -> tuple[int, int]:
         assert self.cold_archive is not None
         if max_cache_bytes is None:
@@ -335,7 +335,9 @@ class LocalStore:
             if sha256 in archived:
                 batch[sha256] = size
                 excess -= size
-        self._restore_verified(batch, readback_dir, use_cache=False)
+        self._restore_verified(
+            batch, workspace / "readback", cache_dir=workspace / "restic-cache"
+        )
         for sha256 in batch:
             self.blob_path(sha256).unlink(missing_ok=True)
         return len(batch), sum(batch.values())
@@ -354,7 +356,7 @@ class LocalStore:
             )
             self.cold_archive.backup(root)
             evicted_blobs, evicted_bytes = self._evict_hot_cache(
-                max_cache_bytes, sync_dir / "readback"
+                max_cache_bytes, sync_dir
             )
         return SyncResult(
             uploaded_blobs=uploaded,

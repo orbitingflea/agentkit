@@ -95,11 +95,12 @@ class ResticArchive:
         )
 
     def restore(
-        self, blobs: Iterable[str], target: Path, *, use_cache: bool = True
+        self, blobs: Iterable[str], target: Path, *, cache_dir: Path | None = None
     ) -> None:
         """Restore blobs below target at their content-addressed paths.
 
-        Without the local cache, every byte comes from the repository.
+        An empty cache_dir makes restic read everything from the repository. The
+        default cache can hold metadata that is already damaged in the repository.
         """
         wanted = set(blobs)
         known = self._snapshot_by_blob
@@ -116,7 +117,7 @@ class ResticArchive:
                 snapshot,
                 "--quiet",
                 "--no-lock",
-                *(() if use_cache else ("--no-cache",)),
+                *((f"--cache-dir={cache_dir.absolute()}",) if cache_dir else ()),
                 f"--target={target.absolute()}",
                 "--include-file=/dev/stdin",
                 stdin="".join(patterns).encode(),
