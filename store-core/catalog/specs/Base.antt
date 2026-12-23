@@ -1,0 +1,99 @@
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.catalog.types use
+    Artifact, Change, Conflict as ConflictRefusal, Exact, ForeignArtifact, ForeignName as ForeignNameRefusal, IdTaken, Insert,
+    Missing, Name, Named as NamedTarget, New, Refusal, Replace, Request, Target, WrongType as WrongTypeRefusal
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In item (first ∷ rest) = (item ≡ first) ⊎ In item rest
+
+-- The name leads to an artifact now.
+abbrev pub Leads : List Name → Name → Artifact → Type 0
+Leads names name holder = In name names × (name.holder ≡ Some holder)
+
+abbrev pub AllOwned : Text → List Name → Type 0
+AllOwned owner names = (name : Name) (holder : Artifact) → Leads names name holder → holder.owner ≡ owner
+
+abbrev pub ForeignName : Text → List Name → Text → Type 0
+ForeignName owner names alias =
+  (name : Name) × (holder : Artifact) × Leads names name holder × (name.alias ≡ alias) × (holder.owner ≢ owner)
+
+abbrev pub OwnedBy : Text → Option Artifact → Type 0
+OwnedBy _ None = ⊤
+OwnedBy owner (Some artifact) = artifact.owner ≡ owner
+
+-- The artifact that the fixed names choose, if one of them leads anywhere.
+abbrev pub Named : List Name → Option Artifact → Type 0
+Named names None = (name : Name) (holder : Artifact) → Leads names name holder → name.is_fixed ≡ false
+Named names (Some artifact) = (name : Name) × Leads names name artifact × (name.is_fixed ≡ true)
+
+abbrev pub Is : Option Artifact → Artifact → Type 0
+Is None _ = ⊥
+Is (Some artifact) holder = artifact.id ≡ holder.id
+
+-- A fixed name that leads somewhere leads to the chosen artifact.
+abbrev pub AllStay : Option Artifact → List Name → Type 0
+AllStay chosen names =
+  (name : Name) (holder : Artifact) → Leads names name holder → name.is_fixed ≡ true → Is chosen holder
+
+abbrev pub Conflict : Option Artifact → List Name → Type 0
+Conflict chosen names =
+  (name : Name) × (holder : Artifact) × Leads names name holder × (name.is_fixed ≡ true) × (Is chosen holder → ⊥)
+
+abbrev pub ChosenFrom : Target → Text → List Name → Option Artifact → Type 0
+ChosenFrom New _ _ chosen = chosen ≡ None
+ChosenFrom (Exact found) owner _ chosen = (chosen ≡ found) × (chosen ≢ None) × OwnedBy owner chosen
+ChosenFrom (NamedTarget _) _ names chosen = Named names chosen
+
+abbrev pub Chosen : Request → Option Artifact → Type 0
+Chosen request chosen = ChosenFrom request.target request.owner request.names chosen
+
+-- An artifact that names chose has the content type that the request asks for.
+abbrev pub HasType : Target → Option Artifact → Type 0
+HasType target chosen =
+  (artifact : Artifact) (expected : Text)
+  → chosen ≡ Some artifact
+  → target ≡ NamedTarget (Some expected)
+  → artifact.content_type ≡ expected
+
+abbrev pub WrongType : Target → Option Artifact → Type 0
+WrongType target chosen =
+  (artifact : Artifact) × (expected : Text)
+    × (chosen ≡ Some artifact) × (target ≡ NamedTarget (Some expected)) × (artifact.content_type ≢ expected)
+
+-- When a request may go ahead.
+pub record Resolved (request : Request) (chosen : Option Artifact) : Type 0 where
+  pub chooses : Chosen request chosen
+  pub artifact-owned : OwnedBy request.owner chosen
+  pub names-owned : AllOwned request.owner request.names
+  pub names-stay : AllStay chosen request.names
+  pub type-fits : HasType request.target chosen
+
+-- When a request must be refused.
+abbrev pub Refused : Request → Refusal → Type 0
+Refused request Missing = request.target ≡ Exact None
+Refused request ForeignArtifact =
+  (artifact : Artifact) × (request.target ≡ Exact (Some artifact)) × (artifact.owner ≢ request.owner)
+Refused request (ForeignNameRefusal alias) = ForeignName request.owner request.names alias
+Refused request ConflictRefusal =
+  (chosen : Option Artifact) × Chosen request chosen × Conflict chosen request.names
+Refused request WrongTypeRefusal =
+  (chosen : Option Artifact) × Chosen request chosen × WrongType request.target chosen
+Refused request IdTaken = ⊥
+
+-- The old file goes only when no artifact has that content any more.
+abbrev pub Stale : Artifact → Text → Option Text → Type 0
+Stale artifact sha256 None = (artifact.is_shared ≡ true) ⊎ (artifact.sha256 ≡ sha256)
+Stale artifact sha256 (Some old) = (old ≡ artifact.sha256) × (artifact.is_shared ≡ false) × (old ≢ sha256)
+
+abbrev pub Planned : Request → Text → Bool → Change → Type 0
+Planned request sha256 is_id_taken Insert = Resolved request None × (is_id_taken ≡ false)
+Planned request sha256 is_id_taken (Replace id stale) =
+  (artifact : Artifact) × Resolved request (Some artifact) × (id ≡ artifact.id) × Stale artifact sha256 stale
+
+abbrev pub WriteRefused : Request → Bool → Refusal → Type 0
+WriteRefused request is_id_taken IdTaken = Resolved request None × (is_id_taken ≡ true)
+WriteRefused request _ why = Refused request why

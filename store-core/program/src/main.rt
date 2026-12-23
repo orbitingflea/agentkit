@@ -1,0 +1,24 @@
+//! Answers one question on standard input with one line on standard output. Keeps no files.
+#![dialect(Rust)]
+
+mod question;
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+fn run() -> Result<(), String> {
+    let mut text = String::new();
+    io::stdin().read_to_string(&mut text).map_err(|err| format!("read failed: {err}"))?;
+    let reply = question::answer(&text)?;
+    io::stdout().write_all(reply.as_bytes()).map_err(|err| format!("write failed: {err}"))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}

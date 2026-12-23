@@ -1,0 +1,184 @@
+//! Decides every change to the catalog of artifacts and names.
+//!
+//! The caller holds the store lock from the moment it reads the facts in a `Request` until it has made the change.
+//!
+//! External assumptions (not checkable inside this module):
+//! 1. A request reports the catalog truthfully, and the caller makes exactly the change that it is told.
+//! 2. No other program changes the catalog, and one caller at a time holds the store lock.
+//! 3. Different content has different SHA-256 hashes.
+//! 4. The caller's access token belongs to `owner` and has not leaked.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// An artifact in the catalog. `is_shared` says that another artifact has the same content.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct Artifact {
+    pub id: String,
+    pub owner: String,
+    pub sha256: String,
+    pub content_type: String,
+    pub is_shared: bool,
+}
+
+/// A requested name and the artifact that it leads to now. A request may move a name that isn't fixed.
+#[derive(Drop)]
+pub struct Name {
+    pub alias: String,
+    pub is_fixed: bool,
+    pub holder: Option<Artifact>,
+}
+
+#[derive(Drop)]
+pub enum Target {
+    New,
+    /// The artifact with the requested ID, if the catalog has it.
+    Exact(Option<Artifact>),
+    /// The artifact that the fixed names lead to, or else a new one. The text is the content type that it must have.
+    Named(Option<String>),
+}
+
+#[derive(Drop)]
+pub struct Request {
+    pub owner: String,
+    pub target: Target,
+    pub names: Vec<Name>,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Refusal {
+    Missing,
+    ForeignArtifact,
+    ForeignName(String),
+    Conflict,
+    WrongType,
+    IdTaken,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Change {
+    /// Add an artifact with the new ID.
+    Insert,
+    /// Give the artifact with this ID the new content, then delete the local file of the second hash.
+    Replace(String, Option<String>),
+}
+
+fn is_owned(owner: &String, holder: &Option<Artifact>) -> bool
+    ensures { (result ≡ true) ↔ specs.OwnedBy owner.now holder.now }
+{
+    match holder {
+        Some(artifact) => artifact.owner == *owner,
+        None => true,
+    }
+}
+
+fn first_foreign(owner: &String, names: &Vec<Name>) -> Option<String>
+    ensures found { (alias : specs.Text) → result ≡ Some alias → specs.ForeignName owner.now names.now alias }
+    ensures none { result ≡ None → specs.AllOwned owner.now names.now }
+{
+    for name in names {
+        if !is_owned(owner, &name.holder) {
+            return Some(name.alias.clone());
+        }
+    }
+    None
+}
+
+fn fixed_holder(names: &Vec<Name>) -> Option<Artifact>
+    ensures { specs.Named names.now result }
+{
+    for name in names {
+        if name.is_fixed {
+            if let Some(holder) = &name.holder {
+                return Some(holder.clone());
+            }
+        }
+    }
+    None
+}
+
+fn is_same(chosen: &Option<Artifact>, holder: &Artifact) -> bool
+    ensures { (result ≡ true) ↔ specs.Is chosen.now holder.now }
+{
+    match chosen {
+        Some(artifact) => artifact.id == holder.id,
+        None => false,
+    }
+}
+
+fn all_stay(chosen: &Option<Artifact>, names: &Vec<Name>) -> bool
+    ensures yes { result ≡ true → specs.AllStay chosen.now names.now }
+    ensures no { result ≡ false → specs.Conflict chosen.now names.now }
+{
+    for name in names {
+        if name.is_fixed {
+            if let Some(holder) = &name.holder {
+                if !is_same(chosen, holder) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn choose(request: &Request) -> Result<Option<Artifact>, Refusal>
+    ensures chosen { (chosen : Option types.Artifact) → result ≡ Ok chosen → specs.Chosen request.now chosen }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.Refused request.now why }
+{
+    match &request.target {
+        Target::New => Ok(None),
+        Target::Exact(None) => Err(Refusal::Missing),
+        Target::Exact(Some(artifact)) => {
+            if artifact.owner == request.owner { Ok(Some(artifact.clone())) } else { Err(Refusal::ForeignArtifact) }
+        }
+        Target::Named(_) => Ok(fixed_holder(&request.names)),
+    }
+}
+
+fn has_type(target: &Target, chosen: &Option<Artifact>) -> bool
+    ensures yes { result ≡ true → specs.HasType target.now chosen.now }
+    ensures no { result ≡ false → specs.WrongType target.now chosen.now }
+{
+    match (target, chosen) {
+        (Target::Named(Some(expected)), Some(artifact)) => artifact.content_type == *expected,
+        _ => true,
+    }
+}
+
+/// Finds the artifact that a request may change. `None` means a new one.
+pub fn resolve(request: &Request) -> Result<Option<Artifact>, Refusal>
+    ensures chosen { (chosen : Option types.Artifact) → result ≡ Ok chosen → specs.Resolved request.now chosen }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.Refused request.now why }
+{
+    let chosen = match choose(request) {
+        Ok(chosen) => chosen,
+        Err(why) => return Err(why),
+    };
+    if let Some(alias) = first_foreign(&request.owner, &request.names) {
+        return Err(Refusal::ForeignName(alias));
+    }
+    if !all_stay(&chosen, &request.names) {
+        return Err(Refusal::Conflict);
+    }
+    if !has_type(&request.target, &chosen) {
+        return Err(Refusal::WrongType);
+    }
+    Ok(chosen)
+}
+
+/// Decides how to store content with the hash `sha256`. `is_id_taken` says that the ID for a new artifact is in use.
+pub fn write(request: &Request, sha256: &String, is_id_taken: bool) -> Result<Change, Refusal>
+    ensures change { (change : types.Change) → result ≡ Ok change → specs.Planned request.now sha256.now is_id_taken change }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.WriteRefused request.now is_id_taken why }
+{
+    match resolve(request) {
+        Err(why) => Err(why),
+        Ok(None) => if is_id_taken { Err(Refusal::IdTaken) } else { Ok(Change::Insert) },
+        Ok(Some(artifact)) => {
+            let is_stale = !artifact.is_shared && artifact.sha256 != *sha256;
+            let stale = if is_stale { Some(artifact.sha256.clone()) } else { None };
+            Ok(Change::Replace(artifact.id.clone(), stale))
+        }
+    }
+}

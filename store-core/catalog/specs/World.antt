@@ -1,0 +1,78 @@
+-- The catalog, the local files, and what each allowed change does to them.
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.catalog.specs.Base use In, Planned, Resolved, Text
+from Rattle.catalog.types use Artifact, Exact, Insert, Name, Replace, Request
+
+pub record Row : Type 0 where
+  pub owner : Text
+  pub sha256 : Text
+  pub content_type : Text
+
+abbrev pub row : Text → Text → Text → Row
+row holder hash type = record { owner = holder; sha256 = hash; content_type = type }
+
+-- `rows` gives the artifact with an ID, `leads` gives the ID that a name leads to, and `HasFile` holds for the hash of
+-- each local file.
+pub record World : Type 1 where
+  pub rows : Text → Option Row
+  pub leads : Text → Option Text
+  pub HasFile : Text → Type 0
+
+abbrev pub Shows : World → Artifact → Type 0
+Shows world artifact =
+  (world.rows artifact.id ≡ Some (row artifact.owner artifact.sha256 artifact.content_type))
+    × (artifact.is_shared ≡ false
+      → (id : Text) (other : Row) → world.rows id ≡ Some other → other.sha256 ≡ artifact.sha256 → id ≡ artifact.id)
+
+-- The request reports the catalog as it is.
+pub record Sees (world : World) (request : Request) : Type 0 where
+  pub exact : (artifact : Artifact) → request.target ≡ Exact (Some artifact) → Shows world artifact
+  pub held : (name : Name) (holder : Artifact)
+    → In name request.names
+    → name.holder ≡ Some holder
+    → (world.leads name.alias ≡ Some holder.id) × Shows world holder
+  pub free : (name : Name) → In name request.names → name.holder ≡ None → world.leads name.alias ≡ None
+
+pub record Stores (world : World) (id : Text) (content : Row) (next : World) : Type 0 where
+  pub here : next.rows id ≡ Some content
+  pub elsewhere : (other : Text) → (other ≡ id) ⊎ (next.rows other ≡ world.rows other)
+  pub file : next.HasFile content.sha256
+
+pub record Binds (world : World) (names : List Name) (id : Text) (next : World) : Type 0 where
+  pub here : (name : Name) → In name names → next.leads name.alias ≡ Some id
+  pub elsewhere : (alias : Text)
+    → ((name : Name) × In name names × (name.alias ≡ alias)) ⊎ (next.leads alias ≡ world.leads alias)
+
+-- One change that this module allowed for `request`.
+pub data Step (request : Request) (world next : World) : Type 1 where
+  insert : (id sha256 content_type : Text) (is_id_taken : Bool)
+    → Sees world request
+    → (is_id_taken ≡ false → world.rows id ≡ None)
+    → Planned request sha256 is_id_taken Insert
+    → Stores world id (row request.owner sha256 content_type) next
+    → Binds world request.names id next
+    → ((file : Text) → world.HasFile file → next.HasFile file)
+    → Step request world next
+  replace : (id sha256 content_type : Text) (stale : Option Text) (is_id_taken : Bool)
+    → Sees world request
+    → Planned request sha256 is_id_taken (Replace id stale)
+    → Stores world id (row request.owner sha256 content_type) next
+    → Binds world request.names id next
+    → ((file : Text) → world.HasFile file → (stale ≡ Some file) ⊎ next.HasFile file)
+    → Step request world next
+  bind : (artifact : Artifact)
+    → Sees world request
+    → Resolved request (Some artifact)
+    → ((id : Text) → next.rows id ≡ world.rows id)
+    → Binds world request.names artifact.id next
+    → ((file : Text) → world.HasFile file → next.HasFile file)
+    → Step request world next
+
+-- Every history of allowed changes, where `Asks` holds for each request.
+pub data Run (Asks : Request → Type 0) (first : World) : World → Type 1 where
+  start : Run Asks first first
+  next : {world after : World} (request : Request)
+    → Run Asks first world
+    → Asks request
+    → Step request world after
+    → Run Asks first after

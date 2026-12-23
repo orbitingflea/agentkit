@@ -1,0 +1,243 @@
+-- What the rules for one change promise about every history of changes.
+from RattleGenerated.Prelude use None, Option, Some, false, inl, inr, true, ◌≡◌, ◌≢◌
+from Rattle.catalog.specs use AllOwned, ChosenFrom, In, Resolved, Stale, Text
+from Rattle.catalog.specs.World use Binds, Row, Run, Sees, Shows, Step, Stores, World, bind, insert, next, replace, row, start
+from Rattle.catalog.types use Artifact, Exact, Name, Named, New, Request, Target
+from std.Path use ap, subst, sym, ◌∙◌
+
+shown-from
+  : (world : World) (request : Request) (artifact : Artifact) (target : Target)
+    → Sees world request
+    → request.target ≡ target
+    → ChosenFrom target request.owner request.names (Some artifact)
+    → Shows world artifact
+shown-from _ _ _ New _ _ is = absurd (grind only (is))
+shown-from _ _ artifact (Exact _) sees at (same, _, _) = sees.exact artifact (at ∙ ap Exact (sym same))
+shown-from _ _ artifact (Named _) sees _ (name, (inside, holds), _) = (sees.held name artifact inside holds).1
+
+-- The artifact that a request may change is in the catalog and belongs to the caller.
+chosen-shown
+  : (world : World) (request : Request) (artifact : Artifact)
+    → Sees world request
+    → Resolved request (Some artifact)
+    → Shows world artifact
+chosen-shown world request artifact sees resolved =
+  shown-from world request artifact request.target sees (λ _. request.target) resolved.chooses
+
+held-by
+  : (world : World) (request : Request) (name : Name) (holder : Option Artifact)
+    → Sees world request
+    → In name request.names
+    → name.holder ≡ holder
+    → (id : Text)
+    → world.leads name.alias ≡ Some id
+    → (artifact : Artifact) × (name.holder ≡ Some artifact) × (id ≡ artifact.id) × Shows world artifact
+held-by world request name None sees inside at id leads = absurd (grind only (sees.free name inside at, leads))
+held-by world request name (Some artifact) sees inside at id leads =
+  let (led, shown) = sees.held name artifact inside at in
+  (artifact, at, grind only (led, leads), shown)
+
+name-owned
+  : (world : World) (request : Request) (name : Name)
+    → Sees world request
+    → AllOwned request.owner request.names
+    → In name request.names
+    → (id : Text) (content : Row)
+    → world.leads name.alias ≡ Some id
+    → world.rows id ≡ Some content
+    → content.owner ≡ request.owner
+name-owned world request name sees owned inside id content leads at =
+  let (artifact, holds, same, shown) = held-by world request name name.holder sees inside (λ _. name.holder) id leads in
+  let owner : artifact.owner ≡ request.owner = owned name artifact (inside, holds) in
+  grind only (shown.0, same, at, owner)
+
+-- Nobody changes an artifact of another owner.
+pub others-keep-artifacts
+  : {request : Request} {world after : World}
+    → Step request world after
+    → (id : Text) (content : Row)
+    → world.rows id ≡ Some content
+    → content.owner ≢ request.owner
+    → after.rows id ≡ Some content
+others-keep-artifacts (insert new _ _ taken sees free planned stores _ _) id content at foreign =
+  elim (stores.elsewhere id) [
+    | inl same ↦ absurd (grind only (free planned.1, same, at))
+    | inr kept ↦ kept ∙ at
+  ]
+others-keep-artifacts {request} {world} (replace target _ _ _ _ sees planned stores _ _) id content at foreign =
+  elim (stores.elsewhere id) [
+    | inl same ↦
+      let (artifact, resolved, is, _) = planned in
+      let shown = chosen-shown world request artifact sees resolved in
+      absurd (foreign (grind only (shown.0, same, is, at, resolved.artifact-owned)))
+    | inr kept ↦ kept ∙ at
+  ]
+others-keep-artifacts (bind _ _ _ same _ _) id content at foreign = same id ∙ at
+
+moved-name
+  : {request : Request} {world after : World} {id : Text}
+    → Sees world request
+    → AllOwned request.owner request.names
+    → Binds world request.names id after
+    → (alias other : Text) (content : Row)
+    → world.leads alias ≡ Some other
+    → world.rows other ≡ Some content
+    → content.owner ≢ request.owner
+    → after.leads alias ≡ Some other
+moved-name {request} {world} sees owned binds alias other content leads at foreign =
+  elim (binds.elsewhere alias) [
+    | inl (name, inside, is) ↦
+      absurd (foreign (name-owned world request name sees owned inside other content (ap world.leads is ∙ leads) at))
+    | inr kept ↦ kept ∙ leads
+  ]
+
+-- Nobody moves a name away from an artifact of another owner.
+pub others-keep-names
+  : {request : Request} {world after : World}
+    → Step request world after
+    → (alias id : Text) (content : Row)
+    → world.leads alias ≡ Some id
+    → world.rows id ≡ Some content
+    → content.owner ≢ request.owner
+    → after.leads alias ≡ Some id
+others-keep-names (insert _ _ _ _ sees _ planned _ binds _) = moved-name sees planned.0.names-owned binds
+others-keep-names (replace _ _ _ _ _ sees (_, resolved, _, _) _ binds _) = moved-name sees resolved.names-owned binds
+others-keep-names (bind _ sees resolved _ binds _) = moved-name sees resolved.names-owned binds
+
+-- Whatever other owners do and however often, an owner's artifacts and names stay as they are.
+pub isolated
+  : {Asks : Request → Type 0} {first last : World} (owner : Text)
+    → ((request : Request) → Asks request → owner ≢ request.owner)
+    → Run Asks first last
+    → (id : Text) (content : Row)
+    → first.rows id ≡ Some content
+    → content.owner ≡ owner
+    → (last.rows id ≡ Some content) × ((alias : Text) → first.leads alias ≡ Some id → last.leads alias ≡ Some id)
+isolated owner others start id content at owned = (at, λ _ leads. leads)
+isolated owner others (next request run asks step) id content at owned =
+  let (kept, names) = isolated owner others run id content at owned in
+  let foreign : content.owner ≢ request.owner = λ same. others request asks (sym owned ∙ same) in
+  (others-keep-artifacts step id content kept foreign
+    , λ alias leads. others-keep-names step alias id content (names alias leads) kept foreign)
+
+-- An artifact is never deleted and never changes its owner.
+pub artifact-stays
+  : {request : Request} {world after : World}
+    → Step request world after
+    → (id : Text) (content : Row)
+    → world.rows id ≡ Some content
+    → (now : Row) × (after.rows id ≡ Some now) × (now.owner ≡ content.owner)
+artifact-stays (insert _ _ _ _ _ free planned stores _ _) id content at =
+  elim (stores.elsewhere id) [
+    | inl same ↦ absurd (grind only (free planned.1, same, at))
+    | inr kept ↦ (content, kept ∙ at, λ _. content.owner)
+  ]
+artifact-stays {request} {world} {after} (replace target sha256 type _ _ sees planned stores _ _) id content at =
+  elim (stores.elsewhere id) [
+    | inl same ↦
+      let (artifact, resolved, is, _) = planned in
+      let shown = chosen-shown world request artifact sees resolved in
+      (row request.owner sha256 type
+        , ap after.rows same ∙ stores.here
+        , grind only (shown.0, same, is, at, resolved.artifact-owned))
+    | inr kept ↦ (content, kept ∙ at, λ _. content.owner)
+  ]
+artifact-stays (bind _ _ _ same _ _) id content at = (content, same id ∙ at, λ _. content.owner)
+
+-- A fixed name keeps its artifact.
+pub fixed-name-stays
+  : {request : Request} {world after : World}
+    → Step request world after
+    → (name : Name) (id : Text)
+    → In name request.names
+    → name.is_fixed ≡ true
+    → world.leads name.alias ≡ Some id
+    → after.leads name.alias ≡ Some id
+fixed-name-stays {request} {world} (insert _ _ _ _ sees _ planned _ _ _) name id inside fixed leads =
+  let (artifact, holds, _, _) = held-by world request name name.holder sees inside (λ _. name.holder) id leads in
+  absurd (planned.0.names-stay name artifact (inside, holds) fixed)
+fixed-name-stays {request} {world} (replace _ _ _ _ _ sees (_, resolved, is, _) _ binds _) name id inside fixed leads =
+  let (artifact, holds, same, _) = held-by world request name name.holder sees inside (λ _. name.holder) id leads in
+  let stays = resolved.names-stay name artifact (inside, holds) fixed in
+  binds.here name inside ∙ ap Some (is ∙ stays ∙ sym same)
+fixed-name-stays {request} {world} (bind _ sees resolved _ binds _) name id inside fixed leads =
+  let (artifact, holds, same, _) = held-by world request name name.holder sees inside (λ _. name.holder) id leads in
+  let stays = resolved.names-stay name artifact (inside, holds) fixed in
+  binds.here name inside ∙ ap Some (stays ∙ sym same)
+
+-- Every name leads to an artifact, and the content of every artifact has a local file.
+pub record Whole (world : World) : Type 0 where
+  pub names : (alias id : Text) → world.leads alias ≡ Some id → (content : Row) × (world.rows id ≡ Some content)
+  pub files : (id : Text) (content : Row) → world.rows id ≡ Some content → world.HasFile content.sha256
+
+led-from
+  : {request : Request} {world after : World} {id : Text}
+    → Step request world after
+    → Binds world request.names id after
+    → (content : Row) × (after.rows id ≡ Some content)
+    → Whole world
+    → (alias to : Text)
+    → after.leads alias ≡ Some to
+    → (content : Row) × (after.rows to ≡ Some content)
+led-from {world} {after} step binds (content, at) whole alias to leads =
+  elim (binds.elsewhere alias) [
+    | inl (name, inside, is) ↦ (content, grind only (binds.here name inside, is, leads, at))
+    | inr kept ↦
+      let (old, was) = whole.names alias to (sym kept ∙ leads) in
+      let (now, is, _) = artifact-stays step to old was in
+      (now, is)
+  ]
+
+names-after
+  : {request : Request} {world after : World}
+    → Step request world after
+    → Whole world
+    → (alias id : Text)
+    → after.leads alias ≡ Some id
+    → (content : Row) × (after.rows id ≡ Some content)
+names-after {request} (insert id sha256 type taken sees free planned stores binds files) whole =
+  led-from (insert id sha256 type taken sees free planned stores binds files) binds (row request.owner sha256 type, stores.here) whole
+names-after {request} (replace id sha256 type stale taken sees planned stores binds files) whole =
+  led-from (replace id sha256 type stale taken sees planned stores binds files) binds (row request.owner sha256 type, stores.here) whole
+names-after {request} {world} (bind artifact sees resolved same binds files) whole =
+  led-from (bind artifact sees resolved same binds files) binds
+    (row artifact.owner artifact.sha256 artifact.content_type
+      , same artifact.id ∙ (chosen-shown world request artifact sees resolved).0)
+    whole
+
+files-after
+  : {request : Request} {world after : World}
+    → Step request world after
+    → Whole world
+    → (id : Text) (content : Row)
+    → after.rows id ≡ Some content
+    → after.HasFile content.sha256
+files-after {after} (insert new sha256 _ _ _ _ _ stores _ files) whole id content at =
+  elim (stores.elsewhere id) [
+    | inl same ↦ subst after.HasFile (grind only (stores.here, same, at)) stores.file
+    | inr kept ↦ files content.sha256 (whole.files id content (sym kept ∙ at))
+  ]
+files-after {request} {world} {after} (replace target sha256 _ stale _ sees planned stores _ files) whole id content at =
+  let is-new : id ≡ target → after.HasFile content.sha256
+    = λ same. subst after.HasFile (grind only (stores.here, same, at)) stores.file in
+  elim (stores.elsewhere id) [
+    | inl same ↦ is-new same
+    | inr kept ↦ elim (files content.sha256 (whole.files id content (sym kept ∙ at))) [
+      | inl gone ↦
+        let (artifact, resolved, is, old) = planned in
+        let (hash, alone, _) : (content.sha256 ≡ artifact.sha256) × (artifact.is_shared ≡ false) × (content.sha256 ≢ sha256)
+          = subst (Stale artifact sha256) gone old in
+        let only-one = (chosen-shown world request artifact sees resolved).1 alone id content (sym kept ∙ at) hash in
+        is-new (only-one ∙ sym is)
+      | inr stays ↦ stays
+    ]
+  ]
+files-after (bind _ _ _ same _ files) whole id content at =
+  files content.sha256 (whole.files id content (sym (same id) ∙ at))
+
+pub always-whole
+  : {Asks : Request → Type 0} {first last : World} → Run Asks first last → Whole first → Whole last
+always-whole start whole = whole
+always-whole (next _ run _ step) whole =
+  let before = always-whole run whole in
+  record { names = names-after step before; files = files-after step before }

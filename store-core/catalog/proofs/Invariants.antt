@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use false, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.catalog.crate.given use all_stay-given, first_foreign-given, fixed_holder-given
+from Rattle.catalog.specs use In, Is, Leads
+from Rattle.catalog.types use Artifact, Name
+
+-- What the names seen so far have shown, with those that are left.
+abbrev pub first_foreign {𝓁} : first_foreign-given {𝓁, _}
+first_foreign = record {
+  loop-name = λ now.
+    ((name : Name) → In name now.name-iterator → In name now.names.now)
+      × ((name : Name) (holder : Artifact)
+        → Leads now.names.now name holder
+        → (holder.owner ≡ now.owner.now) ⊎ In name now.name-iterator);
+}
+
+abbrev pub fixed_holder {𝓁} : fixed_holder-given {𝓁, _}
+fixed_holder = record {
+  loop-name = λ now.
+    ((name : Name) → In name now.name-iterator → In name now.names.now)
+      × ((name : Name) (holder : Artifact)
+        → Leads now.names.now name holder
+        → (name.is_fixed ≡ false) ⊎ In name now.name-iterator);
+}
+
+abbrev pub all_stay {𝓁} : all_stay-given {𝓁, _}
+all_stay = record {
+  loop-name = λ now.
+    ((name : Name) → In name now.name-iterator → In name now.names.now)
+      × ((name : Name) (holder : Artifact)
+        → Leads now.names.now name holder
+        → name.is_fixed ≡ true
+        → Is now.chosen.now holder ⊎ In name now.name-iterator);
+}

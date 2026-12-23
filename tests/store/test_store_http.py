@@ -319,16 +319,16 @@ def test_download_file_rejects_truncated_body(tmp_path: Path) -> None:
         thread.join(timeout=5.0)
 
 
-def test_put_artifact_preserves_existing_blob_on_db_failure(
+def test_replace_preserves_existing_blob_on_db_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = LocalStore(tmp_path / "data")
-    artifact_id = "1" * 32
 
     chunks = iter([b"original content"])
     with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
-        created = store.put_artifact(artifact_id, "alice", "text/plain", staged)
+        created = store.create_artifact("alice", "text/plain", staged)
+    artifact_id = created.artifact_id
 
     chunks_other = iter([b"hijack content"])
     with (
@@ -336,13 +336,13 @@ def test_put_artifact_preserves_existing_blob_on_db_failure(
         store.stage_upload(lambda _n: next(chunks_other, b"")) as staged,
     ):
         hijack_sha = staged.sha256
-        store.put_artifact(artifact_id, "bob", "text/plain", staged)
+        store.replace_artifact(artifact_id, "bob", "text/plain", staged)
     assert not store.blob_path(hijack_sha).exists()
     assert store.blob_path(created.sha256).read_bytes() == b"original content"
 
     chunks_owner = iter([b"updated content"])
     with store.stage_upload(lambda _n: next(chunks_owner, b"")) as staged:
-        updated = store.put_artifact(artifact_id, "alice", "text/plain", staged)
+        updated = store.replace_artifact(artifact_id, "alice", "text/plain", staged)
     assert updated.owner == "alice"
     assert updated.created_at == created.created_at
     assert not store.blob_path(created.sha256).exists()
@@ -358,7 +358,7 @@ def test_put_artifact_preserves_existing_blob_on_db_failure(
         store.stage_upload(lambda _n: next(chunks_fail, b"")) as staged,
     ):
         failed_sha = staged.sha256
-        store.put_artifact(artifact_id, "alice", "text/plain", staged)
+        store.replace_artifact(artifact_id, "alice", "text/plain", staged)
     assert not store.blob_path(failed_sha).exists()
     assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
 

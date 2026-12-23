@@ -8,6 +8,8 @@ cargo build --release --locked --workspace --manifest-path hooks-rs/Cargo.toml
 cargo test --locked --workspace --manifest-path hooks-rs/Cargo.toml
 (cd session-reader && bazel build --override_module="rattle=$RATTLE/rattle" //... && install -D bazel-bin/reader/reader out/agentkit-session-reader)
 export AGENTKIT_SESSION_READER_BIN="$PWD/session-reader/out/agentkit-session-reader"
+(cd store-core && bazel build --override_module="rattle=$RATTLE/rattle" //... && install -D bazel-bin/program/program out/agentkit-store-core)
+export AGENTKIT_STORE_CORE_BIN="$PWD/store-core/out/agentkit-store-core"
 export AGENTKIT_HOOKS_RUNNER_BIN="$PWD/hooks-rs/target/release/agentkit-hooks-runner"
 python -m pytest
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)
@@ -15,7 +17,7 @@ python -m pytest
 
 The end-to-end settings test needs the native runner and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`. The store's cold storage tests need `restic` 0.17 or later on `PATH`.
 
-The session reader in `session-reader/` is written in [Rattle](https://github.com/anthropics/rattle) and needs Bazel. Check out Rattle at the commit that `session-reader/MODULE.bazel` names, build its compiler, and set `RATTLE` to that checkout. The same command with `bazel test` in place of `bazel build` checks the proofs and runs the tests. It runs on x86-64 Linux. An installed agentkit finds the program `agentkit-session-reader` on `PATH`.
+The session reader in `session-reader/` and the [decisions of the artifact store](../store-core/README.md) in `store-core/` are written in [Rattle](https://github.com/anthropics/rattle) and need Bazel. Check out Rattle at the commit that `session-reader/MODULE.bazel` names, build its compiler, and set `RATTLE` to that checkout. The same commands with `bazel test` in place of `bazel build` check the proofs and run the tests. The programs run on x86-64 Linux. An installed agentkit finds `agentkit-session-reader` and `agentkit-store-core` on `PATH`.
 
 ## Git stat cache on ext4
 

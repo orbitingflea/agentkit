@@ -1,0 +1,152 @@
+//! Text form of the catalog rules. See `store-core/README.md` for the lines.
+
+use catalog::{Artifact, Change, Name, Refusal, Request, Target, resolve, write};
+
+fn flag(text: &str) -> Result<bool, String> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("not 0 or 1: {text}")),
+    }
+}
+
+fn artifact(fields: &[&str]) -> Result<Option<Artifact>, String> {
+    match fields {
+        [] => Ok(None),
+        [id, owner, sha256, content_type, is_shared] => Ok(Some(Artifact {
+            id: id.to_string(),
+            owner: owner.to_string(),
+            sha256: sha256.to_string(),
+            content_type: content_type.to_string(),
+            is_shared: flag(is_shared)?,
+        })),
+        _ => Err("an artifact has five fields".to_string()),
+    }
+}
+
+fn target(fields: &[&str]) -> Result<Target, String> {
+    match fields {
+        ["new"] => Ok(Target::New),
+        ["exact", rest @ ..] => Ok(Target::Exact(artifact(rest)?)),
+        ["named"] => Ok(Target::Named(None)),
+        ["named", content_type] => Ok(Target::Named(Some(content_type.to_string()))),
+        _ => Err("unknown target".to_string()),
+    }
+}
+
+fn name(line: &str) -> Result<Name, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    match fields.as_slice() {
+        [kind, alias, rest @ ..] if *kind == "fixed" || *kind == "moving" => {
+            Ok(Name { alias: alias.to_string(), is_fixed: *kind == "fixed", holder: artifact(rest)? })
+        }
+        _ => Err("unknown name line".to_string()),
+    }
+}
+
+fn refusal(why: Refusal) -> String {
+    match why {
+        Refusal::Missing => "refused\tmissing\n".to_string(),
+        Refusal::ForeignArtifact => "refused\tforeign\n".to_string(),
+        Refusal::ForeignName(alias) => format!("refused\tforeign\t{alias}\n"),
+        Refusal::Conflict => "refused\tconflict\n".to_string(),
+        Refusal::WrongType => "refused\twrong_type\n".to_string(),
+        Refusal::IdTaken => "refused\tid_taken\n".to_string(),
+    }
+}
+
+/// Answers the lines of one question.
+pub fn answer(text: &str) -> Result<String, String> {
+    let mut lines = text.split_terminator('\n');
+    let question: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+    let owner = lines.next().ok_or("no owner")?.to_string();
+    let wanted: Vec<&str> = lines.next().ok_or("no target")?.split('\t').collect();
+    let target = target(&wanted)?;
+    let mut names = Vec::new();
+    for line in lines {
+        names.push(name(line)?);
+    }
+    let request = Request { owner, target, names };
+    match question.as_slice() {
+        ["bind"] => match resolve(&request) {
+            Ok(Some(artifact)) => Ok(format!("bind\t{}\n", artifact.id)),
+            Ok(None) => Err("bind needs an exact target".to_string()),
+            Err(why) => Ok(refusal(why)),
+        },
+        ["write", sha256, is_id_taken] => match write(&request, &sha256.to_string(), flag(is_id_taken)?) {
+            Ok(Change::Insert) => Ok("insert\n".to_string()),
+            Ok(Change::Replace(id, None)) => Ok(format!("replace\t{id}\n")),
+            Ok(Change::Replace(id, Some(stale))) => Ok(format!("replace\t{id}\t{stale}\n")),
+            Err(why) => Ok(refusal(why)),
+        },
+        _ => Err("unknown question".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer;
+
+    const OWN: &str = "a1\talice\told\ttext/plain\t0";
+    const SECOND: &str = "a2\talice\told\ttext/plain\t1";
+    const FOREIGN: &str = "b1\tbob\told\ttext/plain\t0";
+
+    fn check(question: &str, target: &str, names: &[(&str, &str)], expected: &str) {
+        let mut text = format!("{question}\nalice\n{target}\n");
+        for (name, holder) in names {
+            text.push_str(name);
+            if !holder.is_empty() {
+                text.push('\t');
+                text.push_str(holder);
+            }
+            text.push('\n');
+        }
+        assert_eq!(answer(&text), Ok(format!("{expected}\n")));
+    }
+
+    #[test]
+    fn a_new_artifact_needs_free_names_and_a_free_id() {
+        check("write\tnew\t0", "new", &[("fixed\tn:1", "")], "insert");
+        check("write\tnew\t1", "new", &[], "refused\tid_taken");
+        check("write\tnew\t0", "new", &[("fixed\tn:1", OWN)], "refused\tconflict");
+        check("write\tnew\t0", "new", &[("fixed\tn:1", FOREIGN)], "refused\tforeign\tn:1");
+    }
+
+    #[test]
+    fn an_exact_target_must_exist_and_belong_to_the_caller() {
+        check("bind", "exact", &[], "refused\tmissing");
+        check("bind", &format!("exact\t{FOREIGN}"), &[], "refused\tforeign");
+        check("bind", &format!("exact\t{OWN}"), &[("fixed\tn:1", SECOND)], "refused\tconflict");
+        check("bind", &format!("exact\t{OWN}"), &[("fixed\tn:1", OWN), ("fixed\tn:2", "")], "bind\ta1");
+    }
+
+    #[test]
+    fn only_content_that_nothing_uses_is_stale() {
+        check("write\tnew\t0", &format!("exact\t{OWN}"), &[], "replace\ta1\told");
+        check("write\told\t0", &format!("exact\t{OWN}"), &[], "replace\ta1");
+        check("write\tnew\t0", &format!("exact\t{SECOND}"), &[], "replace\ta2");
+    }
+
+    #[test]
+    fn fixed_names_choose_and_other_names_move() {
+        check("write\tnew\t0", "named", &[("fixed\tn:1", ""), ("moving\tn:2", OWN)], "insert");
+        check("write\tnew\t0", "named", &[("moving\tn:2", OWN), ("fixed\tn:1", SECOND)], "replace\ta2");
+        check("write\tnew\t0", "named", &[("fixed\tn:1", OWN), ("fixed\tn:2", SECOND)], "refused\tconflict");
+        check("write\tnew\t0", "named", &[("fixed\tn:1", OWN), ("moving\tn:2", FOREIGN)], "refused\tforeign\tn:2");
+    }
+
+    #[test]
+    fn the_expected_type_must_match() {
+        check("write\tnew\t0", "named\ttext/plain", &[("fixed\tn:1", OWN)], "replace\ta1\told");
+        check("write\tnew\t0", "named\ttext/html", &[("fixed\tn:1", OWN)], "refused\twrong_type");
+        check("write\tnew\t0", "named\ttext/html", &[("fixed\tn:1", "")], "insert");
+    }
+
+    #[test]
+    fn a_question_that_is_not_complete_is_an_error() {
+        for text in ["", "write\tnew\t0\n", "write\tnew\t0\nalice\n", "write\tnew\nalice\nnew\n", "bind\nalice\nnew\n"] {
+            assert!(answer(text).is_err());
+        }
+        assert!(answer("write\tnew\t0\nalice\nnew\nfixed\tn:1\ta1\n").is_err());
+    }
+}
