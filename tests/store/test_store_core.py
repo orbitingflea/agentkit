@@ -105,7 +105,27 @@ def test_a_missing_program_stops_writes_but_not_reads(
     assert store.get_artifact_by_alias("n:1") == first
 
 
-def test_a_line_break_in_an_owner_is_refused(tmp_path: Path) -> None:
+def test_an_unknown_answer_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = LocalStore(tmp_path / "data")
-    with pytest.raises(StoreError, match="tab or a line break"):
-        _create(store, "alice\nnew", b"content")
+    first = _upsert(store, "bob", b"first", ["n:1"])
+    monkeypatch.setenv("AGENTKIT_STORE_CORE_BIN", "true")
+    with pytest.raises(StoreError, match="unknown answer"):
+        _upsert(store, "alice", b"second", ["n:1"])
+    with pytest.raises(StoreError, match="unknown answer"):
+        store.verify_artifact_owner(first.artifact_id, "alice")
+    assert store.get_artifact_by_alias("n:1") == first
+
+
+def test_any_text_can_be_an_owner_or_a_content_type(tmp_path: Path) -> None:
+    store = LocalStore(tmp_path / "data")
+    owner = "alice\n\tn\u00e4me %09"
+    first = _create(store, owner, b"content")
+    chunks = iter([b"new"])
+    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+        store.replace_artifact(first.artifact_id, owner, "text/plain\n\t", staged)
+    changed = store.bind_aliases(first.artifact_id, owner, ["n:%09"])
+    assert (changed.owner, changed.content_type) == (owner, "text/plain\n\t")
+    with pytest.raises(ArtifactOwnershipError):
+        store.verify_artifact_owner(first.artifact_id, "alice")

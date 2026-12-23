@@ -10,7 +10,7 @@ The program keeps no files and opens no database. `agentkit.store` takes the sto
 
 - An owner's requests never change an artifact or a name of another owner.
 - An artifact keeps its ID and its owner. A new artifact never takes an ID that is in use.
-- A fixed name leads to the same artifact forever. Only a movable name can go to another artifact.
+- A name goes to another artifact only by a request that lists it as `moving`.
 - Every name leads to an artifact, and the content of every artifact has a local file. A replaced file is deleted only if no other artifact has the same content.
 - The program refuses a request only for a reason that is true, and names that reason.
 
@@ -26,7 +26,7 @@ The rule about local files does not yet include cold storage.
 
 ## Questions and answers
 
-A question and its answer are lines of fields with a tab between them. An owner, a name or a content type therefore cannot contain a tab or a line break.
+A question and its answer are lines of fields with a tab between them. The store writes each field with percent encoding, so a field can contain any text. The program only compares fields and gives them back.
 
 | Line | Fields |
 | --- | --- |

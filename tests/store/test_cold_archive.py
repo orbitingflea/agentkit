@@ -133,7 +133,11 @@ def test_sync_archives_new_blobs_and_every_catalog(tmp_path: Path, repo: _Repo) 
     snapshots = repo.snapshot_ids()
     old = [("test:a", sha_a), ("test:b", sha_b)]
     new = [("test:a", sha_c), ("test:b", sha_b)]
-    assert [repo.catalog_rows(s, _CONTENT_SQL, tmp_path) for s in snapshots] == [old, old, new]
+    assert [repo.catalog_rows(s, _CONTENT_SQL, tmp_path) for s in snapshots] == [
+        old,
+        old,
+        new,
+    ]
     blobs = repo.archive.list_blobs()
     assert blobs == {sha_a: snapshots[0], sha_b: snapshots[0], sha_c: snapshots[2]}
     # The replaced version is gone locally and stays readable in the archive.

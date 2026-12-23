@@ -201,7 +201,10 @@ class LocalStore:
                 raise ArtifactPreconditionError("content type does not match")
             case ["refused", "id_taken"]:
                 raise StoreError("the new artifact ID is already in use")
-        return answer
+            case ["insert"] | ["bind" | "replace", _] | ["replace", _, _]:
+                return answer
+            case _:
+                raise StoreError(f"unknown answer from the store program: {answer}")
 
     def _exact(self, conn: sqlite3.Connection, artifact_id: str) -> tuple[str, ...]:
         return ("exact", *self._facts(conn, "WHERE t.artifact_id = ?", artifact_id))
