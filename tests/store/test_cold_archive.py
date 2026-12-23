@@ -578,6 +578,25 @@ def test_export_gives_every_artifact_in_batches(tmp_path: Path, repo: _Repo) -> 
         next(store.export(["no-such-artifact"]))
 
 
+def test_export_with_a_relative_directory_survives_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    store = LocalStore(Path("data"))
+    contents = {b"first", b"second"}
+    for data in contents:
+        _put_bytes(store, f"test:{data.decode()}", data)
+    other = tmp_path / "other"
+    LocalStore(other / "data")
+
+    exported = set()
+    for batch in store.export(batch_bytes=1):
+        exported |= {path.read_bytes() for path in batch.iterdir()}
+        monkeypatch.chdir(other)
+    assert exported == contents
+    assert list((tmp_path / "data" / "tmp").iterdir()) == []
+
+
 def test_export_stops_at_bad_content(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
     sha = _put_bytes(store, "test:1", b"right content")
