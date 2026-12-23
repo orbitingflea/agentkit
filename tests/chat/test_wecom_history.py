@@ -390,6 +390,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     mcp.files["mid-voice-1"] = ("voice.amr", b"#!AMR\nvoice-one")
     mcp.files["mid-voice-2"] = ("voice2.amr", b"#!AMR\nvoice-two")
     mcp.files["mid-img-a"] = ("a.jpg", b"jpg-a")
+    mcp.files["mid-img-b"] = ("b.jpg", b"jpg-b")
 
     data_dir = tmp_path / "data"
     seen_turns: list[tuple[str, str]] = []
@@ -460,23 +461,35 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             assert len(seen_turns) == 2
             assert len(list((data_dir / "wecom_media").glob("*.wav"))) == 2
 
-            mcp.messages["wr-team-dedup"].append(
-                {
-                    "send_time": _fmt_beijing(now_bj + 2),
-                    "userid": "wo-open-alice",
-                    "user_name": "Alice",
-                    "msg_type": "image",
-                    "image": {"media_id": "mid-img-a"},
-                }
+            same_sec_img_ts = _fmt_beijing(now_bj + 2)
+            mcp.messages["wr-team-dedup"].extend(
+                [
+                    {
+                        "send_time": same_sec_img_ts,
+                        "userid": "wo-open-alice",
+                        "user_name": "Alice",
+                        "msg_type": "image",
+                        "image": {"media_id": "mid-img-a"},
+                    },
+                    {
+                        "send_time": same_sec_img_ts,
+                        "userid": "wo-open-alice",
+                        "user_name": "Alice",
+                        "msg_type": "image",
+                        "image": {"media_id": "mid-img-b"},
+                    },
+                ]
             )
             deadline = time.monotonic() + 5.0
             while len(seen_turns) < 3 and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert len(seen_turns) == 3
-            assert seen_turns[2][1].count("[image] saved:") == 1
+            assert seen_turns[2][1].count("[image] saved:") == 2
+            assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             time.sleep(0.35)
             assert len(seen_turns) == 3
+            assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             polled_at_ts = int(now_bj + 3)
             mcp.messages["wr-team-dedup"].append(

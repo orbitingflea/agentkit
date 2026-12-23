@@ -322,14 +322,11 @@ class WeComHistoryTracker:
         with self._cond:
             state = self._group_locked(chat_id)
             unseen: list[HistoryMessage] = []
-            batch_fps: set[str] = set()
             for msg in fetched:
                 if max_ts is None or msg.ts > max_ts:
                     max_ts = msg.ts
-                fp = msg.fingerprint()
-                if fp in state.seen_fps or fp in batch_fps:
+                if msg.fingerprint() in state.seen_fps:
                     continue
-                batch_fps.add(fp)
                 unseen.append(msg)
             matched_idxs = _match_recent_ws(unseen, state.recent_ws)
             for idx, msg in enumerate(unseen):
