@@ -30,12 +30,14 @@ MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 ENV_WECOM_CONFIG = "AGENTKIT_CHAT_WECOM_CONFIG"
 ENV_WECOM_BOT_ID = "AGENTKIT_CHAT_WECOM_BOT_ID"
 ENV_WECOM_SECRET = "AGENTKIT_CHAT_WECOM_SECRET"
+ENV_WECOM_MSG_MCP_URL = "AGENTKIT_CHAT_WECOM_MSG_MCP_URL"
 ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
 
 _SECRET_HINT = (
-    f"put credentials in {ENV_WECOM_BOT_ID}, {ENV_WECOM_SECRET}, or {ENV_T3_TOKEN}"
+    f"put credentials in {ENV_WECOM_BOT_ID}, {ENV_WECOM_SECRET}, "
+    f"{ENV_WECOM_MSG_MCP_URL}, or {ENV_T3_TOKEN}"
 )
-_SECRET_KEY_PARTS = ("token", "key", "secret", "password", "bot_id")
+_SECRET_KEY_PARTS = ("token", "key", "secret", "password", "bot_id", "mcp_url")
 _CONFIG_KEYS = frozenset(
     {
         "data_dir",
@@ -47,11 +49,40 @@ _CONFIG_KEYS = frozenset(
         "ws_url",
         "t3code",
         "autotitle",
+        "history_poll",
     }
 )
+_HISTORY_POLL_KEYS = frozenset(
+    {
+        "fast_interval",
+        "fast_window",
+        "slow_interval",
+        "slow_window",
+        "lookback_days",
+        "timeout",
+    }
+)
+DEFAULT_HISTORY_FAST_INTERVAL = 10.0
+DEFAULT_HISTORY_FAST_WINDOW = 900.0
+DEFAULT_HISTORY_SLOW_INTERVAL = 30.0
+DEFAULT_HISTORY_SLOW_WINDOW = 900.0
+DEFAULT_HISTORY_LOOKBACK_DAYS = 7
+DEFAULT_HISTORY_TIMEOUT = 15.0
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp"})
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _QUOTE_SNIPPET_CHARS = 120
+
+
+@dataclass(frozen=True, slots=True)
+class WeComHistoryPollConfig:
+    """Validated settings for WeCom group history backfill and active-window polling."""
+
+    fast_interval: float = DEFAULT_HISTORY_FAST_INTERVAL
+    fast_window: float = DEFAULT_HISTORY_FAST_WINDOW
+    slow_interval: float = DEFAULT_HISTORY_SLOW_INTERVAL
+    slow_window: float = DEFAULT_HISTORY_SLOW_WINDOW
+    lookback_days: int = DEFAULT_HISTORY_LOOKBACK_DAYS
+    timeout: float = DEFAULT_HISTORY_TIMEOUT
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +98,7 @@ class WeComConfig:
     ws_url: str
     t3code: dict[str, Any]
     autotitle: dict[str, Any] | None = None
+    history_poll: WeComHistoryPollConfig = WeComHistoryPollConfig()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +121,7 @@ class InboundMessage:
     text: str
     media: tuple[InboundMedia, ...] = ()
     quote_text: str = ""
+    create_time: int | None = None
 
 
 def _check_config_keys(data: Mapping[str, Any]) -> None:
@@ -106,6 +139,50 @@ def _parse_user_ids(value: object) -> frozenset[str] | None:
     ):
         raise ValueError("config.allowed_user_ids must be a list of non-empty strings")
     return frozenset(item.strip() for item in value)
+
+
+def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
+    if value is None:
+        return WeComHistoryPollConfig()
+    if not isinstance(value, Mapping):
+        raise TypeError("config.history_poll must be a JSON object")
+    unknown = sorted(set(value) - _HISTORY_POLL_KEYS)
+    if any(any(part in key.lower() for part in _SECRET_KEY_PARTS) for key in unknown):
+        raise ValueError(f"config.history_poll must not hold secrets; {_SECRET_HINT}")
+    reject_unknown_keys(
+        value, _HISTORY_POLL_KEYS, "config.history_poll", secret_hint=_SECRET_HINT
+    )
+    days = value.get("lookback_days", DEFAULT_HISTORY_LOOKBACK_DAYS)
+    if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 7):
+        raise ValueError("config.history_poll.lookback_days must be an integer 1..7")
+    return WeComHistoryPollConfig(
+        fast_interval=check_seconds(
+            value.get("fast_interval", DEFAULT_HISTORY_FAST_INTERVAL),
+            "config.history_poll.fast_interval",
+            allow_zero=False,
+        ),
+        fast_window=check_seconds(
+            value.get("fast_window", DEFAULT_HISTORY_FAST_WINDOW),
+            "config.history_poll.fast_window",
+            allow_zero=True,
+        ),
+        slow_interval=check_seconds(
+            value.get("slow_interval", DEFAULT_HISTORY_SLOW_INTERVAL),
+            "config.history_poll.slow_interval",
+            allow_zero=False,
+        ),
+        slow_window=check_seconds(
+            value.get("slow_window", DEFAULT_HISTORY_SLOW_WINDOW),
+            "config.history_poll.slow_window",
+            allow_zero=True,
+        ),
+        lookback_days=days,
+        timeout=check_seconds(
+            value.get("timeout", DEFAULT_HISTORY_TIMEOUT),
+            "config.history_poll.timeout",
+            allow_zero=False,
+        ),
+    )
 
 
 def load_config(path: str | Path) -> WeComConfig:
@@ -135,6 +212,7 @@ def load_config(path: str | Path) -> WeComConfig:
         allow_title_hold=False,
         secret_hint=_SECRET_HINT,
     )
+    history_poll = _parse_history_poll(data.get("history_poll"))
     return WeComConfig(
         data_dir=require_path(data, "data_dir"),
         socket_path=require_path(data, "socket_path"),
@@ -145,6 +223,7 @@ def load_config(path: str | Path) -> WeComConfig:
         ws_url=ws_url,
         t3code=t3code,
         autotitle=autotitle,
+        history_poll=history_poll,
     )
 
 
@@ -254,6 +333,12 @@ def parse_callback_message(body: Mapping[str, Any]) -> InboundMessage | None:
     combined = "\n".join(part for part in texts if part)
     if not combined and not media and not quote_text:
         return None
+    raw_create_time = body.get("create_time")
+    create_time = (
+        raw_create_time
+        if isinstance(raw_create_time, int) and not isinstance(raw_create_time, bool)
+        else None
+    )
     return InboundMessage(
         msgid=msgid,
         chatid=chatid,
@@ -262,6 +347,7 @@ def parse_callback_message(body: Mapping[str, Any]) -> InboundMessage | None:
         text=combined,
         media=tuple(media),
         quote_text=quote_text,
+        create_time=create_time,
     )
 
 

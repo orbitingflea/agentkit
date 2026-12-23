@@ -29,7 +29,7 @@ In Zulip, topics are shared with multiple people. Each message starts with the s
 <!-- wecom -->
 ${base}
 
-In WeCom, each group chat or direct message maps to one thread. Group messages arrive only when a member `@`-mentions the bot. WeCom does not support editing or deleting sent messages in place; send a follow-up `post` instead and do not call `edit` or `delete`.
+In WeCom, each group chat or direct message maps to one thread. Group chats always wake on `@`-mentions, and may also deliver earlier unmentioned group context or follow-up messages during an active window; if people are talking to each other rather than addressing you, stay silent and do not call `post`. WeCom does not support editing or deleting sent messages in place; send a follow-up `post` instead and do not call `edit` or `delete`.
 
 <!-- recent -->
 Recent messages:

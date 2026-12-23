@@ -14,6 +14,7 @@ import re
 import signal
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Collection, Sequence
@@ -28,6 +29,12 @@ from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
 from agentkit.chat._router import Router
 from agentkit.chat._types import Channel, DeliveryUnknown, PartialDelivery
 from agentkit.chat._validate import segment
+from agentkit.chat._wecom_history import WeComHistoryTracker
+from agentkit.chat._wecom_mcp import (
+    WeComMsgMcpClient,
+    format_history_text,
+    save_history_media,
+)
 from agentkit.chat._wecom_wire import (
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_SEND_TIMEOUT,
@@ -35,12 +42,14 @@ from agentkit.chat._wecom_wire import (
     ENV_T3_TOKEN,
     ENV_WECOM_BOT_ID,
     ENV_WECOM_CONFIG,
+    ENV_WECOM_MSG_MCP_URL,
     ENV_WECOM_SECRET,
     MAX_DOWNLOAD_BYTES,
     MAX_UPLOAD_CHUNKS,
     UPLOAD_CHUNK_BYTES,
     InboundMedia,
     InboundMessage,
+    WeComHistoryPollConfig,
     decrypt_wecom_media,
     format_inbound_text,
     load_config,
@@ -54,9 +63,12 @@ __all__ = [
     "ENV_T3_TOKEN",
     "ENV_WECOM_BOT_ID",
     "ENV_WECOM_CONFIG",
+    "ENV_WECOM_MSG_MCP_URL",
     "ENV_WECOM_SECRET",
     "WeComAdapter",
     "WeComApiError",
+    "WeComHistoryPollConfig",
+    "WeComMsgMcpClient",
     "WeComWSClient",
     "cli_entrypoint",
     "load_config",
@@ -126,13 +138,17 @@ class WeComAdapter:
         send_timeout: float = DEFAULT_SEND_TIMEOUT,
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
         client: WeComWSClient | None = None,
+        msg_mcp_url: str = "",
+        history_poll: WeComHistoryPollConfig | None = None,
+        history_client: WeComMsgMcpClient | None = None,
     ) -> None:
         segment(project, "project")
         self._project = project
         self._project_re = re.compile(
             rf"^{re.escape(project)}-(?:group|dm)-[0-9a-f]{{12}}$"
         )
-        self._media_dir = Path(data_dir).resolve() / "wecom_media"
+        resolved_data = Path(data_dir).resolve()
+        self._media_dir = resolved_data / "wecom_media"
         self._allowed = (
             None if allowed_user_ids is None else frozenset(allowed_user_ids)
         )
@@ -151,7 +167,24 @@ class WeComAdapter:
         self._seen_lock = threading.Lock()
         self._queue: queue.Queue[InboundMessage | None] = queue.Queue()
         self._worker: threading.Thread | None = None
+        self._poller: threading.Thread | None = None
         self._stopped = threading.Event()
+        self._history_lock = threading.Lock()
+        poll_cfg = history_poll or WeComHistoryPollConfig()
+        mcp_client = history_client or (
+            WeComMsgMcpClient(msg_mcp_url, timeout=poll_cfg.timeout)
+            if msg_mcp_url
+            else None
+        )
+        self._history = (
+            WeComHistoryTracker(
+                client=mcp_client,
+                state_path=resolved_data / "wecom_history_state.json",
+                config=poll_cfg,
+            )
+            if mcp_client is not None
+            else None
+        )
 
     @property
     def client(self) -> WeComWSClient:
@@ -220,6 +253,8 @@ class WeComAdapter:
             if sent_ids:
                 raise PartialDelivery(",".join(sent_ids), exc) from exc
             raise
+        if self._history is not None and project.startswith(f"{self._project}-group-"):
+            self._history.touch_active(key)
         return ",".join(sent_ids)
 
     def _on_ws_frame(self, frame: dict[str, Any]) -> None:
@@ -253,6 +288,58 @@ class WeComAdapter:
                     if delivered:
                         self._seen[msg.msgid] = True
 
+    def _ingest_history_locked(
+        self, router: Router, chat_id: str, *, wake: bool
+    ) -> int:
+        history = self._history
+        if history is None:
+            return 0
+        try:
+            items = history.fetch_new(chat_id)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.warning("WeCom group history sync failed for %s: %s", chat_id, exc)
+            return 0
+        project = self.chat_project("group", chat_id)
+        title = f"group {chat_id}"
+        last_thread_id: str | None = None
+        count = 0
+        for item in items:
+            if self._allowed is not None and item.userid not in self._allowed:
+                continue
+            saved_media = (
+                save_history_media(history.client, item, media_dir=self._media_dir)
+                if item.media_id
+                else None
+            )
+            text = format_history_text(item, saved_media)
+            ingested = router.ingest_message(
+                project,
+                chat_id,
+                text,
+                title=title,
+                ext_id=f"mcp:{item.fingerprint()}",
+                addressed=wake,
+            )
+            last_thread_id = ingested.thread.id
+            count += 1
+        if wake and last_thread_id is not None:
+            router.wake(last_thread_id, sync=True)
+        return count
+
+    def _poll_loop(self) -> None:
+        history = self._history
+        if history is None:
+            return
+        while not self._stopped.is_set():
+            chat_id = history.wait_for_due_group(self._stopped)
+            if chat_id is None or self._stopped.is_set():
+                return
+            router = self._router
+            if router is None:
+                continue
+            with self._history_lock:
+                self._ingest_history_locked(router, chat_id, wake=True)
+
     def _deliver_inbound(self, msg: InboundMessage) -> bool:
         router = self._router
         if router is None:
@@ -273,31 +360,65 @@ class WeComAdapter:
                 saved.append((item.kind, f"download failed: {exc}"))
         text = format_inbound_text(msg, saved)
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
-        router.on_message(
-            self.chat_project(msg.chattype, msg.chatid),
-            msg.chatid,
-            text,
-            title=title,
-            ext_id=msg.msgid,
-        )
+        if msg.chattype == "group" and self._history is not None:
+            with self._history_lock:
+                self._history.record_ws_group_message(
+                    msg.chatid,
+                    msg.userid,
+                    msg.text,
+                    (
+                        msg.create_time
+                        if msg.create_time is not None
+                        else int(time.time())
+                    ),
+                )
+                self._ingest_history_locked(router, msg.chatid, wake=False)
+                router.on_message(
+                    self.chat_project(msg.chattype, msg.chatid),
+                    msg.chatid,
+                    text,
+                    title=title,
+                    ext_id=msg.msgid,
+                )
+                self._history.touch_active(msg.chatid)
+        else:
+            router.on_message(
+                self.chat_project(msg.chattype, msg.chatid),
+                msg.chatid,
+                text,
+                title=title,
+                ext_id=msg.msgid,
+            )
         return True
 
     def run(self) -> None:
-        """Start the inbound worker and run the WeCom WebSocket loop until `stop()`."""
+        """Start inbound workers and run the WeCom WebSocket loop until `stop()`."""
         self._worker = threading.Thread(
             target=self._worker_loop, name="wecom-inbound", daemon=True
         )
         self._worker.start()
+        if self._history is not None and self._history.polling_enabled:
+            self._poller = threading.Thread(
+                target=self._poll_loop, name="wecom-history-poll", daemon=True
+            )
+            self._poller.start()
         try:
             self._client.run_forever()
         finally:
+            self._stopped.set()
+            if self._history is not None:
+                self._history.notify()
             self._queue.put(None)
             self._worker.join()
+            if self._poller is not None:
+                self._poller.join()
 
     def stop(self) -> None:
-        """Stop the WebSocket client and inbound worker."""
+        """Stop the WebSocket client, inbound worker, and history poller."""
         if not self._stopped.is_set():
             self._stopped.set()
+            if self._history is not None:
+                self._history.notify()
             self._client.stop()
 
 
@@ -366,6 +487,8 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             ws_url=config.ws_url,
             send_timeout=config.send_timeout,
             heartbeat_interval=config.heartbeat_interval,
+            msg_mcp_url=os.environ.get(ENV_WECOM_MSG_MCP_URL, "").strip(),
+            history_poll=config.history_poll,
         )
     except (OSError, TypeError, ValueError) as exc:
         print(f"agentkit chat wecom: {exc}", file=sys.stderr)
