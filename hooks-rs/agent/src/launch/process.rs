@@ -1,7 +1,8 @@
 use super::argv::{
     is_agent_process, is_t3_launcher_proxy, is_t3_server_process, program_name, runs_agy_acp,
 };
-use crate::shapes::{js_trim, Agent};
+use crate::shapes::Agent;
+use agentkit_hook_common::t3::js_trim;
 #[cfg(target_os = "linux")]
 use std::fs;
 

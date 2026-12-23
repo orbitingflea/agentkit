@@ -1,5 +1,6 @@
-use crate::shapes::{is_no_entry, path_join, path_join3, real_path, resolve_single};
+use crate::shapes::{is_no_entry, path_join, path_join3};
 use agentkit_hook_common::modules::{parse_modules, read_config_object, MODULES};
+use agentkit_hook_common::t3::{real_path, resolve_single};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;

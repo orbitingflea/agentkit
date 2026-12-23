@@ -1,10 +1,7 @@
 use super::{LOCK_WAIT_MS, MAX_INBOX_SESSION_ID_BYTES, MAX_WAKE_DELAY_SECONDS};
-use crate::shapes::{
-    assert_clean_text, base64url_decode, canonicalize_base_dir, js_trim, sha256_hex,
-    MAX_T3_BASE_DIR_BYTES, MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
+use agentkit_hook_common::t3::{
+    assert_clean_text, decode_t3_target, js_trim, sha256_hex, t3_folder_name, validate_t3_parts,
 };
-use agentkit_hook_common::json::parse_json_unbounded;
-use serde_json::Value;
 
 const MAX_LOCK_WAIT_MS: f64 = 60_000.0;
 
@@ -60,59 +57,14 @@ pub fn validate_session_id(session_id: &str) -> Result<String, String> {
     Ok(session_id.to_string())
 }
 
-pub fn validate_t3_parts(base_dir: &str, thread_id: &str) -> Result<(String, String), String> {
-    assert_clean_text(base_dir, "the T3 base directory", MAX_T3_BASE_DIR_BYTES)?;
-    assert_clean_text(thread_id, "the T3 thread id", MAX_T3_THREAD_ID_BYTES)?;
-    Ok((
-        canonicalize_base_dir(js_trim(base_dir)),
-        js_trim(thread_id).to_string(),
-    ))
-}
-
 pub fn session_folder_name(session_id: &str) -> Result<String, String> {
     let valid = validate_session_id(session_id)?;
     let input = format!("s\0{valid}");
     Ok(format!("s-{}", sha256_hex(input.as_bytes())))
 }
 
-pub fn t3_folder_name(canonical_base_dir: &str, thread_id: &str) -> String {
-    let input = format!("t3\0{canonical_base_dir}\0{thread_id}");
-    format!("t3-{}", sha256_hex(input.as_bytes()))
-}
-
 pub fn decode_t3_inbox_target(token: &str) -> Result<ResolvedT3InboxTarget, String> {
-    let Some(encoded) = token.strip_prefix(T3_TOKEN_PREFIX) else {
-        return Err(format!(
-            "invalid opaque inbox target (expected prefix {T3_TOKEN_PREFIX})"
-        ));
-    };
-    if encoded.is_empty()
-        || !encoded
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err("invalid opaque inbox target encoding".to_string());
-    }
-    let Some(raw_bytes) = base64url_decode(encoded) else {
-        return Err("invalid opaque inbox target encoding".to_string());
-    };
-    let text = String::from_utf8_lossy(&raw_bytes);
-    let parsed = parse_json_unbounded(&text)
-        .map_err(|_| "invalid opaque inbox target payload".to_string())?;
-    let Some(obj) = parsed.as_object() else {
-        return Err("invalid opaque inbox target payload".to_string());
-    };
-    if obj.len() != 2 {
-        return Err("invalid opaque inbox target fields".to_string());
-    }
-    let (Some(b), Some(t)) = (
-        obj.get("b").and_then(Value::as_str),
-        obj.get("t").and_then(Value::as_str),
-    ) else {
-        return Err("invalid opaque inbox target fields".to_string());
-    };
-    let (base_dir, thread_id) = validate_t3_parts(b, t)?;
-    let folder_name = t3_folder_name(&base_dir, &thread_id);
+    let (base_dir, thread_id, folder_name) = decode_t3_target(token)?;
     Ok(ResolvedT3InboxTarget {
         base_dir,
         thread_id,

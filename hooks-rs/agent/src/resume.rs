@@ -1,6 +1,7 @@
 use crate::inbox::{resolve_inbox_target, InboxTargetInput, ResolvedInboxTarget};
 use crate::runner::run_child_with_timeout;
-use crate::shapes::{js_trim, parse_json_lenient_surrogates, slice_utf16_safe, utf16_len};
+use crate::shapes::{parse_json_lenient_surrogates, slice_utf16_safe, utf16_len};
+use agentkit_hook_common::t3::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

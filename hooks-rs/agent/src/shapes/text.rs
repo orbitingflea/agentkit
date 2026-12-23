@@ -1,29 +1,4 @@
-/// ECMAScript WhiteSpace + LineTerminator (strips BOM U+FEFF, excludes NEL U+0085).
-pub fn js_is_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            | '\u{000A}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000D}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
-
-pub fn js_trim(s: &str) -> &str {
-    s.trim_matches(js_is_whitespace)
-}
+use agentkit_hook_common::t3::js_trim;
 
 pub fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
@@ -96,17 +71,4 @@ pub fn parse_js_f64(raw: &str) -> f64 {
         "-Infinity" => f64::NEG_INFINITY,
         _ => t.parse::<f64>().unwrap_or(f64::NAN),
     }
-}
-
-pub fn assert_clean_text(value: &str, label: &str, max_bytes: usize) -> Result<(), String> {
-    if js_trim(value).is_empty() {
-        return Err(format!("{label} is empty"));
-    }
-    if value.contains('\0') {
-        return Err(format!("{label} contains a NUL byte"));
-    }
-    if value.len() > max_bytes {
-        return Err(format!("{label} is over {max_bytes} bytes"));
-    }
-    Ok(())
 }

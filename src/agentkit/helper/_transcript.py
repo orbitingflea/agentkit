@@ -73,10 +73,15 @@ def read_snapshot(
 ) -> StreamSnapshot | Work:
     limit = helper.get("work_tokens")
     idle = helper.get("idle_s", 0)
+    min_work = helper.get("min_work_tokens")
     if "work_tokens" in helper and not (
         is_int(limit) and limit > 0 and is_int(idle) and idle > 0
     ):
         raise ValueError("work_tokens and idle_s must be positive integers")
+    if "min_work_tokens" in helper and (
+        limit is None or not (is_int(min_work) and 0 < min_work <= limit)
+    ):
+        raise ValueError("min_work_tokens must be a positive integer <= work_tokens")
     cursor = mark.get("cursor") if mark.get("target") == target else None
     seen = mark.get("line", 0)
     context_after = None
@@ -107,6 +112,8 @@ def read_snapshot(
         if not tail.work_tokens:
             if tail.has_pending:
                 raise ValueError("transcript ends in an unfinished record")
+            return Work.WAIT if more else Work.EMPTY
+        if not tail.continued and min_work is not None and tail.work_tokens < min_work:
             return Work.WAIT if more else Work.EMPTY
         more = more or tail.has_pending or not quiet
     read_from = mark.get("committed_line", 0) if tail.continued else 0

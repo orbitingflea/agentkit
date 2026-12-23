@@ -188,6 +188,29 @@ def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
         )
     ) == FileSessionTarget.from_input(new_file)
 
+    assert resolve_hook_batch_target(
+        (
+            {
+                "launch": "t3-thread",
+                "t3_thread_id": "thr-a",
+                "scheduled_fresh": True,
+                "transcript_path": str(new_file),
+            },
+        )
+    ) == FileSessionTarget.from_input(new_file)
+    assert (
+        resolve_hook_batch_target(
+            (
+                {
+                    "launch": "t3-thread",
+                    "t3_thread_id": "thr-a",
+                    "scheduled_fresh": True,
+                },
+            )
+        )
+        is None
+    )
+
 
 def test_memory_hooks_and_selector_keep_live_target_and_skip_t3_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -1,7 +1,6 @@
+use agentkit_hook_common::t3::sha256_hex;
 use agentkit_hooks_runner::launch::{classify_launch, InboxRoute, LaunchContext, LaunchFacts};
-use agentkit_hooks_runner::shapes::{
-    random_hex, runner_paths, sha256_hex, Agent, AgentLaunch, JsonObject,
-};
+use agentkit_hooks_runner::shapes::{random_hex, runner_paths, Agent, AgentLaunch, JsonObject};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;

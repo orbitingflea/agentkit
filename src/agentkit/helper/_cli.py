@@ -27,6 +27,8 @@ _ENV = (
     "PYTHONPATH",
     "AGENTKIT_LAUNCH_HOOK",
     "AGENT_LAUNCH_HOOK",
+    "T3CODE_BASE_DIR",
+    "T3CODE_HOME",
     *_XDG,
 )
 

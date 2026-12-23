@@ -1,10 +1,8 @@
 use super::{decide, load_hook_rules, merge_replies, select_rules, HookRules};
 use crate::adapters::{EventKind, EventWithoutLaunch};
 use crate::launch::{Launch, LaunchContext};
-use crate::shapes::{
-    canonicalize_base_dir, js_trim, runner_paths, slice_utf16_safe, Agent, AgentLaunch, JsonObject,
-    ToolCall,
-};
+use crate::shapes::{runner_paths, slice_utf16_safe, Agent, AgentLaunch, JsonObject, ToolCall};
+use agentkit_hook_common::t3::{canonicalize_base_dir, js_trim};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;

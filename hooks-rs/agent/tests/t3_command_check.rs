@@ -244,10 +244,15 @@ fn inbox_target_uses_the_verified_thread_and_omits_fresh_scheduled_runs() {
     };
     let target = encode_t3_inbox_target(sb.root.to_str().unwrap(), "thread-1").unwrap();
     for delegated in [false, true] {
-        assert_eq!(capture(delegated, Some(false))["inbox_target"], target);
-        for fresh in [None, Some(true)] {
-            assert!(capture(delegated, fresh).get("inbox_target").is_none());
-        }
+        let normal = capture(delegated, Some(false));
+        assert_eq!(normal["inbox_target"], target);
+        assert!(normal.get("scheduled_fresh").is_none());
+        let unknown = capture(delegated, None);
+        assert!(unknown.get("inbox_target").is_none());
+        assert!(unknown.get("scheduled_fresh").is_none());
+        let fresh = capture(delegated, Some(true));
+        assert!(fresh.get("inbox_target").is_none());
+        assert_eq!(fresh["scheduled_fresh"], json!(true));
     }
 }
 

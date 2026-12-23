@@ -48,11 +48,15 @@ def _is_t3_launch(event: Any) -> bool:
     )
 
 
+def _is_t3_thread_stream(event: Any) -> bool:
+    return _is_t3_launch(event) and event.get("scheduled_fresh") is not True
+
+
 def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
     """Return `(target, invalid)` for one hook event payload."""
     if not isinstance(event, Mapping):
         return None, False
-    if _is_t3_launch(event):
+    if _is_t3_thread_stream(event):
         inbox_target = event.get("inbox_target")
         if isinstance(inbox_target, str) and inbox_target.strip().startswith(
             T3_TOKEN_PREFIX
@@ -91,7 +95,7 @@ def _hook_batch_targets(
     fallback_target: SessionTarget | None = None,
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
-    t3_mode = any(_is_t3_launch(ev) for ev in events)
+    t3_mode = any(_is_t3_thread_stream(ev) for ev in events)
     latest_target, latest_invalid = (
         _parse_event_target(events[-1]) if events else (None, False)
     )

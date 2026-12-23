@@ -1,8 +1,9 @@
 mod common;
 
+use agentkit_hook_common::t3::t3_folder_name;
 use agentkit_hooks_runner::inbox::{
-    decode_t3_inbox_target, drain_inbox, inbox_wake_at, post_inbox, stamp, t3_folder_name,
-    InboxTargetInput, PostInboxOptions, MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES,
+    decode_t3_inbox_target, drain_inbox, inbox_wake_at, post_inbox, stamp, InboxTargetInput,
+    PostInboxOptions, MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES,
 };
 use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, epoch_ms, Agent};

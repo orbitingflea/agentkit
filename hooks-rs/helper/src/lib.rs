@@ -10,7 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agentkit_hook_common::home::current_home;
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::modules::load_disabled_modules;
-use serde_json::Value;
+use agentkit_hook_common::t3::{
+    assert_clean_text, canonicalize_base_dir, decode_t3_target, js_trim, t3_folder_name,
+    MAX_T3_BASE_DIR_BYTES, MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
+};
+use serde_json::{Map, Value};
 
 pub use io::{atomic_write_bytes, enqueue_bytes, open_regular, try_probe_lock};
 pub use spawn::{resolve_worker_bin, spawn_workers_with_env};
@@ -73,6 +77,47 @@ fn plugin_disabled_by_module(entry: &str, disabled: &HashSet<String>) -> bool {
         return false;
     };
     disabled.contains(module)
+}
+
+fn resolve_t3_env_base_dir() -> Result<String, ()> {
+    for key in ["T3CODE_BASE_DIR", "T3CODE_HOME"] {
+        let Some(raw) = std::env::var_os(key) else {
+            continue;
+        };
+        let text = raw.to_str().ok_or(())?;
+        let trimmed = js_trim(text);
+        if trimmed.is_empty() {
+            continue;
+        }
+        assert_clean_text(trimmed, "the T3 base directory", MAX_T3_BASE_DIR_BYTES)
+            .map_err(|_| ())?;
+        return Ok(canonicalize_base_dir(trimmed));
+    }
+    Ok(String::new())
+}
+
+pub fn state_bucket_name(ev_map: &Map<String, Value>, sid: &str) -> Option<String> {
+    let launch = ev_map.get("launch").and_then(Value::as_str);
+    let is_t3_thread = matches!(launch, Some("t3-thread" | "t3-delegate"))
+        && ev_map.get("scheduled_fresh").and_then(Value::as_bool) != Some(true);
+    if is_t3_thread {
+        if let Some(raw_inbox) = ev_map.get("inbox_target").and_then(Value::as_str) {
+            let trimmed = js_trim(raw_inbox);
+            if trimmed.starts_with(T3_TOKEN_PREFIX) {
+                let (_, _, folder) = decode_t3_target(trimmed).ok()?;
+                return Some(folder);
+            }
+        }
+        if let Some(raw_tid) = ev_map.get("t3_thread_id").and_then(Value::as_str) {
+            let tid = js_trim(raw_tid);
+            if !tid.is_empty() {
+                assert_clean_text(tid, "the T3 thread id", MAX_T3_THREAD_ID_BYTES).ok()?;
+                let base_dir = resolve_t3_env_base_dir().ok()?;
+                return Some(t3_folder_name(&base_dir, tid));
+            }
+        }
+    }
+    Some(io::hex_encode(sid.as_bytes()))
 }
 
 pub fn run_hook_stdin(raw: &str) {
@@ -157,7 +202,10 @@ pub fn run_hook_stdin(raw: &str) {
     let Some(state_home) = agentkit_helper_home("XDG_STATE_HOME", ".local/state") else {
         return;
     };
-    let base = state_home.join(io::hex_encode(sid.as_bytes()));
+    let Some(bucket) = state_bucket_name(ev_map, sid) else {
+        return;
+    };
+    let base = state_home.join(bucket);
 
     let mut to_spawn: Vec<PathBuf> = Vec::new();
     for (h_name, h_val) in helpers {

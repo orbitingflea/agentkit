@@ -6,9 +6,10 @@ use super::rules::{hook_label, resolve_program};
 use crate::adapters::{EventWithoutLaunch, SessionEvent};
 use crate::launch::{InboxRoute, LaunchContext};
 use crate::shapes::{
-    js_trim, log_error, parse_json_lenient_surrogates, slice_utf16_safe, slice_utf16_tail,
-    Decision, HookEventName, HookReply, JsonObject, LoadedRule, RunnerPaths,
+    log_error, parse_json_lenient_surrogates, slice_utf16_safe, slice_utf16_tail, Decision,
+    HookEventName, HookReply, JsonObject, LoadedRule, RunnerPaths,
 };
+use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 10.0;

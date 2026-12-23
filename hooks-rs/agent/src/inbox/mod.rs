@@ -37,9 +37,9 @@ pub use sweep::{
     SweepAction,
 };
 pub use target::{
-    decode_t3_inbox_target, resolve_inbox_target, session_folder_name, t3_folder_name,
-    validate_session_id, validate_t3_parts, validate_wake_delay, InboxCallTarget, InboxTargetInput,
-    ResolvedInboxTarget, ResolvedSessionInboxTarget, ResolvedT3InboxTarget,
+    decode_t3_inbox_target, resolve_inbox_target, session_folder_name, validate_session_id,
+    validate_wake_delay, InboxCallTarget, InboxTargetInput, ResolvedInboxTarget,
+    ResolvedSessionInboxTarget, ResolvedT3InboxTarget,
 };
 
 pub const MAX_INBOX_TEXT_BYTES: usize = 64 * 1024;

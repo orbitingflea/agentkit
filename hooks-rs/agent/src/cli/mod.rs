@@ -9,7 +9,8 @@ mod target_args;
 pub use io::{ignore_sigpipe, read_stdin, read_stdin_up_to, write_all_fd, write_bytes_to_stdout};
 
 use crate::runner::run_hooks_transaction_with_skip;
-use crate::shapes::{path_basename, path_dirname, real_path, try_resolve_home, Agent};
+use crate::shapes::{path_basename, path_dirname, try_resolve_home, Agent};
+use agentkit_hook_common::t3::real_path;
 use crate::wake::scan_inbox_wakes;
 
 pub(super) const INBOX_WAKE_SCAN_USAGE: &str = "wake-scan [--json]";

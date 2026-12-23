@@ -1,6 +1,7 @@
 use super::wrong_use;
 use crate::inbox::{decode_t3_inbox_target, session_folder_name};
-use crate::shapes::{js_trim, parse_json_lenient_surrogates, path_join, runner_paths};
+use crate::shapes::{parse_json_lenient_surrogates, path_join, runner_paths};
+use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
 use std::fs;
 use std::io::{self, Read, Write};
