@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from agentkit.store._archive import ResticArchive, blob_relpath
-from agentkit.store._core import ask
+from agentkit.store._core import ask, unknown_answer
 from agentkit.store._sync import sha256_file, sync
 from agentkit.store._types import (
     AliasConflictError,
@@ -190,10 +190,14 @@ class LocalStore:
                 raise ArtifactPreconditionError("content type does not match")
             case ["refused", "id_taken"]:
                 raise StoreError("the new artifact ID is already in use")
-            case ["insert"] | ["bind" | "replace", _] | ["replace", _, _]:
+            case ["bind", _] if question[0] == "bind":
+                return answer
+            case ["insert"] | ["replace", _] | ["replace", _, _] if (
+                question[0] == "write"
+            ):
                 return answer
             case _:
-                raise StoreError(f"unknown answer from the store program: {answer}")
+                raise unknown_answer(answer)
 
     def _exact(self, conn: sqlite3.Connection, artifact_id: str) -> tuple[str, ...]:
         return ("exact", *self._facts(conn, "WHERE t.artifact_id = ?", artifact_id))
@@ -232,16 +236,30 @@ class LocalStore:
     def _open_resolved(
         self, lookup: Callable[[], Artifact | None]
     ) -> tuple[Artifact, BinaryIO] | None:
-        with self._file_lock(".store.lock"):
+        with contextlib.ExitStack() as opened, self._file_lock(".store.lock"):
             artifact = lookup()
             if artifact is None:
                 return None
-            try:
-                return artifact, self.blob_path(artifact.sha256).open("rb")
-            except FileNotFoundError:
-                if self.cold_archive is None:
-                    raise
-        return artifact, self._fetch_cold_blob(artifact.sha256)
+            sha256 = artifact.sha256
+            has_archive = str(int(self.cold_archive is not None))
+            question = ["look", str(artifact.size), has_archive]
+            handle: BinaryIO | None = None
+            with contextlib.suppress(FileNotFoundError):
+                handle = opened.enter_context(self.blob_path(sha256).open("rb"))
+                question.append(str(os.fstat(handle.fileno()).st_size))
+            match ask([question]):
+                case ["serve"] if handle is not None:
+                    opened.pop_all()
+                    return artifact, handle
+                case ["fetch"]:
+                    pass
+                case ["lost"]:
+                    raise StoreError(f"local blob not found: {sha256}")
+                case ["damaged"]:
+                    raise StoreError(f"local blob has the wrong size: {sha256}")
+                case answer:
+                    raise unknown_answer(answer)
+        return artifact, self._fetch_cold_blob(sha256)
 
     def open_artifact(self, artifact_id: str) -> tuple[Artifact, BinaryIO] | None:
         """Fetch metadata and open the matching blob handle, fetching from cold storage if needed."""
@@ -253,20 +271,29 @@ class LocalStore:
 
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
         assert self.cold_archive is not None
-        with tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp:
+        with (
+            tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp,
+            contextlib.ExitStack() as opened,
+        ):
             self.cold_archive.restore([sha256], Path(tmp))
             restored = Path(tmp) / blob_relpath(sha256)
-            if sha256_file(restored) != sha256:
-                raise StoreError(f"cold blob integrity mismatch for {sha256}")
-            restored.touch()
-            dest = self.blob_path(sha256)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            handle = restored.open("rb")
-            try:
-                os.replace(restored, dest)
-            except BaseException:
-                handle.close()
-                raise
+            fetched = sha256_file(restored)
+            handle = opened.enter_context(restored.open("rb"))
+            with self._file_lock(".store.lock"), self._connect() as conn:
+                is_used = bool(self._facts(conn, "WHERE t.sha256 = ?", sha256))
+                match ask([("keep", sha256, fetched, str(int(is_used)))]):
+                    case ["publish"]:
+                        restored.touch()
+                        dest = self.blob_path(sha256)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(restored, dest)
+                    case ["serve"]:
+                        pass
+                    case ["refuse"]:
+                        raise StoreError(f"cold blob integrity mismatch for {sha256}")
+                    case answer:
+                        raise unknown_answer(answer)
+            opened.pop_all()
             return handle
 
     def sync_cold(self, *, max_cache_bytes: int | None = None) -> SyncResult:

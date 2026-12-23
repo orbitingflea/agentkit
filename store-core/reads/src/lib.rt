@@ -1,0 +1,81 @@
+//! Decides whose token a request carries, and which file a read gives back.
+//!
+//! The caller holds the store lock from the moment it reads the facts for `look` or `keep` until it has opened or published
+//! the file.
+//!
+//! External assumptions (not checkable inside this module):
+//! 1. The caller does exactly what it is told and reports truthfully.
+//! 2. The file system, the catalog and the archive work normally and answer truthfully.
+//! 3. Different content has different SHA-256 hashes.
+//! 4. Access tokens have not leaked.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// An access token. Only its hash is known.
+#[derive(Drop)]
+pub struct Token {
+    pub owner: String,
+    pub sha256: String,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Look {
+    /// Give back the local file.
+    Serve,
+    /// Get the content from the archive, then ask `keep`.
+    Fetch,
+    /// There is no local file and no archive.
+    Lost,
+    /// The local file has the wrong size and there is no archive.
+    Damaged,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub enum Keep {
+    /// Make the fetched file the local file, and give it back.
+    Publish,
+    /// Give back the fetched file without keeping it.
+    Serve,
+    /// Give back nothing.
+    Refuse,
+}
+
+/// Finds the owner of the token with this hash.
+pub fn owner_of(tokens: &Vec<Token>, sha256: &String) -> Option<String>
+    ensures some { (owner : specs.Text) → result ≡ Some owner → specs.Holds tokens.now sha256.now owner }
+    ensures none { result ≡ None → (owner : specs.Text) → ¬ specs.Holds tokens.now sha256.now owner }
+{
+    for token in tokens {
+        if token.sha256 == *sha256 {
+            return Some(token.owner.clone());
+        }
+    }
+    None
+}
+
+/// Decides a read of content that has `size` bytes in the catalog and `local` bytes on the disk.
+pub fn look(size: u64, local: Option<u64>, has_archive: bool) -> Look
+    ensures { specs.Looks size local has_archive result }
+{
+    if local == Some(size) {
+        return Look::Serve;
+    }
+    if has_archive {
+        return Look::Fetch;
+    }
+    match local {
+        Some(_) => Look::Damaged,
+        None => Look::Lost,
+    }
+}
+
+/// Decides what to do with a file from the archive. `is_used` says that an artifact still has this content.
+pub fn keep(wanted: &String, fetched: &String, is_used: bool) -> Keep
+    ensures { specs.Keeps wanted.now fetched.now is_used result }
+{
+    if fetched != wanted {
+        return Keep::Refuse;
+    }
+    if is_used { Keep::Publish } else { Keep::Serve }
+}

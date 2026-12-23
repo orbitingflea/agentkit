@@ -79,10 +79,11 @@ class _Steps:
 
     def _capture(self) -> list[str]:
         shutil.rmtree(self._work, ignore_errors=True)
+        self._work.mkdir()
         self.workspace.callback(shutil.rmtree, self._work, ignore_errors=True)
         archived = self._archive.list_blobs()
         self.held.enter_context(self._store_lock())
-        self._snapshot.mkdir(parents=True)
+        self._snapshot.mkdir()
         with (
             contextlib.closing(sqlite3.connect(self._data_dir / _CATALOG)) as source,
             contextlib.closing(sqlite3.connect(self._snapshot / _CATALOG)) as copy,
@@ -144,6 +145,7 @@ def sync(
         os.path.realpath(archive.repository.removeprefix("local:")),
         os.path.realpath(data_dir),
         os.path.realpath(data_dir / "blobs"),
+        os.path.realpath(work),
     ]
     with steps.workspace, steps.held:
         follow(start, steps.act)

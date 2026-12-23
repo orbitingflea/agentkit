@@ -158,7 +158,7 @@ fits-move
     → Fits cold sync.phase
     → Fits cold' sync'.phase
 fits-move (write _ _ _) fits = fits
-fits-move (restore _ _ _) fits = fits
+fits-move (restore _ _ _ _ _ _ _ _) fits = fits
 fits-move {cold} {sync} (decay links _ other links-stay _ _) fits = fits-decay sync.phase cold links other links-stay fits
 fits-move {cold'} {sync'} (begin limit repository folders _ _ _ begins) _ =
   fits-begin limit repository folders sync' cold' begins
@@ -216,7 +216,7 @@ archive-stays (next run move) fits name hash at =
         → cold.archive name ≡ Some hash
         → cold'.archive name ≡ Some hash
     stays-move (write _ _ _) _ = λ _ _ at. at
-    stays-move (restore _ _ _) _ = λ _ _ at. at
+    stays-move (restore _ _ _ _ _ _ _ _) _ = λ _ _ at. at
     stays-move (decay _ _ _ _ _ _) _ = λ _ _ at. at
     stays-move {hot} {cold} {sync} {hot'} {cold'} (begin _ _ _ _ _ changes _) fits =
       changes-stay sync.phase hot.files hot'.files cold cold' fits changes
@@ -273,7 +273,7 @@ always-right sure (next run move) fits right = right-move sure move (always-fits
         → Right cold.archive
         → Right cold'.archive
     right-move _ (write _ _ _) _ = λ right. right
-    right-move _ (restore _ _ _) _ = λ right. right
+    right-move _ (restore _ _ _ _ _ _ _ _) _ = λ right. right
     right-move _ (decay _ _ _ _ _ _) _ = λ right. right
     right-move {hot} {cold} {sync} {hot'} {cold'} sure (begin _ _ _ _ _ changes _) fits =
       changes-right sync.phase hot.files hot'.files cold cold' sure fits changes

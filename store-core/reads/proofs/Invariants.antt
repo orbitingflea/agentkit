@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌
+from Rattle.reads.crate.given use owner_of-given
+from Rattle.reads.specs use In
+from Rattle.reads.types use Token
+
+abbrev pub owner_of {𝓁} : owner_of-given {𝓁, _}
+owner_of = record {
+  loop-token = λ now.
+    ((token : Token) → In token now.token-iterator → In token now.tokens.now)
+      × ((token : Token) → In token now.tokens.now → token.sha256 ≡ now.sha256.now → In token now.token-iterator);
+}
