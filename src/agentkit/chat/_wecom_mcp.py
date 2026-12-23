@@ -176,6 +176,10 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
     )
 
 
+class HistoryPageLimitError(RuntimeError):
+    """Raised when `chat_messages_list` exceeds the per-query page cap."""
+
+
 class _SessionExpiredError(RuntimeError):
     """Raised when the MCP server rejects an expired session ID with HTTP 404."""
 
@@ -336,7 +340,7 @@ class WeComMsgMcpClient:
                 break
             cursor = next_cursor
         else:
-            raise RuntimeError(
+            raise HistoryPageLimitError(
                 f"WeCom Message MCP chat_messages_list exceeded {_MAX_PAGES} pages"
             )
         collected.sort(key=lambda msg: msg.ts)
