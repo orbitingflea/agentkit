@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌
+from Rattle.catalog.crate.needs use resolve-returns-clause-chosen-goal
+from Rattle.catalog.specs.Lemmas.Owned use chosen-owned
+from Rattle.catalog.specs use AllOwned, AllStay, ChosenFrom, HasType
+from std.Path use subst, ◌∙◌
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+
+pub resolve-returns-clause-chosen {𝓁} : resolve-returns-clause-chosen-goal {𝓁}
+resolve-returns-clause-chosen known chosen same =
+  let at : known.in-Ok.field-0 ≡ chosen = grind only (same) in
+  let is : ChosenFrom known.args.request.now.target known.args.request.now.owner known.args.request.now.names chosen
+    = known.choose.ensures.chosen chosen (known.in-Ok.is ∙ same) in
+  let owned : AllOwned known.args.request.now.owner known.args.request.now.names
+    = known.first_foreign.ensures.none known.in-None.is in
+  let stay : AllStay known.in-Ok.field-0 known.args.request.now.names = known.all_stay.ensures.yes known.if-not-all_stay.is in
+  let fits : HasType known.args.request.now.target known.in-Ok.field-0 = known.has_type.ensures.yes known.if-not-has_type.is in
+  record {
+    chooses = is;
+    artifact-owned = chosen-owned known.args.request.now.target known.args.request.now.owner known.args.request.now.names chosen is owned;
+    names-owned = owned;
+    names-stay = subst (λ c. AllStay c known.args.request.now.names) at stay;
+    type-fits = subst (λ c. HasType known.args.request.now.target c) at fits;
+  }

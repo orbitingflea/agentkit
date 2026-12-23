@@ -1,0 +1,14 @@
+-- Whoever may use every requested name also owns the artifact that the names choose.
+from RattleGenerated.Prelude use List, None, Option, Some, ◌≡◌
+from Rattle.catalog.specs use AllOwned, ChosenFrom, OwnedBy, Text
+from Rattle.catalog.types use Artifact, Exact, Name, Named, New, Target
+
+pub chosen-owned
+  : (target : Target) (owner : Text) (names : List Name) (chosen : Option Artifact)
+    → ChosenFrom target owner names chosen
+    → AllOwned owner names
+    → OwnedBy owner chosen
+chosen-owned _ _ _ None _ _ = tt
+chosen-owned New _ _ (Some artifact) is _ = grind
+chosen-owned (Exact _) _ _ (Some artifact) is _ = is.2
+chosen-owned (Named _) _ _ (Some artifact) (name, leads, _) owned = owned name artifact leads

@@ -25,6 +25,11 @@ from agentkit.store import (
     serve,
 )
 
+_CONTENT_SQL = (
+    "SELECT alias, sha256 FROM artifact_aliases "
+    "JOIN artifacts USING (artifact_id) ORDER BY alias"
+)
+
 
 class _Repo:
     """A real restic repository in a local directory."""
@@ -84,17 +89,12 @@ def repo(tmp_path: Path, empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> _
     return _Repo(tmp_path)
 
 
-def _put_bytes(
-    store: LocalStore,
-    artifact_id: str,
-    data: bytes,
-    *,
-    owner: str = "alice",
-    content_type: str = "application/octet-stream",
-) -> str:
+def _put_bytes(store: LocalStore, alias: str, data: bytes) -> str:
     chunks = iter([data])
     with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
-        artifact = store.put_artifact(artifact_id, owner, content_type, staged)
+        artifact = store.upsert_by_aliases(
+            "alice", "application/octet-stream", staged, [alias]
+        )
     return artifact.sha256
 
 
@@ -122,21 +122,22 @@ def served(tmp_path: Path, repo: _Repo) -> Generator[tuple[LocalStore, StoreClie
 
 def test_sync_archives_new_blobs_and_every_catalog(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    sha_a = _put_bytes(store, "a" * 32, b"alpha payload")
-    sha_b = _put_bytes(store, "b" * 32, b"beta payload")
+    sha_a = _put_bytes(store, "test:a", b"alpha payload")
+    sha_b = _put_bytes(store, "test:b", b"beta payload")
 
     assert store.sync_cold() == SyncResult(2, 0, 0, 0)
     assert store.sync_cold() == SyncResult(0, 2, 0, 0)
-    sha_c = _put_bytes(store, "a" * 32, b"alpha payload, longer")
+    sha_c = _put_bytes(store, "test:a", b"alpha payload, longer")
     assert store.sync_cold() == SyncResult(1, 1, 0, 0)
 
     snapshots = repo.snapshot_ids()
-    sql = "SELECT artifact_id, sha256 FROM artifacts ORDER BY artifact_id"
-    old, new = [("a" * 32, sha_a), ("b" * 32, sha_b)], [
-        ("a" * 32, sha_c),
-        ("b" * 32, sha_b),
+    old = [("test:a", sha_a), ("test:b", sha_b)]
+    new = [("test:a", sha_c), ("test:b", sha_b)]
+    assert [repo.catalog_rows(s, _CONTENT_SQL, tmp_path) for s in snapshots] == [
+        old,
+        old,
+        new,
     ]
-    assert [repo.catalog_rows(s, sql, tmp_path) for s in snapshots] == [old, old, new]
     blobs = repo.archive.list_blobs()
     assert blobs == {sha_a: snapshots[0], sha_b: snapshots[0], sha_c: snapshots[2]}
     # The replaced version is gone locally and stays readable in the archive.
@@ -153,7 +154,7 @@ def test_sync_after_local_loss_keeps_prior_catalogs(
 ) -> None:
     data_dir = tmp_path / "data"
     store = LocalStore(data_dir, cold_archive=repo.archive)
-    sha = _put_bytes(store, "e" * 32, b"preserved record")
+    sha = _put_bytes(store, "test:e", b"preserved record")
     assert store.sync_cold().uploaded_blobs == 1
 
     shutil.rmtree(data_dir)
@@ -162,10 +163,8 @@ def test_sync_after_local_loss_keeps_prior_catalogs(
     )
 
     first, _second = repo.snapshot_ids()
-    rows = repo.catalog_rows(
-        first, "SELECT artifact_id, sha256 FROM artifacts", tmp_path
-    )
-    assert rows == [("e" * 32, sha)]
+    rows = repo.catalog_rows(first, _CONTENT_SQL, tmp_path)
+    assert rows == [("test:e", sha)]
 
 
 def test_eviction_and_cold_read_over_http(
@@ -218,8 +217,8 @@ def test_eviction_handles_only_archived_blobs(tmp_path: Path, repo: _Repo) -> No
 
 def test_one_bad_readback_keeps_the_whole_batch(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    good = _put_bytes(store, "1" * 32, b"good payload")
-    bad = _put_bytes(store, "2" * 32, b"full payload")
+    good = _put_bytes(store, "test:1", b"good payload")
+    bad = _put_bytes(store, "test:2", b"full payload")
     repo.archive_as(bad, b"Xull payload", tmp_path)
 
     with pytest.raises(StoreError, match=f"integrity mismatch for {bad}"):
@@ -231,7 +230,7 @@ def test_one_bad_readback_keeps_the_whole_batch(tmp_path: Path, repo: _Repo) -> 
 
 def test_missing_local_blob_stops_the_backup(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    store.blob_path(_put_bytes(store, "c" * 32, b"original")).unlink()
+    store.blob_path(_put_bytes(store, "test:c", b"original")).unlink()
     with pytest.raises(StoreError, match="missing local blob"):
         store.sync_cold()
     assert repo.snapshot_ids() == []
@@ -264,7 +263,7 @@ def test_damaged_pack_blocks_eviction(
     tmp_path: Path, repo: _Repo, cached: bool
 ) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    sha = _put_bytes(store, "9" * 32, os.urandom(4096))
+    sha = _put_bytes(store, "test:9", os.urandom(4096))
     store.sync_cold()
     # Restic caches only the packs with directory metadata.
     cache = {p.name for p in (tmp_path / "restic-cache").rglob("data/*/*")}
@@ -287,7 +286,7 @@ def test_blob_missing_from_a_partial_snapshot_is_archived_again(
     tmp_path: Path, repo: _Repo
 ) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    sha = _put_bytes(store, "7" * 32, b"unreadable once")
+    sha = _put_bytes(store, "test:7", b"unreadable once")
     store.blob_path(sha).chmod(0)
     with pytest.raises(StoreError, match="exit code 3"):
         store.sync_cold()
@@ -296,7 +295,7 @@ def test_blob_missing_from_a_partial_snapshot_is_archived_again(
 
     store.blob_path(sha).chmod(0o600)
     assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 15)
-    opened = store.open_artifact("7" * 32)
+    opened = store.open_artifact_by_alias("test:7")
     assert opened is not None
     with opened[1] as handle:
         assert handle.read() == b"unreadable once"
@@ -304,7 +303,7 @@ def test_blob_missing_from_a_partial_snapshot_is_archived_again(
 
 def test_sync_cli_and_negative_cache_budget(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    sha = _put_bytes(store, "d" * 32, b"cli sync body")
+    sha = _put_bytes(store, "test:d", b"cli sync body")
     with pytest.raises(StoreError, match="non-negative"):
         store.sync_cold(max_cache_bytes=-1)
 
@@ -334,7 +333,7 @@ def test_sync_succeeds_during_concurrent_replacements(
     tmp_path: Path, repo: _Repo
 ) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    _put_bytes(store, "2" * 32, b"initial-version")
+    _put_bytes(store, "test:2", b"initial-version")
     stop = threading.Event()
     errors: list[Exception] = []
 
@@ -342,7 +341,7 @@ def test_sync_succeeds_during_concurrent_replacements(
         idx = 0
         try:
             while not stop.is_set():
-                _put_bytes(store, "2" * 32, f"version-{idx}".encode())
+                _put_bytes(store, "test:2", f"version-{idx}".encode())
                 idx += 1
         except (OSError, sqlite3.Error, StoreError) as exc:
             errors.append(exc)
@@ -364,7 +363,7 @@ def test_sync_reclaims_hardlinks_from_interrupted_sync(
     tmp_path: Path, repo: _Repo
 ) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    sha = _put_bytes(store, "4" * 32, b"z" * 1024)
+    sha = _put_bytes(store, "test:4", b"z" * 1024)
     stale_dir = store.tmp_dir / ".sync"
     stale_dir.mkdir()
     os.link(store.blob_path(sha), stale_dir / sha)
