@@ -515,7 +515,12 @@ def test_a_cold_read_tries_twice(tmp_path: Path, repo: _Repo) -> None:
     store = LocalStore(tmp_path / "data", cold_archive=archive)
     failures.touch()
     _put_bytes(store, "test:1", b"payload")
-    store.sync_cold(max_cache_bytes=0)
+    # The check before a deletion must not mix files from two tries.
+    failures.write_text("1\n", encoding="utf-8")
+    with pytest.raises(StoreError, match="restic restore failed"):
+        store.sync_cold(max_cache_bytes=0)
+    assert failures.read_text() == ""
+    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
 
     failures.write_text("1\n2\n", encoding="utf-8")
     with pytest.raises(StoreError, match="restic restore failed"):
@@ -545,6 +550,8 @@ def test_export_gives_every_artifact_in_batches(tmp_path: Path, repo: _Repo) -> 
     put("test:same", bytes(60))
     put("test:local", b"never archived")
 
+    # An export that was killed leaves its files.
+    (store.tmp_dir / ".export" / "staged").mkdir(parents=True)
     exported: dict[str, bytes] = {}
     local: list[Path] = []
     sizes = []
