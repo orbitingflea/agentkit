@@ -130,7 +130,8 @@ def append_item(
     pool: Pool,
     *,
     state_dir: Path,
-    host_tag: str,
+    host_tag: str = "",
+    item_id: str | None = None,
     keywords: str,
     summary: str,
     sources: Sequence[str],
@@ -143,7 +144,7 @@ def append_item(
     auto_commit: bool = True,
     auto_push: bool = False,
 ) -> tuple[str, PublishResult]:
-    """Mint a host-namespaced ID and atomically append item (+ conflicts.json edges per R2/R3)."""
+    """Append an item (+ conflicts.json edges per R2/R3) under `item_id` or a newly minted ID."""
     real_state = ensure_real_state_dir(state_dir)
     revises_clean = tuple(dict.fromkeys(validate_item_id(r) for r in revises))
     cross_pool = pool is Pool.LOCAL and any(
@@ -199,8 +200,12 @@ def append_item(
                 else:
                     synced_read_deps[item_rel_path(rid)] = rev_sha
 
-    new_id = mint_item_id(
-        pool, host_tag=host_tag, state_dir=real_state, existing_ids=existing_ids
+    new_id = (
+        validate_item_id(item_id, pool=pool)
+        if item_id is not None
+        else mint_item_id(
+            pool, host_tag=host_tag, state_dir=real_state, existing_ids=existing_ids
+        )
     )
     stamped_at = utc_now_rfc3339() if recorded_at is None else recorded_at
     item_bytes = format_item(

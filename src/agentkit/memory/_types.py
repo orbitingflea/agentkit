@@ -305,6 +305,7 @@ class HostPaths:
     nudge_on_stop: bool = True
     launches: tuple[str, ...] = DEFAULT_NUDGE_LAUNCHES
     sources: SourcesConfig = SourcesConfig()
+    synced_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

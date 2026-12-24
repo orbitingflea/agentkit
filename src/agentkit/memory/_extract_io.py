@@ -17,8 +17,11 @@ from agentkit.memory import (
 from agentkit.memory._bookmarks import append_review_needed
 from agentkit.memory._extract_validate import _ValidatedDraft
 from agentkit.memory._git_commit import commit_v3_snapshot
+from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._lint import lint_store
 from agentkit.memory._ops import append_item
+from agentkit.memory._pool_sync import queue_card, sync_shared_pool
+from agentkit.memory._publish import PublishResult
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._session import list_catalog
 from agentkit.memory._session_state import load_session_context
@@ -96,13 +99,30 @@ def _commit_window_drafts(
 ) -> tuple[int, list[dict[str, str]], str | None]:
     review_added = 0
     new_summaries: list[dict[str, str]] = []
+    has_queued = False
     for draft in drafts:
         root = layout.pool_root(draft.pool)
         if root is None:
             continue
-        published: tuple[str, Any] | None = None
+        published: tuple[str, PublishResult | None] | None = None
         for attempt in range(3):
             try:
+                if draft.pool is Pool.SYNCED and is_pool_copy(root):
+                    new_id = queue_card(
+                        state_dir,
+                        host_tag=config.host.tag,
+                        keywords=draft.keywords,
+                        summary=draft.summary,
+                        sources=draft.sources,
+                        body=draft.body,
+                        as_of=draft.as_of,
+                        revises=draft.revises,
+                        target=window.stream.target,
+                        session=session,
+                    )
+                    published = new_id, None
+                    has_queued = True
+                    break
                 published = append_item(
                     root,
                     draft.pool,
@@ -140,10 +160,19 @@ def _commit_window_drafts(
             continue
         new_id, pub_res = published
         created_ids.append(new_id)
+        new_summaries.append({"id": new_id, "summary": draft.summary})
+        if pub_res is None:
+            continue
         changed_files.extend(f"{draft.pool.value}/{p}" for p in pub_res.changed_paths)
         modified_pools.add(draft.pool)
-        new_summaries.append({"id": new_id, "summary": draft.summary})
         warnings.extend(pub_res.warnings)
+    if has_queued:
+        synced = sync_shared_pool(config.paths, state_dir)
+        warnings.extend(synced.warnings)
+        refused = synced.refused_ids.intersection(created_ids)
+        review_added += len(refused)
+        created_ids[:] = [i for i in created_ids if i not in refused]
+        new_summaries = [s for s in new_summaries if s["id"] not in refused]
     return review_added, new_summaries, None
 
 
@@ -157,7 +186,7 @@ def commit_validated_pool_snapshot(
 ) -> None:
     """Commit a pool's `v3/` snapshot only after `verify_v3_store` and H1–H5 lint pass."""
     root = layout.pool_root(pool)
-    if root is None:
+    if root is None or is_pool_copy(root):
         return
     try:
         verify_v3_store(root, pool)

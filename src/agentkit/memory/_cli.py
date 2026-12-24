@@ -12,6 +12,7 @@ from agentkit._markdown import render
 from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
+    HostPaths,
     LintIssue,
     Pool,
     ValidationError,
@@ -30,6 +31,7 @@ from agentkit.memory._cli_ops import (
     _cmd_extract,
     _cmd_hook,
     _cmd_nudge,
+    _cmd_serve,
     _cmd_stats,
     _parse_pool_filters,
     _print_json,
@@ -39,6 +41,7 @@ from agentkit.memory._cli_ops import (
 from agentkit.memory._cli_parser import _build_parser
 from agentkit.memory._conflicts import ConflictRecord
 from agentkit.memory._move import KeptText, move_item_to_page
+from agentkit.memory._pool_sync import sync_shared_pool
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._store import resolve_target_pools
 
@@ -90,7 +93,14 @@ def _cmd_init(args: argparse.Namespace) -> int:
     for pool in target_pools:
         root = store.layout.pool_root(pool)
         assert root is not None
-        init_v3_pool(root, pool)
+        if pool is Pool.SYNCED and store.synced_url is not None:
+            paths = HostPaths(
+                store.layout, store.state_dir, synced_url=store.synced_url
+            )
+            if warnings := sync_shared_pool(paths, store.state_dir).warnings:
+                raise AgentKitMemoryError("; ".join(warnings))
+        else:
+            init_v3_pool(root, pool)
         if pool is Pool.LOCAL:
             commit_v3_snapshot(
                 root,
@@ -440,6 +450,7 @@ _COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "extract": _cmd_extract,
     "nudge": _cmd_nudge,
     "stats": _cmd_stats,
+    "serve": _cmd_serve,
     "hook": _cmd_hook,
 }
 

@@ -258,7 +258,9 @@ def _parse_host_paths(
 ) -> tuple[HostPaths, _t.HostIdentity | None, dict[str, Any], dict[str, Any]]:
     identity = _parse_host_identity(data)
     ptbl = (
-        _read_table(data["paths"], "paths", {"synced", "local", "state_dir"})
+        _read_table(
+            data["paths"], "paths", {"synced", "synced_url", "local", "state_dir"}
+        )
         if "paths" in data
         else {}
     )
@@ -275,6 +277,13 @@ def _parse_host_paths(
     layout = StoreLayout(synced=synced, local=local)
     if layout.has_duplicate_roots():
         raise ConfigError("paths.synced and paths.local must be distinct directories")
+    synced_url = None
+    if "synced_url" in ptbl:
+        synced_url = _require_str(ptbl, "synced_url", "[paths]")
+        if not synced_url.startswith(("http://", "https://")):
+            raise ConfigError(f"paths.synced_url must be an HTTP URL: {synced_url!r}")
+        if synced is None:
+            raise ConfigError("paths.synced_url needs paths.synced")
 
     ext_tbl, ext_vals = (
         _read_section(data["extractor"], "extractor", _EXTRACTOR_SCHEMA)
@@ -288,6 +297,7 @@ def _parse_host_paths(
             layout=layout,
             state_dir=state_dir,
             sources=sources,
+            synced_url=synced_url,
             **hp_ext,
         ),
         identity,

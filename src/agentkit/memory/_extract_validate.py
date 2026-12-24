@@ -9,6 +9,7 @@ from typing import Any
 
 from agentkit._source_hash import sanitize_source_session_id
 from agentkit.agent import ConfigError as AgentConfigError
+from agentkit.agent import FileSessionTarget, iter_native_transcripts
 from agentkit.memory import (
     MAX_BODY_CHARS,
     MAX_KEYWORDS_CHARS,
@@ -39,6 +40,14 @@ from agentkit.memory._transcript_window import (
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 
 _MAX_HARD_CORRECTION_ROUNDS = 2
+
+
+def _source_session_id(window: TranscriptWindow, session: str | None) -> str | None:
+    target = window.stream.target
+    if isinstance(target, FileSessionTarget):
+        for _, native_id, _ in iter_native_transcripts([Path(target.path)]):
+            return native_id
+    return sanitize_source_session_id(session)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +189,7 @@ def _validate_single_draft(
     sources: list[str] = []
     line_ranges: list[tuple[int, int]] = []
     touches_new = False
-    source_session = sanitize_source_session_id(session)
+    source_session = _source_session_id(window, session)
     for entry in raw_ev:
         if not isinstance(entry, Mapping):
             return None, "evidence entry must be an object"

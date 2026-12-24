@@ -29,6 +29,10 @@ from agentkit.agent._rounds import (
 )
 from agentkit.agent._sandbox import auth_file_secrets
 from agentkit.agent._scrub import SecretScrubber
+from agentkit.agent._session_export import (
+    excerpt_exported_session,
+    export_t3_trace,
+)
 from agentkit.agent._session_stream import (
     SessionTarget,
     parse_session_target,
@@ -102,6 +106,7 @@ from agentkit.agent._types import (
     WorkspaceKind,
 )
 from agentkit.agent._view import read_session_view, render_session_view
+from agentkit.agent._view_archive_dir import KNOWN_PROVIDERS
 from agentkit.agent._view_archive_t3 import (
     check_t3_thread,
     read_t3_archive,
@@ -133,6 +138,7 @@ __all__ = [
     "DEFAULT_TAIL_MAX_ITEMS",
     "DEFAULT_TRANSCRIPT_ROOTS",
     "FULL_TOOLS",
+    "KNOWN_PROVIDERS",
     "LAUNCH_LANES",
     "RESERVED_MOUNT_ROOTS",
     "SESSION_EVENT_KINDS",
@@ -198,6 +204,8 @@ __all__ = [
     "default_transcript_roots",
     "estimate_event_work_tokens",
     "estimate_input_tokens",
+    "excerpt_exported_session",
+    "export_t3_trace",
     "filter_session_events",
     "iter_native_transcripts",
     "list_calls",

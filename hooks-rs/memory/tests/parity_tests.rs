@@ -371,3 +371,32 @@ fn pretool_write_guard_enforces_protected_roots() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn pretool_write_guard_protects_a_shared_pool_copy() {
+    let tmp = make_temp_dir("agentkit-memory-guard-copy");
+    let synced = tmp.join("synced");
+    fs::create_dir_all(synced.join("v3/items")).unwrap();
+    let cfg = tmp.join("host.toml");
+    fs::write(
+        &cfg,
+        "[paths]\nsynced = \"synced\"\nsynced_url = \"http://memory-host:8766\"\n",
+    )
+    .unwrap();
+    let write = |path: PathBuf| {
+        let payload = serde_json::json!({
+            "event": "PreTool",
+            "tool_class": "edit",
+            "session_id": "sess-1",
+            "cwd": tmp,
+            "files": [{"file_path": path}]
+        });
+        run_rust(Some(&cfg), &payload.to_string(), &[]).1
+    };
+    let blocked = write(synced.join("v3/items/new.md"));
+    let allowed = write(tmp.join("notes.md"));
+    fs::remove_dir_all(&tmp).unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&blocked).unwrap();
+    assert_eq!(answer["decision"], "block");
+    assert_eq!(allowed, "");
+}
