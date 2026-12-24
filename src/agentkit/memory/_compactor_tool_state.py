@@ -19,6 +19,7 @@ from agentkit.memory._compactor_context import (
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
 from agentkit.memory._ids import pool_for_item_id, validate_item_id
 from agentkit.memory._locks import ensure_safe_dir, file_lock, read_regular_bytes
+from agentkit.memory._pool_server import received_card_path
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session import show_source
 
@@ -149,7 +150,8 @@ def verify_requested_sources(
             unverified_count += 1
             continue
         if not any(r.verified for r in results):
-            if {r.reason for r in results} == {"source_not_in_store"}:
+            is_lost = {r.reason for r in results} == {"source_not_in_store"}
+            if is_lost and received_card_path(state_dir, tid).exists():
                 lines.append(render("memory/wake#not_in_store", id=tid))
             else:
                 reasons = ", ".join(r.reason or "unverified" for r in results) or "none"

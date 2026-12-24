@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from agentkit._store_access._client import StoreClient
+from agentkit._store_access._types import StoreError
 from agentkit.agent import (
     SessionView,
     SessionViewKind,
     decode_jsonl_session_view,
     decode_t3_session_view,
 )
-from agentkit.store._client import StoreClient
-from agentkit.store._types import StoreError
 
 T3_TRANSCRIPT_CONTENT_TYPE = "application/vnd.agentkit.t3-thread+json"
 JSONL_TRANSCRIPT_CONTENT_TYPE = "application/x-ndjson"

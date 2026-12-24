@@ -9,6 +9,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from agentkit._store_access import (
+    StoreClient,
+    StoreError,
+    StoreHttpError,
+    StoreValidationError,
+    resolve_client_config,
+    upload_session,
+)
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool
 from agentkit.memory._bookmarks import append_review_needed
@@ -29,14 +37,6 @@ from agentkit.memory._locks import (
 from agentkit.memory._publish import _validate_rel_v3_path
 from agentkit.memory._store import format_item
 from agentkit.memory._yaml import utc_now_rfc3339
-from agentkit.store import (
-    StoreClient,
-    StoreError,
-    StoreHttpError,
-    StoreValidationError,
-    resolve_client_config,
-    upload_session,
-)
 
 _OUTBOX_DIRNAME = "outbox"
 

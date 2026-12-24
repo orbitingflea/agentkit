@@ -18,6 +18,7 @@ from agentkit._source_hash import (
     slice_regular_file_lines,
     validate_repo_rel_path,
 )
+from agentkit._store_access import fetch_session_excerpt
 from agentkit.agent import resolve_session_source_excerpt
 from agentkit.memory import AgentKitMemoryError, ValidationError
 from agentkit.memory._locks import (
@@ -26,7 +27,6 @@ from agentkit.memory._locks import (
     file_lock,
     read_regular_bytes,
 )
-from agentkit.store import fetch_session_excerpt
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 

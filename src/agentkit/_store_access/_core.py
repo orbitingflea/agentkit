@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import IO
 from urllib.parse import quote, unquote
 
-from agentkit.store._types import StoreError
+from agentkit._store_access._types import StoreError
 
 PROGRAM = "agentkit-store-core"
 

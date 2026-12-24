@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from agentkit.store._types import StoreError
+from agentkit._store_access._types import StoreError
 
 _BLOB_PATH_RE = re.compile(r"/blobs/[0-9a-f]{2}/([0-9a-f]{64})$")
 _RCLONE_ARGS = "serve restic --stdio --drive-use-trash=false"

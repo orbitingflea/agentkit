@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from agentkit._store_access import StoreHttpError, TokenHTTPServer, TokenRequestHandler
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._ids import validate_item_id
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
@@ -17,7 +18,6 @@ from agentkit.memory._locks import atomic_write_bytes
 from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import PoolSnapshot
 from agentkit.memory._store import verify_v3_store
-from agentkit.store import StoreHttpError, TokenHTTPServer, TokenRequestHandler
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _RECEIVED_DIRNAME = "received"
@@ -31,6 +31,11 @@ _CARD_FIELDS: dict[str, type] = {
     "recorded_at": str,
     "revises": list,
 }
+
+
+def received_card_path(state_dir: Path, item_id: str) -> Path:
+    """Return the receipt that exists only for a card sent by another machine."""
+    return state_dir / _RECEIVED_DIRNAME / item_id
 
 
 def _check_card(card: Mapping[str, Any]) -> None:
@@ -73,7 +78,7 @@ class PoolServer(TokenHTTPServer):
         _check_card(card)
         item_id = validate_item_id(card["item_id"], pool=Pool.SYNCED)
         digest = sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
-        receipt = self.state_dir / _RECEIVED_DIRNAME / item_id
+        receipt = received_card_path(self.state_dir, item_id)
         if receipt.exists():
             if receipt.read_text(encoding="ascii") != digest:
                 raise ValidationError(
