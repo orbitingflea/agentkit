@@ -12,8 +12,8 @@ import tempfile
 from collections.abc import Generator
 from pathlib import Path
 
-from agentkit.store._core import ask, unknown_answer
-from agentkit.store._types import ClientConfig, StoreError
+from agentkit._store_access._core import ask, unknown_answer
+from agentkit._store_access._types import ClientConfig, StoreError
 
 
 def _hash_token(token: str) -> str:

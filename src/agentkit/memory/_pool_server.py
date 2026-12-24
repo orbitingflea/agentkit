@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from agentkit._store_access import StoreHttpError, TokenHTTPServer, TokenRequestHandler
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._ids import validate_item_id
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
@@ -17,7 +17,6 @@ from agentkit.memory._locks import atomic_write_bytes
 from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import PoolSnapshot
 from agentkit.memory._store import verify_v3_store
-from agentkit.store import StoreHttpError, TokenHTTPServer, TokenRequestHandler
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _RECEIVED_DIRNAME = "received"
@@ -31,6 +30,14 @@ _CARD_FIELDS: dict[str, type] = {
     "recorded_at": str,
     "revises": list,
 }
+
+
+def received_sources(state_dir: Path, item_id: str) -> frozenset[str]:
+    """Return the sources that came with a card from another machine."""
+    receipt = state_dir / _RECEIVED_DIRNAME / item_id
+    if not receipt.exists():
+        return frozenset()
+    return frozenset(json.loads(receipt.read_text(encoding="utf-8"))["sources"])
 
 
 def _check_card(card: Mapping[str, Any]) -> None:
@@ -72,10 +79,9 @@ class PoolServer(TokenHTTPServer):
         """Add a card once, however often its sender repeats it."""
         _check_card(card)
         item_id = validate_item_id(card["item_id"], pool=Pool.SYNCED)
-        digest = sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
         receipt = self.state_dir / _RECEIVED_DIRNAME / item_id
         if receipt.exists():
-            if receipt.read_text(encoding="ascii") != digest:
+            if json.loads(receipt.read_text(encoding="utf-8")) != card:
                 raise ValidationError(
                     f"{item_id} is another card; each machine needs its own host tag"
                 )
@@ -87,7 +93,7 @@ class PoolServer(TokenHTTPServer):
             auto_commit=False,
             **card,
         )
-        atomic_write_bytes(receipt, digest.encode("ascii"))
+        atomic_write_bytes(receipt, json.dumps(card).encode())
 
 
 class _PoolRequestHandler(TokenRequestHandler):

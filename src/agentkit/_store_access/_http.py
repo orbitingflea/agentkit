@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from agentkit.store._tokens import authenticate
-from agentkit.store._types import StoreError, StoreHttpError
+from agentkit._store_access._tokens import authenticate
+from agentkit._store_access._types import StoreError, StoreHttpError
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer

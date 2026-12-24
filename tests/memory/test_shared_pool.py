@@ -208,28 +208,39 @@ def test_host_verifies_a_card_from_the_store(machines: Machines) -> None:
     assert _SHARED in source.excerpt
 
 
-def test_compactor_is_told_to_delete_a_card_without_a_stored_source(
+def test_compactor_deletes_only_received_cards_without_a_stored_source(
     machines: Machines,
 ) -> None:
     host = machines.paths("host")
     assert host.layout.synced is not None
-    ids = [
-        append_item(
-            host.layout.synced,
-            Pool.SYNCED,
-            state_dir=host.state_dir,
-            host_tag="a1",
-            keywords="fact",
-            summary=_SHARED,
-            sources=[f"{source}#sha:0123456789ab" for source in sources],
-            body=_SHARED,
-            auto_commit=False,
-        )[0]
-        for sources in (
-            (f"session:{_session(9)}@00000000#L1",),
-            (f"session:{_session(9)}@00000000#L1", "repo:facts.md#L1"),
-        )
-    ]
+    lost = f"session:{_session(9)}@00000000#L1#sha:0123456789ab"
+    card = {
+        "keywords": "fact",
+        "summary": _SHARED,
+        "sources": [lost],
+        "body": _SHARED,
+        "as_of": "2026-01-01",
+        "recorded_at": "2026-01-01T00:00:00Z",
+        "revises": [],
+    }
+    other = {**card, "sources": [lost, "repo:facts.md#L1#sha:0123456789ab"]}
+    client = StoreClient(machines.pool_url, machines.token)
+    ids = ["s-3g0xjr20001", "s-3g0xjr20002", "s-3g0xjr20003"]
+    for item_id, sent in zip(ids, (card, other, card), strict=True):
+        client.request_json("POST", "/v1/pool/items", {**sent, "item_id": item_id})
+    edited = host.layout.synced / "v3" / "items" / f"{ids[2]}.md"
+    text = edited.read_text(encoding="utf-8")
+    assert lost in text
+    edited.write_text(text.replace(_session(9), _session(8)), encoding="utf-8")
+    own = append_item(
+        host.layout.synced,
+        Pool.SYNCED,
+        state_dir=host.state_dir,
+        host_tag="a1",
+        auto_commit=False,
+        **card,
+    )
+    ids.append(own[0])
     text, unverified = verify_requested_sources(
         ids,
         pool=Pool.SYNCED,
@@ -240,10 +251,10 @@ def test_compactor_is_told_to_delete_a_card_without_a_stored_source(
         receipt_log=machines.root / "receipts.jsonl",
         state_dir=host.state_dir,
     )
-    gone, kept = text.splitlines()
-    assert unverified == 2
-    assert ids[0] in gone and "delete this card" in gone
-    assert ids[1] in kept and "delete this card" not in kept
+    assert unverified == len(ids) == 4
+    lines = dict(zip(ids, text.splitlines(), strict=True))
+    assert all(item_id in line for item_id, line in lines.items())
+    assert [i for i, line in lines.items() if "delete this card" in line] == ids[:1]
 
 
 def test_transcript_is_stored_before_the_card_is_sent(

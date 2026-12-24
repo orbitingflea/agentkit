@@ -17,8 +17,16 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import IO, Any, BinaryIO
 
-from agentkit.store._tokens import default_client_config_path, load_client_config
-from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpError
+from agentkit._store_access._tokens import (
+    default_client_config_path,
+    load_client_config,
+)
+from agentkit._store_access._types import (
+    Artifact,
+    ClientConfig,
+    StoreError,
+    StoreHttpError,
+)
 
 _CHUNK_SIZE = 64 * 1024
 _GZIP_LEVEL = 6

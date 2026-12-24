@@ -16,10 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from agentkit.store._archive import ResticArchive, blob_relpath
-from agentkit.store._core import ask, unknown_answer
-from agentkit.store._sync import sha256_file, sync
-from agentkit.store._types import (
+from agentkit._store_access._core import ask, unknown_answer
+from agentkit._store_access._types import (
     AliasConflictError,
     Artifact,
     ArtifactNotFoundError,
@@ -31,6 +29,8 @@ from agentkit.store._types import (
     normalize_aliases,
     validate_alias,
 )
+from agentkit.store._archive import ResticArchive, blob_relpath
+from agentkit.store._sync import sha256_file, sync
 
 _CHUNK_SIZE = 64 * 1024
 _EXPORT_BATCH_BYTES = 1 << 30

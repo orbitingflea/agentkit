@@ -13,10 +13,8 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
-from agentkit.store._archive import ResticArchive
-from agentkit.store._http import TokenHTTPServer, TokenRequestHandler
-from agentkit.store._storage import LocalStore, StagedBlob
-from agentkit.store._types import (
+from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
+from agentkit._store_access._types import (
     AliasConflictError,
     Artifact,
     ArtifactNotFoundError,
@@ -26,6 +24,8 @@ from agentkit.store._types import (
     StoreValidationError,
     validate_alias,
 )
+from agentkit.store._archive import ResticArchive
+from agentkit.store._storage import LocalStore, StagedBlob
 
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ARTIFACTS_PREFIX = "/v1/artifacts/"

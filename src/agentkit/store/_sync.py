@@ -10,9 +10,9 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from agentkit._store_access._core import follow
+from agentkit._store_access._types import StoreError, SyncResult
 from agentkit.store._archive import ResticArchive, blob_relpath
-from agentkit.store._core import follow
-from agentkit.store._types import StoreError, SyncResult
 
 _CATALOG = "catalog.sqlite3"
 
