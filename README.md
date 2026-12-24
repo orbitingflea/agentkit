@@ -1,44 +1,92 @@
 # agentkit
 
-Run Claude Code, Codex or Antigravity (`agy`) from a terminal. Manage tasks, share memory, review changes and connect chats from one command. T3 is optional.
+`agentkit` is a command-line suite for running coding agents (Claude Code, Codex, and Antigravity) and giving them shared tools. It covers chat bridges, a Markdown task board, multi-model code review, cross-agent settings sync, shared memory, background session helpers, and an artifact store. [T3 Code](https://github.com/pingdotgg/t3code) is required only for chat bridges and is optional for every other module.
+
+## Modules
+
+- **[Chat](docs/chat.md)** connects Discord, Zulip, WeCom, and a local web UI to agent sessions backed by T3 Code. Agents post, edit, read, and open threads through one command-line interface.
+- **[Tasks](docs/task.md)** tracks work in flat Markdown files with `todo`, `in_progress`, `blocked`, and `done` states, plus live status streaming for chat thread titles and dashboards.
+- **[Review](docs/review.md)** runs multi-model code review, privacy checks, and custom classifiers on Git diffs or folders inside read-only sandboxes.
+- **[Agent runtime and sync](docs/agent.md)** runs stateless sandboxed turns, records a local call ledger, and syncs shared instructions, skills, and hooks across Claude Code, Codex, and Antigravity.
+- **[Memory](docs/memory.md)** extracts atomic Markdown facts from session transcripts into local and shared pools and shows relevant items to active sessions.
+- **[Helpers](docs/helper.md)** runs event-driven background workers over session transcripts using pluggable Python modules.
+- **Artifact store** archives blobs and session transcripts with [aliases](docs/store-aliases.md), [delta uploads](docs/store-uploads.md), and [cold storage](docs/store-cold-archive.md).
 
 ## Install
 
-Use Python 3.11 or newer in a virtual environment. From the repository root, run
+Use Python 3.11 or newer in a virtual environment. The core package has no third-party Python dependencies. Tasks, review, and the chat bridges run in Python without building optional components in this repository.
+
+From the repository root, run:
 
 ```sh
 python -m pip install .
 agentkit --help
+```
+
+Install optional extras when you use chat bridges:
+
+```sh
+python -m pip install '.[discord]'   # Discord bridge (includes T3 Code client)
+python -m pip install '.[t3code]'    # T3 Code, web UI, Zulip, or WeCom bridge
+```
+
+Sandboxed runs (`agentkit run` and `agentkit review`) need Linux and Bubblewrap (`bwrap`). External launch hooks stay off unless `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK` is set.
+
+## Quick start
+
+### Task board
+
+```sh
 agentkit task create --title "Try agentkit" --overview "Read the task list"
 agentkit task list
 ```
 
-Memory, helpers and `agentkit view` read sessions with a separate program for x86-64 Linux. The server of `agentkit store` uses a second one for its decisions. Both are written in [Rattle](https://github.com/anthropics/rattle). Check out Rattle at the commit that `session-reader/MODULE.bazel` names and build its compiler. Then build the programs with [Bazel](https://bazel.build) and put them on your `PATH`. Build them again when you update agentkit.
+### Discord bridge
+
+Enable the **Message Content** privileged intent for your bot and follow the Discord setup steps in [docs/chat.md](docs/chat.md). Copy [examples/discord.json](examples/discord.json) and replace the placeholder local paths (`data_dir`, `socket_path`), Discord IDs (`guild_ids`, `allowed_user_ids`, `default_channel_id`), and T3 Code project settings, then start the bridge against a running T3 Code server:
+
+```sh
+export AGENTKIT_CHAT_DISCORD_TOKEN="<bot-token>"
+agentkit chat discord --config /path/to/discord.json
+```
+
+## Optional components
+
+You need these components only if you use the modules listed under each heading.
+
+### Settings sync and hooks
+
+Settings sync (`agentkit check` and `agentkit sync`), background helpers (`hooks-rs/helper`), and the memory write guard (`hooks-rs/memory`) require Node.js 24 and Rust with Cargo. Put Cargo's bin directory on `PATH` and run from the repository root:
+
+```sh
+cargo install --locked --path hooks-rs/agent \
+  && cargo install --locked --path hooks-rs/helper \
+  && cargo install --locked --path hooks-rs/memory
+agentkit check
+agentkit sync
+```
+
+Put shared instructions in `~/.agents/AGENTS.md`. If `~/.agents/AGENTS.md` is missing, `agentkit check` reports it and exits with status 1. `agentkit sync` applies changes to the agent homes listed by `agentkit check`. Pass `--home DIR` to both commands to target a separate home. See [docs/agent.md](docs/agent.md) for project settings and custom sources.
+
+### Module switches
+
+All modules start enabled. To disable a module, set its switch in `~/.agentkit/config.json` and run `agentkit sync`:
+
+```json
+{"modules": {"task": true, "memory": false, "review": true, "chat": true, "helper": true}}
+```
+
+Disabled commands disappear from `--help`. Background workers omit disabled plugins, and `helper` and `memory` hooks, sweeps, and drains for disabled modules exit without doing work. Setting a switch back to `true` and running `agentkit sync` restores the module with its data intact.
+
+### Session reader and artifact store
+
+Memory, background helpers, and `agentkit view` read transcripts through `agentkit-session-reader`. The `agentkit store serve` and `agentkit store sync` commands make their decisions through `agentkit-store-core`. Both programs run on x86-64 Linux and are written in [Rattle](https://github.com/anthropics/rattle).
+
+Check out Rattle at the commit named in `session-reader/MODULE.bazel`, build its compiler, build both programs with [Bazel](https://bazel.build), and put them on `PATH`. Rebuild them after updating `agentkit`.
 
 ```sh
 (cd session-reader && bazel build --override_module=rattle=<Rattle checkout>/rattle //reader && install -D bazel-bin/reader/reader ~/.local/bin/agentkit-session-reader)
 (cd store-core && bazel build --override_module=rattle=<Rattle checkout>/rattle //program && install -D bazel-bin/program/program ~/.local/bin/agentkit-store-core)
 ```
 
-The core uses the Python standard library. Install `.[discord]` or `.[t3code]` for those [chat adapters](docs/chat.md). [Sandboxed runs](docs/agent.md) need Linux and Bubblewrap. External launch hooks are off unless you set `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK`.
-
-## Share settings across agents
-
-Install Node.js 24 and Rust with Cargo for settings sync. Run the following from the checkout, with Cargo's bin directory on your `PATH`.
-
-```sh
-cargo install --locked --path hooks-rs/agent && cargo install --locked --path hooks-rs/helper && cargo install --locked --path hooks-rs/memory
-agentkit check
-```
-
-Put shared instructions in `~/.agents/AGENTS.md`. If this file is missing, `check` reports it and exits with status 1. `agentkit sync` applies the changes to the agent homes listed by `check`. Use `--home DIR` on both commands to target a separate home. [Sync and hooks](docs/agent.md) explains project settings and custom sources.
-
-All modules start enabled. Set switches in `~/.agentkit/config.json` and run `agentkit sync` to update managed skills and hooks.
-
-```json
-{"modules": {"task": true, "memory": false, "review": true, "chat": true, "helper": true}}
-```
-
-Disabled commands disappear from help. Background workers omit disabled plugins, and background commands for disabled modules (`helper` and `memory` hooks, sweeps, and drains) exit without doing work. Set a switch to `true` and sync to restore it. Module data stays in place.
-
-[Tasks](docs/task.md) · [Memory](docs/memory.md) · [Review](docs/review.md) · [Chat](docs/chat.md) · [Helpers](docs/helper.md) · [Development](docs/development.md)
+See [docs/development.md](docs/development.md) to run the test suite and build all components from source.
