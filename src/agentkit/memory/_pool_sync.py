@@ -115,7 +115,7 @@ def _send_card(
 
 def _is_refused(exc: Exception) -> bool:
     if isinstance(exc, StoreHttpError):
-        return 400 <= exc.status < 500 and exc.status != 401
+        return exc.status in {400, 413, 422}
     return isinstance(exc, StoreValidationError)
 
 

@@ -20,7 +20,7 @@ const TOP_KEYS: &[&str] = &[
     "sources",
 ];
 const HOST_KEYS: &[&str] = &["id", "tag"];
-const PATHS_KEYS: &[&str] = &["synced", "local", "state_dir"];
+const PATHS_KEYS: &[&str] = &["synced", "synced_url", "local", "state_dir"];
 const EXTRACTOR_KEYS: &[&str] = &[
     "profile",
     "launches",

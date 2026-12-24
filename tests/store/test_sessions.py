@@ -8,9 +8,10 @@ import pytest
 from fake_t3 import serve_t3
 
 from agentkit._source_hash import SourceRef, file_header_hash8, parse_source_locator
-from agentkit.agent import FileSessionTarget, T3SessionTarget
+from agentkit.agent import FileSessionTarget, SessionViewError, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
 from agentkit.store import (
+    T3_TRANSCRIPT_CONTENT_TYPE,
     StoreClient,
     StoreValidationError,
     fetch_session_excerpt,
@@ -93,12 +94,28 @@ def test_t3_source_is_read_from_the_store(
 @pytest.mark.parametrize(
     "locator", ["#item:gone", "#pos:4-5", "@run-gone#pos:0", "@run-b#pos:3"]
 )
-def test_missing_t3_part_is_not_in_the_store(
+def test_missing_t3_part_is_not_a_missing_session(
     client: StoreClient, t3_thread: list[dict[str, Any]], locator: str
 ) -> None:
     upload_session(T3SessionTarget(_THREAD))
     found = fetch_session_excerpt(_ref(f"t3:{_THREAD}{locator}"))
-    assert (found.found, found.reason) == (False, "source_not_in_store")
+    assert (found.found, found.reason) == (False, "excerpt_not_in_store")
+
+
+def test_session_that_was_never_stored(client: StoreClient) -> None:
+    for locator in ("t3:other#pos:0", "session:other@00000000#L1"):
+        found = fetch_session_excerpt(_ref(locator))
+        assert (found.found, found.reason) == (False, "source_not_in_store")
+
+
+def test_empty_t3_thread_does_not_replace_the_stored_copy(
+    client: StoreClient, t3_thread: list[dict[str, Any]]
+) -> None:
+    upload_session(T3SessionTarget(_THREAD))
+    t3_thread.clear()
+    with pytest.raises(SessionViewError, match="has no items"):
+        upload_session(T3SessionTarget(_THREAD))
+    assert fetch_session_excerpt(_ref(f"t3:{_THREAD}#pos:0")).found
 
 
 def test_second_upload_replaces_the_t3_copy(
@@ -120,6 +137,9 @@ def test_native_session_is_uploaded_and_read_back(
     path.parent.mkdir(parents=True)
     row = {"type": "user", "message": {"role": "user", "content": "a stored fact"}}
     path.write_text(json.dumps(row) + "\n")
+    client.upsert_bytes_by_aliases(
+        [f"claude:{session}"], b"{}", content_type=T3_TRANSCRIPT_CONTENT_TYPE
+    )
     upload_session(FileSessionTarget.from_input(path))
     digest = file_header_hash8(path)
     path.unlink()
@@ -127,7 +147,7 @@ def test_native_session_is_uploaded_and_read_back(
     assert found.found
     assert "a stored fact" in found.excerpt
     other = fetch_session_excerpt(_ref(f"session:{session}@00000000#L1"))
-    assert other.reason == "source_not_in_store"
+    assert other.reason == "excerpt_not_in_store"
 
 
 def test_other_files_are_not_uploaded(client: StoreClient, tmp_path: Path) -> None:

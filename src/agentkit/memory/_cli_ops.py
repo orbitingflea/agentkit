@@ -273,10 +273,6 @@ def _cmd_compact(args: argparse.Namespace) -> int:
     configured_pools = resolve_target_pools(layout, requested)
     if requested:
         target_pools = configured_pools
-        for pool in requested:
-            root = layout.pool_root(pool)
-            assert root is not None
-            check_pool_owned(root)
     else:
         target_pools = (
             tuple(
@@ -288,6 +284,10 @@ def _cmd_compact(args: argparse.Namespace) -> int:
             )
             or configured_pools
         )
+    for pool in target_pools:
+        root = layout.pool_root(pool)
+        assert root is not None
+        check_pool_owned(root)
 
     if args.channel is not None and not requested and len(target_pools) > 1:
         rt = load_routing(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -253,7 +254,7 @@ def test_transcript_is_stored_before_the_card_is_sent(
     add_card = PoolServer.add_card
 
     def record(server: PoolServer, card: dict[str, Any]) -> None:
-        seen.append(client.download_bytes_by_alias(f"claude:{_session(1)}"))
+        seen.append(client.download_bytes_by_alias(f"native-trace:{_session(1)}"))
         add_card(server, card)
 
     monkeypatch.setattr(PoolServer, "add_card", record)
@@ -287,11 +288,12 @@ def test_card_waits_for_the_host_and_drain_delivers_it(machines: Machines) -> No
     assert machines.cards("remote") == machines.cards("host")
 
 
-def test_card_waits_while_the_store_is_down(
-    machines: Machines, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_card_waits_while_the_store_does_not_take_it(
+    machines: Machines, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     def fail(_target: object) -> None:
-        raise StoreHttpError(503, "store is down")
+        raise StoreHttpError(status, "try again")
 
     monkeypatch.setattr("agentkit.memory._pool_sync.upload_session", fail)
     machines.extract(_session(1), ("synced", _SHARED))
@@ -378,6 +380,16 @@ def test_copy_is_read_only(machines: Machines) -> None:
         )
 
 
+def test_extraction_into_another_pool_stays_there(machines: Machines) -> None:
+    own = machines.root / "remote" / "shared"
+    shutil.rmtree(own)
+    init_v3_pool(own, Pool.SYNCED)
+    machines.extract(_session(1), ("synced", _SHARED))
+    assert len(machines.cards("remote")) == 1
+    assert machines.waiting() == []
+    assert machines.cards("host") == []
+
+
 def test_copy_never_replaces_an_existing_pool(machines: Machines) -> None:
     own = machines.root / "other" / "shared"
     init_v3_pool(own, Pool.SYNCED)
@@ -455,8 +467,10 @@ def test_init_on_a_remote_machine_fetches_the_copy(
     machines.start()
     assert cli_main(["init", "--host", str(config)]) == 0
     assert (folder / "shared" / "v3" / "store.toml").is_file()
-    assert cli_main(["compact", "--host", str(config), "--pool", "synced"]) != 0
-    assert "read-only copy" in capsys.readouterr().err
+    shutil.rmtree(folder / "local")
+    for args in ([], ["--pool", "synced"]):
+        assert cli_main(["compact", "--host", str(config), *args]) != 0
+        assert "read-only copy" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,8 @@ def export_t3_trace(target: T3SessionTarget) -> bytes:
         iter_t3_pages(target.thread_id, base_dir=target.base_dir, after_position=-1)
     )
     items = [item for page in pages for item in page["items"]]
+    if not items:
+        raise SessionViewError(f"T3 thread {target.thread_id} has no items")
     return json.dumps({**pages[-1], "items": items}).encode("utf-8")
 
 
@@ -29,9 +31,9 @@ def _select_t3_items(
     ref: SourceRef, items: list[Mapping[str, Any]]
 ) -> list[Mapping[str, Any]]:
     if ref.item_id is not None:
-        return [item for item in items if item["itemId"] == ref.item_id]
+        return [item for item in items if item.get("itemId") == ref.item_id]
     if ref.run_id is not None:
-        items = [item for item in items if item["runId"] == ref.run_id]
+        items = [item for item in items if item.get("runId") == ref.run_id]
     if not items or ref.pos_start is None:
         return []
     first = items[0]["position"] if ref.run_id is not None else 0

@@ -107,7 +107,7 @@ def _commit_window_drafts(
         published: tuple[str, PublishResult | None] | None = None
         for attempt in range(3):
             try:
-                if draft.pool is Pool.SYNCED and config.paths.synced_url is not None:
+                if is_pool_copy(root):
                     new_id = queue_card(
                         state_dir,
                         host_tag=config.host.tag,
