@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import signal
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -198,26 +197,14 @@ def _open_archive(cold_repo: Sequence[str]) -> ResticArchive:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    server = serve(
+    serve(
         data_dir=args.data_dir,
         tokens_path=args.tokens,
         host=args.host,
         port=args.port,
         max_bytes=args.max_bytes,
         cold_archive=_open_archive(args.cold_repo) if args.cold_repo else None,
-    )
-
-    def _stop(_signum: int, _frame: object) -> None:
-        raise KeyboardInterrupt
-
-    previous = signal.signal(signal.SIGTERM, _stop)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-        server.server_close()
+    ).serve_until_stopped()
     return 0
 
 

@@ -15,7 +15,7 @@ import urllib.request
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
-from typing import IO, BinaryIO
+from typing import IO, Any, BinaryIO
 
 from agentkit.store._tokens import default_client_config_path, load_client_config
 from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpError
@@ -113,7 +113,7 @@ class StoreClient:
             headers.update(extra)
         return headers
 
-    def _request_artifact(
+    def _request(
         self,
         method: str,
         path: str,
@@ -122,7 +122,7 @@ class StoreClient:
         size: int | None = None,
         content_type: str | None = None,
         content_encoding: str | None = None,
-    ) -> Artifact:
+    ) -> dict[str, Any]:
         extra: dict[str, str] = {}
         if content_encoding is not None:
             extra["Content-Encoding"] = content_encoding
@@ -150,7 +150,22 @@ class StoreClient:
             raise StoreError(f"store request failed: {exc}") from exc
         if not isinstance(payload, dict):
             raise StoreError("invalid JSON response from store server")
-        return Artifact.from_dict(payload)
+        return payload
+
+    def request_json(
+        self, method: str, path: str, payload: Mapping[str, object] | None = None
+    ) -> dict[str, Any]:
+        """Send an optional JSON object and return the JSON object in the answer."""
+        if payload is None:
+            return self._request(method, path)
+        body = json.dumps(payload).encode("utf-8")
+        return self._request(
+            method,
+            path,
+            body=body,
+            size=len(body),
+            content_type="application/json",
+        )
 
     def _accepts_gzip(self) -> bool:
         try:
@@ -187,7 +202,7 @@ class StoreClient:
             start = body.tell()
             size = body.seek(0, os.SEEK_END) - start
             body.seek(start)
-            return self._request_artifact(
+            payload = self._request(
                 method,
                 path,
                 body=body,
@@ -195,6 +210,7 @@ class StoreClient:
                 content_type=content_type,
                 content_encoding=content_encoding,
             )
+            return Artifact.from_dict(payload)
 
     def upload_bytes(
         self,
@@ -272,21 +288,17 @@ class StoreClient:
 
     def bind_aliases(self, artifact_id: str, aliases: Sequence[str]) -> Artifact:
         """Bind additional external aliases to an existing artifact owned by this token."""
-        body = json.dumps({"aliases": list(aliases)}).encode("utf-8")
-        return self._request_artifact(
+        payload = self.request_json(
             "POST",
             f"/v1/artifacts/{artifact_id}/aliases",
-            body=body,
-            size=len(body),
-            content_type="application/json",
+            {"aliases": list(aliases)},
         )
+        return Artifact.from_dict(payload)
 
     def resolve_alias(self, alias: str) -> Artifact:
         """Resolve an external alias to its artifact metadata."""
-        return self._request_artifact(
-            "GET",
-            f"/v1/aliases{_alias_query((alias,))}",
-        )
+        payload = self.request_json("GET", f"/v1/aliases{_alias_query((alias,))}")
+        return Artifact.from_dict(payload)
 
     def _download_with_content_type(self, path: str) -> tuple[bytes, str]:
         req = urllib.request.Request(

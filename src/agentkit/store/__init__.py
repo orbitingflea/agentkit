@@ -2,8 +2,10 @@
 
 from agentkit.store._archive import ResticArchive
 from agentkit.store._client import StoreClient, resolve_client_config
+from agentkit.store._http import TokenHTTPServer, TokenRequestHandler
 from agentkit.store._native import sync_native
 from agentkit.store._server import StoreServer, serve
+from agentkit.store._sessions import fetch_session_excerpt, upload_session
 from agentkit.store._storage import LocalStore, StagedBlob
 from agentkit.store._tokens import (
     authenticate,
@@ -54,9 +56,12 @@ __all__ = [
     "StoreServer",
     "StoreValidationError",
     "SyncResult",
+    "TokenHTTPServer",
+    "TokenRequestHandler",
     "authenticate",
     "decode_stored_transcript",
     "default_client_config_path",
+    "fetch_session_excerpt",
     "fetch_transcript_view",
     "issue_token",
     "list_tokens",
@@ -66,6 +71,7 @@ __all__ = [
     "revoke_token",
     "serve",
     "sync_native",
+    "upload_session",
     "validate_alias",
     "write_client_config",
     "write_private_json",
