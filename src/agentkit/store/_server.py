@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
+import io
 import json
 import os
 import re
 import shutil
 import sqlite3
+import zlib
 from collections.abc import Callable, Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
 from agentkit.store._archive import ResticArchive
@@ -28,6 +31,9 @@ from agentkit.store._types import (
     StoreValidationError,
     validate_alias,
 )
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ARTIFACTS_PREFIX = "/v1/artifacts/"
@@ -110,6 +116,32 @@ def _parse_content_length(
     return length
 
 
+def _is_gzip(raw_values: list[str] | None) -> bool:
+    encoding = ",".join(raw_values or ["identity"]).strip().lower()
+    if encoding not in ("identity", "gzip"):
+        raise StoreHttpError(415, "unsupported Content-Encoding")
+    return encoding == "gzip"
+
+
+class _RequestBody(io.RawIOBase):
+    """Exactly `length` bytes of a request, or an error if the client sends fewer."""
+
+    def __init__(self, stream: io.BufferedIOBase, length: int) -> None:
+        self._stream = stream
+        self._remaining = length
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: WriteableBuffer) -> int:
+        view = memoryview(buffer)[: self._remaining]
+        count = self._stream.readinto(view)
+        if view and not count:
+            raise StoreHttpError(400, "incomplete request body")
+        self._remaining -= count
+        return count
+
+
 def _extract_bearer_token(header: str | None) -> str:
     if not header:
         raise StoreHttpError(401, "missing bearer token")
@@ -156,17 +188,30 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
             raise StoreHttpError(401, "invalid bearer token")
         return owner
 
-    def _body_reader(self, content_length: int) -> Callable[[int], bytes]:
-        remaining = content_length
+    def _request_body(self, max_bytes: int | None) -> io.BufferedReader:
+        length = _parse_content_length(
+            self.headers.get_all("Content-Length"), max_bytes
+        )
+        return io.BufferedReader(_RequestBody(self.rfile, length))
+
+    def _content_reader(self) -> Callable[[int], bytes]:
+        max_bytes = self._store_server.max_bytes
+        is_gzip = _is_gzip(self.headers.get_all("Content-Encoding"))
+        body = self._request_body(max_bytes)
+        if is_gzip and not body.peek(1):
+            raise StoreHttpError(400, "invalid gzip request body")
+        content = gzip.GzipFile(fileobj=body) if is_gzip else body
+        size = 0
 
         def read_chunk(limit: int) -> bytes:
-            nonlocal remaining
-            if remaining <= 0:
-                return b""
-            data = self.rfile.read(min(limit, remaining))
-            if not data:
-                raise StoreHttpError(400, "incomplete request body")
-            remaining -= len(data)
+            nonlocal size
+            try:
+                data = content.read(limit)
+            except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+                raise StoreHttpError(400, "invalid gzip request body") from exc
+            size += len(data)
+            if max_bytes is not None and size > max_bytes:
+                raise StoreHttpError(413, "payload too large")
             return data
 
         return read_chunk
@@ -174,29 +219,16 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
     @contextlib.contextmanager
     def _stage_request_body(self) -> Generator[tuple[str, StagedBlob]]:
         content_type = _validate_content_type(self.headers.get("Content-Type"))
-        content_length = _parse_content_length(
-            self.headers.get_all("Content-Length"),
-            self._store_server.max_bytes,
-        )
-        with self._store_server.store.stage_upload(
-            self._body_reader(content_length),
-        ) as staged:
+        with self._store_server.store.stage_upload(self._content_reader()) as staged:
             yield content_type, staged
 
     def _read_json_aliases(self) -> list[str]:
         limit = _MAX_ALIAS_BODY_BYTES
         if self._store_server.max_bytes is not None:
             limit = min(limit, self._store_server.max_bytes)
-        content_length = _parse_content_length(
-            self.headers.get_all("Content-Length"),
-            limit,
-        )
-        read_chunk = self._body_reader(content_length)
-        chunks: list[bytes] = []
-        while chunk := read_chunk(_CHUNK_SIZE):
-            chunks.append(chunk)
+        body = self._request_body(limit).read()
         try:
-            payload = json.loads(b"".join(chunks).decode("utf-8"))
+            payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
             raise StoreHttpError(400, "invalid JSON request body") from exc
         if not isinstance(payload, dict):
@@ -226,6 +258,7 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Accept-Encoding", "gzip")
         self.end_headers()
         self.wfile.write(body)
 

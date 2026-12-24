@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import http.client
+import io
 import json
 import os
 import shutil
@@ -19,6 +21,7 @@ from agentkit.store._tokens import default_client_config_path, load_client_confi
 from agentkit.store._types import Artifact, ClientConfig, StoreError, StoreHttpError
 
 _CHUNK_SIZE = 64 * 1024
+_GZIP_LEVEL = 6
 
 
 def _alias_query(
@@ -118,8 +121,11 @@ class StoreClient:
         body: bytes | BinaryIO | None = None,
         size: int | None = None,
         content_type: str | None = None,
+        content_encoding: str | None = None,
     ) -> Artifact:
         extra: dict[str, str] = {}
+        if content_encoding is not None:
+            extra["Content-Encoding"] = content_encoding
         if content_type is not None:
             extra["Content-Type"] = content_type
         if size is not None:
@@ -146,26 +152,48 @@ class StoreClient:
             raise StoreError("invalid JSON response from store server")
         return Artifact.from_dict(payload)
 
-    def _send_file(
+    def _accepts_gzip(self) -> bool:
+        try:
+            with self._opener.open(
+                f"{self.url}/healthz", timeout=self._timeout
+            ) as resp:
+                return resp.headers.get("Accept-Encoding") == "gzip"
+        except urllib.error.HTTPError:
+            return False
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            raise StoreError(f"store request failed: {exc}") from exc
+
+    def _upload(
         self,
         method: str,
         path: str,
-        file_path: Path | BinaryIO,
+        source: bytes | Path | BinaryIO,
         content_type: str,
     ) -> Artifact:
-        source = (
-            file_path.open("rb")
-            if isinstance(file_path, Path)
-            else nullcontext(file_path)
-        )
-        with source as handle:
-            size = os.fstat(handle.fileno()).st_size - handle.tell()
+        if isinstance(source, bytes):
+            opened = io.BytesIO(source)
+        elif isinstance(source, Path):
+            opened = source.open("rb")
+        else:
+            opened = nullcontext(source)
+        with opened as body, tempfile.TemporaryFile() as packed:
+            content_encoding = None
+            if self._accepts_gzip():
+                with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
+                    shutil.copyfileobj(body, packer, _CHUNK_SIZE)
+                packed.seek(0)
+                body = packed
+                content_encoding = "gzip"
+            start = body.tell()
+            size = body.seek(0, os.SEEK_END) - start
+            body.seek(start)
             return self._request_artifact(
                 method,
                 path,
-                body=handle,
+                body=body,
                 size=size,
                 content_type=content_type,
+                content_encoding=content_encoding,
             )
 
     def upload_bytes(
@@ -175,13 +203,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Upload raw bytes as a new artifact and return its metadata."""
-        return self._request_artifact(
-            "POST",
-            "/v1/artifacts",
-            body=data,
-            size=len(data),
-            content_type=content_type,
-        )
+        return self._upload("POST", "/v1/artifacts", data, content_type)
 
     def upload_file(
         self,
@@ -190,7 +212,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Stream a local file as a new artifact and return its metadata."""
-        return self._send_file("POST", "/v1/artifacts", path, content_type)
+        return self._upload("POST", "/v1/artifacts", path, content_type)
 
     def replace_bytes(
         self,
@@ -200,13 +222,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Overwrite an existing artifact owned by this token with raw bytes."""
-        return self._request_artifact(
-            "PUT",
-            f"/v1/artifacts/{artifact_id}",
-            body=data,
-            size=len(data),
-            content_type=content_type,
-        )
+        return self._upload("PUT", f"/v1/artifacts/{artifact_id}", data, content_type)
 
     def replace_file(
         self,
@@ -216,9 +232,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Overwrite an existing artifact owned by this token from a local file."""
-        return self._send_file(
-            "PUT", f"/v1/artifacts/{artifact_id}", path, content_type
-        )
+        return self._upload("PUT", f"/v1/artifacts/{artifact_id}", path, content_type)
 
     def upsert_bytes_by_aliases(
         self,
@@ -229,12 +243,11 @@ class StoreClient:
         move_aliases: Sequence[str] = (),
     ) -> Artifact:
         """Upsert by fixed aliases and transfer any requested owned aliases."""
-        return self._request_artifact(
+        return self._upload(
             "PUT",
             f"/v1/aliases{_alias_query(aliases, move_aliases=move_aliases)}",
-            body=data,
-            size=len(data),
-            content_type=content_type,
+            data,
+            content_type,
         )
 
     def upsert_file_by_aliases(
@@ -250,7 +263,7 @@ class StoreClient:
         query = _alias_query(
             aliases, move_aliases=move_aliases, if_content_type=if_content_type
         )
-        return self._send_file(
+        return self._upload(
             "PUT",
             f"/v1/aliases{query}",
             path,
