@@ -225,9 +225,13 @@ def test_compactor_deletes_only_received_cards_without_a_stored_source(
     }
     other = {**card, "sources": [lost, "repo:facts.md#L1#sha:0123456789ab"]}
     client = StoreClient(machines.pool_url, machines.token)
-    ids = ["s-3g0xjr20001", "s-3g0xjr20002"]
-    for item_id, sent in zip(ids, (card, other), strict=True):
+    ids = ["s-3g0xjr20001", "s-3g0xjr20002", "s-3g0xjr20003"]
+    for item_id, sent in zip(ids, (card, other, card), strict=True):
         client.request_json("POST", "/v1/pool/items", {**sent, "item_id": item_id})
+    edited = host.layout.synced / "v3" / "items" / f"{ids[2]}.md"
+    text = edited.read_text(encoding="utf-8")
+    assert lost in text
+    edited.write_text(text.replace(_session(9), _session(8)), encoding="utf-8")
     own = append_item(
         host.layout.synced,
         Pool.SYNCED,
@@ -247,11 +251,10 @@ def test_compactor_deletes_only_received_cards_without_a_stored_source(
         receipt_log=machines.root / "receipts.jsonl",
         state_dir=host.state_dir,
     )
-    gone, kept, made_here = text.splitlines()
-    assert unverified == 3
-    assert ids[0] in gone and "delete this card" in gone
-    assert ids[1] in kept and "delete this card" not in kept
-    assert ids[2] in made_here and "delete this card" not in made_here
+    assert unverified == len(ids) == 4
+    lines = dict(zip(ids, text.splitlines(), strict=True))
+    assert all(item_id in line for item_id, line in lines.items())
+    assert [i for i, line in lines.items() if "delete this card" in line] == ids[:1]
 
 
 def test_transcript_is_stored_before_the_card_is_sent(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,9 +32,12 @@ _CARD_FIELDS: dict[str, type] = {
 }
 
 
-def received_card_path(state_dir: Path, item_id: str) -> Path:
-    """Return the receipt that exists only for a card sent by another machine."""
-    return state_dir / _RECEIVED_DIRNAME / item_id
+def received_sources(state_dir: Path, item_id: str) -> frozenset[str]:
+    """Return the sources that came with a card from another machine."""
+    receipt = state_dir / _RECEIVED_DIRNAME / item_id
+    if not receipt.exists():
+        return frozenset()
+    return frozenset(json.loads(receipt.read_text(encoding="utf-8"))["sources"])
 
 
 def _check_card(card: Mapping[str, Any]) -> None:
@@ -77,10 +79,9 @@ class PoolServer(TokenHTTPServer):
         """Add a card once, however often its sender repeats it."""
         _check_card(card)
         item_id = validate_item_id(card["item_id"], pool=Pool.SYNCED)
-        digest = sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
-        receipt = received_card_path(self.state_dir, item_id)
+        receipt = self.state_dir / _RECEIVED_DIRNAME / item_id
         if receipt.exists():
-            if receipt.read_text(encoding="ascii") != digest:
+            if json.loads(receipt.read_text(encoding="utf-8")) != card:
                 raise ValidationError(
                     f"{item_id} is another card; each machine needs its own host tag"
                 )
@@ -92,7 +93,7 @@ class PoolServer(TokenHTTPServer):
             auto_commit=False,
             **card,
         )
-        atomic_write_bytes(receipt, digest.encode("ascii"))
+        atomic_write_bytes(receipt, json.dumps(card).encode())
 
 
 class _PoolRequestHandler(TokenRequestHandler):
