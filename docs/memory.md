@@ -26,6 +26,7 @@ tag = "a1"
 [paths]
 synced = "~/memory-synced"
 local = "~/memory-local"
+# synced_url = "http://memory-host:8766"  # only on a machine that keeps a copy of the pool
 # state_dir = "~/.local/state/agentkit-memory"
 
 [profiles.extractor]
@@ -94,9 +95,31 @@ agentkit memory nudge --session <session_id> --reason "explicit request"
 agentkit memory extract --session <session_id> (--transcript ./session.jsonl | --t3-thread-id <thread_id>)
 agentkit memory compact [--pool synced|local] [--mode auto|flush|patrol] [--channel <slug>] [--push]
 agentkit memory drain --all
+agentkit memory serve --tokens <tokens.json> [--bind 127.0.0.1] [--port 8766]
 agentkit memory stats [--days 7] [--json]
 agentkit memory hook agentkit
 ```
+
+## Share one pool between machines
+
+One machine, the owner, holds the `synced` pool. Every other machine keeps a read-only copy of it and has its own `local` pool. Each machine extracts from its own sessions and decides which cards are shared. Only the owner of a pool compacts it.
+
+The machines also share one `agentkit store`, because the owner checks a card against the transcript that the store holds. On the owner, issue one token for each machine and serve the pool with the same token file:
+
+```bash
+agentkit store token issue <name> --tokens tokens.json
+agentkit store serve --data-dir <dir> --tokens tokens.json
+agentkit memory serve --tokens tokens.json
+```
+
+On every machine, including the owner, save the store URL and the token with `agentkit store login --url <url>`, which reads the token from standard input. Both services speak plain HTTP and listen on `127.0.0.1`. To reach them from another machine, use a private network or a proxy with TLS. Any issued token gives access to the whole shared pool.
+
+On each other machine, set `paths.synced_url` to the URL of the memory service and `paths.synced` to a new directory. Give each machine its own `host.tag`, because card IDs contain it. Then run `agentkit memory init` to fetch the copy.
+
+- Extraction writes a shared card to `<state_dir>/outbox`, uploads the transcript of that session to the store (a T3 thread gets the alias `t3-trace:<thread_id>`), and then sends the card. If the store or the owner cannot be reached, the card waits, and the next extraction with shared cards or `drain --all` sends it. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
+- `drain --all` and every extraction with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
+- Commands that change the shared pool, such as `move` and `compact --pool synced`, work only on the owner.
+- `source show` and the Compactor read a session from the store if the machine does not have it. The Compactor deletes a card if the store does not have its sources either.
 
 ## Hooks and background helper
 
