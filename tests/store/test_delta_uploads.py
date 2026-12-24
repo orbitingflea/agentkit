@@ -161,6 +161,16 @@ def test_an_update_without_a_local_old_version_is_a_full_upload(store: _Store) -
     assert store.client.download_bytes(created.artifact_id) == _NEW
 
 
+def test_an_update_fits_if_only_its_changes_are_over_the_limit(store: _Store) -> None:
+    created = store.client.upload_bytes(_OLD)
+    new = b"other" * 200_000
+    store.server.max_bytes = len(new)
+    store.client.replace_bytes(created.artifact_id, new)
+
+    assert store.encodings == ["gzip", "rdiff, gzip", "gzip"]
+    assert store.client.download_bytes(created.artifact_id) == new
+
+
 def test_an_update_from_a_machine_without_rdiff_is_a_full_upload(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

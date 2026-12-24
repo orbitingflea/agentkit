@@ -224,7 +224,7 @@ class StoreClient:
                     content_sha256=sha256,
                 )
             except StoreHttpError as exc:
-                if exc.status == 422:
+                if exc.status in (413, 422):
                     return None
                 raise
             return Artifact.from_dict(payload)
