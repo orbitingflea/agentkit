@@ -149,8 +149,11 @@ def verify_requested_sources(
             unverified_count += 1
             continue
         if not any(r.verified for r in results):
-            reasons = ", ".join(r.reason or "unverified" for r in results) or "none"
-            lines.append(render("memory/wake#unverified", id=tid, error=reasons))
+            if {r.reason for r in results} == {"source_not_in_store"}:
+                lines.append(render("memory/wake#not_in_store", id=tid))
+            else:
+                reasons = ", ".join(r.reason or "unverified" for r in results) or "none"
+                lines.append(render("memory/wake#unverified", id=tid, error=reasons))
             unverified_count += 1
             continue
         for r in results:

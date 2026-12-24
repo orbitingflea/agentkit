@@ -13,6 +13,9 @@ Wake: ${kind} on channel `${channel}` (${reason})
 <!-- unverified -->
 - ${id}: [unverified: ${error}]
 
+<!-- not_in_store -->
+- ${id}: [source_not_in_store: delete this card]
+
 <!-- verified -->
 - ${id} (${ref}) [verified, receipt issued]:
 ${excerpt}

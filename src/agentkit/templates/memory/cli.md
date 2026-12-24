@@ -46,5 +46,11 @@ Target hook protocol (`agentkit` for Claude Code, Codex, and `agy`).
 <!-- transcript -->
 ${command} requires `--transcript <path>` or a `--session` with a recorded transcript
 
+<!-- serve -->
+Serve the synced pool of this machine to other machines.
+
+<!-- tokens -->
+Token file written by `agentkit store token issue`.
+
 <!-- paths -->
 pass `--synced` / `--local` or configure `[paths].synced` / `[paths].local` in host.toml

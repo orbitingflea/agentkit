@@ -26,6 +26,7 @@ from agentkit.memory._locks import (
     file_lock,
     read_regular_bytes,
 )
+from agentkit.store import fetch_session_excerpt
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 
@@ -140,6 +141,8 @@ def resolve_source(
             transcript_roots=transcript_roots,
             base_dir=t3_base_dir,
         )
+        if found.reason == "source_not_found":
+            found = fetch_session_excerpt(parsed)
         if not found.found:
             return ResolvedSource(
                 ref=parsed.raw,

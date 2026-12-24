@@ -45,6 +45,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import resolve_session_targets
 from agentkit.memory._drain import _drain_transcript
+from agentkit.memory._journal import check_pool_owned, is_pool_copy
+from agentkit.memory._pool_server import PoolServer
 from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
 
 _NO_STORE_MESSAGE = render("memory/cli#paths")
@@ -87,6 +89,7 @@ class _ResolvedStore:
     state_dir: Path
     transcript_roots: tuple[Path, ...] = ()
     repo_root: Path | None = None
+    synced_url: str | None = None
 
 
 def _resolve_store_args(
@@ -138,7 +141,19 @@ def _resolve_store_args(
         state_dir=state_dir,
         transcript_roots=roots,
         repo_root=sources.repo_root if sources is not None else None,
+        synced_url=(
+            host_paths.synced_url if host_paths and not has_cli_pools else None
+        ),
     )
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    PoolServer(
+        (args.bind, args.port),
+        paths=load_host_paths(args.host),
+        tokens_path=args.tokens,
+    ).serve_until_stopped()
+    return 0
 
 
 def _cmd_drain(args: argparse.Namespace) -> int:
@@ -258,6 +273,10 @@ def _cmd_compact(args: argparse.Namespace) -> int:
     configured_pools = resolve_target_pools(layout, requested)
     if requested:
         target_pools = configured_pools
+        for pool in requested:
+            root = layout.pool_root(pool)
+            assert root is not None
+            check_pool_owned(root)
     else:
         target_pools = (
             tuple(
@@ -265,6 +284,7 @@ def _cmd_compact(args: argparse.Namespace) -> int:
                 for p in configured_pools
                 if (root := layout.pool_root(p)) is not None
                 and pool_store_toml_path(root, p).exists()
+                and not is_pool_copy(root)
             )
             or configured_pools
         )

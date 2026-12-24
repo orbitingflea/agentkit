@@ -14,6 +14,7 @@ from agentkit.memory._compactor_scheduler import (
     load_compactor_state,
 )
 from agentkit.memory._config import load_host_config
+from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._locks import _probe_run_lock, ensure_real_state_dir
 from agentkit.memory._quota import load_profile_quota_not_before
 from agentkit.memory._spawn import _spawn_compactor
@@ -44,7 +45,11 @@ def spawn_due_compactors(
     results: dict[str, dict[str, Any]] = {}
     for pool in (Pool.SYNCED, Pool.LOCAL):
         root = cfg.paths.layout.pool_root(pool)
-        if root is None or not pool_store_toml_path(root, pool).exists():
+        if (
+            root is None
+            or is_pool_copy(root)
+            or not pool_store_toml_path(root, pool).exists()
+        ):
             continue
         lock_path = compactor_lock_path(real_state, pool)
         if not _probe_run_lock(lock_path):

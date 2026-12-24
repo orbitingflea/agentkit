@@ -287,6 +287,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "After synced compaction, merge/sync with upstream and push if configured.",
     )
 
+    serve_cmd = sub.add_parser("serve", help=render("memory/cli#serve"))
+    serve_cmd.add_argument(
+        "--tokens", type=Path, required=True, help=render("memory/cli#tokens")
+    )
+    serve_cmd.add_argument("--bind", default="127.0.0.1", help="Address to listen on.")
+    serve_cmd.add_argument("--port", type=int, default=8766, help="Port to listen on.")
+    _add_host_arg(serve_cmd)
+
     stats_cmd = sub.add_parser(
         "stats",
         help="Show recall, write-fidelity, and maintenance health signals.",

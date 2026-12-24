@@ -16,6 +16,7 @@ import pytest
 def _isolate_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_xdg_state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "_xdg_config"))
+    monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(tmp_path / "_store.json"))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("T3CODE_BASE_DIR", raising=False)
     monkeypatch.delenv("T3CODE_HOME", raising=False)

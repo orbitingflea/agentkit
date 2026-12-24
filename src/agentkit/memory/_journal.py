@@ -12,9 +12,11 @@ from typing import Any
 
 from agentkit.memory import (
     TMP_DIRNAME,
+    V3_DIRNAME,
     AgentKitMemoryError,
     ExternalMutationError,
     Pool,
+    ValidationError,
 )
 from agentkit.memory._locks import (
     atomic_write_bytes,
@@ -30,6 +32,7 @@ from agentkit.memory._locks import (
 )
 
 _TX_DIRNAME = "tx"
+_COPY_MARKER = ".read-only-copy"
 
 
 def tx_dir_path(state_dir: Path) -> Path:
@@ -137,16 +140,47 @@ def apply_committed_journal_locked(
     return True
 
 
+def is_pool_copy(pool_root: Path) -> bool:
+    """Whether `pool_root` is a copy of a pool that another machine owns."""
+    return (pool_root / _COPY_MARKER).is_file()
+
+
+def mark_pool_copy(pool_root: Path) -> None:
+    """Make `pool_root` a copy, unless it already holds a pool of its own."""
+    if is_pool_copy(pool_root):
+        return
+    if (pool_root / V3_DIRNAME).exists():
+        raise ValidationError(
+            f"{pool_root} already holds a pool of its own; "
+            "use a new directory for the copy of the shared pool"
+        )
+    ensure_safe_dir(pool_root)
+    atomic_write_bytes(
+        pool_root / _COPY_MARKER, b"", tmp_dir=pool_root / TMP_DIRNAME, mode=0o644
+    )
+
+
+def check_pool_owned(pool_root: Path) -> None:
+    """Refuse changes to a pool that another machine owns."""
+    if is_pool_copy(pool_root):
+        raise ValidationError(
+            f"{pool_root} is a read-only copy; change this pool on the machine that owns it"
+        )
+
+
 def commit_and_apply_journal_locked(
     *,
     state_dir: Path,
     pool: Pool,
     pool_root: Path,
     ops: Sequence[Mapping[str, Any]],
+    from_owner: bool = False,
     on_after_journal_commit: Callable[[Path], None] | None = None,
     on_before_apply_op: Callable[[str], None] | None = None,
 ) -> None:
     """Persist `committed.json` atomically and replay ops while holding `LOCK_EX`."""
+    if not from_owner:
+        check_pool_owned(pool_root)
     cpath = committed_tx_path(state_dir, pool)
     payload: dict[str, Any] = {
         "pool": pool.value,
