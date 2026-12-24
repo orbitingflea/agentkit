@@ -17,6 +17,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import IO, Any, BinaryIO
 
+from agentkit._store_access._delta import DELTA_ENCODING, can_delta, write_delta
 from agentkit._store_access._tokens import (
     default_client_config_path,
     load_client_config,
@@ -30,6 +31,12 @@ from agentkit._store_access._types import (
 
 _CHUNK_SIZE = 64 * 1024
 _GZIP_LEVEL = 6
+
+
+def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
+    with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
+        shutil.copyfileobj(source, packer, _CHUNK_SIZE)
+    packed.seek(0)
 
 
 def _alias_query(
@@ -126,12 +133,15 @@ class StoreClient:
         method: str,
         path: str,
         *,
-        body: bytes | BinaryIO | None = None,
+        body: bytes | IO[bytes] | None = None,
         size: int | None = None,
         content_type: str | None = None,
         content_encoding: str | None = None,
+        content_sha256: str | None = None,
     ) -> dict[str, Any]:
         extra: dict[str, str] = {}
+        if content_sha256 is not None:
+            extra["Content-SHA256"] = content_sha256
         if content_encoding is not None:
             extra["Content-Encoding"] = content_encoding
         if content_type is not None:
@@ -186,6 +196,39 @@ class StoreClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store request failed: {exc}") from exc
 
+    def _upload_delta(
+        self, path: str, source: BinaryIO, content_type: str
+    ) -> Artifact | None:
+        """Send only the changes, or return None if the server needs the whole content."""
+        parts = urllib.parse.urlsplit(path)
+        signature_path = parts._replace(path=f"{parts.path}/signature").geturl()
+        with tempfile.TemporaryFile() as delta, tempfile.TemporaryFile() as packed:
+            try:
+                signature = self._download_with_content_type(signature_path)[0]
+            except StoreHttpError:
+                return None
+            try:
+                sha256 = write_delta(signature, source, delta)
+            except (OSError, StoreError):
+                return None
+            delta.seek(0)
+            _pack(delta, packed)
+            try:
+                payload = self._request(
+                    "PUT",
+                    path,
+                    body=packed,
+                    size=os.fstat(packed.fileno()).st_size,
+                    content_type=content_type,
+                    content_encoding=DELTA_ENCODING,
+                    content_sha256=sha256,
+                )
+            except StoreHttpError as exc:
+                if exc.status == 422:
+                    return None
+                raise
+            return Artifact.from_dict(payload)
+
     def _upload(
         self,
         method: str,
@@ -200,11 +243,15 @@ class StoreClient:
         else:
             opened = nullcontext(source)
         with opened as body, tempfile.TemporaryFile() as packed:
+            if method == "PUT" and can_delta() and body.seekable():
+                start = body.tell()
+                artifact = self._upload_delta(path, body, content_type)
+                if artifact is not None:
+                    return artifact
+                body.seek(start)
             content_encoding = None
             if self._accepts_gzip():
-                with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
-                    shutil.copyfileobj(body, packer, _CHUNK_SIZE)
-                packed.seek(0)
+                _pack(body, packed)
                 body = packed
                 content_encoding = "gzip"
             start = body.tell()
