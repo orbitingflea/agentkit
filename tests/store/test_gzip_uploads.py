@@ -127,6 +127,7 @@ def test_server_stores_the_uncompressed_content(
         (gzip.compress(b"x" * 1025), "gzip", 413),
         (gzip.compress(b"x" * 1000) + gzip.compress(b"x" * 1000), "gzip", 413),
         (gzip.compress(b"hello")[:-4], "gzip", 400),
+        (b"", "gzip", 400),
         (b"not gzip", "gzip", 400),
         (gzip.compress(b"hello")[:10] + b"\xff" * 20, "gzip", 400),
         (b"hello", "br", 415),

@@ -198,6 +198,8 @@ class StoreRequestHandler(BaseHTTPRequestHandler):
         max_bytes = self._store_server.max_bytes
         is_gzip = _is_gzip(self.headers.get_all("Content-Encoding"))
         body = self._request_body(max_bytes)
+        if is_gzip and not body.peek(1):
+            raise StoreHttpError(400, "invalid gzip request body")
         content = gzip.GzipFile(fileobj=body) if is_gzip else body
         size = 0
 
