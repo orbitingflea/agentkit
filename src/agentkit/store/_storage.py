@@ -280,6 +280,15 @@ class LocalStore:
         """Resolve alias and open the matching blob handle, fetching from cold storage if needed."""
         return self._open_resolved(lambda: self.get_artifact_by_alias(alias))
 
+    def open_local(self, artifact: Artifact | None) -> BinaryIO | None:
+        """Open the content of an artifact, or return None if it is not on the disk."""
+        if artifact is None:
+            return None
+        try:
+            return self.blob_path(artifact.sha256).open("rb")
+        except FileNotFoundError:
+            return None
+
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
         assert self.cold_archive is not None
         with (

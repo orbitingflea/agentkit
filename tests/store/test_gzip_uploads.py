@@ -22,9 +22,9 @@ def test_client_compresses_only_for_a_server_that_accepts_gzip(
     uploads: list[tuple[str | None, bytes]] = []
 
     class Handler(BaseHTTPRequestHandler):
-        def _reply(self, payload: dict[str, object]) -> None:
+        def _reply(self, payload: dict[str, object], status: int = 200) -> None:
             body = json.dumps(payload).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             if accepts_gzip:
                 self.send_header("Accept-Encoding", "gzip")
@@ -32,6 +32,9 @@ def test_client_compresses_only_for_a_server_that_accepts_gzip(
             self.wfile.write(body)
 
         def do_GET(self) -> None:
+            if "/signature" in self.path:
+                self._reply({"error": "not found"}, 404)
+                return
             assert self.path == "/healthz"
             assert "Authorization" not in self.headers
             self._reply({"status": "ok"})

@@ -8,11 +8,12 @@ import os
 import re
 import shutil
 import zlib
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
+from agentkit._store_access._delta import DELTA_ENCODING, patched, signature
 from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
 from agentkit._store_access._types import (
     AliasConflictError,
@@ -30,6 +31,7 @@ from agentkit.store._storage import LocalStore, StagedBlob
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ARTIFACTS_PREFIX = "/v1/artifacts/"
 _ALIASES_SUFFIX = "/aliases"
+_SIGNATURE_SUFFIX = "/signature"
 _CHUNK_SIZE = 64 * 1024
 _MAX_ALIAS_BODY_BYTES = 256 * 1024
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
@@ -83,11 +85,12 @@ def _validate_content_type(raw: str | None) -> str:
     return value
 
 
-def _is_gzip(raw_values: list[str] | None) -> bool:
-    encoding = ",".join(raw_values or ["identity"]).strip().lower()
-    if encoding not in ("identity", "gzip"):
+def _content_encoding(raw_values: list[str] | None) -> str:
+    encodings = ",".join(raw_values or ["identity"]).lower().split(",")
+    encoding = ", ".join(name.strip() for name in encodings)
+    if encoding not in ("identity", "gzip", DELTA_ENCODING):
         raise StoreHttpError(415, "unsupported Content-Encoding")
-    return encoding == "gzip"
+    return encoding
 
 
 class StoreServer(TokenHTTPServer):
@@ -122,21 +125,13 @@ class StoreRequestHandler(TokenRequestHandler):
         assert isinstance(self.server, StoreServer)
         return self.server
 
-    def _content_reader(self) -> Callable[[int], bytes]:
+    def _limited(self, read: Callable[[int], bytes]) -> Callable[[int], bytes]:
         max_bytes = self._store_server.max_bytes
-        is_gzip = _is_gzip(self.headers.get_all("Content-Encoding"))
-        body = self.request_body(max_bytes)
-        if is_gzip and not body.peek(1):
-            raise StoreHttpError(400, "invalid gzip request body")
-        content = gzip.GzipFile(fileobj=body) if is_gzip else body
         size = 0
 
         def read_chunk(limit: int) -> bytes:
             nonlocal size
-            try:
-                data = content.read(limit)
-            except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
-                raise StoreHttpError(400, "invalid gzip request body") from exc
+            data = read(limit)
             size += len(data)
             if max_bytes is not None and size > max_bytes:
                 raise StoreHttpError(413, "payload too large")
@@ -144,11 +139,68 @@ class StoreRequestHandler(TokenRequestHandler):
 
         return read_chunk
 
+    def _content_reader(self, *, is_gzip: bool) -> Callable[[int], bytes]:
+        body = self.request_body(self._store_server.max_bytes)
+        if is_gzip and not body.peek(1):
+            raise StoreHttpError(400, "invalid gzip request body")
+        content = gzip.GzipFile(fileobj=body) if is_gzip else body
+        read_limited = self._limited(content.read)
+
+        def read_chunk(limit: int) -> bytes:
+            try:
+                return read_limited(limit)
+            except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+                raise StoreHttpError(400, "invalid gzip request body") from exc
+
+        return read_chunk
+
     @contextlib.contextmanager
-    def _stage_request_body(self) -> Generator[tuple[str, StagedBlob]]:
+    def _stage_request_body(
+        self, find_previous: Callable[[], Artifact | None] = lambda: None
+    ) -> Generator[tuple[str, StagedBlob]]:
         content_type = _validate_content_type(self.headers.get("Content-Type"))
-        with self._store_server.store.stage_upload(self._content_reader()) as staged:
-            yield content_type, staged
+        encoding = _content_encoding(self.headers.get_all("Content-Encoding"))
+        reader = self._content_reader(is_gzip=encoding != "identity")
+        with self._store_server.store.stage_upload(reader) as staged:
+            if encoding == DELTA_ENCODING:
+                with self._stage_patched(find_previous(), staged.path) as complete:
+                    yield content_type, complete
+            else:
+                yield content_type, staged
+
+    @contextlib.contextmanager
+    def _stage_patched(
+        self, previous: Artifact | None, delta_path: Path
+    ) -> Generator[StagedBlob]:
+        store = self._store_server.store
+        old = store.open_local(previous)
+        if old is None:
+            raise StoreHttpError(422, "no previous version to change")
+        with (
+            old,
+            patched(old, str(delta_path)) as content,
+            store.stage_upload(self._limited(content.read)) as staged,
+        ):
+            if staged.sha256 != self.headers.get("Content-SHA256"):
+                raise StoreHttpError(422, "changes do not give the declared content")
+            yield staged
+
+    def _find_by_aliases(self, aliases: Sequence[str]) -> Artifact | None:
+        store = self._store_server.store
+        matches = (store.get_artifact_by_alias(alias) for alias in aliases)
+        return next((match for match in matches if match is not None), None)
+
+    def _send_signature(self, previous: Artifact | None) -> None:
+        old = self._store_server.store.open_local(previous)
+        if old is None:
+            raise StoreHttpError(404, "no previous version")
+        with old:
+            body = signature(old)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _read_json_aliases(self) -> list[str]:
         limit = _MAX_ALIAS_BODY_BYTES
@@ -201,9 +253,20 @@ class StoreRequestHandler(TokenRequestHandler):
                 raise StoreHttpError(404, "alias not found")
             self._send_blob(*opened)
             return
+        if path == "/v1/aliases/signature":
+            self.authenticate()
+            aliases, _, _ = _parse_alias_query(parsed.query)
+            self._send_signature(self._find_by_aliases(aliases))
+            return
         if not path.startswith(_ARTIFACTS_PREFIX):
             raise StoreHttpError(404, "not found")
         self.authenticate()
+        if path.endswith(_SIGNATURE_SUFFIX):
+            artifact_id = _validate_artifact_id(
+                path[len(_ARTIFACTS_PREFIX) : -len(_SIGNATURE_SUFFIX)]
+            )
+            self._send_signature(self._store_server.store.get_artifact(artifact_id))
+            return
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
         opened = self._store_server.store.open_artifact(artifact_id)
         if opened is None:
@@ -239,7 +302,10 @@ class StoreRequestHandler(TokenRequestHandler):
         if path == "/v1/aliases":
             owner = self.authenticate()
             aliases, moves, expected = _parse_alias_query(parsed.query)
-            with self._stage_request_body() as (content_type, staged):
+            with self._stage_request_body(lambda: self._find_by_aliases(aliases)) as (
+                content_type,
+                staged,
+            ):
                 artifact = self._store_server.store.upsert_by_aliases(
                     owner,
                     content_type,
@@ -254,11 +320,13 @@ class StoreRequestHandler(TokenRequestHandler):
             raise StoreHttpError(404, "not found")
         owner = self.authenticate()
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
-        self._store_server.store.verify_artifact_owner(artifact_id, owner)
-        with self._stage_request_body() as (content_type, staged):
-            artifact = self._store_server.store.replace_artifact(
-                artifact_id, owner, content_type, staged
-            )
+        store = self._store_server.store
+        store.verify_artifact_owner(artifact_id, owner)
+        with self._stage_request_body(lambda: store.get_artifact(artifact_id)) as (
+            content_type,
+            staged,
+        ):
+            artifact = store.replace_artifact(artifact_id, owner, content_type, staged)
         self.send_json(200, artifact.to_dict())
 
 
