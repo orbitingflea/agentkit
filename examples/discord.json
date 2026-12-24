@@ -34,7 +34,7 @@
       "--secret-env",
       "ANTHROPIC_API_KEY",
       "--timeout",
-      "30",
+      "20",
       "-"
     ]
   },

@@ -80,7 +80,7 @@ Disabled commands disappear from `--help`. Background workers omit disabled plug
 
 ### Session reader and artifact store
 
-Memory, background helpers, and `agentkit view` read transcripts through `agentkit-session-reader`. `agentkit store` makes its decisions through `agentkit-store-core`. Both programs run on x86-64 Linux and are written in [Rattle](https://github.com/anthropics/rattle).
+Memory, background helpers, and `agentkit view` read transcripts through `agentkit-session-reader`. The `agentkit store serve` and `agentkit store sync` commands make their decisions through `agentkit-store-core`. Both programs run on x86-64 Linux and are written in [Rattle](https://github.com/anthropics/rattle).
 
 Check out Rattle at the commit named in `session-reader/MODULE.bazel`, build its compiler, build both programs with [Bazel](https://bazel.build), and put them on `PATH`. Rebuild them after updating `agentkit`.
 
