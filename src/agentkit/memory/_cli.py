@@ -97,7 +97,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
             paths = HostPaths(
                 store.layout, store.state_dir, synced_url=store.synced_url
             )
-            if warnings := sync_shared_pool(paths, store.state_dir):
+            if warnings := sync_shared_pool(paths, store.state_dir).warnings:
                 raise AgentKitMemoryError("; ".join(warnings))
         else:
             init_v3_pool(root, pool)

@@ -227,7 +227,7 @@ def drain_all(
 
     try:
         hp = load_host_paths(host_config)
-        warnings.extend(sync_shared_pool(hp, real_state))
+        warnings.extend(sync_shared_pool(hp, real_state).warnings)
         for pool in (Pool.SYNCED, Pool.LOCAL):
             commit_validated_pool_snapshot(
                 hp.layout, pool, state_dir=real_state, warnings=warnings

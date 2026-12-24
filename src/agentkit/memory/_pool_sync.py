@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from agentkit.memory._locks import (
     ensure_real_state_dir,
     file_lock,
 )
+from agentkit.memory._publish import _validate_rel_v3_path
 from agentkit.memory._store import format_item
 from agentkit.memory._yaml import utc_now_rfc3339
 from agentkit.store import (
@@ -51,11 +52,6 @@ class PoolSnapshot:
         """Read the pool while the caller holds its lock."""
         return cls(snapshot_pool_v3_files(root, Pool.SYNCED)[0])
 
-    @classmethod
-    def read(cls, root: Path, state_dir: Path) -> PoolSnapshot:
-        with read_locked_pools(state_dir, synced=True):
-            return cls.read_locked(root)
-
     @property
     def digests(self) -> dict[str, str]:
         return {rel: sha256(raw).hexdigest() for rel, raw in self.files.items()}
@@ -63,6 +59,14 @@ class PoolSnapshot:
     @property
     def version(self) -> str:
         return sha256(json.dumps(self.digests, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(slots=True)
+class PoolSync:
+    """What happened to waiting cards and to the copy."""
+
+    warnings: list[str] = field(default_factory=list)
+    refused_ids: set[str] = field(default_factory=set)
 
 
 def queue_card(
@@ -119,9 +123,7 @@ def _is_refused(exc: Exception) -> bool:
     return isinstance(exc, StoreValidationError)
 
 
-def _send_waiting_cards(
-    client: StoreClient, state_dir: Path, warnings: list[str]
-) -> bool:
+def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) -> bool:
     has_sent = False
     uploaded: set[str] = set()
     for path in sorted((state_dir / _OUTBOX_DIRNAME).glob("*.json")):
@@ -131,9 +133,10 @@ def _send_waiting_cards(
             has_sent = True
         except (AgentKitAgentError, OSError, StoreError) as exc:
             if not _is_refused(exc):
-                warnings.append(f"shared card {path.stem} is waiting: {exc}")
+                result.warnings.append(f"shared card {path.stem} is waiting: {exc}")
                 continue
-            warnings.append(f"shared card {path.stem} was refused: {exc}")
+            result.warnings.append(f"shared card {path.stem} was refused: {exc}")
+            result.refused_ids.add(path.stem)
             append_review_needed(
                 state_dir,
                 session=entry["session"],
@@ -152,7 +155,8 @@ def _send_waiting_cards(
 def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
     mark_pool_copy(root)
     version = client.request_json("GET", "/v1/pool")["version"]
-    copy = PoolSnapshot.read(root, state_dir)
+    with read_locked_pools(state_dir, synced=True):
+        copy = PoolSnapshot.read_locked(root)
     if copy.version == version:
         return
     changes = client.request_json("POST", "/v1/pool/changes", copy.digests)
@@ -160,7 +164,7 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
         digests = PoolSnapshot.read_locked(root).digests
         ops = [
             build_journal_op(
-                rel,
+                _validate_rel_v3_path(rel),
                 old_sha256=digests.get(rel),
                 content=text.encode("utf-8") if text is not None else None,
             )
@@ -175,19 +179,19 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
         )
 
 
-def sync_shared_pool(paths: HostPaths, state_dir: Path) -> list[str]:
+def sync_shared_pool(paths: HostPaths, state_dir: Path) -> PoolSync:
     """Update the local copy of the shared pool and send waiting cards to its owner."""
     root = paths.layout.synced
     if paths.synced_url is None or root is None:
-        return []
+        return PoolSync()
     real_state = ensure_real_state_dir(state_dir)
-    warnings: list[str] = []
+    result = PoolSync()
     try:
         with file_lock(real_state / "locks" / "shared-pool.lock"):
             client = StoreClient(paths.synced_url, resolve_client_config().token)
             _update_copy(client, root, real_state)
-            if _send_waiting_cards(client, real_state, warnings):
+            if _send_waiting_cards(client, real_state, result):
                 _update_copy(client, root, real_state)
     except (AgentKitMemoryError, OSError, StoreError) as exc:
-        warnings.append(f"shared pool not updated: {exc}")
-    return warnings
+        result.warnings.append(f"shared pool not updated: {exc}")
+    return result

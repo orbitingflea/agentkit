@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -10,13 +12,15 @@ from urllib.parse import urlsplit
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._ids import validate_item_id
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
+from agentkit.memory._lint import snapshot_pool_v3_files
+from agentkit.memory._locks import atomic_write_bytes
 from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import PoolSnapshot
-from agentkit.memory._routing import load_pool_redirect_targets
-from agentkit.memory._store import load_item, pool_items_dir, verify_v3_store
+from agentkit.memory._store import verify_v3_store
 from agentkit.store import StoreHttpError, TokenHTTPServer, TokenRequestHandler
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
+_RECEIVED_DIRNAME = "received"
 _CARD_FIELDS: dict[str, type] = {
     "item_id": str,
     "keywords": str,
@@ -57,33 +61,33 @@ class PoolServer(TokenHTTPServer):
         super().__init__(server_address, _PoolRequestHandler, tokens_path=tokens_path)
 
     def snapshot(self) -> PoolSnapshot:
-        return PoolSnapshot.read(self.root, self.state_dir)
-
-    def _has_card(self, item_id: str, recorded_at: str) -> bool:
         with read_locked_pools(self.state_dir, synced=True):
-            if item_id in load_pool_redirect_targets(self.root, Pool.SYNCED):
-                return True
-            path = pool_items_dir(self.root, Pool.SYNCED) / f"{item_id}.md"
-            if not path.exists():
-                return False
-            if load_item(path, pool=Pool.SYNCED).recorded_at != recorded_at:
-                raise ValidationError(
-                    f"{item_id} is another card; each machine needs its own host tag"
-                )
-            return True
+            verify_v3_store(self.root, Pool.SYNCED)
+            files, issues = snapshot_pool_v3_files(self.root, Pool.SYNCED)
+        if issues:
+            raise AgentKitMemoryError(f"{issues[0].file}: {issues[0].message}")
+        return PoolSnapshot(files)
 
     def add_card(self, card: Mapping[str, Any]) -> None:
         """Add a card once, however often its sender repeats it."""
         _check_card(card)
         item_id = validate_item_id(card["item_id"], pool=Pool.SYNCED)
-        if not self._has_card(item_id, card["recorded_at"]):
-            append_item(
-                self.root,
-                Pool.SYNCED,
-                state_dir=self.state_dir,
-                auto_commit=False,
-                **card,
-            )
+        digest = sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
+        receipt = self.state_dir / _RECEIVED_DIRNAME / item_id
+        if receipt.exists():
+            if receipt.read_text(encoding="ascii") != digest:
+                raise ValidationError(
+                    f"{item_id} is another card; each machine needs its own host tag"
+                )
+            return
+        append_item(
+            self.root,
+            Pool.SYNCED,
+            state_dir=self.state_dir,
+            auto_commit=False,
+            **card,
+        )
+        atomic_write_bytes(receipt, digest.encode("ascii"))
 
 
 class _PoolRequestHandler(TokenRequestHandler):

@@ -150,6 +150,33 @@ def test_native_session_is_uploaded_and_read_back(
     assert other.reason == "excerpt_not_in_store"
 
 
+def test_emptied_session_does_not_replace_the_stored_copy(
+    client: StoreClient, tmp_path: Path
+) -> None:
+    session = "9d31c937-7188-4fd7-b70f-65bdaac0df13"
+    path = tmp_path / ".claude" / "projects" / "p" / f"{session}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}\n")
+    target = FileSessionTarget.from_input(path)
+    upload_session(target)
+    path.write_text("")
+    with pytest.raises(SessionViewError, match="is empty"):
+        upload_session(target)
+    assert client.download_bytes_by_alias(f"native-trace:{session}") == b"{}\n"
+
+
+def test_wrong_store_url_is_not_a_missing_source(
+    client: StoreClient, running_server: dict[str, Any]
+) -> None:
+    write_client_config(
+        Path(running_server["tokens_path"]).parent / "store.json",
+        f"{running_server['url']}/wrong",
+        running_server["alice"],
+    )
+    found = fetch_session_excerpt(_ref(f"t3:{_THREAD}#pos:0"))
+    assert (found.found, found.reason) == (False, "store_unavailable")
+
+
 def test_other_files_are_not_uploaded(client: StoreClient, tmp_path: Path) -> None:
     path = tmp_path / "notes.jsonl"
     path.write_text("{}\n")

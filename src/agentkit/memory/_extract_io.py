@@ -107,7 +107,7 @@ def _commit_window_drafts(
         published: tuple[str, PublishResult | None] | None = None
         for attempt in range(3):
             try:
-                if is_pool_copy(root):
+                if draft.pool is Pool.SYNCED and is_pool_copy(root):
                     new_id = queue_card(
                         state_dir,
                         host_tag=config.host.tag,
@@ -167,7 +167,12 @@ def _commit_window_drafts(
         modified_pools.add(draft.pool)
         warnings.extend(pub_res.warnings)
     if has_queued:
-        warnings.extend(sync_shared_pool(config.paths, state_dir))
+        synced = sync_shared_pool(config.paths, state_dir)
+        warnings.extend(synced.warnings)
+        refused = synced.refused_ids.intersection(created_ids)
+        review_added += len(refused)
+        created_ids[:] = [i for i in created_ids if i not in refused]
+        new_summaries = [s for s in new_summaries if s["id"] not in refused]
     return review_added, new_summaries, None
 
 

@@ -38,7 +38,9 @@ def upload_session(target: SessionTarget) -> None:
         )
         return
     for _, session_id, path in iter_native_transcripts([Path(target.path)]):
-        with open_transcript_file(path) as (handle, _):
+        with open_transcript_file(path) as (handle, info):
+            if not info.st_size:
+                raise SessionViewError(f"transcript is empty: {path}")
             client.upsert_file_by_aliases(
                 [f"{_NATIVE_TRACE}:{session_id}"],
                 handle,
@@ -70,6 +72,8 @@ def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
                 return ResolvedSessionExcerpt(
                     found=True, excerpt=excerpt, resolved_path=f"store:{alias}"
                 )
+        if reason == "source_not_in_store":
+            client.request_json("GET", "/healthz")
     except (OSError, SessionViewError, StoreError):
         return ResolvedSessionExcerpt(found=False, reason="store_unavailable")
     return ResolvedSessionExcerpt(found=False, reason=reason)

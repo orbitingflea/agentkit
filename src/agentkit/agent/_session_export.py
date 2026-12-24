@@ -55,7 +55,7 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
     try:
         thread = json.loads(data)
         items = _select_t3_items(ref, thread["items"])
-    except (ValueError, KeyError, TypeError) as exc:
+    except (AttributeError, ValueError, KeyError, TypeError) as exc:
         raise SessionViewError(f"invalid stored T3 thread: {exc}") from exc
     if not items:
         return None

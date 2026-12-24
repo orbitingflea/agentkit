@@ -38,7 +38,7 @@ from agentkit.memory._compactor_due import spawn_due_compactors
 from agentkit.memory._compactor_tool_state import verify_requested_sources
 from agentkit.memory._drain import drain_all
 from agentkit.memory._pool_server import PoolServer
-from agentkit.memory._pool_sync import sync_shared_pool
+from agentkit.memory._pool_sync import PoolSnapshot, sync_shared_pool
 from agentkit.store import (
     StoreClient,
     StoreHttpError,
@@ -106,7 +106,7 @@ class Machines:
 
     def sync(self) -> list[str]:
         paths = self.paths("remote")
-        return sync_shared_pool(paths, paths.state_dir)
+        return sync_shared_pool(paths, paths.state_dir).warnings
 
     def extract(self, session: str, *drafts: tuple[str, str]) -> Any:
         path = self.root / "remote" / ".claude" / "projects" / "p" / f"{session}.jsonl"
@@ -311,6 +311,9 @@ def test_repeated_card_is_added_once(machines: Machines) -> None:
         client.request_json("POST", "/v1/pool/items", card)
     assert machines.sync() == []
     assert machines.cards("host") == [card["item_id"]]
+    (machines.root / "host/shared/v3/items" / f"{card['item_id']}.md").unlink()
+    client.request_json("POST", "/v1/pool/items", card)
+    assert machines.cards("host") == []
 
     other = {**card, "recorded_at": "2020-01-01T00:00:00Z"}
     with pytest.raises(StoreHttpError, match="needs its own host tag") as refused:
@@ -328,6 +331,7 @@ def test_refused_card_is_kept_for_review(
     out = machines.extract(_session(1), ("synced", _SHARED))
     assert any("was refused" in text for text in out.warnings)
     assert machines.waiting() == []
+    assert (out.created_ids, out.review_needed_count) == ((), 1)
     review = machines.root / "remote" / "state" / REVIEW_NEEDED_FILENAME
     assert _SHARED in review.read_text()
 
@@ -390,12 +394,42 @@ def test_extraction_into_another_pool_stays_there(machines: Machines) -> None:
     assert machines.cards("host") == []
 
 
+def test_local_draft_is_never_shared(machines: Machines) -> None:
+    shutil.rmtree(machines.root / "remote" / "local")
+    shutil.copytree(
+        machines.root / "remote" / "shared", machines.root / "remote" / "local"
+    )
+    machines.extract(_session(1), ("local", _LOCAL))
+    assert machines.waiting() == []
+    assert machines.cards("host") == []
+
+
+def test_copy_survives_the_loss_of_the_owner_pool(machines: Machines) -> None:
+    machines.extract(_session(1), ("synced", _SHARED))
+    cards = machines.cards("remote")
+    shutil.rmtree(machines.root / "host" / "shared")
+    (warning,) = machines.sync()
+    assert "missing v3 version fence" in warning
+    assert machines.cards("remote") == cards != []
+
+
+def test_copy_takes_only_pool_files(
+    machines: Machines, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = machines.root / "host" / "shared" / "v3" / "store.toml"
+    files = {"v3/store.toml": host.read_bytes(), "v3/../.git/config": b"x"}
+    monkeypatch.setattr(PoolServer, "snapshot", lambda _self: PoolSnapshot(files))
+    (warning,) = machines.sync()
+    assert "inside v3/" in warning
+    assert not (machines.root / "remote" / "shared" / ".git").exists()
+
+
 def test_copy_never_replaces_an_existing_pool(machines: Machines) -> None:
     own = machines.root / "other" / "shared"
     init_v3_pool(own, Pool.SYNCED)
     paths = machines.paths("other")
     before = sorted(path for path in own.rglob("*") if path.is_file())
-    (warning,) = sync_shared_pool(paths, paths.state_dir)
+    (warning,) = sync_shared_pool(paths, paths.state_dir).warnings
     assert "already holds a pool of its own" in warning
     assert sorted(path for path in own.rglob("*") if path.is_file()) == before
 
