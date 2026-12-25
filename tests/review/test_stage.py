@@ -24,13 +24,8 @@ from agentkit.review._workspace import stage as stage_mod
 _P = "agentkit-review-run-"
 
 
-def _open_fd_count() -> int | None:
-    for fd_dir in ("/proc/self/fd", "/dev/fd"):
-        try:
-            return len(os.listdir(fd_dir))
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
-            continue
-    return None
+def _open_fd_count() -> int:
+    return len(os.listdir("/proc/self/fd"))
 
 
 def _text(path: Path) -> str:
@@ -468,10 +463,12 @@ def test_open_stage_refuses_without_lock_and_retries_races(
         ex_attempts += 1
         raise BlockingIOError("busy")
 
+    s_exhaust = _make_dir(tmp_path, "s_exhaust")
     with monkeypatch.context() as mp:
         mp.setattr(stage_mod.fcntl, "flock", always_contended)
-        _assert_stage_refused(target, _make_dir(tmp_path, "s_exhaust"), "5 attempts")
+        _assert_stage_refused(target, s_exhaust, "5 attempts")
     assert ex_attempts == 5
+    assert list(s_exhaust.iterdir()) == []
 
     # 6. Transient races (ENOENT, ELOOP, UID mismatch, non-empty) retry and succeed.
     attempt, real_open, real_fstat = 0, os.open, os.fstat
@@ -666,20 +663,6 @@ def test_reap_preserves_unsentinel_dirs_and_active_input_roots(
     finally:
         if user_dir.exists():
             os.chmod(user_dir, 0o700)
-
-
-def test_open_fd_count_falls_back_when_proc_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_dev_fd(path: Any = ".") -> list[str]:
-        if path == "/dev/fd":
-            return ["0", "1", "2"]
-        raise FileNotFoundError(path)
-
-    monkeypatch.setattr(os, "listdir", fake_dev_fd)
-    assert _open_fd_count() == 3
-    monkeypatch.setattr(os, "listdir", _raises(FileNotFoundError("no fd")))
-    assert _open_fd_count() is None
 
 
 @contextlib.contextmanager

@@ -11,22 +11,27 @@ import secrets
 import sys
 import threading
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import install_signals, open_t3_stack, start_autotitle
+from agentkit.chat._app import (
+    install_signals,
+    open_t3_stack,
+    start_autotitle,
+    start_logging,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
     parse_t3code,
+    parse_voice,
     reject_unknown_keys,
     require_path,
 )
 from agentkit.chat._ipc import IPCError, send_command
 from agentkit.chat._meeting_attendee import (
-    DEFAULT_MAX_CHAT_CHARS,
     ENV_ATTENDEE_API_KEY,
     ENV_MEETING_CONFIG,
     ENV_MEETING_SECRET,
@@ -38,7 +43,8 @@ from agentkit.chat._meeting_attendee import (
 from agentkit.chat._meeting_server import MeetingReceiverServer, append_query_token
 from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
 from agentkit.chat._t3_client import validate_http_url
-from agentkit.chat._validate import check_seconds, positive_int, segment
+from agentkit.chat._validate import opt_bool, positive_int, segment
+from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
 from agentkit.chat._voice_segmenter import TurnEndpointFn, VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter
 from agentkit.chat.t3code import ENV_T3_THREAD_ID, T3Runtime
@@ -68,20 +74,6 @@ _TOP_KEYS = frozenset(
     }
 )
 _LISTEN_KEYS = frozenset({"host", "port"})
-_VOICE_INT_KEYS = frozenset({"sample_rate", "frame_ms"})
-_VOICE_NONNEG_KEYS = frozenset({"pre_roll_s", "early_chunk_s"})
-_VOICE_POS_KEYS = frozenset(
-    {
-        "speech_rms_start",
-        "speech_rms_continue",
-        "min_speech_s",
-        "pause_check_s",
-        "silence_commit_s",
-        "max_utterance_s",
-        "endpoint_window_s",
-    }
-)
-_VOICE_KEYS = _VOICE_INT_KEYS | _VOICE_NONNEG_KEYS | _VOICE_POS_KEYS
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,14 +98,14 @@ class MeetingConfig:
     autotitle: dict[str, Any] | None
 
 
-def _validate_ws_url(value: object, where: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{where} must be a non-empty ws(s):// URL")
-    cleaned = value.strip()
-    parts = urllib.parse.urlsplit(cleaned)
-    if parts.scheme not in ("ws", "wss") or not parts.hostname or parts.fragment:
-        raise ValueError(f"{where} must be a ws(s):// URL: {value!r}")
-    return cleaned
+def _callback_url(data: dict[str, Any], key: str, schemes: tuple[str, str]) -> str:
+    value = data.get(key)
+    if not isinstance(value, str):
+        raise TypeError(f"config.{key} must be a URL string")
+    parts = urllib.parse.urlsplit(value.strip())
+    if parts.scheme not in schemes or not parts.hostname or parts.fragment:
+        raise ValueError(f"config.{key} must be a {schemes[0]}(s):// URL: {value!r}")
+    return value.strip()
 
 
 def _parse_listen(
@@ -133,37 +125,15 @@ def _parse_listen(
     return ListenAddress(host.strip(), port)
 
 
-def _parse_voice(value: object, where: str) -> VoiceSegmenterConfig:
-    if value is None:
-        return VoiceSegmenterConfig()
-    if not isinstance(value, dict):
-        raise TypeError(f"{where} must be an object")
-    reject_unknown_keys(value, _VOICE_KEYS, where)
-    kwargs: dict[str, Any] = {}
-    for key, raw in value.items():
-        if key in _VOICE_INT_KEYS:
-            kwargs[key] = positive_int(raw, f"{where}.{key}")
-        elif key in _VOICE_NONNEG_KEYS:
-            kwargs[key] = float(check_seconds(raw, f"{where}.{key}", allow_zero=True))
-        else:
-            kwargs[key] = float(check_seconds(raw, f"{where}.{key}", allow_zero=False))
-    return VoiceSegmenterConfig(**kwargs)
-
-
-def _reject_secret_keys(data: Mapping[str, Any], where: str) -> None:
-    for key in data:
-        low = key.lower()
-        if any(word in low for word in ("token", "secret", "api_key", "password")):
-            raise ValueError(
-                f"{where} must not hold secrets ({key!r}); supply credentials via environment variables"
-            )
-
-
 def load_config(path: str | Path) -> MeetingConfig:
     """Load and validate a `MeetingConfig` JSON file."""
     data = load_object(path)
-    _reject_secret_keys(data, "config")
-    reject_unknown_keys(data, _TOP_KEYS, "config")
+    reject_unknown_keys(
+        data,
+        _TOP_KEYS,
+        "config",
+        secret_hint="supply credentials via environment variables",
+    )
     data_dir = require_path(data, "data_dir")
     socket_path = require_path(data, "socket_path")
     control_raw = data.get("control_socket_path")
@@ -181,20 +151,8 @@ def load_config(path: str | Path) -> MeetingConfig:
     attendee_url, _ = validate_http_url(
         data.get("attendee_url", ""), "config.attendee_url"
     )
-    webhook_raw = data.get("webhook_url", "")
-    if not isinstance(webhook_raw, str) or not webhook_raw.strip():
-        raise ValueError("config.webhook_url must be a non-empty http(s) URL")
-    webhook_parts = urllib.parse.urlsplit(webhook_raw.strip())
-    if (
-        webhook_parts.scheme not in ("http", "https")
-        or not webhook_parts.hostname
-        or webhook_parts.fragment
-    ):
-        raise ValueError(f"config.webhook_url must be an http(s) URL: {webhook_raw!r}")
-    webhook_url = webhook_raw.strip()
-    websocket_url = _validate_ws_url(
-        data.get("websocket_url", ""), "config.websocket_url"
-    )
+    webhook_url = _callback_url(data, "webhook_url", ("http", "https"))
+    websocket_url = _callback_url(data, "websocket_url", ("ws", "wss"))
     webhook_listen = _parse_listen(
         data.get("webhook_listen"),
         default_host="127.0.0.1",
@@ -214,14 +172,12 @@ def load_config(path: str | Path) -> MeetingConfig:
                 "config.zoom_oauth_connection_user_id must be a non-empty string or null"
             )
         zoom_user = zoom_user.strip()
-    use_endpoint = data.get("use_t3_turn_endpoint", False)
-    if not isinstance(use_endpoint, bool):
-        raise TypeError("config.use_t3_turn_endpoint must be a boolean")
+    use_endpoint = opt_bool(data, "use_t3_turn_endpoint")
     max_chars = positive_int(
         data.get("max_message_chars", DEFAULT_MAX_CHAT_CHARS),
         "config.max_message_chars",
     )
-    voice = _parse_voice(data.get("voice"), "config.voice")
+    voice = parse_voice(data.get("voice"))
     t3code = parse_t3code(
         data.get("t3code"),
         secret_hint=f"set {ENV_T3_TOKEN} instead",
@@ -293,6 +249,26 @@ def _resolve_control_socket(explicit: str | None) -> str:
     )
 
 
+def _fail(
+    message: object, code: int = 2, *, prog: str = "agentkit chat meeting"
+) -> int:
+    print(f"{prog}: {message}", file=sys.stderr)
+    return code
+
+
+def _prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
+    """Warm up T3's end-of-speech detector, or return `None` if T3 has none."""
+    try:
+        runtime.client.prepare_voice_turn_endpoint()
+    except Exception:
+        logger.warning(
+            "T3 voice turn-endpoint unavailable; falling back to silence threshold",
+            exc_info=True,
+        )
+        return None
+    return runtime.client.detect_voice_turn_endpoint
+
+
 def _run_join(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="agentkit chat meeting join",
@@ -317,8 +293,7 @@ def _run_join(argv: Sequence[str]) -> int:
     try:
         socket_path = _resolve_control_socket(args.socket)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit chat meeting join: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc, prog=parser.prog)
     session_id = "" if args.new_thread else os.environ.get(ENV_T3_THREAD_ID, "")
     payload: dict[str, Any] = {
         "meeting_url": args.meeting_url,
@@ -331,8 +306,7 @@ def _run_join(argv: Sequence[str]) -> int:
     try:
         result = send_command(socket_path, session_id, "join", payload)
     except (IPCError, OSError, ValueError) as exc:
-        print(f"agentkit chat meeting join: {exc}", file=sys.stderr)
-        return 1
+        return _fail(exc, 1, prog=parser.prog)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -362,60 +336,40 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         if default_cfg.is_file():
             config_path = str(default_cfg)
     if not config_path:
-        print(
-            f"agentkit chat meeting: pass --config, set {ENV_MEETING_CONFIG}, "
-            f"or create {_default_config_path()}",
-            file=sys.stderr,
+        return _fail(
+            f"pass --config, set {ENV_MEETING_CONFIG}, "
+            f"or create {_default_config_path()}"
         )
-        return 2
     api_key = os.environ.get(ENV_ATTENDEE_API_KEY, "").strip()
     if not api_key:
-        print(
-            f"agentkit chat meeting: {ENV_ATTENDEE_API_KEY} must be set",
-            file=sys.stderr,
-        )
-        return 2
-
+        return _fail(f"{ENV_ATTENDEE_API_KEY} must be set")
+    secret = os.environ.get(ENV_MEETING_SECRET, "").strip() or secrets.token_urlsafe(32)
+    turn_endpoint_fn: TurnEndpointFn | None = None
+    start_logging()
     try:
         cfg = load_config(config_path)
+        sys_prompt = meeting_system_prompt(cfg.socket_path)
+        runtime = T3Runtime(
+            **cfg.t3code,
+            token=os.environ.get(ENV_T3_TOKEN, ""),
+            system_prompt=sys_prompt,
+            reply_hint=meeting_reply_hint(cfg.socket_path),
+        )
+        if cfg.use_t3_turn_endpoint:
+            turn_endpoint_fn = _prepare_turn_endpoint(runtime)
+        adapter = MeetingAdapter(
+            client=AttendeeClient(base_url=cfg.attendee_url, api_key=api_key),
+            webhook_url=append_query_token(cfg.webhook_url, secret),
+            websocket_url=append_query_token(cfg.websocket_url, secret),
+            project=cfg.project,
+            bot_name=cfg.bot_name,
+            zoom_oauth_connection_user_id=cfg.zoom_oauth_connection_user_id,
+            max_message_chars=cfg.max_message_chars,
+            voice_config=cfg.voice,
+            turn_endpoint_fn=turn_endpoint_fn,
+        )
     except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit chat meeting: {exc}", file=sys.stderr)
-        return 2
-
-    secret = os.environ.get(ENV_MEETING_SECRET, "").strip() or secrets.token_urlsafe(32)
-    t3_token = os.environ.get(ENV_T3_TOKEN, "")
-
-    sys_prompt = meeting_system_prompt(cfg.socket_path)
-    reply_hint = meeting_reply_hint(cfg.socket_path)
-    runtime = T3Runtime(
-        **cfg.t3code,
-        token=t3_token,
-        system_prompt=sys_prompt,
-        reply_hint=reply_hint,
-    )
-    turn_endpoint_fn: TurnEndpointFn | None = None
-    if cfg.use_t3_turn_endpoint:
-        try:
-            runtime.client.prepare_voice_turn_endpoint()
-            turn_endpoint_fn = runtime.client.detect_voice_turn_endpoint
-        except Exception:
-            logger.warning(
-                "T3 voice turn-endpoint unavailable; falling back to silence threshold",
-                exc_info=True,
-            )
-
-    client = AttendeeClient(base_url=cfg.attendee_url, api_key=api_key)
-    adapter = MeetingAdapter(
-        client=client,
-        webhook_url=append_query_token(cfg.webhook_url, secret),
-        websocket_url=append_query_token(cfg.websocket_url, secret),
-        project=cfg.project,
-        bot_name=cfg.bot_name,
-        zoom_oauth_connection_user_id=cfg.zoom_oauth_connection_user_id,
-        max_message_chars=cfg.max_message_chars,
-        voice_config=cfg.voice,
-        turn_endpoint_fn=turn_endpoint_fn,
-    )
+        return _fail(exc)
 
     stop = threading.Event()
     with contextlib.ExitStack() as stack:

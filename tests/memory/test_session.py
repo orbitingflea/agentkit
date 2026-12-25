@@ -11,6 +11,7 @@ import pytest
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     Pool,
+    ReadFreshness,
     StoreLayout,
     ValidationError,
     check_read_freshness,
@@ -227,6 +228,32 @@ def test_malformed_file_does_not_emit_false_deletion_notice(tmp_path: Path) -> N
     _write(synced, S1, "Rule 1.", "Repaired body 2.")
     f_fixed = check_read_freshness(synced, None, session="s1", state_dir=state)
     assert [e.id for e in f_fixed.updated_read] == [S1]
+
+
+def test_a_missing_pool_or_bad_redirects_do_not_look_like_deleted_cards(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = (tmp_path / name for name in ("synced", "local", "state"))
+    path = _write(synced, S1, "Rule v1.", "Body 1.")
+    local_path = _write(local, L1, "Local rule.", "Body 1.")
+    for item_id in (S1, L1):
+        read_item(synced, local, item_id, session="s1", state_dir=state)
+
+    def _check() -> ReadFreshness:
+        return check_read_freshness(synced, local, session="s1", state_dir=state)
+
+    synced.rename(tmp_path / "away")
+    local_path.unlink()
+    assert _check().deleted_read == (L1,)
+    (tmp_path / "away").rename(synced)
+    _write(synced, S1, "Rule v2.", "Body 2.")
+    redirects = synced / "v3" / "redirects.tsv"
+    redirects.write_text("bad row\n", encoding="utf-8")
+    path.rename(tmp_path / "card")
+    with pytest.raises(ValidationError, match="redirects.tsv line 1"):
+        _check()
+    (tmp_path / "card").rename(path)
+    assert [entry.id for entry in _check().updated_read] == [S1]
 
 
 def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(

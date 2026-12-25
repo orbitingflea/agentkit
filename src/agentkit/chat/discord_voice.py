@@ -7,7 +7,6 @@ import contextlib
 import logging
 import re
 import signal
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Coroutine, Sequence
@@ -27,7 +26,9 @@ from agentkit.chat._discord_voice_room import ChannelFeed, VoiceRoom
 from agentkit.chat._discord_wire import (
     DISCORD_MAX_FILES,
     USER_MESSAGE_TYPES,
+    Inbound,
     can_edit_chunks,
+    is_reply_to_agent,
     parse_inbound,
     parse_message_ids,
     parse_snowflake,
@@ -36,7 +37,8 @@ from agentkit.chat._discord_wire import (
 )
 from agentkit.chat._router import Ingested, Router
 from agentkit.chat._validate import check_seconds, require_str, segment
-from agentkit.chat._voice_segmenter import AudioClip, format_voice_message
+from agentkit.chat._voice_connector import ingest_clip
+from agentkit.chat._voice_segmenter import AudioClip
 
 __all__ = ["ENV_DISCORD_VOICE_CONFIG", "DiscordVoiceAdapter", "cli_entrypoint"]
 
@@ -205,12 +207,23 @@ class DiscordVoiceAdapter:
             inbound.mentioned
             or inbound.replied_to_bot
             or (room is not None and room[0] == channel.id)
+            or await self._is_reply_to_agent(channel, inbound)
         ):
             self._feed(channel).put(
                 partial(self._ingest, channel, inbound.body, **inbound.fields)
             )
         if re.search(rf"<@!?{client.user.id}>", message.content or ""):
             await self._join(channel, message.author, bare=inbound is None)
+
+    async def _is_reply_to_agent(self, channel: Any, inbound: Inbound) -> bool:
+        """Look up the message that was answered when Discord did not resolve it."""
+        if self._router is None or not inbound.reply_ref_unresolved:
+            return False
+        project = channel_project(self._project, channel.guild.id, channel.id)
+        ext_id = inbound.fields["reply_to_ext_id"]
+        return await asyncio.to_thread(
+            is_reply_to_agent, self._router.core, project, str(channel.id), ext_id
+        )
 
     async def _join(self, channel: Any, author: Any, *, bare: bool) -> None:
         guild_id = channel.guild.id
@@ -261,7 +274,9 @@ class DiscordVoiceAdapter:
 
     def _put_clips(self, channel: Any, clips: list[AudioClip]) -> None:
         for clip in clips:
-            self._feed(channel).put(partial(self._ingest_clip, channel, clip))
+            self._feed(channel).put(
+                partial(ingest_clip, partial(self._ingest, channel), clip)
+            )
 
     def _feed(self, channel: Any) -> ChannelFeed:
         if (feed := self._feeds.get(channel.id)) is None:
@@ -290,16 +305,6 @@ class DiscordVoiceAdapter:
             title_fixed=True,
             **opts,
         )
-
-    def _ingest_clip(self, channel: Any, clip: AudioClip) -> Ingested:
-        text = format_voice_message(clip)
-        if not clip.wav_bytes:
-            return self._ingest(channel, text, blocks_post=False)
-        with tempfile.TemporaryFile() as fp:
-            fp.write(clip.wav_bytes)
-            fp.seek(0)
-            name = f"{clip.utterance_id}-{clip.chunk_index}.wav"
-            return self._ingest(channel, text, blocks_post=False, files=[(name, fp)])
 
     async def _notify(self, channel: Any, text: str) -> None:
         try:

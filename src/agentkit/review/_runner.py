@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import cast, get_args
 
 import agentkit.agent
 from agentkit.agent import (
@@ -31,6 +31,7 @@ from agentkit.review import (
     BUILT_IN_RUNNERS,
     MAX_PROMPT_BYTES,
     ConfigError,
+    ErrorKind,
     RunnerFn,
     RunnerSpec,
     SeatProfile,
@@ -68,16 +69,6 @@ def initial_scrubber(
                 if expanded.is_file():
                     secrets.extend(auth_file_secrets(expanded.read_bytes()))
     return SecretScrubber(secrets)
-
-
-def validate_mounts(
-    mounts: Mapping[PurePosixPath, Path],
-) -> Mapping[PurePosixPath, Path]:
-    """Validate that mount targets are absolute, normalized, reserved-free, and disjoint."""
-    try:
-        return agentkit.agent.validate_mounts(mounts)
-    except agentkit.agent.ConfigError as exc:
-        raise ConfigError(str(exc)) from exc
 
 
 def check_prompt_size(prompt: str, *, max_bytes: int = MAX_PROMPT_BYTES) -> bytes:
@@ -135,24 +126,11 @@ def preflight_runners(
         seen.add(name)
         if name in custom_runners:
             load_custom_runner(custom_runners[name])
-        elif name not in _BUILTIN_RUNNER_MAP:
+        elif name not in BUILT_IN_RUNNERS:
             raise ConfigError(f"unknown runner {name!r}")
 
 
-_ERROR_KIND_MAP: Mapping[str, agentkit.agent.ErrorKind] = {
-    "setup_failed": "setup_failed",
-    "sandbox_failed": "sandbox_failed",
-    "timed_out": "timed_out",
-    "memory_limit": "memory_limit",
-    "input_too_large": "input_too_large",
-    "quota_exhausted": "quota_exhausted",
-    "model_busy": "model_busy",
-    "cli_exit_nonzero": "cli_exit_nonzero",
-    "cli_reported_error": "cli_reported_error",
-    "invalid_output": "invalid_output",
-    "empty_reply": "invalid_output",
-    "runner_error": "runner_error",
-}
+_REVIEW_ERROR_KINDS: frozenset[str] = frozenset(get_args(ErrorKind)) - {"empty_reply"}
 
 
 def _adapt_custom_runner(
@@ -161,7 +139,6 @@ def _adapt_custom_runner(
     fn: RunnerFn,
     seat: SeatProfile,
     attempt: int,
-    mounts: Mapping[PurePosixPath, Path],
     cwd: PurePosixPath,
     scratch_dir: Path,
 ) -> CustomRunner:
@@ -169,11 +146,7 @@ def _adapt_custom_runner(
     runner_name = f"override-{name}" if name in BUILT_IN_RUNNERS else name
 
     def _call(req: OneShotRequest) -> RunnerResult:
-        if not isinstance(req.workspace, SandboxWorkspace):
-            return RunnerResult(
-                error_kind="setup_failed",
-                error_message="agentkit review requires a SandboxWorkspace",
-            )
+        assert isinstance(req.workspace, SandboxWorkspace)
         scratch_dir.mkdir(parents=True, exist_ok=True)
         seat_req = SeatRequest(
             call_id=req.call_id,
@@ -199,8 +172,14 @@ def _adapt_custom_runner(
             )
         duration = res.duration_ms if res.duration_ms > 0 else elapsed_ms
         if res.error_kind is not None:
-            err_kind: agentkit.agent.ErrorKind | None = _ERROR_KIND_MAP.get(
-                res.error_kind, "runner_error"
+            err_kind: agentkit.agent.ErrorKind | None = (
+                "invalid_output"
+                if res.error_kind == "empty_reply"
+                else (
+                    cast(agentkit.agent.ErrorKind, res.error_kind)
+                    if res.error_kind in _REVIEW_ERROR_KINDS
+                    else "runner_error"
+                )
             )
             err_msg, reply = res.error_message, None
         elif res.reply is None:
@@ -217,19 +196,7 @@ def _adapt_custom_runner(
             duration_ms=duration,
         )
 
-    try:
-        return CustomRunner(name=runner_name, fn=_call)
-    except agentkit.agent.ConfigError as exc:
-        raise ConfigError(str(exc)) from exc
-
-
-_BUILTIN_RUNNER_MAP: Mapping[str, RunnerKind] = {
-    "claude": "claude",
-    "codex": "codex",
-    "agy": "agy",
-}
-
-_SEAT_LAUNCH_LANE: Final = "short"
+    return CustomRunner(name=runner_name, fn=_call)
 
 
 def run_attempt(
@@ -246,25 +213,10 @@ def run_attempt(
     runner_override: Mapping[str, RunnerFn] | None = None,
     harness_options: Mapping[str, BuiltinHarnessOptions] | None = None,
     tags: Mapping[str, str] | None = None,
-    ledger_path: Path | None = None,
     scrubber: SecretScrubber | None = None,
     tool_free: bool = False,
-    max_prompt_bytes: int = MAX_PROMPT_BYTES,
 ) -> CallResult:
-    """Dispatch one attempt through agentkit.agent.run() and record it to ledger_path when set."""
-    check_prompt_size(prompt, max_bytes=max_prompt_bytes)
-    validated_mounts = validate_mounts(mounts)
-    if (
-        not cwd.is_absolute()
-        or ".." in cwd.parts
-        or "\0" in str(cwd)
-        or (
-            cwd != DEFAULT_SANDBOX_CWD
-            and not any(cwd.is_relative_to(t) for t in validated_mounts)
-        )
-    ):
-        raise ConfigError(f"cwd {cwd} is outside mounted paths")
-
+    """Dispatch one attempt through agentkit.agent.run() without writing to a ledger."""
     name = seat.runner
     custom_fn = (
         runner_override[name]
@@ -273,37 +225,35 @@ def run_attempt(
             load_custom_runner(custom_runners[name]) if name in custom_runners else None
         )
     )
-    if custom_fn is not None:
-        runner: RunnerKind | CustomRunner = _adapt_custom_runner(
-            name=name,
-            fn=custom_fn,
-            seat=seat,
-            attempt=attempt,
-            mounts=validated_mounts,
-            cwd=cwd,
-            scratch_dir=scratch_dir,
-        )
-        opts = BuiltinHarnessOptions()
-    else:
-        builtin = _BUILTIN_RUNNER_MAP.get(name)
-        if builtin is None:
-            raise ConfigError(f"unknown runner {name!r}")
-        runner = builtin
-        opts = (harness_options or {}).get(name, BuiltinHarnessOptions())
+    if custom_fn is None and name not in BUILT_IN_RUNNERS:
+        raise ConfigError(f"unknown runner {name!r}")
 
     # Built-in CLIs always start in empty /work so they never auto-load repo configs from cwd.
     sandbox_cwd = cwd if custom_fn is not None else DEFAULT_SANDBOX_CWD
     try:
+        if custom_fn is not None:
+            runner: RunnerKind | CustomRunner = _adapt_custom_runner(
+                name=name,
+                fn=custom_fn,
+                seat=seat,
+                attempt=attempt,
+                cwd=cwd,
+                scratch_dir=scratch_dir,
+            )
+            opts = BuiltinHarnessOptions()
+        else:
+            runner = cast(RunnerKind, name)
+            opts = (harness_options or {}).get(name, BuiltinHarnessOptions())
         config = LaunchConfig(
             runner=runner,
             model=seat.model,
             effort=seat.effort,
             timeout_seconds=timeout_seconds,
             secret_env=opts.secret_env,
-            lane=_SEAT_LAUNCH_LANE,
+            lane="short",
         )
         # Inline tool-free runs stay in the bwrap sandbox with empty mounts and no tools.
-        ws_mounts = {} if (tool_free and custom_fn is None) else validated_mounts
+        ws_mounts = {} if (tool_free and custom_fn is None) else mounts
         tools = (
             AllowlistTools(allow_readonly_builtins=False) if tool_free else FULL_TOOLS
         )
@@ -322,7 +272,7 @@ def run_attempt(
             tools=tools,
             source="agentkit-review",
             tags=tags,
-            ledger_path=ledger_path,
+            ledger_path=None,
             scrubber=scrubber,
         )
     except agentkit.agent.ConfigError as exc:

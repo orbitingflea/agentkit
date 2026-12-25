@@ -93,18 +93,14 @@ class SeatRunner:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> Literal[False]:
+        self._cancel.set()
         pool = self._pool
         self._pool = None
-        if pool is None:
-            self._cancel.set()
-            return False
-        try:
-            self._cancel.set()
-            pool.shutdown(wait=False, cancel_futures=True)
-            pool.shutdown(wait=True)
-        except KeyboardInterrupt as stop:
-            self._cancel.set()
-            raise StageBusy("interrupted while draining active seats") from stop
+        if pool is not None:
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except KeyboardInterrupt as stop:
+                raise StageBusy("interrupted while draining active seats") from stop
         return False
 
     def _record_reports(self, reports: Sequence[SeatReport[Any]]) -> None:
@@ -175,10 +171,8 @@ class SeatRunner:
                     "seat": seat.name,
                     "attempt": str(attempt),
                 },
-                ledger_path=None,
                 scrubber=self.scrubber,
                 tool_free=self.tool_free,
-                max_prompt_bytes=self.max_prompt_bytes,
             )
 
             rec = call_result.record
@@ -272,8 +266,6 @@ class SeatRunner:
         parser: Callable[[str], _T],
     ) -> list[list[SeatReport[_T]]]:
         """Run all seat chains in parallel and merge immutable SeatReports in slot order."""
-        if not seats:
-            return []
         if (err := self._check_stage_prompt(prompt)) is not None:
             return [[SeatReport(chain[0], Failed(err), (), ())] for chain in seats]
 
@@ -301,8 +293,6 @@ class SeatRunner:
         parser: Callable[[str], _T],
     ) -> list[SeatReport[_T]]:
         """Run seats sequentially on the main thread until one returns Ok."""
-        if not seats:
-            return []
         if (err := self._check_stage_prompt(prompt)) is not None:
             return [SeatReport(seat, Failed(err), (), ()) for seat in seats]
 

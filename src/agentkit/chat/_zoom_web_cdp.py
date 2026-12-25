@@ -11,11 +11,12 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
 __all__ = [
+    "MEETING_ID_RE",
     "CdpClient",
     "CdpError",
     "VisibleChromeProcess",
@@ -30,7 +31,10 @@ _CHROME_CANDIDATES = (
     "chromium-browser",
 )
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_MEETING_URL_RE = re.compile(r"/(?:j|s|w|wc(?:/join)?)/\d{9,13}\b")
+_ZOOM_HOST_RE = re.compile(r"(?:.+\.)?zoom\.(?:us|com)")
+MEETING_ID_RE = re.compile(r"/(?:j|s|w|wc(?:/join)?)/(\d{9,13})\b")
+_CHROME_START_S = 20.0
+_CDP_TIMEOUT_S = 10.0
 
 
 class CdpError(RuntimeError):
@@ -87,14 +91,12 @@ class VisibleChromeProcess:
         chrome_binary: str | None = None,
         pulse_sink: str | None = None,
         display: str | None = None,
-        startup_timeout: float = 20.0,
     ) -> None:
         self._profile_dir = Path(profile_dir).expanduser().resolve()
         self._initial_url = initial_url.strip()
         self._chrome_binary = chrome_binary
         self._pulse_sink = pulse_sink
         self._display = display
-        self._startup_timeout = startup_timeout
         self._proc: subprocess.Popen[bytes] | None = None
         self.cdp_url = ""
 
@@ -146,7 +148,7 @@ class VisibleChromeProcess:
     def _wait_for_cdp(
         self, proc: subprocess.Popen[bytes], port_file: Path, err_log: Path
     ) -> str:
-        deadline = time.monotonic() + self._startup_timeout
+        deadline = time.monotonic() + _CHROME_START_S
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 err = (
@@ -169,7 +171,7 @@ class VisibleChromeProcess:
                 except (OSError, ValueError):
                     pass
             time.sleep(0.15)
-        raise RuntimeError(f"Chrome CDP not ready within {self._startup_timeout:.1f}s")
+        raise RuntimeError(f"Chrome CDP not ready within {_CHROME_START_S:.0f}s")
 
     def wait(self, timeout: float | None = None) -> int | None:
         """Wait for the managed Chrome process to exit and return its exit code."""
@@ -195,44 +197,51 @@ class VisibleChromeProcess:
         self.close()
 
 
-def _select_page_target(
-    targets: Sequence[Mapping[str, Any]], url_hint: str = ""
-) -> dict[str, Any] | None:
-    pages = [
-        dict(t)
-        for t in targets
-        if t.get("type") == "page" and isinstance(t.get("webSocketDebuggerUrl"), str)
-    ]
-    hint = url_hint.strip().lower()
-    if hint:
-        for page in pages:
-            if hint in str(page.get("url", "")).lower():
-                return page
-        return None
-    zoom_pages: list[dict[str, Any]] = []
-    for page in pages:
-        parts = urllib.parse.urlsplit(str(page.get("url", "")))
-        host = (parts.hostname or "").lower()
-        if host in ("zoom.us", "zoom.com") or host.endswith((".zoom.us", ".zoom.com")):
-            if _MEETING_URL_RE.search(parts.path):
-                return page
-            zoom_pages.append(page)
-    return zoom_pages[0] if zoom_pages else None
+def _rank_page(url: str, url_hint: str) -> int:
+    """Rank a tab: 0 is not the meeting, and 3 is the web client in a meeting."""
+    parts = urllib.parse.urlsplit(url)
+    is_match = (
+        url_hint in url.lower()
+        if url_hint
+        else _ZOOM_HOST_RE.fullmatch((parts.hostname or "").lower())
+    )
+    if not is_match:
+        return 0
+    if not MEETING_ID_RE.search(parts.path):
+        return 1
+    return 3 if parts.path.startswith("/wc/") else 2
 
 
 class CdpClient:
     """Thread-safe synchronous Chrome DevTools Protocol client."""
 
-    def __init__(
-        self, cdp_url: str, *, target_url_hint: str = "", timeout: float = 10.0
-    ) -> None:
+    def __init__(self, cdp_url: str, *, target_url_hint: str = "") -> None:
         self._cdp_url = validate_cdp_url(cdp_url)
-        self._target_url_hint = target_url_hint
-        self._timeout = timeout
+        self._target_url_hint = target_url_hint.strip().lower()
         self._lock = threading.Lock()
         self._ws: Any = None
         self._target_ws_url = ""
         self._cmd_id = 0
+
+    def _best_page_locked(self) -> str:
+        """Return the address of the best tab; the connected one wins a tie."""
+        try:
+            targets = _http_get_json(
+                f"{self._cdp_url}/json/list", timeout=_CDP_TIMEOUT_S
+            )
+        except (OSError, ValueError) as exc:
+            raise CdpError(f"failed to list CDP targets: {exc}") from exc
+        best = (0, False, "")
+        for page in targets:
+            address = page.get("webSocketDebuggerUrl")
+            if page.get("type") != "page" or not isinstance(address, str):
+                continue
+            rank = _rank_page(str(page.get("url", "")), self._target_url_hint)
+            if rank and (rank, address == self._target_ws_url) > best[:2]:
+                best = (rank, address == self._target_ws_url, address)
+        if not best[0]:
+            raise CdpError("no matching Zoom Web Chrome tab found")
+        return best[2]
 
     def _ensure_connected_locked(self) -> Any:
         if self._ws is not None:
@@ -240,32 +249,18 @@ class CdpClient:
         from websockets.exceptions import WebSocketException
         from websockets.sync.client import connect
 
-        try:
-            targets = _http_get_json(
-                f"{self._cdp_url}/json/list", timeout=self._timeout
-            )
-        except (OSError, ValueError) as exc:
-            raise CdpError(f"failed to list CDP targets: {exc}") from exc
-        chosen = (
-            _select_page_target(targets, self._target_url_hint)
-            if isinstance(targets, list)
-            else None
-        )
-        if chosen is None:
-            raise CdpError("no matching Zoom Web Chrome tab found")
-        ws_url = str(chosen["webSocketDebuggerUrl"])
+        address = self._best_page_locked()
         try:
             self._ws = connect(
-                ws_url,
+                address,
                 proxy=None,
-                open_timeout=self._timeout,
+                open_timeout=_CDP_TIMEOUT_S,
                 close_timeout=3.0,
                 max_size=16 * 1024 * 1024,
-                legacy=True,
-            )
+            ).__enter__()
         except (OSError, ValueError, WebSocketException) as exc:
             raise CdpError(f"failed to connect to CDP target: {exc}") from exc
-        self._target_ws_url = ws_url
+        self._target_ws_url = address
         return self._ws
 
     def _drop_locked(self) -> None:
@@ -282,20 +277,9 @@ class CdpClient:
             if self._ws is None:
                 return False
             try:
-                targets = _http_get_json(
-                    f"{self._cdp_url}/json/list", timeout=self._timeout
-                )
-            except (OSError, ValueError):
-                return False
-            chosen = (
-                _select_page_target(targets, self._target_url_hint)
-                if isinstance(targets, list)
-                else None
-            )
-            if chosen is None:
-                return False
-            ws_url = str(chosen["webSocketDebuggerUrl"])
-            if ws_url == self._target_ws_url:
+                if self._best_page_locked() == self._target_ws_url:
+                    return False
+            except CdpError:
                 return False
             self._drop_locked()
             return True
@@ -310,7 +294,7 @@ class CdpClient:
             ws = self._ensure_connected_locked()
             self._cmd_id += 1
             cid = self._cmd_id
-            deadline = time.monotonic() + self._timeout
+            deadline = time.monotonic() + _CDP_TIMEOUT_S
             try:
                 ws.send(
                     json.dumps(

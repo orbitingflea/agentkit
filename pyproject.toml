@@ -18,7 +18,7 @@ agentkit = "agentkit.cli:main"
 discord = ["discord.py>=2.6", "websockets>=15"]
 discord-voice = ["av>=14", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "websockets>=15"]
 t3code = ["websockets>=15"]
-dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.6", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
+dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
 
 [tool.setuptools.dynamic]
 version = {attr = "agentkit.__version__"}

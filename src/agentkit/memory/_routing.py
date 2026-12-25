@@ -325,35 +325,17 @@ def _load_pool_routing_unlocked(pool_root: Path, pool: Pool) -> PoolRouting:
     )
 
 
-def load_pool_redirect_targets(
-    root: Path, pool: Pool
-) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-    """Resolve `redirects.tsv` for `pool` to `{old_id: (all_targets, live_targets)}`."""
-    try:
-        text = _read_optional_utf8(
-            pool_redirects_path(root, pool), f"{pool.value} redirects.tsv"
-        )
-        entries = parse_redirects_text(text, pool=pool) if text is not None else ()
-    except ValidationError:
-        return {}
-    if not entries:
-        return {}
-    by_old = {e.old_id: e for e in entries}
-    items_dir = pool_items_dir(root, pool)
-    out: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
-    for old_id in by_old:
-        try:
-            targets = resolve_redirect(old_id, by_old)
-        except ValidationError:
-            continue
-        live = tuple(
-            t
-            for t in targets
-            if (items_dir / f"{t}.md").is_file()
-            and not (items_dir / f"{t}.md").is_symlink()
-        )
-        out[old_id] = (targets, live)
-    return out
+def resolve_pool_redirect(
+    root: Path, pool: Pool, item_id: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return where `redirects.tsv` sends `item_id`: all targets, and those that are live."""
+    path = pool_redirects_path(root, pool)
+    text = _read_optional_utf8(path, f"{pool.value} redirects.tsv")
+    entries = parse_redirects_text(text or "", pool=pool)
+    targets = resolve_redirect(item_id, {e.old_id: e for e in entries})
+    files = {t: pool_items_dir(root, pool) / f"{t}.md" for t in targets}
+    live = (t for t, f in files.items() if f.is_file() and not f.is_symlink())
+    return targets, tuple(live)
 
 
 def _merge_channel_labels(s_ch: Channel | None, l_ch: Channel | None) -> str:

@@ -2,43 +2,25 @@
 
 from __future__ import annotations
 
-import math
 import re
-import struct
-import time
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
+from support.audio import silence, tone
+from support.chat import chat, wait_until
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._core import Core
-from agentkit.chat._router import Router
+from agentkit.chat._router import Ingested, Router
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
-from agentkit.chat._voice_segmenter import (
-    AudioClip,
-    VoiceSegmenterConfig,
-    format_voice_message,
-)
+from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat._zoom_web_audio import PcmAudioCapture
 from agentkit.chat._zoom_web_dom import ZoomChatMessage, ZoomPageState
 from agentkit.chat.testing import MockRuntime
-from agentkit.chat.zoom_web import ZoomWebAdapter, zoom_web_system_prompt
-
-
-def _pcm_tone(seconds: float, *, amplitude: int = 8000, rate: int = 16_000) -> bytes:
-    total = round(seconds * rate)
-    return struct.pack(
-        f"<{total}h",
-        *(
-            int(amplitude * math.sin(2.0 * math.pi * 440.0 * i / rate))
-            for i in range(total)
-        ),
-    )
-
-
-def _pcm_silence(seconds: float, *, rate: int = 16_000) -> bytes:
-    return b"\x00\x00" * round(seconds * rate)
+from agentkit.chat.zoom_web import ZoomWebAdapter
 
 
 class FakeZoomDom:
@@ -47,7 +29,6 @@ class FakeZoomDom:
         self.sent: list[str] = []
         self.open_chat_calls = 0
         self.fail_on_send_call: int | None = None
-        self.closed = False
 
     def poll_state(self) -> ZoomPageState:
         return self.state
@@ -60,9 +41,6 @@ class FakeZoomDom:
         if self.fail_on_send_call == len(self.sent) + 1:
             raise RuntimeError("simulated send failure")
         self.sent.append(text)
-
-    def close(self) -> None:
-        self.closed = True
 
 
 class FakeClock:
@@ -95,30 +73,6 @@ class AudioFileRuntime(MockRuntime):
     ) -> None:
         self.received_files.append([(name, fp.read()) for name, fp in files])
         super().turn(session_id, input_text, env)
-
-
-def _wait_until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not pred():
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-
-
-def test_prompt_matches_voice_preliminary_template(tmp_path: Path) -> None:
-    prompt = zoom_web_system_prompt(tmp_path / "t3.sock")
-    sample = format_voice_message(
-        AudioClip(
-            speaker_id="a",
-            speaker_name="Alice",
-            wav_bytes=b"",
-            duration_s=1.0,
-            utterance_id="u-1",
-            kind="preliminary",
-            chunk_index=1,
-        )
-    )
-    assert "still speaking" in sample and "still speaking" in prompt
-    assert "never speak aloud" in prompt
 
 
 def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> None:
@@ -159,7 +113,9 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         router_box.append(router)
         adapter.bind(router)
         adapter.poll_once()
-        assert not adapter.in_meeting and adapter.push_audio_pcm(_pcm_tone(0.3)) == []
+        adapter.push_audio_pcm(tone(0.3))
+        adapter.flush_audio()
+        assert core.list_threads("zoom-web") == []
 
         dom.state = ZoomPageState(
             url="https://app.zoom.us/wc/1234567890/join",
@@ -171,7 +127,6 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             chat_input_ready=False,
         )
         adapter.poll_once()
-        assert adapter.meeting_key == "zoom-1234567890"
         assert dom.open_chat_calls == 1
         adapter.poll_once()
         assert dom.open_chat_calls == 1
@@ -189,10 +144,11 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         assert runtime.calls == []
 
         clock.advance(0.4)
-        adapter.push_audio_pcm(_pcm_tone(0.3))
+        adapter.push_audio_pcm(tone(0.3))
         clock.advance(0.5)
-        assert len(adapter.push_audio_pcm(_pcm_silence(0.5))) == 1
-        _wait_until(lambda: len(dom.sent) == 1)
+        adapter.push_audio_pcm(silence(0.5))
+        wait_until(lambda: len(dom.sent) == 1)
+        assert core.find_thread_by_key("zoom-web", "zoom-1234567890") is not None
         assert dom.sent == ["Line A\nLine B"]
         assert len(runtime.received_files[0]) == 1
         wav_name, wav_bytes = runtime.received_files[0][0]
@@ -212,7 +168,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             chat_input_ready=True,
         )
         adapter.poll_once()
-        _wait_until(lambda: len(runtime.calls) >= 2)
+        wait_until(lambda: len(runtime.calls) >= 2)
         assert "[chat] Bob: Link the paper?" in runtime.calls[-1][1]
         assert "Line ALine B" not in runtime.calls[-1][1]
 
@@ -227,20 +183,19 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         adapter2.bind(router2)
         adapter2.poll_once()
         clock.advance(0.4)
-        adapter2.push_audio_pcm(_pcm_tone(0.3))
+        adapter2.push_audio_pcm(tone(0.3))
         clock.advance(0.5)
-        adapter2.push_audio_pcm(_pcm_silence(0.5))
-        _wait_until(lambda: len(runtime2.calls) == 1)
-        wav2_name, wav2_bytes = runtime2.received_files[0][0]
-        assert wav2_name != wav_name and wav2_bytes[:4] == b"RIFF"
+        adapter2.push_audio_pcm(silence(0.5))
+        wait_until(lambda: len(runtime2.calls) == 1)
+        assert runtime2.received_files[0][0][1][:4] == b"RIFF"
 
 
 def test_stop_before_run_failed_send_and_partial_delivery() -> None:
     dom = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
     adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-42", max_chat_chars=10)
-    adapter.stop()
-    adapter.run()
-    assert dom.closed is True
+    stop = threading.Event()
+    stop.set()
+    adapter.run(stop)
 
     dom.fail_on_send_call = 1
     with pytest.raises(RuntimeError):
@@ -249,11 +204,11 @@ def test_stop_before_run_failed_send_and_partial_delivery() -> None:
     dom.fail_on_send_call = 2
     with pytest.raises(PartialDelivery) as exc_info:
         adapter.send("zoom-web", "zoom-42", "first part second part")
-    assert exc_info.value.ext_id == "zoom-chat-1"
+    assert exc_info.value.ext_id.startswith("call-chat-")
 
 
-def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
-    tmp_path: Path,
+def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dom = FakeZoomDom(
         ZoomPageState(
@@ -278,9 +233,7 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
         dom.state = ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,
-            chat_messages=(
-                ZoomChatMessage("chat-item-container-0", "Alice", "rejoin history"),
-            ),
+            chat_messages=(ZoomChatMessage("rejoin-0", "Alice", "rejoin history"),),
         )
         adapter.poll_once()
         assert runtime.calls == []
@@ -289,12 +242,12 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
             in_meeting=True,
             chat_input_ready=True,
             chat_messages=(
-                ZoomChatMessage("chat-item-container-0", "Alice", "rejoin history"),
+                ZoomChatMessage("rejoin-0", "Alice", "rejoin history"),
                 ZoomChatMessage("chat-item-container-1", "Bob", "live after rejoin"),
             ),
         )
         adapter.poll_once()
-        _wait_until(lambda: len(runtime.calls) == 1)
+        wait_until(lambda: len(runtime.calls) == 1)
         assert "live after rejoin" in runtime.calls[0][1]
 
     runtime_restart = AudioFileRuntime()
@@ -310,69 +263,120 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
             in_meeting=True,
             chat_input_ready=True,
             chat_messages=(
-                ZoomChatMessage("chat-item-container-0", "Alice", "next week first"),
-                ZoomChatMessage("chat-item-container-1", "Bob", "next week second"),
+                ZoomChatMessage("next-0", "Alice", "next week first"),
+                ZoomChatMessage("next-1", "Bob", "next week second"),
             ),
         )
         adapter_restart.poll_once()
-        _wait_until(lambda: len(runtime_restart.calls) >= 1)
-        joined = "\n".join(text for _, text, _ in runtime_restart.calls)
-        assert "next week first" in joined and "next week second" in joined
 
-    class FlakyRouter:
-        def __init__(self) -> None:
-            self.seen: list[str] = []
-            self.failed_once = False
+        def is_told(part: str) -> bool:
+            return any(part in text for _, text, _ in list(runtime_restart.calls))
 
-        def on_message(self, _p: str, _k: str, text: str, **_opts: object) -> None:
-            if not self.failed_once and "first" in text:
-                self.failed_once = True
-                raise RuntimeError("transient T3 outage")
-            self.seen.append(text)
-
-        def ingest_message(self, _p: str, _k: str, text: str, **_opts: object) -> None:
-            self.seen.append(text)
+        wait_until(lambda: is_told("next week first") and is_told("next week second"))
 
     dom2 = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
-    flaky = FlakyRouter()
     adapter2 = ZoomWebAdapter(dom=dom2, meeting_key="zoom-flaky")
-    adapter2.bind(flaky)
-    adapter2.poll_once()
-    dom2.state = ZoomPageState(
-        in_meeting=True,
-        chat_input_ready=True,
-        chat_messages=(
-            ZoomChatMessage("m1", "Alice", "first"),
-            ZoomChatMessage("m2", "Bob", "second"),
-        ),
-    )
-    adapter2.poll_once()
-    assert flaky.seen == ["[chat] Bob: second"]
-    adapter2.poll_once()
-    assert flaky.seen == ["[chat] Bob: second", "[chat] Alice: first"]
+    with chat(tmp_path / "flaky", adapter2, AudioFileRuntime()) as (core2, router2):
+        store, failures = router2.ingest_message, [RuntimeError("disk is busy")]
+
+        def flaky_store(*args: Any, **opts: Any) -> Ingested:
+            if "first" in args[2] and failures:
+                raise failures.pop()
+            return store(*args, **opts)
+
+        monkeypatch.setattr(router2, "ingest_message", flaky_store)
+        adapter2.bind(router2)
+        history = ZoomChatMessage("m0", "Alice", "first of all, hello")
+        dom2.state = ZoomPageState(
+            in_meeting=True, chat_input_ready=True, chat_messages=(history,)
+        )
+        adapter2.poll_once()
+        adapter2.poll_once()
+        assert not failures and core2.list_threads("zoom-web") == []
+        failures.append(RuntimeError("disk is busy"))
+        dom2.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("m1", "Alice", "first"),
+                ZoomChatMessage("m2", "Bob", "second"),
+            ),
+        )
+        for _ in range(3):
+            adapter2.poll_once()
+        stored = [msg.text for msg in core2.list_messages("zoom-web", "zoom-flaky")]
+        assert stored == ["[chat] Bob: second", "[chat] Alice: first"]
 
     class UnknownDom(FakeZoomDom):
         def send_chat(self, text: str) -> None:
             raise DeliveryUnknown(RuntimeError("timeout after enter"))
 
     unknown_dom = UnknownDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
-    unknown_router = FlakyRouter()
     adapter3 = ZoomWebAdapter(dom=unknown_dom, meeting_key="zoom-u")
-    adapter3.bind(unknown_router)
-    adapter3.poll_once()
-    with pytest.raises(DeliveryUnknown):
-        adapter3.send("zoom-web", "zoom-u", "maybe posted")
-    unknown_dom.state = ZoomPageState(
+    with chat(tmp_path / "unknown", adapter3, AudioFileRuntime()) as (core3, router3):
+        adapter3.bind(router3)
+        adapter3.poll_once()
+        with pytest.raises(DeliveryUnknown):
+            adapter3.send("zoom-web", "zoom-u", "maybe posted")
+        unknown_dom.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(ZoomChatMessage("u1", "Agent", "maybe posted"),),
+        )
+        adapter3.poll_once()
+        assert core3.list_threads("zoom-web") == []
+
+
+def test_a_capture_that_cannot_start_ends_the_run() -> None:
+    capture = PcmAudioCapture(["/nonexistent-parec-bin"], on_pcm=lambda _pcm: None)
+    adapter = ZoomWebAdapter(dom=FakeZoomDom(ZoomPageState(in_meeting=True)))
+    with pytest.raises(FileNotFoundError):
+        adapter.run(threading.Event(), capture)
+
+
+def test_chat_on_the_page_is_stored_once_through_a_rejoin_and_a_restart(
+    tmp_path: Path,
+) -> None:
+    shown = ZoomPageState(
         in_meeting=True,
         chat_input_ready=True,
-        chat_messages=(ZoomChatMessage("u1", "Agent", "maybe posted", is_self=False),),
+        chat_messages=(ZoomChatMessage("msg-guid-1", "Alice", "Hello"),),
     )
-    adapter3.poll_once()
-    assert unknown_router.seen == []
+    for polls in ((shown, ZoomPageState(), shown), (shown,)):
+        dom = FakeZoomDom()
+        adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
+        with chat(tmp_path, adapter, AudioFileRuntime()) as (core, router):
+            adapter.bind(router)
+            for dom.state in polls:
+                adapter.poll_once()
+            assert len(core.list_messages("zoom-web", "zoom-1")) == 1
 
-    bad_cap = PcmAudioCapture(["/nonexistent-parec-bin"], on_pcm=lambda _b: None)
-    dom4 = FakeZoomDom(ZoomPageState(in_meeting=True))
-    adapter4 = ZoomWebAdapter(dom=dom4, audio_capture=bad_cap)
-    with pytest.raises(FileNotFoundError):
-        adapter4.run()
-    assert dom4.closed is True
+
+def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
+    tmp_path: Path,
+) -> None:
+    class AwayRuntime(AudioFileRuntime):
+        def turn(self, *_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("T3 is away")
+
+    dom = FakeZoomDom(ZoomPageState(in_meeting=True, active_speaker="Alice"))
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
+    stop = threading.Event()
+    with chat(tmp_path, adapter, AwayRuntime()) as (core, router):
+        adapter.bind(router)
+        running = threading.Thread(target=adapter.run, args=(stop,))
+        running.start()
+        wait_until(lambda: dom.open_chat_calls > 0)
+        for dom.state in (
+            ZoomPageState(in_meeting=True, active_speaker=name)
+            for name in ("Bob", "Carol", "Dan")
+        ):
+            adapter.poll_once()
+            adapter.push_audio_pcm(tone(0.6))
+        stop.set()
+        running.join(5)
+        assert len(core.list_messages("zoom-web", "zoom-1")) == 3
+
+    runtime = AudioFileRuntime()
+    with chat(tmp_path, ZoomWebAdapter(dom=dom, meeting_key="zoom-1"), runtime):
+        wait_until(lambda: sum(map(len, runtime.received_files)) == 3)
