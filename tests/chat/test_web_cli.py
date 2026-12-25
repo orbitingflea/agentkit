@@ -18,6 +18,7 @@ from typing import Any, Self
 import pytest
 from support.chat import chat
 from support.cli import SRC_DIR
+from support.status_feed import KillpgAudit
 
 from agentkit.chat import Core, MockRuntime, _web_cli, autotitle
 from agentkit.chat._web_adapter import Subscriber
@@ -125,7 +126,10 @@ def test_send_rejects_large_and_unsafe_files(tmp_path: Path) -> None:
     adapter.edit(P, "k", a, "new")
 
 
-def test_close_without_streams_is_idempotent(tmp_path: Path) -> None:
+def test_close_without_streams_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = KillpgAudit(monkeypatch)
     adapter = WebAdapter(tmp_path)
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         server = WebServer(router, adapter)
@@ -134,7 +138,9 @@ def test_close_without_streams_is_idempotent(tmp_path: Path) -> None:
             conn.request("GET", "/v1/health")
             assert conn.getresponse().status == 200
             conn.close()
-            subprocess.run(["pkill", "-KILL", "-P", str(os.getpid())], check=True)
+            [delivery_program] = audit.procs.values()
+            delivery_program.kill()
+            delivery_program.wait()
             conn.request("GET", "/v1/health")
             answer = conn.getresponse()
             assert (answer.status, answer.read()) == (503, b'{"ok": false}')

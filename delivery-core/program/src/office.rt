@@ -1,7 +1,7 @@
 //! Turns each question into a step of the desk, and each step into an answer.
 
 use desk::{
-    Claimed, Desk, Joined, Owner, Row, Step, View, arrive, check_from, claim, close, fail, finish, is_unused, join, leave, load, name_from,
+    Claimed, Desk, Joined, Owner, Step, View, arrive, check_from, claim, close, fail, finish, is_unused, join, leave, load, name_from,
     open, owner_of, pick, pick_first, posted, quit, renew, wake,
 };
 use history::{Entry, is_news};
