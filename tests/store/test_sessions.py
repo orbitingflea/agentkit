@@ -91,6 +91,30 @@ def test_t3_source_is_read_from_the_store(
     assert [n for n in range(5) if f"text {n}" in found.excerpt] == positions
 
 
+def test_t3_source_falls_back_to_t3_alias(client: StoreClient) -> None:
+    payload = json.dumps({"thread": {"threadId": _THREAD}, "items": _ITEMS}).encode()
+    client.upsert_bytes_by_aliases(
+        [f"t3:{_THREAD}"],
+        payload,
+        content_type=T3_TRANSCRIPT_CONTENT_TYPE,
+    )
+    found = fetch_session_excerpt(_ref(f"t3:{_THREAD}#item:item-3"))
+    assert found.found
+    assert found.resolved_path == f"store:t3:{_THREAD}"
+    assert "text 3" in found.excerpt
+
+    stale = json.dumps({"thread": {"threadId": _THREAD}, "items": _ITEMS[:2]}).encode()
+    client.upsert_bytes_by_aliases(
+        [f"t3-trace:{_THREAD}"],
+        stale,
+        content_type=T3_TRANSCRIPT_CONTENT_TYPE,
+    )
+    found_after_stale = fetch_session_excerpt(_ref(f"t3:{_THREAD}#item:item-3"))
+    assert found_after_stale.found
+    assert found_after_stale.resolved_path == f"store:t3:{_THREAD}"
+    assert "text 3" in found_after_stale.excerpt
+
+
 @pytest.mark.parametrize(
     "locator", ["#item:gone", "#pos:4-5", "@run-gone#pos:0", "@run-b#pos:3"]
 )
