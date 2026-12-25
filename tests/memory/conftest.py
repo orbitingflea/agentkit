@@ -5,11 +5,15 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.memory.test_shared_pool import Machines
 
 
 @pytest.fixture(autouse=True)
@@ -24,36 +28,18 @@ def _isolate_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @dataclass(frozen=True, slots=True)
-class FakeStep:
-    """One scripted invocation of a fake built-in CLI binary."""
-
-    stdout: bytes = b""
-    stderr: bytes = b""
-    rc: int = 0
-    write_files: Mapping[str, str] = field(default_factory=dict)
-    sleep_seconds: float = 0.0
-
-
-@dataclass(frozen=True, slots=True)
 class CliCall:
     """Captured details of one real subprocess run against a fake built-in CLI."""
 
     argv: list[str]
     cwd: Path
     prompt: str
-    organizer_env: str | None
-    manifest_in_cwd: bool
-    synced_items: list[str]
 
-
-CliStepInput = bytes | tuple[int, bytes, bytes] | FakeStep
 
 _FAKE_CLI_SCRIPT = """#!{python}
 import base64
 import json
-import os
 import sys
-import time
 from pathlib import Path
 
 state_dir = Path({state_dir!r})
@@ -63,35 +49,19 @@ count_file.write_text(str(idx + 1), encoding="utf-8")
 
 cwd = Path.cwd()
 prompt = sys.stdin.read()
-synced_dir = cwd / "synced" / "items"
-synced_items = sorted(p.name for p in synced_dir.iterdir()) if synced_dir.is_dir() else []
 (state_dir / f"call_{{idx:04d}}.json").write_text(
     json.dumps(
         {{
             "argv": sys.argv,
             "cwd": str(cwd),
             "prompt": prompt,
-            "organizer_env": os.environ.get("AGENTKIT_MEMORY_ORGANIZER"),
-            "manifest_in_cwd": (cwd / "manifest.json").exists(),
-            "synced_items": synced_items,
         }}
     ),
     encoding="utf-8",
 )
 
 plan = json.loads((state_dir / "plan.json").read_text(encoding="utf-8"))
-step = plan[min(idx, len(plan) - 1)]
-if step.get("sleep_seconds", 0.0) > 0:
-    time.sleep(step["sleep_seconds"])
-for rel, content in step.get("write_files", {{}}).items():
-    target = cwd / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-sys.stdout.buffer.write(base64.b64decode(step["stdout_b64"]))
-sys.stdout.buffer.flush()
-sys.stderr.buffer.write(base64.b64decode(step["stderr_b64"]))
-sys.stderr.buffer.flush()
-raise SystemExit(step["rc"])
+sys.stdout.buffer.write(base64.b64decode(plan[min(idx, len(plan) - 1)]))
 """
 
 
@@ -102,28 +72,11 @@ class FakeCli:
         self._state_dir = state_dir
         self.bin_dir = bin_dir
 
-    def play(self, *steps: CliStepInput) -> None:
-        """Set scripted replies for upcoming subprocess calls (last step repeats)."""
-        encoded: list[dict[str, object]] = []
-        for raw in steps:
-            if isinstance(raw, bytes):
-                step = FakeStep(stdout=raw)
-            elif isinstance(raw, tuple):
-                rc, out, err = raw
-                step = FakeStep(stdout=out, stderr=err, rc=rc)
-            else:
-                step = raw
-            encoded.append(
-                {
-                    "stdout_b64": base64.b64encode(step.stdout).decode("ascii"),
-                    "stderr_b64": base64.b64encode(step.stderr).decode("ascii"),
-                    "rc": step.rc,
-                    "write_files": dict(step.write_files),
-                    "sleep_seconds": step.sleep_seconds,
-                }
-            )
+    def play(self, *replies: bytes) -> None:
+        """Set the stdout of the next CLI calls. The last reply repeats."""
         (self._state_dir / "plan.json").write_text(
-            json.dumps(encoded), encoding="utf-8"
+            json.dumps([base64.b64encode(reply).decode("ascii") for reply in replies]),
+            encoding="utf-8",
         )
 
     @property
@@ -136,12 +89,18 @@ class FakeCli:
                     argv=list(data["argv"]),
                     cwd=Path(data["cwd"]),
                     prompt=str(data["prompt"]),
-                    organizer_env=data["organizer_env"],
-                    manifest_in_cwd=bool(data["manifest_in_cwd"]),
-                    synced_items=list(data["synced_items"]),
                 )
             )
         return out
+
+
+@pytest.fixture
+def machines(tmp_path: Path) -> Iterator[Machines]:
+    """The machine that owns a shared pool, and a second one with a copy."""
+    from tests.memory.test_shared_pool import running_machines
+
+    with running_machines(tmp_path) as made:
+        yield made
 
 
 @pytest.fixture

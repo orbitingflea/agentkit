@@ -3,26 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     FileOp,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     PublishRequest,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     format_item,
@@ -34,6 +26,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._support import SMALL_DRAWERS, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -44,28 +37,11 @@ def _make_cfg(
     synced: Path,
     transcript_roots: tuple[Path, ...] = (),
 ) -> HostConfig:
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    ext = SeatProfile(name="extractor", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(transcript_roots=transcript_roots),
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=1,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        sources=SourcesConfig(transcript_roots=transcript_roots),
+        compactor={**SMALL_DRAWERS, "buffer_high": 1, "min_gap_minutes": 0.0},
     )
 
 

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,6 +40,7 @@ from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._ops import _plan_routing_repairs_with_deps
+from tests.memory._support import git
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -50,18 +49,6 @@ S9 = "s-03k9ma10009"
 L1 = "l-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
 
 
 def test_i02_i07_i26_cli_read_redirect_and_mixed_initialized_pools(
@@ -215,14 +202,14 @@ def test_i05_i19_i21_i22_i30_i34_i49_yaml_init_checkout_config_and_lint(
     # I34: Fresh Git checkout of empty initialized pool (no v3/items/) works everywhere.
     origin = tmp_path / "empty_origin"
     origin.mkdir()
-    _git(origin, "init", "-q")
-    _git(origin, "config", "user.name", "Tester")
-    _git(origin, "config", "user.email", "tester@example.com")
+    git(origin, "init", "-q")
+    git(origin, "config", "user.name", "Tester")
+    git(origin, "config", "user.email", "tester@example.com")
     init_v3_pool(origin, Pool.SYNCED)
-    _git(origin, "add", "v3")
-    _git(origin, "commit", "-qm", "init empty")
+    git(origin, "add", "v3")
+    git(origin, "commit", "-qm", "init empty")
     clone = tmp_path / "empty_clone"
-    _git(tmp_path, "clone", "-q", str(origin), str(clone))
+    git(tmp_path, "clone", "-q", str(origin), str(clone))
     assert not (clone / "v3" / "items").exists()
     verify_v3_store(clone, Pool.SYNCED)
     assert lint_store(clone, None).ok
@@ -528,13 +515,13 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
     # I43: drain_all does NOT commit a repo with invalid store.toml or failing lint.
     git_repo = tmp_path / "git_bad"
     git_repo.mkdir()
-    _git(git_repo, "init", "-q")
-    _git(git_repo, "config", "user.name", "Tester")
-    _git(git_repo, "config", "user.email", "tester@example.com")
+    git(git_repo, "init", "-q")
+    git(git_repo, "config", "user.name", "Tester")
+    git(git_repo, "config", "user.email", "tester@example.com")
     init_v3_pool(git_repo, Pool.SYNCED)
-    _git(git_repo, "add", "v3")
-    _git(git_repo, "commit", "-qm", "init")
-    head0 = _git(git_repo, "rev-parse", "HEAD").strip()
+    git(git_repo, "add", "v3")
+    git(git_repo, "commit", "-qm", "init")
+    head0 = git(git_repo, "rev-parse", "HEAD").strip()
     (git_repo / "v3" / "store.toml").write_text("version = 2\n", encoding="utf-8")
     bad_ver_cfg = tmp_path / "bad_ver_host.toml"
     bad_ver_cfg.write_text(
@@ -545,4 +532,4 @@ def test_i29_i36_i43_drain_preserves_ready_handles_errors_and_validates_git_comm
         encoding="utf-8",
     )
     drain_all(state, host_config=bad_ver_cfg, spawn=False, now=100.0)
-    assert _git(git_repo, "rev-parse", "HEAD").strip() == head0
+    assert git(git_repo, "rev-parse", "HEAD").strip() == head0

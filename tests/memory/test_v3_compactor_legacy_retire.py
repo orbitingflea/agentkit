@@ -3,87 +3,42 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import asdict
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     FileOp,
     GateError,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     PublishRequest,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     format_item,
     init_v3_pool,
     lint_store,
     load_routing,
-    mint_repo_source,
     publish,
     run_compactor,
     show_source,
 )
 from agentkit.memory._source import load_receipts
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-
-
-def _init_git_repo(repo: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "user.email", "t@test"], check=True
-    )
+from tests.memory._support import SMALL_DRAWERS, host_config, init_git_repo, make_src
 
 
 def _make_config(tmp_path: Path, *, synced: Path, repo_root: Path) -> HostConfig:
-    seat = SeatProfile(
-        name="compactor", runner="fake", model="test-model", effort="high"
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        sources=SourcesConfig(repo_root=repo_root),
+        compactor={**SMALL_DRAWERS, "buffer_high": 2, "min_gap_minutes": 10.0},
     )
-    ext_seat = SeatProfile(
-        name="extractor", runner="fake", model="ext-model", effort="low"
-    )
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(repo_root=repo_root),
-        ),
-        extractor=ExtractorConfig(profile=ext_seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=2,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=10.0,
-        ),
-        custom_runners=MappingProxyType({}),
-    )
-
-
-def _make_repo_src(code: Path, rel: str, text: str) -> str:
-    p = code / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
-    return mint_repo_source(rel, 1, len(text.splitlines()), text)
 
 
 def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
@@ -91,11 +46,11 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
 ) -> None:
     synced = tmp_path / "synced"
     code = tmp_path / "code"
-    _init_git_repo(synced)
+    init_git_repo(synced)
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_config(tmp_path, synced=synced, repo_root=code)
 
-    src_v3 = _make_repo_src(code, "v3_rule.txt", "Verified v3 uses port 9090\n")
+    src_v3 = make_src(code, "v3_rule.txt", "Verified v3 uses port 9090\n")
     id_leg, _ = append_item(
         synced,
         Pool.SYNCED,

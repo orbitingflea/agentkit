@@ -5,26 +5,15 @@ from __future__ import annotations
 import datetime
 import json
 import stat
-import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     ValidationError,
-    WriteLintConfig,
     append_item,
     compute_stats,
     drain_all,
@@ -35,46 +24,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._locks import _LOCKS_DIRNAME, _trylock_run, _unlock_and_unlink
-from tests.memory._compactor_mcp_client import mcp_test_env, noop_compactor_runner
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
-    )
-    return proc.stdout.strip()
-
-
-def _write_host_toml(
-    path: Path,
-    *,
-    synced: Path | None,
-    local: Path | None,
-    state: Path,
-    runner_py: Path,
-) -> None:
-    lines = [
-        '[host]\nid = "cli-test"\ntag = "a1"\n',
-        "[paths]",
-        f'state_dir = "{state}"',
-    ]
-    if synced is not None:
-        lines.append(f'synced = "{synced}"')
-    if local is not None:
-        lines.append(f'local = "{local}"')
-    lines.extend(
-        [
-            f'\n[runners.stub]\nfile = "{runner_py}"\nfunc = "run"\n',
-            '[profiles.ext]\nrunner = "stub"\nmodel = "m"\n',
-            '[profiles.cmp]\nrunner = "stub"\nmodel = "m"\n',
-            '[extractor]\nprofile = "ext"\n',
-            (
-                '[compactor]\nenabled = true\nprofile = "cmp"\nbuffer_high = 1\n'
-                "min_gap_minutes = 0\npatrol_interval_hours = 100\n"
-            ),
-        ]
-    )
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+from tests.memory._compactor_mcp_client import noop_compactor_runner
+from tests.memory._support import git, host_config, init_pair, write_stub_host
 
 
 def test_i02_compact_channel_targets_only_matching_pool(
@@ -89,26 +40,7 @@ def test_i02_compact_channel_targets_only_matching_pool(
         ),
         encoding="utf-8",
     )
-    runner_py = tmp_path / "stub.py"
-    src_dir = mcp_test_env()["PYTHONPATH"]
-    runner_py.write_text(
-        "import json, os, subprocess\n"
-        "from agentkit.memory import OrganizerResult\n"
-        "def run(req):\n"
-        "    msgs = [\n"
-        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
-        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply_operations", "arguments": {"operations": []}}},\n'
-        "    ]\n"
-        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
-        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
-        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
-        '    return OrganizerResult(reply="No changes needed.")\n',
-        encoding="utf-8",
-    )
-    host_toml = tmp_path / "host.toml"
-    _write_host_toml(
-        host_toml, synced=synced, local=local, state=state, runner_py=runner_py
-    )
+    host_toml = write_stub_host(tmp_path, synced=synced, local=local, state=state)
 
     rc = cli_main(
         ["compact", "--host", str(host_toml), "--channel", "workstation", "--json"]
@@ -128,21 +60,7 @@ def test_i02_compact_channel_targets_only_matching_pool(
 def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    bare = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
-    host_a, host_b = tmp_path / "host_a", tmp_path / "host_b"
-    subprocess.run(["git", "clone", "-q", str(bare), str(host_a)], check=True)
-    _git(host_a, "config", "user.name", "a")
-    _git(host_a, "config", "user.email", "a@t")
-    init_v3_pool(host_a, Pool.SYNCED)
-    _git(host_a, "add", "-A")
-    _git(host_a, "commit", "-q", "-m", "init")
-    branch = _git(host_a, "rev-parse", "--abbrev-ref", "HEAD")
-    _git(host_a, "push", "-q", "-u", "origin", branch)
-
-    subprocess.run(["git", "clone", "-q", str(bare), str(host_b)], check=True)
-    _git(host_b, "config", "user.name", "b")
-    _git(host_b, "config", "user.email", "b@t")
+    bare, host_a, host_b = init_pair(tmp_path)
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
 
     # Host A pushes a new item to upstream; Host B has a previously committed local item
@@ -156,7 +74,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         sources=("repo:u.md#L1#sha:aaaaaaaaaaaa",),
         body="Upstream body.",
     )
-    _git(host_a, "push", "-q")
+    git(host_a, "push", "-q")
 
     id_b, _ = append_item(
         host_b,
@@ -169,24 +87,15 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         body="Local committed body.",
     )
 
-    seat = SeatProfile(name="cmp", runner="fake", model="m")
-    cfg_b = HostConfig(
-        host=HostIdentity(id="host-b", tag="b2"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=host_b),
-            state_dir=state_b,
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            buffer_high=10,
-            patrol_interval_hours=100.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    cfg_b = host_config(
+        tmp_path / "state-b2",
+        synced=host_b,
+        tag="b2",
+        compactor={
+            "buffer_high": 10,
+            "patrol_interval_hours": 100.0,
+            "min_gap_minutes": 0.0,
+        },
     )
 
     # I17 + Note 1: Even when compaction makes no edits, compact --push pre-syncs id_a AND pushes id_b!
@@ -211,7 +120,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
     assert out.status == "noop"
     # Pre-sync pulled id_a BEFORE compaction ran!
     assert id_a in seen_prompt
-    assert _git(host_b, "rev-parse", "HEAD") == _git(host_b, "rev-parse", "@{u}")
+    assert git(host_b, "rev-parse", "HEAD") == git(host_b, "rev-parse", "@{u}")
     assert (host_b / "v3" / "items" / f"{id_b}.md").exists()
 
     # Auto-mode compactor with auto_push pulls new remote commits & pushes
@@ -226,7 +135,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         sources=("repo:u2.md#L1#sha:cccccccccccc",),
         body="Upstream body 2.",
     )
-    _git(host_a, "push", "-q")
+    git(host_a, "push", "-q")
     due_res = run_compactor(
         host_b,
         None,
@@ -254,26 +163,7 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         sources=("repo:p.md#L1#sha:dddddddddddd",),
         body="Should fail loud on push.",
     )
-    runner_py = tmp_path / "stub2.py"
-    src_dir = mcp_test_env()["PYTHONPATH"]
-    runner_py.write_text(
-        "import json, os, subprocess\n"
-        "from agentkit.memory import OrganizerResult\n"
-        "def run(req):\n"
-        "    msgs = [\n"
-        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
-        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply_operations", "arguments": {"operations": []}}},\n'
-        "    ]\n"
-        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
-        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
-        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
-        '    return OrganizerResult(reply="No changes needed.")\n',
-        encoding="utf-8",
-    )
-    host_toml = tmp_path / "host_b.toml"
-    _write_host_toml(
-        host_toml, synced=host_b, local=None, state=state_b, runner_py=runner_py
-    )
+    host_toml = write_stub_host(tmp_path, synced=host_b, state=state_b)
     rc_fail = cli_main(
         ["compact", "--host", str(host_toml), "--mode", "auto", "--push", "--json"]
     )
@@ -298,15 +188,7 @@ def test_i38_drain_all_spawns_detached_compactor_and_respects_busy_lock(
         sources=("repo:b.md#L1#sha:111111111111",),
         body="Trigger flush.",
     )
-    runner_py = tmp_path / "stub.py"
-    runner_py.write_text(
-        "def run(req):\n    raise AssertionError('must not run inline when spawn=True')\n",
-        encoding="utf-8",
-    )
-    host_toml = tmp_path / "host.toml"
-    _write_host_toml(
-        host_toml, synced=synced, local=None, state=state, runner_py=runner_py
-    )
+    host_toml = write_stub_host(tmp_path, synced=synced, state=state)
 
     spawned_calls: list[tuple[Pool, bool]] = []
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,10 +16,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
     append_item,
-    encode_base32,
-    format_channel,
     format_conflicts_json,
-    format_item,
     init_v3_pool,
     load_item,
     load_receipts,
@@ -39,13 +35,16 @@ from agentkit.memory._selector_runtime import (
 )
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import handle, requests
+from tests.memory._support import (
+    BatchResult,
+    SelectorCtx,
+    synced_id,
+    write_channel,
+    write_item,
+    write_paths_config,
+)
 
-SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _sid(n: int) -> str:
-    return f"s-03k9ma1{encode_base32(n, 4)}"
 
 
 class _Cursor(NamedTuple):
@@ -53,65 +52,6 @@ class _Cursor(NamedTuple):
     total_lines: int = 1
     committed_line: int = 0
     delta: str = "User: check"
-
-
-class _Ctx(NamedTuple):
-    events: tuple[dict[str, Any], ...]
-    cursor: Any
-    options: dict[str, Any]
-    max_input_tokens: int | None = None
-    delivered_receipts: tuple[str, ...] = ()
-    final_round: bool = False
-
-
-class _BatchResult(NamedTuple):
-    key: str
-    record: Any
-
-
-def _write_item(
-    pool_root: Path,
-    item_id: str,
-    *,
-    keywords: str = "kw",
-    summary: str = "Summary",
-    body: str = "Body text.",
-) -> tuple[Path, str]:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    raw = format_item(
-        item_id, keywords, summary, [SRC_A], body, as_of="2026-12-13", recorded_at=TS
-    )
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(raw, encoding="utf-8")
-    return path, hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _write_channel(
-    pool_root: Path,
-    slug: str,
-    label: str,
-    members: list[str],
-    *,
-    pool: Pool = Pool.SYNCED,
-    scan: str = "matched",
-) -> None:
-    init_v3_pool(pool_root, pool)
-    scan_lit = "always" if scan == "always" else "matched"
-    (pool_root / "v3" / "channels" / f"{slug}.md").write_text(
-        format_channel(slug, label, scan_lit, "2026-12-13", members, pool=pool),
-        encoding="utf-8",
-    )
-
-
-def _make_cfg(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    cfg = tmp_path / "host.toml"
-    cfg.write_text(
-        f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\nstate_dir = "{state}"\n',
-        encoding="utf-8",
-    )
-    return cfg, synced, local, state
 
 
 def _ok(reply: str) -> SimpleNamespace:
@@ -166,10 +106,10 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
     )
     assert target_from_ctx(events_t3_unresolved, _Cursor(path=new_tr)) is None
 
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s1 = _sid(1)
-    _write_item(synced, s1, summary="Rule 154")
-    ctx = _Ctx(
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s1 = synced_id(1)
+    write_item(synced, s1, summary="Rule 154")
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PostTool",
@@ -189,7 +129,7 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
         final_round=True,
     )
     assert [r.key for r in requests(ctx)] == ["root"]
-    posts = handle(ctx, (_BatchResult("root", _ok(json.dumps({"picks": [[s1, 3]]}))),))
+    posts = handle(ctx, (BatchResult("root", _ok(json.dumps({"picks": [[s1, 3]]}))),))
     assert len(posts) == 1
     posts[0].on_delivered()
     assert load_session_context("sess-154", state_dir=state).target == (
@@ -200,11 +140,11 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
 def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
     tmp_path: Path,
 ) -> None:
-    _, synced, _, state = _make_cfg(tmp_path)
-    s_buf, s_glob = _sid(1), _sid(2)
-    _write_item(synced, s_buf, summary="Buffered 244")
-    _write_item(synced, s_glob, summary="Global 244")
-    _write_channel(synced, "global", "Global", [s_glob], scan="always")
+    _, synced, _, state = write_paths_config(tmp_path)
+    s_buf, s_glob = synced_id(1), synced_id(2)
+    write_item(synced, s_buf, summary="Buffered 244")
+    write_item(synced, s_glob, summary="Global 244")
+    write_channel(synced, "global", "Global", [s_glob], scan="always")
     snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     inserted_keys: list[tuple[str, str, str]] = []
@@ -240,6 +180,7 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
         assert cache_get(w0_a) is not None
         assert cache_get(w0_b) is not None
         assert cache_get(inserted_keys[1]) is None
+
     finally:
         for key in inserted_keys:
             cache_pop(key)
@@ -252,12 +193,12 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
 def test_extend_selector_snapshot_failure_retries_without_truncated_wave1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s_buf, s_be1, s_be2 = _sid(1), _sid(2), _sid(3)
-    _, r_buf = _write_item(synced, s_buf, summary="Buffer rule")
-    _, r_be1 = _write_item(synced, s_be1, summary="Backend conflict partner")
-    _write_item(synced, s_be2, summary="Backend second item")
-    _write_channel(synced, "backend", "Backend", [s_be1, s_be2], scan="matched")
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s_buf, s_be1, s_be2 = synced_id(1), synced_id(2), synced_id(3)
+    _, r_buf = write_item(synced, s_buf, summary="Buffer rule")
+    _, r_be1 = write_item(synced, s_be1, summary="Backend conflict partner")
+    write_item(synced, s_be2, summary="Backend second item")
+    write_channel(synced, "backend", "Backend", [s_be1, s_be2], scan="matched")
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
             [
@@ -269,7 +210,7 @@ def test_extend_selector_snapshot_failure_retries_without_truncated_wave1(
         encoding="utf-8",
     )
 
-    ctx = _Ctx(
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -291,11 +232,7 @@ def test_extend_selector_snapshot_failure_retries_without_truncated_wave1(
     monkeypatch.setattr("agentkit.memory.helper_plugin.extend_selector_snapshot", _boom)
     res = handle(
         ctx,
-        (
-            _BatchResult(
-                "root", _ok(json.dumps({"channels": ["backend"], "picks": []}))
-            ),
-        ),
+        (BatchResult("root", _ok(json.dumps({"channels": ["backend"], "picks": []}))),),
     )
     assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
     assert "wave1_snapshot_error" in res.reason
@@ -362,7 +299,7 @@ def test_show_source_resolves_partner_snapshot_when_synced_unavailable(
     assert [r.item_rev for r in load_receipts(rlog_none)] == [rev_s]
 
     with pytest.raises(ValidationError):
-        show_source(None, local, _sid(999), repo_root=code, state_dir=state)
+        show_source(None, local, synced_id(999), repo_root=code, state_dir=state)
 
     symlink_synced = tmp_path / "synced_link"
     symlink_synced.symlink_to(synced)

@@ -2,21 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
 
 from agentkit.memory import (
     ConflictRecord,
-    Pool,
     StoreLayout,
-    encode_base32,
-    format_channel,
     format_conflicts_json,
-    format_item,
-    init_v3_pool,
     load_selector_snapshot,
 )
 from agentkit.memory._selector_format import (
@@ -40,73 +33,17 @@ from agentkit.memory._session_state import (
     _session_path,
 )
 from agentkit.memory.helper_plugin import handle, requests
+from tests.memory._support import (
+    BatchResult,
+    SelectorCtx,
+    synced_id,
+    write_channel,
+    write_item,
+    write_paths_config,
+)
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _sid(n: int) -> str:
-    return f"s-03k9ma1{encode_base32(n, 4)}"
-
-
-class _Ctx(NamedTuple):
-    events: tuple[dict[str, Any], ...]
-    cursor: Any
-    options: dict[str, Any]
-    max_input_tokens: int | None = None
-    delivered_receipts: tuple[str, ...] = ()
-    final_round: bool = False
-
-
-class _BatchResult(NamedTuple):
-    key: str
-    record: Any
-
-
-def _write_item(
-    pool_root: Path,
-    item_id: str,
-    *,
-    keywords: str = "kw",
-    summary: str = "Summary",
-    body: str = "Body text.",
-    as_of: str = "2026-12-13",
-) -> tuple[Path, str]:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    raw = format_item(
-        item_id, keywords, summary, [SRC_A], body, as_of=as_of, recorded_at=TS
-    )
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(raw, encoding="utf-8")
-    return path, hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _write_channel(
-    pool_root: Path,
-    slug: str,
-    label: str,
-    members: list[str],
-    *,
-    pool: Pool = Pool.SYNCED,
-    scan: str = "matched",
-) -> None:
-    init_v3_pool(pool_root, pool)
-    scan_lit = "always" if scan == "always" else "matched"
-    (pool_root / "v3" / "channels" / f"{slug}.md").write_text(
-        format_channel(slug, label, scan_lit, "2026-12-13", members, pool=pool),
-        encoding="utf-8",
-    )
-
-
-def _make_cfg(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    cfg = tmp_path / "host.toml"
-    cfg.write_text(
-        f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\nstate_dir = "{state}"\n',
-        encoding="utf-8",
-    )
-    return cfg, synced, local, state
 
 
 def _ok(reply: str) -> SimpleNamespace:
@@ -134,11 +71,11 @@ def _err(kind: str, msg: str = "err") -> SimpleNamespace:
 def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s_buf, s_glob = _sid(1), _sid(2)
-    _write_item(synced, s_buf, summary="Buffered note")
-    _write_item(synced, s_glob, summary="Global rule")
-    _write_channel(synced, "global", "Global", [s_glob], scan="always")
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s_buf, s_glob = synced_id(1), synced_id(2)
+    write_item(synced, s_buf, summary="Buffered note")
+    write_item(synced, s_glob, summary="Global rule")
+    write_channel(synced, "global", "Global", [s_glob], scan="always")
 
     events = (
         {
@@ -148,15 +85,15 @@ def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(
             "prompt": "Check",
         },
     )
-    ctx = _Ctx(
+    ctx = SelectorCtx(
         events=events, cursor=None, options={"host_config": str(cfg)}, final_round=True
     )
     reqs = requests(ctx)
     assert [r.key for r in reqs] == ["root", "global"]
 
     mixed = (
-        _BatchResult("root", _ok(json.dumps({"channels": [], "picks": [[s_buf, 3]]}))),
-        _BatchResult("global", _err("input_too_large", "too big")),
+        BatchResult("root", _ok(json.dumps({"channels": [], "picks": [[s_buf, 3]]}))),
+        BatchResult("global", _err("input_too_large", "too big")),
     )
     posts = handle(ctx, mixed)
     assert isinstance(posts, tuple) and len(posts) == 1
@@ -177,10 +114,10 @@ def test_i02_malformed_root_replies_rejected_and_retried(tmp_path: Path) -> None
     ):
         assert parse_root_reply(bad) is None
 
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s1 = _sid(1)
-    _write_item(synced, s1, summary="Buf")
-    ctx = _Ctx(
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s1 = synced_id(1)
+    write_item(synced, s1, summary="Buf")
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -194,7 +131,7 @@ def test_i02_malformed_root_replies_rejected_and_retried(tmp_path: Path) -> None
     )
     reqs = requests(ctx)
     assert [r.key for r in reqs] == ["root"]
-    res = handle(ctx, (_BatchResult("root", _ok('{"picks": null}')),))
+    res = handle(ctx, (BatchResult("root", _ok('{"picks": null}')),))
     assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
     assert _load_session_state(_session_path(state, "sess-i02")).round == 0
 
@@ -203,10 +140,10 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2 = _sid(1), _sid(2)
-    _write_item(synced, s1, keywords="k " * 40, summary="s " * 60)
-    _write_item(synced, s2, keywords="m " * 40, summary="t " * 60)
-    _write_channel(synced, "ch1", "Label " + "x" * 200, [s2], scan="matched")
+    s1, s2 = synced_id(1), synced_id(2)
+    write_item(synced, s1, keywords="k " * 40, summary="s " * 60)
+    write_item(synced, s2, keywords="m " * 40, summary="t " * 60)
+    write_channel(synced, "ch1", "Label " + "x" * 200, [s2], scan="matched")
     snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     huge_ctx = "Workspace cwd: /w\nRecent session activity:\n" + ("delta line\n" * 5000)
@@ -251,13 +188,13 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
 def test_i13_reply_validation_rejects_items_not_presented_on_page(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s_buf, s_glob, s_unopened = _sid(1), _sid(2), _sid(3)
-    _, r_buf = _write_item(synced, s_buf, summary="Buffered")
-    _write_item(synced, s_glob, summary="Global")
-    _, r_un = _write_item(synced, s_unopened, summary="Unopened conflict partner")
-    _write_channel(synced, "global", "Global", [s_glob], scan="always")
-    _write_channel(synced, "secret", "Secret", [s_unopened], scan="matched")
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s_buf, s_glob, s_unopened = synced_id(1), synced_id(2), synced_id(3)
+    _, r_buf = write_item(synced, s_buf, summary="Buffered")
+    write_item(synced, s_glob, summary="Global")
+    _, r_un = write_item(synced, s_unopened, summary="Unopened conflict partner")
+    write_channel(synced, "global", "Global", [s_glob], scan="always")
+    write_channel(synced, "secret", "Secret", [s_unopened], scan="matched")
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
             [
@@ -269,7 +206,7 @@ def test_i13_reply_validation_rejects_items_not_presented_on_page(
         encoding="utf-8",
     )
 
-    ctx = _Ctx(
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -288,7 +225,7 @@ def test_i13_reply_validation_rejects_items_not_presented_on_page(
     posts = handle(
         ctx,
         (
-            _BatchResult(
+            BatchResult(
                 "root",
                 _ok(
                     json.dumps(
@@ -296,7 +233,7 @@ def test_i13_reply_validation_rejects_items_not_presented_on_page(
                     )
                 ),
             ),
-            _BatchResult("global", _ok(json.dumps({"picks": []}))),
+            BatchResult("global", _ok(json.dumps({"picks": []}))),
         ),
     )
     assert posts == ()
@@ -311,13 +248,13 @@ def test_i13_reply_validation_rejects_items_not_presented_on_page(
 def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
-    s_buf, s_be = _sid(1), _sid(2)
-    _write_item(synced, s_buf, summary="Wave 0 buffer")
-    _write_item(synced, s_be, summary="Wave 1 backend")
-    _write_channel(synced, "backend", "Backend", [s_be], scan="matched")
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    s_buf, s_be = synced_id(1), synced_id(2)
+    write_item(synced, s_buf, summary="Wave 0 buffer")
+    write_item(synced, s_be, summary="Wave 1 backend")
+    write_channel(synced, "backend", "Backend", [s_be], scan="matched")
 
-    ctx = _Ctx(
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -335,7 +272,7 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
     more = handle(
         ctx,
         (
-            _BatchResult(
+            BatchResult(
                 "root",
                 _ok(json.dumps({"channels": ["backend"], "picks": [[s_buf, 3]]})),
             ),
@@ -354,7 +291,7 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
         )
     res = handle(
         ctx._replace(final_round=True),
-        (_BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 3]]}))),),
+        (BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 3]]}))),),
     )
     assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
     assert "wave0_state_lost" in res.reason

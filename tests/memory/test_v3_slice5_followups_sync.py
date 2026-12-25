@@ -26,13 +26,7 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
-    )
-    return proc.stdout.strip()
+from tests.memory._support import git
 
 
 def _setup_hosts(
@@ -42,20 +36,20 @@ def _setup_hosts(
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
     repo_a = tmp_path / "repo_a"
     subprocess.run(["git", "clone", "-q", str(bare), str(repo_a)], check=True)
-    _git(repo_a, "config", "user.name", "host-a")
-    _git(repo_a, "config", "user.email", "a@test")
+    git(repo_a, "config", "user.name", "host-a")
+    git(repo_a, "config", "user.email", "a@test")
     pool_a = repo_a / subdir if subdir else repo_a
     init_v3_pool(pool_a, Pool.SYNCED)
     (repo_a / "README.txt").write_text("root file\n", encoding="utf-8")
-    _git(repo_a, "add", "-A")
-    _git(repo_a, "commit", "-q", "-m", "init")
-    branch = _git(repo_a, "rev-parse", "--abbrev-ref", "HEAD")
-    _git(repo_a, "push", "-q", "-u", "origin", branch)
+    git(repo_a, "add", "-A")
+    git(repo_a, "commit", "-q", "-m", "init")
+    branch = git(repo_a, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo_a, "push", "-q", "-u", "origin", branch)
 
     repo_b = tmp_path / "repo_b"
     subprocess.run(["git", "clone", "-q", str(bare), str(repo_b)], check=True)
-    _git(repo_b, "config", "user.name", "host-b")
-    _git(repo_b, "config", "user.email", "b@test")
+    git(repo_b, "config", "user.name", "host-b")
+    git(repo_b, "config", "user.email", "b@test")
     pool_b = repo_b / subdir if subdir else repo_b
     return bare, repo_a, pool_a, repo_b, pool_b
 
@@ -115,7 +109,7 @@ def test_269_divergent_redirects_merge_preserves_remote_prefix(tmp_path: Path) -
             auto_commit=True,
         )
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
     assert sync_synced_pool(pool_b, state_dir=state_b).status == "fast_forwarded"
 
     # Host A appends rem_old and pushes; Host B independently appends loc_old
@@ -140,7 +134,7 @@ def test_269_divergent_redirects_merge_preserves_remote_prefix(tmp_path: Path) -
             auto_commit=True,
         )
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
 
     publish(
         PublishRequest(
@@ -203,7 +197,7 @@ def test_275_remote_history_redirect_then_delete_target_accepted(
         sources=("repo:tgt.md#L1#sha:bbbbbbbbbbbb",),
         body="Target body.",
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
     assert sync_synced_pool(pool_b, state_dir=state_b).status == "fast_forwarded"
 
     # Commit 1: redirect old_id -> target_id while target_id is live
@@ -234,7 +228,7 @@ def test_275_remote_history_redirect_then_delete_target_accepted(
             auto_commit=True,
         )
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
 
     res_b = sync_synced_pool(pool_b, state_dir=state_b)
     assert res_b.status == "fast_forwarded"
@@ -303,7 +297,7 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
 ) -> None:
     # Nested pool inside a larger repo is never committed or pushed (B2.4 / I09)
     _, _, _, nested_repo, nested_pool = _setup_hosts(tmp_path / "nested", subdir="mem")
-    nested_init = _git(nested_repo, "rev-parse", "HEAD")
+    nested_init = git(nested_repo, "rev-parse", "HEAD")
     res_nested = commit_v3_snapshot(
         nested_pool, Pool.SYNCED, state_dir=tmp_path / "sn", auto_push=True
     )
@@ -312,15 +306,15 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
         sync_synced_pool(nested_pool, state_dir=tmp_path / "sn", auto_push=True).status
         == "no_repo"
     )
-    assert _git(nested_repo, "rev-parse", "HEAD") == nested_init
+    assert git(nested_repo, "rev-parse", "HEAD") == nested_init
 
     bare, _, _, repo_b, pool_b = _setup_hosts(tmp_path)
     state_b = tmp_path / "sb"
-    init_sha = _git(bare, "rev-parse", "HEAD")
-    branch = _git(repo_b, "rev-parse", "--abbrev-ref", "HEAD")
+    init_sha = git(bare, "rev-parse", "HEAD")
+    branch = git(repo_b, "rev-parse", "--abbrev-ref", "HEAD")
 
     # Central workflow branch tracking a differently named upstream skips auto-push
-    _git(repo_b, "checkout", "-q", "-b", "topic-local", f"origin/{branch}")
+    git(repo_b, "checkout", "-q", "-b", "topic-local", f"origin/{branch}")
     append_item(
         pool_b,
         Pool.SYNCED,
@@ -334,29 +328,29 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
     res_mis = commit_v3_snapshot(pool_b, Pool.SYNCED, state_dir=state_b, auto_push=True)
     assert res_mis.pushed is False
     assert any("mismatched upstream" in w for w in res_mis.warnings)
-    assert _git(bare, "rev-parse", "HEAD") == init_sha
+    assert git(bare, "rev-parse", "HEAD") == init_sha
 
     # C2.2: Triangular pushRemote / pushDefault is not guessed; mismatched upstream stays blocked
     fork = tmp_path / "fork.git"
     subprocess.run(["git", "init", "--bare", "-q", str(fork)], check=True)
-    _git(repo_b, "remote", "add", "fork", str(fork))
-    _git(repo_b, "push", "-q", "fork", f"{init_sha}:refs/heads/topic-local")
-    _git(repo_b, "config", "branch.topic-local.pushRemote", "fork")
+    git(repo_b, "remote", "add", "fork", str(fork))
+    git(repo_b, "push", "-q", "fork", f"{init_sha}:refs/heads/topic-local")
+    git(repo_b, "config", "branch.topic-local.pushRemote", "fork")
     res_tri = commit_v3_snapshot(pool_b, Pool.SYNCED, state_dir=state_b, auto_push=True)
     assert res_tri.pushed is False
-    assert _git(bare, "rev-parse", "HEAD") == init_sha
+    assert git(bare, "rev-parse", "HEAD") == init_sha
 
     # No configured push remote + push.default=matching never pushes other branches
-    _git(repo_b, "checkout", "-q", "-b", "untracked-local", init_sha)
-    _git(repo_b, "config", "push.default", "matching")
+    git(repo_b, "checkout", "-q", "-b", "untracked-local", init_sha)
+    git(repo_b, "config", "push.default", "matching")
     res_untr = commit_v3_snapshot(
         pool_b, Pool.SYNCED, state_dir=tmp_path / "sb2", auto_push=True
     )
     assert res_untr.pushed is False
-    assert _git(bare, "rev-parse", "HEAD") == init_sha
+    assert git(bare, "rev-parse", "HEAD") == init_sha
 
     # Timed-out git fetch returns fetch_failed instead of raising TimeoutExpired
-    _git(repo_b, "checkout", "-q", branch)
+    git(repo_b, "checkout", "-q", branch)
     real_run_git = __import__(
         "agentkit.memory._git_commit", fromlist=["_run_git"]
     )._run_git
@@ -383,7 +377,7 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
 ) -> None:
     _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
     state_a, state_b = tmp_path / "state_a", tmp_path / "state_b"
-    _git(repo_b, "remote", "rename", "origin", "team/pool")
+    git(repo_b, "remote", "rename", "origin", "team/pool")
     if ignored:  # The pool also keeps a new card that git ignores.
         (repo_b / ".git" / "info" / "exclude").write_text("v3/items/*\n", "utf-8")
     shared_id, _ = append_item(
@@ -403,8 +397,8 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     for repo, body in ((repo_a, "Remote body."), (repo_b, "Local body.")):
         text = (repo / shared).read_text("utf-8")
         (repo / shared).write_text(text.replace("Base body.", body), "utf-8")
-        _git(repo, "commit", "-qam", "edit")
-    _git(repo_a, "push", "-q")
+        git(repo, "commit", "-qam", "edit")
+    git(repo_a, "push", "-q")
 
     run_git = _sync_git._git
 
@@ -427,8 +421,8 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     bodies = {p.read_text("utf-8") for p in (repo_b / "v3" / "items").glob("*.md")}
     assert len(bodies) == 2 and "Remote body." in (repo_b / shared).read_text("utf-8")
     assert any("Local body." in body for body in bodies)
-    assert not _git(repo_b, "status", "--porcelain")
-    assert len(_git(repo_b, "ls-files", "v3/items").splitlines()) == 2
+    assert not git(repo_b, "status", "--porcelain")
+    assert len(git(repo_b, "ls-files", "v3/items").splitlines()) == 2
     assert len(json.loads((repo_b / "v3" / "conflicts.json").read_text("utf-8"))) == 1
 
 
@@ -437,14 +431,14 @@ def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) 
     states = {repo_a: tmp_path / "state_a", repo_b: tmp_path / "state_b"}
     lines = [f"line {n}\n" for n in range(9)]
     (repo_a / "v3" / "notes.txt").write_text("".join(lines), "utf-8")
-    _git(repo_a, "add", "v3/notes.txt")
-    _git(repo_a, "commit", "-qm", "notes")
-    _git(repo_a, "push", "-q")
-    _git(repo_b, "pull", "-q")
+    git(repo_a, "add", "v3/notes.txt")
+    git(repo_a, "commit", "-qm", "notes")
+    git(repo_a, "push", "-q")
+    git(repo_b, "pull", "-q")
     for repo, line in ((repo_a, 0), (repo_b, 8)):
         edited = lines[:line] + [f"{repo.name}\n"] + lines[line + 1 :]
         (repo / "v3" / "notes.txt").write_text("".join(edited), "utf-8")
-        _git(repo, "commit", "-qam", "edit")
+        git(repo, "commit", "-qam", "edit")
     ids = [
         append_item(
             repo,
@@ -465,15 +459,15 @@ def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) 
     res = sync_synced_pool(repo_b, state_dir=states[repo_b])
     assert res.status == "merged", res.error_message
     kept = {"v3/notes.txt", *(f"v3/items/{item_id}.md" for item_id in ids)}
-    assert kept <= set(_git(repo_b, "ls-files").splitlines())
+    assert kept <= set(git(repo_b, "ls-files").splitlines())
     assert all((repo_b / rel).is_file() for rel in kept)
     notes = (repo_b / "v3" / "notes.txt").read_text("utf-8")
     assert "repo_a\n" in notes and "repo_b\n" in notes
 
     for repo in (repo_a, repo_b):  # A name that only starts like a pool file.
         (repo / "v3" / "store.toml.bak").write_text(repo.name, "utf-8")
-        _git(repo, "add", "v3/store.toml.bak")
-        _git(repo, "commit", "-qm", "backup")
-    _git(repo_a, "push", "-q")
+        git(repo, "add", "v3/store.toml.bak")
+        git(repo, "commit", "-qm", "backup")
+    git(repo_a, "push", "-q")
     res = sync_synced_pool(repo_b, state_dir=states[repo_b])
     assert "outside the pool files: v3/store.toml.bak" in res.error_message

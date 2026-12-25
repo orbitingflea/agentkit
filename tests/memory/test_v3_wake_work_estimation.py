@@ -15,18 +15,12 @@ from agentkit.agent import (
     estimate_event_work_tokens,
 )
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
     HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
-    WriteLintConfig,
     drain_all,
     handle_agentkit_hook_payload,
     init_v3_pool,
@@ -40,6 +34,7 @@ from agentkit.memory._bookmarks import (
 )
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._transcript_window import estimate_tokens
+from tests.memory._support import host_config
 
 
 def _cfg(
@@ -49,21 +44,14 @@ def _cfg(
     delta_tokens_threshold: int = 200,
     idle_fallback_seconds: float = 600.0,
 ) -> HostConfig:
-    prof = SeatProfile(name="ext-prof", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=prof,
-            delta_tokens_threshold=delta_tokens_threshold,
-            idle_fallback_seconds=idle_fallback_seconds,
-            max_concurrency=0,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={
+            "delta_tokens_threshold": delta_tokens_threshold,
+            "idle_fallback_seconds": idle_fallback_seconds,
+            "max_concurrency": 0,
+        },
     )
 
 

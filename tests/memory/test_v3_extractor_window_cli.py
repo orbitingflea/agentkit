@@ -12,19 +12,13 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     Pool,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     extract_session,
     init_v3_pool,
 )
+from tests.memory._support import host_config
 from tests.memory.conftest import FakeCli
 
 _CODEX_TID_1 = "019a0000-0000-7000-8000-000000000101"
@@ -140,20 +134,12 @@ def test_real_agentkit_session_resumes_in_window_and_resets_next_window(
         ),
     )
 
-    cfg = HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=SeatProfile(name="ext", runner=runner, model="m-ext", effort="low"),
-            chunk_step_tokens=600,
-            chunk_overlap_tokens=300,
-            idle_fallback_seconds=0.0,
-        ),
+    cfg = host_config(
+        state,
+        synced=synced,
+        seat=SeatProfile(name="ext", runner=runner, model="m-ext", effort="low"),
+        extractor={"chunk_step_tokens": 600, "chunk_overlap_tokens": 300},
         write_lint=WriteLintConfig(enabled=False, model_enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
     )
     out = extract_session(
         synced,

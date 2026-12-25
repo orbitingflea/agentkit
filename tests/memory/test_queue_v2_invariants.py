@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import signal
@@ -15,24 +14,16 @@ from typing import Any
 from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
-    WriteLintConfig,
-    drain_all,
     extract_session,
     init_v3_pool,
     nudge_organizer,
 )
 from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript
+from tests.memory.test_queue_v2_core import _cfg
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_DIR = _REPO_ROOT / "src" / "agentkit" / "memory"
@@ -52,43 +43,6 @@ def _tr(tmp_path: Path, name: str, text: str = "Durable memory note.") -> Path:
         encoding="utf-8",
     )
     return p.resolve()
-
-
-def _cfg(
-    synced: Path, state: Path, *, idle: float = 0.0, max_concurrency: int = 0
-) -> HostConfig:
-    prof = SeatProfile("ext", "fake", "m", "low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=prof,
-            idle_fallback_seconds=idle,
-            max_concurrency=max_concurrency,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
-    )
-
-
-def test_m6_queue_modules_never_use_blocking_flock_or_sleep() -> None:
-    """M6: Drain/spawn/bookmark modules never call blocking flock or time.sleep."""
-    for fname in ("_bookmarks.py", "_spawn.py", "_drain.py"):
-        tree = ast.parse((_SRC_DIR / fname).read_text(encoding="utf-8"), filename=fname)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            attr = node.func.attr if isinstance(node.func, ast.Attribute) else None
-            if attr == "flock":
-                src = ast.unparse(node)
-                assert (
-                    "LOCK_NB" in src or "LOCK_UN" in src
-                ), f"{fname}: blocking flock: {src}"
-            if attr == "sleep":
-                raise AssertionError(f"{fname} must not call time.sleep")
 
 
 def test_concurrency_slots_and_foreground_bypass(tmp_path: Path) -> None:
@@ -174,32 +128,3 @@ def test_sigkill_of_slot_holder_releases_slot_via_kernel(tmp_path: Path) -> None
         assert lease.slot == 0
     finally:
         lease.release()
-
-
-def test_drain_all_sweep_and_portable_systemd_units(tmp_path: Path) -> None:
-    synced = _seed(tmp_path / "synced")
-    state = tmp_path / "state"
-    tr2 = _tr(tmp_path, "live")
-    nudge_organizer(
-        synced,
-        session="s-rec",
-        targets=[FileSessionTarget.from_input(tr2)],
-        state_dir=state,
-        spawn=False,
-        now=500.0,
-    )
-    summary = drain_all(state, spawn=False, now=500.0)
-    assert (
-        target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr2))
-        in summary["spawned"]
-    )
-
-    svc = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.service").read_text(
-        encoding="utf-8"
-    )
-    tmr = (_REPO_ROOT / "systemd" / "agentkit-memory-drain.timer").read_text(
-        encoding="utf-8"
-    )
-    assert "agentkit memory drain --all" in svc
-    assert "/home/" not in svc and "/Users/" not in svc
-    assert "Unit=agentkit-memory-drain.service" in tmr

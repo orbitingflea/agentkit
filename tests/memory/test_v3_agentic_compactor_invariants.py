@@ -5,24 +5,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     GateError,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     format_item,
@@ -32,6 +24,7 @@ from agentkit.memory import (
     run_compactor,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
+from tests.memory._support import host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -42,24 +35,15 @@ def _make_cfg(
     synced: Path,
     repo_root: Path | None = None,
 ) -> HostConfig:
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(repo_root=repo_root),
-        ),
-        extractor=ExtractorConfig(profile=seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            buffer_high=1,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        sources=SourcesConfig(repo_root=repo_root),
+        compactor={
+            "buffer_high": 1,
+            "patrol_interval_hours": 4.0,
+            "min_gap_minutes": 0.0,
+        },
     )
 
 

@@ -13,19 +13,11 @@ from agentkit import agent
 from agentkit.agent import FileSessionTarget, LaunchConfig
 from agentkit.memory import (
     ORGANIZER_ENV_VAR,
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
     StoreLayout,
-    WriteLintConfig,
-    encode_base32,
     extract_session,
     format_channel,
     format_item,
@@ -43,13 +35,10 @@ from agentkit.memory._selector_format import (
     format_turn_context,
     paginate_root_requests,
 )
+from tests.memory._support import host_config, synced_id
 
 SRC = "session:sess-pc@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-20T12:00:00Z"
-
-
-def _sid(n: int) -> str:
-    return f"s-03k9ma1{encode_base32(n, 4)}"
 
 
 def _write_item(
@@ -79,7 +68,7 @@ def test_selector_root_places_l0_buffer_in_system_prompt_before_turn_context(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s_buf, s_ch = _sid(1), _sid(2)
+    s_buf, s_ch = synced_id(1), synced_id(2)
     _write_item(synced, s_buf, keywords="buffer, l0", summary="Buffered fact")
     _write_item(synced, s_ch, keywords="backend", summary="Backend fact")
     _write_channel(synced, "backend", "Backend services", [s_ch])
@@ -126,9 +115,9 @@ def test_selector_root_buffer_only_and_multi_page_stay_in_system_prompt_and_budg
 ):
     buf_items = [
         (
-            _sid(i),
+            synced_id(i),
             format_catalog_line(
-                _sid(i),
+                synced_id(i),
                 "2026-12-20",
                 f"topic-{i}, " + "k" * 40,
                 f"Buffered item {i} " + "v" * 50,
@@ -186,18 +175,10 @@ def test_extractor_builtin_runner_disables_prompt_caching_for_all_providers(
 
     monkeypatch.setattr(agent, "Session", FakeSession)
 
-    cfg = HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=SeatProfile("extractor", runner_kind, "m-ext", "medium"),
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    cfg = host_config(
+        state,
+        synced=synced,
+        seat=SeatProfile("extractor", runner_kind, "m-ext", "medium"),
     )
     out = extract_session(
         synced,
@@ -233,21 +214,11 @@ def test_extractor_custom_runner_receives_prompt_caching_false_and_compactor_kee
         ext_requests.append(req)
         return OrganizerResult(reply="[]")
 
-    cfg = HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=SeatProfile("ext", "custom", "m-ext", "low"),
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=SeatProfile("cmp", "claude", "claude-opus-5-5", "high"),
-        ),
-        custom_runners={},
+    cfg = host_config(
+        state,
+        synced=synced,
+        seat=SeatProfile("ext", "custom", "m-ext", "low"),
+        compactor={"profile": SeatProfile("cmp", "claude", "claude-opus-5-5", "high")},
     )
     out = extract_session(
         synced,

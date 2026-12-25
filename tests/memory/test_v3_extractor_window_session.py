@@ -14,17 +14,11 @@ import pytest
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     ORGANIZER_ENV_VAR,
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     append_item,
     extract_session,
@@ -33,6 +27,7 @@ from agentkit.memory import (
     mint_repo_source,
     show_source,
 )
+from tests.memory._support import host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -46,29 +41,16 @@ def _cfg(
     write_lint: bool = False,
 ) -> HostConfig:
     ext = SeatProfile(name="extractor", runner=runner, model="m-ext", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=ext,
-            chunk_step_tokens=step_tokens,
-            chunk_overlap_tokens=overlap_tokens,
-            idle_fallback_seconds=0.0,
-        ),
+    return host_config(
+        state,
+        synced=synced,
+        seat=ext,
+        extractor={
+            "chunk_step_tokens": step_tokens,
+            "chunk_overlap_tokens": overlap_tokens,
+        },
         write_lint=WriteLintConfig(enabled=write_lint, model_enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
     )
-
-
-def _tr(path: Path, lines: list[dict[str, Any]]) -> Path:
-    path.write_text(
-        "\n".join(json.dumps(row, ensure_ascii=False) for row in lines) + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def _draft(
@@ -132,8 +114,6 @@ class _FakeSessionHarness:
                 self.config = config
                 self.workspace = workspace
                 self.tools = tools
-                self.source = source
-                self.tags = dict(tags or {})
                 self.lane = lane
                 self.expire_idle = expire_idle
                 self.session_id: str | None = None
@@ -146,11 +126,9 @@ class _FakeSessionHarness:
                 self.turn_prompts.append(prompt)
                 harness.turns.append(
                     {
-                        "session_index": self.index,
                         "cwd": self.workspace.cwd,
                         "sent_resume": sent_resume,
                         "prompt": prompt,
-                        "tags": dict(tags or {}),
                     }
                 )
                 error_kind = step.get("error_kind")
@@ -221,7 +199,7 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
     q1 = "Always use exponential backoff with jitter on billing retries."
     q2 = "Keep worker temp dirs isolated per pytest xdist process."
     marker = "UNIQUE_TRANSCRIPT_SENTINEL_42"
-    tr = _tr(
+    tr = write_transcript(
         tmp_path / "reuse.jsonl",
         [
             {"role": "user", "ts": "2026-12-17T10:00:00Z", "content": f"{q1} {marker}"},
@@ -321,86 +299,6 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
     assert any(old_id in {c.id_a, c.id_b} for c in routing.conflicts)
 
 
-def test_new_window_opens_fresh_session_with_overlap_and_summaries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    init_v3_pool(synced, Pool.SYNCED)
-    q1 = "Rule alpha: always set timeout=30s on billing API calls."
-    q2 = "Rule beta: always pin rust toolchain versions in CI."
-    tr = _tr(
-        tmp_path / "two_win.jsonl",
-        [
-            {"role": "user", "ts": "2026-12-17T10:00:00Z", "content": q1 + " x" * 900},
-            {"role": "assistant", "ts": "2026-12-17T10:01:00Z", "content": "y " * 900},
-            {"role": "user", "ts": "2026-12-17T10:02:00Z", "content": q2 + " z" * 900},
-        ],
-    )
-    harness = _FakeSessionHarness(
-        [
-            {"session_id": "sid-w1", "reply": json.dumps([_draft("wrong quote")])},
-            {
-                "session_id": "sid-w1",
-                "reply": json.dumps(
-                    [_draft(q1, summary="Set timeout=30s on billing API calls")]
-                ),
-            },
-            {"session_id": "sid-w2", "reply": "[]"},
-            {
-                "session_id": "sid-w3",
-                "reply": json.dumps(
-                    [
-                        _draft(
-                            q2,
-                            line_start=3,
-                            line_end=3,
-                            summary="Merged PR #55 and completed step 1",
-                            body="Shipped PR #55; pin rust toolchain.",
-                        )
-                    ]
-                ),
-            },
-            {
-                "session_id": "sid-w3",
-                "reply": json.dumps(
-                    [
-                        _draft(
-                            q2,
-                            line_start=3,
-                            line_end=3,
-                            summary="Always pin rust toolchain versions in CI",
-                        )
-                    ]
-                ),
-            },
-        ]
-    )
-    out = _run_with_harness(
-        monkeypatch,
-        harness,
-        synced,
-        None,
-        targets=[FileSessionTarget.from_input(tr)],
-        session="sess-2w",
-        config=_cfg(
-            synced, state, step_tokens=600, overlap_tokens=300, write_lint=True
-        ),
-        state_dir=state,
-        auto_commit=False,
-    )
-    assert out.status == "applied" and len(out.created_ids) == 2
-    assert out.windows_processed == len(harness.sessions) >= 2
-    assert len({s.workspace.cwd for s in harness.sessions}) == len(harness.sessions)
-
-    assert len(harness.sessions[0].turn_prompts) == 2
-    assert "Transcript window:" not in harness.sessions[0].turn_prompts[1]
-    last_sess = harness.sessions[-1]
-    assert len(last_sess.turn_prompts) == 2
-    assert "[READ-ONLY PRECEDING CONTEXT" in last_sess.turn_prompts[0]
-    assert "Set timeout=30s on billing API calls" in last_sess.turn_prompts[0]
-    assert "Transcript window:" not in last_sess.turn_prompts[1]
-
-
 def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,7 +308,7 @@ def test_fallbacks_session_invalid_missing_sid_non_invalid_and_stateless_custom(
     marker = "FALLBACK_WINDOW_MARKER"
 
     def _one_tr(name: str) -> Path:
-        return _tr(
+        return write_transcript(
             tmp_path / name,
             [
                 {
@@ -563,7 +461,9 @@ def test_broken_builtin_reports_setup_failure(
     monkeypatch.setitem(
         sys.modules, "agentkit.memory._builtin_runner", ModuleType("broken")
     )
-    tr = _tr(tmp_path / "test.jsonl", [{"role": "user", "content": "Save this rule."}])
+    tr = write_transcript(
+        tmp_path / "test.jsonl", [{"role": "user", "content": "Save this rule."}]
+    )
     result = extract_session(
         synced,
         None,

@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     init_v3_pool,
     lint_store,
@@ -29,14 +20,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-
-
-def _init_git_repo(repo: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "user.email", "t@test"], check=True
-    )
+from tests.memory._support import SMALL_DRAWERS, host_config, init_git_repo
 
 
 def _make_config(
@@ -46,32 +30,12 @@ def _make_config(
     local: Path | None,
     transcript_roots: tuple[Path, ...] = (),
 ) -> HostConfig:
-    seat = SeatProfile(
-        name="compactor", runner="fake", model="test-model", effort="high"
-    )
-    ext_seat = SeatProfile(
-        name="extractor", runner="fake", model="ext-model", effort="low"
-    )
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(transcript_roots=transcript_roots),
-        ),
-        extractor=ExtractorConfig(profile=ext_seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=2,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=10.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        sources=SourcesConfig(transcript_roots=transcript_roots),
+        compactor={**SMALL_DRAWERS, "buffer_high": 2, "min_gap_minutes": 10.0},
     )
 
 
@@ -85,7 +49,7 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
     tmp_path: Path,
 ) -> None:
     synced = tmp_path / "synced"
-    _init_git_repo(synced)
+    init_git_repo(synced)
     init_v3_pool(synced, Pool.SYNCED)
     tr_dir = tmp_path / "transcripts"
     p1 = _write_transcript(

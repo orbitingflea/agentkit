@@ -22,6 +22,7 @@ from agentkit.memory import (
 from agentkit.memory._delivery import plan_delivery
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
+from tests.memory._support import BatchResult, write_paths_config
 
 S1 = "s-03k9ma10001"
 S999 = "s-03k9ma1zzzz"
@@ -47,15 +48,10 @@ class _Ctx(NamedTuple):
     final_round: bool = True
 
 
-class _BatchResult(NamedTuple):
-    key: str
-    record: Any
-
-
 def _handle_root(ctx: _Ctx, record: Any) -> Any:
     """Build Wave 0, answer its only `root` request with `record`, and handle the reply."""
     assert [r.key for r in requests(ctx)] == ["root"]
-    return handle(ctx, (_BatchResult("root", record),))
+    return handle(ctx, (BatchResult("root", record),))
 
 
 def _write_item(
@@ -77,18 +73,6 @@ def _write_item(
         encoding="utf-8",
     )
     return path
-
-
-def _make_host_config(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    synced = tmp_path / "synced"
-    local = tmp_path / "local"
-    state_dir = tmp_path / "state"
-    cfg = tmp_path / "host.toml"
-    cfg.write_text(
-        f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\nstate_dir = "{state_dir}"\n',
-        encoding="utf-8",
-    )
-    return cfg, synced, local, state_dir
 
 
 def _ok_record(
@@ -155,7 +139,7 @@ def test_plugin_needs_its_own_stateless_helper(
 
 
 def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
-    cfg, synced, local, state_dir = _make_host_config(tmp_path)
+    cfg, synced, local, state_dir = write_paths_config(tmp_path)
     _write_item(synced, S1, keywords="alpha", summary="Alpha rule")
     _write_item(local, L1, keywords="beta", summary="Beta fact")
     transcript = tmp_path / "sess.jsonl"
@@ -203,7 +187,7 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
 def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state_dir = _make_host_config(tmp_path)
+    cfg, synced, _, state_dir = write_paths_config(tmp_path)
     _write_item(synced, S1)
     ctx = _Ctx(
         events=(
@@ -241,7 +225,7 @@ def _resumed_posts(ctx: _Ctx) -> Any:
 
 def _large_batch(tmp_path: Path, count: int) -> tuple[_Ctx, Any, list[str], Path]:
     """Return a context, a reply that picks `count` items, their IDs, and the state folder."""
-    cfg, synced, _, state_dir = _make_host_config(tmp_path)
+    cfg, synced, _, state_dir = write_paths_config(tmp_path)
     ids = [f"s-03k9ma1{encode_base32(idx, 4)}" for idx in range(1, count + 1)]
     for item_id in ids:
         _write_item(
@@ -339,7 +323,7 @@ def test_unsent_posts_go_out_before_the_posts_of_a_changed_batch(
 
 def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 900)
-    posts = handle(ctx, [_BatchResult(r.key, reply) for r in requests(ctx)])
+    posts = handle(ctx, [BatchResult(r.key, reply) for r in requests(ctx)])
     assert len(posts) > 32
     for post in posts:
         post.on_delivered()
@@ -434,6 +418,6 @@ def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:
     ctx, reply, _, state_dir = _large_batch(tmp_path, 1)
     assert [r.key for r in requests(ctx)] == ["root"]
     (state_dir / "sessions").write_text("not a folder", encoding="utf-8")
-    retry = handle(ctx, (_BatchResult("root", reply),))
+    retry = handle(ctx, (BatchResult("root", reply),))
     assert retry.agentkit_helper_control == "retry_batch"
     assert "cannot save the delivery plan" in retry.reason

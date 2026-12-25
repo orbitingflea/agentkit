@@ -11,16 +11,10 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
     ValidationError,
     WriteLintConfig,
@@ -37,6 +31,7 @@ from agentkit.memory import (
 from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
 )
+from tests.memory._support import host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -45,18 +40,11 @@ def _make_cfg(
     local: Path | None,
     state: Path,
 ) -> HostConfig:
-    ext_prof = SeatProfile(name="extractor", runner="fake", model="m-ext", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=state,
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=ext_prof, idle_fallback_seconds=0.0),
+    return host_config(
+        state,
+        synced=synced,
+        local=local,
         write_lint=WriteLintConfig(enabled=False, model_enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
     )
 
 
@@ -83,14 +71,6 @@ def _append_seed(
         auto_commit=False,
     )
     return item_id
-
-
-def _write_transcript(path: Path, lines: list[dict[str, Any]]) -> Path:
-    path.write_text(
-        "\n".join(json.dumps(row, ensure_ascii=False) for row in lines) + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
@@ -131,7 +111,7 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     assert "Keep local cache floor at 8 GiB" in lines_only[0]
 
     quote = "Raise local cache floor from 8 GiB to 12 GiB after today's spill."
-    tr = _write_transcript(
+    tr = write_transcript(
         tmp_path / "read_revise.jsonl",
         [{"role": "user", "ts": "2026-12-17T05:00:00Z", "content": quote}],
     )
@@ -327,7 +307,7 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         texts.insert(0, ["An older chat."])
     errors = []
     for lines in texts:
-        _write_transcript(transcript, [{"role": "user", "content": t} for t in lines])
+        write_transcript(transcript, [{"role": "user", "content": t} for t in lines])
         run = extract_session(
             synced,
             None,
@@ -353,7 +333,7 @@ def test_card_is_recorded_when_its_bookmark_cannot_be_saved(
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     transcript = tmp_path / "chat.jsonl"
-    _write_transcript(transcript, [{"role": "user", "content": "Use port 8080."}])
+    write_transcript(transcript, [{"role": "user", "content": "Use port 8080."}])
     draft = {
         "pool": "synced",
         "keywords": "ops, rule",
