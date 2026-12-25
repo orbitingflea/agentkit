@@ -7,6 +7,7 @@ okf_version: "0.2"
 ## Agent runtime and helpers
 
 * [Agent runtime](agent.md) - Set up hooks, sync skills and instructions, and run headless agent calls from Python or the command line.
+* [Mistake guards and security boundaries](guardrails.md) - Which protections are best effort against honest mistakes, which ones hold against a deliberate attempt, and what counts as a defect in each.
 * [Background helpers](helper.md) - Configure helpers that react to session events, and write a plugin for them.
 
 ## Chat

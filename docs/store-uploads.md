@@ -7,6 +7,12 @@ sources:
   - id: delta
     resource: "../src/agentkit/_store_access/_delta.py"
     title: "Delta uploads"
+  - id: librsync-news
+    resource: "https://github.com/librsync/librsync/blob/master/NEWS.md"
+    title: "librsync release notes, 2.2.0"
+  - id: librsync-runs
+    resource: "Local runs on 2026-12-25 with librsync 2.1.0, 2.2.1 and 2.3.4"
+    title: "Local runs with librsync 2.1.0, 2.2.1 and 2.3.4"
   - id: client
     resource: "../src/agentkit/_store_access/_client.py"
     title: "Store client"
@@ -15,7 +21,7 @@ sources:
     title: "Store HTTP server"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:44:40+00:00
+  at: 2026-12-25T15:43:40+00:00
 status: stable
 ---
 
@@ -27,11 +33,13 @@ An upload that replaces content sends only the parts that changed. An upload of 
 
 This needs [`rdiff`](https://librsync.github.io/page_rdiff.html) on `PATH`, on the client and on the server. Debian and Ubuntu have it in the package `rdiff`.
 
+If the server has `rdiff` 2.2.0 or later, the client needs 2.2.0 or later too. Version 2.2.0 changed the default signature format,[^librsync-news] and an older client cannot read it. A newer client works with an older server.[^librsync-runs]
+
 1. The client asks for the signature of the old version, a list of checksums of its blocks, with `GET /v1/artifacts/<id>/signature` or `GET /v1/aliases/signature`. The second one takes the same query parameters as `PUT /v1/aliases`.
 2. The client compares the new version with the signature. It sends the changes with the same `PUT` request as for the whole content, and with the headers `Content-Encoding: rdiff, gzip` and `Content-SHA256`, the SHA-256 of the whole new version in hexadecimal.
 3. The server builds the new version from its old version and the changes. It replaces the old version only if the SHA-256 is right, and stores the whole new version.[^delta]
 
-The client sends the whole content instead if `rdiff` is missing on one side, or if the server is too old to know these requests or gives no signature. It also does so if the server answers 422 to the changes, because they do not give the declared content or the old version is gone, or 413, because changes can be a little larger than the content itself. The server does not get an old version back from [cold storage](store-cold-archive.md) for an upload.[^client]
+The client sends the whole content instead if `rdiff` is missing on one side, if the client's `rdiff` cannot read the signature, or if the server is too old to know these requests or gives no signature. It also does so if the server answers 422 to the changes, because they do not give the declared content or the old version is gone, or 413, because changes can be a little larger than the content itself. The server does not get an old version back from [cold storage](store-cold-archive.md) for an upload.[^client]
 
 ## Whole content
 
@@ -42,5 +50,7 @@ The client sends the whole content instead if `rdiff` is missing on one side, or
 The server returns 413 for content over the limit, 400 for damaged gzip data and 415 for any other encoding.[^server]
 
 [^delta]: Delta uploads
+[^librsync-news]: librsync release notes, 2.2.0
+[^librsync-runs]: Local runs with librsync 2.1.0, 2.2.1 and 2.3.4
 [^client]: Store client
 [^server]: Store HTTP server

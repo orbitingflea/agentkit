@@ -21,7 +21,7 @@ sources:
     title: "Sandbox and secret masking"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:17+00:00
+  at: 2026-12-25T15:43:40+00:00
 status: stable
 ---
 
@@ -111,7 +111,7 @@ Each `[harnesses.<runner>]` table accepts three optional lists of strings:
 
 - `auth_files` lists login files to copy into the throwaway `$HOME` at the same path relative to the home directory. A file outside the host home directory is copied to the top of the throwaway `$HOME` under its file name. Each path is absolute or starts with `~/`. Changes made inside the sandbox are discarded. `agentkit review` reads each host file once before the runner starts and masks values of at least 20 characters in outputs and logs: string values from JSON files and whitespace-separated words from other files, without a `KEY=` prefix or quotes.[^sandbox] Shorter values and values written or refreshed inside the sandbox are not masked.
 - `pass_env` lists host environment variable names to copy into the sandbox.
-- `secret_env` copies host environment variables like `pass_env` and adds best-effort masking in outputs and logs. Masking replaces literal values of at least 8 characters and their JSON-escaped form. Use `secret_env` instead of `auth_files` when a runner uses an API key.
+- `secret_env` copies host environment variables like `pass_env` and adds best-effort masking in outputs and logs, which is a [mistake guard, not a security boundary](guardrails.md). Masking replaces literal values of at least 8 characters and their JSON-escaped form. Use `secret_env` instead of `auth_files` when a runner uses an API key.
 
 Each `[profiles.<name>]` table defines a seat with `runner`, `model`, and an optional `effort` that defaults to `"high"`. Set `runner` to `claude`, `codex`, `agy`, or a custom runner. In `[panel]`, `finders`, `voters`, and `classifiers` (and `[privacy_check]` `classifiers` and `recheck_classifiers`) take lists of seat slots, where each slot is either a profile name or a non-empty ordered fallback list of distinct profile names (for example `[["codex", "claude"]]`) tried in order until one succeeds. Use `deduper` for one deduplicator seat or `dedupers` for an ordered fallback list, and `classifier` or `classifiers` for `classify` and `privacy-check`. Deduplication runs only when more than one finder slot succeeds and more than one finding is reported. Optional positive integers `min_finders`, `min_voters`, and `min_classifiers` set the minimum successful seat slots needed for `status = "ok"` (each defaults to all configured slots in that stage and cannot exceed that count). Failed seat attempts still appear in `step_failures` even when a fallback succeeds or the quorum is met.
 
