@@ -28,7 +28,6 @@ from agentkit.helper._fs import (
     atomic_write_json,
     clamp_deadline_ts,
     clamp_past_ts,
-    home,
     is_int,
     is_num,
     open_regular,
@@ -174,11 +173,7 @@ class Root:
 
     @property
     def state_root(self) -> Path:
-        return (
-            self.path.parents[1]
-            if len(self.path.parents) >= 2
-            else home("XDG_STATE_HOME", ".local/state")
-        )
+        return self.path.parents[1]
 
     @property
     def queue(self) -> Path:
@@ -260,24 +255,12 @@ class Root:
                 mark["size_session"] = raw_mark["size_session"]
             if is_int(raw_mark.get("line")) and raw_mark["line"] >= 0:
                 mark["line"] = raw_mark["line"]
-        raw_delivered = raw.get("delivered")
-        delivered = (
-            [k for k in raw_delivered if isinstance(k, str)]
-            if isinstance(raw_delivered, list)
-            else []
-        )
-        raw_delivered_for = raw.get("delivered_for")
-        delivered_for = (
-            [k for k in raw_delivered_for if isinstance(k, str)]
-            if isinstance(raw_delivered_for, list)
-            else []
-        )
         state: State = {
             "talk": talk,
             "mark": mark,
             "posted": _str_ts_map(raw.get("posted"), now),
-            "delivered": delivered,
-            "delivered_for": delivered_for,
+            "delivered": _str_list(raw.get("delivered")),
+            "delivered_for": _str_list(raw.get("delivered_for")),
             "crashes": _str_int_map(raw.get("crashes")),
             "first_fail": _str_ts_map(raw.get("first_fail"), now),
             "retry_at": clamp_deadline_ts(raw.get("retry_at"), now, RETRY_S),
@@ -300,21 +283,6 @@ class Root:
             state["partial_turn"] = p_turn
         return state
 
-    def enqueue(self, ev: HookEvent) -> Path:
-        for attempt in range(2):
-            self.queue.mkdir(parents=True, exist_ok=True)
-            dest = (
-                self.queue
-                / f"{time.time_ns()}.{os.getpid()}.{os.urandom(4).hex()}.json"
-            )
-            try:
-                atomic_write_json(dest, ev)
-                return dest
-            except FileNotFoundError:
-                if attempt == 1:
-                    raise
-        raise RuntimeError("enqueue retry exhausted")
-
     def queued(self) -> list[Path]:
         if not self.queue.is_dir():
             return []
@@ -335,6 +303,16 @@ class Root:
             try:
                 path.rename(path.with_suffix(".dead"))
             except FileNotFoundError:
+                return
+            except OSError as exc:
+                logger.warning(
+                    "dead-letter %s rename failed (%s): %s; unlinking",
+                    path,
+                    reason,
+                    exc,
+                )
+                path.unlink(missing_ok=True)
+                quarantined = True
                 return
             logger.warning("dead-letter %s: reason=%s", path, reason)
             quarantined = True
@@ -481,5 +459,4 @@ class Root:
                 _archive_file(self.worker_log, archive_dir)
                 self.lock_path.unlink(missing_ok=True)
                 os.rmdir(self.path)
-                if self.path.parent != self.state_root:
-                    os.rmdir(self.path.parent)
+                os.rmdir(self.path.parent)
