@@ -74,12 +74,7 @@ def _clean_explicit_path(value: Path | str, label: str) -> Path:
 
 
 def _clean_env_path(key: str) -> Path | None:
-    raw = os.environ.get(key)
-    if raw is None:
-        return None
-    if "\0" in raw:
-        raise ConfigError(f"{key} must not contain NUL")
-    trimmed = raw.strip()
+    trimmed = os.environ.get(key, "").strip()
     return _expand_path(trimmed, key) if trimmed else None
 
 
