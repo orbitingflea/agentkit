@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -99,59 +101,6 @@ def _read_disk_files(pool_root: Path) -> dict[str, bytes]:
     return files
 
 
-def _parse_cat_file_batch(
-    data: bytes,
-    oid_entries: list[tuple[str, str]],
-    stderr: bytes,
-) -> dict[str, bytes]:
-    blobs: dict[str, bytes] = {}
-    pos = 0
-    total = len(data)
-    stderr_detail = stderr.decode("utf-8", errors="replace").strip()
-    for oid, rel in oid_entries:
-        nl = data.find(b"\n", pos)
-        if nl == -1:
-            detail = stderr_detail or "truncated batch output"
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({oid}): {detail}"
-            )
-        header = data[pos:nl].decode("utf-8", errors="replace")
-        parts = header.split()
-        if len(parts) != 3 or parts[0] != oid or parts[1] != "blob":
-            detail = (
-                f"{header}; {stderr_detail}"
-                if stderr_detail
-                else (header or "empty header")
-            )
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({oid}): {detail}"
-            )
-        try:
-            size = int(parts[2])
-        except ValueError as exc:
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({oid}): invalid size {parts[2]!r}"
-            ) from exc
-        if size < 0:
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({oid}): negative size {size}"
-            )
-        start = nl + 1
-        end = start + size
-        if end >= total or data[end : end + 1] != b"\n":
-            detail = stderr_detail or "truncated blob content"
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({oid}): {detail}"
-            )
-        blobs[oid] = data[start:end]
-        pos = end + 1
-    if pos != total:
-        raise AgentKitMemoryError(
-            "git cat-file failed: unexpected trailing batch output"
-        )
-    return blobs
-
-
 def read_git_v3_snapshot(
     repo: str, rev: str, env: Mapping[str, str]
 ) -> dict[str, bytes]:
@@ -183,7 +132,15 @@ def read_git_v3_snapshot(
             "utf-8", errors="replace"
         ).strip() or f"exit {cat.returncode}"
         raise AgentKitMemoryError(f"git cat-file failed for {rev}: {detail}")
-    blobs = _parse_cat_file_batch(cat.stdout, oid_entries, cat.stderr)
+    blobs: dict[str, bytes] = {}
+    pos = 0
+    for oid, rel in oid_entries:
+        start = cat.stdout.find(b"\n", pos) + 1
+        header = cat.stdout[pos:start].decode("utf-8", errors="replace").split()
+        if len(header) != 3 or header[1] != "blob":
+            raise AgentKitMemoryError(f"git cat-file failed for {rel}: {header}")
+        pos = start + int(header[2]) + 1
+        blobs[oid] = cat.stdout[start : pos - 1]
     return {rel: blobs[oid] for rel, oid in rel_oids}
 
 
@@ -203,54 +160,74 @@ def _commit_local_changes(pool_root: Path, repo: str, env: Mapping[str, str]) ->
         raise AgentKitMemoryError("synced v3 has changes that git does not commit")
 
 
-def _commit_merge(
+def _merge_commit(
+    repo: str,
+    *,
+    merged_files: Mapping[str, bytes],
+    remote_sha: str,
+    env: Mapping[str, str],
+) -> str:
+    """Commit the merge in a scratch checkout: the pool never holds an unfinished merge."""
+    with tempfile.TemporaryDirectory(prefix="agentkit-memory-merge-") as scratch:
+        tree = os.path.join(scratch, "pool")
+        _git(repo, ["worktree", "add", "--quiet", "--detach", tree, "HEAD"], env)
+        try:
+            merge = _run_git(tree, ["merge", "--no-commit", "--no-ff", remote_sha], env)
+            if not _rev(tree, "MERGE_HEAD", env):
+                raise AgentKitMemoryError(
+                    f"git merge failed for {repo}: {_git_detail(merge)}"
+                )
+            for rel in _read_disk_files(Path(tree)):
+                Path(tree, rel).unlink()
+            for rel, content in merged_files.items():
+                path = Path(tree, rel)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            _git(tree, ["add", "-A", "-f", "--", V3_DIRNAME], env)
+            unmerged = _git(tree, ["diff", "--name-only", "--diff-filter=U"], env)
+            if unmerged:
+                raise AgentKitMemoryError(
+                    "merge conflict outside v3: " + ", ".join(unmerged.split("\n")[:5])
+                )
+            _git(
+                tree,
+                ["commit", "--no-verify", "-m", "agentkit-memory: merge synced v3"],
+                env,
+                config=_identity_args(repo, env),
+            )
+            return _rev(tree, "HEAD", env)
+        finally:
+            _run_git(repo, ["worktree", "remove", "--force", tree], env)
+
+
+def _move_to_merge(
     pool_root: Path,
     repo: str,
     *,
     state_dir: Path,
     merged_files: Mapping[str, bytes],
-    remote_sha: str,
+    merge_sha: str,
     env: Mapping[str, str],
 ) -> None:
-    """Merge non-v3 files with git, write the merged `v3/` through the journal, commit."""
-    merge = _run_git(repo, ["merge", "--no-commit", "--no-ff", remote_sha], env)
-    if not _rev(repo, "MERGE_HEAD", env):
-        raise AgentKitMemoryError(f"git merge failed for {repo}: {_git_detail(merge)}")
-    try:
-        unmerged = _git(repo, ["diff", "--name-only", "--diff-filter=U", "-z"], env)
-        outside = [
-            path
-            for path in unmerged.split("\0")
-            if path and not path.startswith(f"{V3_DIRNAME}/")
-        ]
-        if outside:
-            raise AgentKitMemoryError(
-                "merge conflict outside v3: " + ", ".join(outside[:5])
-            )
-        before = _read_disk_files(pool_root)
-        ops = [
-            build_journal_op(
-                rel,
-                old_sha256=sha256_bytes(before.get(rel)),
-                content=merged_files.get(rel),
-            )
-            for rel in sorted(before.keys() | merged_files.keys())
-            if before.get(rel) != merged_files.get(rel)
-        ]
-        if ops:
-            commit_and_apply_journal_locked(
-                state_dir=state_dir, pool=Pool.SYNCED, pool_root=pool_root, ops=ops
-            )
-        _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
-        _git(
-            repo,
-            ["commit", "--no-verify", "-m", "agentkit-memory: merge synced v3"],
-            env,
-            config=_identity_args(repo, env),
+    """Write the merged `v3/` through the journal, then fast-forward to its commit."""
+    _run_git(repo, ["update-index", "-q", "--refresh"], env)
+    _git(repo, ["read-tree", "--dry-run", "-m", "-u", "HEAD", merge_sha], env)
+    before = _read_disk_files(pool_root)
+    ops = [
+        build_journal_op(
+            rel,
+            old_sha256=sha256_bytes(before.get(rel)),
+            content=merged_files.get(rel),
         )
-    except GIT_ERRORS:
-        _run_git(repo, ["merge", "--abort"], env)
-        raise
+        for rel in sorted(before.keys() | merged_files.keys())
+        if before.get(rel) != merged_files.get(rel)
+    ]
+    if ops:
+        commit_and_apply_journal_locked(
+            state_dir=state_dir, pool=Pool.SYNCED, pool_root=pool_root, ops=ops
+        )
+    _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
+    _git(repo, ["merge", "--ff-only", merge_sha], env)
 
 
 def sync_synced_pool(
@@ -271,7 +248,7 @@ def sync_synced_pool(
         upstream = _upstream_ref(repo, env)
         if not upstream:
             return SyncMergeResult(status="no_remote")
-        _git(repo, ["fetch", "--quiet", upstream.split("/", 1)[0]], env)
+        _git(repo, ["fetch", "--quiet"], env)
     except GIT_ERRORS as exc:
         return SyncMergeResult(status="fetch_failed", error_message=str(exc))
 
@@ -308,12 +285,18 @@ def sync_synced_pool(
                     mint_id=_mint_for_sync,
                 )
                 _check_files(merged.merged_files)
-                _commit_merge(
+                merge_sha = _merge_commit(
+                    repo,
+                    merged_files=merged.merged_files,
+                    remote_sha=remote_sha,
+                    env=env,
+                )
+                _move_to_merge(
                     pool_root,
                     repo,
                     state_dir=real_state,
                     merged_files=merged.merged_files,
-                    remote_sha=remote_sha,
+                    merge_sha=merge_sha,
                     env=env,
                 )
     except GIT_ERRORS as exc:
