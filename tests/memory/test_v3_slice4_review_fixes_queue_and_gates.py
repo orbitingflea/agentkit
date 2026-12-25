@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
@@ -38,7 +39,6 @@ from agentkit.memory import (
 from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock
-from agentkit.memory._slots import acquire_slot_blocking
 
 
 def _git(repo: Path, *args: str) -> str:

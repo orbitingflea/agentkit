@@ -10,12 +10,12 @@ import json
 import math
 import os
 import shlex
-import stat
 from collections.abc import Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agentkit._slots import last_line_end, open_private_file
 from agentkit.agent import parse_session_target
 from agentkit.memory import (
     ITEM_ID_RE,
@@ -28,7 +28,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
-    _open_rw_file,
     atomic_write_json,
     ensure_safe_dir,
     file_lock,
@@ -73,64 +72,18 @@ def _validate_session_id(session: str) -> str:
     return session
 
 
-def _read_exact_slice(fd: int, start: int, length: int) -> bytes:
-    os.lseek(fd, start, os.SEEK_SET)
-    chunks: list[bytes] = []
-    remaining = length
-    while remaining > 0:
-        data = os.read(fd, remaining)
-        if not data:
-            break
-        chunks.append(data)
-        remaining -= len(data)
-    return b"".join(chunks)
-
-
-def _find_clean_jsonl_end(fd: int, size: int) -> int:
-    if size <= 0:
-        return 0
-    if _read_exact_slice(fd, size - 1, 1) == b"\n":
-        return size
-    pos = size
-    while pos > 0:
-        read_start = max(0, pos - 4096)
-        chunk = _read_exact_slice(fd, read_start, pos - read_start)
-        if not chunk:
-            return 0
-        nl = chunk.rfind(b"\n")
-        if nl != -1:
-            return read_start + nl + 1
-        pos = read_start
-    return 0
-
-
 def _append_jsonl(state_dir: Path, filename: str, record: Mapping[str, Any]) -> None:
     ensure_safe_dir(state_dir)
     log_path = state_dir / filename
     lock_path = state_dir / f".{filename}.lock"
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8", "replace")
-    flags = (
-        os.O_RDWR
-        | os.O_CREAT
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
     with file_lock(lock_path):
         if log_path.is_symlink():
             raise AgentKitMemoryError(f"log file cannot be a symlink: {log_path}")
-        fd = _open_rw_file(log_path, flags)
+        fd = open_private_file(log_path)
         try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise AgentKitMemoryError(
-                    f"log file must be a regular file: {log_path}"
-                )
-            if (st.st_mode & 0o600) != 0o600:
-                os.fchmod(fd, 0o600)
-            clean_end = _find_clean_jsonl_end(fd, st.st_size)
-            if clean_end != st.st_size:
-                os.ftruncate(fd, clean_end)
+            clean_end = last_line_end(fd)
+            os.ftruncate(fd, clean_end)
             os.lseek(fd, clean_end, os.SEEK_SET)
             view = memoryview(line)
             written = 0

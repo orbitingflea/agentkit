@@ -15,6 +15,7 @@ from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+from agentkit._slots import open_private_file
 from agentkit.memory import AgentKitMemoryError, Pool
 
 PoolLockMode = Literal["sh", "ex"]
@@ -51,35 +52,14 @@ def fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def _open_rw_file(path: Path, flags: int) -> int:
-    try:
-        return os.open(path, flags, 0o600)
-    except PermissionError:
-        ro_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        ro_fd = os.open(path, ro_flags)
-        try:
-            if not stat.S_ISREG(os.fstat(ro_fd).st_mode):
-                raise
-            os.fchmod(ro_fd, 0o600)
-        finally:
-            os.close(ro_fd)
-        return os.open(path, flags, 0o600)
-
-
 @contextlib.contextmanager
 def file_lock(lock_path: Path, *, shared: bool = False) -> Generator[None]:
     """Acquire a blocking flock (`LOCK_SH` or `LOCK_EX`) on a regular lock file."""
     if lock_path.is_symlink():
         raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
     ensure_safe_dir(lock_path.parent)
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = _open_rw_file(lock_path, flags)
+    fd = open_private_file(lock_path)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise AgentKitMemoryError(f"lock file must be a regular file: {lock_path}")
-        if (st.st_mode & 0o600) != 0o600:
-            os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         try:
             yield
