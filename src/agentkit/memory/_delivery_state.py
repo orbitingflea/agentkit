@@ -14,7 +14,6 @@ from collections.abc import Collection, Sequence
 from dataclasses import asdict
 from pathlib import Path
 
-from agentkit.agent import SessionTarget
 from agentkit.memory import AgentKitMemoryError
 from agentkit.memory._delivery import DeliveryChunk
 from agentkit.memory._session_state import (
@@ -49,23 +48,6 @@ def load_delivery(state_dir: Path, session: str) -> SessionDelivery | None:
     """Return the saved plan of the latest batch of `session`, if any."""
     _validate_session_id(session)
     return _load_session_state(_session_path(state_dir, session)).delivery
-
-
-def open_delivery(
-    state_dir: Path,
-    session: str,
-    delivery: SessionDelivery,
-    *,
-    target: SessionTarget | None = None,
-) -> None:
-    """Save the plan of a new batch, which carries the unsent posts of the earlier plan."""
-    _validate_session_id(session)
-    with _locked_session(state_dir, session) as state:
-        if target is not None:
-            state.target = target.to_dict()
-        state.delivery = delivery
-        if not delivery.posts:
-            state.round = delivery.round
 
 
 def settle_posts(

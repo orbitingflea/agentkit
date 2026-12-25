@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import hashlib
 import json
@@ -40,8 +41,8 @@ from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
     SessionDelivery,
     _append_jsonl,
-    _load_session_state,
-    _session_path,
+    _locked_session,
+    _validate_session_id,
 )
 
 _MAX_ERROR_CHARS = 500
@@ -387,29 +388,39 @@ def plan_batch(
     turn_digest: str,
     common_log: Mapping[str, Any],
     host_config: Path | None,
+    target: SessionTarget | None,
 ) -> SessionDelivery:
-    """Plan the posts of one completed selector run, after the unsent posts of earlier ones."""
-    s_state = _load_session_state(_session_path(host_paths.state_dir, session_id))
-    unsent = s_state.delivery.posts if s_state.delivery is not None else []
-    for post in unsent:
-        s_state.apply_post(post, s_state.round + 1)
-    plan = plan_delivery(
-        run.picks,
-        run.snapshot,
-        session_id=session_id,
-        session_round=s_state.round,
-        injected=s_state.injected,
-        read_map=s_state.read,
-        seen_conflicts=s_state.seen_conflicts,
-        turn_key=turn_digest,
-        host_config=host_config,
-    )
-    return SessionDelivery(
-        batch=batch_token,
-        round=plan.next_round,
-        log=dict(common_log),
-        posts=unsent + pending_posts(plan.chunks),
-    )
+    """Save and return the posts of one completed selector run, after earlier unsent posts."""
+    _validate_session_id(session_id)
+    # One lock covers the read and the save, because a compaction replay also changes the posts.
+    with _locked_session(host_paths.state_dir, session_id) as state:
+        if target is not None:
+            state.target = target.to_dict()
+        s_state = copy.deepcopy(state)
+        unsent = s_state.delivery.posts if s_state.delivery is not None else []
+        for post in unsent:
+            s_state.apply_post(post, s_state.round + 1)
+        plan = plan_delivery(
+            run.picks,
+            run.snapshot,
+            session_id=session_id,
+            session_round=s_state.round,
+            injected=s_state.injected,
+            read_map=s_state.read,
+            seen_conflicts=s_state.seen_conflicts,
+            turn_key=turn_digest,
+            host_config=host_config,
+        )
+        delivery = SessionDelivery(
+            batch=batch_token,
+            round=plan.next_round,
+            log=dict(common_log),
+            posts=unsent + pending_posts(plan.chunks),
+        )
+        state.delivery = delivery
+        if not delivery.posts:
+            state.round = delivery.round
+    return delivery
 
 
 def make_common_log(

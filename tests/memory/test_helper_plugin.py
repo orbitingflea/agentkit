@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -18,6 +19,7 @@ from agentkit.memory import (
     load_session_context,
     replay_session,
 )
+from agentkit.memory._delivery import plan_delivery
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 
@@ -392,6 +394,39 @@ def test_replay_that_exceeds_one_hook_reply_sends_the_other_cards_as_posts(
         post.on_delivered()
     injected = load_session_context("sess-large", state_dir=state_dir).injected
     assert sorted(injected) == ids and requests(ctx) == ()
+
+
+def test_replay_while_a_batch_is_planned_loses_no_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    for post in _handle_root(ctx, reply):
+        post.on_delivered()
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 12_000)
+    texts: list[str] = []
+
+    def _replay() -> None:
+        plan = replay_session(
+            tmp_path / "synced", None, session="sess-large", state_dir=state_dir
+        )
+        texts.append(plan.text)
+
+    hook = threading.Thread(target=_replay)
+
+    def _plan_during_replay(*args: Any, **kwargs: Any) -> Any:
+        hook.start()
+        hook.join(timeout=1.0)
+        return plan_delivery(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "agentkit.memory._selector_runtime.plan_delivery", _plan_during_replay
+    )
+    grown = ctx._replace(events=(*ctx.events, {**ctx.events[0], "prompt": "More"}))
+    assert _handle_root(grown, reply) == ()
+    hook.join()
+
+    text = "\n".join([*texts, *(p.text for p in _resumed_posts(grown))])
+    assert all(text.count(f"- {item_id} ") == 1 for item_id in ids)
 
 
 def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:
