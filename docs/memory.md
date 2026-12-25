@@ -37,7 +37,7 @@ status: stable
 
 ## How it works
 
-Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The write guard also needs `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, and `agentkit memory serve` needs `agentkit-store-core`. Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
+Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The hooks, the write guard and the delivery of selected items also need `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, and `agentkit memory serve` needs `agentkit-store-core`. Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
 - `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
 - Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.

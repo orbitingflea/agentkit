@@ -82,7 +82,8 @@ def check_read_freshness(
                 try:
                     _, targets = resolve_pool_redirect(root, pool, item_id)
                 except ValidationError as exc:
-                    warnings.append(str(exc))
+                    if (warning := f"{pool.value}: {exc}") not in warnings:
+                        warnings.append(warning)
                     continue
                 if targets:
                     redirected_read.append((item_id, targets))
