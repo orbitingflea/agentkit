@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal, cast
 
 ThreadStatus = Literal["open", "done"]
 
 __all__ = [
+    "check_positive_int",
+    "check_positive_ints",
     "check_seconds",
     "check_status",
     "check_str",
@@ -108,6 +110,31 @@ def positive_int(value: object, name: str, *, max_value: int | None = None) -> i
     if max_value is not None and value > max_value:
         raise ValueError(f"{name} must be <= {max_value}: {value!r}")
     return value
+
+
+def check_positive_int(value: object, field: str) -> int:
+    """Validate a positive non-bool `int`, raising `ValueError` on any bad input."""
+    try:
+        return positive_int(value, field)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} must be a positive integer") from None
+
+
+def check_positive_ints(
+    values: object, field: str, *, allow_empty: bool = False
+) -> frozenset[int]:
+    """Validate a collection of positive non-bool `int`s as a `frozenset`."""
+    qual = "" if allow_empty else "non-empty "
+    ok = isinstance(values, Collection) and not isinstance(
+        values, (str, bytes, Mapping)
+    )
+    if (
+        not ok
+        or (not values and not allow_empty)
+        or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in values)
+    ):
+        raise ValueError(f"{field} must be a {qual}collection of positive integers")
+    return frozenset(values)
 
 
 def command(value: object, name: str = "command") -> tuple[str, ...]:
