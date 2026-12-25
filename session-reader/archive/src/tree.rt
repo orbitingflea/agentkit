@@ -42,21 +42,22 @@ fn ids(row: &Value, name: &str) -> Option<Vec<String>> {
 }
 
 /// Finds the recordings of each card, which T3 keeps in a hidden message.
-fn recordings(tables: &Value) -> Option<BTreeMap<String, Value>> {
-    let mut out = BTreeMap::new();
-    for name in ["turn_items", "messages"] {
+fn recordings(tables: &Value) -> Option<BTreeMap<String, Vec<Value>>> {
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for name in ["messages", "turn_items"] {
         for row in table(tables, name) {
             let record = payload(row)?;
             let id = filled(row.get("message_id")).or(filled(record.get("messageId")));
             let card = id.as_ref().and_then(|id| id.strip_prefix(VOICE_MESSAGE));
-            let voices = record.get("voiceTranscripts").filter(|voices| voices.as_fields().is_some());
-            out.extend(card.zip(voices).map(|(card, voices)| (card.to_string(), voices.clone())));
+            if let Some((card, voices)) = card.zip(record.get("voiceTranscripts")) {
+                out.entry(card.to_string()).or_default().push(voices.clone());
+            }
         }
     }
     Some(out)
 }
 
-fn body(row: &Value, voices: Option<&Value>) -> Option<String> {
+fn body(row: &Value, voices: Option<&Vec<Value>>) -> Option<String> {
     let written = row.get("text")?.as_text()?;
     let voice = optional(row, "voice_attachment_json")?;
     if voice.is_empty() {
@@ -64,25 +65,39 @@ fn body(row: &Value, voices: Option<&Value>) -> Option<String> {
     }
     let voice = json::parse(voice)?;
     let id = required(&voice, "attachmentId")?;
-    Some(voice::card(written, voices.and_then(|voices| voices.get(id))))
+    let voices = voice::join(voices.into_iter().flatten());
+    let entry = voices.iter().find(|(known, _)| known == id).map(|(_, entry)| entry);
+    Some(voice::card(written, entry))
 }
 
-fn shown<'a>(id: &str, cards: &[Card<'a>], places: &BTreeMap<&str, usize>) -> Option<&'a str> {
-    let mut id = id;
-    for _ in cards {
-        let card = &cards[*places.get(id)?];
-        if card.merged_into.is_empty() {
-            return Some(card.id);
+/// Finds the card that shows each card now, with one visit to each.
+fn shown<'a>(cards: &[Card<'a>], places: &BTreeMap<&'a str, usize>) -> BTreeMap<&'a str, &'a str> {
+    let mut out = BTreeMap::new();
+    let mut is_visited = vec![false; cards.len()];
+    for first in 0..cards.len() {
+        let mut path = Vec::new();
+        let mut next = Some(first);
+        while let Some(place) = next.filter(|place| !is_visited[*place]) {
+            is_visited[place] = true;
+            let card = &cards[place];
+            path.push(card.id);
+            if card.merged_into.is_empty() {
+                out.insert(card.id, card.id);
+            } else {
+                next = places.get(card.merged_into).copied();
+            }
         }
-        id = card.merged_into;
+        if let Some(last) = next.and_then(|place| out.get(cards[place].id).copied()) {
+            out.extend(path.into_iter().map(|id| (id, last)));
+        }
     }
-    None
+    out
 }
 
-fn parents(card: &Card, cards: &[Card], places: &BTreeMap<&str, usize>) -> Vec<String> {
+fn parents(card: &Card, shown: &BTreeMap<&str, &str>) -> Vec<String> {
     let mut parents: Vec<String> = Vec::new();
     for parent in &card.parents {
-        let parent = shown(parent, cards, places).unwrap_or(card.id);
+        let parent = shown.get(parent.as_str()).copied().unwrap_or(card.id);
         if parent != card.id && !parents.iter().any(|known| known == parent) {
             parents.push(parent.to_string());
         }
@@ -118,15 +133,35 @@ pub fn cards(tables: &Value) -> Option<Vec<Value>> {
     }
     let mut visible: Vec<&Card> = cards.iter().filter(|card| card.merged_into.is_empty()).collect();
     visible.sort_by_key(|card| (card.seq, card.id));
+    let shown = shown(&cards, &places);
     let show = |card: &Card| {
         object(vec![
             ("id", text(card.id)),
             ("role", text(card.role)),
             ("text", text(&card.body)),
             ("quote", text(card.quote)),
-            ("parents", texts(&parents(card, &cards, &places))),
+            ("parents", texts(&parents(card, &shown))),
             ("parts", texts(&card.parts)),
         ])
     };
     Some(visible.into_iter().map(show).collect())
+}
+
+#[test]
+fn finds_what_replaced_each_card() {
+    let merged = [("a", "b"), ("b", "c"), ("c", ""), ("x", "y"), ("y", "x"), ("z", "gone"), ("d", "a")];
+    let card = |(id, merged_into): (&'static str, &'static str)| Card {
+        id,
+        seq: 0,
+        role: "user",
+        body: String::new(),
+        quote: "",
+        parents: Vec::new(),
+        parts: Vec::new(),
+        merged_into,
+    };
+    let cards = merged.map(card);
+    let places = cards.iter().enumerate().map(|(place, card)| (card.id, place)).collect();
+    let expected = [("a", "c"), ("b", "c"), ("c", "c"), ("d", "c")];
+    assert_eq!(shown(&cards, &places), BTreeMap::from(expected));
 }

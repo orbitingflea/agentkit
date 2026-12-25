@@ -15,6 +15,24 @@ fn piece(entry: Option<&Value>) -> &str {
     }
 }
 
+/// Joins what several records know about recordings. A transcript wins over a failure, and that over a pending one; then the first record wins.
+pub fn join<'a>(known: impl IntoIterator<Item = &'a Value>) -> Vec<(String, Value)> {
+    let rank = |entry: &Value| match piece(Some(entry)) {
+        PENDING => 0,
+        FAILED => 1,
+        _ => 2,
+    };
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for (id, entry) in known.into_iter().filter_map(Value::as_fields).flatten() {
+        match out.iter_mut().find(|(known, _)| known == id) {
+            None => out.push((id.clone(), entry.clone())),
+            Some((_, best)) if rank(entry) > rank(best) => *best = entry.clone(),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Joins what the user wrote on a card and what they said.
 pub fn card(written: &str, entry: Option<&Value>) -> String {
     let parts = [strip(written), strip(piece(entry))];

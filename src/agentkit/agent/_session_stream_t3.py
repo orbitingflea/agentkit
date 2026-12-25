@@ -300,9 +300,10 @@ def _resolve_t3_source_excerpt(
                 if cfg.enabled
                 else None
             )
+            stored = archived.view.events if archived else None
         except (ConfigError, SessionViewError):
-            return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-        if archived is None:
+            stored = None
+        if stored is None:
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")
         source_label = (
             f"archive:t3:{thread_id}#{run_id}"
@@ -311,7 +312,7 @@ def _resolve_t3_source_excerpt(
         )
         events = [
             ev
-            for ev in archived.view.events
+            for ev in stored
             if ev.item_id is not None and (run_id is None or ev.run_id == run_id)
         ]
         if item_id is not None:
