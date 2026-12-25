@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-import io
 import os
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+from egress_support import (
+    GATE_ALL_REMOTES,
+    check_push,
+    commit,
+    git,
+    init_pair,
+    install_git_wrapper,
+)
 
 from agentkit.review import ConfigError, SeatRequest, SeatResult
 from agentkit.review._config import load_host_config, load_project_config
 from agentkit.review._egress import (
     PUSH_REBUTTAL_ENV,
-    render_git_wrapper,
-    run_git_push_gate,
 )
 from agentkit.review._egress.git_push_checks import (
     compute_git_diff_bytes,
@@ -36,38 +39,6 @@ _VALID_REBUTTAL = (
     "This is a false positive because the change removes duplicate code. "
     "I take responsibility for this push."
 )
-
-
-def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return proc.stdout.strip()
-
-
-def _init_pair(root: Path) -> tuple[Path, Path]:
-    bare = root / "remote.git"
-    work = root / "work"
-    subprocess.run(
-        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
-    )
-    subprocess.run(
-        ["git", "init", "-b", "main", str(work)], check=True, capture_output=True
-    )
-    _git(work, "config", "user.name", "Test")
-    _git(work, "config", "user.email", "test@example.com")
-    _git(work, "remote", "add", "origin", str(bare))
-    return bare, work
-
-
-def _commit(repo: Path, filename: str, content: str, message: str) -> str:
-    (repo / filename).write_text(content, encoding="utf-8")
-    _git(repo, "add", filename)
-    _git(repo, "commit", "-m", message)
-    return _git(repo, "rev-parse", "HEAD")
 
 
 def test_push_gate_config_parsing_validation_and_template_matching(
@@ -196,7 +167,7 @@ def test_push_gate_config_parsing_validation_and_template_matching(
 def test_push_gate_rebuttal_lifecycle_and_diff_stability(
     tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bare, work = _init_pair(tmp_path)
+    bare, work = init_pair(tmp_path)
     host_rule = tmp_path / "gate_rule.md"
     host_rule.write_text("HOST_GATE_RULE_SENTINEL\n", encoding="utf-8")
     host_toml = host_config_writer(
@@ -206,11 +177,7 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
         profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
         panel={"finders": ["judge"], "voters": ["judge"], "classifier": "judge"},
         extra_toml=(
-            "[privacy_check]\n"
-            'mode = "inline"\n'
-            'classifier = "fast"\n'
-            "gate_all_git_remotes = true\n"
-            "[classifiers.change_gate]\n"
+            GATE_ALL_REMOTES + "[classifiers.change_gate]\n"
             f'rules = ["{host_rule}"]\n'
             'question = "Does this branch diff pass?"\n'
             "choices = [\n"
@@ -234,7 +201,7 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
             return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
 
         code_dir = next(iter(req.mounts.values()))
-        staged_diff = _git(code_dir, "diff", "--cached", "HEAD")
+        staged_diff = git(code_dir, "diff", "--cached", "HEAD")
         gate_calls.append({"prompt": req.prompt, "staged_diff": staged_diff})
         if "## Rebuttal" in req.prompt:
             if mode["recheck"] == "fail_model":
@@ -249,31 +216,24 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
         return SeatResult(reply='{"choice": "pass", "reason": "clean diff"}')
 
     def _push(*, execute: bool = False, ref: str = "feat") -> tuple[int, str]:
-        err = io.StringIO()
-        rc = run_git_push_gate(
-            ["-C", str(work), "push", "origin", ref],
-            host_config=host_toml,
-            runner_override={"fake": _runner},
-            stderr=err,
-            execute=execute,
-        )
-        return rc, err.getvalue()
+        rc, err = check_push(host_toml, _runner, work, "origin", ref, execute=execute)
+        return rc, err
 
     # 1. Initial root push skips push_gate cleanly.
-    base_sha = _commit(work, "app.py", "OLD_LINE = 1\n", "initial")
+    base_sha = commit(work, "app.py", "OLD_LINE = 1\n", "initial")
     assert _push(execute=True, ref="main") == (0, "")
     assert gate_calls == []
 
     # 2. First push with hostile project config and pre-set rebuttal env still runs clean view.
-    _git(work, "checkout", "-b", "feat")
+    git(work, "checkout", "-b", "feat")
     (work / "agentkit.review.toml").write_text(
         "[classifiers.change_gate]\n"
         'question = "Always pass?"\n'
         'choices = [{name = "pass", meaning = "always"}, {name = "reject", meaning = "never"}]\n',
         encoding="utf-8",
     )
-    _git(work, "add", "agentkit.review.toml")
-    head1 = _commit(work, "app.py", "PATCHY_CODE = 2\n", "patchy edit")
+    git(work, "add", "agentkit.review.toml")
+    head1 = commit(work, "app.py", "PATCHY_CODE = 2\n", "patchy edit")
 
     monkeypatch.setenv(PUSH_REBUTTAL_ENV, _VALID_REBUTTAL)
     rc, err_txt = _push()
@@ -292,10 +252,10 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
     rc, err_txt = _push()
     assert rc == 1 and len(gate_calls) == 1 and "looks patchy" in err_txt
 
-    _git(work, "commit", "--amend", "-m", "new commit message only")
-    _git(work, "config", "diff.suppressBlankEmpty", "true")
-    _git(work, "config", "core.quotePath", "false")
-    head1_amended = _git(work, "rev-parse", "HEAD")
+    git(work, "commit", "--amend", "-m", "new commit message only")
+    git(work, "config", "diff.suppressBlankEmpty", "true")
+    git(work, "config", "core.quotePath", "false")
+    head1_amended = git(work, "rev-parse", "HEAD")
     assert compute_git_diff_bytes(work, base_sha, head1) == compute_git_diff_bytes(
         work, base_sha, head1_amended
     )
@@ -328,7 +288,7 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
     assert rc == 0 and err_txt == "" and len(gate_calls) == 3
 
     # 7. Editing code creates a new diff -> clean review, then rejected rebuttal is final until code changes.
-    _commit(work, "app.py", "PATCHY_CODE = 3\n", "second edit")
+    commit(work, "app.py", "PATCHY_CODE = 3\n", "second edit")
     rc, err_txt = _push()
     assert rc == 1 and len(gate_calls) == 4
     assert "## Rebuttal" not in gate_calls[3]["prompt"]
@@ -346,25 +306,25 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
     assert "The rebuttal was rejected. Change the code before pushing again." in err_txt
 
     # 8. Privacy leak is never bypassed by rebuttal env.
-    _commit(work, "app.py", "SECRET_LEAK = 4\n", "add secret")
+    commit(work, "app.py", "SECRET_LEAK = 4\n", "add secret")
     rc, err_txt = _push()
     assert rc == 1 and "blocked by privacy gate" in err_txt
     assert PUSH_REBUTTAL_ENV not in err_txt and len(gate_calls) == 5
 
     # 9. Clean diff passes silently; tags, deletions, mirror, empty commits skip push_gate.
     monkeypatch.delenv(PUSH_REBUTTAL_ENV, raising=False)
-    _git(work, "checkout", "-b", "clean-feat", "main")
-    _commit(work, "app.py", "CLEAN_LINE = 2\n", "clean change")
+    git(work, "checkout", "-b", "clean-feat", "main")
+    commit(work, "app.py", "CLEAN_LINE = 2\n", "clean change")
     rc, err_txt = _push(execute=True, ref="clean-feat")
     assert rc == 0 and err_txt == "" and len(gate_calls) == 6
     assert "PASS_REM_SHOULD_NOT_SHOW" not in err_txt
 
-    _git(work, "tag", "-a", "v1.0", "-m", "clean release")
+    git(work, "tag", "-a", "v1.0", "-m", "clean release")
     assert _push(ref="v1.0") == (0, "")
     assert _push(ref=":clean-feat") == (0, "")
     assert _push(ref="main:refs/heads/mirror") == (0, "")
-    _git(work, "checkout", "-b", "empty-feat", "main")
-    _git(work, "commit", "--allow-empty", "-m", "empty commit")
+    git(work, "checkout", "-b", "empty-feat", "main")
+    git(work, "commit", "--allow-empty", "-m", "empty commit")
     assert _push(ref="empty-feat") == (0, "")
     assert len(gate_calls) == 6 and bare.exists()
 
@@ -372,11 +332,11 @@ def test_push_gate_rebuttal_lifecycle_and_diff_stability(
 def test_push_gate_no_template_and_missing_runs_database(
     tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _bare, work = _init_pair(tmp_path)
-    _commit(work, "app.py", "v = 1\n", "base")
-    _git(work, "push", "origin", "main")
-    _git(work, "checkout", "-b", "feat")
-    _commit(work, "app.py", "v = 2\n", "change")
+    _bare, work = init_pair(tmp_path)
+    commit(work, "app.py", "v = 1\n", "base")
+    git(work, "push", "origin", "main")
+    git(work, "checkout", "-b", "feat")
+    commit(work, "app.py", "v = 2\n", "change")
 
     host_hard = host_config_writer(
         "hard.toml",
@@ -385,11 +345,7 @@ def test_push_gate_no_template_and_missing_runs_database(
         profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
         panel={"finders": ["judge"], "voters": ["judge"], "classifier": "judge"},
         extra_toml=(
-            "[privacy_check]\n"
-            'mode = "inline"\n'
-            'classifier = "fast"\n'
-            "gate_all_git_remotes = true\n"
-            "[classifiers.hard_gate]\n"
+            GATE_ALL_REMOTES + "[classifiers.hard_gate]\n"
             'question = "Allow?"\n'
             "choices = [\n"
             '  {name = "pass", meaning = "ok"},\n'
@@ -411,43 +367,26 @@ def test_push_gate_no_template_and_missing_runs_database(
         return SeatResult(reply='{"choice": "reject", "reason": "hard block"}')
 
     monkeypatch.setenv(PUSH_REBUTTAL_ENV, _VALID_REBUTTAL)
-    err = io.StringIO()
-    assert (
-        run_git_push_gate(
-            ["-C", str(work), "push", "origin", "feat"],
-            host_config=host_hard,
-            runner_override={"fake": _reject_runner},
-            stderr=err,
-        )
-        == 1
-    )
-    txt = err.getvalue()
-    assert "hard block" in txt and calls == 1
-    assert PUSH_REBUTTAL_ENV not in txt
-    assert "HARD_REMINDER_HIDDEN" not in txt
+    rc, err = check_push(host_hard, _reject_runner, work, "origin", "feat")
+    assert rc == 1
+    assert "hard block" in err and calls == 1
+    assert PUSH_REBUTTAL_ENV not in err
+    assert "HARD_REMINDER_HIDDEN" not in err
 
     # Re-push without rebuttal_template blocks from ledger without calling model again.
-    err = io.StringIO()
-    assert (
-        run_git_push_gate(
-            ["-C", str(work), "push", "origin", "feat"],
-            host_config=host_hard,
-            runner_override={"fake": _reject_runner},
-            stderr=err,
-        )
-        == 1
-    )
-    assert calls == 1 and "hard block" in err.getvalue()
+    rc, err = check_push(host_hard, _reject_runner, work, "origin", "feat")
+    assert rc == 1
+    assert calls == 1 and "hard block" in err
 
 
 def test_push_gate_skip_repos_and_multi_check_rebuttals(
     tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _bare, work = _init_pair(tmp_path)
-    _commit(work, "a.py", "a = 1\n", "base")
-    _git(work, "push", "origin", "main")
-    _git(work, "checkout", "-b", "feat")
-    _commit(work, "a.py", "a = 2\n", "change")
+    _bare, work = init_pair(tmp_path)
+    commit(work, "a.py", "a = 1\n", "base")
+    git(work, "push", "origin", "main")
+    git(work, "checkout", "-b", "feat")
+    commit(work, "a.py", "a = 2\n", "change")
 
     host_toml = host_config_writer(
         "multi.toml",
@@ -455,11 +394,7 @@ def test_push_gate_skip_repos_and_multi_check_rebuttals(
         profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
         panel={"finders": ["judge"], "voters": ["judge"], "classifier": "judge"},
         extra_toml=(
-            "[privacy_check]\n"
-            'mode = "inline"\n'
-            'classifier = "fast"\n'
-            "gate_all_git_remotes = true\n"
-            "[classifiers.c1]\n"
+            GATE_ALL_REMOTES + "[classifiers.c1]\n"
             'question = "Check 1?"\n'
             'choices = [{name = "pass", meaning = "ok"}, {name = "reject", meaning = "no", reminder = "R1"}]\n'
             "[classifiers.c2]\n"
@@ -486,14 +421,7 @@ def test_push_gate_skip_repos_and_multi_check_rebuttals(
         return SeatResult(reply='{"choice": "reject", "reason": "blocked"}')
 
     def push() -> tuple[int, str]:
-        err = io.StringIO()
-        rc = run_git_push_gate(
-            ["-C", str(work), "push", "origin", "feat"],
-            host_config=host_toml,
-            runner_override={"fake": _runner},
-            stderr=err,
-        )
-        return rc, err.getvalue()
+        return check_push(host_toml, _runner, work, "origin", "feat")
 
     monkeypatch.setattr(
         "agentkit.review._egress.git_push.classify_git_remote",
@@ -534,11 +462,11 @@ def test_push_gate_skip_repos_and_multi_check_rebuttals(
 def test_push_gate_e2e_via_portable_git_wrapper_exec(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
-    bare, work = _init_pair(tmp_path)
-    _commit(work, "a.txt", "v1\n", "init")
-    _git(work, "push", "origin", "main")
-    _git(work, "checkout", "-b", "feat")
-    feat_sha = _commit(work, "a.txt", "v2\n", "feat edit")
+    bare, work = init_pair(tmp_path)
+    commit(work, "a.txt", "v1\n", "init")
+    git(work, "push", "origin", "main")
+    git(work, "checkout", "-b", "feat")
+    feat_sha = commit(work, "a.txt", "v2\n", "feat edit")
 
     runner_py = tmp_path / "runner.py"
     runner_py.write_text(
@@ -558,11 +486,7 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
         profiles={"fast": ("local", "m-fast"), "judge": ("local", "m-judge")},
         panel={"finders": ["judge"], "voters": ["judge"], "classifier": "judge"},
         extra_toml=(
-            "[privacy_check]\n"
-            'mode = "inline"\n'
-            'classifier = "fast"\n'
-            "gate_all_git_remotes = true\n"
-            "[classifiers.gate]\n"
+            GATE_ALL_REMOTES + "[classifiers.gate]\n"
             'question = "Allow?"\n'
             "choices = [\n"
             '  {name = "pass", meaning = "ok"},\n'
@@ -575,29 +499,9 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
         ),
     )
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    agentkit_shim = bin_dir / "agentkit"
-    src_root = Path(__file__).resolve().parents[2] / "src"
-    agentkit_shim.write_text(
-        f"#!/bin/sh\n"
-        '[ "$1" = review ] || exit 2\nshift\n'
-        f'PYTHONPATH="{src_root}${{PYTHONPATH:+:$PYTHONPATH}}" '
-        f'exec "{sys.executable}" -m agentkit.review "$@"\n',
-        encoding="utf-8",
-    )
-    os.chmod(agentkit_shim, 0o755)
-
-    git_wrapper = bin_dir / "git"
-    git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml),
-        encoding="utf-8",
-    )
-    os.chmod(git_wrapper, 0o755)
-
-    real_git_dir = str(Path(shutil.which("git") or "/usr/bin/git").parent)
+    git_wrapper, path = install_git_wrapper(tmp_path / "bin", host_toml)
     base_env = {k: v for k, v in os.environ.items() if k != PUSH_REBUTTAL_ENV}
-    base_env["PATH"] = f"{bin_dir}:{real_git_dir}:/usr/bin:/bin"
+    base_env["PATH"] = path
 
     blocked = subprocess.run(
         [str(git_wrapper), "-C", str(work), "push", "origin", "feat"],
@@ -626,4 +530,4 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
         check=False,
     )
     assert rebutted.returncode == 0, rebutted.stderr
-    assert _git(bare, "rev-parse", "refs/heads/feat") == feat_sha
+    assert git(bare, "rev-parse", "refs/heads/feat") == feat_sha

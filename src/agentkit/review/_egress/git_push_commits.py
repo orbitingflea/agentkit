@@ -157,6 +157,9 @@ def read_published_commits(
         }
     )
     tips = set(remote_tips)
+    if repo.shallow is not None:
+        # A remote refuses a push from a shallow clone unless it has the commits at the cut.
+        tips.update(repo.shallow.read_text(encoding="ascii").split())
     for slug in _other_github_slugs(git, cwd, remote_url):
         url = f"https://github.com/{slug}.git"
         public_git = [real_git, "-C", str(scratch)]
