@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import tempfile
 from collections.abc import Generator, Mapping, Sequence
@@ -53,6 +54,8 @@ _MINIMAL_ETC = (
     "/etc/pki/tls/certs",
 )
 _AUTH_SECRET_MIN_LEN = 20
+_SHELL_NAMES = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash"})
+_WRAPPER_READ_LIMIT = 8192
 
 
 def _host_home() -> Path | None:
@@ -122,6 +125,101 @@ def shebang_interpreter(program: str, host_path: str) -> str | None:
     if os.path.isabs(interp):
         return os.path.normpath(interp)
     return None
+
+
+def _is_env_assign(word: str) -> bool:
+    name, sep, _ = word.partition("=")
+    return bool(sep) and name.isidentifier()
+
+
+def _exec_command(line: str) -> str | None:
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        return None
+    idx = 0
+    while idx < len(words) and _is_env_assign(words[idx]):
+        idx += 1
+    if idx >= len(words) or words[idx] != "exec":
+        return None
+    idx += 1
+    while idx < len(words) and words[idx].startswith("-"):
+        flag = words[idx]
+        idx += 1
+        if flag == "--":
+            break
+        if flag == "-a":
+            idx += 1
+    if idx >= len(words):
+        return None
+    if os.path.basename(words[idx]) == "env":
+        idx += 1
+        while idx < len(words):
+            tok = words[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                idx += 2 if tok in {"-u", "-C", "-P"} else 1
+                continue
+            if _is_env_assign(tok):
+                idx += 1
+                continue
+            break
+    return words[idx] if idx < len(words) else None
+
+
+def wrapper_exec_targets(program: str, host_path: str) -> list[str]:
+    interp = shebang_interpreter(program, host_path)
+    if interp is None or os.path.basename(interp) not in _SHELL_NAMES:
+        return []
+    try:
+        with open(program, "rb") as handle:
+            raw = handle.read(_WRAPPER_READ_LIMIT)
+    except OSError:
+        return []
+    if b"\0" in raw:
+        return []
+    targets: list[str] = []
+    for line in raw.decode("utf-8", "replace").splitlines()[1:]:
+        cmd = _exec_command(line)
+        if not cmd:
+            continue
+        if os.path.isabs(cmd):
+            resolved: str | None = os.path.normpath(cmd)
+        elif "/" not in cmd and not cmd.startswith("$"):
+            found = shutil.which(cmd, path=host_path)
+            resolved = os.path.normpath(found) if found else None
+        else:
+            resolved = None
+        if resolved is not None and os.path.exists(resolved):
+            targets.append(resolved)
+    return list(dict.fromkeys(targets))
+
+
+def _collect_program_binds(
+    program: str, host_path: str
+) -> tuple[list[Path], list[str]]:
+    binds: list[Path] = []
+    extra_path_dirs: list[str] = []
+    queue = [program]
+    seen: set[str] = set()
+    while queue and len(seen) < 16:
+        current = queue.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        for candidate in _symlink_chain(current):
+            binds += tool_roots_for_binary(candidate)
+        interp = shebang_interpreter(current, host_path)
+        if interp is None:
+            continue
+        for candidate in _symlink_chain(interp):
+            binds += tool_roots_for_binary(candidate)
+        extra_path_dirs.append(os.path.dirname(interp))
+        if os.path.basename(interp) in _SHELL_NAMES:
+            queue.extend(wrapper_exec_targets(current, host_path))
+    return list(dict.fromkeys(binds)), list(dict.fromkeys(extra_path_dirs))
 
 
 def auth_file_secrets(data: bytes) -> list[str]:
@@ -323,14 +421,10 @@ def _plan_sandbox(
     if bwrap is None:
         raise ConfigError("bwrap not found")
     host_path = os.environ.get("PATH", "/usr/bin:/bin")
-    binds = tool_roots_for_binary(program)
-    interp = shebang_interpreter(program, host_path)
-    sandbox_path = host_path
-    if interp is not None:
-        for candidate in _symlink_chain(interp):
-            binds += tool_roots_for_binary(candidate)
-        sandbox_path = f"{os.path.dirname(interp)}:{host_path}"
-    binds = list(dict.fromkeys(binds))
+    binds, extra_path_dirs = _collect_program_binds(program, host_path)
+    sandbox_path = (
+        ":".join([*extra_path_dirs, host_path]) if extra_path_dirs else host_path
+    )
     system_prompt_target = (
         _sandbox_system_prompt_path(req.call_id)
         if req.system_prompt is not None

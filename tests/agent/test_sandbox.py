@@ -18,6 +18,7 @@ from agentkit.agent._sandbox import (
     read_auth_files,
     shebang_interpreter,
     tool_roots_for_binary,
+    wrapper_exec_targets,
 )
 
 HOME = Path(os.path.realpath(Path.home()))
@@ -283,6 +284,40 @@ def test_sandbox_absolute_symlink_shebang(
         "hi", config=config, workspace=SandboxWorkspace({}), ledger_path=None
     ).record
     assert record.ok and record.reply == "ok"
+
+
+def test_wrapper_exec_targets(tmp_path: Path, write_exe: Callable[..., Path]) -> None:
+    real = write_exe(tmp_path / "target" / "bin" / "real", "#!/bin/sh\n")
+    spaced = write_exe(tmp_path / "with space" / "real", "#!/bin/sh\n")
+    wrapper = write_exe(
+        tmp_path / "wrap.sh",
+        f'#!/bin/sh\n# exec {real}\nFOO=1 exec {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(wrapper), "") == [str(real)]
+
+    env_wrap = write_exe(
+        tmp_path / "env_wrap.sh",
+        f'#!/usr/bin/env sh\nexec env -u SECRET BAR=2 "{spaced}" "$@"\n',
+    )
+    assert wrapper_exec_targets(str(env_wrap), "/usr/bin:/bin") == [str(spaced)]
+
+    flag_wrap = write_exe(
+        tmp_path / "flag_wrap.sh",
+        f'#!/bin/sh\nexec -a alias -- {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(flag_wrap), "") == [str(real)]
+
+    missing_wrap = write_exe(
+        tmp_path / "missing.sh",
+        f'#!/bin/sh\nexec {tmp_path / "nope"} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(missing_wrap), "") == []
+
+    py_script = write_exe(
+        tmp_path / "not_shell.py",
+        f"#!/usr/bin/env python3\nexec {real}\n",
+    )
+    assert wrapper_exec_targets(str(py_script), "/usr/bin:/bin") == []
 
 
 @pytest.mark.usefixtures("require_bwrap")
