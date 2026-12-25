@@ -41,6 +41,7 @@ from agentkit.memory._cli_ops import (
 from agentkit.memory._cli_parser import _build_parser
 from agentkit.memory._conflicts import ConflictRecord
 from agentkit.memory._move import KeptText, move_item_to_page
+from agentkit.memory._pool_core import decide_access
 from agentkit.memory._pool_sync import sync_shared_pool
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._store import resolve_target_pools
@@ -93,12 +94,29 @@ def _cmd_init(args: argparse.Namespace) -> int:
     for pool in target_pools:
         root = store.layout.pool_root(pool)
         assert root is not None
-        if pool is Pool.SYNCED and store.synced_url is not None:
-            paths = HostPaths(
-                store.layout, store.state_dir, synced_url=store.synced_url
+        if pool is Pool.SYNCED:
+            decision = decide_access(
+                root, has_url=store.synced_url is not None, action="init"
             )
-            if warnings := sync_shared_pool(paths, store.state_dir).warnings:
-                raise AgentKitMemoryError("; ".join(warnings))
+            if decision == "fetch_copy":
+                paths = HostPaths(
+                    store.layout, store.state_dir, synced_url=store.synced_url
+                )
+                if warnings := sync_shared_pool(paths, store.state_dir).warnings:
+                    raise AgentKitMemoryError("; ".join(warnings))
+            elif decision == "init_owned":
+                init_v3_pool(root, pool)
+            elif decision == "deny_already_owned":
+                raise ValidationError(
+                    f"{root} already holds a pool of its own; "
+                    "use a new directory for the copy of the shared pool"
+                )
+            elif decision == "deny_copy_without_url":
+                raise ValidationError(
+                    f"{root} is a read-only copy without paths.synced_url configured"
+                )
+            else:
+                raise AgentKitMemoryError(f"unexpected init decision: {decision}")
         else:
             init_v3_pool(root, pool)
         if pool is Pool.LOCAL:

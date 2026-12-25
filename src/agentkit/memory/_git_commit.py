@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit.memory import V3_DIRNAME, AgentKitMemoryError, Pool, ValidationError
-from agentkit.memory._journal import read_locked_pools
+from agentkit.memory._journal import check_pool_owned, read_locked_pools
 from agentkit.memory._locks import (
     ensure_safe_dir,
     file_lock,
@@ -270,6 +270,7 @@ def commit_v3_snapshot(
     auto_push: bool = False,
 ) -> GitCommitResult:
     """Stage complete `v3/` snapshot under `LOCK_SH(apply)` + `LOCK_EX(.git.lock)`."""
+    check_pool_owned(pool_root)
     real_repo = _resolve_pool_repo(pool_root)
     if real_repo is None:
         if pool_root.is_symlink():

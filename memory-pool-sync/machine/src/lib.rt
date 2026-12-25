@@ -1,0 +1,308 @@
+//! Decisions of shared memory pool synchronization between an owner machine and copy machines.
+//!
+//! Internal duties (held by the Python wrapper in `src/agentkit/memory/`, not proved here):
+//! - Acquire pool and ingest locks, observe disk state/hashes truthfully, and execute the returned decision.
+//!
+//! Outside assumptions (beyond our code's control):
+//! - Normal local filesystem semantics and truthful artifact-store answers.
+//! - Different canonical card payloads have different SHA-256 digests.
+//! - Access tokens have not leaked.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// On-disk state of a synced pool directory.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum PoolDisk {
+    Empty,
+    Copy,
+    Owned,
+}
+
+/// Operation requested on a synced pool directory.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum PoolAction {
+    Init,
+    ExtractSynced,
+    MutateOwned,
+    SyncCopy,
+    ApplyOwnerUpdate,
+}
+
+/// Outcome of a pool-role access check.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum AccessDecision {
+    InitOwned,
+    FetchCopy,
+    AppendLocal,
+    QueueAndSync,
+    AllowOwned,
+    RunSync,
+    AllowOwnerUpdate,
+    Noop,
+    DenyAlreadyOwned,
+    DenyCopyWithoutUrl,
+    DenyReadOnlyCopy,
+    DenyNotInitialized,
+}
+
+/// Outcome of an owner snapshot-serving health check.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum ServeDecision {
+    Serve,
+    ServeDenyReadOnlyCopy,
+    ServeDenyStoreInvalid,
+    ServeDenyFsHazard,
+    ServeDenyPoolInvalid,
+}
+
+/// Outcome of a copy journal-update safety check.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum CopyUpdateDecision {
+    CommitJournal,
+    UpdateNoop,
+    UpdateDenyAlreadyOwned,
+    UpdateDenyCopyWithoutUrl,
+    UpdateDenyFsHazard,
+    UpdateDenyInvalidPath,
+}
+
+/// Persisted state of `received/<item_id>` on the owner.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum ReceiptState {
+    ReceiptAbsent,
+    ReceiptJson(String),
+    ReceiptLegacyHash(String),
+    ReceiptCorrupt,
+}
+
+/// Live state of `v3/items/<item_id>.md` on the owner relative to an incoming card.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum ItemDiskState {
+    ItemAbsent,
+    ItemMatchesCard,
+    ItemDifferent,
+}
+
+/// Owner decision for `POST /v1/pool/items`.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum IngestDecision {
+    AppendAndWriteReceipt,
+    WriteReceiptAndAccept,
+    UpgradeReceiptAndAccept,
+    AcceptAlreadyReceived,
+    RejectIdCollision,
+    RejectCorruptReceipt,
+}
+
+/// Compactor decision for a card whose sources could not be verified.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum MissingSourceDecision {
+    DeleteUnstored,
+    KeepUnverified,
+}
+
+/// Keeps `cfg_url` if and only if `effective_synced` matches `cfg_synced`.
+pub fn resolve_synced_url(
+    effective_synced: &Option<String>,
+    cfg_synced: &Option<String>,
+    cfg_url: &Option<String>,
+) -> Option<String>
+    ensures { specs.ResolvesUrl effective_synced.now cfg_synced.now cfg_url.now result }
+{
+    match (effective_synced, cfg_synced, cfg_url) {
+        (Some(eff), Some(cfg), Some(url)) => {
+            if *eff == *cfg {
+                Some(url.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Decides how an action may proceed on a pool directory with on-disk state `on_disk` and `has_url`.
+pub fn decide_access(on_disk: PoolDisk, has_url: bool, action: PoolAction) -> AccessDecision
+    ensures { specs.Accesses on_disk has_url action result }
+{
+    match action {
+        PoolAction::Init => match on_disk {
+            PoolDisk::Owned => {
+                if has_url {
+                    AccessDecision::DenyAlreadyOwned
+                } else {
+                    AccessDecision::InitOwned
+                }
+            }
+            PoolDisk::Copy => {
+                if has_url {
+                    AccessDecision::FetchCopy
+                } else {
+                    AccessDecision::DenyCopyWithoutUrl
+                }
+            }
+            PoolDisk::Empty => {
+                if has_url {
+                    AccessDecision::FetchCopy
+                } else {
+                    AccessDecision::InitOwned
+                }
+            }
+        },
+        PoolAction::ExtractSynced => match on_disk {
+            PoolDisk::Copy => {
+                if has_url {
+                    AccessDecision::QueueAndSync
+                } else {
+                    AccessDecision::DenyCopyWithoutUrl
+                }
+            }
+            PoolDisk::Owned => AccessDecision::AppendLocal,
+            PoolDisk::Empty => AccessDecision::DenyNotInitialized,
+        },
+        PoolAction::MutateOwned => match on_disk {
+            PoolDisk::Copy => AccessDecision::DenyReadOnlyCopy,
+            PoolDisk::Empty | PoolDisk::Owned => AccessDecision::AllowOwned,
+        },
+        PoolAction::SyncCopy => match on_disk {
+            PoolDisk::Owned => {
+                if has_url {
+                    AccessDecision::DenyAlreadyOwned
+                } else {
+                    AccessDecision::Noop
+                }
+            }
+            PoolDisk::Copy => {
+                if has_url {
+                    AccessDecision::RunSync
+                } else {
+                    AccessDecision::DenyCopyWithoutUrl
+                }
+            }
+            PoolDisk::Empty => {
+                if has_url {
+                    AccessDecision::RunSync
+                } else {
+                    AccessDecision::Noop
+                }
+            }
+        },
+        PoolAction::ApplyOwnerUpdate => match on_disk {
+            PoolDisk::Owned => AccessDecision::DenyAlreadyOwned,
+            PoolDisk::Empty | PoolDisk::Copy => {
+                if has_url {
+                    AccessDecision::AllowOwnerUpdate
+                } else {
+                    AccessDecision::DenyCopyWithoutUrl
+                }
+            }
+        },
+    }
+}
+
+/// Decides whether the owner may serve its synced pool snapshot.
+pub fn decide_serve(
+    on_disk: PoolDisk,
+    store_valid: bool,
+    has_fs_issues: bool,
+    has_lint_issues: bool,
+) -> ServeDecision
+    ensures { specs.Serves on_disk store_valid has_fs_issues has_lint_issues result }
+{
+    if on_disk == PoolDisk::Copy {
+        return ServeDecision::ServeDenyReadOnlyCopy;
+    }
+    if !store_valid {
+        return ServeDecision::ServeDenyStoreInvalid;
+    }
+    if has_fs_issues {
+        return ServeDecision::ServeDenyFsHazard;
+    }
+    if has_lint_issues {
+        return ServeDecision::ServeDenyPoolInvalid;
+    }
+    ServeDecision::Serve
+}
+
+/// Decides whether a copy may commit an owner snapshot diff into its WAL journal.
+pub fn decide_copy_update(
+    on_disk: PoolDisk,
+    has_url: bool,
+    has_fs_issues: bool,
+    paths_valid: bool,
+    has_changes: bool,
+) -> CopyUpdateDecision
+    ensures { specs.CopyUpdates on_disk has_url has_fs_issues paths_valid has_changes result }
+{
+    if on_disk == PoolDisk::Owned {
+        return CopyUpdateDecision::UpdateDenyAlreadyOwned;
+    }
+    if !has_url {
+        return CopyUpdateDecision::UpdateDenyCopyWithoutUrl;
+    }
+    if has_fs_issues {
+        return CopyUpdateDecision::UpdateDenyFsHazard;
+    }
+    if !paths_valid {
+        return CopyUpdateDecision::UpdateDenyInvalidPath;
+    }
+    if !has_changes {
+        return CopyUpdateDecision::UpdateNoop;
+    }
+    CopyUpdateDecision::CommitJournal
+}
+
+/// Decides how the owner handles an incoming shared card, including crash recovery and legacy receipts.
+pub fn decide_ingest(
+    receipt: &ReceiptState,
+    item: ItemDiskState,
+    incoming_sha256: &String,
+) -> IngestDecision
+    ensures { specs.Ingests receipt.now item incoming_sha256.now result }
+{
+    match receipt {
+        ReceiptState::ReceiptJson(saved) => {
+            if *saved == *incoming_sha256 {
+                IngestDecision::AcceptAlreadyReceived
+            } else {
+                IngestDecision::RejectIdCollision
+            }
+        }
+        ReceiptState::ReceiptLegacyHash(saved) => {
+            if *saved == *incoming_sha256 {
+                IngestDecision::UpgradeReceiptAndAccept
+            } else {
+                IngestDecision::RejectIdCollision
+            }
+        }
+        ReceiptState::ReceiptCorrupt => IngestDecision::RejectCorruptReceipt,
+        ReceiptState::ReceiptAbsent => match item {
+            ItemDiskState::ItemAbsent => IngestDecision::AppendAndWriteReceipt,
+            ItemDiskState::ItemMatchesCard => IngestDecision::WriteReceiptAndAccept,
+            ItemDiskState::ItemDifferent => IngestDecision::RejectIdCollision,
+        },
+    }
+}
+
+/// Decides whether an unverified card should be marked for missing-source deletion.
+pub fn decide_missing_source(
+    receipt: &ReceiptState,
+    all_not_in_store: bool,
+    all_refs_covered: bool,
+) -> MissingSourceDecision
+    ensures { specs.MissingSources receipt.now all_not_in_store all_refs_covered result }
+{
+    match receipt {
+        ReceiptState::ReceiptJson(_) => {
+            if all_not_in_store && all_refs_covered {
+                MissingSourceDecision::DeleteUnstored
+            } else {
+                MissingSourceDecision::KeepUnverified
+            }
+        }
+        ReceiptState::ReceiptAbsent
+        | ReceiptState::ReceiptLegacyHash(_)
+        | ReceiptState::ReceiptCorrupt => MissingSourceDecision::KeepUnverified,
+    }
+}

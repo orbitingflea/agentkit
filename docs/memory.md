@@ -116,6 +116,8 @@ On every machine, including the owner, save the store URL and the token with `ag
 
 On each other machine, set `paths.synced_url` to the URL of the memory service and `paths.synced` to a new directory. Give each machine its own `host.tag`, because card IDs contain it. Then run `agentkit memory init` to fetch the copy.
 
+Install `agentkit-memory-pool-sync` (built from [`memory-pool-sync/`](../memory-pool-sync/README.md)) on `PATH`, or set `AGENTKIT_MEMORY_POOL_SYNC_BIN`. It holds the proved access, snapshot-health, copy-update, ingest-receipt, and missing-source decisions for shared memory pools.
+
 - Extraction writes a shared card to `<state_dir>/outbox`, uploads the transcript of that session to the store (alias `native-trace:<session_id>` or `t3-trace:<thread_id>`), and then sends the card. If the store or the owner cannot be reached, the card waits, and the next extraction with shared cards or `drain --all` sends it. Waiting cards go to the owner and store that the configuration names when they are sent. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
 - `drain --all` and every extraction with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
 - Commands that change the shared pool, such as `move` and `compact --pool synced`, work only on the owner.

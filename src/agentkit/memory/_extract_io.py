@@ -20,6 +20,7 @@ from agentkit.memory._git_commit import commit_v3_snapshot
 from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._lint import lint_store
 from agentkit.memory._ops import append_item
+from agentkit.memory._pool_core import decide_access, resolve_synced_url
 from agentkit.memory._pool_sync import queue_card, sync_shared_pool
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._selector_format import format_catalog_line
@@ -107,22 +108,45 @@ def _commit_window_drafts(
         published: tuple[str, PublishResult | None] | None = None
         for attempt in range(3):
             try:
-                if draft.pool is Pool.SYNCED and is_pool_copy(root):
-                    new_id = queue_card(
-                        state_dir,
-                        host_tag=config.host.tag,
-                        keywords=draft.keywords,
-                        summary=draft.summary,
-                        sources=draft.sources,
-                        body=draft.body,
-                        as_of=draft.as_of,
-                        revises=draft.revises,
-                        target=window.stream.target,
-                        session=session,
+                if draft.pool is Pool.SYNCED:
+                    effective_url = resolve_synced_url(
+                        root,
+                        config.paths.layout.synced,
+                        config.paths.synced_url,
                     )
-                    published = new_id, None
-                    has_queued = True
-                    break
+                    access = decide_access(
+                        root,
+                        has_url=effective_url is not None,
+                        action="extract_synced",
+                    )
+                    if access == "deny_copy_without_url":
+                        return (
+                            review_added,
+                            new_summaries,
+                            f"{root} is a read-only copy without paths.synced_url configured",
+                        )
+                    if access == "queue_and_sync":
+                        new_id = queue_card(
+                            state_dir,
+                            host_tag=config.host.tag,
+                            keywords=draft.keywords,
+                            summary=draft.summary,
+                            sources=draft.sources,
+                            body=draft.body,
+                            as_of=draft.as_of,
+                            revises=draft.revises,
+                            target=window.stream.target,
+                            session=session,
+                        )
+                        published = new_id, None
+                        has_queued = True
+                        break
+                    if access not in {"append_local", "deny_not_initialized"}:
+                        return (
+                            review_added,
+                            new_summaries,
+                            f"unexpected access decision for synced pool: {access}",
+                        )
                 published = append_item(
                     root,
                     draft.pool,

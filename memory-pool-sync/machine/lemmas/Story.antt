@@ -1,0 +1,388 @@
+-- End-to-end safety and progress theorems for `memory-pool-sync`.
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, inl, inr, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.machine.specs.Base use Accesses, CopyUpdates, Ingests, MissingSources, ResolvesUrl, Serves, Text
+from Rattle.machine.specs.World use
+    ObservesItem, OwnerRun, OwnerStep, OwnerWorld, SoundOwner, compact-delete, ingest-append,
+    ingest-crash, ingest-noop, ingest-recover, ingest-upgrade, start, step
+from Rattle.machine.types use
+    AcceptAlreadyReceived, AccessDecision, AppendAndWriteReceipt, CommitJournal, Copy,
+    CopyUpdateDecision, DeleteUnstored, DenyCopyWithoutUrl, DenyReadOnlyCopy, ExtractSynced,
+    IngestDecision, ItemAbsent, ItemDifferent, ItemDiskState, ItemMatchesCard,
+    MissingSourceDecision, MutateOwned, Owned, PoolDisk, ReceiptAbsent, ReceiptCorrupt,
+    ReceiptJson, ReceiptLegacyHash, ReceiptState, RejectIdCollision, Serve, ServeDecision,
+    SyncCopy, UpgradeReceiptAndAccept, WriteReceiptAndAccept
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- 1. Owner snapshot serve requires owned pool, valid store fence, zero fs hazards, and passing lint.
+pub serve-requires-healthy-owner
+  : (on_disk : PoolDisk) (store_valid has_fs has_lint : Bool)
+    → Serves on_disk store_valid has_fs has_lint Serve
+    → (on_disk ≢ Copy) × (store_valid ≡ true) × (has_fs ≡ false) × (has_lint ≡ false)
+serve-requires-healthy-owner _ _ _ _ (inl (_, bad)) = absurd (grind only (bad))
+serve-requires-healthy-owner _ _ _ _ (inr (inl (_, _, bad))) = absurd (grind only (bad))
+serve-requires-healthy-owner _ _ _ _ (inr (inr (inl (_, _, _, bad)))) = absurd (grind only (bad))
+serve-requires-healthy-owner _ _ _ _ (inr (inr (inr (inl (_, _, _, _, bad))))) = absurd (grind only (bad))
+serve-requires-healthy-owner _ _ _ _ (inr (inr (inr (inr (not_copy, valid, no_fs, no_lint, _))))) =
+  (not_copy, valid, no_fs, no_lint)
+
+-- 2. Copy journal update never overwrites an owned pool and never commits under fs hazards or bad paths.
+pub copy-update-requires-clean-copy
+  : (on_disk : PoolDisk) (has_url has_fs paths_valid has_changes : Bool)
+    → CopyUpdates on_disk has_url has_fs paths_valid has_changes CommitJournal
+    → (on_disk ≢ Owned) × (has_url ≡ true) × (has_fs ≡ false) × (paths_valid ≡ true) × (has_changes ≡ true)
+copy-update-requires-clean-copy _ _ _ _ _ (inl (_, bad)) = absurd (grind only (bad))
+copy-update-requires-clean-copy _ _ _ _ _ (inr (inl (_, _, bad))) = absurd (grind only (bad))
+copy-update-requires-clean-copy _ _ _ _ _ (inr (inr (inl (_, _, _, bad)))) = absurd (grind only (bad))
+copy-update-requires-clean-copy _ _ _ _ _ (inr (inr (inr (inl (_, _, _, _, bad))))) = absurd (grind only (bad))
+copy-update-requires-clean-copy _ _ _ _ _ (inr (inr (inr (inr (inl (_, _, _, _, _, bad)))))) = absurd (grind only (bad))
+copy-update-requires-clean-copy _ _ _ _ _ (inr (inr (inr (inr (inr (not_owned, url, no_fs, ok_paths, changed, _)))))) =
+  (not_owned, url, no_fs, ok_paths, changed)
+
+-- 3. Marked copies block local mutations (including git sync / compactor) and refuse extraction/sync without URL.
+pub copy-blocks-mutations
+  : (has_url : Bool) (d : AccessDecision)
+    → Accesses Copy has_url MutateOwned d
+    → d ≡ DenyReadOnlyCopy
+copy-blocks-mutations _ _ eq = eq
+
+pub copy-without-url-blocks-extract
+  : (d : AccessDecision) → Accesses Copy false ExtractSynced d → d ≡ DenyCopyWithoutUrl
+copy-without-url-blocks-extract _ eq = eq
+
+pub copy-without-url-blocks-sync
+  : (d : AccessDecision) → Accesses Copy false SyncCopy d → d ≡ DenyCopyWithoutUrl
+copy-without-url-blocks-sync _ eq = eq
+
+-- 4. Resolving synced_url preserves the configured URL iff the effective path matches the configured path.
+pub resolve-url-exact
+  : (eff cfg url : Option Text) (u : Text)
+    → ResolvesUrl eff cfg url (Some u)
+    → (p : Text) × (eff ≡ Some p) × (cfg ≡ Some p) × (url ≡ Some u)
+resolve-url-exact _ _ _ u (inl (p, u', e1, e2, e3, e4)) = (p, e1, e2, e3 ∙ ap Some (grind only (e4)))
+resolve-url-exact _ _ _ _ (inr (_, bad)) = absurd (grind only (bad))
+
+-- 5. Missing-source deletion requires a valid JSON receipt covering all sources; legacy/absent/corrupt never trigger delete.
+pub missing-source-requires-json-receipt
+  : (receipt : ReceiptState) (all_not_in_store all_refs_covered : Bool)
+    → MissingSources receipt all_not_in_store all_refs_covered DeleteUnstored
+    → (hash : Text) × (receipt ≡ ReceiptJson hash) × (all_not_in_store ≡ true) × (all_refs_covered ≡ true)
+missing-source-requires-json-receipt (ReceiptJson h) true true _ = (h, λ _. ReceiptJson h, λ _. true, λ _. true)
+missing-source-requires-json-receipt (ReceiptJson _) true false bad = absurd (grind only (bad))
+missing-source-requires-json-receipt (ReceiptJson _) false _ bad = absurd (grind only (bad))
+missing-source-requires-json-receipt ReceiptAbsent _ _ bad = absurd (grind only (bad))
+missing-source-requires-json-receipt (ReceiptLegacyHash _) _ _ bad = absurd (grind only (bad))
+missing-source-requires-json-receipt ReceiptCorrupt _ _ bad = absurd (grind only (bad))
+
+-- Helper: `AppendAndWriteReceipt` requires receipt absent and item absent.
+append-preconditions
+  : (receipt : ReceiptState) (obs : ItemDiskState) (card : Text)
+    → Ingests receipt obs card AppendAndWriteReceipt
+    → (receipt ≡ ReceiptAbsent) × (obs ≡ ItemAbsent)
+append-preconditions (ReceiptJson _) _ _ (inl (_, bad)) = absurd (grind only (bad))
+append-preconditions (ReceiptJson _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+append-preconditions (ReceiptLegacyHash _) _ _ (inl (_, bad)) = absurd (grind only (bad))
+append-preconditions (ReceiptLegacyHash _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+append-preconditions ReceiptCorrupt _ _ bad = absurd (grind only (bad))
+append-preconditions ReceiptAbsent ItemAbsent _ _ = (λ _. ReceiptAbsent, λ _. ItemAbsent)
+append-preconditions ReceiptAbsent ItemMatchesCard _ bad = absurd (grind only (bad))
+append-preconditions ReceiptAbsent ItemDifferent _ bad = absurd (grind only (bad))
+
+-- Helper: `WriteReceiptAndAccept` requires receipt absent and item matching card.
+recover-preconditions
+  : (receipt : ReceiptState) (obs : ItemDiskState) (card : Text)
+    → Ingests receipt obs card WriteReceiptAndAccept
+    → (receipt ≡ ReceiptAbsent) × (obs ≡ ItemMatchesCard)
+recover-preconditions (ReceiptJson _) _ _ (inl (_, bad)) = absurd (grind only (bad))
+recover-preconditions (ReceiptJson _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+recover-preconditions (ReceiptLegacyHash _) _ _ (inl (_, bad)) = absurd (grind only (bad))
+recover-preconditions (ReceiptLegacyHash _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+recover-preconditions ReceiptCorrupt _ _ bad = absurd (grind only (bad))
+recover-preconditions ReceiptAbsent ItemAbsent _ bad = absurd (grind only (bad))
+recover-preconditions ReceiptAbsent ItemMatchesCard _ _ = (λ _. ReceiptAbsent, λ _. ItemMatchesCard)
+recover-preconditions ReceiptAbsent ItemDifferent _ bad = absurd (grind only (bad))
+
+-- Helper: `UpgradeReceiptAndAccept` requires legacy receipt matching card.
+upgrade-preconditions
+  : (receipt : ReceiptState) (obs : ItemDiskState) (card : Text)
+    → Ingests receipt obs card UpgradeReceiptAndAccept
+    → receipt ≡ ReceiptLegacyHash card
+upgrade-preconditions (ReceiptJson _) _ _ (inl (_, bad)) = absurd (grind only (bad))
+upgrade-preconditions (ReceiptJson _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+upgrade-preconditions (ReceiptLegacyHash saved) _ card (inl (same, _)) = ap ReceiptLegacyHash same
+upgrade-preconditions (ReceiptLegacyHash _) _ _ (inr (_, bad)) = absurd (grind only (bad))
+upgrade-preconditions ReceiptCorrupt _ _ bad = absurd (grind only (bad))
+upgrade-preconditions ReceiptAbsent ItemAbsent _ bad = absurd (grind only (bad))
+upgrade-preconditions ReceiptAbsent ItemMatchesCard _ bad = absurd (grind only (bad))
+upgrade-preconditions ReceiptAbsent ItemDifferent _ bad = absurd (grind only (bad))
+
+-- Helper: in a sound world, if `AppendAndWriteReceipt` is permitted for `id`, no card was previously committed at `id`.
+append-means-uncommitted
+  : {w : OwnerWorld} (id card : Text) (obs : ItemDiskState)
+    → SoundOwner w
+    → ObservesItem w id card obs
+    → Ingests (w.receipts id) obs card AppendAndWriteReceipt
+    → (prev : Text) → w.committed id prev → ⊥
+append-means-uncommitted {w} id card obs sound observes ingests prev was =
+  let (no_rec, no_item) = append-preconditions (w.receipts id) obs card ingests in
+  let live : w.items id ≡ Some prev = sound.absent-receipt-live id prev was no_rec in
+  let gone : w.items id ≡ None = observes.absent no_item in
+  absurd (grind only (live, gone))
+
+-- 6. Every allowed owner step (including crash between item write and receipt write) preserves `SoundOwner`.
+pub owner-step-sound
+  : {w w' : OwnerWorld} → OwnerStep w w' → SoundOwner w → SoundOwner w'
+owner-step-sound {w} {w'}
+  (ingest-append id card obs observes ingests item_now item_other rec_now rec_other com_only com_keep com_now) sound =
+  let fresh = append-means-uncommitted id card obs sound observes ingests in
+  record {
+    json-committed = λ k h is.
+      elim (rec_other k) [
+        | inl same ↦ subst (λ x. w'.committed x h) (sym same) (subst (w'.committed id) (grind only (rec_now, same, is)) com_now)
+        | inr kept ↦ com_keep k h (sound.json-committed k h (sym kept ∙ is))
+      ];
+    legacy-committed = λ k h is.
+      elim (rec_other k) [
+        | inl same ↦ absurd (grind only (rec_now, same, is))
+        | inr kept ↦ com_keep k h (sound.legacy-committed k h (sym kept ∙ is))
+      ];
+    item-committed = λ k h is.
+      elim (item_other k) [
+        | inl same ↦ subst (λ x. w'.committed x h) (sym same) (subst (w'.committed id) (grind only (item_now, same, is)) com_now)
+        | inr kept ↦ com_keep k h (sound.item-committed k h (sym kept ∙ is))
+      ];
+    unique-commit = λ k c1 c2 h1 h2.
+      elim (com_only k c1 h1) [
+        | inl old1 ↦ elim (com_only k c2 h2) [
+          | inl old2 ↦ sound.unique-commit k c1 c2 old1 old2
+          | inr (same_k, _) ↦ absurd (fresh c1 (subst (λ x. w.committed x c1) same_k old1))
+        ]
+        | inr (same_k1, eq1) ↦ elim (com_only k c2 h2) [
+          | inl old2 ↦ absurd (fresh c2 (subst (λ x. w.committed x c2) same_k1 old2))
+          | inr (_, eq2) ↦ eq1 ∙ sym eq2
+        ]
+      ];
+    absent-receipt-live = λ k h com_kh rec_abs.
+      elim (rec_other k) [
+        | inl same ↦ absurd (grind only (rec_now, same, rec_abs))
+        | inr kept ↦ elim (com_only k h com_kh) [
+          | inl old_kh ↦
+            let was_live = sound.absent-receipt-live k h old_kh (sym kept ∙ rec_abs) in
+            elim (item_other k) [
+              | inl same ↦ absurd (fresh h (subst (λ x. w.committed x h) same old_kh))
+              | inr item_kept ↦ item_kept ∙ was_live
+            ]
+          | inr (same_k, _) ↦ absurd (grind only (rec_now, same_k, rec_abs))
+        ]
+      ];
+  }
+owner-step-sound {w} {w'}
+  (ingest-crash id card obs observes ingests item_now item_other rec_same com_only com_keep com_now) sound =
+  let fresh = append-means-uncommitted id card obs sound observes ingests in
+  record {
+    json-committed = λ k h is. com_keep k h (sound.json-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    legacy-committed = λ k h is. com_keep k h (sound.legacy-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    item-committed = λ k h is.
+      elim (item_other k) [
+        | inl same ↦ subst (λ x. w'.committed x h) (sym same) (subst (w'.committed id) (grind only (item_now, same, is)) com_now)
+        | inr kept ↦ com_keep k h (sound.item-committed k h (sym kept ∙ is))
+      ];
+    unique-commit = λ k c1 c2 h1 h2.
+      elim (com_only k c1 h1) [
+        | inl old1 ↦ elim (com_only k c2 h2) [
+          | inl old2 ↦ sound.unique-commit k c1 c2 old1 old2
+          | inr (same_k, _) ↦ absurd (fresh c1 (subst (λ x. w.committed x c1) same_k old1))
+        ]
+        | inr (same_k1, eq1) ↦ elim (com_only k c2 h2) [
+          | inl old2 ↦ absurd (fresh c2 (subst (λ x. w.committed x c2) same_k1 old2))
+          | inr (_, eq2) ↦ eq1 ∙ sym eq2
+        ]
+      ];
+    absent-receipt-live = λ k h com_kh rec_abs.
+      elim (com_only k h com_kh) [
+        | inl old_kh ↦
+          let was_live = sound.absent-receipt-live k h old_kh (sym (ap (λ f. f k) rec_same) ∙ rec_abs) in
+          elim (item_other k) [
+            | inl same ↦ absurd (fresh h (subst (λ x. w.committed x h) same old_kh))
+            | inr item_kept ↦ item_kept ∙ was_live
+          ]
+        | inr (same_k, eq_h) ↦
+          subst (λ x. w'.items x ≡ Some h) (sym same_k) (item_now ∙ ap Some (sym eq_h))
+      ];
+  }
+owner-step-sound {w} {w'}
+  (ingest-recover id card obs observes ingests items_same rec_now rec_other com_same) sound =
+  let (_, matches) = recover-preconditions (w.receipts id) obs card ingests in
+  let was_com : w.committed id card = sound.item-committed id card (observes.matches matches) in
+  record {
+    json-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (
+        elim (rec_other k) [
+          | inl same ↦ subst (λ x. w.committed x h) (sym same) (subst (w.committed id) (grind only (rec_now, same, is)) was_com)
+          | inr kept ↦ sound.json-committed k h (sym kept ∙ is)
+        ]);
+    legacy-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (
+        elim (rec_other k) [
+          | inl same ↦ absurd (grind only (rec_now, same, is))
+          | inr kept ↦ sound.legacy-committed k h (sym kept ∙ is)
+        ]);
+    item-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (sound.item-committed k h (sym (ap (λ f. f k) items_same) ∙ is));
+    unique-commit = λ k c1 c2 h1 h2.
+      sound.unique-commit k c1 c2 (subst (λ c. c k c1) com_same h1) (subst (λ c. c k c2) com_same h2);
+    absent-receipt-live = λ k h com_kh rec_abs.
+      elim (rec_other k) [
+        | inl same ↦ absurd (grind only (rec_now, same, rec_abs))
+        | inr kept ↦ ap (λ f. f k) items_same ∙ sound.absent-receipt-live k h (subst (λ c. c k h) com_same com_kh) (sym kept ∙ rec_abs)
+      ];
+  }
+owner-step-sound {w} {w'}
+  (ingest-upgrade id card obs _ ingests items_same rec_now rec_other com_same) sound =
+  let was_legacy = upgrade-preconditions (w.receipts id) obs card ingests in
+  let was_com : w.committed id card = sound.legacy-committed id card was_legacy in
+  record {
+    json-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (
+        elim (rec_other k) [
+          | inl same ↦ subst (λ x. w.committed x h) (sym same) (subst (w.committed id) (grind only (rec_now, same, is)) was_com)
+          | inr kept ↦ sound.json-committed k h (sym kept ∙ is)
+        ]);
+    legacy-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (
+        elim (rec_other k) [
+          | inl same ↦ absurd (grind only (rec_now, same, is))
+          | inr kept ↦ sound.legacy-committed k h (sym kept ∙ is)
+        ]);
+    item-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (sound.item-committed k h (sym (ap (λ f. f k) items_same) ∙ is));
+    unique-commit = λ k c1 c2 h1 h2.
+      sound.unique-commit k c1 c2 (subst (λ c. c k c1) com_same h1) (subst (λ c. c k c2) com_same h2);
+    absent-receipt-live = λ k h com_kh rec_abs.
+      elim (rec_other k) [
+        | inl same ↦ absurd (grind only (rec_now, same, rec_abs))
+        | inr kept ↦ ap (λ f. f k) items_same ∙ sound.absent-receipt-live k h (subst (λ c. c k h) com_same com_kh) (sym kept ∙ rec_abs)
+      ];
+  }
+owner-step-sound {w} {w'}
+  (ingest-noop _ _ _ _ _ items_same rec_same com_same) sound =
+  record {
+    json-committed = λ k h is. subst (λ c. c k h) (sym com_same) (sound.json-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    legacy-committed = λ k h is. subst (λ c. c k h) (sym com_same) (sound.legacy-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    item-committed = λ k h is. subst (λ c. c k h) (sym com_same) (sound.item-committed k h (sym (ap (λ f. f k) items_same) ∙ is));
+    unique-commit = λ k c1 c2 h1 h2.
+      sound.unique-commit k c1 c2 (subst (λ c. c k c1) com_same h1) (subst (λ c. c k c2) com_same h2);
+    absent-receipt-live = λ k h com_kh rec_abs.
+      ap (λ f. f k) items_same ∙ sound.absent-receipt-live k h (subst (λ c. c k h) com_same com_kh) (sym (ap (λ f. f k) rec_same) ∙ rec_abs);
+  }
+owner-step-sound {w} {w'}
+  (compact-delete id has_rec item_none item_other rec_same com_same) sound =
+  record {
+    json-committed = λ k h is. subst (λ c. c k h) (sym com_same) (sound.json-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    legacy-committed = λ k h is. subst (λ c. c k h) (sym com_same) (sound.legacy-committed k h (sym (ap (λ f. f k) rec_same) ∙ is));
+    item-committed = λ k h is.
+      subst (λ c. c k h) (sym com_same) (
+        elim (item_other k) [
+          | inl same ↦ absurd (grind only (item_none, same, is))
+          | inr kept ↦ sound.item-committed k h (sym kept ∙ is)
+        ]);
+    unique-commit = λ k c1 c2 h1 h2.
+      sound.unique-commit k c1 c2 (subst (λ c. c k c1) com_same h1) (subst (λ c. c k c2) com_same h2);
+    absent-receipt-live = λ k h com_kh rec_abs.
+      let was_abs : w.receipts k ≡ ReceiptAbsent = sym (ap (λ f. f k) rec_same) ∙ rec_abs in
+      let was_live = sound.absent-receipt-live k h (subst (λ c. c k h) com_same com_kh) was_abs in
+      elim (item_other k) [
+        | inl same ↦ absurd (has_rec (sym (ap w.receipts same) ∙ was_abs))
+        | inr kept ↦ kept ∙ was_live
+      ];
+  }
+
+pub owner-always-sound
+  : {first last : OwnerWorld} → OwnerRun first last → SoundOwner first → SoundOwner last
+owner-always-sound start sound = sound
+owner-always-sound (step run one) sound = owner-step-sound one (owner-always-sound run sound)
+
+-- 7. Safety: in any reachable sound world, a different card `other ≠ card` for a committed ID is ALWAYS rejected (422).
+collision-on-receipt
+  : (w : OwnerWorld) (id card other : Text) (rec : ReceiptState) (obs : ItemDiskState) (d : IngestDecision)
+    → SoundOwner w
+    → w.committed id card
+    → other ≢ card
+    → w.receipts id ≡ rec
+    → rec ≢ ReceiptCorrupt
+    → ObservesItem w id other obs
+    → Ingests rec obs other d
+    → d ≡ RejectIdCollision
+collision-on-receipt w id card other (ReceiptJson saved) _ _ sound comm diff rec_eq _ _ ingests =
+  elim ingests [
+    | inl (same, _) ↦ absurd (diff (sym same ∙ sound.unique-commit id saved card (sound.json-committed id saved rec_eq) comm))
+    | inr (_, rej) ↦ rej
+  ]
+collision-on-receipt w id card other (ReceiptLegacyHash saved) _ _ sound comm diff rec_eq _ _ ingests =
+  elim ingests [
+    | inl (same, _) ↦ absurd (diff (sym same ∙ sound.unique-commit id saved card (sound.legacy-committed id saved rec_eq) comm))
+    | inr (_, rej) ↦ rej
+  ]
+collision-on-receipt _ _ _ _ ReceiptCorrupt _ _ _ _ _ _ not_corrupt _ _ =
+  absurd (not_corrupt (λ _. ReceiptCorrupt))
+collision-on-receipt w id card other ReceiptAbsent ItemAbsent _ sound comm _ rec_eq _ observes _ =
+  absurd (grind only (sound.absent-receipt-live id card comm rec_eq, observes.absent (λ _. ItemAbsent)))
+collision-on-receipt w id card other ReceiptAbsent ItemMatchesCard _ sound comm diff rec_eq _ observes _ =
+  absurd (diff (grind only (sound.absent-receipt-live id card comm rec_eq, observes.matches (λ _. ItemMatchesCard))))
+collision-on-receipt _ _ _ _ ReceiptAbsent ItemDifferent _ _ _ _ _ _ _ eq = eq
+
+pub collision-always-rejected
+  : {first last : OwnerWorld} (id card other : Text) (obs : ItemDiskState) (d : IngestDecision)
+    → OwnerRun first last
+    → SoundOwner first
+    → last.committed id card
+    → other ≢ card
+    → last.receipts id ≢ ReceiptCorrupt
+    → ObservesItem last id other obs
+    → Ingests (last.receipts id) obs other d
+    → d ≡ RejectIdCollision
+collision-always-rejected {first} {last} id card other obs d run sound0 comm diff not_corrupt observes ingests =
+  collision-on-receipt last id card other (last.receipts id) obs d
+    (owner-always-sound run sound0) comm diff (λ _. last.receipts id) not_corrupt observes ingests
+
+-- 8. Progress after crash: retrying the same card when receipt is absent and item is live ALWAYS recovers in 1 step.
+pub crash-retry-recovers
+  : (w : OwnerWorld) (id card : Text) (obs : ItemDiskState) (d : IngestDecision)
+    → SoundOwner w
+    → w.committed id card
+    → w.receipts id ≡ ReceiptAbsent
+    → ObservesItem w id card obs
+    → Ingests (w.receipts id) obs card d
+    → d ≡ WriteReceiptAndAccept
+crash-retry-recovers w id card obs d sound comm rec_abs observes ingests =
+  go (sound.absent-receipt-live id card comm rec_abs) obs (λ _. obs) (subst (λ r. Ingests r obs card d) rec_abs ingests)
+  where
+    go : w.items id ≡ Some card → (o : ItemDiskState) → obs ≡ o → Ingests ReceiptAbsent o card d → d ≡ WriteReceiptAndAccept
+    go live ItemAbsent eq _ = absurd (grind only (live, observes.absent eq))
+    go _ ItemMatchesCard _ eq = eq
+    go live ItemDifferent eq _ =
+      let (other, at, diff) = observes.differs eq in
+      absurd (diff (grind only (live, at)))
+
+-- 9. Progress after upgrade: retrying a card with a matching legacy SHA-256 receipt ALWAYS upgrades to JSON in 1 step.
+pub legacy-retry-upgrades
+  : (w : OwnerWorld) (id card : Text) (obs : ItemDiskState) (d : IngestDecision)
+    → w.receipts id ≡ ReceiptLegacyHash card
+    → Ingests (w.receipts id) obs card d
+    → d ≡ UpgradeReceiptAndAccept
+legacy-retry-upgrades w id card obs d rec_leg ingests =
+  elim (subst (λ r. Ingests r obs card d) rec_leg ingests) [
+    | inl (_, up) ↦ up
+    | inr (diff, _) ↦ absurd (diff (λ _. card))
+  ]
+
+-- 10. Progress steady state: once JSON receipt holds `card`, every retry accepts idempotently with zero writes.
+pub json-retry-accepts
+  : (w : OwnerWorld) (id card : Text) (obs : ItemDiskState) (d : IngestDecision)
+    → w.receipts id ≡ ReceiptJson card
+    → Ingests (w.receipts id) obs card d
+    → d ≡ AcceptAlreadyReceived
+json-retry-accepts w id card obs d rec_json ingests =
+  elim (subst (λ r. Ingests r obs card d) rec_json ingests) [
+    | inl (_, ok) ↦ ok
+    | inr (diff, _) ↦ absurd (diff (λ _. card))
+  ]

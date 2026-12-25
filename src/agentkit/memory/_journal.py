@@ -12,7 +12,6 @@ from typing import Any
 
 from agentkit.memory import (
     TMP_DIRNAME,
-    V3_DIRNAME,
     AgentKitMemoryError,
     ExternalMutationError,
     Pool,
@@ -30,9 +29,14 @@ from agentkit.memory._locks import (
     sha256_bytes,
     sha256_file_if_exists,
 )
+from agentkit.memory._pool_core import (
+    COPY_MARKER,
+    decide_access,
+    pool_disk_state,
+)
 
 _TX_DIRNAME = "tx"
-_COPY_MARKER = ".read-only-copy"
+_COPY_MARKER = COPY_MARKER
 
 
 def tx_dir_path(state_dir: Path) -> Path:
@@ -142,18 +146,21 @@ def apply_committed_journal_locked(
 
 def is_pool_copy(pool_root: Path) -> bool:
     """Whether `pool_root` is a copy of a pool that another machine owns."""
-    return (pool_root / _COPY_MARKER).is_file()
+    return pool_disk_state(pool_root) == "copy"
 
 
 def mark_pool_copy(pool_root: Path) -> None:
     """Make `pool_root` a copy, unless it already holds a pool of its own."""
-    if is_pool_copy(pool_root):
-        return
-    if (pool_root / V3_DIRNAME).exists():
+    decision = decide_access(pool_root, has_url=True, action="apply_owner_update")
+    if decision == "deny_already_owned":
         raise ValidationError(
             f"{pool_root} already holds a pool of its own; "
             "use a new directory for the copy of the shared pool"
         )
+    if decision != "allow_owner_update":
+        raise ValidationError(f"{pool_root} cannot be marked as a copy: {decision}")
+    if is_pool_copy(pool_root):
+        return
     ensure_safe_dir(pool_root)
     atomic_write_bytes(
         pool_root / _COPY_MARKER, b"", tmp_dir=pool_root / TMP_DIRNAME, mode=0o644
@@ -162,10 +169,13 @@ def mark_pool_copy(pool_root: Path) -> None:
 
 def check_pool_owned(pool_root: Path) -> None:
     """Refuse changes to a pool that another machine owns."""
-    if is_pool_copy(pool_root):
+    decision = decide_access(pool_root, has_url=False, action="mutate_owned")
+    if decision == "deny_read_only_copy":
         raise ValidationError(
             f"{pool_root} is a read-only copy; change this pool on the machine that owns it"
         )
+    if decision != "allow_owned":
+        raise ValidationError(f"{pool_root} cannot be modified: {decision}")
 
 
 def commit_and_apply_journal_locked(

@@ -1,0 +1,103 @@
+-- Whole-system model of owner card ingest, crash between commit and receipt, legacy receipts, and retries.
+from RattleGenerated.Prelude use None, Option, Some, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.machine.specs.Base use Ingests, Text
+from Rattle.machine.types use
+    AcceptAlreadyReceived, AppendAndWriteReceipt, ItemAbsent, ItemDifferent, ItemDiskState,
+    ItemMatchesCard, ReceiptAbsent, ReceiptJson, ReceiptLegacyHash, ReceiptState,
+    UpgradeReceiptAndAccept, WriteReceiptAndAccept
+
+-- State of the owner's synced pool items and receipt directory.
+pub record OwnerWorld : Type 1 where
+  pub items : Text → Option Text
+  pub receipts : Text → ReceiptState
+  pub committed : Text → Text → Type 0
+
+-- What `ItemDiskState` the wrapper truthfully observes for `(id, incoming)` in `world`.
+pub record ObservesItem (world : OwnerWorld) (id incoming : Text) (obs : ItemDiskState) : Type 0 where
+  pub absent : obs ≡ ItemAbsent → world.items id ≡ None
+  pub matches : obs ≡ ItemMatchesCard → world.items id ≡ Some incoming
+  pub differs : obs ≡ ItemDifferent → (other : Text) × (world.items id ≡ Some other) × (other ≢ incoming)
+
+-- Soundness invariant on an owner world:
+-- 1. Any JSON or legacy hash receipt names a card that was committed for that ID.
+-- 2. Any live item on disk was committed for that ID.
+-- 3. At most one card hash is ever committed per ID.
+-- 4. No item exists on disk without a receipt unless it matches the unique committed card for that ID.
+pub record SoundOwner (world : OwnerWorld) : Type 0 where
+  pub json-committed : (id hash : Text) → world.receipts id ≡ ReceiptJson hash → world.committed id hash
+  pub legacy-committed : (id hash : Text) → world.receipts id ≡ ReceiptLegacyHash hash → world.committed id hash
+  pub item-committed : (id hash : Text) → world.items id ≡ Some hash → world.committed id hash
+  pub unique-commit : (id c1 c2 : Text) → world.committed id c1 → world.committed id c2 → c1 ≡ c2
+  pub absent-receipt-live : (id hash : Text)
+    → world.committed id hash
+    → world.receipts id ≡ ReceiptAbsent
+    → world.items id ≡ Some hash
+
+-- One step allowed by `decide_ingest` (including crash between item commit and receipt write, and later compaction).
+pub data OwnerStep (world next : OwnerWorld) : Type 1 where
+  -- Normal fresh commit: append item and write JSON receipt.
+  ingest-append : (id card : Text) (obs : ItemDiskState)
+    → ObservesItem world id card obs
+    → Ingests (world.receipts id) obs card AppendAndWriteReceipt
+    → (next.items id ≡ Some card)
+    → ((k : Text) → (k ≡ id) ⊎ (next.items k ≡ world.items k))
+    → (next.receipts id ≡ ReceiptJson card)
+    → ((k : Text) → (k ≡ id) ⊎ (next.receipts k ≡ world.receipts k))
+    → ((k h : Text) → next.committed k h → world.committed k h ⊎ ((k ≡ id) × (h ≡ card)))
+    → ((k h : Text) → world.committed k h → next.committed k h)
+    → next.committed id card
+    → OwnerStep world next
+
+  -- Crash right between `append_item` and writing `received/<id>`: item is on disk, receipt stays absent.
+  ingest-crash : (id card : Text) (obs : ItemDiskState)
+    → ObservesItem world id card obs
+    → Ingests (world.receipts id) obs card AppendAndWriteReceipt
+    → (next.items id ≡ Some card)
+    → ((k : Text) → (k ≡ id) ⊎ (next.items k ≡ world.items k))
+    → (next.receipts ≡ world.receipts)
+    → ((k h : Text) → next.committed k h → world.committed k h ⊎ ((k ≡ id) × (h ≡ card)))
+    → ((k h : Text) → world.committed k h → next.committed k h)
+    → next.committed id card
+    → OwnerStep world next
+
+  -- Crash recovery retry: item matches card, write missing JSON receipt.
+  ingest-recover : (id card : Text) (obs : ItemDiskState)
+    → ObservesItem world id card obs
+    → Ingests (world.receipts id) obs card WriteReceiptAndAccept
+    → (next.items ≡ world.items)
+    → (next.receipts id ≡ ReceiptJson card)
+    → ((k : Text) → (k ≡ id) ⊎ (next.receipts k ≡ world.receipts k))
+    → (next.committed ≡ world.committed)
+    → OwnerStep world next
+
+  -- Legacy SHA-256 receipt retry: upgrade to full JSON receipt.
+  ingest-upgrade : (id card : Text) (obs : ItemDiskState)
+    → ObservesItem world id card obs
+    → Ingests (world.receipts id) obs card UpgradeReceiptAndAccept
+    → (next.items ≡ world.items)
+    → (next.receipts id ≡ ReceiptJson card)
+    → ((k : Text) → (k ≡ id) ⊎ (next.receipts k ≡ world.receipts k))
+    → (next.committed ≡ world.committed)
+    → OwnerStep world next
+
+  -- Duplicate retry after JSON receipt exists: no disk writes.
+  ingest-noop : (id card : Text) (obs : ItemDiskState)
+    → ObservesItem world id card obs
+    → Ingests (world.receipts id) obs card AcceptAlreadyReceived
+    → (next.items ≡ world.items)
+    → (next.receipts ≡ world.receipts)
+    → (next.committed ≡ world.committed)
+    → OwnerStep world next
+
+  -- Compactor may delete an item only after its receipt is already recorded (not absent).
+  compact-delete : (id : Text)
+    → (world.receipts id ≢ ReceiptAbsent)
+    → (next.items id ≡ None)
+    → ((k : Text) → (k ≡ id) ⊎ (next.items k ≡ world.items k))
+    → (next.receipts ≡ world.receipts)
+    → (next.committed ≡ world.committed)
+    → OwnerStep world next
+
+pub data OwnerRun (first : OwnerWorld) : OwnerWorld → Type 1 where
+  start : OwnerRun first first
+  step : {mid last : OwnerWorld} → OwnerRun first mid → OwnerStep mid last → OwnerRun first last

@@ -1,0 +1,89 @@
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ℕ, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.machine.types use
+    AcceptAlreadyReceived, AccessDecision, AllowOwned, AllowOwnerUpdate, AppendAndWriteReceipt, AppendLocal,
+    ApplyOwnerUpdate, CommitJournal, Copy, CopyUpdateDecision, DeleteUnstored, DenyAlreadyOwned,
+    DenyCopyWithoutUrl, DenyNotInitialized, DenyReadOnlyCopy, Empty, ExtractSynced, FetchCopy,
+    IngestDecision, Init, InitOwned, ItemAbsent, ItemDifferent, ItemDiskState, ItemMatchesCard,
+    KeepUnverified, MissingSourceDecision, MutateOwned, Noop, Owned, PoolAction, PoolDisk, QueueAndSync,
+    ReceiptAbsent, ReceiptCorrupt, ReceiptJson, ReceiptLegacyHash, ReceiptState, RejectCorruptReceipt,
+    RejectIdCollision, RunSync, Serve, ServeDecision, ServeDenyFsHazard, ServeDenyPoolInvalid,
+    ServeDenyReadOnlyCopy, ServeDenyStoreInvalid, SyncCopy, UpdateDenyAlreadyOwned,
+    UpdateDenyCopyWithoutUrl, UpdateDenyFsHazard, UpdateDenyInvalidPath, UpdateNoop,
+    UpgradeReceiptAndAccept, WriteReceiptAndAccept
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+-- Keeps `cfg_url` if and only if `effective_synced` equals `cfg_synced` and both are present.
+abbrev pub ResolvesUrl : Option Text → Option Text → Option Text → Option Text → Type 0
+ResolvesUrl eff cfg url out =
+  ((p u : Text) × (eff ≡ Some p) × (cfg ≡ Some p) × (url ≡ Some u) × (out ≡ Some u))
+    ⊎ (((p u : Text) → (eff ≡ Some p) × (cfg ≡ Some p) × (url ≡ Some u) → ⊥) × (out ≡ None))
+
+-- Pool-role admission rules for every action.
+abbrev pub Accesses : PoolDisk → Bool → PoolAction → AccessDecision → Type 0
+Accesses Owned true Init d = d ≡ DenyAlreadyOwned
+Accesses Owned false Init d = d ≡ InitOwned
+Accesses Copy true Init d = d ≡ FetchCopy
+Accesses Copy false Init d = d ≡ DenyCopyWithoutUrl
+Accesses Empty true Init d = d ≡ FetchCopy
+Accesses Empty false Init d = d ≡ InitOwned
+Accesses Copy true ExtractSynced d = d ≡ QueueAndSync
+Accesses Copy false ExtractSynced d = d ≡ DenyCopyWithoutUrl
+Accesses Owned _ ExtractSynced d = d ≡ AppendLocal
+Accesses Empty _ ExtractSynced d = d ≡ DenyNotInitialized
+Accesses Copy _ MutateOwned d = d ≡ DenyReadOnlyCopy
+Accesses Empty _ MutateOwned d = d ≡ AllowOwned
+Accesses Owned _ MutateOwned d = d ≡ AllowOwned
+Accesses Owned true SyncCopy d = d ≡ DenyAlreadyOwned
+Accesses Owned false SyncCopy d = d ≡ Noop
+Accesses Copy true SyncCopy d = d ≡ RunSync
+Accesses Copy false SyncCopy d = d ≡ DenyCopyWithoutUrl
+Accesses Empty true SyncCopy d = d ≡ RunSync
+Accesses Empty false SyncCopy d = d ≡ Noop
+Accesses Owned _ ApplyOwnerUpdate d = d ≡ DenyAlreadyOwned
+Accesses Empty true ApplyOwnerUpdate d = d ≡ AllowOwnerUpdate
+Accesses Empty false ApplyOwnerUpdate d = d ≡ DenyCopyWithoutUrl
+Accesses Copy true ApplyOwnerUpdate d = d ≡ AllowOwnerUpdate
+Accesses Copy false ApplyOwnerUpdate d = d ≡ DenyCopyWithoutUrl
+
+-- Owner serves a synced pool snapshot only when owned, version-valid, hazard-free, and lint-valid.
+abbrev pub Serves : PoolDisk → Bool → Bool → Bool → ServeDecision → Type 0
+Serves on_disk store_valid has_fs has_lint out =
+  ((on_disk ≡ Copy) × (out ≡ ServeDenyReadOnlyCopy))
+    ⊎ ((on_disk ≢ Copy) × (store_valid ≡ false) × (out ≡ ServeDenyStoreInvalid))
+    ⊎ ((on_disk ≢ Copy) × (store_valid ≡ true) × (has_fs ≡ true) × (out ≡ ServeDenyFsHazard))
+    ⊎ ((on_disk ≢ Copy) × (store_valid ≡ true) × (has_fs ≡ false) × (has_lint ≡ true) × (out ≡ ServeDenyPoolInvalid))
+    ⊎ ((on_disk ≢ Copy) × (store_valid ≡ true) × (has_fs ≡ false) × (has_lint ≡ false) × (out ≡ Serve))
+
+-- Copy commits a snapshot journal only when not owned, URL configured, hazard-free, paths valid, and non-empty.
+abbrev pub CopyUpdates : PoolDisk → Bool → Bool → Bool → Bool → CopyUpdateDecision → Type 0
+CopyUpdates on_disk has_url has_fs paths_valid has_changes out =
+  ((on_disk ≡ Owned) × (out ≡ UpdateDenyAlreadyOwned))
+    ⊎ ((on_disk ≢ Owned) × (has_url ≡ false) × (out ≡ UpdateDenyCopyWithoutUrl))
+    ⊎ ((on_disk ≢ Owned) × (has_url ≡ true) × (has_fs ≡ true) × (out ≡ UpdateDenyFsHazard))
+    ⊎ ((on_disk ≢ Owned) × (has_url ≡ true) × (has_fs ≡ false) × (paths_valid ≡ false) × (out ≡ UpdateDenyInvalidPath))
+    ⊎ ((on_disk ≢ Owned) × (has_url ≡ true) × (has_fs ≡ false) × (paths_valid ≡ true) × (has_changes ≡ false) × (out ≡ UpdateNoop))
+    ⊎ ((on_disk ≢ Owned) × (has_url ≡ true) × (has_fs ≡ false) × (paths_valid ≡ true) × (has_changes ≡ true) × (out ≡ CommitJournal))
+
+-- Owner card ingest rules across fresh writes, crash recovery, legacy hash upgrade, and collisions.
+abbrev pub Ingests : ReceiptState → ItemDiskState → Text → IngestDecision → Type 0
+Ingests (ReceiptJson saved) _ incoming out =
+  ((saved ≡ incoming) × (out ≡ AcceptAlreadyReceived))
+    ⊎ ((saved ≢ incoming) × (out ≡ RejectIdCollision))
+Ingests (ReceiptLegacyHash saved) _ incoming out =
+  ((saved ≡ incoming) × (out ≡ UpgradeReceiptAndAccept))
+    ⊎ ((saved ≢ incoming) × (out ≡ RejectIdCollision))
+Ingests ReceiptCorrupt _ _ out = out ≡ RejectCorruptReceipt
+Ingests ReceiptAbsent ItemAbsent _ out = out ≡ AppendAndWriteReceipt
+Ingests ReceiptAbsent ItemMatchesCard _ out = out ≡ WriteReceiptAndAccept
+Ingests ReceiptAbsent ItemDifferent _ out = out ≡ RejectIdCollision
+
+-- Missing-source deletion applies only to cards with a valid JSON receipt covering all current sources.
+abbrev pub MissingSources : ReceiptState → Bool → Bool → MissingSourceDecision → Type 0
+MissingSources (ReceiptJson _) true true out = out ≡ DeleteUnstored
+MissingSources (ReceiptJson _) true false out = out ≡ KeepUnverified
+MissingSources (ReceiptJson _) false _ out = out ≡ KeepUnverified
+MissingSources ReceiptAbsent _ _ out = out ≡ KeepUnverified
+MissingSources (ReceiptLegacyHash _) _ _ out = out ≡ KeepUnverified
+MissingSources ReceiptCorrupt _ _ out = out ≡ KeepUnverified

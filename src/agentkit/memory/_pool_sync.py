@@ -18,7 +18,7 @@ from agentkit._store_access import (
     upload_session,
 )
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
-from agentkit.memory import AgentKitMemoryError, HostPaths, Pool
+from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._bookmarks import append_review_needed
 from agentkit.memory._ids import mint_item_id
 from agentkit.memory._journal import (
@@ -34,6 +34,7 @@ from agentkit.memory._locks import (
     ensure_real_state_dir,
     file_lock,
 )
+from agentkit.memory._pool_core import decide_access, decide_copy_update
 from agentkit.memory._publish import _validate_rel_v3_path
 from agentkit.memory._store import format_item
 from agentkit.memory._yaml import utc_now_rfc3339
@@ -49,8 +50,11 @@ class PoolSnapshot:
 
     @classmethod
     def read_locked(cls, root: Path) -> PoolSnapshot:
-        """Read the pool while the caller holds its lock."""
-        return cls(snapshot_pool_v3_files(root, Pool.SYNCED)[0])
+        """Read the pool while the caller holds its lock, failing on fs hazards."""
+        files, issues = snapshot_pool_v3_files(root, Pool.SYNCED)
+        if issues:
+            raise AgentKitMemoryError(f"{issues[0].file}: {issues[0].message}")
+        return cls(files)
 
     @property
     def digests(self) -> dict[str, str]:
@@ -152,7 +156,21 @@ def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) 
     return has_sent
 
 
-def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
+def _update_copy(
+    client: StoreClient, root: Path, state_dir: Path, *, has_url: bool = True
+) -> None:
+    access = decide_access(root, has_url=has_url, action="apply_owner_update")
+    if access == "deny_already_owned":
+        raise ValidationError(
+            f"{root} already holds a pool of its own; "
+            "use a new directory for the copy of the shared pool"
+        )
+    if access == "deny_copy_without_url":
+        raise ValidationError(
+            f"{root} is a read-only copy without paths.synced_url configured"
+        )
+    if access != "allow_owner_update":
+        raise AgentKitMemoryError(f"unexpected access decision: {access}")
     mark_pool_copy(root)
     version = client.request_json("GET", "/v1/pool")["version"]
     with read_locked_pools(state_dir, synced=True):
@@ -161,14 +179,48 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
         return
     changes = client.request_json("POST", "/v1/pool/changes", copy.digests)
     with write_locked_pool(state_dir, Pool.SYNCED):
-        digests = PoolSnapshot.read_locked(root).digests
+        files, fs_issues = snapshot_pool_v3_files(root, Pool.SYNCED)
+        validated: list[tuple[str, str | None]] = []
+        path_error: ValidationError | None = None
+        for rel, text in sorted(changes.items()):
+            try:
+                validated.append((_validate_rel_v3_path(rel), text))
+            except ValidationError as exc:
+                path_error = exc
+                break
+        decision = decide_copy_update(
+            root,
+            has_url=has_url,
+            has_fs_issues=bool(fs_issues),
+            paths_valid=path_error is None,
+            has_changes=bool(changes),
+        )
+        if decision == "noop":
+            return
+        if decision == "deny_already_owned":
+            raise ValidationError(
+                f"{root} already holds a pool of its own; "
+                "use a new directory for the copy of the shared pool"
+            )
+        if decision == "deny_copy_without_url":
+            raise ValidationError(
+                f"{root} is a read-only copy without paths.synced_url configured"
+            )
+        if decision == "deny_fs_hazard":
+            raise AgentKitMemoryError(f"{fs_issues[0].file}: {fs_issues[0].message}")
+        if decision == "deny_invalid_path":
+            assert path_error is not None
+            raise path_error
+        if decision != "commit_journal":
+            raise AgentKitMemoryError(f"unexpected copy update decision: {decision}")
+        digests = PoolSnapshot(files).digests
         ops = [
             build_journal_op(
-                _validate_rel_v3_path(rel),
+                rel,
                 old_sha256=digests.get(rel),
                 content=text.encode("utf-8") if text is not None else None,
             )
-            for rel, text in sorted(changes.items())
+            for rel, text in validated
         ]
         commit_and_apply_journal_locked(
             state_dir=state_dir,
@@ -182,16 +234,34 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
 def sync_shared_pool(paths: HostPaths, state_dir: Path) -> PoolSync:
     """Update the local copy of the shared pool and send waiting cards to its owner."""
     root = paths.layout.synced
-    if paths.synced_url is None or root is None:
+    if root is None:
         return PoolSync()
-    real_state = ensure_real_state_dir(state_dir)
+    has_url = paths.synced_url is not None
     result = PoolSync()
     try:
+        access = decide_access(root, has_url=has_url, action="sync_copy")
+        if access == "noop":
+            return result
+        if access == "deny_copy_without_url":
+            result.warnings.append(
+                f"shared pool not updated: {root} is a read-only copy without paths.synced_url configured"
+            )
+            return result
+        if access == "deny_already_owned":
+            result.warnings.append(
+                f"shared pool not updated: {root} already holds a pool of its own; "
+                "use a new directory for the copy of the shared pool"
+            )
+            return result
+        if access != "run_sync":
+            raise AgentKitMemoryError(f"unexpected access decision: {access}")
+        assert paths.synced_url is not None
+        real_state = ensure_real_state_dir(state_dir)
         with file_lock(real_state / "locks" / "shared-pool.lock"):
             client = StoreClient(paths.synced_url, resolve_client_config().token)
-            _update_copy(client, root, real_state)
+            _update_copy(client, root, real_state, has_url=True)
             if _send_waiting_cards(client, real_state, result):
-                _update_copy(client, root, real_state)
+                _update_copy(client, root, real_state, has_url=True)
     except (AgentKitMemoryError, OSError, StoreError) as exc:
         result.warnings.append(f"shared pool not updated: {exc}")
     return result

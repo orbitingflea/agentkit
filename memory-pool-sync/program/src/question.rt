@@ -1,0 +1,237 @@
+//! Text wire protocol for `memory-pool-sync`. See `memory-pool-sync/README.md`.
+
+use machine::{
+    AccessDecision, CopyUpdateDecision, IngestDecision, ItemDiskState, MissingSourceDecision,
+    PoolAction, PoolDisk, ReceiptState, ServeDecision, decide_access, decide_copy_update,
+    decide_ingest, decide_missing_source, decide_serve, resolve_synced_url,
+};
+
+fn flag(text: &str) -> Result<bool, String> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("not 0 or 1: {text}")),
+    }
+}
+
+fn opt(text: &str) -> Option<String> {
+    if text.is_empty() { None } else { Some(text.to_string()) }
+}
+
+fn pool_disk(text: &str) -> Result<PoolDisk, String> {
+    match text {
+        "empty" => Ok(PoolDisk::Empty),
+        "copy" => Ok(PoolDisk::Copy),
+        "owned" => Ok(PoolDisk::Owned),
+        _ => Err(format!("unknown pool disk state: {text}")),
+    }
+}
+
+fn pool_action(text: &str) -> Result<PoolAction, String> {
+    match text {
+        "init" => Ok(PoolAction::Init),
+        "extract_synced" => Ok(PoolAction::ExtractSynced),
+        "mutate_owned" => Ok(PoolAction::MutateOwned),
+        "sync_copy" => Ok(PoolAction::SyncCopy),
+        "apply_owner_update" => Ok(PoolAction::ApplyOwnerUpdate),
+        _ => Err(format!("unknown pool action: {text}")),
+    }
+}
+
+fn receipt_state(kind: &str, sha256: &str) -> Result<ReceiptState, String> {
+    match kind {
+        "absent" if sha256.is_empty() => Ok(ReceiptState::ReceiptAbsent),
+        "json" if !sha256.is_empty() => Ok(ReceiptState::ReceiptJson(sha256.to_string())),
+        "legacy_hash" if !sha256.is_empty() => Ok(ReceiptState::ReceiptLegacyHash(sha256.to_string())),
+        "corrupt" if sha256.is_empty() => Ok(ReceiptState::ReceiptCorrupt),
+        _ => Err(format!("invalid receipt state: {kind}")),
+    }
+}
+
+fn item_disk_state(text: &str) -> Result<ItemDiskState, String> {
+    match text {
+        "absent" => Ok(ItemDiskState::ItemAbsent),
+        "matches_card" => Ok(ItemDiskState::ItemMatchesCard),
+        "different" => Ok(ItemDiskState::ItemDifferent),
+        _ => Err(format!("unknown item disk state: {text}")),
+    }
+}
+
+/// Answers one tab-separated question line.
+pub fn answer(text: &str) -> Result<String, String> {
+    let mut lines = text.split_terminator('\n');
+    let first = lines.next().ok_or("empty question")?;
+    if lines.next().is_some() {
+        return Err("too many lines".to_string());
+    }
+    let fields: Vec<&str> = first.split('\t').collect();
+    let reply = match fields.as_slice() {
+        ["resolve_url", eff, cfg, url] => match resolve_synced_url(&opt(eff), &opt(cfg), &opt(url)) {
+            Some(kept) => format!("url\t{kept}\n"),
+            None => "none\n".to_string(),
+        },
+        ["access", disk, has_url, action] => {
+            let tag = match decide_access(pool_disk(disk)?, flag(has_url)?, pool_action(action)?) {
+                AccessDecision::InitOwned => "init_owned",
+                AccessDecision::FetchCopy => "fetch_copy",
+                AccessDecision::AppendLocal => "append_local",
+                AccessDecision::QueueAndSync => "queue_and_sync",
+                AccessDecision::AllowOwned => "allow_owned",
+                AccessDecision::RunSync => "run_sync",
+                AccessDecision::AllowOwnerUpdate => "allow_owner_update",
+                AccessDecision::Noop => "noop",
+                AccessDecision::DenyAlreadyOwned => "deny_already_owned",
+                AccessDecision::DenyCopyWithoutUrl => "deny_copy_without_url",
+                AccessDecision::DenyReadOnlyCopy => "deny_read_only_copy",
+                AccessDecision::DenyNotInitialized => "deny_not_initialized",
+            };
+            format!("{tag}\n")
+        }
+        ["serve", disk, store_valid, has_fs, has_lint] => {
+            let tag = match decide_serve(pool_disk(disk)?, flag(store_valid)?, flag(has_fs)?, flag(has_lint)?) {
+                ServeDecision::Serve => "serve",
+                ServeDecision::ServeDenyReadOnlyCopy => "deny_read_only_copy",
+                ServeDecision::ServeDenyStoreInvalid => "deny_store_invalid",
+                ServeDecision::ServeDenyFsHazard => "deny_fs_hazard",
+                ServeDecision::ServeDenyPoolInvalid => "deny_pool_invalid",
+            };
+            format!("{tag}\n")
+        }
+        ["copy_update", disk, has_url, has_fs, paths_valid, has_changes] => {
+            let tag = match decide_copy_update(
+                pool_disk(disk)?,
+                flag(has_url)?,
+                flag(has_fs)?,
+                flag(paths_valid)?,
+                flag(has_changes)?,
+            ) {
+                CopyUpdateDecision::CommitJournal => "commit_journal",
+                CopyUpdateDecision::UpdateNoop => "noop",
+                CopyUpdateDecision::UpdateDenyAlreadyOwned => "deny_already_owned",
+                CopyUpdateDecision::UpdateDenyCopyWithoutUrl => "deny_copy_without_url",
+                CopyUpdateDecision::UpdateDenyFsHazard => "deny_fs_hazard",
+                CopyUpdateDecision::UpdateDenyInvalidPath => "deny_invalid_path",
+            };
+            format!("{tag}\n")
+        }
+        ["ingest", rec_kind, rec_sha, item, incoming_sha] => {
+            if incoming_sha.is_empty() {
+                return Err("missing incoming sha256".to_string());
+            }
+            let rec = receipt_state(rec_kind, rec_sha)?;
+            let tag = match decide_ingest(&rec, item_disk_state(item)?, &incoming_sha.to_string()) {
+                IngestDecision::AppendAndWriteReceipt => "append_and_write_receipt",
+                IngestDecision::WriteReceiptAndAccept => "write_receipt_and_accept",
+                IngestDecision::UpgradeReceiptAndAccept => "upgrade_receipt_and_accept",
+                IngestDecision::AcceptAlreadyReceived => "accept_already_received",
+                IngestDecision::RejectIdCollision => "reject_id_collision",
+                IngestDecision::RejectCorruptReceipt => "reject_corrupt_receipt",
+            };
+            format!("{tag}\n")
+        }
+        ["missing_source", rec_kind, all_not_in_store, all_refs_covered] => {
+            let rec = match *rec_kind {
+                "absent" => ReceiptState::ReceiptAbsent,
+                "json" => ReceiptState::ReceiptJson("x".to_string()),
+                "legacy_hash" => ReceiptState::ReceiptLegacyHash("x".to_string()),
+                "corrupt" => ReceiptState::ReceiptCorrupt,
+                _ => return Err(format!("unknown receipt kind: {rec_kind}")),
+            };
+            let tag = match decide_missing_source(&rec, flag(all_not_in_store)?, flag(all_refs_covered)?) {
+                MissingSourceDecision::DeleteUnstored => "delete_unstored",
+                MissingSourceDecision::KeepUnverified => "keep_unverified",
+            };
+            format!("{tag}\n")
+        }
+        _ => return Err("unknown question".to_string()),
+    };
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer;
+
+    fn check(question: &str, expected: &str) {
+        assert_eq!(answer(&format!("{question}\n")), Ok(format!("{expected}\n")));
+    }
+
+    #[test]
+    fn resolve_url_keeps_url_only_for_matching_path() {
+        check("resolve_url\t/a\t/a\thttp://host:8766", "url\thttp://host:8766");
+        check("resolve_url\t/b\t/a\thttp://host:8766", "none");
+        check("resolve_url\t\t/a\thttp://host:8766", "none");
+        check("resolve_url\t/a\t/a\t", "none");
+    }
+
+    #[test]
+    fn access_enforces_copy_read_only_and_url_requirements() {
+        check("access\tcopy\t0\tmutate_owned", "deny_read_only_copy");
+        check("access\tcopy\t1\tmutate_owned", "deny_read_only_copy");
+        check("access\towned\t0\tmutate_owned", "allow_owned");
+        check("access\tcopy\t0\textract_synced", "deny_copy_without_url");
+        check("access\tcopy\t1\textract_synced", "queue_and_sync");
+        check("access\towned\t1\textract_synced", "append_local");
+        check("access\tcopy\t0\tsync_copy", "deny_copy_without_url");
+        check("access\towned\t1\tsync_copy", "deny_already_owned");
+        check("access\towned\t0\tsync_copy", "noop");
+        check("access\tempty\t1\tinit", "fetch_copy");
+        check("access\towned\t1\tinit", "deny_already_owned");
+    }
+
+    #[test]
+    fn serve_requires_healthy_owned_pool() {
+        check("serve\towned\t1\t0\t0", "serve");
+        check("serve\tcopy\t1\t0\t0", "deny_read_only_copy");
+        check("serve\towned\t0\t0\t0", "deny_store_invalid");
+        check("serve\towned\t1\t1\t0", "deny_fs_hazard");
+        check("serve\towned\t1\t0\t1", "deny_pool_invalid");
+    }
+
+    #[test]
+    fn copy_update_blocks_fs_hazards_and_owned_pools() {
+        check("copy_update\tcopy\t1\t0\t1\t1", "commit_journal");
+        check("copy_update\tcopy\t1\t0\t1\t0", "noop");
+        check("copy_update\towned\t1\t0\t1\t1", "deny_already_owned");
+        check("copy_update\tcopy\t0\t0\t1\t1", "deny_copy_without_url");
+        check("copy_update\tcopy\t1\t1\t1\t1", "deny_fs_hazard");
+        check("copy_update\tcopy\t1\t0\t0\t1", "deny_invalid_path");
+    }
+
+    #[test]
+    fn ingest_handles_fresh_crash_recovery_legacy_upgrade_and_collisions() {
+        check("ingest\tabsent\t\tabsent\th1", "append_and_write_receipt");
+        check("ingest\tabsent\t\tmatches_card\th1", "write_receipt_and_accept");
+        check("ingest\tabsent\t\tdifferent\th1", "reject_id_collision");
+        check("ingest\tjson\th1\tabsent\th1", "accept_already_received");
+        check("ingest\tjson\th1\tabsent\th2", "reject_id_collision");
+        check("ingest\tlegacy_hash\th1\tabsent\th1", "upgrade_receipt_and_accept");
+        check("ingest\tlegacy_hash\th1\tabsent\th2", "reject_id_collision");
+        check("ingest\tcorrupt\t\tabsent\th1", "reject_corrupt_receipt");
+    }
+
+    #[test]
+    fn missing_source_only_deletes_verified_json_receipt_cards() {
+        check("missing_source\tjson\t1\t1", "delete_unstored");
+        check("missing_source\tjson\t1\t0", "keep_unverified");
+        check("missing_source\tjson\t0\t1", "keep_unverified");
+        check("missing_source\tabsent\t1\t1", "keep_unverified");
+        check("missing_source\tlegacy_hash\t1\t1", "keep_unverified");
+        check("missing_source\tcorrupt\t1\t1", "keep_unverified");
+    }
+
+    #[test]
+    fn malformed_questions_return_error() {
+        for bad in [
+            "",
+            "unknown\n",
+            "serve\towned\t1\t0\n",
+            "serve\towned\t1\t0\t0\nextra\n",
+            "ingest\tabsent\t\tabsent\t\n",
+            "ingest\tjson\t\tabsent\th1\n",
+            "ingest\tabsent\th1\tabsent\th1\n",
+        ] {
+            assert!(answer(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+}
