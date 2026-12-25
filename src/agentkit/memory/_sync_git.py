@@ -54,15 +54,10 @@ from agentkit.memory._types import (
 )
 
 # What `snapshot_pool_v3_files` reads. Git merges every other file on its own.
-_POOL_FILES = tuple(
+_CARD_DIRS = (f"{V3_DIRNAME}/{ITEMS_DIRNAME}/", f"{V3_DIRNAME}/{CHANNELS_DIRNAME}/")
+_INDEX_FILES = tuple(
     f"{V3_DIRNAME}/{name}"
-    for name in (
-        f"{ITEMS_DIRNAME}/",
-        f"{CHANNELS_DIRNAME}/",
-        STORE_TOML_FILENAME,
-        CONFLICTS_FILENAME,
-        REDIRECTS_FILENAME,
-    )
+    for name in (STORE_TOML_FILENAME, CONFLICTS_FILENAME, REDIRECTS_FILENAME)
 )
 
 
@@ -124,7 +119,9 @@ def read_git_v3_snapshot(
     repo: str, rev: str, env: Mapping[str, str]
 ) -> dict[str, bytes]:
     """Read the files of the pool from git commit `rev`."""
-    listing = _git(repo, ["ls-tree", "-r", "-z", rev, "--", *_POOL_FILES], env)
+    listing = _git(
+        repo, ["ls-tree", "-r", "-z", rev, "--", *_CARD_DIRS, *_INDEX_FILES], env
+    )
     rel_oids: list[tuple[str, str]] = []
     unique_oids: dict[str, str] = {}
     for entry in listing.split("\0")[:-1]:
@@ -165,6 +162,13 @@ def read_git_v3_snapshot(
 
 def _commit_local_changes(pool_root: Path, repo: str, env: Mapping[str, str]) -> None:
     """Commit `v3/` writes that no commit holds yet, so that the merge sees them."""
+    ignored = ["ls-files", "--others", "--ignored", "--exclude-standard", "--"]
+    paths = _git(repo, [*ignored, *_CARD_DIRS], env).splitlines()
+    if cards := [path for path in paths if path.endswith(".md")]:
+        raise AgentKitMemoryError(
+            "git ignores cards of the synced pool; remove the ignore rule: "
+            + ", ".join(cards[:5])
+        )
     status = ["status", "--porcelain", "--untracked-files=all", "--", V3_DIRNAME]
     if not _git(repo, status, env):
         return
@@ -206,7 +210,7 @@ def _merge_commit(
             others = [
                 path
                 for path in unmerged.splitlines()
-                if not path.startswith(_POOL_FILES)
+                if path not in _INDEX_FILES and not path.startswith(_CARD_DIRS)
             ]
             if others:
                 raise AgentKitMemoryError(

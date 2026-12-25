@@ -418,14 +418,16 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
         with pytest.raises(KeyboardInterrupt):
             sync_synced_pool(repo_b, state_dir=state_b)
 
+    if (step, ignored) == ("merge", True):  # The new card is on disk, not in git.
+        res = sync_synced_pool(repo_b, state_dir=state_b)
+        assert res.status == "error" and "git ignores cards" in res.error_message
+        (repo_b / ".git" / "info" / "exclude").write_text("", "utf-8")
     res = sync_synced_pool(repo_b, state_dir=state_b)
     assert res.status == "merged", res.error_message
     bodies = {p.read_text("utf-8") for p in (repo_b / "v3" / "items").glob("*.md")}
     assert len(bodies) == 2 and "Remote body." in (repo_b / shared).read_text("utf-8")
     assert any("Local body." in body for body in bodies)
     assert not _git(repo_b, "status", "--porcelain")
-    if (step, ignored) == ("merge", True):
-        return  # Git does not know the new card; the next commit leaves it out.
     assert len(_git(repo_b, "ls-files", "v3/items").splitlines()) == 2
     assert len(json.loads((repo_b / "v3" / "conflicts.json").read_text("utf-8"))) == 1
 
@@ -467,3 +469,11 @@ def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) 
     assert all((repo_b / rel).is_file() for rel in kept)
     notes = (repo_b / "v3" / "notes.txt").read_text("utf-8")
     assert "repo_a\n" in notes and "repo_b\n" in notes
+
+    for repo in (repo_a, repo_b):  # A name that only starts like a pool file.
+        (repo / "v3" / "store.toml.bak").write_text(repo.name, "utf-8")
+        _git(repo, "add", "v3/store.toml.bak")
+        _git(repo, "commit", "-qm", "backup")
+    _git(repo_a, "push", "-q")
+    res = sync_synced_pool(repo_b, state_dir=states[repo_b])
+    assert "outside the pool files: v3/store.toml.bak" in res.error_message
