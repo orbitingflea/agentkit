@@ -361,7 +361,9 @@ fn pretool_write_guard_covers_each_way_to_change_a_pool() {
         format!("cd {} && rm -f *.md", items.display())
     ));
     assert!(!shell(&other, "echo hi > new.md".into()));
+    assert!(shell(&other, format!("sed -i '/a|b/d' {item}")));
     assert!(!shell(&items, format!("cat {item}")));
+    assert!(!shell(&other, format!("grep '/>' {item}")));
     assert!(!shell(&other, format!("ls # don't\nrm x # keep {item}")));
     assert!(!shell(&other, format!("cp {item} \"$DEST\"")));
     for leave in ["cd - && ls", "cd \"$REPO\" && ls", "cd $REPO && ls", "cd"] {

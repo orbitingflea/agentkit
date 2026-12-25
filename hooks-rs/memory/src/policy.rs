@@ -94,8 +94,8 @@ fn plain_commands(text: &str) -> String {
                         quoted.extend(chars.next());
                     }
                 }
-                let is_path =
-                    quoted.starts_with(['/', '~']) && !quoted.contains(char::is_whitespace);
+                let is_path = quoted.starts_with(['/', '~'])
+                    && !quoted.contains(|c: char| c.is_whitespace() || "<>|;&".contains(c));
                 plain.push_str(if is_path { &quoted } else { "$" });
             }
             _ => plain.push(c),
