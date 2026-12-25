@@ -36,4 +36,6 @@ agentkit chat discord-voice --config /path/to/discord-voice.json
 
 - Discord has no official API for receiving voice. This bridge uses the community library `discord-ext-voice-recv` and decrypts Discord's end-to-end encryption (DAVE) with `davey`. A change on Discord's side can stop it from hearing.
 - `davey` must stay below 0.2, because `discord.py` 2.7 does not make the extra calls that 0.2 needs to switch keys.
+- Joining can occasionally stall. The bot then says in the chat that it could not join; mention it again. A missing **Connect** permission gives the same message after about a minute.
+- After a lost voice connection, the bot can miss about 30 seconds of speech before it hears again.
 - Clips are recordings of people. Tell participants that the bot is listening, and follow the recording rules that apply to you.
