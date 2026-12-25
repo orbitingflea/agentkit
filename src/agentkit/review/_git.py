@@ -205,7 +205,10 @@ def resolve_commit(repo: Path, rev: str) -> str:
     )
     if peel.returncode != 0:
         raise InputError(f"revision {rev!r} does not resolve to a commit in {repo}")
-    return peel.stdout.decode("ascii", "replace").strip()
+    resolved = peel.stdout.decode("ascii", "replace").strip()
+    if not COMMIT_HEX.fullmatch(resolved):
+        raise InputError(f"unexpected commit oid {resolved!r}")
+    return resolved
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:

@@ -20,6 +20,7 @@ from agentkit.review._git import (
     copy_history,
     discover_repo,
     read_blob,
+    resolve_commit,
     run_git,
 )
 
@@ -545,3 +546,5 @@ def test_discover_repo_rejects_non_utf8_and_handles_control_char_paths(
     assert info.work_tree == Path(os.path.realpath(ctrl_path))
     assert info.git_dir.is_dir()
     assert run_git(info.git_dir, "rev-parse", "HEAD").stdout.strip() == sha.encode()
+    with pytest.raises(InputError, match="unexpected commit oid"):
+        resolve_commit(info.git_dir, "^HEAD")
