@@ -10,7 +10,6 @@ mod tree;
 mod turns;
 mod voice;
 
-pub use check::Check;
 use events::{Event, Kind};
 use events::text::filled;
 use json::Value;

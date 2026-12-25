@@ -107,11 +107,15 @@ pub fn decode(
         let matches = run_id.map_or(true, |wanted| {
             row.get("run_id").and_then(Value::as_text) == Some(wanted)
         });
+        let line = if matches {
+            count += 1;
+            Some(count as i64)
+        } else {
+            None
+        };
         if let Some(role) = role(kind) {
             let items = messages.turn(role, row, &record)?;
             if matches {
-                let line = Some(count as i64 + 1);
-                count += 1;
                 for mut ev in items {
                     ev.line = line;
                     out.push(ev);
@@ -120,8 +124,7 @@ pub fn decode(
         } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record) {
             let mut ev = event(row, &record, is_for_messages)?;
             if matches {
-                ev.line = Some(count as i64 + 1);
-                count += 1;
+                ev.line = line;
                 out.push(ev);
             }
         }

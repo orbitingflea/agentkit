@@ -158,8 +158,19 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
             "Context handoff (s)\n\nUser message:\nASK",
         ),
         _turn(2, "t1", "r1", "user_message", "m1", ""),
-        _turn(3, "t2", "r1", "assistant_message", "m2", "TARGET_REPLY"),
-        _turn(4, "t3", "r2", "assistant_message", "m3", "SECOND_RUN_REPLY"),
+        {
+            "thread_id": uid,
+            "ordinal": 3,
+            "turn_item_id": "t-call",
+            "run_id": "r1",
+            "type": "command_execution",
+            "status": "failed",
+            "payload_json": json.dumps(
+                {"type": "command_execution", "threadId": uid, "input": "false"}
+            ),
+        },
+        _turn(4, "t2", "r1", "assistant_message", "m2", "TARGET_REPLY"),
+        _turn(5, "t3", "r2", "assistant_message", "m3", "SECOND_RUN_REPLY"),
     ]
     t3.write(tmp_path, data)
     (tmp_path / ".agentkit").mkdir()
@@ -173,11 +184,21 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
         lambda _cmd, **_kw: ProcOutcome(1, b"", b"thread not found", False, False),
     )
     sha = "#sha:000000000000"
-    res = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:2-2{sha}"))
+    res = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:3-3{sha}"))
     assert res.found and res.excerpt == "Assistant: TARGET_REPLY"
     run2 = resolve_session_source_excerpt(
         parse_source_locator(f"t3:{uid}@r2#pos:0-0{sha}")
     )
     assert run2.found and run2.excerpt == "Assistant: SECOND_RUN_REPLY"
-    oob = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:4-4{sha}"))
+    oob = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:5-5{sha}"))
     assert not oob.found and oob.reason == "line_range_out_of_bounds"
+    from agentkit.agent import read_session_view
+
+    msg_view = read_session_view(thread_id=uid, view="messages")
+    act_view = read_session_view(thread_id=uid, view="activity")
+    assert (msg_view.thread or {})["turn_count"] == (act_view.thread or {})[
+        "turn_count"
+    ]
+    msg_target = next(ev for ev in msg_view.events if ev.text == "TARGET_REPLY")
+    act_target = next(ev for ev in act_view.events if ev.text == "TARGET_REPLY")
+    assert msg_target.line == act_target.line == 4

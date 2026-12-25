@@ -36,7 +36,7 @@ status: stable
 
 ## Archives
 
-- `agentkit.agent.read_t3_archive(...)` reads one archived T3 thread and rejects damaged rows with `SessionViewError`.
+- `agentkit.agent.read_t3_archive(...)` loads one archived T3 thread and returns a `ThreadArchive`; accessing `.view` decodes the stored rows and raises `SessionViewError` on damaged rows.
 
 [^archive]: Transcript archive settings
 [^bookmark]: Proven cursor rules
