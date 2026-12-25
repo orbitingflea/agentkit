@@ -250,6 +250,49 @@ def load_config(path: str | Path) -> MeetingConfig:
     )
 
 
+def _xdg_dir(env_var: str, fallback_rel: tuple[str, ...]) -> Path:
+    raw = os.environ.get(env_var, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home().joinpath(*fallback_rel)
+
+
+def _default_config_path() -> Path:
+    return (
+        _xdg_dir("XDG_CONFIG_HOME", (".config",))
+        / "agentkit-chat-meeting"
+        / "config.json"
+    )
+
+
+def _default_socket_path() -> Path:
+    return (
+        _xdg_dir("XDG_DATA_HOME", (".local", "share"))
+        / "agentkit-chat-meeting"
+        / "meeting.sock"
+    )
+
+
+def _resolve_control_socket(explicit: str | None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    env_sock = os.environ.get(ENV_MEETING_SOCKET, "").strip()
+    if env_sock:
+        return env_sock
+    cfg_env = os.environ.get(ENV_MEETING_CONFIG, "").strip()
+    if cfg_env:
+        return load_config(cfg_env).control_socket_path
+    default_cfg = _default_config_path()
+    if default_cfg.is_file():
+        return load_config(default_cfg).control_socket_path
+    default_sock = _default_socket_path()
+    if default_sock.exists():
+        return str(default_sock)
+    raise ValueError(
+        f"pass --socket, set {ENV_MEETING_SOCKET}, or configure {default_cfg}"
+    )
+
+
 def _run_join(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="agentkit chat meeting join",
@@ -258,7 +301,10 @@ def _run_join(argv: Sequence[str]) -> int:
     parser.add_argument("meeting_url", help="Zoom or Google Meet URL to join.")
     parser.add_argument(
         "--socket",
-        help=f"Path to the meeting control Unix socket (defaults to {ENV_MEETING_SOCKET}).",
+        help=(
+            f"Path to the meeting control Unix socket (defaults to {ENV_MEETING_SOCKET}, "
+            f"{ENV_MEETING_CONFIG}, or ~/.config/agentkit-chat-meeting/config.json)."
+        ),
     )
     parser.add_argument("--title", help="Optional thread title for the meeting.")
     parser.add_argument("--bot-name", help="Optional display name for the meeting bot.")
@@ -268,12 +314,10 @@ def _run_join(argv: Sequence[str]) -> int:
         help="Start a fresh T3 thread instead of binding the current T3CODE_THREAD_ID.",
     )
     args = parser.parse_args(argv)
-    socket_path = args.socket or os.environ.get(ENV_MEETING_SOCKET, "")
-    if not socket_path:
-        print(
-            f"agentkit chat meeting join: pass --socket or set {ENV_MEETING_SOCKET}",
-            file=sys.stderr,
-        )
+    try:
+        socket_path = _resolve_control_socket(args.socket)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"agentkit chat meeting join: {exc}", file=sys.stderr)
         return 2
     session_id = "" if args.new_thread else os.environ.get(ENV_T3_THREAD_ID, "")
     payload: dict[str, Any] = {
@@ -306,13 +350,21 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--config",
-        help=f"Path to the meeting bridge JSON config (defaults to {ENV_MEETING_CONFIG}).",
+        help=(
+            f"Path to the meeting bridge JSON config (defaults to {ENV_MEETING_CONFIG} "
+            "or ~/.config/agentkit-chat-meeting/config.json)."
+        ),
     )
     args = parser.parse_args(args_list)
     config_path = args.config or os.environ.get(ENV_MEETING_CONFIG, "")
     if not config_path:
+        default_cfg = _default_config_path()
+        if default_cfg.is_file():
+            config_path = str(default_cfg)
+    if not config_path:
         print(
-            f"agentkit chat meeting: pass --config or set {ENV_MEETING_CONFIG}",
+            f"agentkit chat meeting: pass --config, set {ENV_MEETING_CONFIG}, "
+            f"or create {_default_config_path()}",
             file=sys.stderr,
         )
         return 2
