@@ -210,9 +210,10 @@ def test_incomplete_local_transcript_falls_back_to_the_store(
 
     missing = resolve_source(ref, transcript_roots=[path.parent])
     assert missing.reason == reason
-    client.upsert_bytes_by_aliases(
-        [f"native-trace:{session}"], f"{header}\n{cited}\n".encode()
-    )
+    alias = [f"native-trace:{session}"]
+    client.upsert_bytes_by_aliases(alias, f"{header}\nanother line\n".encode())
+    assert resolve_source(ref, transcript_roots=[path.parent]) == missing
+    client.upsert_bytes_by_aliases(alias, f"{header}\n{cited}\n".encode())
     found = resolve_source(ref, transcript_roots=[path.parent])
     assert found.verified and found.excerpt == cited
 

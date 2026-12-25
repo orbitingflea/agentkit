@@ -19,7 +19,7 @@ from agentkit._source_hash import (
     validate_repo_rel_path,
 )
 from agentkit._store_access import fetch_session_excerpt
-from agentkit.agent import resolve_session_source_excerpt
+from agentkit.agent import ResolvedSessionExcerpt, resolve_session_source_excerpt
 from agentkit.memory import AgentKitMemoryError, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
@@ -116,6 +116,10 @@ def _verify_excerpt(
     )
 
 
+def _is_match(found: ResolvedSessionExcerpt, parsed: SourceRef) -> bool:
+    return found.found and full_excerpt_sha256(found.excerpt)[:12] == parsed.sha12
+
+
 def resolve_source(
     raw_ref: str,
     *,
@@ -140,11 +144,10 @@ def resolve_source(
             transcript_roots=transcript_roots,
             base_dir=t3_base_dir,
         )
-        is_match = full_excerpt_sha256(found.excerpt)[:12] == parsed.sha12
-        if not (found.found and is_match):
+        if not _is_match(found, parsed):
             stored = fetch_session_excerpt(parsed)
             # A local transcript that is only incomplete is not a lost source.
-            if stored.found or found.reason == "source_not_found":
+            if _is_match(stored, parsed) or found.reason == "source_not_found":
                 found = stored
         if not found.found:
             return ResolvedSource(
