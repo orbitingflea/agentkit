@@ -102,10 +102,13 @@ class PinnedDir:
                     f"task path must be a regular file: {name}"
                 ) from exc
             raise
-        with os.fdopen(fd, "rb") as file:
+        try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ValidationError(f"task path must be a regular file: {name}")
-            raw = file.read()
+            with open(fd, "rb", closefd=False) as file:
+                raw = file.read()
+        finally:
+            os.close(fd)
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError as exc:
