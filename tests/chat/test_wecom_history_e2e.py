@@ -125,7 +125,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             time.sleep(0.75)
             mcp.messages["wr-team"].append(
                 {
-                    "send_time": _fmt_beijing(now_bj + 2),
+                    "send_time": _fmt_beijing(now_bj - 1),
                     "userid": "u-alice",
                     "user_name": "小李",
                     "msg_type": "text",
@@ -136,16 +136,16 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert len(seen_turns) == 2
 
             proj = adapter.chat_project("group", "wr-team")
-            core.post(proj, "wr-team", "收到，马上处理")
             mcp.messages["wr-team"].append(
                 {
-                    "send_time": _fmt_beijing(time.time() + 1),
+                    "send_time": _fmt_beijing(time.time() + 2),
                     "userid": "u-alice",
                     "user_name": "小李",
                     "msg_type": "text",
                     "text": {"content": "after bot reply"},
                 }
             )
+            core.post(proj, "wr-team", "收到，马上处理")
             deadline = time.monotonic() + 5.0
             while len(seen_turns) < 3 and time.monotonic() < deadline:
                 time.sleep(0.02)

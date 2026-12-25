@@ -10,10 +10,13 @@ from typing import Any
 import pytest
 from _wecom_fakes import FakeMcpServer
 
-from agentkit.chat._wecom_cli import ENV_WECOM_MSG_MCP_URL, load_config
 from agentkit.chat._wecom_history import WeComHistoryTracker
 from agentkit.chat._wecom_mcp import WeComMsgMcpClient, _fmt_beijing
-from agentkit.chat._wecom_wire import WeComHistoryPollConfig
+from agentkit.chat._wecom_wire import (
+    ENV_WECOM_MSG_MCP_URL,
+    WeComHistoryPollConfig,
+    load_config,
+)
 
 
 def test_config_history_poll_validation_and_secret_rejection(tmp_path: Path) -> None:

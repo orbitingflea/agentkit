@@ -1,4 +1,4 @@
-"""WeCom AI Bot wire parsing, markdown splitting, and media decryption."""
+"""WeCom AI Bot wire parsing, markdown splitting, media decryption, and config."""
 
 from __future__ import annotations
 
@@ -6,9 +6,18 @@ import base64
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from agentkit.chat._app_config import (
+    load_object,
+    parse_autotitle,
+    parse_t3code,
+    reject_unknown_keys,
+    require_path,
+)
+from agentkit.chat._validate import check_seconds, segment
 
 DEFAULT_WS_URL = "wss://openws.work.weixin.qq.com"
 DEFAULT_SEND_TIMEOUT = 15.0
@@ -18,6 +27,41 @@ UPLOAD_CHUNK_BYTES = 512 * 1024
 MAX_UPLOAD_CHUNKS = 100
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 
+ENV_WECOM_CONFIG = "AGENTKIT_CHAT_WECOM_CONFIG"
+ENV_WECOM_BOT_ID = "AGENTKIT_CHAT_WECOM_BOT_ID"
+ENV_WECOM_SECRET = "AGENTKIT_CHAT_WECOM_SECRET"
+ENV_WECOM_MSG_MCP_URL = "AGENTKIT_CHAT_WECOM_MSG_MCP_URL"
+ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
+
+_SECRET_HINT = (
+    f"put credentials in {ENV_WECOM_BOT_ID}, {ENV_WECOM_SECRET}, "
+    f"{ENV_WECOM_MSG_MCP_URL}, or {ENV_T3_TOKEN}"
+)
+_SECRET_KEY_PARTS = ("token", "key", "secret", "password", "bot_id", "mcp_url")
+_CONFIG_KEYS = frozenset(
+    {
+        "data_dir",
+        "socket_path",
+        "project",
+        "allowed_user_ids",
+        "send_timeout",
+        "heartbeat_interval",
+        "ws_url",
+        "t3code",
+        "autotitle",
+        "history_poll",
+    }
+)
+_HISTORY_POLL_KEYS = frozenset(
+    {
+        "fast_interval",
+        "fast_window",
+        "slow_interval",
+        "slow_window",
+        "lookback_days",
+        "timeout",
+    }
+)
 DEFAULT_HISTORY_FAST_INTERVAL = 10.0
 DEFAULT_HISTORY_FAST_WINDOW = 900.0
 DEFAULT_HISTORY_SLOW_INTERVAL = 30.0
@@ -42,6 +86,22 @@ class WeComHistoryPollConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class WeComConfig:
+    """Validated JSON configuration for `agentkit chat wecom`."""
+
+    data_dir: str
+    socket_path: str
+    project: str
+    allowed_user_ids: frozenset[str] | None
+    send_timeout: float
+    heartbeat_interval: float
+    ws_url: str
+    t3code: dict[str, Any]
+    autotitle: dict[str, Any] | None = None
+    history_poll: WeComHistoryPollConfig = field(default_factory=WeComHistoryPollConfig)
+
+
+@dataclass(frozen=True, slots=True)
 class InboundMedia:
     """Encrypted or plain media attachment reference from a WeCom callback."""
 
@@ -63,6 +123,104 @@ class InboundMessage:
     quote_text: str = ""
     create_time: int | None = None
     msgtype: str = ""
+
+
+def _check_keys(data: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(data) - allowed)
+    if any(any(part in key.lower() for part in _SECRET_KEY_PARTS) for key in unknown):
+        raise ValueError(f"{where} must not hold secrets; {_SECRET_HINT}")
+    reject_unknown_keys(data, allowed, where, secret_hint=_SECRET_HINT)
+
+
+def _parse_user_ids(value: object) -> frozenset[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ValueError("config.allowed_user_ids must be a list of non-empty strings")
+    return frozenset(item.strip() for item in value)
+
+
+def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
+    if value is None:
+        return WeComHistoryPollConfig()
+    if not isinstance(value, Mapping):
+        raise TypeError("config.history_poll must be a JSON object")
+    _check_keys(value, _HISTORY_POLL_KEYS, "config.history_poll")
+    days = value.get("lookback_days", DEFAULT_HISTORY_LOOKBACK_DAYS)
+    if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 7):
+        raise ValueError("config.history_poll.lookback_days must be an integer 1..7")
+    return WeComHistoryPollConfig(
+        fast_interval=check_seconds(
+            value.get("fast_interval", DEFAULT_HISTORY_FAST_INTERVAL),
+            "config.history_poll.fast_interval",
+            allow_zero=False,
+        ),
+        fast_window=check_seconds(
+            value.get("fast_window", DEFAULT_HISTORY_FAST_WINDOW),
+            "config.history_poll.fast_window",
+            allow_zero=True,
+        ),
+        slow_interval=check_seconds(
+            value.get("slow_interval", DEFAULT_HISTORY_SLOW_INTERVAL),
+            "config.history_poll.slow_interval",
+            allow_zero=False,
+        ),
+        slow_window=check_seconds(
+            value.get("slow_window", DEFAULT_HISTORY_SLOW_WINDOW),
+            "config.history_poll.slow_window",
+            allow_zero=True,
+        ),
+        lookback_days=days,
+        timeout=check_seconds(
+            value.get("timeout", DEFAULT_HISTORY_TIMEOUT),
+            "config.history_poll.timeout",
+            allow_zero=False,
+        ),
+    )
+
+
+def load_config(path: str | Path) -> WeComConfig:
+    """Load and validate an `agentkit chat wecom` JSON config file."""
+    data = load_object(path)
+    _check_keys(data, _CONFIG_KEYS, "config")
+    t3code = parse_t3code(
+        data.get("t3code"), attach_only=False, secret_hint=_SECRET_HINT
+    )
+    project = data.get("project", "wecom")
+    segment(project, "config.project")
+    ws_url = data.get("ws_url", DEFAULT_WS_URL)
+    if not isinstance(ws_url, str) or not ws_url.startswith(("ws://", "wss://")):
+        raise ValueError("config.ws_url must be a ws:// or wss:// URL")
+    send_timeout = check_seconds(
+        data.get("send_timeout", DEFAULT_SEND_TIMEOUT),
+        "config.send_timeout",
+        allow_zero=False,
+    )
+    heartbeat_interval = check_seconds(
+        data.get("heartbeat_interval", DEFAULT_HEARTBEAT_INTERVAL),
+        "config.heartbeat_interval",
+        allow_zero=False,
+    )
+    autotitle = parse_autotitle(
+        data.get("autotitle"),
+        allow_title_hold=False,
+        secret_hint=_SECRET_HINT,
+    )
+    history_poll = _parse_history_poll(data.get("history_poll"))
+    return WeComConfig(
+        data_dir=require_path(data, "data_dir"),
+        socket_path=require_path(data, "socket_path"),
+        project=project,
+        allowed_user_ids=_parse_user_ids(data.get("allowed_user_ids")),
+        send_timeout=send_timeout,
+        heartbeat_interval=heartbeat_interval,
+        ws_url=ws_url,
+        t3code=t3code,
+        autotitle=autotitle,
+        history_poll=history_poll,
+    )
 
 
 def _extract_quote(quote: object) -> str:

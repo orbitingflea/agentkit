@@ -15,16 +15,14 @@ from agentkit.chat._prompts import (
     t3_system_prompt,
     wecom_system_prompt,
 )
-from agentkit.chat._wecom_cli import (
+from agentkit.chat._wecom_wire import (
     ENV_WECOM_BOT_ID,
     ENV_WECOM_CONFIG,
     ENV_WECOM_SECRET,
-    load_config,
-)
-from agentkit.chat._wecom_wire import (
     classify_media_type,
     decrypt_wecom_media,
     format_inbound_text,
+    load_config,
     parse_callback_message,
     sanitize_filename,
     split_markdown,
