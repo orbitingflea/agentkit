@@ -41,5 +41,5 @@ pythonpath = ["src", ".", "tests/agent", "tests/memory", "tests/helper", "tests/
 addopts = "--import-mode=importlib"
 
 [tool.pyrefly]
-project-includes = ["src", "tests", "tools"]
+project-includes = ["src", "tests"]
 search-path = ["src", ".", "tests/chat", "tests/agent", "tests/helper", "tests/memory", "tests/review", "tests/store", "tests/task"]

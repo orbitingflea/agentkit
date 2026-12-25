@@ -141,8 +141,11 @@ def resolve_source(
             transcript_roots=transcript_roots,
             base_dir=t3_base_dir,
         )
-        if found.reason == "source_not_found":
-            found = fetch_session_excerpt(parsed)
+        if not found.found:
+            stored = fetch_session_excerpt(parsed)
+            # A local transcript that is only incomplete is not a lost source.
+            if stored.found or found.reason == "source_not_found":
+                found = stored
         if not found.found:
             return ResolvedSource(
                 ref=parsed.raw,

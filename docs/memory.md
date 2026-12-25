@@ -24,7 +24,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:45+00:00
+  at: 2026-12-25T14:28:37+00:00
 status: stable
 ---
 
@@ -37,7 +37,7 @@ status: stable
 
 ## How it works
 
-Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. Core commands, hooks, and the selector plugin use only the Python 3.11+ standard library; built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
+Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The write guard also needs `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, and `agentkit memory serve` needs `agentkit-store-core`. Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
 - `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
 - Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
@@ -153,7 +153,7 @@ On each other machine, set `paths.synced_url` to the URL of the memory service a
 - Extraction writes a shared card to `<state_dir>/outbox`, uploads the transcript of that session to the store (alias `native-trace:<session_id>` or `t3-trace:<thread_id>`), and then sends the card. If the store or the owner cannot be reached, the card waits, and the next extraction with shared cards or `drain --all` sends it. Waiting cards go to the owner and store that the configuration names when they are sent. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
 - `drain --all` and every extraction with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
 - Commands that change the shared pool, such as `move` and `compact --pool synced`, work only on the owner.
-- `source show` and the Compactor read a session from the store if the machine does not have it. The Compactor deletes a card from another machine if the store does not have its sources either and all of them came with that card.[^compactor]
+- `source show` and the Compactor read a session from the store if the machine does not have the cited lines. The Compactor deletes a card from another machine if the store does not have its sources either and all of them came with that card.[^compactor]
 
 ## Hooks and background helper
 
