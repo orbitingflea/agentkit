@@ -8,6 +8,7 @@ import pytest
 import test_view_archive_t3 as t3
 
 import agentkit.agent
+from agentkit._source_hash import parse_source_locator
 from agentkit.agent._cli import main
 from agentkit.agent._errors import SessionViewError
 
@@ -335,6 +336,20 @@ def test_raw_bytes_do_not_depend_on_the_design_tree(
     assert main([*command, "--raw"]) == 0
     assert capsysbinary.readouterr().out == raw
     assert main(command) == 1
+
+
+def test_a_source_in_a_damaged_thread_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_archive(tmp_path, monkeypatch)
+    fixture = t3.fixture()
+    fixture["tables"][t3.PREFIX + "turn_items"][0]["payload_json"] = "{"
+    t3.write(tmp_path, fixture)
+    with pytest.raises(SessionViewError):
+        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
+    source = parse_source_locator(f"t3:{t3.THREAD}#item:a#sha:{'0' * 12}")
+    found = agentkit.agent.resolve_session_source_excerpt(source, base_dir=tmp_path)
+    assert (found.found, found.reason) == (False, "source_not_found")
 
 
 @pytest.mark.parametrize("message_id", ["b", "message:silent:tree-chat:card"])
