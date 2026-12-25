@@ -13,8 +13,6 @@ from pathlib import Path
 
 from agentkit.memory._locks import _open_rw_file
 
-__all__ = ["SlotLease", "acquire_slot_blocking"]
-
 
 @dataclass
 class SlotLease:

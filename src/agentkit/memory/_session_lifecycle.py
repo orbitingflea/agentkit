@@ -26,7 +26,6 @@ from agentkit.memory._session_state import (
     SessionDelivery,
     _load_entry,
     _locked_session,
-    _ordered_seq_ids,
     _validate_session_id,
     format_read_cmd,
 )
@@ -183,8 +182,8 @@ def replay_session(
             state.target = resolved_target
         unsent = state.delivery.posts if state.delivery is not None else []
         raw_ids: list[str] = [
-            *sorted(state.read),
-            *_ordered_seq_ids(state.injected, "seq"),
+            *state.read,
+            *state.injected,
             *(item["id"] for post in unsent for item in post.items),
         ]
         if not raw_ids:

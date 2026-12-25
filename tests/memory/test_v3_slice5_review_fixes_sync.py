@@ -354,6 +354,21 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
     assert res_kept.merged_files["v3/conflicts.json"] == kept_json
     assert (id_a, "s-00001b20010") in conf_pairs
 
+    # The remote merged the two linked cards and split the result: no conflict is left.
+    id_d = "s-00001a10004"
+    split = {
+        f"v3/items/{id_c}.md": base_c,
+        f"v3/items/{id_d}.md": _item_bytes(id_d, "Split D."),
+        "v3/redirects.tsv": format_redirects(
+            [
+                RedirectEntry(id_a, (id_b,), "2026-12-15"),
+                RedirectEntry(id_b, (id_c, id_d), "2026-12-15"),
+            ]
+        ).encode("utf-8"),
+    }
+    res_split = merge_v3_snapshots(base, ours_link, split, mint_id=lambda _used: "")
+    assert res_split.merged_files == split
+
 
 def test_sync_git_validates_ff_merge_respects_gitignore_and_preserves_outside_v3(
     tmp_path: Path,

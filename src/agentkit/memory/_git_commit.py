@@ -226,10 +226,3 @@ def commit_v3_snapshot(
         pushed=not push_error,
         warnings=(push_error,) if push_error else (),
     )
-
-
-__all__ = [
-    "GitCommitResult",
-    "commit_v3_snapshot",
-    "ensure_local_pool_git_repo",
-]
