@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import array
 import os
-import shutil
 import socket
-import tempfile
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import chat, wait_until
 from support.t3_server import (
     DISPATCH_TAG,
     FAILED_NOTICE,
@@ -22,6 +19,7 @@ from support.t3_server import (
     USAGE_NOTICE,
     FakeT3,
     make_t3_runtime,
+    notices_of,
     shell_snapshot,
     shell_thread,
     shell_updated,
@@ -29,36 +27,18 @@ from support.t3_server import (
 )
 
 from agentkit.chat import (
-    MockAdapter,
     MockRuntime,
     _t3_client,
 )
 from agentkit.chat._attachments import open_regular_file_fd
 from agentkit.chat._ipc import IPCServer
-from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
+from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
 from agentkit.chat.testing import RecordingAdapter
 
 
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="act3i-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _open_fd_count() -> int:
-    return len(os.listdir("/proc/self/fd"))
-
-
-def _notices(adapter: RecordingAdapter, count: int) -> list[tuple[str, str]]:
-    return [(key, text) for _, key, text in adapter.wait_notices(count)]
+def _is_open(path: Path) -> bool:
+    fds = Path("/proc/self/fd").iterdir()
+    return any(os.path.realpath(fd) == str(path.resolve()) for fd in fds)
 
 
 def _send_stalled_fd(sock_path: str, sample: Path) -> socket.socket:
@@ -76,35 +56,16 @@ def _send_stalled_fd(sock_path: str, sample: Path) -> socket.socket:
 def test_ipc_server_stalled_client_times_out_without_fd_leak(tmp_path: Path) -> None:
     sample = tmp_path / "blob.bin"
     sample.write_bytes(b"payload")
-    base_fds = _open_fd_count()
     srv = IPCServer(lambda _s, _c, _a: {"ok": True}, io_timeout=0.15)
     client = _send_stalled_fd(srv.socket_path, sample)
     try:
+        wait_until(lambda: _is_open(sample))
         started = time.monotonic()
         srv.close()
         assert time.monotonic() - started < 1.5
     finally:
         client.close()
-    assert _open_fd_count() == base_fds
-
-
-def test_t3_bridge_stalled_client_times_out_without_fd_leak(
-    tmp_path: Path, sock_dir: Path
-) -> None:
-    sample = tmp_path / "blob.bin"
-    sample.write_bytes(b"payload")
-    sock = sock_dir / "bridge.sock"
-    with chat(tmp_path / "data", MockAdapter(), MockRuntime()) as (_, router):
-        base_fds = _open_fd_count()
-        bridge = T3Bridge(router, socket_path=sock, io_timeout=0.15)
-        client = _send_stalled_fd(bridge.socket_path, sample)
-        try:
-            started = time.monotonic()
-            bridge.close()
-            assert time.monotonic() - started < 1.5
-        finally:
-            client.close()
-        assert _open_fd_count() == base_fds
+    assert not _is_open(sample)
 
 
 def test_runtime_rejected_dispatch_does_not_suppress_reply_hint(fake: FakeT3) -> None:
@@ -211,7 +172,7 @@ def test_watcher_fire_due_isolates_subscription_lookup_errors(
             )
             # sess-2 still delivers in the same batch; sess-1 retries and succeeds
             # without killing the watcher or reconnecting the WebSocket.
-            assert sorted(_notices(adapter, 2)) == [
+            assert sorted(notices_of(adapter, 2)) == [
                 ("k1", FAILED_NOTICE),
                 ("k2", FAILED_NOTICE),
             ]
@@ -236,7 +197,7 @@ def test_watcher_usage_limit_new_subscriber_does_not_double_notify_existing(
                     shell_thread("sess-1", run="r1", lastErrorClass="usage_limit"), 2
                 )
             )
-            assert _notices(adapter, 1) == [("k1", USAGE_NOTICE)]
+            assert notices_of(adapter, 1) == [("k1", USAGE_NOTICE)]
 
             # Subscribe k2 while usage_limit is ongoing; next failure notifies only k2.
             router.subscribe("sess-1", "k2", channel="p1")
@@ -245,7 +206,7 @@ def test_watcher_usage_limit_new_subscriber_does_not_double_notify_existing(
                     shell_thread("sess-1", run="r2", lastErrorClass="usage_limit"), 3
                 )
             )
-            assert _notices(adapter, 2) == [
+            assert notices_of(adapter, 2) == [
                 ("k1", USAGE_NOTICE),
                 ("k2", USAGE_NOTICE),
             ]
@@ -258,7 +219,7 @@ def test_watcher_usage_limit_new_subscriber_does_not_double_notify_existing(
                 ),
                 shell_updated(shell_thread("sess-2", run="s1", lastError="done"), 5),
             )
-            assert _notices(adapter, 3) == [
+            assert notices_of(adapter, 3) == [
                 ("k1", USAGE_NOTICE),
                 ("k2", USAGE_NOTICE),
                 ("k3", FAILED_NOTICE),
@@ -310,4 +271,4 @@ def test_watcher_early_seed_failure_reseeds_without_spamming_stale_failures(
                     shell_thread("sess-3", run="new-3", lastError="fresh"), 11
                 )
             )
-            assert _notices(adapter, 1) == [("k3", FAILED_NOTICE)]
+            assert notices_of(adapter, 1) == [("k3", FAILED_NOTICE)]

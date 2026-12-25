@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -15,13 +15,6 @@ from support.t3_server import UPLOAD_URL_TAG, FakeT3, make_t3_runtime
 from agentkit.chat import MockRuntime, SessionInvalidError, _attachments
 from agentkit.chat._attachments import Attachment
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
 
 
 class FileRuntime(MockRuntime):

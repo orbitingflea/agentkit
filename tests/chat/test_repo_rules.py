@@ -4,21 +4,12 @@ from __future__ import annotations
 
 import ast
 import functools
-import importlib.util
-from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agentkit.chat import Core, Router
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 20_480
-_IMPORT_CALL_NAMES = frozenset({"import_module", "__import__"})
-
-OVERSIZED_ALLOWLIST: dict[str, int] = {}
-
-CROSS_TEST_IMPORT_ALLOWLIST: dict[str, frozenset[str]] = {}
-
-PRIVATE_ATTR_BUDGET: dict[str, int] = {}
 
 # Exact module names override prefix rules ending with `*` (longest prefix wins).
 MODULE_LAYERS: dict[str, int] = {
@@ -112,38 +103,16 @@ UNGATED_ROUTER_PUBLIC = frozenset(
 )
 
 
-def _is_skipped_path(path: Path) -> bool:
-    return (
-        "__pycache__" in path.parts
-        or path.suffix in {".pyc", ".pyo"}
-        or any(part.endswith(".egg-info") for part in path.parts)
-    )
+def _python_files(directory: str) -> list[Path]:
+    return sorted((REPO_ROOT / directory).rglob("*.py"))
 
 
-def _iter_sized_files(repo_root: Path) -> Iterator[Path]:
-    for dirname in ("src/agentkit/chat", "tests/chat"):
-        base = repo_root / dirname
-        if not base.is_dir():
-            continue
-        for path in sorted(base.rglob("*.py")):
-            if path.is_file() and not _is_skipped_path(path):
-                yield path
-    readme = repo_root / "docs/chat.md"
-    if readme.is_file():
-        yield readme
-
-
-def _iter_test_files(repo_root: Path) -> Iterator[Path]:
-    tests_dir = repo_root / "tests/chat"
-    if not tests_dir.is_dir():
-        return
-    for path in sorted(tests_dir.rglob("*.py")):
-        if path.is_file() and not _is_skipped_path(path):
-            yield path
-
-
-def _test_module_name(target: str) -> str | None:
-    return next((p for p in target.split(".") if p.startswith("test_")), None)
+@functools.cache
+def _parsed_tests() -> dict[str, ast.Module]:
+    return {
+        path.relative_to(REPO_ROOT).as_posix(): ast.parse(path.read_text("utf-8"))
+        for path in _python_files("tests/chat")
+    }
 
 
 def _string_arg(call: ast.Call, pos: int, kw_name: str) -> str | None:
@@ -158,183 +127,28 @@ def _string_arg(call: ast.Call, pos: int, kw_name: str) -> str | None:
     return None
 
 
-def _dynamic_import_target(call: ast.Call) -> str | None:
-    func = call.func
-    if isinstance(func, ast.Name):
-        callee = func.id
-    elif isinstance(func, ast.Attribute):
-        callee = func.attr
-    else:
-        return None
-    if callee not in _IMPORT_CALL_NAMES:
-        return None
-    target = _string_arg(call, 0, "name")
-    if target is None:
-        return None
-    if target.startswith("."):
-        pkg = _string_arg(call, 1, "package")
-        if pkg:
-            try:
-                return importlib.util.resolve_name(target, pkg)
-            except (ImportError, ValueError):
-                return None
-        return target.lstrip(".") or None
-    return target
+def _imported_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        names = [node.module or ""]
+        if node.module in ("tests", "tests.chat", None):
+            names += [alias.name for alias in node.names]
+        return names
+    if isinstance(node, ast.Call):
+        func = node.func
+        callee = getattr(func, "id", None) or getattr(func, "attr", None)
+        if callee in ("import_module", "__import__"):
+            return [_string_arg(node, 0, "name") or ""]
+    return []
 
 
-def collect_oversized_files(
-    repo_root: Path, *, max_bytes: int = MAX_FILE_BYTES
-) -> dict[str, int]:
-    """Return `{rel_path: size}` for every tracked file exceeding `max_bytes`."""
-    found: dict[str, int] = {}
-    for path in _iter_sized_files(repo_root):
-        size = path.stat().st_size
-        if size > max_bytes:
-            found[path.relative_to(repo_root).as_posix()] = size
-    return found
-
-
-@functools.cache
-def _parse_python(path: Path, mtime_ns: int, size: int) -> ast.Module:
-    return ast.parse(path.read_text(encoding="utf-8"))
-
-
-def _ast_for(path: Path) -> ast.Module:
-    st = path.stat()
-    return _parse_python(path, st.st_mtime_ns, st.st_size)
-
-
-def collect_cross_test_imports(repo_root: Path) -> dict[str, frozenset[str]]:
-    """Return `{rel_path: frozenset(test_modules)}` for imports of `test_*` in `tests/`."""
-    found: dict[str, frozenset[str]] = {}
-    for path in _iter_test_files(repo_root):
-        tree = _ast_for(path)
-        targets: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    mod = _test_module_name(alias.name)
-                    if mod is not None:
-                        targets.add(mod)
-            elif isinstance(node, ast.ImportFrom):
-                if node.module:
-                    mod = _test_module_name(node.module)
-                    if mod is not None:
-                        targets.add(mod)
-                if node.module in ("tests", "tests.chat") or (
-                    node.level > 0 and not node.module
-                ):
-                    for alias in node.names:
-                        mod = _test_module_name(alias.name)
-                        if mod is not None:
-                            targets.add(mod)
-            elif isinstance(node, ast.Call):
-                raw = _dynamic_import_target(node)
-                if raw is not None:
-                    mod = _test_module_name(raw)
-                    if mod is not None:
-                        targets.add(mod)
-        if targets:
-            found[path.relative_to(repo_root).as_posix()] = frozenset(targets)
-    return found
-
-
-def count_private_attrs(source: str | ast.Module) -> int:
-    """Count `obj._attr` reads/writes excluding `self`, `cls`, and `__dunder__`."""
-    tree = source if isinstance(source, ast.Module) else ast.parse(source)
-    count = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute):
-            attr = node.attr
-            if attr.startswith("_") and not (
-                attr.startswith("__") and attr.endswith("__")
-            ):
-                if isinstance(node.value, ast.Name) and node.value.id in (
-                    "self",
-                    "cls",
-                ):
-                    continue
-                count += 1
-    return count
-
-
-def collect_private_attrs(repo_root: Path) -> dict[str, int]:
-    """Return `{rel_path: count}` for every file under `tests/` with private attrs."""
-    found: dict[str, int] = {}
-    for path in _iter_test_files(repo_root):
-        count = count_private_attrs(_ast_for(path))
-        if count:
-            found[path.relative_to(repo_root).as_posix()] = count
-    return found
-
-
-def assert_file_size_cap(
-    repo_root: Path,
-    allowlist: Mapping[str, int],
-    *,
-    max_bytes: int = MAX_FILE_BYTES,
-) -> None:
-    oversized = collect_oversized_files(repo_root, max_bytes=max_bytes)
-    violations: list[str] = []
-    for rel, size in sorted(oversized.items()):
-        cap = allowlist.get(rel)
-        if cap is None:
-            violations.append(f"  {rel}: {size} bytes > {max_bytes}")
-        elif size > cap:
-            violations.append(f"  {rel}: {size} bytes > allowlist cap {cap}")
-    for rel in sorted(allowlist):
-        if rel not in oversized:
-            violations.append(f"  stale OVERSIZED_ALLOWLIST entry: {rel}")
-    if violations:
-        raise AssertionError("File size cap violations:\n" + "\n".join(violations))
-
-
-def assert_cross_test_imports(
-    repo_root: Path, allowlist: Mapping[str, frozenset[str]]
-) -> None:
-    actual = collect_cross_test_imports(repo_root)
-    violations: list[str] = []
-    for rel in sorted(actual.keys() | allowlist.keys()):
-        got = actual.get(rel, frozenset())
-        allowed = allowlist.get(rel, frozenset())
-        if rel in allowlist and not allowed:
-            violations.append(
-                f"  stale CROSS_TEST_IMPORT_ALLOWLIST in {rel}: empty set"
-            )
-        extra = sorted(got - allowed)
-        stale = sorted(allowed - got)
-        if extra:
-            violations.append(f"  {rel}: {', '.join(extra)}")
-        if stale:
-            violations.append(
-                f"  stale CROSS_TEST_IMPORT_ALLOWLIST in {rel}: {', '.join(stale)}"
-            )
-    if violations:
-        raise AssertionError(
-            "Cross-test import ratchet violations:\n" + "\n".join(violations)
-        )
-
-
-def assert_private_attr_budget(repo_root: Path, budgets: Mapping[str, int]) -> None:
-    actual = collect_private_attrs(repo_root)
-    violations: list[str] = []
-    for rel in sorted(actual.keys() | budgets.keys()):
-        count = actual.get(rel, 0)
-        budget = budgets.get(rel, 0)
-        if rel in budgets and budget <= 0:
-            violations.append(
-                f"  stale PRIVATE_ATTR_BUDGET in {rel}: budget {budget} <= 0"
-            )
-        if count > budget:
-            violations.append(f"  {rel}: {count} private attrs > budget {budget}")
-        elif rel in budgets and count < budget:
-            violations.append(
-                f"  stale PRIVATE_ATTR_BUDGET in {rel}: actual {count} < budget {budget}"
-            )
-    if violations:
-        raise AssertionError(
-            "Private attribute budget violations:\n" + "\n".join(violations)
-        )
+def _is_foreign_private(node: ast.Attribute) -> bool:
+    return (
+        node.attr.startswith("_")
+        and not (node.attr.startswith("__") and node.attr.endswith("__"))
+        and not (isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"))
+    )
 
 
 def _runtime_internal_imports(source: str) -> set[str]:
@@ -363,85 +177,59 @@ def _runtime_internal_imports(source: str) -> set[str]:
     return deps
 
 
-def _resolve_module_layers(
-    modules: set[str], layers: Mapping[str, int]
-) -> tuple[dict[str, int], list[str]]:
-    """Resolve each module to a layer using exact keys first, then longest `prefix*`."""
-    exact = {k: v for k, v in layers.items() if not k.endswith("*")}
-    prefixes = sorted(
-        ((k[:-1], k, v) for k, v in layers.items() if k.endswith("*")),
-        key=lambda item: -len(item[0]),
-    )
-    resolved: dict[str, int] = {}
-    used_rules: set[str] = set()
-    violations: list[str] = []
-    for mod in sorted(modules):
-        if mod in exact:
-            resolved[mod] = exact[mod]
-            used_rules.add(mod)
-            continue
-        matched = next(
-            (
-                (rule_key, layer)
-                for pfx, rule_key, layer in prefixes
-                if mod.startswith(pfx)
-            ),
-            None,
-        )
-        if matched is None:
-            violations.append(f"  unmapped module in MODULE_LAYERS: {mod}")
-        else:
-            rule_key, layer = matched
-            resolved[mod] = layer
-            used_rules.add(rule_key)
-    for rule_key in sorted(layers.keys() - used_rules):
-        violations.append(f"  stale MODULE_LAYERS entry: {rule_key}")
-    return resolved, violations
-
-
-def assert_import_layer_order(
-    repo_root: Path,
-    layers: Mapping[str, int],
-    *,
-    lazy_exceptions: frozenset[tuple[str, str]] = LAZY_ENTRYPOINT_IMPORTS,
-) -> None:
-    pkg_dir = repo_root / "src" / "agentkit" / "chat"
-    modules = {
-        path.stem: path
-        for path in sorted(pkg_dir.glob("*.py"))
-        if path.is_file() and not _is_skipped_path(path)
-    }
-    resolved, violations = _resolve_module_layers(set(modules), layers)
-    for mod, path in sorted(modules.items()):
-        src_layer = resolved.get(mod)
-        if src_layer is None:
-            continue
-        for dep in sorted(_runtime_internal_imports(path.read_text(encoding="utf-8"))):
-            if dep == mod or (mod, dep) in lazy_exceptions:
-                continue
-            dep_layer = resolved.get(dep)
-            if dep_layer is not None and dep_layer > src_layer:
-                violations.append(
-                    f"  upward import: {mod} (L{src_layer}) -> {dep} (L{dep_layer})"
-                )
-    if violations:
-        raise AssertionError("Import layer violations:\n" + "\n".join(violations))
+def _layer_rule(module: str) -> str | None:
+    """Return the exact rule for `module`, else its longest `prefix*` rule."""
+    if module in MODULE_LAYERS:
+        return module
+    prefixes = [
+        rule
+        for rule in MODULE_LAYERS
+        if rule.endswith("*") and module.startswith(rule[:-1])
+    ]
+    return max(prefixes, key=len, default=None)
 
 
 def test_repo_file_size_cap() -> None:
-    assert_file_size_cap(REPO_ROOT, OVERSIZED_ALLOWLIST)
+    files = [
+        *_python_files("src/agentkit/chat"),
+        *_python_files("tests/chat"),
+        REPO_ROOT / "docs/chat.md",
+    ]
+    assert [str(path) for path in files if path.stat().st_size > MAX_FILE_BYTES] == []
 
 
-def test_repo_cross_test_import_ratchet() -> None:
-    assert_cross_test_imports(REPO_ROOT, CROSS_TEST_IMPORT_ALLOWLIST)
+def test_repo_tests_do_not_import_other_tests() -> None:
+    assert [
+        f"{path}: {name}"
+        for path, tree in _parsed_tests().items()
+        for node in ast.walk(tree)
+        for name in _imported_names(node)
+        if any(part.startswith("test_") for part in name.split("."))
+    ] == []
 
 
-def test_repo_private_attr_ratchet() -> None:
-    assert_private_attr_budget(REPO_ROOT, PRIVATE_ATTR_BUDGET)
+def test_repo_tests_do_not_use_private_attributes() -> None:
+    assert [
+        f"{path}:{node.lineno}: {node.attr}"
+        for path, tree in _parsed_tests().items()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and _is_foreign_private(node)
+    ] == []
 
 
 def test_repo_import_layer_order() -> None:
-    assert_import_layer_order(REPO_ROOT, MODULE_LAYERS)
+    modules = {path.stem: path for path in _python_files("src/agentkit/chat")}
+    rules = {name: _layer_rule(name) for name in modules}
+    assert [name for name, rule in rules.items() if rule is None] == []
+    assert set(MODULE_LAYERS) - set(rules.values()) == set()
+    layers = {name: MODULE_LAYERS[rule] for name, rule in rules.items() if rule}
+    assert [
+        f"{name} (L{layers[name]}) -> {dep} (L{layers[dep]})"
+        for name, path in modules.items()
+        for dep in sorted(_runtime_internal_imports(path.read_text("utf-8")))
+        if (name, dep) not in LAZY_ENTRYPOINT_IMPORTS
+        and layers.get(dep, 0) > layers[name]
+    ] == []
 
 
 def test_repo_public_core_and_router_methods_are_gated() -> None:

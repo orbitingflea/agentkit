@@ -19,6 +19,17 @@ def write_script(tmp_path: Path, name: str, body: str) -> list[str]:
     return [sys.executable, "-u", str(script)]
 
 
+def copy_new_text(path: Path) -> str:
+    """Return script lines that print all text added to `path`; they need `sys` and `time`."""
+    return f"""
+with open({str(path)!r}, encoding="utf-8") as added:
+    while True:
+        sys.stdout.write(added.read())
+        sys.stdout.flush()
+        time.sleep(0.02)
+"""
+
+
 class KillpgAudit:
     """Wrap `Popen` and `os.killpg` to detect any `killpg` on an already-reaped leader."""
 

@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import subprocess
 import sys
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
 
 import pytest
 from support.chat import chat
-from support.cli import SRC_DIR
+from support.discord_config import discord_config, write_config
 
 import agentkit.chat._status_feed as status_feed_mod
 import agentkit.chat.discord as discord_mod
@@ -25,36 +19,6 @@ from agentkit.chat.discord import DiscordAdapter, cli_entrypoint
 
 _PROJECT = "discord-1-2"
 _FEED_CMD = ["status-feed", "--watch"]
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    # A short directory keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="acds-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _base_config(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "b.sock"),
-        "guild_ids": [1],
-        "t3code": {
-            "base_url": "http://127.0.0.1:1",
-            "project_id": "p",
-            "provider": "codex",
-            "model": "m",
-        },
-    }
-    config.update(overrides)
-    return config
-
-
-def _write(tmp_path: Path, config: object) -> Path:
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
-    return path
 
 
 _FULL_FEED = {
@@ -78,10 +42,10 @@ _FULL_FEED = {
 def test_load_config_status_feed(
     tmp_path: Path, value: object, expected: object
 ) -> None:
-    config = _base_config(tmp_path)
+    config = discord_config(tmp_path)
     if value != "omit":
         config["status_feed"] = value
-    assert load_config(_write(tmp_path, config)).status_feed == expected
+    assert load_config(write_config(tmp_path, config)).status_feed == expected
 
 
 @pytest.mark.parametrize(
@@ -122,9 +86,9 @@ def test_load_config_status_feed(
 def test_load_config_rejects_invalid_status_feed(
     tmp_path: Path, value: object, message: str
 ) -> None:
-    config = _base_config(tmp_path, status_feed=value)
+    config = discord_config(tmp_path, status_feed=value)
     with pytest.raises((TypeError, ValueError), match=message):
-        load_config(_write(tmp_path, config))
+        load_config(write_config(tmp_path, config))
 
 
 @pytest.mark.parametrize(
@@ -133,26 +97,26 @@ def test_load_config_rejects_invalid_status_feed(
 def test_load_config_status_unblock_delay(
     tmp_path: Path, value: object, expected: float
 ) -> None:
-    config = _base_config(tmp_path)
+    config = discord_config(tmp_path)
     if value != "omit":
         config["status_unblock_delay"] = value
-    assert load_config(_write(tmp_path, config)).status_unblock_delay == expected
+    assert load_config(write_config(tmp_path, config)).status_unblock_delay == expected
 
 
 @pytest.mark.parametrize("bad", [-1, True, "60", 10**400])
 def test_load_config_rejects_invalid_status_unblock_delay(
     tmp_path: Path, bad: object
 ) -> None:
-    config = _base_config(tmp_path, status_unblock_delay=bad)
+    config = discord_config(tmp_path, status_unblock_delay=bad)
     with pytest.raises(ValueError, match="status_unblock_delay"):
-        load_config(_write(tmp_path, config))
+        load_config(write_config(tmp_path, config))
 
 
 def _cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]
 ) -> dict[str, Any]:
     monkeypatch.setenv(ENV_DISCORD_TOKEN, "discord-token")
-    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(_write(tmp_path, config)))
+    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(write_config(tmp_path, config)))
     seen: dict[str, Any] = {}
 
     def fake_run(self: DiscordAdapter) -> None:
@@ -193,7 +157,7 @@ def test_cli_seeds_statuses_from_status_feed_before_run(
         f"time.sleep(60)\n",
         encoding="utf-8",
     )
-    config = _base_config(
+    config = discord_config(
         tmp_path,
         socket_path=str(sock_dir / "b.sock"),
         status_feed={"command": [sys.executable, "-u", str(feed_script)]},
@@ -214,7 +178,7 @@ def test_cli_without_status_feed_skips_watcher(
         raise AssertionError("watcher must stay off")
 
     monkeypatch.setattr(status_feed_mod, "StatusFeedWatcher", boom)
-    config = _base_config(
+    config = discord_config(
         tmp_path, socket_path=str(sock_dir / "b.sock"), status_feed=False
     )
     seen = _cli(tmp_path, monkeypatch, config)
@@ -232,7 +196,7 @@ def test_cli_reports_status_feed_startup_failure(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    config = _base_config(
+    config = discord_config(
         tmp_path,
         socket_path=str(sock_dir / "b.sock"),
         status_feed={
@@ -244,29 +208,6 @@ def test_cli_reports_status_feed_startup_failure(
     assert seen == {"code": 2}
     assert "exited with code 4" in capsys.readouterr().err
     assert not (sock_dir / "b.sock").exists()
-
-
-def test_discord_import_stays_free_of_status_feed_and_discord() -> None:
-    code = (
-        "import sys, agentkit.chat, agentkit.chat.discord\n"
-        "forbidden = {\n"
-        "    'agentkit.chat._status_feed',\n"
-        "    'agentkit.chat.autotitle',\n"
-        "    'agentkit.chat._autotitle',\n"
-        "    'agentkit.chat._taskboard',\n"
-        "    'discord',\n"
-        "}\n"
-        "print(sorted(m for m in sys.modules if m in forbidden))\n"
-    )
-    env = {**os.environ, "PYTHONPATH": SRC_DIR}
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=True,
-    )
-    assert result.stdout == "[]\n"
 
 
 @pytest.mark.parametrize(
@@ -331,10 +272,10 @@ _FULL = {
     ],
 )
 def test_load_config_autotitle(tmp_path: Path, value: Any, expected: Any) -> None:
-    config = _base_config(tmp_path)
+    config = discord_config(tmp_path)
     if value != "omit":
         config["autotitle"] = value
-    assert load_config(_write(tmp_path, config)).autotitle == expected
+    assert load_config(write_config(tmp_path, config)).autotitle == expected
 
 
 @pytest.mark.parametrize(
@@ -370,9 +311,9 @@ def test_load_config_autotitle(tmp_path: Path, value: Any, expected: Any) -> Non
 def test_load_config_rejects_invalid_autotitle(
     tmp_path: Path, value: object, message: str
 ) -> None:
-    config = _base_config(tmp_path, autotitle=value)
+    config = discord_config(tmp_path, autotitle=value)
     with pytest.raises((TypeError, ValueError), match=message):
-        load_config(_write(tmp_path, config))
+        load_config(write_config(tmp_path, config))
 
 
 def test_cli_wires_autotitle_watcher(
@@ -412,7 +353,7 @@ def test_cli_wires_autotitle_watcher(
         "max_title_chars": 12,
         "title_hold": 5,
     }
-    config = _base_config(
+    config = discord_config(
         tmp_path, socket_path=str(sock_dir / "b.sock"), autotitle=options
     )
     assert _cli(tmp_path, monkeypatch, config)["code"] == 0
@@ -424,7 +365,6 @@ def test_cli_wires_autotitle_watcher(
     assert project_filter("discord-1-2") is True
     assert project_filter("discord-9-2") is False
     assert project_filter("other-1-2") is False
-    assert "on_first_attempt" not in first
     assert len(adapter_kwargs) == 1 and adapter_kwargs[0]["title_hold"] == 5
     assert first == {"interval": 3}
     assert closed == {"closed": True}
@@ -440,7 +380,7 @@ def test_cli_reports_autotitle_init_failure(
         raise OSError("cannot scan data dir")
 
     monkeypatch.setattr(autotitle, "AutoTitleWatcher", broken)
-    config = _base_config(
+    config = discord_config(
         tmp_path, socket_path=str(sock_dir / "b.sock"), autotitle={"command": _CMD}
     )
     assert _cli(tmp_path, monkeypatch, config) == {"code": 2}

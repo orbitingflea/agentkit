@@ -92,7 +92,7 @@ def test_meeting_server_reports_a_value_that_a_client_rejects(
 
 
 def test_the_end_of_speech_detector_is_used_only_if_t3_can_prepare_it(
-    tmp_path: Path, fake_t3: FakeT3, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake: FakeT3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     detectors: list[object] = []
 
@@ -103,11 +103,11 @@ def test_the_end_of_speech_detector_is_used_only_if_t3_can_prepare_it(
     monkeypatch.setattr(_meeting_cli, "MeetingAdapter", stop_before_serving)
     monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
     path = tmp_path / "meeting.json"
-    monkeypatch.setenv(ENV_T3_TOKEN, fake_t3.token)
-    for base_url in (fake_t3.base_url, "http://127.0.0.1:1"):
+    monkeypatch.setenv(ENV_T3_TOKEN, fake.token)
+    for base_url in (fake.base_url, "http://127.0.0.1:1"):
         config = _sample_config(tmp_path) | {"use_t3_turn_endpoint": True}
         config["t3code"]["base_url"] = base_url
         path.write_text(json.dumps(config), encoding="utf-8")
         assert cli_entrypoint(["--config", str(path)]) == 2
-    assert fake_t3.turn_endpoint_prepares == 1
+    assert fake.turn_endpoint_prepares == 1
     assert callable(detectors[0]) and detectors[1] is None

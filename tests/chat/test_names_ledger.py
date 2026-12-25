@@ -13,12 +13,10 @@ from typing import Any
 import pytest
 from support.names_fakes import FakeClock, FakePlatformPort, FakeSource, settle_names
 
-from agentkit.chat._discord_names import STATUS_PREFIXES, DiscordCodec
+from agentkit.chat._discord_names import DiscordCodec
 from agentkit.chat._names import Limits, NameSync
 from agentkit.chat._names_ledger import Ledger, gather_tasks
 
-BELL = STATUS_PREFIXES["blocked"]
-DONE = STATUS_PREFIXES["done"]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 

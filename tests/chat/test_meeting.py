@@ -54,12 +54,12 @@ def test_attendee_client_zoom_obf_vs_google_meet_guest(attendee: FakeAttendee) -
 
 def test_join_audio_chat_echo_and_close_end_to_end(
     attendee: FakeAttendee,
-    fake_t3: FakeT3,
+    fake: FakeT3,
     tmp_path: Path,
     sock_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime = make_t3_runtime(fake_t3)
+    runtime = make_t3_runtime(fake)
     existing_tid = runtime.start("existing")
     monkeypatch.setenv("T3CODE_THREAD_ID", existing_tid)
     adapter = make_adapter(
@@ -113,8 +113,8 @@ def test_join_audio_chat_echo_and_close_end_to_end(
             )
             post_hook(question)
             post_hook(question)
-            wait_until(lambda: len(fake_t3.commands("message.dispatch")) >= 1)
-            [told] = fake_t3.commands("message.dispatch")
+            wait_until(lambda: len(fake.commands("message.dispatch")) >= 1)
+            [told] = fake.commands("message.dispatch")
             assert "[chat] Alice: Can MeetBot check the paper?" in told["text"]
 
             sent = adapter.send("meeting", "bot_1", "Sure, checking now.")
@@ -143,17 +143,16 @@ def test_join_audio_chat_echo_and_close_end_to_end(
                 ws.send(json.dumps(speech()))
                 wait_until(
                     lambda: any(
-                        cmd["attachments"]
-                        for cmd in fake_t3.commands("message.dispatch")
+                        cmd["attachments"] for cmd in fake.commands("message.dispatch")
                     )
                 )
-            voice = fake_t3.commands("message.dispatch")[-1]
+            voice = fake.commands("message.dispatch")[-1]
             assert voice["threadId"] == existing_tid
             assert "[voice] Alice" in voice["text"]
             [clip] = voice["attachments"]
             assert clip["mimeType"] == "audio/wav"
-            assert fake_t3.uploads[clip["id"]][:4] == b"RIFF"
-            assert fake_t3.turn_endpoint_audios
+            assert fake.uploads[clip["id"]][:4] == b"RIFF"
+            assert fake.turn_endpoint_audios
 
             post_hook(ended())
             [thread] = core.list_threads("meeting")
@@ -169,9 +168,9 @@ def test_join_audio_chat_echo_and_close_end_to_end(
 
 
 def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
-    attendee: FakeAttendee, fake_t3: FakeT3, tmp_path: Path
+    attendee: FakeAttendee, fake: FakeT3, tmp_path: Path
 ) -> None:
-    runtime = make_t3_runtime(fake_t3)
+    runtime = make_t3_runtime(fake)
     sid = runtime.start("existing")
     adapter = make_adapter(attendee.base_url)
     with chat(tmp_path, adapter, runtime) as (core, router):
@@ -222,7 +221,7 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
         wait_until(
             lambda: any(
                 "waiting_room_timeout" in cmd["text"]
-                for cmd in fake_t3.commands("message.dispatch")
+                for cmd in fake.commands("message.dispatch")
             )
         )
         assert {found.status for found in core.list_threads("meeting")} == {"done"}

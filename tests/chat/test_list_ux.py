@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from support.chat import chat
 from support.cli import run_cli
+from support.external import FakeExternal
 
 from agentkit.chat import Channel, MockRuntime, Thread
 from agentkit.chat._external import list_with_externals_rows
@@ -18,7 +19,6 @@ from agentkit.chat._listing import (
     DEFAULT_LIST_LIMIT,
     MAX_LIST_LIMIT,
     ListQuery,
-    ListStatus,
     UnavailableChannel,
     format_age,
     parse_list_query,
@@ -28,131 +28,10 @@ from agentkit.chat._listing import (
     unknown_channel_error,
 )
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, ListedThread, ThreadPage
+from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, ListedThread
 from agentkit.chat.testing import RecordingAdapter
 
 _NOW = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC).timestamp()
-
-
-class _StructuredExternal:
-    """Fake ExternalBackend returning structured `ThreadPage` from `list_threads`."""
-
-    def __init__(
-        self,
-        prefix: str,
-        label: str,
-        rows: list[ListedThread],
-        *,
-        complete: bool = True,
-        fail: str | None = None,
-    ) -> None:
-        self.prefix = prefix
-        self._label = label
-        self._rows = rows
-        self._complete = complete
-        self._fail = fail
-        self.calls: list[tuple[str | None, ListStatus, int | None]] = []
-
-    def list_channels(self) -> list[Channel]:
-        return [Channel(self.prefix, self._label)]
-
-    def list_threads(
-        self,
-        channel: str | None = None,
-        *,
-        status: ListStatus = "open",
-        limit: int | None = None,
-    ) -> ThreadPage:
-        self.calls.append((channel, status, limit))
-        if self._fail is not None:
-            raise RuntimeError(self._fail)
-        filtered = [
-            row
-            for row in self._rows
-            if (status == "all" or row.status == status)
-            and (channel is None or channel == self.prefix or row.channel_id == channel)
-        ]
-        return ThreadPage(tuple(filtered), complete=self._complete)
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        _ = (ref, channel, limit)
-        return ""
-
-    def open_thread(
-        self,
-        channel: str,
-        *,
-        title: str,
-        text: str = "",
-        request_id: str | None = None,
-    ) -> Thread:
-        _ = (channel, title, text, request_id)
-        return Thread("ext-1", "ext-1", title)
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        _ = (ref, channel, text, author, request_id)
-        return "m-1"
-
-
-class _PageListThreadsExternal:
-    """Fake ExternalBackend returning `ThreadPage` directly from `list_threads`."""
-
-    def __init__(self, prefix: str, label: str, rows: list[ListedThread]) -> None:
-        self.prefix = prefix
-        self._label = label
-        self._rows = rows
-
-    def list_channels(self) -> list[Channel]:
-        return [Channel(self.prefix, self._label)]
-
-    def list_threads(
-        self,
-        channel: str | None = None,
-        *,
-        status: ListStatus = "open",
-        limit: int | None = None,
-    ) -> ThreadPage:
-        _ = (channel, status, limit)
-        return ThreadPage(tuple(self._rows), complete=True)
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        _ = (ref, channel, limit)
-        return ""
-
-    def open_thread(
-        self,
-        channel: str,
-        *,
-        title: str,
-        text: str = "",
-        request_id: str | None = None,
-    ) -> Thread:
-        _ = (channel, title, text, request_id)
-        return Thread("ext-p", "ext-p", title)
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        _ = (ref, channel, text, author, request_id)
-        return "m-p"
 
 
 def _seed(
@@ -304,9 +183,9 @@ def test_issue_371_unified_recency_merge_prevents_external_starvation(
             "t3:proj-b", "Frontend", "ext-3", "ext-3", "open", "New 3", _NOW - 10
         ),
     ]
-    ext_a = _StructuredExternal("t3", "T3 Chat", ext_rows)
-    ext_b = _StructuredExternal("broken", "Broken", [], fail="connection refused")
-    ext_c = _PageListThreadsExternal(
+    ext_a = FakeExternal("t3", "T3 Chat", ext_rows)
+    ext_b = FakeExternal("broken", "Broken", [], fail="connection refused")
+    ext_c = FakeExternal(
         "slack",
         "Slack",
         [
@@ -455,7 +334,7 @@ def test_list_review_edge_cases(tmp_path: Path) -> None:
             )
 
     # Raising list_channels() after empty list_threads isolates the backend as unavailable.
-    class _FailingChannelsBackend(_StructuredExternal):
+    class _FailingChannelsBackend(FakeExternal):
         def list_channels(self) -> list[Channel]:
             raise RuntimeError("channels down")
 

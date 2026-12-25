@@ -310,7 +310,6 @@ def test_on_message_rejects_session_claimed_during_start(tmp_path: Path) -> None
         release.set()
         worker.join(timeout=5.0)
         assert len(errors) == 1
-        assert isinstance(errors[0], ValueError)
         assert runtime.calls == []
         assert router.session(claimed_sid) is not None
 

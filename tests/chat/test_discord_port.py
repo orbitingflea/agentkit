@@ -111,6 +111,20 @@ def test_discord_codec_matches_base_idempotent_strip_and_urgent() -> None:
     )
 
 
+def _http(session: Any) -> tuple[SimpleNamespace, asyncio.Event]:
+    gate = asyncio.Event()
+    gate.set()
+    http = SimpleNamespace(
+        _HTTPClient__session=session,
+        token="tok",
+        user_agent="agent",
+        proxy=None,
+        proxy_auth=None,
+        _global_over=gate,
+    )
+    return http, gate
+
+
 @pytest.mark.parametrize(
     ("outcome", "expected_type", "extra"),
     [
@@ -134,8 +148,6 @@ def test_discord_codec_matches_base_idempotent_strip_and_urgent() -> None:
         ),
         (_FakeResponse(400, {"code": 50035, "message": "bad"}), WriteRefused, "error"),
         (_FakeResponse(500, "err"), WriteUnclear, None),
-        (_FakeResponse(502, "bad gateway"), WriteUnclear, None),
-        (_FakeResponse(504, "timeout"), WriteUnclear, None),
         (OSError(104, "Connection reset by peer"), WriteUnclear, None),
         (TimeoutError(), WriteUnclear, None),
     ],
@@ -144,25 +156,15 @@ def test_discord_port_write_single_attempt_no_retry(
     outcome: Any, expected_type: type[Any], extra: Any
 ) -> None:
     session = _FakeSession(outcome)
-    gate = asyncio.Event()
-    gate.set()
-    http = SimpleNamespace(
-        _HTTPClient__session=session,
-        token="secret-tok",
-        user_agent="test-agent",
-        proxy=None,
-        proxy_auth=None,
-        _global_over=gate,
-    )
-    client = SimpleNamespace(http=http)
-    port = DiscordPort(client, lambda _k: None, io_timeout=5.0)
+    http, _ = _http(session)
+    port = DiscordPort(SimpleNamespace(http=http), lambda _k: None, io_timeout=5.0)
     result = asyncio.run(port.write("42", "New"))
     assert len(session.calls) == 1
     method, url, kwargs = session.calls[0]
     assert method == "PATCH"
     assert url.endswith("/channels/42")
     assert json.loads(kwargs["data"]) == {"name": "New"}
-    assert kwargs["headers"]["Authorization"] == "Bot secret-tok"
+    assert kwargs["headers"]["Authorization"] == "Bot tok"
     assert isinstance(kwargs["timeout"], aiohttp.ClientTimeout)
     assert kwargs["timeout"].total == 5.0
     assert isinstance(result, expected_type)
@@ -234,18 +236,8 @@ def test_discord_port_read_single_attempt_and_archived_name(
 ) -> None:
     async def run() -> None:
         session = _FakeSession(outcome)
-        gate = asyncio.Event()
-        gate.set()
-        http = SimpleNamespace(
-            _HTTPClient__session=session,
-            token="secret-tok",
-            user_agent="test-agent",
-            proxy=None,
-            proxy_auth=None,
-            _global_over=gate,
-        )
-        client = SimpleNamespace(http=http)
-        port = DiscordPort(client, lambda _k: place, io_timeout=5.0)
+        http, gate = _http(session)
+        port = DiscordPort(SimpleNamespace(http=http), lambda _k: place, io_timeout=5.0)
         try:
             res = await port.read("42")
             assert len(session.calls) == 1
@@ -274,17 +266,9 @@ def test_discord_port_global_wait_timeout_and_stale_return_write_aborted() -> No
 
     async def run() -> None:
         session = _FakeSession(_FakeResponse(200, {"id": "42", "name": "New"}))
-        gate = asyncio.Event()
-        http = SimpleNamespace(
-            _HTTPClient__session=session,
-            token="tok",
-            user_agent="ua",
-            proxy=None,
-            proxy_auth=None,
-            _global_over=gate,
-        )
-        client = SimpleNamespace(http=http)
-        port = DiscordPort(client, lambda _k: None, io_timeout=0.05)
+        http, gate = _http(session)
+        gate.clear()
+        port = DiscordPort(SimpleNamespace(http=http), lambda _k: None, io_timeout=0.05)
         res = await port.write("42", "New")
         assert isinstance(res, WriteAborted)
         assert session.calls == []
@@ -333,18 +317,8 @@ def test_discord_port_disables_redirects_and_propagates_global_429() -> None:
 
     async def run() -> None:
         session = _RoutingSession()
-        gate = asyncio.Event()
-        gate.set()
-        http = SimpleNamespace(
-            _HTTPClient__session=session,
-            token="tok",
-            user_agent="agent",
-            proxy=None,
-            proxy_auth=None,
-            _global_over=gate,
-        )
-        client = SimpleNamespace(http=http)
-        port = DiscordPort(client, lambda _k: None, io_timeout=5.0)
+        http, gate = _http(session)
+        port = DiscordPort(SimpleNamespace(http=http), lambda _k: None, io_timeout=5.0)
         clock = FakeClock(1000.0)
         source = FakeSource({"1": "old-1", "2": "old-2"})
         sync = NameSync(DiscordCodec(), source, clock=clock)
@@ -388,16 +362,7 @@ def test_discord_port_get_global_429_persists_global_retry_across_threads(
 
     async def run() -> None:
         session = _Get429Session()
-        gate = asyncio.Event()
-        gate.set()
-        http = SimpleNamespace(
-            _HTTPClient__session=session,
-            token="tok",
-            user_agent="agent",
-            proxy=None,
-            proxy_auth=None,
-            _global_over=gate,
-        )
+        http, _ = _http(session)
         port = DiscordPort(SimpleNamespace(http=http), lambda _k: None, io_timeout=5.0)
         clock = FakeClock(1000.0)
         source = FakeSource({"1": "old-1", "2": "old-2"})

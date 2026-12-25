@@ -8,17 +8,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id
+from support.chat import chat, is_msg_id, last_prompt_id, send_cli
 
 from agentkit.chat import MockAdapter, MockRuntime, SessionInvalidError
-from agentkit.chat._rpc import IPCError, send_command
+from agentkit.chat._rpc import IPCError
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _cli(env: Mapping[str, str], cmd: str, **args: object) -> dict[str, object]:
-    return send_command(env[ENV_SOCKET], env[ENV_TOKEN], cmd, dict(args))
 
 
 class _ChunkExtAdapter(RecordingAdapter):
@@ -56,20 +51,20 @@ def test_edit_validation_and_empty_ext_id_passthrough(tmp_path: Path) -> None:
     def on_turn(_sid: str, prompt: str, env: Mapping[str, str]) -> None:
         m1_id = last_prompt_id(prompt)
         with pytest.raises(IPCError, match="Unknown message id"):
-            _cli(env, "edit", msg_id="m-99", text="nope")
+            send_cli(env, "edit", msg_id="m-99", text="nope")
         with pytest.raises(IPCError, match="non-agent"):
-            _cli(env, "edit", msg_id=m1_id, text="tamper")
+            send_cli(env, "edit", msg_id=m1_id, text="tamper")
 
-        posted = _cli(env, "post", text="v1", after=m1_id)
+        posted = send_cli(env, "post", text="v1", after=m1_id)
         m2_id = str(posted["msg_id"])
         assert is_msg_id(m2_id, 2)
 
         fail_edit["armed"] = True
         with pytest.raises(IPCError, match="adapter rejected edit"):
-            _cli(env, "edit", msg_id=m2_id, text="ghost")
+            send_cli(env, "edit", msg_id=m2_id, text="ghost")
         fail_edit["armed"] = False
 
-        _cli(env, "edit", msg_id=m2_id, text="v2")
+        send_cli(env, "edit", msg_id=m2_id, text="v2")
 
     runtime = MockRuntime(on_turn=on_turn)
     with chat(tmp_path, WebUIAdapter(), runtime) as (core, router):
@@ -112,7 +107,7 @@ def test_reply_inbound_prompts_and_reply_posts(tmp_path: Path) -> None:
         if prompt.endswith("start"):
             m1_id = last_prompt_id(prompt)
             adapter.next_ext.append("a1,a2")
-            res = _cli(env, "post", text="answer", after=m1_id, reply_to=m1_id)
+            res = send_cli(env, "post", text="answer", after=m1_id, reply_to=m1_id)
             assert is_msg_id(str(res["msg_id"]), 2)
 
     runtime = MockRuntime(on_turn=on_turn)

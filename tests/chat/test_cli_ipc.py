@@ -10,10 +10,9 @@ import tempfile
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id, wait_until
+from support.chat import chat, is_msg_id, last_prompt_id, socket_closed, wait_until
 from support.cli import run_cli
 
 from agentkit.chat import MockAdapter, MockRuntime, Thread
@@ -22,15 +21,6 @@ from agentkit.chat._rpc import MAX_LINE_BYTES, IPCError, send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _socket_closed(sock_path: str) -> bool:
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(sock_path)
-    except OSError:
-        return True
-    return False
 
 
 def test_cli_post_edit_read_update_thread_and_token_expiry(tmp_path: Path) -> None:
@@ -303,7 +293,7 @@ def test_ipc_revoke_and_close_drain_in_flight_handlers() -> None:
         close_t = threading.Thread(target=do_close, args=(closed,))
         close_t.start()
         # Wait until the listening socket closes so close() is parked on _in_flight.
-        wait_until(lambda: _socket_closed(srv.socket_path), timeout=2.0)
+        wait_until(lambda: socket_closed(srv.socket_path), timeout=2.0)
         close_t2 = threading.Thread(target=do_close, args=(closed2,))
         close_t2.start()
         assert not closed.wait(timeout=0.08)
@@ -387,18 +377,6 @@ def test_cli_post_reply_to_forwards_target(tmp_path: Path) -> None:
     assert adapter.reply_tos == ["u1"]
 
 
-class FileAdapter(MockAdapter):
-    supports_files = True
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.files: list[tuple[tuple[str, bytes], ...]] = []
-
-    def send(self, project: str, key: str, text: str = "", *, files: Any = ()) -> str:
-        self.files.append(tuple((name, fp.read()) for name, fp in files))
-        return super().send(project, key, text)
-
-
 def test_cli_post_files_resolve_against_cli_cwd_and_symlinks(tmp_path: Path) -> None:
     work = tmp_path / "work"
     real_sub = tmp_path / "real" / "sub"
@@ -410,7 +388,7 @@ def test_cli_post_files_resolve_against_cli_cwd_and_symlinks(tmp_path: Path) -> 
     (tmp_path / "real" / "target.txt").write_text("real")
     (other / "target.txt").write_text("wrong")
     (other / "link").symlink_to(real_sub)
-    adapter = FileAdapter()
+    adapter = RecordingAdapter(supports_reply=False)
     results: list[subprocess.CompletedProcess[str]] = []
 
     captured_m1: list[str] = []

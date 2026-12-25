@@ -131,7 +131,6 @@ def test_save_history_media_voice_wav_and_write_error(
         repeat = save_history_media(client, msg, media_dir=tmp_path / "media")
         assert repeat[0][1].endswith(".amr")
         assert saved_path.exists()
-
         blocked_dir = tmp_path / "not-a-dir"
         blocked_dir.write_text("file", encoding="utf-8")
         failed = save_history_media(client, msg, media_dir=blocked_dir)

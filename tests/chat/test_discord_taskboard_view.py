@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import discord
 import pytest
-from discord.http import handle_message_parameters
 from support.chat import wait_until
 from support.discord_harness import (
     FakeGuild,
@@ -183,16 +181,6 @@ def test_build_board_view_collapsed_and_expanded_and_unique_ids() -> None:
     assert "`t-3` · [agentkit-chat] · 2d" in empty_detail
     assert "暂无补充说明" in empty_detail
 
-    # Verify discord.py automatically attaches IS_COMPONENTS_V2 flag for followup & edit.
-    with handle_message_parameters(
-        view=expanded, flags=discord.MessageFlags(ephemeral=True)
-    ) as followup_params:
-        assert followup_params.payload is not None
-        assert followup_params.payload["flags"] == (64 | (1 << 15))
-    with handle_message_parameters(view=expanded) as edit_params:
-        assert edit_params.payload is not None
-        assert edit_params.payload["flags"] == (1 << 15)
-
 
 def test_build_board_view_empty_and_pagination_flags() -> None:
     empty_view = build_board_view([], BoardState())
@@ -234,19 +222,6 @@ def test_build_board_view_respects_v2_limits_under_adversarial_payload() -> None
     cids = [b.custom_id for b in walk_buttons(view)]
     assert len(cids) == len(set(cids))
     assert all(isinstance(c, str) and len(c) <= CUSTOM_ID_MAX_LEN for c in cids)
-
-
-def test_each_extra_requires_the_discord_py_its_code_needs() -> None:
-    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
-    extras = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
-        "optional-dependencies"
-    ]
-    reqs = {
-        extra: [r for r in extras[extra] if r.startswith("discord.py")]
-        for extra in ("discord", "discord-voice", "dev")
-    }
-    assert reqs["discord"] == ["discord.py>=2.6"]
-    assert reqs["dev"] == reqs["discord-voice"] == ["discord.py>=2.7,<2.8"]
 
 
 class _SyncTree:

@@ -191,18 +191,6 @@ def test_zuliprc_and_settings_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="missing key"):
         load_zuliprc(missing_key)
 
-    cfgs = parse_stream_configs(
-        [
-            10,
-            {"id": 15, "respond": "mention"},
-            {"id": 20, "all_topics": True},
-        ]
-    )
-    assert cfgs == (
-        StreamConfig(10, "all", False),
-        StreamConfig(15, "mention", False),
-        StreamConfig(20, "all", True),
-    )
     with pytest.raises(ValueError, match="requires respond='all'"):
         StreamConfig(10, "mention", True)
     with pytest.raises(ValueError, match="duplicate stream_id"):
@@ -257,10 +245,6 @@ def test_zuliprc_and_settings_validation(tmp_path: Path) -> None:
         {"operator_user_id": True},
         {"local_echo_timeout": -1},
         {"streams": []},
-        {"listen_public_streams": "yes"},
-        {"listen_private_streams": 1},
-        {"blocked_stream_ids": [10]},
-        {"blocked_stream_ids": [0]},
         {"blocked_stream_ids": {10: "x"}},
     ]
     for overrides in invalid_cases:

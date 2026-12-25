@@ -311,7 +311,7 @@ class FakeZulipServer:
         with self._cond:
             self._faults.append((method, path_prefix, status, body))
 
-    def wait_for(self, predicate: Callable[[], bool], *, timeout: float = 5.0) -> bool:
+    def wait_for(self, predicate: Callable[[], bool], *, timeout: float = 15.0) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if predicate():

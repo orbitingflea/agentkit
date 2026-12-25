@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,13 @@ class _ManualMonoClock:
         self.now += seconds
         if self.tracker is not None:
             self.tracker.notify()
+
+    def advance_until(self, done: Callable[[float], bool]) -> bool:
+        for _ in range(20):
+            self.advance(15.0)
+            if done(2.0):
+                return True
+        return False
 
 
 def _install_manual_clock(monkeypatch: pytest.MonkeyPatch) -> _ManualMonoClock:
@@ -157,8 +165,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     "voice": {"media_id": "mid-follow-voice"},
                 }
             )
-            clock.advance(15.0)
-            assert _wait_turns(2)
+            assert clock.advance_until(lambda t: _wait_turns(2, t))
             assert len(seen_turns) == 2
             assert ".wav" in seen_turns[1][1]
 
@@ -189,8 +196,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             core.post(proj, "wr-team", "收到，马上处理")
-            clock.advance(15.0)
-            assert _wait_turns(3)
+            assert clock.advance_until(lambda t: _wait_turns(3, t))
             assert len(seen_turns) == 3
             assert "after bot reply" in seen_turns[2][1]
 
@@ -354,8 +360,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     "voice": {"media_id": "mid-voice-2"},
                 }
             )
-            while not _wait_turns(2, timeout=0.5):
-                clock.advance(15.0)
+            assert clock.advance_until(lambda t: _wait_turns(2, t))
             _run_extra_poll()
             assert len(seen_turns) == 2
             assert len(list((data_dir / "wecom_media").glob("*.wav"))) == 2

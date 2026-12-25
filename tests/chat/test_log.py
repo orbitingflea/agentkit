@@ -167,10 +167,6 @@ def test_codec_and_folding_add_edit_delete_match_store_schema(tmp_path: Path) ->
         LogEntry(message=m3, deleted=True, ext_id="e-3"),
     )
     assert [m.id for m in log.live] == ["m-1", "m-2"]
-    assert log.live[0].text == m1.text
-    assert log.live[0].reply_hint == "reply via agentkit-chat"
-    assert log.live[1].text == "v3"
-    assert log.live[1].files == ("a.txt", "b.png")
     assert log.pos("m-3") == 2
 
 

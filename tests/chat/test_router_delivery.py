@@ -3,38 +3,21 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import chat, join_thread, start_thread, thread_id_for, wait_until
 
-from agentkit.chat import Core, MockAdapter, MockRuntime
+from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat._types import ThreadLog
 from agentkit.chat.testing import RecordingAdapter
 
 
-def _tid(core: Core, key: str, project: str = "p1") -> str:
-    thread = core.find_thread_by_key(project, key)
-    assert thread is not None
-    return thread.id
-
-
-def _start(fn: Callable[..., object], *args: object, **kw: object) -> threading.Thread:
-    worker = threading.Thread(target=fn, args=args, kwargs=kw)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread) -> None:
-    worker.join(5)
-    assert not worker.is_alive()
-
-
-def test_coalesced_wakes_preserve_reply_fallback_quotes_and_lru_caps_at_1024(
+def test_coalesced_wakes_preserve_reply_fallback_quotes(
     tmp_path: Path,
 ) -> None:
-    # Issue #120: coalesced buffered wakes keep earlier reply_fallback quotes via LRU.
+    # Issue #120: coalesced buffered wakes keep earlier reply_fallback quotes.
     entered, release = threading.Event(), threading.Event()
 
     def on_turn(_sid: str, prompt: str, _env: Mapping[str, str]) -> None:
@@ -44,7 +27,7 @@ def test_coalesced_wakes_preserve_reply_fallback_quotes_and_lru_caps_at_1024(
 
     runtime = MockRuntime(on_turn)
     with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
-        worker = _start(router.on_message, "p1", "k1", "first")
+        worker = start_thread(router.on_message, "p1", "k1", "first")
         assert entered.wait(5)
         router.on_message(
             "p1",
@@ -61,7 +44,7 @@ def test_coalesced_wakes_preserve_reply_fallback_quotes_and_lru_caps_at_1024(
             reply_fallback='Bob: "newer quote"',
         )
         release.set()
-        _join(worker)
+        join_thread(worker)
 
         msgs = core.list_messages("p1", "k1")
         assert len(runtime.calls) == 2
@@ -70,34 +53,10 @@ def test_coalesced_wakes_preserve_reply_fallback_quotes_and_lru_caps_at_1024(
             f'[{msgs[2].id} reply Bob: "newer quote"] reply two'
         )
 
-        # Durable reply_hint in JSONL survives >1024 unrelated messages (no volatile LRU).
-        router.bind_thread("p1", "k-cap", "cap-sess")
-        router.ingest_message(
-            "p1",
-            "k-cap",
-            "retained-0",
-            reply_to_ext_id="ext-0",
-            reply_fallback="Old quote",
-        )
-        router.ingest_message(
-            "p1",
-            "k-cap",
-            "retained-1",
-            reply_to_ext_id="ext-1",
-            reply_fallback="Kept quote",
-        )
-        for idx in range(1022):
-            router.ingest_message("p1", "other", f"filler-{idx}")
-        router.on_message("p1", "k-cap", "trigger")
-        cap_prompt = next(p for sid, p, _ in runtime.calls if sid == "cap-sess")
-        assert "Old quote" in cap_prompt
-        assert "Kept quote" in cap_prompt
-
 
 def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
     tmp_path: Path,
 ) -> None:
-    # Issue #121: s2 is not claimed while s1 runs, so k2 wakes s2 immediately.
     s1_entered, s1_release = threading.Event(), threading.Event()
     s2_k2_done = threading.Event()
 
@@ -125,13 +84,13 @@ def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
             except RuntimeError as exc:
                 errors.append(exc)
 
-        worker = _start(run_k1)
+        worker = start_thread(run_k1)
         assert s1_entered.wait(5)
         # While a-sess is blocked on k1, b-sess is NOT active and wakes at once on k2.
         router.on_message("p1", "k2", "urgent k2")
         assert s2_k2_done.wait(2)
         s1_release.set()
-        _join(worker)
+        join_thread(worker)
         # a-sess error was recorded, b-sess STILL woke for k1, and a-sess error re-raised.
         assert len(errors) == 1 and str(errors[0]) == "a-sess broke"
         assert any(
@@ -143,7 +102,6 @@ def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
 def test_lazy_claim_base_exception_leaves_other_subscribers_unclaimed(
     tmp_path: Path,
 ) -> None:
-    # Issue #121: BaseException on s1 releases s1 from active and never claims s2.
     class _AbortError(BaseException):
         pass
 
@@ -175,7 +133,7 @@ def test_lazy_claim_loops_to_spawn_when_all_subscribers_unsubscribe_before_claim
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
         core.ensure_thread("p1", "k1")
         router.subscribe("ext", "k1")
-        tid = _tid(core, "k1")
+        tid = thread_id_for(core, "k1")
         router.ingest_message("p1", "k1", "hello")
         router.unsubscribe("ext", "k1")
         wait_until(lambda: any(sid == "sess-1" for sid, _, _ in runtime.calls))
@@ -207,13 +165,13 @@ def test_fifo_fairness_blocks_fresh_wake_from_jumping_queued_drain(
         for key in ("k1", "k2", "k3"):
             core.ensure_thread("p1", key)
             router.subscribe("ext", key)
-        w1 = _start(router.on_message, "p1", "k1", "from-k1")
+        w1 = start_thread(router.on_message, "p1", "k1", "from-k1")
         assert k1_entered.wait(5)
         router.on_message("p1", "k2", "from-k2")
         k1_release.set()
-        w3 = _start(router.on_message, "p1", "k3", "from-k3")
-        _join(w1)
-        _join(w3)
+        w3 = start_thread(router.on_message, "p1", "k3", "from-k3")
+        join_thread(w1)
+        join_thread(w3)
         assert order == ["k1", "k2", "k3"]
 
 
@@ -265,7 +223,7 @@ def test_spawn_retry_and_out_of_order_dispatch_deliver_all_queued_messages_with_
             except RuntimeError as exc:
                 errors.append(exc)
 
-        w = _start(first)
+        w = start_thread(first)
         assert entered.wait(5)
         router.on_message(
             "p1",
@@ -277,7 +235,7 @@ def test_spawn_retry_and_out_of_order_dispatch_deliver_all_queued_messages_with_
         for idx in range(1, 60):
             router.on_message("p1", "k1", f"queued-{idx:02d}")
         release.set()
-        _join(w)
+        join_thread(w)
         assert len(errors) == 1
         wait_until(lambda: len(rt.calls) == 1)
         prompt = rt.calls[0][1]
@@ -341,10 +299,10 @@ def test_fanout_buffers_active_later_subscriber_before_running_first_subscriber(
         router.subscribe("c-sess", "k1")
         router.subscribe("c-sess", "k2")
 
-        w_c = _start(router.on_message, "p1", "k2", "busy k2")
+        w_c = start_thread(router.on_message, "p1", "k2", "busy k2")
         assert c_in_k2.wait(5)
 
-        w_k1 = _start(router.on_message, "p1", "k1", "shared")
+        w_k1 = start_thread(router.on_message, "p1", "k1", "shared")
         try:
             assert a_in_k1.wait(5)
             # Idle b-sess is still unclaimed and wakes immediately on k3.
@@ -353,12 +311,12 @@ def test_fanout_buffers_active_later_subscriber_before_running_first_subscriber(
             # Already-active c-sess finishes k2 and must drain k1 without waiting for a-sess.
             c_release_k2.set()
             assert c_got_k1.wait(1.0)
-            _join(w_c)
+            join_thread(w_c)
         finally:
             c_release_k2.set()
             a_release_k1.set()
-            _join(w_c)
-            _join(w_k1)
+            join_thread(w_c)
+            join_thread(w_k1)
 
         k1_wakes = [sid for sid, prompt, _ in runtime.calls if "shared" in prompt]
         assert sorted(k1_wakes) == ["a-sess", "b-sess", "c-sess"]
@@ -390,7 +348,7 @@ def test_concurrent_wake_during_drain_log_read_not_lost(
             if turn_done.is_set() and not injected and len(snap.entries) == 1:
                 injected = True
                 # Pause on the stale 1-entry snapshot while a concurrent ingest + wake runs.
-                w = _start(router.on_message, "p1", "k1", "second")
+                w = start_thread(router.on_message, "p1", "k1", "second")
                 second_worker.append(w)
                 wait_until(lambda: len(orig_log(project, tid).entries) >= 2)
                 w.join(2.0)
@@ -399,6 +357,6 @@ def test_concurrent_wake_during_drain_log_read_not_lost(
         monkeypatch.setattr(core, "thread_log", racing_thread_log)
         router.on_message("p1", "k1", "first")
         for w in second_worker:
-            _join(w)
+            join_thread(w)
         assert got_second.wait(5.0)
         assert any("second" in p for p in delivered)

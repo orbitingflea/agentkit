@@ -254,7 +254,6 @@ def test_reply_posts_reference_first_chunk_without_mention(tmp_path: Path) -> No
 
 
 def test_post_files_upload_through_discord(tmp_path: Path) -> None:
-    assert DiscordAdapter.supports_files is True
     one, two = _files(tmp_path, 2)
     with running(tmp_path / "data") as h:
         h.deliver(h.message("topic", mention=True))

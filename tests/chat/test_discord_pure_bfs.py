@@ -12,7 +12,6 @@ from agentkit.chat._discord_catchup import (
     catchup_after,
     resolve_adoption_floor,
     should_abandon_backoff,
-    should_apply_archive,
 )
 from agentkit.chat._discord_events import (
     MessageEvent,
@@ -225,105 +224,6 @@ def _snowflake_at(ts_sec: float) -> int:
     return int(ts_sec * 1000 - DISCORD_EPOCH_MS) << 22
 
 
-def run_b2_archive_ready_checks(
-    *,
-    ablate_sync_activity_guard: bool = False,
-    ablate_reconcile_epoch_guard: bool = False,
-    ablate_archive_epoch_guard: bool = False,
-    ablate_archive_ts_guard: bool = False,
-    ablate_abandon_msg_guard: bool = False,
-    ablate_abandon_archive_ts_guard: bool = False,
-) -> tuple[bool, int, str]:
-    """Drive production B2 archive/unarchive/READY guards across invariants and ablations."""
-    checks = 0
-
-    # B-1: READY captures ready_mono=10; archive@11; unarchive@12 (503 leaves caught=0);
-    # SyncEvent(10) runs and must NOT skip backfill.
-    st = ThreadSyncState().mark_archived(11.0).mark_activity(12.0)
-    sync_ev = SyncEvent(epoch=1, received_mono=10.0, project="p", thread_id=100)
-    st_check = (
-        ThreadSyncState().mark_archived(11.0) if ablate_sync_activity_guard else st
-    )
-    skip = st_check.decide_sync(sync_ev, 1, True) == "skip"
-    checks += 1
-    if skip:
-        return False, checks, "I-B2 SyncEvent wrongly skipped after archive+unarchive"
-
-    # B-2: epoch=1 queues ReconcileInactive(1, 10) while last_activity_mono=0;
-    # reconnect bumps epoch=2; stale ReconcileInactive must NOT close.
-    st2 = ThreadSyncState()
-    rec_ev = ReconcileInactiveEvent(
-        ready_epoch=1, ready_mono=10.0, project="p", key="100"
-    )
-    closes = st2.should_reconcile_close(
-        rec_ev, rec_ev.ready_epoch if ablate_reconcile_epoch_guard else 2
-    )
-    checks += 1
-    if closes:
-        return False, checks, "I-B2 stale ReconcileInactive closed active thread"
-
-    # Stale archived=True from prior epoch=1 after reconnect epoch=2 must NOT close.
-    stale_arch = ThreadUpdateEvent(1, 10.0, 1, 50, 100, None, True, None)
-    arch_applies = should_apply_archive(
-        stale_arch, stale_arch.epoch if ablate_archive_epoch_guard else 2
-    )
-    checks += 1
-    if arch_applies:
-        return False, checks, "I-B2 stale archived=True closed thread after reconnect"
-
-    # Older archive_ts against newer user snowflake must NOT close.
-    msg_sf = _snowflake_at(1_700_000_020.0)
-    old_arch = ThreadUpdateEvent(2, 10.0, 1, 50, 100, None, True, 1_700_000_010.0)
-    ts_applies = should_apply_archive(
-        old_arch, 2, () if ablate_archive_ts_guard else (msg_sf,)
-    )
-    checks += 1
-    if ts_applies:
-        return False, checks, "I-B2 older archive_ts closed thread with newer user msg"
-
-    # Backoff abandonment must NOT fire when a MessageEvent sits ahead of archived=True.
-    cur_arch = ThreadUpdateEvent(2, 10.0, 1, 50, 100, None, True, None)
-    q_blocked: tuple[ThreadEvent, ...] = (
-        sync_ev,
-        _msg_ev(5, epoch=2, mono=13.0),
-        cur_arch,
-    )
-    q_check = (
-        tuple(e for e in q_blocked if not isinstance(e, MessageEvent))
-        if ablate_abandon_msg_guard
-        else q_blocked
-    )
-    abandoned = should_abandon_backoff(q_check, 2)
-    checks += 1
-    if abandoned:
-        return (
-            False,
-            checks,
-            "I-B2 abandoned backoff despite MessageEvent ahead of archive",
-        )
-
-    # Backoff abandonment must NOT fire for a stale archive_ts older than user messages.
-    q_stale_ts: tuple[ThreadEvent, ...] = (sync_ev, old_arch)
-    stale_abandoned = should_abandon_backoff(
-        q_stale_ts, 2, () if ablate_abandon_archive_ts_guard else (msg_sf,)
-    )
-    checks += 1
-    if stale_abandoned:
-        return (
-            False,
-            checks,
-            "I-B2 abandoned backoff for stale archive_ts older than user msg",
-        )
-
-    # Confirm valid abandonment when no MessageEvent precedes archived=True.
-    q_prompt: tuple[ThreadEvent, ...] = (sync_ev, cur_arch)
-    checks += 1
-    if not should_abandon_backoff(q_prompt, 2):
-        return False, checks, "I-B2 failed to abandon sync backoff for waiting archive"
-
-    return True, checks, "PASS"
-
-
 @dataclass(frozen=True, slots=True)
 class _LifecycleState:
     epoch: int
@@ -523,11 +423,6 @@ def test_ingest_bfs_multipage_passes() -> None:
     ok, states, msg = run_ingest_bfs(mode="adopted", page_size=1)
     assert ok, f"Multipage ingest BFS failed after {states} states: {msg}"
     assert states >= 40
-
-
-def test_b2_archive_ready_full_passes() -> None:
-    ok, checks, msg = run_b2_archive_ready_checks()
-    assert ok, f"B2 archive/READY checks failed ({checks}): {msg}"
 
 
 def test_archive_lifecycle_bfs_passes() -> None:

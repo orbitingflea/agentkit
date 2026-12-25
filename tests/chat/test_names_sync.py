@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncGenerator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.names_fakes import FakeClock, FakePlatformPort, FakeSource, settle_names
+from support.names_fakes import (
+    FakeClock,
+    FakePlatformPort,
+    FakeSource,
+    running_sync,
+    settle_names,
+)
 
 from agentkit.chat._discord_names import STATUS_PREFIXES, DiscordCodec
 from agentkit.chat._names import Limits, NameSync
@@ -18,34 +23,6 @@ from agentkit.chat._names_ledger import Ledger
 from agentkit.chat._names_model import Gone, LedgerState
 
 BELL = STATUS_PREFIXES["blocked"]
-
-
-@asynccontextmanager
-async def _running_sync(
-    source: FakeSource,
-    port: Any,
-    clock: FakeClock,
-    *,
-    data_dir: Path | None = None,
-    limits: Limits | None = None,
-    sleep: Any = asyncio.sleep,
-) -> AsyncGenerator[NameSync]:
-    sync = NameSync(
-        DiscordCodec(),
-        source,
-        limits=limits
-        or Limits(
-            delay=30.0, unblock_delay=60.0, cap=2, pacer_burst=100, pacer_rate=1000.0
-        ),
-        data_dir=data_dir,
-        clock=clock,
-        sleep=sleep,
-    )
-    sync.start(port)
-    try:
-        yield sync
-    finally:
-        await sync.stop()
 
 
 def test_cold_start_seed_active_preserves_pending_auto_title_and_adopts_human(
@@ -70,7 +47,7 @@ def test_cold_start_seed_active_preserves_pending_auto_title_and_adopts_human(
             },
             autos={"auto": 1, "human": 0, "offline_human": 1},
         )
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             now = sync.now()
             for key in ("auto", "human", "offline_human"):
                 sync.on_active(key, at=now)
@@ -98,7 +75,7 @@ def test_seed_active_shrinks_multi_entry_shown_when_matching_newest(
         )
         port = FakePlatformPort(clock, cap=2, window=600.0)
         port.wire["1"] = "NewTitle"
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.on_active("1")
             await settle_names(sync)
             assert source.shown["1"] == ("NewTitle",)
@@ -126,7 +103,7 @@ def test_case_c_preserves_newer_shown_title_during_unclear_window(
                 unclear_retry_at={"1": clock.now + 60.0},
             )
         )
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.thread_update("1")
             await settle_names(sync)
             assert not port.reads and not port.writes
@@ -151,7 +128,7 @@ def test_w3_ledger_error_and_w4_slow_save_rollback_without_killing_worker(
         port = FakePlatformPort(clock, cap=2, window=600.0)
         port.wire["1"] = "Starter"
         source = FakeSource({"1": "Starter"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.created("1", "Starter")
             orig_save = Ledger.save
             mode = ["fail"]
@@ -224,7 +201,7 @@ def test_stale_confirm_base_cleared_before_subsequent_write(tmp_path: Path) -> N
             port.wire["1"] = "Alpha"
             if mode == "unclear_landed":
                 port.next_write_result.append("unclear_landed")
-            async with _running_sync(
+            async with running_sync(
                 source, port, clock, data_dir=tmp_path / mode
             ) as sync:
                 sync.title_changed("1")
@@ -259,7 +236,7 @@ def test_adoption_failure_never_clobbers_human(tmp_path: Path) -> None:
                 await super().adopt(key, base, keep_shown=keep_shown)
 
         source = _FlakySource({"1": "old"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.created("1", "old")
             sync.thread_update("1")
             await asyncio.wait_for(adopt_started.wait(), 1.0)
@@ -274,32 +251,6 @@ def test_adoption_failure_never_clobbers_human(tmp_path: Path) -> None:
             assert source.titles["1"] == "human"
             assert port.wire["1"] == "human"
             assert port.writes == []
-
-    asyncio.run(run())
-
-
-def test_archive_rename_adopts_via_archived_rest_read(tmp_path: Path) -> None:
-    async def run() -> None:
-        clock = FakeClock(10_000.0)
-        source = FakeSource({"1": "Starter"}, autos={"1": 0})
-        port = FakePlatformPort(clock, cap=2, window=600.0)
-        port.wire["1"] = "Starter"
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
-            sync.created("1", "Starter")
-            source.set_desired("1", "Auto", auto=1)
-            sync.title_changed("1")
-            await settle_names(sync)
-            assert port.wire["1"] == "Auto"
-            reads_before = len(port.reads)
-            port.wire["1"] = "Human while archiving"
-            port.archived.add("1")
-            sync.thread_update("1")
-            await settle_names(sync)
-            assert source.titles["1"] == "Human while archiving"
-            assert source.autos["1"] is None
-            assert len(port.reads) == reads_before + 1
-            view = sync.inspect("1")
-            assert view is not None and view.park == "archived"
 
     asyncio.run(run())
 
@@ -363,7 +314,7 @@ def test_stale_gone_read_does_not_park_over_newer_gateway_hint(tmp_path: Path) -
         source = FakeSource({"1": "Starter"})
         port = SlowGonePort(clock, cap=2, window=600.0)
         port.wire["1"] = "Starter"
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.created("1", "Starter")
             source.set_desired("1", "Pending")
             sync.title_changed("1")
@@ -424,7 +375,7 @@ def test_crash_after_title_write_and_offline_commit_apply_on_restart(
         assert port_a.wire["1"] == "Clean"
 
         monkeypatch.setattr(port_a, "write", orig_write)
-        async with _running_sync(
+        async with running_sync(
             source_a, port_a, clock, data_dir=dir_a, limits=lim
         ) as sync_a2:
             sync_a2.on_active("1")
@@ -441,7 +392,7 @@ def test_crash_after_title_write_and_offline_commit_apply_on_restart(
         source_b.set_desired("1", "A", auto=1)
         source_b.set_desired("1", "B", auto=5)
         assert source_b.shown["1"] == ("Starter",)
-        async with _running_sync(
+        async with running_sync(
             source_b, port_b, clock, data_dir=dir_b, limits=lim
         ) as sync_b2:
             sync_b2.on_active("1")

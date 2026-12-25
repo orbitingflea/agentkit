@@ -15,6 +15,7 @@ import pytest
 from support.discord_harness import (
     FakeChannel,
     Harness,
+    gate_active,
     running,
     sf,
     tagged,
@@ -27,21 +28,6 @@ from agentkit.chat._discord_wire import DISCORD_EPOCH_MS
 
 def _bodies(h: Harness, thread: FakeChannel) -> list[str]:
     return [t.split("] ", 1)[1] for t in h.user_texts(thread)]
-
-
-def _gate_active(
-    h: Harness, snapshot: bool = False
-) -> tuple[threading.Event, asyncio.Event]:
-    entered, gate = threading.Event(), asyncio.Event()
-
-    async def slow_active() -> list[FakeChannel]:
-        snap = list(h.guild.active) if snapshot else []
-        entered.set()
-        await gate.wait()
-        return snap
-
-    h.guild.active_threads = slow_active
-    return entered, gate
 
 
 @pytest.mark.parametrize("live_in_rest", [True, False])
@@ -80,7 +66,7 @@ def test_concurrent_live_message_during_discovery_backfills_before_ingest(
         (thread,) = h.client.created
         thread.messages = [h.message("missed", channel=thread)]
         h.guild.active = [thread]
-        entered, gate = _gate_active(h, snapshot=True)
+        entered, gate = gate_active(h, snapshot=True)
 
         ready_fut = h.fire("ready")
         assert entered.wait(timeout=5)
@@ -138,7 +124,7 @@ def test_cancelled_ready_mid_discovery_does_not_block_live_messages(
             thread.name = name
 
         monkeypatch.setattr(thread, "edit", edit_thread, raising=False)
-        entered, _ = _gate_active(h, snapshot=True)
+        entered, _ = gate_active(h, snapshot=True)
         ready_fut = h.fire("ready")
         assert entered.wait(timeout=5)
         ready_fut.cancel()
@@ -245,7 +231,7 @@ def test_redelivered_last_seen_msg_and_stale_archive_ts_during_ready(
         missed.id = sf(12_000)
         thread.messages = [newer, missed]
         h.guild.active = [thread]
-        entered, gate = _gate_active(h, snapshot=True)
+        entered, gate = gate_active(h, snapshot=True)
         h.fire("connect").result(timeout=5)
         ready = h.fire("ready")
         assert entered.wait(timeout=5)
@@ -285,7 +271,7 @@ def test_in_flight_live_backfill_not_parked_and_redelivered_old_msg_scans_forwar
         assert _bodies(h, thread) == ["start", "m1", "m2", "missed offline"]
 
         h.fire("connect").result(timeout=5)
-        entered, ready_gate = _gate_active(h, snapshot=False)
+        entered, ready_gate = gate_active(h, snapshot=False)
         ready_fut = h.fire("ready")
         assert entered.wait(timeout=5)
         thread.history_gate = hist_gate = asyncio.Event()

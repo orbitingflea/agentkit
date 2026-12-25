@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id, wait_until
+from support.chat import (
+    chat,
+    is_msg_id,
+    join_thread,
+    last_prompt_id,
+    start_thread,
+    subscription_of,
+    thread_id_for,
+    wait_until,
+)
 
 from agentkit.chat import (
     Core,
@@ -25,36 +34,11 @@ from agentkit.chat.testing import RecordingAdapter
 _OLD, _NEW = "sess-1", "sess-3"
 
 
-def _tid(core: Core, key: str) -> str:
-    thread = core.find_thread_by_key("p1", key)
-    assert thread is not None
-    return thread.id
-
-
-def _sub(router: Router, core: Core, key: str, sid: str) -> Subscription:
-    matches = [
-        sub for sub in router.subscribers_of(_tid(core, key)) if sub.session_id == sid
-    ]
-    assert len(matches) == 1
-    return matches[0]
-
-
 def _subscribe_old_to_two_threads(router: Router) -> None:
     router.on_message("p1", "k1", "hi")
     router.on_message("p1", "k2", "other")
     router.unsubscribe("sess-2", "k2")
     router.subscribe(_OLD, "k2")
-
-
-def _in_thread(target: Callable[..., object], *args: object) -> threading.Thread:
-    worker = threading.Thread(target=target, args=args)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread, timeout: float = 10.0) -> None:
-    worker.join(timeout)
-    assert not worker.is_alive()
 
 
 def test_wake_queued_on_replaced_session_reaches_new_session(tmp_path: Path) -> None:
@@ -70,17 +54,17 @@ def test_wake_queued_on_replaced_session_reaches_new_session(tmp_path: Path) -> 
     runtime = MockRuntime(on_turn)
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
         _subscribe_old_to_two_threads(router)
-        b = _tid(core, "k2")
-        rebuild = _in_thread(router.on_message, "p1", "k1", "expire")
+        b = thread_id_for(core, "k2")
+        rebuild = start_thread(router.on_message, "p1", "k1", "expire")
         assert entered.wait(10)
         # B's message arrives while _NEW is draining k1; drain picks up k2 next.
         router.on_message("p1", "k2", "late")
         assert _NEW in router.snapshot().active_sessions
         assert any(s.thread_id == b for s in router.subscriptions_for(_NEW))
         release.set()
-        _join(rebuild)
+        join_thread(rebuild)
         assert any(sid == _NEW and "late" in text for sid, text, _ in runtime.calls)
-        sub = _sub(router, core, "k2", _NEW)
+        sub = subscription_of(router, core, "k2", _NEW)
         assert sub.cursor_msg_id == core.list_messages("p1", "k2")[-1].id
         assert sub.cursor_msg_id is not None and is_msg_id(sub.cursor_msg_id, 2)
 
@@ -110,21 +94,21 @@ def test_turn_on_new_session_waits_for_its_rebuild_turn(tmp_path: Path) -> None:
         holder.append(router)
         router.on_message("p1", "k1", "hi")
         router.on_message("p1", "k2", "other")
-        rebuild = _in_thread(router.on_message, "p1", "k1", "expire")
+        rebuild = start_thread(router.on_message, "p1", "k1", "expire")
         assert entered.wait(10)
-        human = _in_thread(router.on_message, "p1", "k2", "human")
-        _join(human, timeout=5.0)
+        human = start_thread(router.on_message, "p1", "k2", "human")
+        join_thread(human, timeout=5.0)
         # The message logs at once, while `_NEW`'s turn for B waits on the rebuild turn.
         assert [m.text for m in core.list_messages("p1", "k2")] == ["other", "human"]
         assert len([call for call in runtime.calls if call[0] == _NEW]) == 1
         release.set()
-        _join(rebuild)
+        join_thread(rebuild)
         assert overlaps == []
         new_turns = [text for sid, text, _ in runtime.calls if sid == _NEW]
         assert len(new_turns) == 2 and new_turns[1].endswith("human")
         assert {s.thread_id for s in router.subscriptions_for(_NEW)} == {
-            _tid(core, "k1"),
-            _tid(core, "k2"),
+            thread_id_for(core, "k1"),
+            thread_id_for(core, "k2"),
         }
 
 
@@ -144,7 +128,7 @@ def test_unsubscribe_during_rebuild_drops_inherited_thread(tmp_path: Path) -> No
         router.on_message("p1", "k1", "expire")
         assert removed == [True]
         assert [s.thread_id for s in router.subscriptions_for(_NEW)] == [
-            _tid(core, "k1")
+            thread_id_for(core, "k1")
         ]
         assert router.subscriptions_for(_OLD) == []
 
@@ -164,7 +148,7 @@ def test_resubscribed_replaced_session_gets_its_own_wakes(tmp_path: Path) -> Non
         again_id = core.list_messages("p1", "k2")[-1].id
         assert (_OLD, f"[{again_id}] again") in [call[:2] for call in runtime.calls]
         assert [s.thread_id for s in router.subscriptions_for(_OLD)] == [
-            _tid(core, "k2")
+            thread_id_for(core, "k2")
         ]
 
 
@@ -211,32 +195,32 @@ def test_cold_rebuild_validates_posts_and_resolves_replaced_claim(
         router.subscribe("ext", "k3")
         router.subscribe(_OLD, "k3")
 
-        stale_fanout = _in_thread(router.on_message, "p1", "k3", "late")
+        stale_fanout = start_thread(router.on_message, "p1", "k3", "late")
         assert ext_in.wait(5)
         wait_until(lambda: _OLD not in router.snapshot().active_sessions)
 
-        rebuild = _in_thread(router.on_message, "p1", "k1", "expire")
+        rebuild = start_thread(router.on_message, "p1", "k1", "expire")
         assert entered.wait(5)
         router.on_message("p1", "k2", "mid-rebuild")
         release.set()
-        _join(rebuild, timeout=5.0)
+        join_thread(rebuild, timeout=5.0)
         wait_until(lambda: _NEW not in router.snapshot().active_sessions)
 
         k1_msgs = core.list_messages("p1", "k1")
         k2_msgs = core.list_messages("p1", "k2")
         assert [m.text for m in conflicts[0].unread] == ["mid-rebuild"]
-        assert _sub(router, core, "k1", _NEW).cursor_msg_id == k1_msgs[-1].id
-        assert _sub(router, core, "k2", _NEW).cursor_msg_id == k2_msgs[-1].id
+        assert subscription_of(router, core, "k1", _NEW).cursor_msg_id == k1_msgs[-1].id
+        assert subscription_of(router, core, "k2", _NEW).cursor_msg_id == k2_msgs[-1].id
 
         # While _NEW is busy on k1, a new k3 message arrives and _NEW drains it next.
-        hold_w = _in_thread(router.on_message, "p1", "k1", "hold")
+        hold_w = start_thread(router.on_message, "p1", "k1", "hold")
         assert hold_in.wait(5)
         ext_release.set()
-        _join(stale_fanout, timeout=5.0)
+        join_thread(stale_fanout, timeout=5.0)
         router.on_message("p1", "k3", "after-rebuild")
         assert _NEW in router.snapshot().active_sessions
         hold_release.set()
-        _join(hold_w, timeout=5.0)
+        join_thread(hold_w, timeout=5.0)
         assert any(
             sid == _NEW and "after-rebuild" in text for sid, text, _ in runtime.calls
         )
@@ -256,14 +240,16 @@ def test_cold_rebuild_isolates_corrupt_inherited_thread_and_cleans_up_pre_commit
         chat(tmp_path / "ok", MockAdapter(), MockRuntime(on_turn)) as (core, router),
     ):
         _subscribe_old_to_two_threads(router)
-        k2_log = tmp_path / "ok" / "p1" / "threads" / f"{_tid(core, 'k2')}.jsonl"
+        k2_log = (
+            tmp_path / "ok" / "p1" / "threads" / f"{thread_id_for(core, 'k2')}.jsonl"
+        )
         k2_log.write_text("not-valid-json\n", encoding="utf-8")
 
         router.on_message("p1", "k1", "expire")
         k1_msgs = core.list_messages("p1", "k1")
-        k1_sub = _sub(router, core, "k1", _NEW)
+        k1_sub = subscription_of(router, core, "k1", _NEW)
         assert (k1_sub.thread_id, k1_sub.session_id, k1_sub.cursor_msg_id) == (
-            _tid(core, "k1"),
+            thread_id_for(core, "k1"),
             _NEW,
             k1_msgs[-1].id,
         )
@@ -322,9 +308,9 @@ def test_cold_rebuild_subscribe_preserves_inherited_cursor(tmp_path: Path) -> No
         router.on_message("p1", "k1", "expire")
         assert len(seen_sub) == 1
         assert seen_sub[0].cursor_msg_id == m1_id
-        k2_sub = _sub(router, core, "k2", _NEW)
+        k2_sub = subscription_of(router, core, "k2", _NEW)
         assert (k2_sub.thread_id, k2_sub.session_id, k2_sub.cursor_msg_id) == (
-            _tid(core, "k2"),
+            thread_id_for(core, "k2"),
             _NEW,
             m2_ids[0],
         )
@@ -349,8 +335,8 @@ def test_cold_rebuild_corrupt_subscriptions_does_not_hang_close_and_abort_clears
         )
         router.on_message("p1", "k1", "hello")
         router.on_message("p1", "k1", "expired")
-        closer = _in_thread(router.close)
-        _join(closer, timeout=3.0)
+        closer = start_thread(router.close)
+        join_thread(closer, timeout=3.0)
 
     # 2. BaseException during rebuild releases active cleanly and typing clears on idle.
     class _Abort(BaseException):

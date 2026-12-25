@@ -5,18 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from support.chat import last_prompt_id, wait_until
+from support.chat import last_prompt_id, thread_id_for, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _tid(core: Core, key: str, project: str = "p1") -> str:
-    thread = core.find_thread_by_key(project, key)
-    assert thread is not None
-    return thread.id
 
 
 def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:
@@ -48,7 +42,7 @@ def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:
             # 1. Ingest -> spawn -> post --after -> edit --last
             router.on_message("p1", "k1", "hello")
             assert [m.text for m in adapter.messages] == ["edited reply"]
-            sub_before = router.subscribers_of(_tid(core, "k1"))
+            sub_before = router.subscribers_of(thread_id_for(core, "k1"))
             assert len(sub_before) == 1
             orig_gen = sub_before[0].sub_gen
 
@@ -59,7 +53,7 @@ def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:
 
             # 3. SessionInvalidError cold rebuild preserving sub_gen & as_id
             router.on_message("p1", "k1", "trigger-rebuild")
-            sub_after = router.subscribers_of(_tid(core, "k1"))
+            sub_after = router.subscribers_of(thread_id_for(core, "k1"))
             assert len(sub_after) == 1
             assert sub_after[0].session_id != sub_before[0].session_id
             assert sub_after[0].sub_gen == orig_gen
@@ -67,7 +61,7 @@ def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:
 
             # 4. Typing transition before clean shutdown
             router.set_session_busy(rebuilt_sid, True)
-            assert _tid(core, "k1") in router.snapshot().emitted_busy_threads
+            assert thread_id_for(core, "k1") in router.snapshot().emitted_busy_threads
 
         snap = router.snapshot()
         assert snap.closed
@@ -102,7 +96,7 @@ def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:
         assert "orphan-open-msg" in prompts
         assert "orphan-done-msg" not in prompts
         assert any(sid == rebuilt_sid for sid, _, _ in rt2.calls)
-        k1_sub = router2.subscribers_of(_tid(core2, "k1"))
+        k1_sub = router2.subscribers_of(thread_id_for(core2, "k1"))
         assert len(k1_sub) == 1
         assert k1_sub[0].session_id == rebuilt_sid
         assert k1_sub[0].sub_gen == orig_gen

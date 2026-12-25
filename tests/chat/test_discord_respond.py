@@ -69,117 +69,36 @@ def test_respond_mode_validation() -> None:
             DiscordAdapter(token="t", guild_ids=[1], respond=cast(Any, bad))
 
 
-def test_parse_inbound_reply_target_detection() -> None:
-    bot = SimpleNamespace(id=99, bot=True, display_name="Bot")
-    other_bot = SimpleNamespace(id=100, bot=True, display_name="OtherBot")
-    human = SimpleNamespace(id=20, bot=False, display_name="bob")
-    guilds = frozenset({1})
+def _author(user_id: int, *, bot: bool = True) -> SimpleNamespace:
+    author = SimpleNamespace(id=user_id, bot=bot, display_name="x")
+    return SimpleNamespace(author=author, content="hi", attachments=[])
 
-    plain = parse_inbound(_raw_msg(), 99, guild_ids=guilds, allowed_user_ids=None)
-    assert plain is not None
-    assert (plain.mentioned, plain.replied_to_bot, plain.reply_ref_unresolved) == (
-        False,
-        False,
-        False,
-    )
 
-    to_bot = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.reply,
-            reference=SimpleNamespace(
-                message_id=50,
-                resolved=SimpleNamespace(author=bot, content="done", attachments=[]),
-            ),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
+@pytest.mark.parametrize(
+    ("kind", "resolved", "to_bot", "is_unresolved"),
+    [
+        ("reply", _author(99), True, False),
+        ("reply", _author(100), False, False),
+        ("reply", _author(20, bot=False), False, False),
+        ("reply", None, False, True),
+        ("reply", SimpleNamespace(id=54, channel_id=1), False, True),
+        ("default", _author(99), False, False),
+    ],
+)
+def test_parse_inbound_reply_target_detection(
+    kind: str, resolved: Any, to_bot: bool, is_unresolved: bool
+) -> None:
+    raw = _raw_msg(
+        kind=discord.MessageType[kind],
+        reference=SimpleNamespace(message_id=50, resolved=resolved),
     )
-    assert to_bot is not None
-    assert (to_bot.mentioned, to_bot.replied_to_bot, to_bot.reply_ref_unresolved) == (
-        False,
-        True,
-        False,
-    )
-
-    to_other_bot = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.reply,
-            reference=SimpleNamespace(
-                message_id=51,
-                resolved=SimpleNamespace(
-                    author=other_bot, content="hi", attachments=[]
-                ),
-            ),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
-    )
-    assert to_other_bot is not None
-    assert (to_other_bot.replied_to_bot, to_other_bot.reply_ref_unresolved) == (
-        False,
-        False,
-    )
-
-    to_human = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.reply,
-            reference=SimpleNamespace(
-                message_id=52,
-                resolved=SimpleNamespace(author=human, content="hi", attachments=[]),
-            ),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
-    )
-    assert to_human is not None
-    assert (to_human.replied_to_bot, to_human.reply_ref_unresolved) == (False, False)
-
-    unresolved = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.reply,
-            reference=SimpleNamespace(message_id=53, resolved=None),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
-    )
-    assert unresolved is not None
-    assert (unresolved.replied_to_bot, unresolved.reply_ref_unresolved) == (False, True)
-
-    deleted_ref = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.reply,
-            reference=SimpleNamespace(
-                message_id=54, resolved=SimpleNamespace(id=54, channel_id=1)
-            ),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
-    )
-    assert deleted_ref is not None
-    assert (deleted_ref.replied_to_bot, deleted_ref.reply_ref_unresolved) == (
-        False,
-        True,
-    )
-
-    forwarded = parse_inbound(
-        _raw_msg(
-            kind=discord.MessageType.default,
-            reference=SimpleNamespace(
-                message_id=55,
-                resolved=SimpleNamespace(author=bot, content="fwd", attachments=[]),
-            ),
-        ),
-        99,
-        guild_ids=guilds,
-        allowed_user_ids=None,
-    )
-    assert forwarded is not None
-    assert (forwarded.replied_to_bot, forwarded.reply_ref_unresolved) == (False, False)
+    for msg, expected in (
+        (raw, (False, to_bot, is_unresolved)),
+        (_raw_msg(), (False, False, False)),
+    ):
+        got = parse_inbound(msg, 99, guild_ids=frozenset({1}), allowed_user_ids=None)
+        assert got is not None
+        assert (got.mentioned, got.replied_to_bot, got.reply_ref_unresolved) == expected
 
 
 def test_is_agent_ext_id_matches_single_and_multi_chunk() -> None:
@@ -391,7 +310,6 @@ def test_mention_mode_done_thread_and_adoption_and_allowlist(tmp_path: Path) -> 
             )
         )
         assert len(h.runtime.calls) == 1
-        assert h.core.find_thread_by_key(project, key) is not None
         found = h.core.find_thread_by_key(project, key)
         assert found is not None and found.status == "done"
 

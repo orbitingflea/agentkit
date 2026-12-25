@@ -19,10 +19,11 @@ from support.discord_title_harness import (
     Clock,
     FakeThread,
     TitleClient,
-    TitleHarness,
     make_event,
+    rename_by_human,
     running_title,
     set_event,
+    title_auto_of,
     wait_until,
 )
 
@@ -31,18 +32,6 @@ from agentkit.chat._names_ledger import Ledger
 from agentkit.chat._names_model import LedgerState
 from agentkit.chat._store import ThreadStore
 from agentkit.chat.discord import DiscordAdapter
-
-
-def _auto(tmp_path: Path, thread: FakeThread) -> int | None:
-    found = ThreadStore(tmp_path).find_by_key(TITLE_PROJECT, str(thread.id))
-    assert found is not None
-    return found.title_auto
-
-
-def _rename(h: TitleHarness, thread: FakeThread, title: str | None, **kw: Any) -> bool:
-    found = h.core.find_thread_by_key(TITLE_PROJECT, str(thread.id))
-    assert found is not None
-    return h.core.set_title(found.id, title, **kw)
 
 
 def test_ready_discovery_parks_archived_before_reads_and_keeps_new_threads(
@@ -123,7 +112,7 @@ def test_i3_2_cutover_on_ready_preserves_pending_auto_title_and_adopts_human(
     with running_title(tmp_path, start=False) as h:
         auto_thread = h.thread("Starter A")
         human_thread = h.thread("Starter B")
-        assert _rename(
+        assert rename_by_human(
             h, auto_thread, "Auto Title", expected_title="Starter A", auto_stage=1
         )
         human_thread.name = "Human Title"
@@ -134,8 +123,8 @@ def test_i3_2_cutover_on_ready_preserves_pending_auto_title_and_adopts_human(
         wait_until(lambda: auto_thread.edits == ["Auto Title"])
         wait_until(lambda: h.title(human_thread) == "Human Title")
         assert h.title(auto_thread) == "Auto Title"
-        assert _auto(tmp_path, auto_thread) == 1
-        assert _auto(tmp_path, human_thread) is None
+        assert title_auto_of(tmp_path, auto_thread) == 1
+        assert title_auto_of(tmp_path, human_thread) is None
         assert human_thread.edits == []
 
 
@@ -146,7 +135,9 @@ def test_offline_human_rename_on_auto_titled_thread_without_ledger_is_adopted(
     dir_a.mkdir()
     with running_title(dir_a, start=False) as h1:
         thread = h1.thread("Starter")
-        assert _rename(h1, thread, "Auto Title", expected_title="Starter", auto_stage=1)
+        assert rename_by_human(
+            h1, thread, "Auto Title", expected_title="Starter", auto_stage=1
+        )
     thread.name = "Human Title"
     with running_title(dir_a, start=False) as h2:
         h2.client.threads[thread.id] = thread
@@ -156,13 +147,15 @@ def test_offline_human_rename_on_auto_titled_thread_without_ledger_is_adopted(
         wait_until(lambda: h2.title(thread) == "Human Title")
         assert thread.edits == []
         assert thread.name == "Human Title"
-        assert _auto(dir_a, thread) is None
+        assert title_auto_of(dir_a, thread) is None
 
     dir_b = tmp_path / "pruned"
     dir_b.mkdir()
     with running_title(dir_b) as h1:
         t2 = h1.mention("Starter")
-        assert _rename(h1, t2, "Auto Title", expected_title="Starter", auto_stage=1)
+        assert rename_by_human(
+            h1, t2, "Auto Title", expected_title="Starter", auto_stage=1
+        )
         wait_until(lambda: t2.name == "Auto Title")
         t2.archived = True
         h1.client.guild.active = []
@@ -179,7 +172,7 @@ def test_offline_human_rename_on_auto_titled_thread_without_ledger_is_adopted(
         h2.call(h2.client.on_ready())
         wait_until(lambda: h2.title(t2) == "Revived Human Title")
         assert t2.edits == []
-        assert _auto(dir_b, t2) is None
+        assert title_auto_of(dir_b, t2) is None
 
 
 def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
@@ -189,7 +182,7 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
     dir_m.mkdir()
     with running_title(dir_m, start=False) as h1:
         t_man = h1.thread("Starter A")
-        assert _rename(h1, t_man, "Manual B")
+        assert rename_by_human(h1, t_man, "Manual B")
     assert not (dir_m / "names.json").exists()
     with running_title(dir_m, start=False) as h2:
         h2.client.threads[t_man.id] = t_man
@@ -203,7 +196,7 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
     dir_a.mkdir()
     with running_title(dir_a, start=False) as h1:
         t_arch = h1.thread("Starter A")
-        assert _rename(
+        assert rename_by_human(
             h1, t_arch, "Pending Auto", expected_title="Starter A", auto_stage=1
         )
     t_arch.archived = True
@@ -215,13 +208,15 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
         t_arch.archived = False
         h2.poke(t_arch)
         wait_until(lambda: t_arch.name == "Pending Auto")
-        assert h2.title(t_arch) == "Pending Auto" and _auto(dir_a, t_arch) == 1
+        assert h2.title(t_arch) == "Pending Auto" and title_auto_of(dir_a, t_arch) == 1
 
     dir_f = tmp_path / "active_fail"
     dir_f.mkdir()
     with running_title(dir_f, start=False) as h1:
         t_fail = h1.thread("Starter")
-        assert _rename(h1, t_fail, "Auto Title", expected_title="Starter", auto_stage=1)
+        assert rename_by_human(
+            h1, t_fail, "Auto Title", expected_title="Starter", auto_stage=1
+        )
     with running_title(dir_f, start=False) as h2:
         h2.client.threads[t_fail.id] = t_fail
 
@@ -234,14 +229,16 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
         h2.status(t_fail, "blocked")
         h2.poke(t_fail, after=35)
         wait_until(lambda: t_fail.name == f"{BELL}Auto Title")
-        assert h2.title(t_fail) == "Auto Title" and _auto(dir_f, t_fail) == 1
+        assert h2.title(t_fail) == "Auto Title" and title_auto_of(dir_f, t_fail) == 1
 
 
 def test_pruned_ledger_preserves_pending_auto_title_after_31d(tmp_path: Path) -> None:
     with running_title(tmp_path, title_hold=600.0) as h1:
         thread = h1.mention("starter")
         h1.client.fetch_gate = h1.call(make_event())
-        assert _rename(h1, thread, "Auto Title", expected_title="starter", auto_stage=1)
+        assert rename_by_human(
+            h1, thread, "Auto Title", expected_title="starter", auto_stage=1
+        )
         thread.archived = True
         payload = SimpleNamespace(
             thread_id=thread.id,
@@ -265,7 +262,7 @@ def test_pruned_ledger_preserves_pending_auto_title_after_31d(tmp_path: Path) ->
         thread.archived = False
         h2.poke(thread)
         wait_until(lambda: thread.name == "Auto Title")
-        assert h2.title(thread) == "Auto Title" and _auto(tmp_path, thread) == 1
+        assert h2.title(thread) == "Auto Title" and title_auto_of(tmp_path, thread) == 1
 
 
 def test_adopted_human_thread_keeps_core_first_title(tmp_path: Path) -> None:
@@ -297,10 +294,10 @@ def test_keep_title_while_pending_and_hold_recovery_with_badge_diff(
     with running_title(dir_k, title_hold=600.0) as h:
         thread = h.mention("Starter A")
         h.status(thread, "blocked")
-        assert _rename(
+        assert rename_by_human(
             h, thread, "Pending auto B", expected_title="Starter A", auto_stage=1
         )
-        assert _rename(
+        assert rename_by_human(
             h,
             thread,
             None,
@@ -308,7 +305,7 @@ def test_keep_title_while_pending_and_hold_recovery_with_badge_diff(
             auto_stage=2,
             keep=True,
         )
-        assert _auto(dir_k, thread) == 2
+        assert title_auto_of(dir_k, thread) == 2
         thread.name = "Pending auto B"
         h.poke(thread)
         h.poke(thread, after=35)
@@ -378,7 +375,7 @@ def test_metadata_update_after_restart_keeps_truncated_opening_title(
         thread.name = "⏩ " + "x" * 98
         h.poke(thread)
         h.poke(thread, after=60)
-        assert h.title(thread) == full and _auto(tmp_path, thread) == 0
+        assert h.title(thread) == full and title_auto_of(tmp_path, thread) == 0
 
 
 def test_discord_rename_with_archive_update_adopts_via_rest_and_no_on_change(
@@ -398,7 +395,7 @@ def test_discord_rename_with_archive_update_adopts_via_rest_and_no_on_change(
         )
         h.call(h.client.on_raw_thread_update(payload))
         wait_until(lambda: h.title(thread) == "Archived Human Name")
-        assert _auto(tmp_path, thread) is None
+        assert title_auto_of(tmp_path, thread) is None
         assert h.client.fetches == fetches_before + 1
         view = h.adapter.inspect_name(str(thread.id))
         assert view is not None and view.park == "archived"

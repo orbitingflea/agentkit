@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import shutil
-import tempfile
 import urllib.parse
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -23,21 +20,6 @@ from support.t3_server import (
 
 from agentkit.chat import Core, MockAdapter, Router, SessionInvalidError
 from agentkit.chat.t3code import T3Runtime, t3_system_prompt
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    # Short path under TMPDIR keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="act3-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def test_core_turns_create_t3_thread_and_dispatch_and_return(

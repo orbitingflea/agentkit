@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import pytest
 from support.chat import chat
 from support.t3_server import (
     AUTH_NOTICE,
@@ -16,6 +14,7 @@ from support.t3_server import (
     USAGE_NOTICE,
     FakeT3,
     make_t3_runtime,
+    notices_of,
     shell_snapshot,
     shell_thread,
     shell_updated,
@@ -25,17 +24,6 @@ from support.t3_server import (
 from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-def _notices(adapter: RecordingAdapter, count: int) -> list[tuple[str, str]]:
-    return [(key, text) for _, key, text in adapter.wait_notices(count)]
 
 
 def _usage(thread_id: str, run: str, seq: int) -> dict[str, Any]:
@@ -52,7 +40,7 @@ def test_watcher_suppresses_repeated_usage_limit_notices_until_recovery(
 
         # First usage_limit failure notifies once.
         fake.shell_send(_usage("sess-1", "run-1", 2))
-        assert _notices(adapter, 1) == [("k1", USAGE_NOTICE)]
+        assert notices_of(adapter, 1) == [("k1", USAGE_NOTICE)]
 
         # Subsequent retries / scheduled runs hitting usage_limit stay quiet,
         # including runs whose error class arrives after the initial failed event.
@@ -68,7 +56,7 @@ def test_watcher_suppresses_repeated_usage_limit_notices_until_recovery(
 
         # Suppression is per thread: sess-2 still notifies on its first limit.
         fake.shell_send(_usage("sess-2", "run-1", 10))
-        assert _notices(adapter, 2) == [
+        assert notices_of(adapter, 2) == [
             ("k1", USAGE_NOTICE),
             ("k2", USAGE_NOTICE),
         ]
@@ -78,7 +66,7 @@ def test_watcher_suppresses_repeated_usage_limit_notices_until_recovery(
             shell_updated(shell_thread("sess-1", status="completed", run="run-5"), 11),
             _usage("sess-1", "run-6", 12),
         )
-        assert _notices(adapter, 3) == [
+        assert notices_of(adapter, 3) == [
             ("k1", USAGE_NOTICE),
             ("k2", USAGE_NOTICE),
             ("k1", USAGE_NOTICE),
@@ -92,7 +80,7 @@ def test_watcher_suppresses_repeated_usage_limit_notices_until_recovery(
                 shell_thread("sess-3", run="run-1", lastError="sentinel"), 14
             ),
         )
-        assert _notices(adapter, 4) == [
+        assert notices_of(adapter, 4) == [
             ("k1", USAGE_NOTICE),
             ("k2", USAGE_NOTICE),
             ("k1", USAGE_NOTICE),
@@ -102,7 +90,7 @@ def test_watcher_suppresses_repeated_usage_limit_notices_until_recovery(
             shell_updated(shell_thread("sess-1", status="idle", run="run-7"), 15),
             _usage("sess-1", "run-8", 16),
         )
-        assert _notices(adapter, 5) == [
+        assert notices_of(adapter, 5) == [
             ("k1", USAGE_NOTICE),
             ("k2", USAGE_NOTICE),
             ("k1", USAGE_NOTICE),
@@ -145,7 +133,7 @@ def test_watcher_usage_limit_suppression_seeding_other_errors_and_failed_deliver
         # sess-2 hits usage_limit, then an interrupted retry stays suppressed,
         # then a different error class notifies and clears usage_limit suppression.
         fake.shell_send(_usage("sess-2", "run-1", 4))
-        assert _notices(adapter, 1) == [("k2", USAGE_NOTICE)]
+        assert notices_of(adapter, 1) == [("k2", USAGE_NOTICE)]
 
         fake.shell_send(
             shell_updated(shell_thread("sess-2", status="interrupted", run="run-2"), 5),
@@ -155,14 +143,14 @@ def test_watcher_usage_limit_suppression_seeding_other_errors_and_failed_deliver
                 7,
             ),
         )
-        assert _notices(adapter, 2) == [
+        assert notices_of(adapter, 2) == [
             ("k2", USAGE_NOTICE),
             ("k2", AUTH_NOTICE),
         ]
 
         # After permission_error notified, a later usage_limit notifies again.
         fake.shell_send(_usage("sess-2", "run-5", 8))
-        assert _notices(adapter, 3) == [
+        assert notices_of(adapter, 3) == [
             ("k2", USAGE_NOTICE),
             ("k2", AUTH_NOTICE),
             ("k2", USAGE_NOTICE),
@@ -172,7 +160,7 @@ def test_watcher_usage_limit_suppression_seeding_other_errors_and_failed_deliver
         fake.shell_send(_usage("sess-3", "run-1", 9))
         assert exhausted.wait(timeout=5.0)
         fake.shell_send(_usage("sess-3", "run-2", 10))
-        assert _notices(adapter, 4) == [
+        assert notices_of(adapter, 4) == [
             ("k2", USAGE_NOTICE),
             ("k2", AUTH_NOTICE),
             ("k2", USAGE_NOTICE),
@@ -184,7 +172,7 @@ def test_watcher_usage_limit_suppression_seeding_other_errors_and_failed_deliver
             shell_updated(shell_thread("sess-1", status="completed", run="run-3"), 11),
             _usage("sess-1", "run-4", 12),
         )
-        assert _notices(adapter, 5) == [
+        assert notices_of(adapter, 5) == [
             ("k2", USAGE_NOTICE),
             ("k2", AUTH_NOTICE),
             ("k2", USAGE_NOTICE),
@@ -208,14 +196,14 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
 
             # 1. Unsubscribe + running update clears suppression for sess-1.
             fake.shell_send(_usage("sess-1", "run-1", 2))
-            assert _notices(adapter, 1) == [("k1", USAGE_NOTICE)]
+            assert notices_of(adapter, 1) == [("k1", USAGE_NOTICE)]
             assert router.unsubscribe("sess-1", "k1", channel="p1")
             fake.shell_send(
                 shell_updated(shell_thread("sess-1", status="running", run="run-2"), 3)
             )
             router.subscribe("sess-1", "k1", channel="p1")
             fake.shell_send(_usage("sess-1", "run-2", 4))
-            assert _notices(adapter, 2) == [
+            assert notices_of(adapter, 2) == [
                 ("k1", USAGE_NOTICE),
                 ("k1", USAGE_NOTICE),
             ]
@@ -225,7 +213,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
             fake.shell_send(_usage("sess-1", "run-2", 5))
             router.subscribe("sess-1", "k1", channel="p1")
             fake.shell_send(_usage("sess-1", "run-3", 6))
-            assert _notices(adapter, 3) == [
+            assert notices_of(adapter, 3) == [
                 ("k1", USAGE_NOTICE),
                 ("k1", USAGE_NOTICE),
                 ("k1", USAGE_NOTICE),
@@ -235,7 +223,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
             assert router.unsubscribe("sess-1", "k1", channel="p1")
             router.subscribe("sess-1", "k2", channel="p1")
             fake.shell_send(_usage("sess-1", "run-4", 7))
-            assert _notices(adapter, 4) == [
+            assert notices_of(adapter, 4) == [
                 ("k1", USAGE_NOTICE),
                 ("k1", USAGE_NOTICE),
                 ("k1", USAGE_NOTICE),
@@ -244,7 +232,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
 
             # 4. Leaving active threads (archive, removed) clears suppression.
             fake.shell_send(_usage("sess-3", "run-1", 8))
-            assert _notices(adapter, 5)[-1] == ("k3", USAGE_NOTICE)
+            assert notices_of(adapter, 5)[-1] == ("k3", USAGE_NOTICE)
             fake.shell_send(
                 {
                     **shell_updated(shell_thread("sess-3", run="run-1"), 9),
@@ -252,13 +240,13 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
                 },
                 _usage("sess-3", "run-2", 10),
             )
-            assert _notices(adapter, 6)[-1] == ("k3", USAGE_NOTICE)
+            assert notices_of(adapter, 6)[-1] == ("k3", USAGE_NOTICE)
 
             fake.shell_send(
                 {"kind": "thread.removed", "sequence": 11, "threadId": "sess-3"},
                 _usage("sess-3", "run-3", 12),
             )
-            assert _notices(adapter, 7)[-1] == ("k3", USAGE_NOTICE)
+            assert notices_of(adapter, 7)[-1] == ("k3", USAGE_NOTICE)
 
             # Project-only refresh and trimmed post-seed snapshots must not clear
             # suppression for omitted settled threads.
@@ -273,7 +261,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
                     shell_thread("sess-2", run="run-1", lastError="sentinel"), 14
                 ),
             )
-            assert _notices(adapter, 8)[-1] == ("k2", FAILED_NOTICE)
+            assert notices_of(adapter, 8)[-1] == ("k2", FAILED_NOTICE)
 
             # Cold reconnect while sess-3 is still failed on suppressed run-4 keeps
             # suppression (ul_suppressed advanced to run-4 on the live suppressed run).
@@ -295,7 +283,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
                     shell_thread("sess-2", run="run-2", lastError="sentinel-2"), 18
                 ),
             )
-            assert _notices(adapter, 9)[-1] == ("k2", FAILED_NOTICE)
+            assert notices_of(adapter, 9)[-1] == ("k2", FAILED_NOTICE)
 
             # Cold reconnect omitting sess-3 drops ul_suppressed (accepted trade-off),
             # while already-notified run-3 stays blocked and new run-6 notifies once.
@@ -315,7 +303,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
                 _usage("sess-3", "run-3", 21),
                 _usage("sess-3", "run-6", 22),
             )
-            assert _notices(adapter, 10)[-1] == ("k3", USAGE_NOTICE)
+            assert notices_of(adapter, 10)[-1] == ("k3", USAGE_NOTICE)
 
             # When a post-seed snapshot shows sess-3 recovered, suppression clears.
             fake.shell_send(
@@ -325,7 +313,7 @@ def test_watcher_usage_limit_suppression_clears_on_unsubscribe_rebind_and_inacti
                 SYNCED,
             )
             fake.shell_send(_usage("sess-3", "run-8", 24))
-            assert _notices(adapter, 11)[-1] == ("k3", USAGE_NOTICE)
+            assert notices_of(adapter, 11)[-1] == ("k3", USAGE_NOTICE)
 
 
 def test_watcher_partial_retry_and_late_bound_seeded_failure(
@@ -364,6 +352,6 @@ def test_watcher_partial_retry_and_late_bound_seeded_failure(
             )
             # sess-1 notifies k1 and k2; k2 fails once and retries without re-notifying k1.
             fake.shell_send(_usage("sess-1", "u1", 3))
-            notices = _notices(adapter, 2)
+            notices = notices_of(adapter, 2)
             assert sorted(notices) == [("k1", USAGE_NOTICE), ("k2", USAGE_NOTICE)]
             assert k2_attempts == 2

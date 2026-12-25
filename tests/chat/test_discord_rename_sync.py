@@ -23,32 +23,19 @@ from support.discord_title_harness import (
     TitleClient,
     TitleHarness,
     make_event,
+    name_view,
+    rename_by_human,
     running_title,
     set_event,
+    short_port_timeout,
+    title_auto_of,
     wait_until,
 )
 
-import agentkit.chat.discord as discord_mod
 from agentkit.chat import MockRuntime
 from agentkit.chat._names_ledger import Ledger
 from agentkit.chat._store import ThreadStore
 from agentkit.chat.discord import DiscordAdapter
-
-
-def _auto(tmp_path: Path, thread: FakeThread) -> int | None:
-    found = ThreadStore(tmp_path).find_by_key(TITLE_PROJECT, str(thread.id))
-    assert found is not None
-    return found.title_auto
-
-
-def _rename(h: TitleHarness, thread: FakeThread, title: str | None, **kw: Any) -> bool:
-    found = h.core.find_thread_by_key(TITLE_PROJECT, str(thread.id))
-    assert found is not None
-    return h.core.set_title(found.id, title, **kw)
-
-
-def _view(h: TitleHarness, thread: FakeThread) -> Any:
-    return h.adapter.inspect_name(str(thread.id))
 
 
 def _spy_renames(h: TitleHarness, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
@@ -58,17 +45,6 @@ def _spy_renames(h: TitleHarness, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         h.core, "on_rename", lambda *args: (calls.append(args), real(*args))[1]
     )
     return calls
-
-
-def _short_port_timeout(monkeypatch: pytest.MonkeyPatch, timeout: float = 0.05) -> None:
-    real = discord_mod.DiscordPort
-    monkeypatch.setattr(
-        discord_mod,
-        "DiscordPort",
-        lambda client, place_of, *, io_timeout=timeout: real(
-            client, place_of, io_timeout=timeout
-        ),
-    )
 
 
 def _landing_hang(thread: FakeThread, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,59 +74,59 @@ def _update(h: TitleHarness, thread: FakeThread, name: str) -> Future[None]:
 def test_landed_ambiguous_title_is_confirmed_on_next_read_without_resending(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _short_port_timeout(monkeypatch, 0.05)
+    short_port_timeout(monkeypatch, 0.05)
     with running_title(tmp_path) as h:
         thread = h.thread("Starter")
         calls = _spy_renames(h, monkeypatch)
         _landing_hang(thread, monkeypatch)
-        assert _rename(h, thread, "Landed", auto_stage=1)
-        assert h.title(thread) == "Landed" and _auto(tmp_path, thread) == 1
+        assert rename_by_human(h, thread, "Landed", auto_stage=1)
+        assert h.title(thread) == "Landed" and title_auto_of(tmp_path, thread) == 1
         assert thread.edit_started.wait(5)
         wait_until(
-            lambda: (v := _view(h, thread)) is not None
+            lambda: (v := name_view(h, thread)) is not None
             and v.unclear_retry_at > h.clock.now
             and v.need_read
         )
-        view = _view(h, thread)
+        view = name_view(h, thread)
         assert view.need_read and view.need_write
         h.clock.now += 61
         h.wake(thread)
         wait_until(
-            lambda: (v := _view(h, thread)) is not None
+            lambda: (v := name_view(h, thread)) is not None
             and not v.need_read
             and not v.need_write
         )
         assert thread.name == "Landed"
-        assert len(_view(h, thread).slots) == 1 and thread.edits == ["Landed"]
+        assert len(name_view(h, thread).slots) == 1 and thread.edits == ["Landed"]
         h.poke(thread)
         h.wait_idle(thread)
-        assert calls == [] and _auto(tmp_path, thread) == 1
+        assert calls == [] and title_auto_of(tmp_path, thread) == 1
 
 
 def test_unconfirmed_ambiguous_title_rereads_and_retries_unmanaged_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _short_port_timeout(monkeypatch, 0.05)
+    short_port_timeout(monkeypatch, 0.05)
     with running_title(tmp_path) as h:
         thread = h.thread("Starter")
         thread.gate = h.call(make_event())
-        assert _rename(h, thread, "Slow", auto_stage=1)
-        assert h.title(thread) == "Slow" and _auto(tmp_path, thread) == 1
+        assert rename_by_human(h, thread, "Slow", auto_stage=1)
+        assert h.title(thread) == "Slow" and title_auto_of(tmp_path, thread) == 1
         assert thread.edit_started.wait(5)
         wait_until(
-            lambda: (v := _view(h, thread)) is not None
+            lambda: (v := name_view(h, thread)) is not None
             and v.unclear_retry_at > h.clock.now
             and v.need_read
         )
-        view = _view(h, thread)
+        view = name_view(h, thread)
         assert view.badge is None and view.need_read
         thread.gate = None
         h.clock.now += 61
         h.wake(thread)
         wait_until(lambda: thread.edits == ["Slow"])
-        view2 = _view(h, thread)
+        view2 = name_view(h, thread)
         assert thread.name == "Slow" and not view2.need_read and not view2.need_write
-        assert h.title(thread) == "Slow" and _auto(tmp_path, thread) == 1
+        assert h.title(thread) == "Slow" and title_auto_of(tmp_path, thread) == 1
 
 
 def test_stale_read_failure_does_not_block_new_title_commit(
@@ -172,10 +148,10 @@ def test_stale_read_failure_does_not_block_new_title_commit(
 
         monkeypatch.setattr(h.client, "fetch_channel", fetch)
         h.poke(thread, after=30)
-        assert _rename(h, thread, "Better", expected_title="Starter")
+        assert rename_by_human(h, thread, "Better", expected_title="Starter")
         h.call(set_event(gate))
         wait_until(lambda: thread.edits == ["✅ Better"])
-        assert _view(h, thread).patch_retry_at < h.clock.now
+        assert name_view(h, thread).patch_retry_at < h.clock.now
 
 
 def test_adoption_serialized_with_set_title_keeps_new_title(tmp_path: Path) -> None:
@@ -184,7 +160,7 @@ def test_adoption_serialized_with_set_title_keeps_new_title(tmp_path: Path) -> N
         thread.name = "Human"
         _update(h, thread, "Human").result(5)
         wait_until(lambda: h.title(thread) == "Human")
-        assert _rename(h, thread, "Bot")
+        assert rename_by_human(h, thread, "Bot")
         wait_until(lambda: thread.name == "Bot")
         assert h.title(thread) == "Bot" and thread.name == "Bot"
 
@@ -194,18 +170,18 @@ def test_human_revert_and_badge_only_edit(tmp_path: Path) -> None:
     dir_rev.mkdir()
     with running_title(dir_rev, status_max_renames=5) as h:
         thread = h.mention("Fix login")
-        assert _rename(
+        assert rename_by_human(
             h, thread, "Login error", expected_title="Fix login", auto_stage=1
         )
         wait_until(lambda: thread.edits == ["Login error"])
-        assert _rename(
+        assert rename_by_human(
             h, thread, "OAuth bug", expected_title="Login error", auto_stage=5
         )
         wait_until(lambda: thread.edits == ["Login error", "OAuth bug"])
         thread.name = "Fix login"
         h.poke(thread, name="Fix login")
         wait_until(lambda: h.title(thread) == "Fix login")
-        assert _auto(dir_rev, thread) is None
+        assert title_auto_of(dir_rev, thread) is None
         assert thread.edits == ["Login error", "OAuth bug"]
 
     dir_badge = tmp_path / "badge"
@@ -216,12 +192,12 @@ def test_human_revert_and_badge_only_edit(tmp_path: Path) -> None:
         h.poke(thread, after=30)
         wait_until(lambda: thread.name == f"{BELL}please fix login")
         h.poke(thread, name="✅ please fix login")
-        assert _rename(
+        assert rename_by_human(
             h, thread, "Fix login", expected_title="please fix login", auto_stage=1
         )
         wait_until(lambda: thread.name == f"{BELL}Fix login")
         h.wait_idle(thread)
-        assert h.title(thread) == "Fix login" and _auto(dir_badge, thread) == 1
+        assert h.title(thread) == "Fix login" and title_auto_of(dir_badge, thread) == 1
 
 
 def test_core_adoption_notifies_adapter_and_aborts_prepared_write(
@@ -241,7 +217,7 @@ def test_core_adoption_notifies_adapter_and_aborts_prepared_write(
         key = str(thread.id)
         monkeypatch.setattr(Ledger, "save", block_first_save)
         try:
-            assert _rename(h, thread, "Bot") is True
+            assert rename_by_human(h, thread, "Bot") is True
             assert started.wait(2.0)
             thread.name = "Human"
             assert h.core.on_rename(TITLE_PROJECT, key, key, "Human", adopt_title=True)

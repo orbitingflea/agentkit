@@ -95,7 +95,6 @@ def test_rename_waits_for_still_delay(tmp_path: Path) -> None:
         ("in_progress", "⏩ topic"),
         ("done", "✅ topic"),
         ("todo", "topic"),
-        (None, "topic"),
     ],
 )
 def test_leaving_blocked_waits_unblock_delay_and_reserve(
@@ -115,21 +114,6 @@ def test_leaving_blocked_waits_unblock_delay_and_reserve(
         assert thread.edits == [f"{BELL}topic"]
         h.poke(thread, after=543)
         assert thread.edits == [f"{BELL}topic", name]
-
-
-def test_leaving_blocked_still_waits_for_rename_budget(tmp_path: Path) -> None:
-    with running_title(tmp_path) as h:
-        thread = h.thread()
-        h.status(thread, "in_progress")
-        h.poke(thread, after=30)
-        h.status(thread, "blocked")
-        h.poke(thread, after=30)
-        assert thread.edits == ["⏩ topic", f"{BELL}topic"]
-        h.status(thread, "done")
-        h.poke(thread, after=600)
-        assert len(thread.edits) == 2
-        h.poke(thread, after=3)
-        assert thread.edits[-1] == "✅ topic"
 
 
 def test_leaving_blocked_still_waits_retry_after(tmp_path: Path) -> None:

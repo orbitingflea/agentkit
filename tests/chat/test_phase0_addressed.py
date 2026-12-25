@@ -24,7 +24,7 @@ from agentkit.chat._log import append_record, encode_add, read_log
 from agentkit.chat._prompts import format_delta
 from agentkit.chat._repost_guard import find_repost_match
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import LogEntry, Message, Thread
+from agentkit.chat._types import Message, Thread
 from agentkit.chat.testing import RecordingAdapter
 
 _EN_BODY = (
@@ -32,27 +32,6 @@ _EN_BODY = (
     "all twelve database migrations applied cleanly, the worker pool drained pending "
     "jobs without timeouts, and the canary node passed every health check."
 )
-
-
-def _entry(
-    mid: str,
-    *,
-    role: str = "user",
-    ts: str = "2026-01-01T00:00:00Z",
-    author_id: str | None = None,
-    addressed: bool = True,
-) -> LogEntry:
-    m_role = "agent" if role == "agent" else "user"
-    return LogEntry(
-        Message(
-            id=mid,
-            role=m_role,
-            text=mid,
-            ts=ts,
-            author_id=author_id,
-            addressed=addressed,
-        )
-    )
 
 
 def test_addressed_jsonl_codec_and_validation(tmp_path: Path) -> None:

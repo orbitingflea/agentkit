@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -16,7 +15,9 @@ from support.t3_server import (
     SYNCED,
     USAGE_NOTICE,
     FakeT3,
+    busy_of,
     make_t3_runtime,
+    notices_of,
     shell_snapshot,
     shell_thread,
     shell_updated,
@@ -26,21 +27,6 @@ from support.t3_server import (
 from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-def _notices(adapter: RecordingAdapter, count: int) -> list[tuple[str, str]]:
-    return [(key, text) for _, key, text in adapter.wait_notices(count)]
-
-
-def _busy(adapter: RecordingAdapter, count: int) -> list[tuple[str, bool]]:
-    return [(key, state) for _, key, state in adapter.wait_busy(count)]
 
 
 def test_watcher_signals_busy_only_on_transitions(fake: FakeT3, tmp_path: Path) -> None:
@@ -59,7 +45,7 @@ def test_watcher_signals_busy_only_on_transitions(fake: FakeT3, tmp_path: Path) 
             SYNCED,
         )
         # Threads already busy at startup light up right away.
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
         fake.shell_send(
             shell_updated(shell_thread("sess-1", status="running"), 2),
             shell_updated(shell_thread("sess-2", status="queued"), 3),
@@ -74,7 +60,7 @@ def test_watcher_signals_busy_only_on_transitions(fake: FakeT3, tmp_path: Path) 
             shell_updated(shell_thread("sess-1", status="starting"), 9),
             {"kind": "thread.removed", "sequence": 10, "threadId": "sess-1"},
         )
-        assert _busy(adapter, 8) == [
+        assert busy_of(adapter, 8) == [
             ("k1", True),
             ("k2", True),
             ("k3", True),
@@ -100,22 +86,22 @@ def test_watcher_clears_busy_on_disconnect_and_close(
         fake.shell_send(
             shell_updated(running[0], 11), shell_updated(running[1], 12), SYNCED
         )
-        assert sorted(_busy(adapter, 2)) == [("k1", True), ("k2", True)]
+        assert sorted(busy_of(adapter, 2)) == [("k1", True), ("k2", True)]
 
         # snapshot-required on a resumed stream keeps busy until the new snapshot.
         fake.shell_send({"kind": "snapshot-required"}, ack=False)
         fake.wait_for(lambda: len(fake.shell_payloads) == 3)
         assert fake.shell_payloads[2] == SHELL_BASE_PAYLOAD
         fake.shell_send(shell_snapshot(20, running[0]), SYNCED)
-        assert _busy(adapter, 3)[2:] == [("k2", False)]
+        assert busy_of(adapter, 3)[2:] == [("k2", False)]
 
         # A disconnect clears busy, then a full snapshot lights it up again.
         fake.shell_drop()
         fake.wait_for(lambda: len(fake.shell_payloads) == 4)
         assert fake.shell_payloads[3] == SHELL_BASE_PAYLOAD
-        assert _busy(adapter, 4)[3:] == [("k1", False)]
+        assert busy_of(adapter, 4)[3:] == [("k1", False)]
         fake.shell_send(shell_snapshot(30, running[0]), SYNCED)
-        assert _busy(adapter, 5)[4:] == [("k1", True)]
+        assert busy_of(adapter, 5)[4:] == [("k1", True)]
 
         w.close()
         assert [(key, state) for _, key, state in adapter.busy[5:]] == [("k1", False)]
@@ -135,8 +121,8 @@ def test_watcher_busy_failures_do_not_block_failure_notices(
         fake.shell_send(shell_snapshot(1), SYNCED)
         fake.shell_send(shell_updated(shell_thread("sess-1", status="running"), 2))
         fake.shell_send(shell_updated(shell_thread("sess-1", lastError="boom"), 3))
-        assert _notices(adapter, 1) == [("k1", FAILED_NOTICE)]
-        assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+        assert notices_of(adapter, 1) == [("k1", FAILED_NOTICE)]
+        assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
     assert "T3 busy update for thread sess-1 failed" in caplog.text
 
 
@@ -173,7 +159,7 @@ def test_watcher_handles_background_tasks_bad_status_and_dropped_session(
                 ),
                 SYNCED,
             )
-            assert _busy(adapter, 1) == [("k1", True)]
+            assert busy_of(adapter, 1) == [("k1", True)]
             # Unhashable status must not crash the watcher; cached session clears even
             # when the session later has no subscription (e.g. it unsubscribed).
             monkeypatch.setattr(router, "subscriptions_for", lambda _sid: [])
@@ -181,7 +167,7 @@ def test_watcher_handles_background_tasks_bad_status_and_dropped_session(
                 shell_updated(shell_thread("sess-2", status=cast(Any, {"bad": 1})), 2),
                 shell_updated(shell_thread("sess-1", status="completed"), 3),
             )
-            assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+            assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
 
 
 def test_watcher_skips_subscription_lookup_on_unrelated_updates(
@@ -242,7 +228,7 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
             fake.shell_send(
                 shell_updated(shell_thread("sess-1", run="r2", lastError="boom"), 9)
             )
-            assert _notices(adapter, 1) == [("k1", FAILED_NOTICE)]
+            assert notices_of(adapter, 1) == [("k1", FAILED_NOTICE)]
             lookups.clear()
 
             # Post-seed snapshot containing non-failing, stop-requested, pre-cutoff,
@@ -278,7 +264,7 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
                     shell_thread("sess-2", run="u1", lastErrorClass="usage_limit"), 11
                 )
             )
-            assert _notices(adapter, 2) == [
+            assert notices_of(adapter, 2) == [
                 ("k1", FAILED_NOTICE),
                 ("k2", USAGE_NOTICE),
             ]
@@ -296,7 +282,7 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
                     shell_thread("sess-2", run="u3", lastErrorClass="usage_limit"), 14
                 )
             )
-            assert _notices(adapter, 3) == [
+            assert notices_of(adapter, 3) == [
                 ("k1", FAILED_NOTICE),
                 ("k2", USAGE_NOTICE),
                 ("k2", USAGE_NOTICE),

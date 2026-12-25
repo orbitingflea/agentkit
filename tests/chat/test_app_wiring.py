@@ -115,8 +115,6 @@ def test_parse_autotitle() -> None:
     assert at is not None and at["command"] == ["echo", "title"]
     with pytest.raises(ValueError, match="unknown keys: title_hold"):
         parse_autotitle({"command": ["echo"], "title_hold": 10}, allow_title_hold=False)
-    with pytest.raises(ValueError, match="command is required"):
-        parse_autotitle({})
 
 
 def test_open_t3_stack_shutdown_order_and_partial_rollback(

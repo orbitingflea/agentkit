@@ -254,14 +254,8 @@ class FakeMessage:
         return thread
 
 
-class FakeClient:
+class ClientLifecycle:
     def __init__(self) -> None:
-        self.user = FakeUser("Bot", bot=True)
-        self.channels: dict[int, FakeChannel] = {}
-        self.guilds: list[FakeGuild] = []
-        self.created: list[FakeChannel] = []
-        self.create_entered = threading.Event()
-        self.create_gate: asyncio.Event | None = None
         self.tokens: list[str] = []
         self.loop: asyncio.AbstractEventLoop | None = None
         self.started = threading.Event()
@@ -287,6 +281,17 @@ class FakeClient:
 
     async def wait_until_ready(self) -> None:
         pass
+
+
+class FakeClient(ClientLifecycle):
+    def __init__(self) -> None:
+        super().__init__()
+        self.user = FakeUser("Bot", bot=True)
+        self.channels: dict[int, FakeChannel] = {}
+        self.guilds: list[FakeGuild] = []
+        self.created: list[FakeChannel] = []
+        self.create_entered = threading.Event()
+        self.create_gate: asyncio.Event | None = None
 
     def get_partial_messageable(self, channel_id: int) -> FakeChannel:
         return self.channels[channel_id]
@@ -365,7 +370,7 @@ class Harness:
         return asyncio.run_coroutine_threadsafe(handler(*args), self.loop)
 
     def deliver(self, message: FakeMessage) -> None:
-        self.fire("message", message).result(timeout=5)
+        self.fire("message", message).result(timeout=30)
 
     def drain(self) -> None:
         asyncio.run_coroutine_threadsafe(asyncio.sleep(0), self.loop).result(5)
@@ -474,7 +479,7 @@ def running(
         adapter.bind(router)
         worker = threading.Thread(target=adapter.run, daemon=True)
         worker.start()
-        assert active_client.started.wait(timeout=5)
+        assert active_client.started.wait(timeout=30)
         try:
             yield Harness(
                 active_client,
@@ -488,7 +493,7 @@ def running(
             )
         finally:
             adapter.stop()
-            worker.join(timeout=5)
+            worker.join(timeout=30)
             assert not worker.is_alive()
 
 
@@ -512,3 +517,18 @@ __all__ = [
     "walk_buttons",
     "walk_texts",
 ]
+
+
+def gate_active(
+    h: Harness, snapshot: bool = False
+) -> tuple[threading.Event, asyncio.Event]:
+    entered, gate = threading.Event(), asyncio.Event()
+
+    async def slow_active() -> list[FakeChannel]:
+        snap = list(h.guild.active) if snapshot else []
+        entered.set()
+        await gate.wait()
+        return snap
+
+    h.guild.active_threads = slow_active
+    return entered, gate

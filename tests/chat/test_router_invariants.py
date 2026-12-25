@@ -10,19 +10,16 @@ from typing import Any
 
 import pytest
 from support.chat import chat
+from support.external import FakeExternal
 
 from agentkit.chat import (
     Channel,
     Core,
-    ExternalNotFoundError,
     MockAdapter,
     MockRuntime,
     Router,
     SessionInvalidError,
-    Thread,
 )
-from agentkit.chat._listing import ListStatus
-from agentkit.chat._types import ThreadPage
 from agentkit.chat.testing import RecordingAdapter
 
 _UNGATED_ROUTER_PUBLIC = frozenset(
@@ -271,68 +268,13 @@ def test_i11_router_maps_stay_bounded_and_prune_when_idle(tmp_path: Path) -> Non
         assert snap.typing_in_flight_threads == frozenset()
 
 
-class _FailingExternal:
-    prefix = "broken"
-
-    def list_channels(self) -> list[Channel]:
-        return [Channel("broken", "Broken")]
-
-    def list_threads(
-        self,
-        channel: str | None = None,
-        *,
-        status: ListStatus = "open",
-        limit: int | None = None,
-    ) -> ThreadPage:
-        _ = (channel, status, limit)
-        raise RuntimeError("backend offline")
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        _ = (ref, channel, limit)
-        raise RuntimeError("backend offline")
-
-    def open_thread(
-        self,
-        channel: str,
-        *,
-        title: str,
-        text: str = "",
-        request_id: str | None = None,
-    ) -> Thread:
-        _ = (channel, title, text, request_id)
-        raise RuntimeError("backend offline")
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        _ = (ref, channel, text, author, request_id)
-        raise RuntimeError("backend offline")
-
-
-class _HealthyExternal(_FailingExternal):
-    prefix = "ok"
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        _ = (channel, limit)
-        if ref == "ext-42":
-            return "[m-1] user: found on second backend"
-        raise ExternalNotFoundError(f"Unknown thread: {ref!r}")
-
-
 def test_i12_read_fallback_isolates_failing_external_backend(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    externals = (_FailingExternal(), _HealthyExternal())
+    externals = (
+        FakeExternal("broken", "Broken", fail="backend offline"),
+        FakeExternal("ok", "OK", texts={"ext-42": "[m-1] user: found"}),
+    )
     with (
         caplog.at_level(logging.WARNING, logger="agentkit.chat._commands"),
         chat(tmp_path, MockAdapter(), MockRuntime(), externals=externals) as (
@@ -341,7 +283,7 @@ def test_i12_read_fallback_isolates_failing_external_backend(
         ),
     ):
         result = router.dispatch_command(None, "read", {"thread": "ext-42"})
-        assert result == {"text": "[m-1] user: found on second backend"}
+        assert result == {"text": "[m-1] user: found"}
         assert "failed during read fallback" in caplog.text
 
         with pytest.raises(RuntimeError, match="backend offline"):

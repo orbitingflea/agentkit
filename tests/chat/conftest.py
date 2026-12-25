@@ -1,4 +1,4 @@
-"""Fixtures that several chat test files share."""
+"""Fixtures for all chat tests."""
 
 from __future__ import annotations
 
@@ -6,10 +6,26 @@ import contextlib
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
-from support.attendee import FakeAttendee
-from support.t3_server import FakeT3
+
+
+@pytest.fixture
+def fake() -> Iterator[Any]:
+    """A fake T3 server; it needs `websockets`, so the import waits for a test to ask."""
+    from support.t3_server import FakeT3
+
+    with contextlib.closing(FakeT3()) as server:
+        yield server
+
+
+@pytest.fixture
+def attendee() -> Iterator[Any]:
+    from support.attendee import FakeAttendee
+
+    with contextlib.closing(FakeAttendee()) as server:
+        yield server
 
 
 @pytest.fixture
@@ -20,12 +36,5 @@ def sock_dir() -> Iterator[Path]:
 
 
 @pytest.fixture
-def fake_t3() -> Iterator[FakeT3]:
-    with contextlib.closing(FakeT3()) as server:
-        yield server
-
-
-@pytest.fixture
-def attendee() -> Iterator[FakeAttendee]:
-    with contextlib.closing(FakeAttendee()) as server:
-        yield server
+def sock(sock_dir: Path) -> Path:
+    return sock_dir / "bridge.sock"

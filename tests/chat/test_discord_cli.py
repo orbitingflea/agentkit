@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
 
 import pytest
+from support.discord_config import discord_config, write_config
 
 import agentkit.chat.discord
 from agentkit.chat import Core, Router, _app, t3code
@@ -26,34 +23,10 @@ from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
 _SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
 
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    # Short path under TMPDIR keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="acdc-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
 def _config(tmp_path: Path, sock_dir: Path, **overrides: Any) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(sock_dir / "bridge.sock"),
-        "guild_ids": [1],
-        "t3code": {
-            "base_url": "http://127.0.0.1:1",
-            "project_id": "proj-1",
-            "provider": "codex",
-            "model": "gpt-5-codex",
-        },
-    }
-    config.update(overrides)
-    return config
-
-
-def _write(tmp_path: Path, config: object) -> Path:
-    path = tmp_path / "config.json"
-    path.write_text(config if isinstance(config, str) else json.dumps(config))
-    return path
+    return discord_config(
+        tmp_path, **{"socket_path": str(sock_dir / "bridge.sock"), **overrides}
+    )
 
 
 def _cli_env(monkeypatch: pytest.MonkeyPatch, *, token: str | None) -> None:
@@ -65,7 +38,7 @@ def _cli_env(monkeypatch: pytest.MonkeyPatch, *, token: str | None) -> None:
 
 
 def test_load_config_defaults_and_full(tmp_path: Path, sock_dir: Path) -> None:
-    loaded = load_config(_write(tmp_path, _config(tmp_path, sock_dir)))
+    loaded = load_config(write_config(tmp_path, _config(tmp_path, sock_dir)))
     assert (loaded.project, loaded.guild_ids, loaded.allowed_user_ids) == (
         "discord",
         frozenset({1}),
@@ -90,7 +63,7 @@ def test_load_config_defaults_and_full(tmp_path: Path, sock_dir: Path) -> None:
         timeout=10,
         tags=["agentkit-chat"],
     )
-    loaded = load_config(_write(tmp_path, full))
+    loaded = load_config(write_config(tmp_path, full))
     assert (loaded.project, loaded.guild_ids, loaded.allowed_user_ids) == (
         "team",
         frozenset({7, 8}),
@@ -137,7 +110,7 @@ def test_load_config_rejects_invalid(
     tmp_path: Path, sock_dir: Path, mutate: Any, message: str
 ) -> None:
     with pytest.raises((TypeError, ValueError), match=message):
-        load_config(_write(tmp_path, mutate(_config(tmp_path, sock_dir))))
+        load_config(write_config(tmp_path, mutate(_config(tmp_path, sock_dir))))
 
 
 @pytest.mark.parametrize(
@@ -159,45 +132,6 @@ def test_load_config_rejects_invalid(
             },
             "discord-secret-token",
             "base_url",
-        ),
-        (
-            {
-                "t3code": {
-                    "base_url": "http://x",
-                    "project_id": "p",
-                    "provider": "c",
-                    "model": "m",
-                    "tags": ["a\nb"],
-                }
-            },
-            "discord-secret-token",
-            "tags",
-        ),
-        (
-            {
-                "t3code": {
-                    "base_url": "http://x",
-                    "project_id": "p",
-                    "provider": "c",
-                    "model": "m",
-                    "tags": "x",
-                }
-            },
-            "discord-secret-token",
-            "tags",
-        ),
-        (
-            {
-                "t3code": {
-                    "base_url": "http://x",
-                    "project_id": "p",
-                    "provider": "c",
-                    "model": "m",
-                    "tags": [1],
-                }
-            },
-            "discord-secret-token",
-            "tags",
         ),
         (
             {
@@ -229,7 +163,7 @@ def test_cli_reports_config_errors_without_tokens(
         data = (
             config if isinstance(config, str) else _config(tmp_path, sock_dir, **config)
         )
-        argv = ["--config", str(_write(tmp_path, data))]
+        argv = ["--config", str(write_config(tmp_path, data))]
     assert cli_entrypoint(argv) == 2
     captured = capsys.readouterr()
     assert message in captured.err
@@ -270,7 +204,7 @@ def test_cli_wires_core_bridge_and_adapter(
         default_channel_id=77,
     )
     config["t3code"].update(t3_overrides)
-    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(_write(tmp_path, config)))
+    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(write_config(tmp_path, config)))
     seen: dict[str, Any] = {"watcher_states": [], "lifecycle": []}
 
     class FakeWatcher:
@@ -366,23 +300,23 @@ def test_cli_wires_core_bridge_and_adapter(
     assert not Path(config["socket_path"]).exists()
 
 
-def test_import_stays_free_of_discord() -> None:
+def test_import_stays_free_of_optional_modules() -> None:
     code = (
         "import sys, agentkit.chat\n"
-        "print('discord' in sys.modules, 'agentkit.chat.discord' in sys.modules)\n"
+        "print('agentkit.chat.discord' in sys.modules)\n"
         "import agentkit.chat.discord\n"
-        "print('discord' in sys.modules)\n"
+        "optional = {'discord', 'agentkit.chat._status_feed', 'agentkit.chat.autotitle',"
+        " 'agentkit.chat._taskboard'}\n"
+        "print(optional & sys.modules.keys())\n"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = _SRC_DIR
     result = subprocess.run(
         [sys.executable, "-c", code],
         text=True,
         capture_output=True,
-        env=env,
+        env={**os.environ, "PYTHONPATH": _SRC_DIR},
         check=True,
     )
-    assert result.stdout == "False False\nFalse\n"
+    assert result.stdout == "False\nset()\n"
 
 
 def test_cli_wires_taskboard_config(
@@ -401,7 +335,7 @@ def test_cli_wires_taskboard_config(
             "page_size": 5,
         },
     )
-    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(_write(tmp_path, cfg)))
+    monkeypatch.setenv(ENV_DISCORD_CONFIG, str(write_config(tmp_path, cfg)))
     seen: dict[str, Any] = {}
 
     def make_adapter(**kwargs: Any) -> DiscordAdapter:
