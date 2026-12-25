@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,6 +20,8 @@ from agentkit.review import (
     PathTarget,
 )
 from agentkit.review._workspace import FrozenWorkspace, freeze_workspace, resolve_inputs
+from agentkit.review._workspace import reflink as reflink_mod
+from agentkit.review._workspace import tree as tree_mod
 
 
 @contextmanager
@@ -232,3 +236,194 @@ def test_resolve_inputs_rejects_symlink_loops_before_staging(tmp_path: Path) -> 
     ):
         pass
     assert not stage_dir.exists()
+
+
+def _fake_ficlone(dst_fd: int, src_fd: int) -> None:
+    os.lseek(src_fd, 0, os.SEEK_SET)
+    data = os.read(src_fd, 1_048_576)
+    os.lseek(dst_fd, 0, os.SEEK_SET)
+    while data:
+        data = data[os.write(dst_fd, data) :]
+    os.lseek(src_fd, 0, os.SEEK_SET)
+
+
+def test_in_process_copy_preserves_metadata_and_matches_digest_tree(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "mixed"
+    (src / "sub" / "deep").mkdir(parents=True)
+    (src / "empty_dir").mkdir()
+    (src / ".git").mkdir()
+    (src / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    exe = src / "sub" / "run.sh"
+    exe.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    os.chmod(exe, 0o755)
+    ts = (1_700_000_000_123_456_000, 1_700_000_001_987_654_000)
+    os.utime(exe, ns=ts)
+    ro = src / "sub" / "readonly.txt"
+    ro.write_text("locked\n", encoding="utf-8")
+    os.chmod(ro, 0o444)
+    big = src / "sub" / "deep" / "blob.bin"
+    big.write_bytes((bytes(range(256)) * 1100) + b"tail")
+    (src / "empty.txt").write_bytes(b"")
+    os.symlink("run.sh", src / "sub" / "link.sh")
+
+    dst = tmp_path / "copied"
+    files, digest, _ = tree_mod._copy_plain_tree(
+        src, dst, max_bytes=10_000_000, allow_git_skip=True
+    )
+    assert digest == tree_mod._digest_tree(dst) and ".git/HEAD" not in files
+    assert not (dst / ".git").exists()
+    exe_st = os.lstat(dst / "sub" / "run.sh")
+    assert stat.S_IMODE(exe_st.st_mode) == 0o755 and exe_st.st_mtime_ns == ts[1]
+    assert stat.S_IMODE(os.lstat(dst / "sub" / "readonly.txt").st_mode) == 0o444
+    assert (dst / "sub" / "deep" / "blob.bin").read_bytes() == big.read_bytes()
+
+    with pytest.raises(InputError, match=r"nested \.git"):
+        tree_mod._copy_plain_tree(
+            src, tmp_path / "forbid_git", max_bytes=10_000_000, allow_git_skip=False
+        )
+    single_dst = tmp_path / "single_dir"
+    s_files, s_digest, _ = tree_mod._copy_plain_tree(
+        exe, single_dst, max_bytes=10_000, allow_git_skip=True
+    )
+    assert s_files == ["run.sh"] and s_digest == tree_mod._digest_tree(single_dst)
+
+    att_file, att_dst = tmp_path / "att.bin", tmp_path / "att_copied.bin"
+    att_file.write_bytes(b"\x00\xffhello\n")
+    assert tree_mod._copy_file_reflink(att_file, att_dst) == tree_mod._digest_tree(
+        att_dst
+    )
+    with _freeze(
+        tmp_path, src, {"bin": att_file, "note": "inline text", "tree": single_dst}
+    ) as ws:
+        assert tree_mod._digest_tree(ws.mounts[CODE_MOUNT]) == digest
+        for key in ("bin", "note", "tree"):
+            assert ws.attachment_digests[key] == tree_mod._digest_tree(
+                ws.mounts[ws.attachments[key]]
+            )
+        assert (
+            stat.S_IMODE(os.lstat(ws.mounts[CODE_MOUNT] / "sub" / "run.sh").st_mode)
+            == 0o555
+        )
+
+
+def test_ficlone_used_cached_on_unsupported_and_transient_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, body in (
+        ("a.txt", b"alpha\n"),
+        ("b.txt", b"beta\n"),
+        ("c.txt", b"gamma\n"),
+        ("empty.txt", b""),
+    ):
+        (src / name).write_bytes(body)
+
+    clone_calls = 0
+
+    def count_clone(dst_fd: int, src_fd: int) -> None:
+        nonlocal clone_calls
+        clone_calls += 1
+        _fake_ficlone(dst_fd, src_fd)
+
+    monkeypatch.setattr(reflink_mod, "_ficlone", count_clone)
+    with _freeze(tmp_path, src, stage="stg_ok") as ws:
+        assert ws.reflink_used is True and clone_calls == 3
+        assert (ws.mounts[CODE_MOUNT] / "b.txt").read_bytes() == b"beta\n"
+
+    eop_calls = 0
+
+    def unsupported_clone(_dst: int, _src: int) -> None:
+        nonlocal eop_calls
+        eop_calls += 1
+        raise OSError(errno.EOPNOTSUPP, "no reflink")
+
+    monkeypatch.setattr(reflink_mod, "_ficlone", unsupported_clone)
+    with _freeze(tmp_path, src, stage="stg_eop") as ws:
+        assert ws.reflink_used is False and eop_calls == 1
+        assert (ws.mounts[CODE_MOUNT] / "c.txt").read_bytes() == b"gamma\n"
+
+    partial_calls = 0
+
+    def transient_clone(dst_fd: int, src_fd: int) -> None:
+        nonlocal partial_calls
+        partial_calls += 1
+        if partial_calls == 1:
+            os.write(dst_fd, b"CORRUPT")
+            raise OSError(errno.EBUSY, "busy")
+        _fake_ficlone(dst_fd, src_fd)
+
+    monkeypatch.setattr(reflink_mod, "_ficlone", transient_clone)
+    dst_partial = tmp_path / "dst_partial"
+    _, dig, reflinked = tree_mod._copy_plain_tree(
+        src, dst_partial, max_bytes=10_000, allow_git_skip=True
+    )
+    assert reflinked is True and partial_calls == 3
+    assert (dst_partial / "a.txt").read_bytes() == b"alpha\n"
+    assert dig == tree_mod._digest_tree(dst_partial)
+
+
+def test_max_bytes_fifo_rejection_and_size_change_digest_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "capped"
+    src.mkdir()
+    (src / "f1.bin").write_bytes(b"a" * 60)
+    (src / "f2.bin").write_bytes(b"b" * 60)
+    with pytest.raises(InputError, match="exceeds max_bytes"):
+        tree_mod._copy_plain_tree(
+            src, tmp_path / "cap_tree", max_bytes=100, allow_git_skip=True
+        )
+    with pytest.raises(InputError, match="exceeds max_bytes"):
+        tree_mod._copy_plain_tree(
+            src / "f1.bin", tmp_path / "cap_file", max_bytes=10, allow_git_skip=True
+        )
+
+    fifo_dir = tmp_path / "fifo_dir"
+    fifo_dir.mkdir()
+    os.mkfifo(fifo_dir / "pipe")
+    with pytest.raises(InputError, match="special file refused"):
+        tree_mod._copy_plain_tree(
+            fifo_dir, tmp_path / "fifo_dst", max_bytes=1000, allow_git_skip=True
+        )
+    with pytest.raises(InputError, match="unsupported file kind"):
+        tree_mod._copy_plain_tree(
+            fifo_dir / "pipe",
+            tmp_path / "fifo_top",
+            max_bytes=1000,
+            allow_git_skip=True,
+        )
+
+    race_src = tmp_path / "race"
+    race_src.mkdir()
+    target = race_src / "changing.txt"
+    real_readv, grew = os.readv, False
+
+    def growing_readv(fd: int, bufs: Any) -> int:
+        nonlocal grew
+        if not grew and os.fstat(fd).st_ino == target.stat().st_ino:
+            grew = True
+            with target.open("ab") as fh:
+                fh.write(b"-actual-extra!!")
+        return real_readv(fd, bufs)
+
+    def no_clone(_d: int, _s: int) -> None:
+        raise OSError(errno.EOPNOTSUPP, "no")
+
+    monkeypatch.setattr(reflink_mod, "_ficlone", no_clone)
+    monkeypatch.setattr(tree_mod.os, "readv", growing_readv)
+    target.write_bytes(b"12345")
+    race_dst = tmp_path / "race_dst"
+    _, race_digest, _ = tree_mod._copy_plain_tree(
+        race_src, race_dst, max_bytes=1000, allow_git_skip=True
+    )
+    assert race_digest == tree_mod._digest_tree(race_dst)
+    grew = False
+    target.write_bytes(b"12345")
+    with pytest.raises(InputError, match="exceeds max_bytes"):
+        tree_mod._copy_plain_tree(
+            race_src, tmp_path / "race_cap", max_bytes=10, allow_git_skip=True
+        )
+    assert not (tmp_path / "race_cap" / "changing.txt").exists()

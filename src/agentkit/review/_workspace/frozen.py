@@ -26,7 +26,6 @@ from agentkit.review._workspace.stage import _ancestor_dir_ids, open_stage
 from agentkit.review._workspace.tree import (
     _copy_file_reflink,
     _copy_plain_tree,
-    _digest_tree,
     _lock_readonly,
 )
 
@@ -240,7 +239,7 @@ def freeze_workspace(
             loader: LoaderKind = "git"
             digest_payload = diff_bytes
         else:
-            file_list = _copy_plain_tree(
+            file_list, tree_digest, reflink_used = _copy_plain_tree(
                 resolved.source.real_path,
                 code_dir,
                 max_bytes=max_bytes,
@@ -250,9 +249,8 @@ def freeze_workspace(
             commits = ()
             changed = tuple(file_list)
             diff_bytes = b""
-            reflink_used = False
             loader = "files"
-            digest_payload = _digest_tree(code_dir).encode("ascii")
+            digest_payload = tree_digest.encode("ascii")
 
         if resolved.attachments:
             att_dir.mkdir(parents=True, exist_ok=True)
@@ -264,9 +262,14 @@ def freeze_workspace(
                 if stat.S_ISREG(st.st_mode):
                     if st.st_size > max_bytes:
                         raise InputError(f"attachment {name!r} exceeds max_bytes")
-                    _copy_file_reflink(att.source, dst)
+                    att_digest = _copy_file_reflink(
+                        att.source,
+                        dst,
+                        max_bytes=max_bytes,
+                        limit_error=f"attachment {name!r} exceeds max_bytes",
+                    )
                 elif stat.S_ISDIR(st.st_mode):
-                    _copy_plain_tree(
+                    _, att_digest, _ = _copy_plain_tree(
                         att.source, dst, max_bytes=max_bytes, allow_git_skip=False
                     )
                 else:
@@ -277,8 +280,11 @@ def freeze_workspace(
                 if len(data) > max_bytes:
                     raise InputError(f"attachment {name!r} exceeds max_bytes")
                 dst.write_bytes(data)
+                att_hasher = hashlib.sha256(b"F\0")
+                att_hasher.update(data)
+                att_digest = att_hasher.hexdigest()
             att_mounts[name] = att.mount
-            att_digests[name] = _digest_tree(dst)
+            att_digests[name] = att_digest
             mounts[att.mount] = dst
             if att.inspect:
                 inspected.add(name)
