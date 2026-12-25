@@ -136,6 +136,41 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_state_dir(read_cmd)
     _flag(read_cmd, "--no-log", render("memory/cli#telemetry"))
 
+    write_cmd = sub.add_parser("write", help=render("memory/cli#write"))
+    write_cmd.add_argument(
+        "--session", required=True, help=render("memory/cli#conversation")
+    )
+    write_cmd.add_argument(
+        "--pool",
+        required=True,
+        choices=("synced", "local"),
+        help=render("memory/cli#destination"),
+    )
+    write_cmd.add_argument(
+        "--keywords", required=True, help="Cues for when the item applies, on one line."
+    )
+    write_cmd.add_argument("--summary", required=True, help="The fact in one line.")
+    write_cmd.add_argument("--body", required=True, help="One atomic fact.")
+    write_cmd.add_argument(
+        "--quote",
+        required=True,
+        action="append",
+        dest="quotes",
+        help=render("memory/cli#quote"),
+    )
+    write_cmd.add_argument(
+        "--revises",
+        action="append",
+        default=[],
+        metavar="ID",
+        help=render("memory/cli#revises"),
+    )
+    write_cmd.add_argument(
+        "--force-reason", default="", help=render("memory/cli#force")
+    )
+    _add_pool_store_args(write_cmd)
+    _add_state_dir(write_cmd)
+
     move_cmd = sub.add_parser("move", help=render("memory/cli#move"))
     move_cmd.add_argument("item_id", help=render("memory/cli#identifier"))
     move_cmd.add_argument(

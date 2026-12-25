@@ -20,6 +20,7 @@ from agentkit.memory import (
     init_v3_pool,
     lint_store,
     list_catalog,
+    load_host_config,
     load_routing,
     read_item_detail,
     repair_routing,
@@ -44,6 +45,7 @@ from agentkit.memory._move import KeptText, move_item_to_page
 from agentkit.memory._pool_sync import sync_shared_pool
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._store import resolve_target_pools
+from agentkit.memory._write import NewItem, write_item
 
 
 def _print_issues(issues: Iterable[LintIssue]) -> None:
@@ -371,6 +373,33 @@ def _cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_write(args: argparse.Namespace) -> int:
+    config = load_host_config(args.host)
+    store = _resolve_store_args(args, host_paths=config.paths)
+    item_id, warnings = write_item(
+        store.layout,
+        NewItem(
+            pool=Pool(args.pool),
+            keywords=args.keywords,
+            summary=args.summary,
+            body=args.body,
+            quotes=tuple(args.quotes),
+            revises=tuple(args.revises),
+            force_reason=args.force_reason,
+        ),
+        session=args.session,
+        config=config,
+        state_dir=store.state_dir,
+        host_config=args.host,
+    )
+    if args.as_json:
+        _print_json({"id": item_id, "warnings": warnings})
+    else:
+        print(f"ok: added {item_id}")
+        _print_warnings(warnings)
+    return 0
+
+
 def _cmd_move(args: argparse.Namespace) -> int:
     store = _resolve_store_args(args)
     kept = (args.keep_body, args.keep_summary, args.keep_keywords)
@@ -443,6 +472,7 @@ _COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "lint": _cmd_lint,
     "list": _cmd_list,
     "read": _cmd_read,
+    "write": _cmd_write,
     "move": _cmd_move,
     "source": _cmd_source,
     "compact": _cmd_compact,

@@ -1,6 +1,6 @@
 ---
 name: agentkit-memory
-description: Use when reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), verifying primary sources (`agentkit memory source show`), moving facts to docs (`agentkit memory move`), or nudging background extraction (`agentkit memory nudge`).
+description: Use when writing a memory item (`agentkit memory write`), including when the user asks to remember or correct something or you learn a durable non-code fact, reading memory items (`agentkit memory read`), inspecting channels or the L0 buffer (`agentkit memory list`), verifying primary sources (`agentkit memory source show`), moving facts to docs (`agentkit memory move`), or nudging background extraction (`agentkit memory nudge`).
 ---
 
 # Agentkit memory
@@ -56,7 +56,20 @@ agentkit memory move <id> --to <page>
 agentkit memory move <id> --to <page> --keep-body <text> --keep-summary <text> --keep-keywords <text>
 ```
 
-Queue a non-blocking extraction nudge when the user asks to remember, update, or forget something, or when a delegated task uncovers a durable non-code fact:
+Write a new item when the user asks to remember or correct something, or when the conversation settles a durable non-code fact that the repository does not state:
+
+```bash
+agentkit memory write --session <session_id> --pool synced|local \
+  --keywords <text> --summary <text> --body <text> --quote <text> [--quote <text>] [--revises <id>]
+```
+
+- One settled fact per item. Undecided proposals, guesses, and progress reports are not items.
+- `--quote` is verbatim text from one message or tool call of this session. Tool output does not count. The quotes together must support every claim in the item.
+- `synced` items hold on every machine and contain no machine-local paths or `l-*` IDs. Facts about this machine go to `local`.
+- To correct an item, read it, then write the corrected fact with `--revises <id>`.
+- Other sessions see the item immediately.
+
+Queue a non-blocking extraction nudge instead when the user asks to forget something:
 
 ```bash
 agentkit memory nudge --session <session_id> --reason "explicit user request"

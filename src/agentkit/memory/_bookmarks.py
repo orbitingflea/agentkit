@@ -280,6 +280,7 @@ def record_request(
     force_extract: bool,
     stop_at: float | None = None,
     now: float | None = None,
+    summaries: Sequence[Mapping[str, str]] = (),
 ) -> TranscriptBookmark:
     """Persist routing and return exactly the request this caller registered."""
     with file_lock(bm_file.with_suffix(".lock")):
@@ -300,6 +301,7 @@ def record_request(
         if stop_at is not None:
             bm.stop_at = float(stop_at)
         bm.force_extract |= force_extract
+        bm.extracted_summaries = _merge_summaries(bm.extracted_summaries, summaries)
         bm.updated_at = time.time() if now is None else float(now)
         bm.request_id += 1
         bm.quiet_stamp = ()
