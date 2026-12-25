@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  AGENTS,
   type HookStub as Stub,
   addedContext,
-  blockOutput as block,
   checkpoint,
   contextOutput as context,
   deniedPreTool as denied,
@@ -14,6 +12,7 @@ import {
   recorded,
   reply,
   useTempFolder,
+  writeRefuseScript,
   userInput,
 } from "./kit.ts";
 import { runHooksWithin10Seconds } from "./runner.ts";
@@ -345,17 +344,9 @@ describe("project hooks", () => {
       { events: ["PreTool"], command: ["refuse.sh"] },
       { events: ["PreTool"], command: ["tools/refuse.sh"] },
     ]);
-    const script = (folder: string, reason: string) => {
-      NodeFS.mkdirSync(folder, { recursive: true });
-      NodeFS.writeFileSync(
-        NodePath.join(folder, "refuse.sh"),
-        `#!/bin/sh\necho ${reason} >&2\nexit 2\n`,
-        { mode: 0o755 },
-      );
-    };
-    script(project.hooksDir, "the project script");
-    script(sandbox.hooksDir, "the user script");
-    script(NodePath.join(project.folder, "tools"), "the working folder script");
+    writeRefuseScript(project.hooksDir, "the project script");
+    writeRefuseScript(sandbox.hooksDir, "the user script");
+    writeRefuseScript(NodePath.join(project.folder, "tools"), "the working folder script");
 
     expect(await sandbox.call("claude", "PreToolUse", claudeShell, project.folder)).toBe(
       denied("the project script"),

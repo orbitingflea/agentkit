@@ -9,7 +9,6 @@ export { planRunner } from "./install/runnerPlan.ts";
 export {
   createSnapshots,
   DANGLING_LINK_PROBLEM,
-  type Snapshot,
   type Snapshots,
   snapshotText,
 } from "./install/snapshot.ts";
@@ -19,9 +18,7 @@ export {
   defaultHookTargets,
   type FileWrite,
   hookFilesOf,
-  type HookProblem,
   type HookTarget,
-  type WiringProblem,
 } from "./install/targets.ts";
 export { planHookWiring } from "./install/wiring.ts";
 

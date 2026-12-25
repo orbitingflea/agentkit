@@ -4,7 +4,6 @@ import {
   errorText,
   readBytesIfPresent,
   readStateFile,
-  readTextIfPresent,
   runnerPaths,
   writeStateFile,
 } from "../hooks/shapes.ts";
@@ -61,22 +60,11 @@ export const applyOp = (op: Op): void => {
     }
     case "file": {
       const { path, before } = op.change;
-      if (before === null) {
-        applyChanges([op.change]);
-        return;
-      }
-      const unchanged =
-        typeof before === "string"
-          ? readTextIfPresent(path) === before
-          : (() => {
-              const actual = readBytesIfPresent(path);
-              return (
-                actual !== null &&
-                Buffer.from(before.buffer, before.byteOffset, before.byteLength).equals(actual)
-              );
-            })();
-      if (!unchanged) {
-        throw new Error("the file changed after the plan");
+      if (before !== null) {
+        const actual = readBytesIfPresent(path);
+        const unchanged =
+          typeof before === "string" ? actual?.toString("utf8") === before : actual?.equals(before);
+        if (!unchanged) throw new Error("the file changed after the plan");
       }
       applyChanges([op.change]);
       return;

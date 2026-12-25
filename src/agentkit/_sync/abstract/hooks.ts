@@ -118,18 +118,6 @@ export interface HookAddContext {
 
 export type HookReply = HookBlock | HookAddContext | null;
 
-export type BlockableHookEvent =
-  | PromptSubmitEvent
-  | PreToolEvent
-  | PermissionRequestEvent
-  | StopEvent;
-
-export type AddContextHookEvent =
-  | SessionStartEvent
-  | PromptSubmitEvent
-  | PostToolEvent
-  | PostCompactEvent;
-
 export interface HookRefusal {
   readonly refusedBecause: string;
 }

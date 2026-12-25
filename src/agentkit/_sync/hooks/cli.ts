@@ -51,29 +51,11 @@ const parseArguments = (argv: ReadonlyArray<string>): Invocation | null => {
   return { home, words: [...argv.slice(0, at), ...argv.slice(at + 2)] };
 };
 
-const forwardToRunner = (invocation: Invocation, print: (text: string) => void): number => {
-  const forwardArgs =
-    invocation.home === undefined
-      ? [...invocation.words]
-      : ["--home", invocation.home, ...invocation.words];
-  const fail = (cause: unknown): number => {
-    print(`error: ${errorText(cause)}\n`);
-    return 1;
-  };
-  let bin: string;
-  try {
-    bin = resolveRunnerBinary();
-  } catch (cause) {
-    return fail(cause);
-  }
-  let res: ReturnType<typeof NodeChildProcess.spawnSync>;
-  try {
-    res = NodeChildProcess.spawnSync(bin, forwardArgs, { stdio: "inherit" });
-  } catch (cause) {
-    return fail(cause);
-  }
-  if (res.error !== undefined) return fail(res.error);
-  return res.status === null ? 1 : res.status;
+const forwardToRunner = ({ home, words }: Invocation): number => {
+  const args = home === undefined ? [...words] : ["--home", home, ...words];
+  const res = NodeChildProcess.spawnSync(resolveRunnerBinary(), args, { stdio: "inherit" });
+  if (res.error !== undefined) throw res.error;
+  return res.status ?? 1;
 };
 
 const main = async (
@@ -100,7 +82,7 @@ const main = async (
     switch (command) {
       case "inbox":
       case "resume":
-        return forwardToRunner(invocation, print);
+        return forwardToRunner(invocation);
       case "setup": {
         if (args[0] !== undefined) return wrongUse(`setup does not take ${args[0]}`);
         const report = (await installer()).SetupHooks(home);

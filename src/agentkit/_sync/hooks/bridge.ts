@@ -30,12 +30,8 @@ const inspectBinaryCandidate = (candidate: string): BinarySourceLookup | null =>
   return { ok: true, path: candidate };
 };
 
-/** Resolves a sibling binary when present, else the checkout release binary. */
+/** The release binary of this checkout. */
 export const findRunnerBinarySource = (moduleDir = import.meta.dirname): BinarySourceLookup => {
-  const sibling = NodePath.join(moduleDir, RUNNER_BINARY_NAME);
-  const siblingFound = inspectBinaryCandidate(sibling);
-  if (siblingFound !== null) return siblingFound;
-
   const checkout = NodePath.join(
     moduleDir,
     "..", "..", "..", "..",
@@ -44,50 +40,25 @@ export const findRunnerBinarySource = (moduleDir = import.meta.dirname): BinaryS
     "release",
     RUNNER_BINARY_NAME,
   );
-  const checkoutFound = inspectBinaryCandidate(checkout);
-  if (checkoutFound !== null) return checkoutFound;
-  return {
-    ok: false,
-    path: checkout,
-    reason: `${RUNNER_BINARY_NAME} binary is missing; build hooks-rs first`,
-  };
-};
-
-export const resolveRunnerBinaryLookup = (moduleDir = import.meta.dirname): BinarySourceLookup => {
-  const envOverride = process.env.AGENTKIT_HOOKS_RUNNER_BIN?.trim();
-  if (envOverride) {
-    const checked = inspectBinaryCandidate(envOverride);
-    if (checked !== null && checked.ok) return checked;
-    return {
+  return (
+    inspectBinaryCandidate(checkout) ?? {
       ok: false,
-      path: envOverride,
-      reason: checked === null ? "missing file" : checked.reason,
-    };
-  }
-  return findRunnerBinarySource(moduleDir);
-};
-
-export const resolveRunnerBinary = (moduleDir = import.meta.dirname): string => {
-  const found = resolveRunnerBinaryLookup(moduleDir);
-  if (found.ok) return found.path;
-  const err = new Error(`${found.path}: ${found.reason}`) as Error & { path?: string };
-  err.path = found.path;
-  throw err;
-};
-
-/** Reads a regular binary file without blocking on a FIFO. */
-export const readBinaryFileSafe = (path: string): Buffer => {
-  const checked = inspectBinaryCandidate(path);
-  if (checked === null) throw new Error(`${path}: missing file`);
-  if (!checked.ok) throw new Error(`${checked.path}: ${checked.reason}`);
-  const { O_NONBLOCK, O_RDONLY } = NodeFS.constants;
-  const fd = NodeFS.openSync(path, O_RDONLY | O_NONBLOCK);
-  try {
-    if (!NodeFS.fstatSync(fd).isFile()) {
-      throw new Error(`${path}: not a regular file`);
+      path: checkout,
+      reason: `${RUNNER_BINARY_NAME} binary is missing; build hooks-rs first`,
     }
-    return NodeFS.readFileSync(fd);
-  } finally {
-    NodeFS.closeSync(fd);
-  }
+  );
+};
+
+export const resolveRunnerBinaryLookup = (): BinarySourceLookup => {
+  const envOverride = process.env.AGENTKIT_HOOKS_RUNNER_BIN?.trim();
+  if (!envOverride) return findRunnerBinarySource();
+  return (
+    inspectBinaryCandidate(envOverride) ?? { ok: false, path: envOverride, reason: "missing file" }
+  );
+};
+
+export const resolveRunnerBinary = (): string => {
+  const found = resolveRunnerBinaryLookup();
+  if (!found.ok) throw new Error(`${found.path}: ${found.reason}`);
+  return found.path;
 };

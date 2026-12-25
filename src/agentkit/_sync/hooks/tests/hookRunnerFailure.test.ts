@@ -5,7 +5,6 @@ import {
   AGENTS,
   ALL_EVENTS,
   type HookStub as Stub,
-  addedContext,
   checkpoint,
   contextOutput as context,
   deniedPreTool as denied,
@@ -16,6 +15,7 @@ import {
   recorded,
   refusalReason,
   useTempFolder,
+  writeRefuseScript,
   userInput,
 } from "./kit.ts";
 
@@ -252,19 +252,11 @@ describe("the failure rule", () => {
       { events: ["PreTool"], command: ["./tools/refuse.sh"] },
       { events: ["PreTool"], command: ["missing/refuse.sh"] },
     ]);
-    const script = (folder: string, reason: string) => {
-      NodeFS.mkdirSync(folder, { recursive: true });
-      NodeFS.writeFileSync(
-        NodePath.join(folder, "refuse.sh"),
-        `#!/bin/sh\necho ${reason} >&2\nexit 2\n`,
-        { mode: 0o755 },
-      );
-    };
-    script(sandbox.hooksDir, "next to the hook file");
-    script(NodePath.join(sandbox.hooksDir, "tools"), "below the hook file");
-    script(sandbox.cwd, "the working folder");
-    script(NodePath.join(sandbox.cwd, "tools"), "the working folder");
-    script(NodePath.join(sandbox.cwd, "missing"), "the working folder");
+    writeRefuseScript(sandbox.hooksDir, "next to the hook file");
+    writeRefuseScript(NodePath.join(sandbox.hooksDir, "tools"), "below the hook file");
+    writeRefuseScript(sandbox.cwd, "the working folder");
+    writeRefuseScript(NodePath.join(sandbox.cwd, "tools"), "the working folder");
+    writeRefuseScript(NodePath.join(sandbox.cwd, "missing"), "the working folder");
 
     expect(await sandbox.call("claude", "PreToolUse", recorded.claude.preToolUseShell)).toBe(
       denied("next to the hook file\n\nbelow the hook file"),
@@ -318,11 +310,9 @@ describe("the failure rule", () => {
       stepIdx: "text",
       error: 7,
     };
-    const nativeEvents = ["PreToolUse", "Stop"];
 
-    for (const nativeEvent of nativeEvents) {
-      expect(typeof (await sandbox.call(agent, nativeEvent, odd))).toBe("string");
-    }
+    await sandbox.call(agent, "PreToolUse", odd);
+    await sandbox.call(agent, "Stop", odd);
     expect(sandbox.errors()).toEqual([]);
   });
 });

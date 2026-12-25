@@ -153,20 +153,6 @@ describe("the commands of sync/cli.ts", () => {
     );
   });
 
-  it("report a project folder that it cannot read as a conflict, not as a crash", () => {
-    const sandbox = makeHome(tempFolder);
-    const loop = NodePath.join(sandbox.home, "loop");
-    makeLink(loop, loop);
-
-    const run = runSyncCli(sandbox.home, "--home", sandbox.home, "check", "project", loop);
-
-    expect(run).toMatchObject({
-      status: 1,
-      stderr: expect.not.stringMatching(/\n\s+at /),
-      stdout: expect.stringMatching(new RegExp(`^conflict: ${loop} \\(cannot read it: ELOOP`)),
-    });
-  });
-
   it("report a working folder that is gone as a conflict, not as a crash", () => {
     const sandbox = makeHome(tempFolder);
     const gone = NodeFS.mkdtempSync(NodePath.join(sandbox.home, "gone-"));

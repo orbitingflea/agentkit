@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
-import { postInbox, takeUnread } from "./inbox.ts";
+import {
+  OVERDUE,
+  extractAgyInjected,
+  extractBlock,
+  extractContext,
+  postInbox,
+  stripBatchTag,
+  takeUnread,
+  unreadOf,
+} from "./inbox.ts";
 import {
   type HookStub as Stub,
   type TranscriptStep,
@@ -13,7 +22,7 @@ import {
   modelCallsTool,
   recorded,
   reply,
-  sessionFolderName,
+  sessionInboxDir,
   toolResult,
   useTempFolder,
   userInput,
@@ -29,34 +38,6 @@ const makeAgyConversation = (stubs: ReadonlyArray<Stub> = []) =>
   makeAgyConversationWithTemp(tempFolder, stubs);
 
 describe("session inbox (Codex and agy transcript confirmation)", () => {
-  const inboxDir = (home: string, sessionId: string) =>
-    NodePath.join(home, ".agentkit", "state", "inbox", sessionFolderName(sessionId));
-  const pointer = /^\[Message saved to (\/\S+) \((\d+) bytes\); read that file\.\]$/;
-  const BATCH_TAG = /\[inbox:[0-9a-f]{12}\]\n/;
-  const stripBatchTag = (text: string): string => text.replace(BATCH_TAG, "");
-  const extractContext = (raw: string, expectedEvent: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.hookSpecificOutput.hookEventName).toBe(expectedEvent);
-    return String(parsed.hookSpecificOutput.additionalContext);
-  };
-  const extractBlock = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.decision).toBe("block");
-    return String(parsed.reason);
-  };
-  const extractAgyInjected = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.injectSteps).toHaveLength(1);
-    return String(parsed.injectSteps[0].systemMessage.systemMessage);
-  };
-  const entriesOf = (home: string, sessionId: string): ReadonlyArray<string> => {
-    const dir = inboxDir(home, sessionId);
-    return NodeFS.existsSync(dir) ? NodeFS.readdirSync(dir).sort() : [];
-  };
-  const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
-    entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = ["--deadline-seconds", "0"] as const;
-
   describe("confirmed by the transcript of Codex", () => {
     const codex = recorded.codex;
     const session = codex.stop.session_id;
@@ -104,7 +85,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       agent.recordsContext(delivered);
       agent.callsNextTool();
       expect(await agent.fire("PreToolUse", codex.preToolUseShell)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
     });
 
     it("hands the messages out again when the model went on without them", async () => {
@@ -130,7 +111,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       expect(unreadOf(agent.home, session)).toHaveLength(1);
       agent.recordsContext(delivered);
       expect(await agent.fire("PreToolUse", codex.preToolUseShell)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
     });
 
     it("confirms a stop answer by the text as Codex keeps it, with < > & in it", async () => {
@@ -142,7 +123,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       expect(stripBatchTag(reason)).toBe(text);
       agent.recordsStopBlock(reason);
       expect(await agent.fire("Stop", codex.stopAfterContinue)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
     });
 
     it("hands each message to the agent once when concurrent runners answer at the same time", async () => {
@@ -219,7 +200,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       expect(stripBatchTag(secondInjected)).toBe("inside the turn");
       conversation.append(injectedBy("PreInvocation", secondInjected), reply("done"));
       expect(await conversation.fire("PostInvocation", agy.postInvocation)).toBe("{}");
-      expect(NodeFS.existsSync(inboxDir(conversation.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(conversation.home, session))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(conversation.home, ".agentkit", "state", "agy", session, "pending"))).toBe(
         false,
       );
@@ -251,7 +232,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
 
       conversation.append(stopContinuedWith(stopAnswer.reason));
       expect(await conversation.fire("PreInvocation", agy.preInvocationSecondCall)).toBe("{}");
-      expect(NodeFS.existsSync(inboxDir(conversation.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(conversation.home, session))).toBe(false);
     });
 
     it("leaves the messages unread at /compact and at a blocked prompt", async () => {

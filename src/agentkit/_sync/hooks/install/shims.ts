@@ -9,23 +9,18 @@ export const SHIM_TIMEOUT_SECONDS = MAX_HOOK_TIMEOUT_SECONDS + 10;
 const AGY_PRE_INVOCATION_TIMEOUT_SECONDS =
   AGY_PRE_INVOCATION_MAX_EVENTS * MAX_HOOK_TIMEOUT_SECONDS + 20;
 
+const CLAUDE_AND_CODEX_EVENTS = [
+  "SessionStart",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PermissionRequest",
+  "PostToolUse",
+  "Stop",
+];
+
 export const NATIVE_EVENTS: Readonly<Record<Agent, ReadonlyArray<string>>> = {
-  claude: [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "Stop",
-  ],
-  codex: [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "Stop",
-  ],
+  claude: CLAUDE_AND_CODEX_EVENTS,
+  codex: CLAUDE_AND_CODEX_EVENTS,
   agy: ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation", "Stop"],
 };
 const AGY_TOOL_EVENTS: ReadonlySet<string> = new Set(["PreToolUse", "PostToolUse"]);
@@ -44,11 +39,9 @@ export const runnerWords = (runner: Runner): ReadonlyArray<string> => [
   ...new Set([shellQuote(runner.entry), singleQuote(runner.entry), runner.entry]),
 ];
 
-export const startsRunner = (command: unknown, runner: Runner, agent?: Agent): boolean =>
+export const startsRunner = (command: unknown, runner: Runner, agent: Agent): boolean =>
   typeof command === "string" &&
-  runnerWords(runner).some((word) =>
-    command.startsWith(`${word} run ${agent === undefined ? "" : `${agent} `}`),
-  );
+  runnerWords(runner).some((word) => command.startsWith(`${word} run ${agent} `));
 
 // Codex replaces a hook context above its own limit with a preview and a file path. The runner
 // already cuts the context, so 0 turns that limit off on the events where the runner gives context.
@@ -59,7 +52,7 @@ const CODEX_CONTEXT_EVENTS: ReadonlySet<string> = new Set([
 ]);
 const CODEX_NO_CONTEXT_LIMIT = 0;
 
-const shimHandler = (runner: string, agent: Agent, nativeEvent: string): JsonObject => ({
+export const shimHandler = (runner: string, agent: Agent, nativeEvent: string): JsonObject => ({
   type: "command",
   command: `${runner} run ${agent} ${nativeEvent}`,
   timeout:
@@ -70,20 +63,6 @@ const shimHandler = (runner: string, agent: Agent, nativeEvent: string): JsonObj
     ? { additionalContextLimit: CODEX_NO_CONTEXT_LIMIT }
     : {}),
 });
-
-// An entry without the context limit is also ours.
-export const shimHandlerForms = (
-  runner: string,
-  agent: Agent,
-  nativeEvent: string,
-): ReadonlyArray<JsonObject> => {
-  const { additionalContextLimit: _limit, ...withoutLimit } = shimHandler(
-    runner,
-    agent,
-    nativeEvent,
-  );
-  return [shimHandler(runner, agent, nativeEvent), withoutLimit];
-};
 
 export const shimGroup = (
   runner: string,

@@ -1,8 +1,6 @@
 import type { Agent } from "../abstract/hooks.ts";
-import type { CheckScope, ConfigKind, Finding, SyncScope, TargetHomes } from "../abstract/sync.ts";
-import { applyPlan, findingOf } from "./apply.ts";
+import type { CheckScope, ConfigKind, Finding, TargetHomes } from "../abstract/sync.ts";
 import { CheckConfig, SyncConfig } from "./index.ts";
-import { planConfig } from "./plan.ts";
 
 const USAGE = `Usage: agentkit <sync|check> [--home <dir>] [global|project] [folder] [target flags]
   sync [global]            wire each target home to the canonical skills, instructions and hooks
@@ -110,24 +108,19 @@ const main = (argv: ReadonlyArray<string>, print: (text: string) => void): numbe
     return 2;
   }
   const { home, command, folder, targets, codexTrustDir } = invocation;
+  const scope: CheckScope =
+    invocation.scope === "global"
+      ? { scope: "global", ...(targets === undefined ? {} : { targets }) }
+      : {
+          scope: "project",
+          // The planner resolves a relative path, and reports a working folder that is gone.
+          folder: folder ?? ".",
+          ...(targets === undefined ? {} : { targets }),
+        };
+  const options = codexTrustDir === undefined ? {} : { codexTrustDir };
 
   if (command === "check") {
-    const scope: CheckScope =
-      invocation.scope === "global"
-        ? { scope: "global", ...(targets === undefined ? {} : { targets }) }
-        : {
-            scope: "project",
-            // The planner resolves a relative path, and reports a working folder that is gone.
-            folder: folder ?? ".",
-            ...(targets === undefined ? {} : { targets }),
-          };
-    const checkup =
-      codexTrustDir === undefined
-        ? CheckConfig(scope, home)
-        : (() => {
-            const { planned, recentFailures } = planConfig(scope, home, { codexTrustDir });
-            return { findings: planned.map(findingOf), recentFailures };
-          })();
+    const checkup = CheckConfig(scope, home, options);
     print(lines(checkup.findings));
     for (const failure of checkup.recentFailures) print(`recent failure: ${failure}\n`);
     const clean = checkup.findings.every((finding) => finding.level === "note");
@@ -135,24 +128,7 @@ const main = (argv: ReadonlyArray<string>, print: (text: string) => void): numbe
     return clean ? 0 : 1;
   }
 
-  const scope: SyncScope =
-    invocation.scope === "global"
-      ? { scope: "global", ...(targets === undefined ? {} : { targets }) }
-      : {
-          scope: "project",
-          // The planner resolves a relative path, and reports a working folder that is gone.
-          folder: folder ?? ".",
-        };
-  const result =
-    codexTrustDir === undefined
-      ? SyncConfig(scope, home)
-      : (() => {
-          const { planned } = planConfig(scope, home, { codexTrustDir });
-          const conflicts = planned.filter(
-            (item): item is Finding<"conflict"> => item.level === "conflict",
-          );
-          return conflicts.length > 0 ? { conflicts } : applyPlan(planned);
-        })();
+  const result = SyncConfig(scope, home, options);
   if ("conflicts" in result) {
     const count = result.conflicts.length;
     print(lines(result.conflicts));

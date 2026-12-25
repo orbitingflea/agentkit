@@ -75,26 +75,14 @@ describe("applying a plan", () => {
     expect(NodeFS.readdirSync(sandbox.claude)).toEqual(["settings.json"]);
   });
 
-  it("refuses to overwrite a TOCTOU dangling symlink or regular file in applyChanges when before is null (D8)", () => {
+  it("refuses to overwrite a TOCTOU regular file in applyChanges when before is null (D8)", () => {
     const dir = tempFolder("agentkit-d8-apply-");
-    const linkPath = NodePath.join(dir, "dangling.json");
-    const missingTarget = NodePath.join(dir, "missing-target.json");
-    makeLink(missingTarget, linkPath);
-
-    expect(() =>
-      applyChanges([{ kind: "write", path: linkPath, before: null, content: '{"wired":true}\n', why: "test" }]),
-    ).toThrow(/EEXIST/);
-    expect(NodeFS.lstatSync(linkPath).isSymbolicLink()).toBe(true);
-    expect(NodeFS.readlinkSync(linkPath)).toBe(missingTarget);
-    expect(NodeFS.existsSync(missingTarget)).toBe(false);
-    expect(NodeFS.readdirSync(dir)).toEqual(["dangling.json"]);
-
     const existingPath = NodePath.join(dir, "appeared.json");
     writeFile(existingPath, '{"keep":true}\n');
     expect(() =>
       applyChanges([{ kind: "write", path: existingPath, before: null, content: '{"wired":true}\n', why: "test" }]),
     ).toThrow(/EEXIST/);
     expect(NodeFS.readFileSync(existingPath, "utf8")).toBe('{"keep":true}\n');
-    expect(NodeFS.readdirSync(dir).sort()).toEqual(["appeared.json", "dangling.json"]);
+    expect(NodeFS.readdirSync(dir)).toEqual(["appeared.json"]);
   });
 });

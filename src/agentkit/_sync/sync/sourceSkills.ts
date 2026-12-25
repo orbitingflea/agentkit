@@ -7,6 +7,7 @@ import {
   isObject,
   physicalPath,
   readStateFile,
+  realPathOrNull,
   runnerPaths,
 } from "../hooks/shapes.ts";
 import {
@@ -15,7 +16,6 @@ import {
   linkTextOf,
   lstatOrNull,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 import { isReadableFile, linkEnd, plannedEnd } from "./relate.ts";
 
@@ -189,10 +189,7 @@ export const planSourceSkills = (
       return failDir(`${describe(dirEntry, linkTextOf(canonicalSkillsDir, dirEntry))}, not a folder`);
     }
   }
-  const existing =
-    dirEntry === null
-      ? { names: null, entries: new Set<string>(), planned: [] as ReadonlyArray<Planned> }
-      : readCanonicalSkills(canonicalSkillsDir, false);
+  const existing = readCanonicalSkills(canonicalSkillsDir, false);
   const realCanonicalSkillsDir = realPathOrNull(canonicalSkillsDir);
   const managedLinkOf = (
     name: string,

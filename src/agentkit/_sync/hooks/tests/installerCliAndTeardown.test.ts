@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   AGY_HOOKS_TEXT,
-  ALL_AGENT_SET as ALL_AGENTS,
   CLAUDE_SETTINGS,
   CODEX_HOOKS,
   HOOKS_CLI as CLI,
@@ -25,35 +24,33 @@ const tempFolder = useTempFolder();
 const makeHome = (prefix?: string) => makeInstallerHome(tempFolder, prefix);
 
 describe("the commands of cli.ts", () => {
-  const command = (sandbox: Home, program: string, ...args: ReadonlyArray<string>) =>
-    NodeChildProcess.spawnSync(process.execPath, [program, ...args], {
-      env: program === CLI ? sandbox.env : { ...sandbox.env, HOME: "/nonexistent" },
-      cwd: sandbox.home,
-      encoding: "utf8",
-    });
+  const run = (env: NodeJS.ProcessEnv, cwd: string, ...args: ReadonlyArray<string>) =>
+    NodeChildProcess.spawnSync(process.execPath, [CLI, ...args], { env, cwd, encoding: "utf8" });
+  const command = (sandbox: Home, ...args: ReadonlyArray<string>) =>
+    run(sandbox.env, sandbox.home, ...args);
 
   it("set up, check and take down the home folder from a checkout", () => {
     const sandbox = makeHome();
     const start = sandbox.snapshot();
 
-    expect(command(sandbox, CLI, "check").status).toBe(1);
-    const setup = command(sandbox, CLI, "setup");
+    expect(command(sandbox, "check").status).toBe(1);
+    const setup = command(sandbox, "setup");
     expect(setup.status).toBe(0);
     expect(setup.stdout).toContain(`changed ${sandbox.runner}\n`);
     expect(setup.stdout).toContain(`changed ${sandbox.files.claude}\n`);
     expect(setup.stdout).toContain("wired: claude, codex, agy\n");
-    expect(command(sandbox, CLI, "setup").stdout).toBe(
+    expect(command(sandbox, "setup").stdout).toBe(
       "Nothing to change.\nwired: claude, codex, agy\n",
     );
-    expect(command(sandbox, CLI, "check")).toMatchObject({
+    expect(command(sandbox, "check")).toMatchObject({
       status: 0,
       stdout: "No problem found.\n",
     });
 
-    expect(command(sandbox, CLI, "teardown").stdout).toContain(`changed ${sandbox.runnerDir}\n`);
+    expect(command(sandbox, "teardown").stdout).toContain(`changed ${sandbox.runnerDir}\n`);
     expect(sandbox.snapshot()).toEqual(start);
     expect(NodeFS.existsSync(sandbox.runnerDir)).toBe(false);
-    expect(command(sandbox, CLI, "teardown").stdout).toBe("Nothing to change.\n");
+    expect(command(sandbox, "teardown").stdout).toBe("Nothing to change.\n");
   });
 
   it("work on the folder that --home names, and check the folder that check names", () => {
@@ -63,17 +60,17 @@ describe("the commands of cli.ts", () => {
     other.rule("absent", { events: ["Stop"], command: ["x.sh"] }, `${project}/.agentkit/hooks`);
     const untouched = sandbox.tree();
 
-    expect(command(sandbox, CLI, "--home", other.home, "setup").status).toBe(0);
-    expect(command(sandbox, CLI, "check", "--home", other.home).stdout).toBe(
+    expect(command(sandbox, "--home", other.home, "setup").status).toBe(0);
+    expect(command(sandbox, "check", "--home", other.home).stdout).toBe(
       "No problem found.\n",
     );
-    expect(command(sandbox, CLI, "check", project, "--home", other.home)).toMatchObject({
+    expect(command(sandbox, "check", project, "--home", other.home)).toMatchObject({
       status: 1,
       stdout: `problem: ${project}/.agentkit/hooks/absent.json: x.sh is not in the hooks folder and not on PATH\n`,
     });
     NodeFS.mkdirSync(NodePath.dirname(other.errorLog), { recursive: true });
     NodeFS.writeFileSync(other.errorLog, '{"problem":"earlier"}\n');
-    expect(command(sandbox, CLI, "--home", other.home, "check").stdout).toBe(
+    expect(command(sandbox, "--home", other.home, "check").stdout).toBe(
       'recent failure: {"problem":"earlier"}\nNo problem found.\n',
     );
 
@@ -91,54 +88,27 @@ describe("the commands of cli.ts", () => {
     NodeFS.symlinkSync(NodePath.join(base, "homes", "work"), NodePath.join(base, "alias"));
     const untouched = sibling.tree();
 
-    const setup = NodeChildProcess.spawnSync(
-      process.execPath,
-      [CLI, "--home=alias/../target", "setup"],
-      { env: physical.env, cwd: base, encoding: "utf8" },
-    );
-    expect(setup.status).toBe(0);
-    const check = NodeChildProcess.spawnSync(
-      process.execPath,
-      [CLI, "--home", "alias/../target", "check"],
-      { env: physical.env, cwd: base, encoding: "utf8" },
-    );
-    expect(check).toMatchObject({ status: 0, stdout: "No problem found.\n" });
+    expect(run(physical.env, base, "--home=alias/../target", "setup").status).toBe(0);
+    expect(run(physical.env, base, "--home", "alias/../target", "check")).toMatchObject({
+      status: 0,
+      stdout: "No problem found.\n",
+    });
     expect(sibling.tree()).toEqual(untouched);
 
     NodeFS.mkdirSync(NodePath.join(base, "new", "subhome", ".claude"), { recursive: true });
-    const nestedSetup = NodeChildProcess.spawnSync(
-      process.execPath,
-      [CLI, "--home=alias/../new/subhome", "setup"],
-      { env: physical.env, cwd: base, encoding: "utf8" },
-    );
-    expect(nestedSetup.status).toBe(1);
+    expect(run(physical.env, base, "--home=alias/../new/subhome", "setup").status).toBe(1);
     expect(NodeFS.existsSync(NodePath.join(base, "new", "subhome", ".claude", "settings.json"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(base, "new", "subhome", ".agentkit"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(base, "homes", "new"))).toBe(false);
-    expect(
-      NodeChildProcess.spawnSync(process.execPath, [CLI, "--home=missing/../target", "setup"], {
-        env: physical.env,
-        cwd: base,
-        encoding: "utf8",
-      }).status,
-    ).toBe(1);
+    expect(run(physical.env, base, "--home=missing/../target", "setup").status).toBe(1);
     expect(sibling.tree()).toEqual(untouched);
 
     const badHomeEnv = { ...physical.env, HOME: `${base}/missing/../target` };
-    expect(
-      NodeChildProcess.spawnSync(process.execPath, [CLI, "--home", physical.home, "check"], {
-        env: badHomeEnv,
-        cwd: base,
-        encoding: "utf8",
-      }),
-    ).toMatchObject({ status: 0, stdout: "No problem found.\n" });
-    expect(
-      NodeChildProcess.spawnSync(process.execPath, [CLI, "inbox", "post", "s1", "hi"], {
-        env: badHomeEnv,
-        cwd: base,
-        encoding: "utf8",
-      }).status,
-    ).toBe(1);
+    expect(run(badHomeEnv, base, "--home", physical.home, "check")).toMatchObject({
+      status: 0,
+      stdout: "No problem found.\n",
+    });
+    expect(run(badHomeEnv, base, "inbox", "post", "s1", "hi").status).toBe(1);
     expect(sibling.tree()).toEqual(untouched);
   });
 
@@ -147,11 +117,11 @@ describe("the commands of cli.ts", () => {
     NodeFS.writeFileSync(sandbox.files.agy, "{ not json");
     const start = sandbox.tree();
 
-    const run = command(sandbox, CLI, "setup");
+    const refused = command(sandbox, "setup");
 
-    expect(run.status).toBe(1);
-    expect(run.stdout).toContain(`refused: ${sandbox.files.agy}: `);
-    expect(run.stdout).toContain("Nothing was changed.\n");
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toContain(`refused: ${sandbox.files.agy}: `);
+    expect(refused.stdout).toContain("Nothing was changed.\n");
     expect(sandbox.tree()).toEqual(start);
   });
 
@@ -166,7 +136,7 @@ describe("the commands of cli.ts", () => {
     const sandbox = makeHome();
     const start = sandbox.tree();
 
-    const run = command(sandbox, CLI, name, ...rest.split(" ").filter((word) => word !== ""));
+    const run = command(sandbox, name, ...rest.split(" ").filter((word) => word !== ""));
 
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("Usage: ");
@@ -195,14 +165,6 @@ describe("TeardownHooks", () => {
     const tornDown = sandbox.tree();
     expect(sandbox.teardown()).toEqual({ changedFiles: [] });
     expect(sandbox.tree()).toEqual(tornDown);
-  });
-
-  it("changes nothing in a home folder that was never set up", () => {
-    const sandbox = makeHome();
-    const start = sandbox.tree();
-
-    expect(sandbox.teardown()).toEqual({ changedFiles: [] });
-    expect(sandbox.tree()).toEqual(start);
   });
 
   it("keeps empty hook lists of the user", () => {

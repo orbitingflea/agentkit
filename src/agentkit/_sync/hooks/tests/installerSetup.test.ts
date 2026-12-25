@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { Agent } from "../../abstract/hooks.ts";
 import {
   AGY_HANDLER_LINE,
   AGY_HOOKS_TEXT,
   ALL_AGENT_SET as ALL_AGENTS,
   CLAUDE_SETTINGS,
-  CODEX_HOOKS,
   codexTrustHash,
   commands,
   json,
@@ -19,7 +17,6 @@ const NodePath = process.getBuiltinModule("node:path");
 
 const tempFolder = useTempFolder();
 const makeHome = (prefix?: string) => makeInstallerHome(tempFolder, prefix);
-const RUNNER_FILES = ["agentkit-hooks-runner"];
 
 describe("SetupHooks", () => {
   it("adds its entries, keeps every other entry, and changes nothing on a second call", () => {
@@ -118,6 +115,7 @@ describe("SetupHooks", () => {
         hooks: [{ type: "command", command: `${runner} run agy PreToolUse`, timeout: 600 }],
       },
     ]);
+    expect(agy.agentkit_hooks.PostToolUse[0]).toMatchObject({ matcher: "*" });
     expect(agy.agentkit_hooks.Stop).toEqual([
       { type: "command", command: `${runner} run agy Stop`, timeout: 600 },
     ]);
@@ -126,7 +124,7 @@ describe("SetupHooks", () => {
     expect(Object.keys(setUp).filter((path) => setUp[path] !== start[path])).toEqual([
       ".agentkit",
       ".agentkit/hooks-runner",
-      ...RUNNER_FILES.map((name) => `.agentkit/hooks-runner/${name}`),
+      ".agentkit/hooks-runner/agentkit-hooks-runner",
       ".claude/settings.json",
       ".codex/config.toml",
       ".codex/hooks.json",

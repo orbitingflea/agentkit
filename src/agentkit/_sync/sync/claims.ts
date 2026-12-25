@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 
 import type { Agent } from "../abstract/hooks.ts";
-import { errorText, physicalPath, realPath } from "../hooks/shapes.ts";
+import { errorText, physicalPath, realPath, realPathOrNull } from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
   describe,
@@ -9,7 +9,6 @@ import {
   linkTextOf,
   lstatOrNull,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 import { judge } from "./judge.ts";
 import {

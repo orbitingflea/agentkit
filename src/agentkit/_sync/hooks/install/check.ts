@@ -124,15 +124,9 @@ export const checkHooks = (cwd: string, homeFolder?: string): HookCheckup => {
       `none of .claude, .codex and .gemini exists under ${home}, so no agent runs the hooks`,
     );
   }
-  const user = report.user;
-  const project = report.projects[0];
-  problems.push(...report.config.problems.map(problemLine));
-  if (user !== null) problems.push(...user.conflicts.map(problemLine));
+  const rules = hookRuleCheckup(report);
   problems.push(
-    ...ruleProblems(
-      [...(user === null ? [] : [user]), ...(project === undefined ? [] : [project])],
-      report.builtInPrograms,
-    ).map(problemLine),
+    ...[...report.config.problems, ...rules.conflicts, ...rules.problems].map(problemLine),
   );
   return { problems, recentFailures: report.recentFailures };
 };

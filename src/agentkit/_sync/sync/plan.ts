@@ -1,19 +1,24 @@
 import type { CheckScope, TargetHomes } from "../abstract/sync.ts";
-import { errorText, isFile, physicalPath, readStateFile, runnerPaths } from "../hooks/shapes.ts";
+import {
+  errorText,
+  isFile,
+  physicalPath,
+  readStateFile,
+  realPathOrNull,
+  runnerPaths,
+} from "../hooks/shapes.ts";
 import { claimFindings } from "./claims.ts";
-import { findingAt, isAtOrInside, kernelPath, type Planned, realPathOrNull } from "./findings.ts";
+import { findingAt, isAtOrInside, kernelPath, type Planned } from "./findings.ts";
 import { configuredSourcePaths, type GuardedItem, guardWrites, skillPaths, sourcePaths } from "./guard.ts";
 import { hookFindings, inspectSyncHooks, resolveTargets } from "./hooks.ts";
 import { goneImports } from "./judge.ts";
 import { placesFor, type Sources } from "./layout.ts";
 import { readProject } from "./project.ts";
-import type { PlannedCanonicalTarget, Relation } from "./relate.ts";
+import type { PlannedCanonicalTarget } from "./relate.ts";
 import { isGeneratedRegularFile, planSourceInstructions, unreadable } from "./sourceInstructions.ts";
 import { planSourceSkills, readCanonicalSkills, readSyncedSkills, type SyncedSkills } from "./sourceSkills.ts";
 
 const NodePath = process.getBuiltinModule("node:path");
-
-export type { Relation };
 
 export interface Plan {
   readonly planned: ReadonlyArray<Planned>;
@@ -116,7 +121,6 @@ const planGlobal = (
   const { targets, planned: targetFindings } = resolveTargets(home, given, "conflict", codexTrustDir);
   const skills = NodePath.join(home, ".agents", "skills");
   const agentsFile = NodePath.join(home, ".agents", "AGENTS.md");
-  const realHome = realPathOrNull(home) ?? home;
   const hooks = hookFindings(home, targets, "global");
   const syncedSkills = readSyncedSkills(home);
   const head: ReadonlyArray<Planned> = [
@@ -146,7 +150,6 @@ const planGlobal = (
   };
   const claims = claimFindings(sources, {
     home,
-    realHome,
     root: null,
     plannedCanonical: inputs.plannedCanonical,
   });
@@ -218,8 +221,7 @@ const planProject = (
     instructions,
     root: project.root,
   };
-  const realHome = realPathOrNull(home) ?? home;
-  const claims = claimFindings(sources, { home, realHome, root: project.root, plannedCanonical: new Map() });
+  const claims = claimFindings(sources, { home, root: project.root, plannedCanonical: new Map() });
   const judged = new Set(placesFor(sources).flatMap((place) => (place.is === "claim" ? [place.claim.path] : [])));
   const unjudged = project.claudeFiles.filter((file) => outsideSkills(file) && !judged.has(file));
   const typeUnknown = project.unreadable.map(({ path, error }) =>
@@ -255,13 +257,11 @@ export const planConfig = (scope: CheckScope, homeFolder?: string, options?: Pla
   let at = scope.scope === "global" ? (homeFolder ?? null) : scope.folder;
   try {
     const home = runnerPaths(homeFolder).home;
-    let userHome = homeFolder === undefined;
-    if (!userHome) {
-      try {
-        userHome = home === runnerPaths().home;
-      } catch {
-        userHome = false;
-      }
+    let userHome = false;
+    try {
+      userHome = home === runnerPaths().home;
+    } catch {
+      // $HOME can be missing when homeFolder is given.
     }
     if (scope.scope === "global") {
       at = home;

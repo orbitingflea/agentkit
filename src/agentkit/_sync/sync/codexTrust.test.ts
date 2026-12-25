@@ -1,24 +1,17 @@
 import { spawnSync } from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { applyPlan } from "./apply.ts";
 import { planConfig } from "./plan.ts";
+import { useTempFolder } from "./tests/kit.ts";
 
 const CLI = NodePath.resolve(import.meta.dirname, "cli.ts");
-const tempDirs: Array<string> = [];
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
-});
+const tempFolder = useTempFolder(afterEach);
 
 const makeHome = () => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agentkit-codex-trust-"));
-  tempDirs.push(root);
+  const root = tempFolder("agentkit-codex-trust-");
   const home = NodePath.join(root, "home");
   const skills = NodePath.join(home, ".agents", "skills", "alpha");
   const templateCodex = NodePath.join(home, ".agent-containers", "_templates", "codex");
@@ -34,6 +27,9 @@ const runCli = (args: ReadonlyArray<string>) =>
     encoding: "utf8",
     timeout: 30_000,
   });
+
+const runGlobal = (action: "sync" | "check", home: string, codex: string, trustDir: string) =>
+  runCli(["--home", home, action, "global", "--codex", codex, "--codex-trust-dir", trustDir]);
 
 const trustFilesIn = (configTomlPath: string): ReadonlyArray<string> => [
   ...new Set(
@@ -51,16 +47,7 @@ describe("sync global --codex-trust-dir", () => {
     const trustDir = NodePath.join(home, ".codex");
     expect(NodeFS.existsSync(trustDir)).toBe(false);
 
-    const synced = runCli([
-      "--home",
-      home,
-      "sync",
-      "global",
-      "--codex",
-      templateCodex,
-      "--codex-trust-dir",
-      trustDir,
-    ]);
+    const synced = runGlobal("sync", home, templateCodex, trustDir);
     expect(synced.status, synced.stdout + synced.stderr).toBe(0);
     expect(NodeFS.existsSync(trustDir)).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(templateCodex, "hooks.json"))).toBe(true);
@@ -69,29 +56,11 @@ describe("sync global --codex-trust-dir", () => {
       NodePath.join(trustDir, "hooks.json"),
     ]);
 
-    const checkClean = runCli([
-      "--home",
-      home,
-      "check",
-      "global",
-      "--codex",
-      templateCodex,
-      "--codex-trust-dir",
-      trustDir,
-    ]);
+    const checkClean = runGlobal("check", home, templateCodex, trustDir);
     expect(checkClean.status, checkClean.stdout + checkClean.stderr).toBe(0);
     expect(checkClean.stdout).toContain("In sync.\n");
 
-    const repeat = runCli([
-      "--home",
-      home,
-      "sync",
-      "global",
-      "--codex",
-      templateCodex,
-      "--codex-trust-dir",
-      trustDir,
-    ]);
+    const repeat = runGlobal("sync", home, templateCodex, trustDir);
     expect(repeat.status, repeat.stdout + repeat.stderr).toBe(0);
     expect(repeat.stdout).toContain("Nothing to change.\n");
   });
@@ -112,29 +81,9 @@ describe("sync global --codex-trust-dir", () => {
     const trustDir = NodePath.join(home, ".codex");
     const otherTrustDir = NodePath.join(home, "other-codex");
 
-    expect(
-      runCli([
-        "--home",
-        home,
-        "sync",
-        "global",
-        "--codex",
-        templateCodex,
-        "--codex-trust-dir",
-        trustDir,
-      ]).status,
-    ).toBe(0);
+    expect(runGlobal("sync", home, templateCodex, trustDir).status).toBe(0);
 
-    const drift = runCli([
-      "--home",
-      home,
-      "check",
-      "global",
-      "--codex",
-      templateCodex,
-      "--codex-trust-dir",
-      otherTrustDir,
-    ]);
+    const drift = runGlobal("check", home, templateCodex, otherTrustDir);
     expect(drift.status).toBe(1);
     expect(drift.stdout).toContain("config.toml (trust the Codex hook entries)");
   });

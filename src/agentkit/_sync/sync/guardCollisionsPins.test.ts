@@ -1,36 +1,17 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { CheckScope, Finding, SyncScope } from "../abstract/sync.ts";
-import { CheckConfig, SyncConfig } from "./index.ts";
-import { git, makeLink, useTempFolder, writeFile } from "./tests/kit.ts";
+import {
+  expectRefused,
+  git,
+  makeLink,
+  makeSkill,
+  makeSourcedHome,
+  useTempFolder,
+  writeFile,
+} from "./tests/kit.ts";
 
 const tempFolder = useTempFolder(afterEach);
-
-const makeSkill = (skillsDir: string, name: string): void => {
-  writeFile(NodePath.join(skillsDir, name, "SKILL.md"), `---\nname: ${name}\n---\n`);
-};
-
-const snapshotTree = (root: string): Record<string, string> => {
-  const entries: Record<string, string> = {};
-  const walk = (dir: string, prefix: string): void => {
-    for (const name of NodeFS.readdirSync(dir).sort()) {
-      const full = NodePath.join(dir, name);
-      const key = prefix === "" ? name : `${prefix}/${name}`;
-      const stat = NodeFS.lstatSync(full);
-      if (stat.isSymbolicLink()) {
-        entries[key] = `link:${NodeFS.readlinkSync(full)}`;
-      } else if (stat.isDirectory()) {
-        entries[key] = "dir";
-        walk(full, key);
-      } else {
-        entries[key] = `file:${NodeFS.readFileSync(full).toString("base64")}`;
-      }
-    }
-  };
-  if (NodeFS.existsSync(root)) walk(root, "");
-  return entries;
-};
 
 const makeGlobalHome = () => {
   const home = tempFolder("agentkit-guard-pins-");
@@ -47,25 +28,6 @@ const makeGlobalHome = () => {
   return { home, canonical, agentsFile, claude, codex, gemini };
 };
 
-const assertRefusedWithParity = (
-  scope: SyncScope & CheckScope,
-  home: string,
-  expectedConflict: Partial<Finding<"conflict">>,
-  rootsToKeepUnchanged: ReadonlyArray<string> = [home],
-): ReadonlyArray<Finding<"conflict">> => {
-  const before = rootsToKeepUnchanged.map(snapshotTree);
-  const checked = CheckConfig(scope, home).findings.filter(
-    (finding): finding is Finding<"conflict"> => finding.level === "conflict",
-  );
-  const synced = SyncConfig(scope, home);
-  expect("conflicts" in synced).toBe(true);
-  if (!("conflicts" in synced)) throw new Error("expected SyncRefusal");
-  expect(checked).toEqual(synced.conflicts);
-  expect(synced.conflicts).toContainEqual(expect.objectContaining({ level: "conflict", ...expectedConflict }));
-  expect(rootsToKeepUnchanged.map(snapshotTree)).toEqual(before);
-  return synced.conflicts;
-};
-
 describe("sync guard write-collision pins (global single-source)", () => {
   it("refuses a later makesEntry write that lands as an ancestor of an earlier write", () => {
     const h = makeGlobalHome();
@@ -78,7 +40,7 @@ describe("sync guard write-collision pins (global single-source)", () => {
     // claudeB/skills -> claudeA -> claudeB plans link for skill "skills" at claudeA/skills (ancestor!).
     makeLink(claudeA, NodePath.join(claudeB, "skills"));
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global", targets: { claude: [claudeA, claudeB], codex: [], agy: [] } },
       h.home,
       {
@@ -93,7 +55,7 @@ describe("sync guard write-collision pins (global single-source)", () => {
     makeSkill(h.canonical, "AGENTS.md");
     makeLink(h.codex, NodePath.join(h.claude, "skills"));
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global", targets: { claude: [h.claude], codex: [h.codex], agy: [] } },
       h.home,
       {
@@ -114,7 +76,7 @@ describe("sync guard write-collision pins (global single-source)", () => {
     const settings = NodePath.join(h.claude, "settings.json");
     makeLink(configFile, settings);
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global" },
       h.home,
       {
@@ -131,7 +93,7 @@ describe("sync guard write-collision pins (global single-source)", () => {
     const configDir = NodePath.join(h.gemini, "config");
     makeLink("config", configDir);
 
-    const conflicts = assertRefusedWithParity(
+    const conflicts = expectRefused(
       { scope: "global" },
       h.home,
       {
@@ -149,25 +111,12 @@ describe("sync guard write-collision pins (global single-source)", () => {
 });
 
 describe("sync guard write-collision pins (global multi-source)", () => {
-  const makeMultiHome = () => {
-    const home = tempFolder("agentkit-guard-multi-");
-    const srcA = tempFolder("agentkit-guard-src-");
-    const claude = NodePath.join(home, ".claude");
-    const codex = NodePath.join(home, ".codex");
-    NodeFS.mkdirSync(claude, { recursive: true });
-    NodeFS.mkdirSync(codex, { recursive: true });
-    writeFile(NodePath.join(srcA, "AGENTS.md"), "# from source A\n");
-    makeSkill(NodePath.join(srcA, "skills"), "alpha");
-    writeFile(NodePath.join(home, ".agentkit", "config.json"), `${JSON.stringify({ sources: [srcA] }, null, 2)}\n`);
-    return { home, srcA, claude, codex };
-  };
-
   it("refuses a stage-1 skill materialization write that lands inside a configured source subfolder", () => {
-    const { home, srcA } = makeMultiHome();
+    const { home, srcA } = makeSourcedHome(tempFolder);
     const targetSub = NodePath.join(srcA, "skills", "alpha");
     makeLink(targetSub, NodePath.join(home, ".agents", "skills"));
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global" },
       home,
       {
@@ -180,13 +129,13 @@ describe("sync guard write-collision pins (global multi-source)", () => {
   });
 
   it("refuses a stage-2 write landing on a configured source hook file or inside a configured source skills folder", () => {
-    const { home, srcA, claude } = makeMultiHome();
+    const { home, srcA, claude } = makeSourcedHome(tempFolder);
     const srcRule = NodePath.join(srcA, "hooks", "guard.json");
     writeFile(srcRule, JSON.stringify({ events: ["Stop"], command: ["/bin/sh"] }));
     const settings = NodePath.join(claude, "settings.json");
     makeLink(srcRule, settings);
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global" },
       home,
       {
@@ -202,7 +151,7 @@ describe("sync guard write-collision pins (global multi-source)", () => {
     NodeFS.unlinkSync(settings);
     const linkedClaude = NodePath.join(home, "linked-claude");
     makeLink(NodePath.join(srcA, "skills"), linkedClaude);
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global", targets: { claude: [linkedClaude], codex: [], agy: [] } },
       home,
       {
@@ -216,13 +165,13 @@ describe("sync guard write-collision pins (global multi-source)", () => {
   });
 
   it("refuses a stage-2 write landing on a not-yet-created generated ~/.agents/AGENTS.md", () => {
-    const { home, srcA, claude } = makeMultiHome();
+    const { home, srcA, claude } = makeSourcedHome(tempFolder);
     makeSkill(NodePath.join(srcA, "skills"), "AGENTS.md");
     NodeFS.mkdirSync(NodePath.join(home, ".agents"), { recursive: true });
     // ~/.agents/AGENTS.md does not exist on disk yet, only planned by stage 1.
     makeLink(NodePath.join(home, ".agents"), NodePath.join(claude, "skills"));
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "global", targets: { claude: [claude], codex: [], agy: [] } },
       home,
       {
@@ -250,7 +199,7 @@ describe("sync guard write-collision pins (project scope)", () => {
     NodeFS.mkdirSync(NodePath.join(root, ".agent"), { recursive: true });
     makeLink(NodePath.join(root, ".agent"), NodePath.join(root, ".claude"));
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "project", folder: root },
       home,
       {
@@ -270,7 +219,7 @@ describe("sync guard write-collision pins (project scope)", () => {
     const skillsDir = NodePath.join(root, ".claude", "skills");
     writeFile(NodePath.join(skillsDir, "AGENTS.md"), "# nested instructions\n");
 
-    assertRefusedWithParity(
+    expectRefused(
       { scope: "project", folder: root },
       home,
       {

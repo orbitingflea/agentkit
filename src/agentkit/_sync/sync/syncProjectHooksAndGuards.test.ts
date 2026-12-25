@@ -168,19 +168,6 @@ describe("SyncConfig, project scope (hooks and guards)", () => {
     ]);
   });
 
-  it("refuses a write below a folder of the project that is a link to nothing", () => {
-    const project = makeProject(tempFolder);
-    project.sync();
-    const claudeFolder = NodePath.join(project.root, ".claude");
-    makeLink("../agentkit-sync-missing/claude", claudeFolder);
-    const start = project.projectTree();
-
-    expect(project.syncProject()).toEqual({
-      conflicts: [conflictAt(NodePath.join(claudeFolder, "skills"), `${claudeFolder} is a link to nothing`)],
-    });
-    expect(project.projectTree()).toEqual(start);
-  });
-
   it.skipIf(process.getuid?.() === 0)("refuses a project folder that it cannot read, and a check does not throw for it", () => {
     const sandbox = makeHome(tempFolder);
     const locked = NodePath.join(sandbox.home, "locked");

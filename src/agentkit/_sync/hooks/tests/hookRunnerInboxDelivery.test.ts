@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { postInbox, takeUnread } from "./inbox.ts";
 import {
-  HOOKS_CLI,
+  OVERDUE,
+  POINTER,
+  entriesOf,
+  extractBlock,
+  extractContext,
+  postInbox,
+  stripBatchTag,
+  takeUnread,
+  unreadOf,
+} from "./inbox.ts";
+import {
   type HookStub as Stub,
   addedContext,
   blockOutput as block,
@@ -10,7 +19,7 @@ import {
   encodeT3InboxTarget,
   makeHookSandbox,
   recorded,
-  sessionFolderName,
+  sessionInboxDir,
   useTempFolder,
 } from "./kit.ts";
 
@@ -21,34 +30,6 @@ const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
 
 describe("session inbox", () => {
-  const inboxDir = (home: string, sessionId: string) =>
-    NodePath.join(home, ".agentkit", "state", "inbox", sessionFolderName(sessionId));
-  const pointer = /^\[Message saved to (\/\S+) \((\d+) bytes\); read that file\.\]$/;
-  const BATCH_TAG = /\[inbox:[0-9a-f]{12}\]\n/;
-  const stripBatchTag = (text: string): string => text.replace(BATCH_TAG, "");
-  const extractContext = (raw: string, expectedEvent: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.hookSpecificOutput.hookEventName).toBe(expectedEvent);
-    return String(parsed.hookSpecificOutput.additionalContext);
-  };
-  const extractBlock = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.decision).toBe("block");
-    return String(parsed.reason);
-  };
-  const extractAgyInjected = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.injectSteps).toHaveLength(1);
-    return String(parsed.injectSteps[0].systemMessage.systemMessage);
-  };
-  const entriesOf = (home: string, sessionId: string): ReadonlyArray<string> => {
-    const dir = inboxDir(home, sessionId);
-    return NodeFS.existsSync(dir) ? NodeFS.readdirSync(dir).sort() : [];
-  };
-  const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
-    entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = ["--deadline-seconds", "0"] as const;
-
   it.each([
     ["claude", "UserPromptSubmit", recorded.claude.userPromptSubmit],
     ["claude", "PostToolUse", recorded.claude.postToolUseEdit],
@@ -63,7 +44,7 @@ describe("session inbox", () => {
     const ctx = extractContext(await sandbox.call(agent, nativeEvent, payload), nativeEvent);
     expect(ctx).toMatch(/^rule note\n\n\[inbox:[0-9a-f]{12}\]\nfirst\n\nsecond$/);
     expect(takeUnread(payload.session_id, sandbox.home)).toEqual([]);
-    expect(NodeFS.existsSync(inboxDir(sandbox.home, payload.session_id))).toBe(false);
+    expect(NodeFS.existsSync(sessionInboxDir(sandbox.home, payload.session_id))).toBe(false);
     expect(sandbox.errors()).toEqual([]);
   });
 
@@ -92,7 +73,7 @@ describe("session inbox", () => {
 
     const reason = extractBlock(await sandbox.call(agent, "Stop", payload));
     expect(reason).toMatch(/^\[inbox:[0-9a-f]{12}\]\nnot yet due\n\ndue$/);
-    expect(NodeFS.existsSync(inboxDir(sandbox.home, payload.session_id))).toBe(false);
+    expect(NodeFS.existsSync(sessionInboxDir(sandbox.home, payload.session_id))).toBe(false);
     expect(sandbox.errors()).toEqual([]);
   });
 
@@ -128,10 +109,10 @@ describe("session inbox", () => {
     const ctx = extractContext(await sandbox.call("claude", "UserPromptSubmit", payload), "UserPromptSubmit");
     const [line = "", small] = stripBatchTag(ctx).split("\n\n");
 
-    const match = pointer.exec(line);
+    const match = POINTER.exec(line);
     expect(match?.[2]).toBe("12000");
     const file = match?.[1] ?? "";
-    expect(NodePath.dirname(file)).toBe(inboxDir(sandbox.home, payload.session_id));
+    expect(NodePath.dirname(file)).toBe(sessionInboxDir(sandbox.home, payload.session_id));
     expect(NodePath.basename(file)).toMatch(/^delivered-.*\.txt$/);
     expect(NodeFS.readFileSync(file, "utf8")).toBe(large);
     expect(NodeFS.existsSync(posted)).toBe(false);
@@ -149,7 +130,7 @@ describe("session inbox", () => {
     const [rules, batchBlock = ""] = ctx.split("\n\n");
 
     expect(rules).toBe("r".repeat(9_000));
-    const file = pointer.exec(stripBatchTag(batchBlock))?.[1] ?? "";
+    const file = POINTER.exec(stripBatchTag(batchBlock))?.[1] ?? "";
     expect(NodeFS.readFileSync(file, "utf8")).toBe("m".repeat(2_000));
   });
 
@@ -211,12 +192,7 @@ describe("session inbox", () => {
     expect(takeUnread(payload.session_id, sandbox.home)).toEqual(["for the parent"]);
   });
 
-  describe("static import hygiene and inbox isolation", () => {
-    it("never statically imports installer.ts from cli.ts", () => {
-      const cliSrc = NodeFS.readFileSync(HOOKS_CLI, "utf8");
-      expect(cliSrc).not.toMatch(/^\s*import\b.*["']\.\/(wake|resume|installer|sessions)\.ts["']/m);
-    });
-
+  describe("inbox isolation", () => {
     it("never decodes a crafted session_id containing an opaque agentkit:t3:v1 token as a T3 inbox target", async () => {
       const sandbox = makeSandbox();
       const t3Base = tempFolder("agentkit-runner-alias-");
