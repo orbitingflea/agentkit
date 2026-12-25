@@ -197,14 +197,13 @@ def _load_git_rule_files(
 ) -> tuple[str, list[ConfigFileDigest]]:
     if not entries:
         return "", []
-    prefix = "" if base_dir == PurePosixPath(".") else f"{base_dir.as_posix()}/"
     seen: set[str] = set()
     chunks: list[str] = []
     digests: list[ConfigFileDigest] = []
     for i, raw_entry in enumerate(entries):
         entry_where = f"{where}[{i}]"
         rel = _normalize_rel_path(raw_entry, entry_where)
-        full = f"{prefix}{rel.as_posix()}"
+        full = (base_dir / rel).as_posix()
         if full in seen:
             continue
         try:

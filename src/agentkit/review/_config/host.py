@@ -5,11 +5,11 @@ from __future__ import annotations
 import keyword
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, TypeAlias, TypeVar
+from typing import Any, TypeAlias
 
 from agentkit.agent import default_ledger_path
 from agentkit.review import (
@@ -56,7 +56,6 @@ from agentkit.review._runner import BuiltinHarnessOptions
 DEFAULT_HOST_CONFIG = "~/.config/agentkit-review/host.toml"
 DEFAULT_RUNS_DB = "~/.local/state/agentkit-review/runs.sqlite"
 _RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_T = TypeVar("_T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,11 +63,11 @@ class HostLimits:
     """Host resource limits and concurrency settings."""
 
     staging_dir: Path
-    time_limit_seconds: float = 1800.0
-    memory_limit_mb: int = 1024
-    max_parallel: int = 4
-    max_bytes: int = 536_870_912
-    scratch_dir: Path = Path("/tmp")
+    time_limit_seconds: float
+    memory_limit_mb: int
+    max_parallel: int
+    max_bytes: int
+    scratch_dir: Path
 
 
 SeatChain: TypeAlias = tuple[SeatProfile, ...]
@@ -332,12 +331,6 @@ def load_host_config(path: Path | None = None) -> HostConfig:
             raise ConfigError(f"{where}: unknown profile {pname!r}")
         return profiles[pname]
 
-    def _pick_list(
-        tbl: Mapping[str, Any], key: str, prefix: str
-    ) -> tuple[SeatProfile, ...]:
-        names = _as_str_list(tbl[key], f"{prefix}.{key}", non_empty=True)
-        return tuple(_pick(n, f"{prefix}.{key}[{i}]") for i, n in enumerate(names))
-
     def _pick_chain_list(
         tbl: Mapping[str, Any], key: str, prefix: str, *, non_empty: bool = False
     ) -> tuple[SeatChain, ...]:
@@ -356,31 +349,29 @@ def load_host_config(path: Path | None = None) -> HostConfig:
                 )
         return tuple(result)
 
-    def _make_one_or_many(
-        pick_plural: Callable[[Mapping[str, Any], str, str], tuple[_T, ...]],
-        wrap_single: Callable[[SeatProfile], _T],
-    ) -> Callable[[Mapping[str, Any], str, str, str], tuple[_T, ...]]:
-        def _resolve(
-            tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
-        ) -> tuple[_T, ...]:
-            if singular in tbl and plural in tbl:
-                raise ConfigError(
-                    f"{prefix}: specify either {singular} or {plural}, not both"
-                )
-            if plural in tbl:
-                return pick_plural(tbl, plural, prefix)
-            if singular in tbl:
-                where = f"{prefix}.{singular}"
-                return (wrap_single(_pick(_as_str(tbl[singular], where), where)),)
-            return ()
+    def _pick_one_or_many(
+        tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
+    ) -> tuple[SeatProfile, ...]:
+        if singular in tbl and plural in tbl:
+            raise ConfigError(
+                f"{prefix}: specify either {singular} or {plural}, not both"
+            )
+        if plural in tbl:
+            names = _as_str_list(tbl[plural], f"{prefix}.{plural}", non_empty=True)
+            return tuple(
+                _pick(n, f"{prefix}.{plural}[{i}]") for i, n in enumerate(names)
+            )
+        if singular in tbl:
+            where = f"{prefix}.{singular}"
+            return (_pick(_as_str(tbl[singular], where), where),)
+        return ()
 
-        return _resolve
-
-    _pick_one_or_many = _make_one_or_many(_pick_list, lambda seat: seat)
-    _pick_one_or_many_chains = _make_one_or_many(
-        lambda t, k, p: _pick_chain_list(t, k, p, non_empty=True),
-        lambda seat: (seat,),
-    )
+    def _pick_one_or_many_chains(
+        tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
+    ) -> tuple[SeatChain, ...]:
+        if plural in tbl and singular not in tbl:
+            return _pick_chain_list(tbl, plural, prefix, non_empty=True)
+        return tuple((s,) for s in _pick_one_or_many(tbl, singular, plural, prefix))
 
     finders = _pick_chain_list(panel_tbl, "finders", "panel")
     dedupers = _pick_one_or_many(panel_tbl, "deduper", "dedupers", "panel")
@@ -405,14 +396,6 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         ),
     )
 
-    extra_rules_text, extra_rules_files, extra_paths = _load_fs_rule_files(
-        host_dir,
-        _as_str_list(doc.get("extra_rules", []), f"{label}.extra_rules"),
-        f"{label}.extra_rules",
-        allow_abs=True,
-    )
-    source_paths.update(extra_paths)
-
     def _host_rules(
         entries: tuple[str, ...], where: str
     ) -> tuple[str, tuple[ConfigFileDigest, ...]]:
@@ -421,6 +404,11 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         )
         source_paths.update(paths)
         return text, tuple(found)
+
+    extra_rules_text, extra_rules_files = _host_rules(
+        _as_str_list(doc.get("extra_rules", []), f"{label}.extra_rules"),
+        f"{label}.extra_rules",
+    )
 
     host_code_review = (
         _parse_code_review(doc["code_review"], label=label, load_rules=_host_rules)
@@ -435,10 +423,9 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         _parse_privacy_check(
             doc["privacy_check"],
             pwhere=f"{label}.privacy_check",
-            host_dir=host_dir,
             panel_classifier_count=len(panel.classifiers),
             pick_one_or_many=_pick_one_or_many_chains,
-            source_paths=source_paths,
+            load_rules=_host_rules,
         )
         if "privacy_check" in doc
         else PrivacyCheckConfig()

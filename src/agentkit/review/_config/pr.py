@@ -7,11 +7,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentkit.review import ConfigError, SeatProfile
+from agentkit.review import SeatProfile
 from agentkit.review._config.values import (
     _as_bool,
-    _as_str_list,
     _as_table,
+    _parse_indexed_set,
     _reject_unknown,
 )
 from agentkit.review._git import parse_repo_slug
@@ -21,7 +21,7 @@ _OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 def parse_owner_login(raw: str) -> str:
     """Validate and lowercase a GitHub owner login."""
-    if "\0" in raw or "/" in raw or raw in {".", ".."} or not _OWNER_RE.fullmatch(raw):
+    if not _OWNER_RE.fullmatch(raw):
         raise ValueError(f"expected GitHub owner login: {raw!r}")
     return raw.lower()
 
@@ -117,29 +117,10 @@ def _parse_pr_publish(
     auto_owned = _as_bool(
         tbl.get("auto_publish_owned", True), f"{where}.auto_publish_owned"
     )
-    owners_set: set[str] = set()
-    for idx, raw_owner in enumerate(
-        _as_str_list(tbl.get("owners", []), f"{where}.owners")
-    ):
-        try:
-            owners_set.add(parse_owner_login(raw_owner))
-        except ValueError as exc:
-            raise ConfigError(f"{where}.owners[{idx}]: {exc}") from exc
-
-    def _parse_patterns(key: str) -> frozenset[str]:
-        parsed: set[str] = set()
-        for idx, raw_pat in enumerate(_as_str_list(tbl.get(key, []), f"{where}.{key}")):
-            try:
-                parsed.add(parse_repo_pattern(raw_pat))
-            except ValueError as exc:
-                raise ConfigError(f"{where}.{key}[{idx}]: {exc}") from exc
-        return frozenset(parsed)
-
-    redactors = pick_one_or_many(tbl, "redactor", "redactors", "pr_publish")
     return PrPublishConfig(
         auto_publish_owned=auto_owned,
-        owners=frozenset(owners_set),
-        allow_repos=_parse_patterns("allow_repos"),
-        deny_repos=_parse_patterns("deny_repos"),
-        redactors=redactors,
+        owners=_parse_indexed_set(tbl, "owners", where, parse_owner_login),
+        allow_repos=_parse_indexed_set(tbl, "allow_repos", where, parse_repo_pattern),
+        deny_repos=_parse_indexed_set(tbl, "deny_repos", where, parse_repo_pattern),
+        redactors=pick_one_or_many(tbl, "redactor", "redactors", "pr_publish"),
     )

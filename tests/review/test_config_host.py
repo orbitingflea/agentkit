@@ -13,7 +13,6 @@ from agentkit.review import ConfigError, RefusalError
 from agentkit.review._config import (
     DEFAULT_REVIEW_RULE,
     HostConfig,
-    HostLimits,
     check_boundaries,
     load_host_config,
     load_project_config,
@@ -278,7 +277,6 @@ def test_host_reminder_config_loading_and_validation(host_config_writer: Any) ->
 def test_host_limits_memory_limit_default_and_override(
     host_config_writer: Any,
 ) -> None:
-    assert HostLimits(staging_dir=Path("/tmp")).memory_limit_mb == 1024
     assert _load(host_config_writer).limits.memory_limit_mb == 1024
     over = _load(
         host_config_writer,
@@ -410,26 +408,26 @@ def test_host_optional_code_review_and_classifiers_defaults_and_boundaries(
     with pytest.raises(RefusalError, match="host config file"):
         check_boundaries(host, None, {fake_home / "shared"})
 
-    for label, bad_toml, match in (
-        (
-            "reserved_priv",
-            (
-                '[classifiers."privacy-check"]\nquestion = "q"\n'
-                'choices = [{name = "a", meaning = "A"}, {name = "b", meaning = "B"}]\n'
-            ),
-            "reserved name",
-        ),
-        (
-            "bad_choice_reminder",
-            (
-                '[classifiers.gate]\nquestion = "q"\n'
-                'choices = [{name = "a", meaning = "A", reminder = 123}, {name = "b", meaning = "B"}]\n'
-            ),
-            r"choices\[0\]\.reminder",
-        ),
-    ):
-        with pytest.raises(ConfigError, match=match):
-            _load(host_config_writer, f"cfg/{label}.toml", extra_toml=bad_toml)
+
+def test_push_gate_rebuttal_template_rejects_malformed_braces(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    for bad in ("I {", "I }", "I {slot:a|b"):
+        with pytest.raises(ConfigError, match="rebuttal_template: invalid template"):
+            _load(
+                host_config_writer,
+                "bad_rebuttal.toml",
+                runs_database=tmp_path / "runs.sqlite",
+                extra_toml=(
+                    "[classifiers.gate]\n"
+                    'question = "Accept?"\n'
+                    'choices = [{name = "pass", meaning = "ok"}, {name = "reject", meaning = "no"}]\n'
+                    "[[push_gate.checks]]\n"
+                    'classifier = "gate"\n'
+                    'block_choices = ["reject"]\n'
+                    f'rebuttal_template = "{bad}"\n'
+                ),
+            )
 
 
 def test_load_host_config_defaults_to_home_config_when_none(

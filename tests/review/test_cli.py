@@ -178,14 +178,12 @@ def test_cli_inspect_attachment_flags_and_errors(
 ) -> None:
     repo = git_repo.seed_sample()
     captured_prompt = tmp_path / "captured_prompt.txt"
-    plugin = tmp_path / "capture_runner.py"
-    plugin.write_text(
+    plugin = host_config_writer.write_plugin(
+        "capture_runner.py",
         "from pathlib import Path\n"
-        "from agentkit.review import SeatResult\n"
         "def call(req):\n"
         f"    Path({str(captured_prompt)!r}).write_text(req.prompt, encoding='utf-8')\n"
         '    return SeatResult(reply=\'{"choice": "clean", "reason": "ok"}\')\n',
-        encoding="utf-8",
     )
     host_toml = host_config_writer.sample(runners={"fake": (plugin, "call")})
     body_file = tmp_path / "body.md"

@@ -5,16 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Literal
 
 from agentkit._markdown import render
-from agentkit.review import ConfigError, SeatProfile
+from agentkit.review import ConfigError, ConfigFileDigest, SeatProfile
 from agentkit.review._config.project import (
     BUILTIN_PRIVACY_COMMAND,
     ClassifierSpec,
     ClassifyChoice,
-    _load_fs_rule_files,
     _parse_choices,
 )
 from agentkit.review._config.values import (
@@ -23,6 +21,7 @@ from agentkit.review._config.values import (
     _as_str,
     _as_str_list,
     _as_table,
+    _parse_indexed_set,
     _reject_unknown,
 )
 from agentkit.review._git import parse_repo_slug
@@ -202,12 +201,13 @@ def _parse_privacy_check(
     raw_tbl: object,
     *,
     pwhere: str,
-    host_dir: Path,
     panel_classifier_count: int,
     pick_one_or_many: Callable[
         [Mapping[str, Any], str, str, str], tuple[tuple[SeatProfile, ...], ...]
     ],
-    source_paths: set[Path],
+    load_rules: Callable[
+        [tuple[str, ...], str], tuple[str, tuple[ConfigFileDigest, ...]]
+    ],
 ) -> PrivacyCheckConfig:
     pt = _as_table(raw_tbl, pwhere)
     _reject_unknown(
@@ -236,13 +236,10 @@ def _parse_privacy_check(
         pwhere,
     )
     raw_inc = _as_bool(pt.get("include_builtin", True), f"{pwhere}.include_builtin")
-    priv_text, privacy_files, priv_paths = _load_fs_rule_files(
-        host_dir,
+    priv_text, privacy_files = load_rules(
         _as_str_list(pt.get("rules", []), f"{pwhere}.rules"),
         f"{pwhere}.rules",
-        allow_abs=True,
     )
-    source_paths.update(priv_paths)
     rule_chunks = [
         c for c in (_BUILTIN_PRIVACY_TEXT if raw_inc else "", priv_text) if c
     ]
@@ -263,7 +260,7 @@ def _parse_privacy_check(
             else base_spec.choices
         ),
         rules_text=joined_priv,
-        rules_files=tuple(privacy_files),
+        rules_files=privacy_files,
     )
     priv_classifiers = pick_one_or_many(
         pt, "classifier", "classifiers", "privacy_check"
@@ -277,12 +274,6 @@ def _parse_privacy_check(
     recheck_classifiers = pick_one_or_many(
         pt, "recheck_classifier", "recheck_classifiers", "privacy_check"
     )
-    if recheck_classifiers and not any(
-        c.name == PRIVACY_PASS_CHOICE for c in privacy_spec.choices
-    ):
-        raise ConfigError(
-            f"{pwhere}: recheck_classifier(s) requires a {PRIVACY_PASS_CHOICE!r} choice"
-        )
     min_recheck_cls = _min_seats(
         pt,
         "min_recheck_classifiers",
@@ -290,97 +281,59 @@ def _parse_privacy_check(
         len(recheck_classifiers),
         "privacy_check",
     )
-    raw_secrets_repos = _as_str_list(
-        pt.get("secrets_only_repos", []), f"{pwhere}.secrets_only_repos"
+    secrets_repos = _parse_indexed_set(
+        pt, "secrets_only_repos", pwhere, parse_repo_slug
     )
-    secrets_repos_set: set[str] = set()
-    for idx, raw_slug in enumerate(raw_secrets_repos):
-        try:
-            secrets_repos_set.add(parse_repo_slug(raw_slug))
-        except ValueError as exc:
-            raise ConfigError(f"{pwhere}.secrets_only_repos[{idx}]: {exc}") from exc
-    sec_text, sec_files, sec_paths = _load_fs_rule_files(
-        host_dir,
+    sec_text, sec_files = load_rules(
         _as_str_list(pt.get("secrets_only_rules", []), f"{pwhere}.secrets_only_rules"),
         f"{pwhere}.secrets_only_rules",
-        allow_abs=True,
     )
-    source_paths.update(sec_paths)
-    if secrets_repos_set and not sec_text:
+    if secrets_repos and not sec_text:
         raise ConfigError(
             f"{pwhere}: secrets_only_repos requires non-empty secrets_only_rules"
         )
-    if "secrets_only_question" in pt and not sec_text:
-        raise ConfigError(
-            f"{pwhere}: secrets_only_question requires non-empty secrets_only_rules"
-        )
-    if "secrets_only_choices" in pt and not sec_text:
-        raise ConfigError(
-            f"{pwhere}: secrets_only_choices requires non-empty secrets_only_rules"
-        )
+    for dep_key in ("secrets_only_question", "secrets_only_choices"):
+        if (dep_key in pt) and not sec_text:
+            raise ConfigError(
+                f"{pwhere}: {dep_key} requires non-empty secrets_only_rules"
+            )
+        if sec_text and dep_key not in pt:
+            raise ConfigError(f"{pwhere}: secrets_only_rules requires {dep_key}")
     secrets_only_spec: ClassifierSpec | None = None
     if sec_text:
-        if "secrets_only_question" not in pt:
-            raise ConfigError(
-                f"{pwhere}: secrets_only_rules requires secrets_only_question"
-            )
-        if "secrets_only_choices" not in pt:
-            raise ConfigError(
-                f"{pwhere}: secrets_only_rules requires secrets_only_choices"
-            )
-        sec_question = _as_str(
-            pt["secrets_only_question"], f"{pwhere}.secrets_only_question"
-        )
-        sec_choices = _parse_choices(
-            pt["secrets_only_choices"], f"{pwhere}.secrets_only_choices"
-        )
         secrets_only_spec = ClassifierSpec(
             name=BUILTIN_PRIVACY_COMMAND,
-            question=sec_question,
-            choices=sec_choices,
+            question=_as_str(
+                pt["secrets_only_question"], f"{pwhere}.secrets_only_question"
+            ),
+            choices=_parse_choices(
+                pt["secrets_only_choices"], f"{pwhere}.secrets_only_choices"
+            ),
             rules_text=sec_text,
-            rules_files=tuple(sec_files),
+            rules_files=sec_files,
         )
-        if recheck_classifiers and not any(
-            c.name == PRIVACY_PASS_CHOICE for c in secrets_only_spec.choices
-        ):
-            raise ConfigError(
-                f"{pwhere}: recheck_classifier(s) requires a {PRIVACY_PASS_CHOICE!r} choice in secrets_only_choices"
-            )
     raw_mode = _as_str(pt.get("mode", "sandbox"), f"{pwhere}.mode")
     if raw_mode not in ("sandbox", "inline"):
         raise ConfigError(f"{pwhere}.mode: expected 'sandbox' or 'inline'")
     mode: PrivacyMode = "inline" if raw_mode == "inline" else "sandbox"
-    if mode == "inline":
-        if not any(c.name == PRIVACY_PASS_CHOICE for c in privacy_spec.choices):
-            raise ConfigError(
-                f"{pwhere}: mode = 'inline' requires a {PRIVACY_PASS_CHOICE!r} choice"
-            )
-        if secrets_only_spec is not None and not any(
-            c.name == PRIVACY_PASS_CHOICE for c in secrets_only_spec.choices
-        ):
-            raise ConfigError(
-                f"{pwhere}: mode = 'inline' requires a {PRIVACY_PASS_CHOICE!r} choice in secrets_only_choices"
-            )
+    specs_to_check: list[tuple[ClassifierSpec, str]] = [(privacy_spec, "")]
+    if secrets_only_spec is not None:
+        specs_to_check.append((secrets_only_spec, " in secrets_only_choices"))
+    for needed, reason in (
+        (bool(recheck_classifiers), "recheck_classifier(s)"),
+        (mode == "inline", "mode = 'inline'"),
+    ):
+        if needed:
+            for spec_item, suffix in specs_to_check:
+                if not any(c.name == PRIVACY_PASS_CHOICE for c in spec_item.choices):
+                    raise ConfigError(
+                        f"{pwhere}: {reason} requires a {PRIVACY_PASS_CHOICE!r} choice{suffix}"
+                    )
     regex_rules = (
         _parse_regex_rules(pt["regex_rules"], f"{pwhere}.regex_rules")
         if "regex_rules" in pt
         else ()
     )
-    if regex_rules and not any(
-        c.name != PRIVACY_PASS_CHOICE for c in privacy_spec.choices
-    ):
-        raise ConfigError(
-            f"{pwhere}: regex_rules requires at least one non-{PRIVACY_PASS_CHOICE!r} choice"
-        )
-    if (
-        secrets_only_spec is not None
-        and any(r.secrets_only for r in regex_rules)
-        and not any(c.name != PRIVACY_PASS_CHOICE for c in secrets_only_spec.choices)
-    ):
-        raise ConfigError(
-            f"{pwhere}: secrets_only regex_rules requires at least one non-{PRIVACY_PASS_CHOICE!r} choice in secrets_only_choices"
-        )
     proxy_allowed_hosts = (
         _parse_host_list(pt["proxy_allowed_hosts"], f"{pwhere}.proxy_allowed_hosts")
         if "proxy_allowed_hosts" in pt
@@ -400,7 +353,7 @@ def _parse_privacy_check(
         min_classifiers=priv_min_cls,
         recheck_classifiers=recheck_classifiers,
         min_recheck_classifiers=min_recheck_cls,
-        secrets_only_repos=frozenset(secrets_repos_set),
+        secrets_only_repos=secrets_repos,
         secrets_only_spec=secrets_only_spec,
         mode=mode,
         regex_rules=regex_rules,

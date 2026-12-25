@@ -86,21 +86,18 @@ def collect_review_md(
     repo: Path, base_commit: str, changed_paths: Iterable[str]
 ) -> str | None:
     """Collect root and ancestor REVIEW.md blobs strictly from base_commit."""
-    folders: list[PurePosixPath] = [PurePosixPath(".")]
     seen_folders = {PurePosixPath(".")}
-    for raw in sorted(changed_paths):
-        p = PurePosixPath(raw)
-        chain = list(reversed(p.parents))
-        for anc in chain:
+    for raw in changed_paths:
+        for anc in reversed(PurePosixPath(raw).parents):
             if anc in seen_folders:
                 continue
             if any(part.lower() in _SKIPPED_DIRS for part in anc.parts if part != "."):
                 break
             seen_folders.add(anc)
-            folders.append(anc)
 
-    folders.sort(
-        key=lambda d: (len(d.parts) if d != PurePosixPath(".") else 0, d.as_posix())
+    folders = sorted(
+        seen_folders,
+        key=lambda d: (len(d.parts) if d != PurePosixPath(".") else 0, d.as_posix()),
     )
     heading = render("review/repository#heading")
     parts: list[str] = [heading]
