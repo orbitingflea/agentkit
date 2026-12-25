@@ -1,4 +1,4 @@
-"""Tests for `RouterStore` v2 persistence, v1->v2 migration, and restart recovery."""
+"""Tests for `RouterStore` and for what a restart keeps."""
 
 from __future__ import annotations
 
@@ -19,17 +19,7 @@ from agentkit.chat import (
 )
 from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import LogEntry, Message, ThreadLog
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _log(n: int) -> ThreadLog:
-    return ThreadLog(
-        tuple(
-            LogEntry(Message(f"m-{i}", "user", f"msg-{i}", "2026-01-01T00:00:00Z"))
-            for i in range(n)
-        )
-    )
 
 
 def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> None:
@@ -76,6 +66,7 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
     for payload in (
         [],
         {"version": 9, "rows": [], "next_sub_gen": 1},
+        {"version": 2.0, "rows": [], "next_sub_gen": 1},
         {"version": 2, "next_sub_gen": 0, "rows": []},
         {"version": 2, "next_sub_gen": 1, "rows": [{"thread_id": "t"}]},
         {
@@ -96,86 +87,38 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
     ):
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="Malformed"):
-            store.load({}, True)
+            store.load(True)
 
 
-def test_v1_rows_keep_known_places_and_quiet_done_threads(tmp_path: Path) -> None:
-    path = tmp_path / "router" / "subscriptions.json"
-    path.parent.mkdir()
-    subs = [
-        {"thread_id": tid, "session_id": sid, "cursor_msg_id": cursor}
-        for tid, sid, cursor in (
-            ("t_known", "s1", "m-0"),
-            ("t_long", "s2", None),
-            ("t_done", "s3", "gone"),
-            ("t_deleted", "s4", "m-0"),
-        )
-    ]
-    path.write_text(json.dumps({"version": 1, "subscriptions": subs}))
-    rows, number, is_saved = RouterStore(tmp_path).load(
-        {
-            "t_known": ("open", _log(2)),
-            "t_long": ("open", _log(60)),
-            "t_done": ("done", _log(2)),
-        },
-        True,
-    )
-    assert (number, is_saved) == (4, False)
-    assert rows == (
-        Row("t_known", "s1", 0, False, "s1", 1),
-        Row("t_long", "s2", 9, True, "s2", 2, 59),
-        Row("t_done", "s3", 1, False, "s3", 3),
-    )
-
-
-def test_v1_to_v2_migration_backs_up_preserves_unread_and_quiets_done_and_unsub(
-    tmp_path: Path,
-) -> None:
+def test_a_first_start_sends_no_old_messages(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
-    # 1. Open thread with known cursor and 1 unread message -> delivers unread on upgrade.
-    store.save("p1", Thread("t_open", "k_open", "Open"))
-    m_seen = store.append_message("p1", "t_open", "user", "seen")
-    m_unread = store.append_message("p1", "t_open", "user", "unread")
-    # 2. Done thread with unknown/None cursor -> quiet on upgrade.
-    store.save("p1", Thread("t_done", "k_done", "Done", status="done"))
-    store.append_message("p1", "t_done", "user", "old done msg")
-    # 3. Pre-v2 0-row unsubscribed open thread -> caught-up vacant row (no mass spawn).
-    store.save("p1", Thread("t_unsub", "k_unsub", "Unsub"))
-    store.append_message("p1", "t_unsub", "user", "old unsub msg")
-
-    v1_payload = {
-        "version": 1,
-        "subscriptions": [
-            {"thread_id": "t_open", "session_id": "s-open", "cursor_msg_id": m_seen.id},
-            {"thread_id": "t_done", "session_id": "s-done", "cursor_msg_id": None},
-            {"thread_id": "t_gone", "session_id": "s-gone", "cursor_msg_id": "m-1"},
-        ],
-    }
-    router_dir = tmp_path / "router"
-    router_dir.mkdir(parents=True)
-    v1_text = json.dumps(v1_payload, indent=2) + "\n"
-    (router_dir / "subscriptions.json").write_text(v1_text, encoding="utf-8")
-
+    store.save("p1", Thread("t1", "k1", "A"))
+    store.append_message("p1", "t1", "user", "old")
     runtime = MockRuntime()
     with chat(tmp_path, MockAdapter(), runtime) as (_, router):
-        wait_until(lambda: len(runtime.calls) == 1)
-        assert (router_dir / "subscriptions.v1.json").read_text("utf-8") == v1_text
-        assert runtime.started == []
-        assert runtime.calls[0][:2] == ("s-open", f"[{m_unread.id}] unread")
-        # #474: sub_gen is allocated > 0 and persisted across reloads.
-        open_subs = router.subscriptions_for("s-open")
-        done_subs = router.subscriptions_for("s-done")
-        assert len(open_subs) == 1 and open_subs[0].sub_gen >= 1
-        assert len(done_subs) == 1 and done_subs[0].sub_gen >= 1
-        assert open_subs[0].sub_gen != done_subs[0].sub_gen
-        gen_open = open_subs[0].sub_gen
+        router.wake("t1", sync=True)
+        assert router.subscribers_of("t1") == []
+    assert runtime.calls == []
 
-    # Reload from v2 preserves sub_gen and emits zero duplicate wakes.
-    runtime2 = MockRuntime()
-    with chat(tmp_path, MockAdapter(), runtime2) as (_, router2):
-        assert router2.subscriptions_for("s-open")[0].sub_gen == gen_open
-        assert runtime2.calls == []
-        assert runtime2.started == []
+
+def test_a_start_keeps_the_rows_of_hidden_projects(tmp_path: Path) -> None:
+    ThreadStore(tmp_path).save("p2", Thread("t2", "k2", "B"))
+    RouterStore(tmp_path).save((Row("t2", "s2", -1, False, "s2", 1),), 2)
+    adapter = RecordingAdapter(hidden_projects={"p2"})
+    with chat(tmp_path, adapter, MockRuntime()) as (_, router):
+        hidden = router.session("s2")
+        assert hidden is not None
+        assert "k2" not in hidden.list_threads(all_channels=True)
+        with pytest.raises(ValueError):
+            hidden.read(target_key="k2")
+        hidden.notify("note")
+        assert adapter.notices == []
+    runtime = MockRuntime()
+    with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p2", "k2", "again")
+        last = core.list_messages("p2", "k2")[-1].id
+    assert runtime.started == []
+    assert [call[:2] for call in runtime.calls] == [("s2", f"[{last}] again")]
 
 
 def test_restart_recovery_repairs_b0_crash_and_delivers_pending_unread(
@@ -214,51 +157,6 @@ def test_concurrent_router_stores_serialize_saves(tmp_path: Path) -> None:
         worker.join(timeout=10)
     rows, gen = stores[0].load_v2()
     assert len(rows) == 1 and gen == 2
-
-
-def test_v1_migration_keeps_bindings_of_projects_the_adapter_hides(
-    tmp_path: Path,
-) -> None:
-    store = ThreadStore(tmp_path)
-    store.save("p1", Thread("t1", "k1", "A"))
-    store.save("p2", Thread("t2", "k2", "B"))
-    m1 = store.append_message("p2", "t2", "user", "hi")
-    v1_dir = tmp_path / "router"
-    v1_dir.mkdir(parents=True)
-    (v1_dir / "subscriptions.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "subscriptions": [
-                    {"thread_id": "t1", "session_id": "s1", "cursor_msg_id": None},
-                    {"thread_id": "t2", "session_id": "s2", "cursor_msg_id": m1.id},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    adapter = RecordingAdapter(hidden_projects={"p2"})
-    with chat(tmp_path, adapter, MockRuntime()) as (_, router):
-        rows, _ = RouterStore(tmp_path).load_v2()
-        assert {(r.thread_id, r.session_id) for r in rows} == {
-            ("t1", "s1"),
-            ("t2", "s2"),
-        }
-        assert [s.thread_id for s in router.subscriptions_for("s1")] == ["t1"]
-        assert [s.thread_id for s in router.subscriptions_for("s2")] == ["t2"]
-        hidden = router.session("s2")
-        assert hidden is not None
-        assert "k2" not in hidden.list_threads(all_channels=True)
-        with pytest.raises(ValueError):
-            hidden.read(target_key="k2")
-        hidden.notify("note")
-        assert adapter.notices == []
-    runtime = MockRuntime()
-    with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
-        router.on_message("p2", "k2", "again")
-        m2_id = core.list_messages("p2", "k2")[-1].id
-        assert runtime.started == []
-        assert [call[:2] for call in runtime.calls] == [("s2", f"[{m2_id}] again")]
 
 
 def test_restart_with_v2_subscriptions_tolerates_unreadable_log(tmp_path: Path) -> None:
@@ -360,20 +258,3 @@ def test_open_thread_ignores_subscriptions_in_hidden_channels(
         )
         found = core.find_thread_by_id(result["thread_id"])
         assert found is not None and found[0] == "p1"
-
-
-def test_router_store_rejects_bool_and_float_versions(tmp_path: Path) -> None:
-    from agentkit.chat._router_store import RouterStore
-
-    store_dir = tmp_path / "router"
-    store_dir.mkdir(parents=True, exist_ok=True)
-    path = store_dir / "subscriptions.json"
-    for payload in (
-        '{"version": true, "subscriptions": []}\n',
-        '{"version": 1.0, "subscriptions": []}\n',
-        '{"version": 2.0, "next_sub_gen": 1, "rows": []}\n',
-    ):
-        path.write_text(payload, encoding="utf-8")
-        with pytest.raises(ValueError, match="Malformed subscriptions file"):
-            RouterStore(tmp_path).load({}, True)
-        assert not (store_dir / "subscriptions.v1.json").exists()

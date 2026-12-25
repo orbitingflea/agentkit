@@ -1,16 +1,16 @@
 -- The rules hold after every step.
-from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], inl, inr, length, max, refl, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, [], inl, inr, length, refl, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Prim.Native.Nat use suc, zero
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from Rattle.desk.specs.Base use Due, In, Loads, owner, reloaded
+from Rattle.desk.specs.Base use Due, In, owner, reloaded
 from Rattle.desk.specs.Lemmas.Moves use
     arrives, claims, closes, fails, finishes, joins, leaves, loads, opens, picks, picks-first, posts, quits, renews, wakes
-from Rattle.desk.specs.Lemmas.Rows use from-read, grown-old, moved, same-place
+from Rattle.desk.specs.Lemmas.Rows use from-read, grown-old, same-place
 from Rattle.desk.specs.Rules use Fine, Good, RowFine, Sound, Starts
-from Rattle.desk.specs.World use Accepted, Earlier, Fades, Grows, Ledger, Nothing, Reason, Rests, Run, Step, World, arrive, claim, close, fade, fail, finish, grow, join,
-    leave, next, open_thread, pick, pick_first, post, quit, renew, restart, save, start, wake
-from Rattle.desk.types use Desk, Job, Owner, Row, Turn
+from Rattle.desk.specs.World use
+    Accepted, Earlier, Fades, Grows, Ledger, Nothing, Reason, Run, Step, World, arrive, claim, close, fade, fail, finish, grow, join, leave, next,
+    open_thread, pick, pick_first, post, quit, renew, restart, save, start, wake
+from Rattle.desk.types use Job, Row
 from Rattle.history.specs use At, Calls, HasFiles, Text
 from Rattle.history.types use Entry
 from native.List use length-append

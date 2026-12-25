@@ -1,11 +1,10 @@
 -- The files of a batch that grows by one entry.
-from RattleGenerated.Prelude use
-    Bool, List, [], cond, drop, inl, inr, length, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use List, [], cond, drop, inl, inr, length, take, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
 from Rattle.history.specs.Base use At, Fits, load
 from Rattle.history.types use Entry
 from native.List use drop-append_of_le, length-take_of_le
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, ◌∙◌
 
 abbrev pub part : Entry → ℕ
 part entry = cond (entry.is_live && entry.is_human) entry.files 0

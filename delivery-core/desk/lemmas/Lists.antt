@@ -1,8 +1,7 @@
 -- Lists that lose one item and get another one at the end.
-from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, refl, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, refl, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.desk.specs.Base use Any, Apart, Clash, In, IsJob, OwnedBy, Renewed, Single, Splits, Takes, Replaces, Working, owner
 from Rattle.desk.types use Job, Owner, Row, Session, View
-from std.List use append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
 
 pub in-more : {A : Type 0} (list more : List A) (item : A) → In item list → In item (list ++ more)

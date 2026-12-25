@@ -66,7 +66,7 @@ pub struct View {
     pub log: Vec<Entry>,
 }
 
-fn owner_of(row: &Row) -> Owner
+pub fn owner_of(row: &Row) -> Owner
     ensures { result ≡ specs.owner row.now }
 {
     match &row.session {
@@ -82,10 +82,7 @@ pub fn name_from(row: &Row, place: usize) -> Option<String>
     if place < row.begins {
         return None;
     }
-    match &row.author {
-        Some(author) => Some(author.clone()),
-        None => None,
-    }
+    row.author.clone()
 }
 
 fn later(one: usize, other: usize) -> usize
@@ -254,10 +251,7 @@ pub fn open(desk: Desk, thread: &String, log: &Vec<Entry>, works: bool) -> Optio
         return None;
     }
     let (found, mut rows) = take_row(rows, thread, &owner);
-    let row = match found {
-        Some(row) => row,
-        None => return None,
-    };
+    let Some(row) = found else { return None };
     rows.push(vacant(thread.clone(), settle(log, row.read)));
     if works {
         jobs.push(Job { owner, is_renewed: false, turn: None });
@@ -309,10 +303,7 @@ pub fn leave(desk: Desk, thread: &String, session: &String) -> Option<Desk>
 {
     let Desk { rows, jobs, next, is_closed } = desk;
     let (found, mut rows) = take_row(rows, thread, &Owner::Session(session.clone()));
-    let row = match found {
-        Some(row) => row,
-        None => return None,
-    };
+    let Some(row) = found else { return None };
     if !has_row(&rows, thread) {
         rows.push(vacant(thread.clone(), row.read));
     }
@@ -390,10 +381,7 @@ pub fn pick(desk: Desk, owner: &Owner, views: &Vec<View>, limit: usize) -> Optio
 {
     let Desk { rows, jobs, next, is_closed } = desk;
     let (found, mut jobs) = take_job(jobs, owner);
-    let is_renewed = match found {
-        Some(Job { turn: None, is_renewed, .. }) => is_renewed,
-        _ => return None,
-    };
+    let Some(Job { turn: None, is_renewed, .. }) = found else { return None };
     let best = if is_closed { None } else { oldest(&rows, owner, views, limit) };
     let step = match best {
         Some((row, turn)) => {
@@ -411,10 +399,7 @@ pub fn pick_first(desk: Desk, owner: &Owner, thread: &String, log: &Vec<Entry>, 
 {
     let Desk { rows, jobs, next, is_closed } = desk;
     let (found, mut jobs) = take_job(jobs, owner);
-    let is_renewed = match found {
-        Some(Job { turn: None, is_renewed, .. }) => is_renewed,
-        _ => return None,
-    };
+    let Some(Job { turn: None, is_renewed, .. }) = found else { return None };
     if is_closed {
         return None;
     }
@@ -451,10 +436,7 @@ pub fn claim(desk: Desk, thread: &String, session: &String) -> Claimed
     let Desk { rows, jobs, next, is_closed } = desk;
     let (work, mut jobs) = take_job(jobs, &place);
     let (kept, mut rows) = take_row(rows, thread, &place);
-    let row = match (work, kept) {
-        (Some(_), Some(row)) => row,
-        _ => return Claimed::Lost,
-    };
+    let (Some(_), Some(row)) = (work, kept) else { return Claimed::Lost };
     if is_closed {
         return Claimed::Lost;
     }
@@ -513,10 +495,7 @@ pub fn finish(desk: Desk, owner: &Owner, log: &Vec<Entry>) -> Option<Desk>
 {
     let Desk { rows, jobs, next, is_closed } = desk;
     let (found, mut jobs) = take_job(jobs, owner);
-    let turn = match found {
-        Some(Job { turn: Some(turn), .. }) => turn,
-        _ => return None,
-    };
+    let Some(Job { turn: Some(turn), .. }) = found else { return None };
     jobs.push(Job { owner: owner.clone(), is_renewed: false, turn: None });
     let (found, mut rows) = take_row(rows, &turn.thread, owner);
     if let Some(row) = found {
@@ -536,10 +515,7 @@ pub fn fail(desk: Desk, owner: &Owner) -> Option<Desk>
 {
     let Desk { rows, jobs, next, is_closed } = desk;
     let (found, mut jobs) = take_job(jobs, owner);
-    let (is_renewed, turn) = match found {
-        Some(Job { turn: Some(turn), is_renewed, .. }) => (is_renewed, turn),
-        _ => return None,
-    };
+    let Some(Job { turn: Some(turn), is_renewed, .. }) = found else { return None };
     jobs.push(Job { owner: owner.clone(), is_renewed, turn: None });
     let (found, mut rows) = take_row(rows, &turn.thread, owner);
     if let Some(row) = found {
@@ -567,10 +543,7 @@ pub fn quit(desk: Desk, owner: &Owner) -> (Desk, Vec<String>)
 fn named(row: &Row, log: &Vec<Entry>, after: Option<usize>) -> usize
     ensures { specs.Names row.now log.now after result }
 {
-    let place = match after {
-        Some(place) => place,
-        None => return 0,
-    };
+    let Some(place) = after else { return 0 };
     if place >= log.len() {
         return 0;
     }
@@ -618,10 +591,7 @@ pub fn posted(desk: Desk, thread: &String, session: &String, log: &Vec<Entry>, a
     let Desk { rows, jobs, next, is_closed } = desk;
     let owner = Owner::Session(session.clone());
     let (found, mut rows) = take_row(rows, thread, &owner);
-    let row = match found {
-        Some(row) => row,
-        None => return None,
-    };
+    let Some(row) = found else { return None };
     let known = later(row.shown, named(&row, log, after));
     let shown = skip(log, known, &name_from(&row, known));
     let turn = if inside { given(&jobs, thread, &owner, row.read) } else { 0 };
