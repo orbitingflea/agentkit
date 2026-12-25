@@ -57,7 +57,7 @@ agentkit chat meeting --config /path/to/meeting.json
 ## Notes
 
 - Set a fixed `AGENTKIT_CHAT_MEETING_SECRET` so active bots stay authenticated across bridge restarts; omitting it generates a random per-process token.[^cli]
-- Invite a bot with `agentkit chat meeting join <url>` (passing `--socket` or setting `AGENTKIT_CHAT_MEETING_SOCKET`).
+- Invite a bot with `agentkit chat meeting join <url>`. Without `--socket` or `AGENTKIT_CHAT_MEETING_SOCKET`, it checks `AGENTKIT_CHAT_MEETING_CONFIG`, `~/.config/agentkit-chat-meeting/config.json`, and `~/.local/share/agentkit-chat-meeting/meeting.sock` (respecting `XDG_CONFIG_HOME` and `XDG_DATA_HOME`).[^cli]
 - Clips are recordings of participants. Inform participants that the bot is listening and follow applicable recording rules.
 
 [^attendee]: Attendee
