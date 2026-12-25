@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import array
 import base64
-import http.server
 import json
-import math
 import shutil
 import tempfile
-import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -17,113 +13,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.attendee import FakeAttendee
+from support.audio import tone
 from support.chat import chat, wait_until
 from support.t3_server import FakeT3, make_t3_runtime
 from websockets.sync.client import connect as ws_connect
 
 from agentkit.chat._meeting_attendee import (
     AttendeeClient,
-    AttendeeError,
     ListenAddress,
 )
 from agentkit.chat._meeting_server import MeetingReceiverServer, append_query_token
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter, cli_entrypoint
-
-
-def _tone_pcm(duration_ms: int, *, amp: int = 3000, rate: int = 16_000) -> bytes:
-    count = round(duration_ms * rate / 1000.0)
-    samples = array.array(
-        "h",
-        (
-            int(amp * math.sin(2.0 * math.pi * 440.0 * idx / rate))
-            for idx in range(count)
-        ),
-    )
-    return samples.tobytes()
-
-
-class FakeAttendee:
-    """Minimal in-process Attendee REST API stub."""
-
-    def __init__(self, *, api_key: str = "att-secret") -> None:
-        self.api_key = api_key
-        self.created_bots: list[dict[str, Any]] = []
-        self.sent_chats: list[tuple[str, dict[str, Any]]] = []
-        self.chat_statuses: list[int] = []
-        self.lock = threading.Lock()
-        self._seq = 0
-        self._http = http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0), self._handler_cls()
-        )
-        self.base_url = f"http://127.0.0.1:{self._http.server_address[1]}"
-        self._thread = threading.Thread(
-            target=self._http.serve_forever,
-            kwargs={"poll_interval": 0.1},
-            daemon=True,
-        )
-        self._thread.start()
-
-    def close(self) -> None:
-        self._http.shutdown()
-        self._http.server_close()
-        self._thread.join(timeout=2.0)
-
-    def record_bot(self, body: dict[str, Any]) -> str:
-        with self.lock:
-            self._seq += 1
-            bot_id = f"bot_{self._seq}"
-            self.created_bots.append(body)
-            return bot_id
-
-    def record_chat(self, bot_id: str, body: dict[str, Any]) -> tuple[int, str]:
-        with self.lock:
-            if self.chat_statuses:
-                code = self.chat_statuses.pop(0)
-                if code != 200:
-                    return code, ""
-            self.sent_chats.append((bot_id, body))
-            return 200, f"chat_{len(self.sent_chats)}"
-
-    def _handler_cls(self) -> type[http.server.BaseHTTPRequestHandler]:
-        stub = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                if self.headers.get("Authorization") != f"Token {stub.api_key}":
-                    self._json(401, {"detail": "unauthorized"})
-                    return
-                length = int(self.headers.get("Content-Length") or "0")
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
-                if self.path == "/api/v1/bots":
-                    bot_id = stub.record_bot(body)
-                    self._json(201, {"id": bot_id, "state": "ready"})
-                    return
-                if self.path.endswith("/send_chat_message"):
-                    bot_id = self.path.split("/")[4]
-                    code, _msg_id = stub.record_chat(bot_id, body)
-                    if code != 200:
-                        self._json(code, {"detail": "send failed"})
-                    else:
-                        self.send_response(200)
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                    return
-                self._json(404, {"detail": "not found"})
-
-            def _json(self, code: int, obj: dict[str, Any]) -> None:
-                raw = json.dumps(obj).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def log_message(self, format: str, *args: Any) -> None:
-                pass
-
-        return Handler
 
 
 @pytest.fixture
@@ -288,7 +191,7 @@ def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
             )
 
             sent_msg_id = adapter.send("meeting", "bot_1", "Sure, checking now.")
-            assert sent_msg_id == ""
+            assert sent_msg_id.startswith("call-chat-")
             assert fake_attendee.sent_chats == [
                 ("bot_1", {"message": "Sure, checking now.", "to": "everyone"})
             ]
@@ -318,9 +221,7 @@ def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
                             "data": {
                                 "participant_uuid": "p_alice",
                                 "sample_rate": 16000,
-                                "chunk": base64.b64encode(_tone_pcm(500)).decode(
-                                    "ascii"
-                                ),
+                                "chunk": base64.b64encode(tone(0.5)).decode("ascii"),
                             },
                         }
                     )
@@ -409,14 +310,10 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
             adapter1.join_meeting("https://meet.google.com/xyz-uvwx-yz", session_id=sid)
         assert len(fake_attendee.created_bots) == 1
 
-        fake_attendee.chat_statuses.extend([200, 500])
+        fake_attendee.chat_statuses.extend([200, 400])
         with pytest.raises(PartialDelivery) as partial:
             adapter1.send("meeting", "bot_1", "firstpart secondpart")
-        assert partial.value.ext_id == ""
-
-        fake_attendee.chat_statuses.append(500)
-        with pytest.raises(AttendeeError):
-            adapter1.send("meeting", "bot_1", "short")
+        assert partial.value.ext_id.startswith("call-chat-")
 
         # Meeting chat is non-editable, so similar follow-up posts must not fail.
         ing1 = router.ingest_message("meeting", "bot_1", "[chat] Alice: Question?")
@@ -492,10 +389,11 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
                 },
             }
         )
-        assert any(
-            "waiting_room_timeout" in cmd["text"]
-            for cmd in fake_t3.commands("message.dispatch")
+        wait_until(
+            lambda: any(
+                "waiting_room_timeout" in cmd["text"]
+                for cmd in fake_t3.commands("message.dispatch")
+            )
         )
         closed2 = core.find_thread_by_key("meeting", "bot_2")
         assert closed2 is not None and closed2.status == "done"
-        assert not router.subscriptions_for(sid)

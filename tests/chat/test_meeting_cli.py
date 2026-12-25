@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from agentkit.chat._meeting_attendee import ListenAddress
+from agentkit.chat._meeting_attendee import (
+    ENV_ATTENDEE_API_KEY,
+    ENV_T3_TOKEN,
+    ListenAddress,
+)
 from agentkit.chat._meeting_server import MeetingReceiverServer
 from agentkit.chat.meeting import cli_entrypoint
 
@@ -126,3 +130,16 @@ def test_meeting_join_resolves_default_control_socket(
             assert out3 == {"bot_id": "bot_3", "session_id": "tid-existing"}
     finally:
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_meeting_server_reports_a_value_that_a_client_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
+    monkeypatch.setenv(ENV_T3_TOKEN, "token")
+    config = _sample_config(tmp_path, tmp_path)
+    config["t3code"]["base_url"] = "ftp://127.0.0.1"
+    path = tmp_path / "meeting.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert cli_entrypoint(["--config", str(path)]) == 2
+    assert "base_url" in capsys.readouterr().err

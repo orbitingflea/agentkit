@@ -168,7 +168,9 @@ class VoiceHarness:
         channel: FakeChannel | None = None,
         author: FakeUser | None = None,
         mention: bool = False,
+        answers: int | None = None,
     ) -> None:
+        """Deliver a message; `answers` is a message id Discord left unresolved."""
         bot = self.client.user
         message = FakeMessage(
             self.client,
@@ -179,6 +181,9 @@ class VoiceHarness:
             attachments=[],
             kind=discord.MessageType.default,
         )
+        if answers is not None:
+            message.type = discord.MessageType.reply
+            message.reference = SimpleNamespace(message_id=answers, resolved=None)
         assert self.client.loop is not None
         done: Future[None] = asyncio.run_coroutine_threadsafe(
             self.adapter.handle_message(message), self.client.loop

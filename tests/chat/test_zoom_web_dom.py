@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from agentkit.chat._types import DeliveryUnknown
+from agentkit.chat._voice_connector import split_chat_text
 from agentkit.chat._zoom_web_cdp import CdpClient, CdpError
 from agentkit.chat._zoom_web_dom import (
     ZoomWebDom,
@@ -14,7 +15,6 @@ from agentkit.chat._zoom_web_dom import (
     extract_meeting_id_key,
     normalize_speaker_id,
     parse_sender_label,
-    split_chat_text,
 )
 from tests.chat.support.zoom_web_cdp import FakeCdpServer
 

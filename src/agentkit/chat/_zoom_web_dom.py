@@ -7,14 +7,15 @@ import re
 import threading
 import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
+from typing import Any
 
 from agentkit.chat._types import DeliveryUnknown
-from agentkit.chat._zoom_web_cdp import CdpClient, CdpError
+from agentkit.chat._zoom_web_cdp import MEETING_ID_RE, CdpClient, CdpError
 
 __all__ = [
-    "DEFAULT_MAX_CHAT_CHARS",
     "ZoomChatMessage",
     "ZoomPageState",
     "ZoomWebDom",
@@ -22,15 +23,12 @@ __all__ = [
     "extract_meeting_id_key",
     "normalize_speaker_id",
     "parse_sender_label",
-    "split_chat_text",
 ]
 
-DEFAULT_MAX_CHAT_CHARS = 1000
 _SELF_MARKERS = frozenset({"me", "you"})
 _SENDER_TO_RE = re.compile(r"^(.+)\s+to\s+\S.*$", re.IGNORECASE)
 _SELF_SUFFIX_RE = re.compile(r"\s*\((?:[^()]*,\s*)?(?:me|you)\)\s*$", re.IGNORECASE)
 _TALKING_SUFFIX_RE = re.compile(r"\s+is\s+talking\.?$", re.IGNORECASE)
-_MEETING_ID_RE = re.compile(r"/(?:j|s|w|wc(?:/join)?)/(\d{9,13})\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +56,7 @@ class ZoomPageState:
 
 def extract_meeting_id_key(url: str) -> str | None:
     """Return `zoom-<id>` when `url` contains a numeric Zoom meeting ID."""
-    match = _MEETING_ID_RE.search(urllib.parse.urlsplit(url.strip()).path)
+    match = MEETING_ID_RE.search(urllib.parse.urlsplit(url.strip()).path)
     return f"zoom-{match.group(1)}" if match else None
 
 
@@ -101,31 +99,6 @@ def parse_sender_label(raw: str) -> tuple[str, bool]:
     return base or "Participant", is_self
 
 
-def split_chat_text(text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS) -> list[str]:
-    """Split `text` into Zoom chat chunks up to `max_chars` characters each."""
-    if max_chars <= 0:
-        raise ValueError("max_chars must be positive")
-    if not text.strip():
-        return []
-    stripped = text.strip("\r\n")
-    chunks: list[str] = []
-    while len(stripped) > max_chars:
-        cut = stripped.rfind("\n", 0, max_chars + 1)
-        sep = 1
-        if cut <= 0 or not stripped[:cut].strip():
-            cut = stripped.rfind(" ", 0, max_chars + 1)
-        if cut <= 0 or not stripped[:cut].strip():
-            cut = max_chars
-            sep = 0
-        chunk = stripped[:cut].rstrip()
-        if chunk:
-            chunks.append(chunk)
-        stripped = stripped[cut + sep :]
-    if stripped.strip():
-        chunks.append(stripped.rstrip())
-    return chunks
-
-
 _DOCS_JS = (
     "const docs=[document];"
     "for(const f of document.querySelectorAll('iframe')){"
@@ -142,11 +115,7 @@ _INPUT_SEL = (
     '[class*="chat-rtf-box__editor"] [contenteditable="true"],'
     "#chat-input"
 )
-_PRE_JOIN_SEL = (
-    '[class*="waiting-room"],'
-    '[class*="preview-join"],'
-    'button[class*="preview-join-button"]'
-)
+_PRE_JOIN_SEL = '.waiting-room-container,.mobile-waiting-room,[class*="preview-join"]'
 _IN_MEETING_SEL = (
     'button[class*="footer__leave-btn"],'
     '[class*="footer__leave-btn"] button,'
@@ -176,21 +145,20 @@ _POLL_STATE_JS = (
     f"const preJoin=Boolean(qVis({_PRE_JOIN_SEL!r}));"
     f"const inMeeting=!preJoin&&Boolean(q({_IN_MEETING_SEL!r})||chatInputReady||speaker);"
     f"const msgSel={_MSG_SEL!r};const messages=[];"
-    "if(!window.__akChatBase)window.__akChatBase=Math.random().toString(36).slice(2,8);"
-    "for(const d of docs){for(const item of d.querySelectorAll(msgSel)){"
+    "for(const d of docs){d.__akPage=d.__akPage||Math.random().toString(36).slice(2,10);"
+    "for(const item of d.querySelectorAll(msgSel)){"
     "if(item.parentElement&&item.parentElement.closest(msgSel))continue;"
     'const sEl=item.querySelector(\'[class*="chat-message-text__user-name"],[class*="chat-item__sender"],[class*="user-name"]\');'
     'const tEl=item.querySelector(\'[class*="new-chat-message__text-box"],[class*="chat-message__text-content"],[class*="chat-item__chat-info-msg"]\');'
-    "const text=tEl?(tEl.innerText||tEl.textContent||'').trim():'';if(!text)continue;"
+    "const text=tEl?(tEl.innerText||tEl.textContent||'').trim():'';"
     "const sender=sEl?(sEl.textContent||'').trim():'';"
-    "const idNode=item.querySelector('[id^=\"chat-message-\"],[data-message-id]');"
-    "let id=item.getAttribute('id')||item.getAttribute('data-message-id')||(idNode&&(idNode.getAttribute('id')||idNode.getAttribute('data-message-id')))||'';"
-    "if(!id){const sig=sender+'\\0'+text;"
-    "if(item.getAttribute('data-ak-sig')===sig&&item.getAttribute('data-ak-id')){id=item.getAttribute('data-ak-id');}"
-    "else{window.__akChatSeq=(window.__akChatSeq||0)+1;id='dom-'+window.__akChatBase+'-'+window.__akChatSeq;"
-    "item.setAttribute('data-ak-id',id);item.setAttribute('data-ak-sig',sig);}}"
+    'const box=item.querySelector(\'[class*="new-chat-message__text-box"],[class*="new-chat-message__file-box"]\');'
+    "const boxId=box&&!/^chat-/.test(box.id)?box.id:'';"
+    "const named=item.querySelector('[data-message-id]');"
+    "const id=item.getAttribute('data-id')||boxId||item.getAttribute('data-message-id')||(named?named.getAttribute('data-message-id'):'')||'';"
+    "const place=d.__akPage+' '+item.id;"
     "const cls=String(item.className||'').toLowerCase();"
-    "messages.push({id,sender,text,isSelfNode:cls.includes('self')||cls.includes('sender-me')||Boolean(item.querySelector('[class*=\"--self\"]'))});}}"
+    "messages.push({id,place,sender,text,isSelfNode:cls.includes('self')||cls.includes('sender-me')||Boolean(item.querySelector('[class*=\"--self\"]'))});}}"
     'const topic=q(\'[class*="meeting-info"] [class*="topic"]\');'
     "return {url:String(window.location.href||''),title:String((topic?topic.textContent:document.title)||'').trim(),"
     "inMeeting,activeSpeaker:speaker,selfName,chatInputReady,chatMessages:messages};})()"
@@ -208,7 +176,7 @@ _OPEN_CHAT_JS = (
     "(()=>{"
     + _DOCS_JS
     + f"if(qVis({_PRE_JOIN_SEL!r})||!q({_IN_MEETING_SEL!r}))return false;"
-    'const b=qVis(\'button[aria-label*="open the chat panel" i],button[aria-label="Chat" i]\');'
+    "const b=qVis('button[aria-label*=\"open the chat panel\" i]');"
     "if(!b)return false;b.click();return true;})()"
 )
 
@@ -235,6 +203,26 @@ _CLEAR_INPUT_JS = (
 )
 
 
+def _message_id(row: Mapping[str, Any]) -> str:
+    """Return Zoom's id of a chat row, or one made from its page, place and content."""
+    if row.get("id"):
+        return str(row["id"])
+    content = "\0".join(str(row.get(key, "")) for key in ("place", "sender", "text"))
+    return f"dom-{hashlib.sha256(content.encode()).hexdigest()[:16]}"
+
+
+def _read_messages(rows: Iterable[Mapping[str, Any]]) -> Iterator[ZoomChatMessage]:
+    """Yield the rows that have text; a row without a sender belongs to the one above."""
+    sender, is_own = "Participant", False
+    for row in rows:
+        if label := str(row.get("sender", "")).strip():
+            sender, is_own = parse_sender_label(label)
+            is_own = is_own or bool(row.get("isSelfNode"))
+        if text := str(row.get("text", "")).strip():
+            is_self = is_own or bool(row.get("isSelfNode"))
+            yield ZoomChatMessage(_message_id(row), sender, text, is_self)
+
+
 class ZoomWebDom:
     """Read Zoom Web meeting state/chat and send in-meeting chat via `CdpClient`."""
 
@@ -243,11 +231,7 @@ class ZoomWebDom:
         self._send_lock = threading.Lock()
 
     def poll_state(self) -> ZoomPageState:
-        """Inspect the active Zoom Web tab for meeting presence, speaker, and chat.
-
-        Nodes without DOM message IDs (`id` or `data-message-id`) receive best-effort
-        per-node `dom-*` IDs; virtualized remounts of such nodes may re-emit them.
-        """
+        """Inspect the active Zoom Web tab for meeting presence, speaker, and chat."""
         raw = self._client.evaluate(_POLL_STATE_JS)
         if (
             not isinstance(raw, Mapping) or not bool(raw.get("inMeeting", False))
@@ -264,44 +248,13 @@ class ZoomWebDom:
                 "", " ".join(str(raw.get("activeSpeaker", "")).split())
             ),
         ).strip()
-        messages: list[ZoomChatMessage] = []
-        last_sender = ""
-        last_self = False
-        raw_msgs = raw.get("chatMessages")
-        if isinstance(raw_msgs, list):
-            for entry in raw_msgs:
-                if not isinstance(entry, Mapping):
-                    continue
-                text = str(entry.get("text", "")).strip()
-                msg_id = str(entry.get("id", "")).strip()
-                if not text or not msg_id:
-                    continue
-                raw_sender = str(entry.get("sender", "")).strip()
-                if raw_sender:
-                    sender, label_self = parse_sender_label(raw_sender)
-                    is_self = bool(entry.get("isSelfNode")) or label_self
-                    last_sender, last_self = sender, is_self
-                elif last_sender:
-                    sender = last_sender
-                    is_self = bool(entry.get("isSelfNode")) or last_self
-                else:
-                    sender = "Participant"
-                    is_self = bool(entry.get("isSelfNode"))
-                messages.append(
-                    ZoomChatMessage(
-                        id=msg_id,
-                        sender=sender,
-                        text=text,
-                        is_self=is_self,
-                    )
-                )
         return ZoomPageState(
             url=str(raw.get("url", "")),
             title=title,
             in_meeting=bool(raw.get("inMeeting", False)),
             active_speaker=speaker,
             self_name=self_name,
-            chat_messages=tuple(messages),
+            chat_messages=tuple(_read_messages(raw.get("chatMessages") or ())),
             chat_input_ready=bool(raw.get("chatInputReady", False)),
         )
 
@@ -311,10 +264,8 @@ class ZoomWebDom:
             return bool(self._client.evaluate(_OPEN_CHAT_JS))
 
     def _clear_input_best_effort(self) -> None:
-        try:
+        with suppress(CdpError):
             self._client.evaluate(_CLEAR_INPUT_JS)
-        except CdpError:
-            pass
 
     def send_chat(self, text: str) -> None:
         """Type and submit one in-meeting Zoom Web chat message via CDP."""
@@ -359,7 +310,3 @@ class ZoomWebDom:
                 raise DeliveryUnknown(
                     CdpError("Zoom Web chat input did not clear after submit")
                 )
-
-    def close(self) -> None:
-        """Close the underlying CDP client."""
-        self._client.close()

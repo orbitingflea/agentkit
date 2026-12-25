@@ -157,6 +157,25 @@ def test_agent_writes_only_in_the_voice_channel_chat(tmp_path: Path) -> None:
         assert not h.adapter.owns_project(f"discord-1-{h.key}")
 
 
+def test_reply_to_the_agent_needs_no_mention_when_discord_did_not_resolve_it(
+    tmp_path: Path,
+) -> None:
+    with running_voice(tmp_path) as h:
+        reader = FakeUser("Reader")
+        h.fire("when?", author=reader, mention=True)
+        wait_until(lambda: len(h.runtime.calls) == 1)
+        agent = h.router.session(h.runtime.calls[0][0])
+        assert agent is not None
+        [question] = h.core.list_messages(h.project, h.key)
+        agent.post("On Friday.", after=question.id)
+        answer_id = h.channel.sent[-1].id
+        h.fire("not for the bot", author=reader, answers=answer_id + 1)
+        h.fire("which one?", author=reader, answers=answer_id)
+        wait_until(lambda: len(h.runtime.calls) == 2)
+        heard = [text.partition("] ")[2] for text in h.heard()]
+        assert heard == ["when?", "which one?"]
+
+
 def test_reposting_similar_text_points_at_the_earlier_message(tmp_path: Path) -> None:
     text = "The release is planned for Friday after the final review. " * 6
     with running_voice(tmp_path) as h:

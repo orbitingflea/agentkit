@@ -261,14 +261,17 @@ def test_setup_taskboard_fails_fast_without_components_v2(
         adapter.run()
 
 
-def test_discord_extra_requires_discord_py_2_6_or_newer() -> None:
+def test_each_extra_requires_the_discord_py_its_code_needs() -> None:
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     extras = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
         "optional-dependencies"
     ]
-    for extra in ("discord", "dev"):
-        reqs = [r for r in extras[extra] if r.startswith("discord.py")]
-        assert reqs == ["discord.py>=2.6"], f"{extra} has {reqs!r}"
+    reqs = {
+        extra: [r for r in extras[extra] if r.startswith("discord.py")]
+        for extra in ("discord", "discord-voice", "dev")
+    }
+    assert reqs["discord"] == ["discord.py>=2.6"]
+    assert reqs["dev"] == reqs["discord-voice"] == ["discord.py>=2.7,<2.8"]
 
 
 def test_discord_import_stays_free_of_taskboard() -> None:

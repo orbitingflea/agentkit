@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import signal
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -20,7 +21,13 @@ from agentkit.chat._types import Adapter
 if TYPE_CHECKING:
     from agentkit.chat.autotitle import AutoTitleWatcher
 
-__all__ = ["T3Stack", "install_signals", "open_t3_stack", "start_autotitle"]
+__all__ = [
+    "T3Stack",
+    "install_signals",
+    "open_t3_stack",
+    "start_autotitle",
+    "start_logging",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,3 +141,10 @@ def install_signals(
     for signum in signals:
         previous = signal.signal(signum, handle)
         stack.callback(signal.signal, signum, previous)
+
+
+def start_logging() -> None:
+    """Write log lines of level INFO and above to stderr."""
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )

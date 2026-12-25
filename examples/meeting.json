@@ -20,8 +20,8 @@
   "t3code": {
     "base_url": "http://127.0.0.1:3773",
     "project_id": "your-t3-project-id",
-    "provider": "claudeAgent",
-    "model": "claude-sonnet-4-5",
+    "provider": "codex",
+    "model": "your-audio-capable-model",
     "runtime_mode": "full-access",
     "interaction_mode": "default",
     "title_prefix": "meeting",

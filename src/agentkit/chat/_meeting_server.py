@@ -47,7 +47,7 @@ def append_query_token(url: str, token: str) -> str:
 def _token_matches(query: str, expected: str) -> bool:
     qs = urllib.parse.parse_qs(query, keep_blank_values=False)
     got = (qs.get("token") or [""])[0]
-    return bool(expected) and hmac.compare_digest(got, expected)
+    return bool(expected) and hmac.compare_digest(got.encode(), expected.encode())
 
 
 class MeetingReceiverServer:
