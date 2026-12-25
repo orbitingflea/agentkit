@@ -137,6 +137,7 @@ class _BuiltinPassRunner(_WindowRunner):
                     source="agentkit-memory",
                     ledger_path=_default_ledger_path(),
                     lane="short",
+                    expire_idle=True,
                 )
                 return _to_organizer_result(
                     native.turn(prompt + context, tags=tags), warnings=self._warnings

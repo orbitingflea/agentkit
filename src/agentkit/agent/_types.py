@@ -354,8 +354,11 @@ class OneShotRequest:
     persist_session: bool = False
     resume_id: str | None = None
     system_prompt: str | None = None
+    expire_idle: bool = False
 
     def __post_init__(self) -> None:
+        if self.expire_idle and not self.persist_session:
+            raise ConfigError("expire_idle requires persist_session")
         if isinstance(self.workspace, SandboxWorkspace) and (
             self.persist_session or self.resume_id is not None
         ):

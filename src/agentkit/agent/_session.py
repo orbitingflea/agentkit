@@ -43,6 +43,7 @@ from agentkit.agent._types import (
     Tools,
     _check_count,
     _check_name,
+    _check_type,
     check_tags,
 )
 
@@ -97,6 +98,7 @@ class Session:
         system_prompt: str | None = None,
         prior_context_tokens: int = 0,
         lane: LaunchLane | None = None,
+        expire_idle: bool = False,
     ) -> None:
         check_common(config, tools, ledger_path, scrubber, store_prompt)
         if lane is not None:
@@ -108,6 +110,7 @@ class Session:
         if prior_context_tokens is None:
             raise ConfigError("prior_context_tokens must be a non-negative int")
         _check_name(source, "source")
+        _check_type(expire_idle, bool, "expire_idle")
         frozen_tags = check_tags({} if tags is None else tags, "tags")
         clean_resume: str | None = None
         if resume_id is not None:
@@ -125,6 +128,7 @@ class Session:
         self._scrubber = scrubber if scrubber is not None else SecretScrubber()
         self._store_prompt = store_prompt
         self._system_prompt = system_prompt
+        self._expire_idle = expire_idle
         self._session_id: str | None = clean_resume
         self._turns = 0
         self._last_context_tokens: int | None = (
@@ -215,6 +219,7 @@ class Session:
                 persist_session=True,
                 resume_id=sent_resume,
                 system_prompt=self._system_prompt,
+                expire_idle=self._expire_idle,
             )
             started = time.monotonic()
             runner = self._config.runner

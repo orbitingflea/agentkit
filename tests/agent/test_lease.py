@@ -9,7 +9,13 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import HostWorkspace, LaunchConfig, RunnerResult, Session
+from agentkit.agent import (
+    HostWorkspace,
+    LaunchConfig,
+    LaunchLane,
+    RunnerResult,
+    Session,
+)
 from agentkit.agent._env_hook import LaunchHookError
 from agentkit.agent._lease import LaunchLease, launch_lease
 
@@ -73,7 +79,7 @@ if cmd == "prepare":
     if rid and rid in by_native:
         cdir = Path(by_native[rid])
     else:
-        cdir = root / "containers" / req["session_id"]
+        cdir = root / "containers" / req["session_id"] / "claude"
         cdir.mkdir(parents=True, exist_ok=True)
     meta = root / "leases" / f"lease-{req['session_id']}.json"
     meta.parent.mkdir(parents=True, exist_ok=True)
@@ -160,7 +166,6 @@ def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
     restricted = frozenset(
         {
             "LaunchWatch",
-            "mark_container_ephemeral",
             "prepare_launch",
             "maybe_prepare_launch",
             "release_launch",
@@ -187,6 +192,41 @@ def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
         "Direct launch-hook prepare/release access must go through "
         f"agentkit.agent._lease.launch_lease: {offenders}"
     )
+
+
+@pytest.mark.parametrize("lane", ["call", "short", "long"])
+@pytest.mark.parametrize("expire_idle", [False, True])
+def test_session_expire_idle_reaches_every_prepare_whatever_the_lane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+    lane: LaunchLane,
+    expire_idle: bool,
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    state = tmp_path / "state"
+    hook = write_exe(tmp_path / "hook.py", _RELEASE_INDEX_HOOK)
+    cli = write_exe(tmp_path / "bin" / "claude", _CONTAINER_RESUMABLE_CLI)
+    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
+    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+
+    cfg = LaunchConfig(runner="claude", model="opus", binary_path=cli)
+    sess = Session(
+        cfg, HostWorkspace(work), ledger_path=None, lane=lane, expire_idle=expire_idle
+    )
+    for prompt in ("turn 1", "turn 2"):
+        rec = sess.turn(prompt).record
+        assert rec.ok, rec.error_message
+
+    preps = [e["req"] for e in _read_events(state) if e["cmd"] == "prepare"]
+    assert [p["lane"] for p in preps] == [lane, lane]
+    assert [p["ephemeral"] for p in preps] == [False, False]
+    assert [p.get("expire_idle", False) for p in preps] == [expire_idle] * 2
+    assert preps[1]["resume_id"] == "claude-native-1"
+    # The container belongs to the hook: agentkit adds no file of its own.
+    (container,) = (state / "containers").iterdir()
+    assert [p.name for p in container.iterdir()] == ["claude"]
 
 
 def test_dropped_session_releases_every_turn_without_close(
