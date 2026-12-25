@@ -43,8 +43,11 @@ from agentkit.review._store import (
     read_privacy_verdict_by_id,
     save_privacy_verdict,
 )
-from agentkit.review._workflow.flows import _choice_reminder, _run_classify
-from agentkit.review._workflow.privacy_fast import run_fast_privacy_stage
+from agentkit.review._workflow.flows import _choice_reminder
+from agentkit.review._workflow.privacy_fast import (
+    run_fast_privacy_stage,
+    run_sandbox_classify,
+)
 from agentkit.review._workflow.privacy_regex import privacy_rules_digest
 from agentkit.review._workflow.privacy_snapshot import (
     delete_recheck_snapshot,
@@ -330,14 +333,11 @@ def execute_privacy_check(
                     stored.verdict_id,
                     resolved,
                     ws,
-                    resolved_slug,
                     scrubber,
                 )
             if stored.run_id == run_id:
                 result = replace(
                     result,
-                    choice=stored.choice,
-                    reason=stored.reason,
                     verdict_id=stored.verdict_id,
                     verdict_stage=stored.stage,
                     recheck_hint=_hint_if_eligible(
@@ -469,23 +469,18 @@ def execute_privacy_recheck(
                 )
 
         run_id = uuid.uuid4().hex
-        with SeatRunner(
+        raw_result, seats = run_sandbox_classify(
             run_id,
             BUILTIN_PRIVACY_RECHECK_COMMAND,
             host,
+            spec,
             ws,
             scrubber,
-            runner_override,
-        ) as seats:
-            raw_result = _run_classify(
-                run_id,
-                spec,
-                ws,
-                seats,
-                recheck_seats,
-                min_classifiers=host.privacy_check.min_recheck_classifiers,
-                repo_slug=resolved_slug,
-            )
+            recheck_seats,
+            host.privacy_check.min_recheck_classifiers,
+            repo_slug=resolved_slug,
+            runner_override=runner_override,
+        )
         result = replace(
             scrub_result(raw_result, scrubber),
             command=BUILTIN_PRIVACY_RECHECK_COMMAND,
@@ -510,11 +505,8 @@ def execute_privacy_recheck(
             if stored.run_id == run_id:
                 result = replace(
                     result,
-                    choice=stored.choice,
-                    reason=stored.reason,
                     verdict_id=stored.verdict_id,
                     verdict_stage=stored.stage,
-                    recheck_hint=None,
                 )
             else:
                 winning_verdict = stored

@@ -30,6 +30,7 @@ from agentkit.review import (
     SeatRequest,
     SeatResult,
     privacy_check,
+    privacy_recheck,
 )
 from agentkit.review._config import ClassifierSpec, ClassifyChoice
 from agentkit.review._workflow.privacy_fast import DEFAULT_INLINE_MAX_BYTES
@@ -256,8 +257,9 @@ def test_inline_oversized_unknown_model_falls_back_without_recheck_classifiers(
     assert "/code" in seen[0].prompt
 
 
-def test_inline_sandbox_escalation_mounts_untruncated_commits(
-    tmp_path: Path, host_config_writer: Any
+@pytest.mark.parametrize("path", ["escalation", "sandbox", "recheck"])
+def test_every_sandbox_run_mounts_untruncated_commits(
+    tmp_path: Path, host_config_writer: Any, path: str
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -279,9 +281,8 @@ def test_inline_sandbox_escalation_mounts_untruncated_commits(
     base_sha = _git("rev-parse", "HEAD").stdout.strip()
 
     long_subject = "long-subject-" + ("x" * 240) + "-SECRET_TAIL"
-    (repo / "f.txt").write_text(
-        "z" * (DEFAULT_INLINE_MAX_BYTES + 1024) + "\n", encoding="utf-8"
-    )
+    size = DEFAULT_INLINE_MAX_BYTES + 1024 if path == "escalation" else 1
+    (repo / "f.txt").write_text("z" * size + "\n", encoding="utf-8")
     _git("add", "f.txt")
     _git("commit", "-q", "-m", long_subject)
     head_sha = _git("rev-parse", "HEAD").stdout.strip()
@@ -291,34 +292,37 @@ def test_inline_sandbox_escalation_mounts_untruncated_commits(
         runs_db=tmp_path / "runs.sqlite",
         extra_toml=(
             "[privacy_check]\n"
-            'mode = "inline"\n'
+            f'mode = "{"sandbox" if path == "sandbox" else "inline"}"\n'
             'classifier = "fast"\n'
             'recheck_classifier = "strong"\n'
         ),
     )
 
-    seen_commits_text: list[str] = []
-    seen_prompts: list[str] = []
+    seen: list[SeatRequest] = []
+    commit_lists: list[str] = []
 
     def _runner(req: SeatRequest) -> SeatResult:
-        seen_prompts.append(req.prompt)
-        commits_path = req.mounts.get(PurePosixPath("/commits.txt"))
-        assert commits_path is not None
-        seen_commits_text.append(commits_path.read_text(encoding="utf-8"))
-        return SeatResult(
-            reply='{"choice": "leak", "reason": "found secret in commit"}'
-        )
+        seen.append(req)
+        if commits_file := req.mounts.get(PurePosixPath("/commits.txt")):
+            commit_lists.append(commits_file.read_text(encoding="utf-8"))
+        return SeatResult(reply='{"choice": "leak", "reason": "secret in commit"}')
 
     res = privacy_check(
         GitTarget(repo=repo, base=base_sha, head=head_sha),
         host_config=host_toml,
         runner_override={"fake": _runner},
     )
+    if path == "recheck":
+        assert res.verdict_stage == "fast" and not commit_lists
+        res = privacy_recheck(
+            verdict_id=res.verdict_id,
+            host_config=host_toml,
+            runner_override={"fake": _runner},
+        )
     assert res.status == "ok" and res.choice == "leak"
-    assert res.verdict_stage == "recheck"
-    assert len(seen_commits_text) == 1
-    assert long_subject in seen_commits_text[0]
-    assert "/commits.txt" in seen_prompts[0]
+    assert res.verdict_stage == ("fast" if path == "sandbox" else "recheck")
+    assert len(commit_lists) == 1 and long_subject in commit_lists[0]
+    assert "/commits.txt" in seen[-1].prompt
 
 
 def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> None:
