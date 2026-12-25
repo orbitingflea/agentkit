@@ -261,11 +261,11 @@ print(json.dumps({
 """
 
 
-def test_agy_allowlist_session_reuses_home_across_turns_and_resumes(
+def _agy_home_tracker_setup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     write_exe: Callable[..., Path],
-) -> None:
+) -> tuple[LaunchConfig, HostWorkspace, AllowlistTools]:
     tmp_dir = tmp_path / "tmp"
     tmp_dir.mkdir()
     monkeypatch.setenv("TMPDIR", str(tmp_dir))
@@ -282,7 +282,15 @@ def test_agy_allowlist_session_reuses_home_across_turns_and_resumes(
         binary_path=script,
         extra_env={"HOME": str(fake_home)},
     )
-    ws = HostWorkspace(work, writable=False)
+    return cfg, HostWorkspace(work, writable=False), allow
+
+
+def test_agy_allowlist_session_reuses_home_across_turns_and_resumes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+) -> None:
+    cfg, ws, allow = _agy_home_tracker_setup(tmp_path, monkeypatch, write_exe)
 
     s1 = Session(cfg, ws, tools=allow, ledger_path=None)
     r1 = s1.turn("one").record
@@ -350,23 +358,7 @@ def test_agy_allowlist_concurrent_resume_falls_back_without_clobbering(
     monkeypatch: pytest.MonkeyPatch,
     write_exe: Callable[..., Path],
 ) -> None:
-    tmp_dir = tmp_path / "tmp"
-    tmp_dir.mkdir()
-    monkeypatch.setenv("TMPDIR", str(tmp_dir))
-    work = tmp_path / "work"
-    work.mkdir()
-    fake_home = tmp_path / "orig_home"
-    fake_home.mkdir()
-    script = write_exe(tmp_path / "agy", _FAKE_AGY_HOME_TRACKER)
-    allow = AllowlistTools(allow_readonly_builtins=True)
-    cfg = LaunchConfig(
-        runner="agy",
-        model="m",
-        effort="low",
-        binary_path=script,
-        extra_env={"HOME": str(fake_home)},
-    )
-    ws = HostWorkspace(work, writable=False)
+    cfg, ws, allow = _agy_home_tracker_setup(tmp_path, monkeypatch, write_exe)
 
     seed = Session(cfg, ws, tools=allow, ledger_path=None)
     t1_info = json.loads(seed.turn("seed").record.reply or "")

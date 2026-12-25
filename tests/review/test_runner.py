@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
+from fakes import write_exe as _write_exec
 from workspace_support import freeze_workspace
 
 from agentkit.agent import SecretScrubber, TokenUsage, read_call, save_call
@@ -42,13 +43,6 @@ def _write_fake_memrun(fake_bin: Path) -> Path:
         '[ -n "$stats" ] && printf \'{"peak_memory_mb":1,"oom_killed":false}\\n\' >"$stats"\n'
         'exec "$@"\n',
     )
-
-
-def _write_exec(path: Path, body: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-    path.chmod(0o755)
-    return path
 
 
 def test_prompt_size_cap_is_100kb_utf8() -> None:

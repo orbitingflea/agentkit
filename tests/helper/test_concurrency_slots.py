@@ -15,6 +15,7 @@ import pytest
 
 from agentkit.helper import Plugin, _agent, _cli, _config, _slots
 from agentkit.helper._root import Root
+from tests.helper._support import fake_open_session, helper_conf
 
 
 def _event(
@@ -45,22 +46,8 @@ def _empty_conf(
     max_concurrency: int | None = None,
     extra_plugins: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    plugins = {"p": {"entry": mod, "helper": "light"}}
-    if extra_plugins:
-        for pname, pmod in extra_plugins.items():
-            plugins[pname] = {"entry": pmod, "helper": "light"}
-    conf: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-            }
-        },
-        "plugin": plugins,
-    }
-    if max_concurrency is not None:
-        conf["max_concurrency"] = max_concurrency
-    return conf
+    plugins = {"p": mod, **(extra_plugins or {})}
+    return helper_conf(plugins, max_concurrency=max_concurrency)
 
 
 def _queue_one(
@@ -280,16 +267,7 @@ def test_slot_released_before_post_release_logging_and_log_lock_does_not_fail_tu
         Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()),
     )
 
-    def _open(*_args: Any, **_kw: Any) -> Any:
-        def _turn(_prompt: str) -> SimpleNamespace:
-            usage = SimpleNamespace(context_tokens=10, cache_read_tokens=0)
-            return SimpleNamespace(
-                record=SimpleNamespace(status="ok", reply="ok", usage=usage)
-            )
-
-        return SimpleNamespace(session_id="llm-rel", turn=_turn)
-
-    monkeypatch.setattr(_agent, "open_session", _open)
+    monkeypatch.setattr(_agent, "open_session", fake_open_session(session_id="llm-rel"))
 
     slot_free_at_log: list[bool] = []
     real_append = _slots.append_concurrency_log
@@ -335,19 +313,13 @@ def test_post_wait_clock_refresh_rotates_idle_talk(
     )
     conf = _empty_conf(mod, max_concurrency=1)
     seen_old_sids: list[str | None] = []
-
-    def _open(_h: Any, _mcp: Any, _cwd: Any, _tools: Any, old: Any, **_kw: Any) -> Any:
-        seen_old_sids.append(old)
-
-        def _turn(_prompt: str) -> SimpleNamespace:
-            usage = SimpleNamespace(context_tokens=10, cache_read_tokens=0)
-            return SimpleNamespace(
-                record=SimpleNamespace(status="ok", reply="ok", usage=usage)
-            )
-
-        return SimpleNamespace(session_id="fresh-sid", turn=_turn)
-
-    monkeypatch.setattr(_agent, "open_session", _open)
+    monkeypatch.setattr(
+        _agent,
+        "open_session",
+        fake_open_session(
+            session_id="fresh-sid", on_open=lambda _h, old: seen_old_sids.append(old)
+        ),
+    )
 
     # First batch establishes talk at clock=1_000_000.0.
     r = _queue_one(state_root, "s-idle")

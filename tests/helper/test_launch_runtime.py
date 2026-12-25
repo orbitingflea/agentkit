@@ -23,6 +23,12 @@ from agentkit.helper import (
     _stateless,
 )
 from agentkit.helper._root import Root
+from tests.helper._support import (
+    fake_run_once,
+    helper_conf,
+    make_result,
+    scripted_open_session,
+)
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -98,49 +104,18 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
         {"status": "ok", "sid": "sid-7", "ctx": 100},
     ]
 
-    def _fake_open(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        old: str | None,
-        *,
-        prior_context_tokens: int = 0,
-    ) -> Any:
-        opened.append((old, dict(h["launch"])))
-        s = SimpleNamespace(session_id=old)
-
-        def _turn(prompt: str) -> SimpleNamespace:
-            item = turn_script.pop(0)
-            if item.get("raise"):
-                raise RuntimeError("transport boom")
-            s.session_id = item["sid"]
-            usage = SimpleNamespace(context_tokens=item["ctx"], cache_read_tokens=0)
-            rec = SimpleNamespace(
-                status=item["status"],
-                error_kind=item.get("error_kind"),
-                reply="ok" if item["status"] == "ok" else None,
-                usage=usage,
-            )
-            return SimpleNamespace(record=rec)
-
-        s.turn = _turn
-        return s
-
-    monkeypatch.setattr(_agent, "open_session", _fake_open)
+    monkeypatch.setattr(
+        _agent,
+        "open_session",
+        scripted_open_session(
+            turn_script,
+            on_open=lambda h, old, _prior: opened.append((old, dict(h["launch"]))),
+        ),
+    )
 
     state_root = tmp_path / "state" / "agentkit-helper"
     root = state_root / "7366" / "review"
-    conf: dict[str, Any] = {
-        "helper": {
-            "review": {
-                "workspace": "empty",
-                "max_context": 50_000,
-                "launch": launches,
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "review"}},
-    }
+    conf = helper_conf({"p": mod}, helper="review", max_context=50_000, launch=launches)
 
     # Turn 1: fresh -> m-a, persisted without weight.
     _queue(root, "1.json", _ev("s1"))
@@ -255,27 +230,18 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
     )
     monkeypatch.setattr(_stateless, "sample_launch", lambda _dist: next(picks))
 
-    seen: list[tuple[dict[str, Any], str | None, str]] = []
+    seen: list[dict[str, Any]] = []
     fail_next_single = [False]
 
-    def _fake_run_once(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
+    def _sl_reply(
+        _h: Any, _m: Any, _c: Path, _t: Any, prompt: str, _s: str | None
     ) -> SimpleNamespace:
-        seen.append((dict(h["launch"]), system_prompt, prompt))
         if prompt == "boom" or fail_next_single[0]:
             fail_next_single[0] = False
             raise RuntimeError("transient")
-        return SimpleNamespace(
-            record=SimpleNamespace(status="ok", reply="ok", error_kind=None)
-        )
+        return make_result()
 
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_sl_reply, calls=seen))
 
     launch_list = [
         {"runner": "claude", "model": "m-claude", "weight": 1},
@@ -291,16 +257,9 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
     )
     state_root = tmp_path / "state" / "agentkit-helper"
     r_single = state_root / "7331" / "sl"
-    conf_single: dict[str, Any] = {
-        "helper": {
-            "sl": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": launch_list,
-            }
-        },
-        "plugin": {"p": {"entry": mod_single, "helper": "sl"}},
-    }
+    conf_single = helper_conf(
+        {"p": mod_single}, helper="sl", stateless=True, launch=launch_list
+    )
     _queue(r_single, "1.json", _ev("s-sl"))
     assert _cli.batch(r_single, conf_single) is True
     _queue(r_single, "2.json", _ev("s-sl"))
@@ -324,20 +283,13 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
         ),
     )
     r_batch = state_root / "7332" / "slb"
-    conf_batch: dict[str, Any] = {
-        "helper": {
-            "slb": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": launch_list,
-            }
-        },
-        "plugin": {"p": {"entry": mod_batch, "helper": "slb"}},
-    }
+    conf_batch = helper_conf(
+        {"p": mod_batch}, helper="slb", stateless=True, launch=launch_list
+    )
     _queue(r_batch, "1.json", _ev("s-slb"))
     assert _cli.batch(r_batch, conf_batch) is True
 
-    assert seen == [
+    assert [(c["launch"], c["system_prompt"], c["prompt"]) for c in seen] == [
         ({"runner": "agy", "model": "m-agy"}, None, "SYS\n\nASK"),
         ({"runner": "claude", "model": "m-claude"}, "SYS", "ASK"),
         ({"runner": "codex", "model": "m-codex"}, None, "SYS\n\nASK"),

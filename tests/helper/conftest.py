@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, _cli
+from tests.helper._support import helper_conf
 
 _UNSET: Any = object()
 
@@ -179,26 +180,7 @@ class FakeTree:
             **overrides,
         }
 
-    @staticmethod
-    def conf(
-        plugins: Mapping[str, str],
-        *,
-        workspace: str = "empty",
-        inbox_cmd: list[str] | None = None,
-        helper: str = "light",
-    ) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "helper": {
-                helper: {
-                    "workspace": workspace,
-                    "launch": {"model": "m"},
-                }
-            },
-            "plugin": {k: {"entry": v, "helper": helper} for k, v in plugins.items()},
-        }
-        if inbox_cmd is not None:
-            out["inbox_cmd"] = list(inbox_cmd)
-        return out
+    conf = staticmethod(helper_conf)
 
 
 class FakeAgent:

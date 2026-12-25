@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from agentkit.helper import _config, _slots
+from tests.helper._support import helper_conf
 
 
 def test_max_concurrency_validation(caplog: pytest.LogCaptureFixture) -> None:
@@ -356,16 +357,7 @@ def test_open_session_failure_and_setup_delay_excluded_from_telemetry(
         lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()
     )
     monkeypatch.setitem(sys.modules, "fake_setup_timing", mod)
-    conf = {
-        "max_concurrency": 1,
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-            }
-        },
-        "plugin": {"p": {"entry": "fake_setup_timing", "helper": "light"}},
-    }
+    conf = helper_conf({"p": "fake_setup_timing"}, max_concurrency=1)
 
     def _queue(sid: str) -> Path:
         root = state_root / sid.encode().hex() / "light"

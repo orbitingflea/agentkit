@@ -15,6 +15,7 @@ import pytest
 
 from agentkit.helper import Plugin, Post, _agent, _batch, _cli, _config, _deliver
 from agentkit.helper._root import Root
+from tests.helper._support import helper_conf
 
 
 def _make_script(path: Path, body: str) -> Path:
@@ -341,16 +342,7 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
             ),
         ),
     )
-    batch_conf: dict[str, Any] = {
-        **base_conf,
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    batch_conf = {**base_conf, **helper_conf({"p": mod})}
     monkeypatch.setattr(_agent, "open_session", _fake_open)
     b_root = tmp_path / "state" / "agentkit-helper" / "74" / "light"
     (b_root / "queue").mkdir(parents=True)

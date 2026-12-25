@@ -6,8 +6,6 @@ import fcntl
 import json
 import os
 import stat
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +14,12 @@ from fakes import append_jsonl as _append_jsonl
 from fakes import claude_tool_result as _claude_result
 from fakes import make_large_doc as _make_large_doc
 from fakes import pending_sentinel as _pending_sentinel
+from fakes import run_agentkit
 from fakes import sub_ev as _ev
 
 import agentkit.agent
 from agentkit.agent import _sub_nudge
 from agentkit.agent._cli import main
-
-SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_read_tool_requires_transcript_body_and_tracks_multi_file_progress(
@@ -383,26 +380,15 @@ def test_post_tool_cli_max_nudges_flag_and_never_blocks(tmp_path: Path) -> None:
         main(["restoration", "--max-nudges", "-1"])
     assert bad_exc.value.code == 2
 
-    env = {**os.environ, "PYTHONPATH": str(SRC)}
     start_ev = json.dumps(_ev("claude", "cli-nudge-1", tmp_path))
-    p1 = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "restoration",
-            "--default",
-            "interactive-cli=~/rules.md",
-            "--max-nudges",
-            "1",
-            "--home",
-            str(home),
-        ],
-        input=start_ev,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    p1 = run_agentkit(
+        home,
+        "restoration",
+        "--default",
+        "interactive-cli=~/rules.md",
+        "--max-nudges",
+        "1",
+        stdin=start_ev,
     )
     assert p1.returncode == 0, p1.stderr
 
@@ -416,32 +402,17 @@ def test_post_tool_cli_max_nudges_flag_and_never_blocks(tmp_path: Path) -> None:
             command="echo hi",
         )
     )
-    cmd = [
-        sys.executable,
-        "-m",
-        "agentkit",
-        "restoration",
-        "--max-nudges",
-        "1",
-        "--home",
-        str(home),
-    ]
-    p_grace = subprocess.run(
-        cmd, input=post_ev, env=env, capture_output=True, text=True, check=False
-    )
+    args = ("restoration", "--max-nudges", "1")
+    p_grace = run_agentkit(home, *args, stdin=post_ev)
     assert p_grace.returncode == 0 and p_grace.stdout == ""
     assert _pending_sentinel(home, "cli-nudge-1").is_file()
 
-    p2 = subprocess.run(
-        cmd, input=post_ev, env=env, capture_output=True, text=True, check=False
-    )
+    p2 = run_agentkit(home, *args, stdin=post_ev)
     assert p2.returncode == 0, p2.stderr
     reply = json.loads(p2.stdout)
     assert list(reply.keys()) == ["context"]
     assert "reminder 1/1" in reply["context"]
     assert not _pending_sentinel(home, "cli-nudge-1").exists()
 
-    p3 = subprocess.run(
-        cmd, input=post_ev, env=env, capture_output=True, text=True, check=False
-    )
+    p3 = run_agentkit(home, *args, stdin=post_ev)
     assert p3.returncode == 0 and p3.stdout == ""

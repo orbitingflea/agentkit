@@ -11,13 +11,13 @@ import tomllib
 import types
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from agentkit.helper import Plugin, _agent, _cli, _launch
 from agentkit.helper._root import Root
+from tests.helper._support import fake_open_session, helper_conf
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -115,39 +115,25 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
         Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()),
     )
     opened: list[tuple[str | None, dict[str, Any]]] = []
-
-    def _fake_open(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        old: str | None,
-        *,
-        prior_context_tokens: int = 0,
-    ) -> Any:
-        opened.append((old, dict(h["launch"])))
-        usage = SimpleNamespace(context_tokens=10, cache_read_tokens=0)
-        rec = SimpleNamespace(status="ok", reply="ok", usage=usage)
-        return SimpleNamespace(
-            session_id=old or "fresh-sid", turn=lambda _p: SimpleNamespace(record=rec)
-        )
-
-    monkeypatch.setattr(_agent, "open_session", _fake_open)
+    monkeypatch.setattr(
+        _agent,
+        "open_session",
+        fake_open_session(
+            session_id="fresh-sid",
+            on_open=lambda h, old: opened.append((old, dict(h["launch"]))),
+        ),
+    )
 
     state_root = tmp_path / "state" / "agentkit-helper"
     r_multi = state_root / "32" / "multi"
-    conf_multi: dict[str, Any] = {
-        "helper": {
-            "multi": {
-                "workspace": "empty",
-                "launch": [
-                    {"runner": "claude", "model": "m-1", "timeout_seconds": 1},
-                    {"runner": "agy", "model": "m-2", "timeout_seconds": 1},
-                ],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "multi"}},
-    }
+    conf_multi = helper_conf(
+        {"p": mod},
+        helper="multi",
+        launch=[
+            {"runner": "claude", "model": "m-1", "timeout_seconds": 1},
+            {"runner": "agy", "model": "m-2", "timeout_seconds": 1},
+        ],
+    )
     _queue(r_multi, "1.json", _ev("s-mul"))
     assert _cli.batch(r_multi, conf_multi) is True
     for mutated_launch in (
@@ -180,14 +166,6 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
 
     r_bad = state_root / "33" / "broken"
     _queue(r_bad, "1.json", _ev("s-bad"))
-    conf_bad: dict[str, Any] = {
-        "helper": {
-            "broken": {
-                "workspace": "empty",
-                "launch": [],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "broken"}},
-    }
+    conf_bad = helper_conf({"p": mod}, helper="broken", launch=[])
     assert _cli.batch(r_bad, conf_bad) is False
     assert Root(r_bad).load()["retry_at"] > 0

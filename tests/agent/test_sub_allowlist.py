@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from fakes import run_agentkit
 from fakes import sub_ev as _ev
 from fakes import t3_token as _make_t3_token
 
 import agentkit.agent
 from agentkit.agent._cli import main
-
-SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_allowlist_persisted_v1_compat_intersection_and_name_resolution(
@@ -194,25 +190,14 @@ def test_allowlist_cli_flags_and_validation(
         assert exc.value.code == 2
 
     ev = json.dumps(_ev("claude", "cli-allow-1", tmp_path))
-    env = {**os.environ, "PYTHONPATH": str(SRC)}
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "restoration",
-            "--allow",
-            f"alpha={doc_a}",
-            "--allow",
-            f"beta={doc_b}",
-            "--home",
-            str(home),
-        ],
-        input=ev,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    proc = run_agentkit(
+        home,
+        "restoration",
+        "--allow",
+        f"alpha={doc_a}",
+        "--allow",
+        f"beta={doc_b}",
+        stdin=ev,
     )
     assert proc.returncode == 0, proc.stderr
     reply = json.loads(proc.stdout)

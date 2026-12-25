@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import run_agentkit
 from fakes import t3_token as _make_t3_token
 
 import agentkit.agent
@@ -29,8 +29,6 @@ from agentkit.agent._sub_store import (
     prune_idle_subscriptions,
     sync_scope_state,
 )
-
-SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_scope_addressing_matches_hooks_rs_parity(tmp_path: Path) -> None:
@@ -304,23 +302,7 @@ def test_cli_subscribe_unsubscribe_subscriptions_and_event_stdin(
     )
     assert "invalid opaque target" in capsys.readouterr().err
 
-    env = {**os.environ, "PYTHONPATH": str(SRC)}
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "subscriptions",
-            "--of",
-            token,
-            "--home",
-            str(home),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = run_agentkit(home, "subscriptions", "--of", token)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == str(doc_b)
 
