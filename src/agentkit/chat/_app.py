@@ -13,7 +13,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from agentkit.chat._core import Core
 from agentkit.chat._external import ExternalBackend
@@ -40,6 +40,25 @@ __all__ = [
     "start_autotitle",
     "start_logging",
 ]
+
+
+class BridgeConfig(Protocol):
+    """The settings that every bridge command has."""
+
+    @property
+    def data_dir(self) -> str: ...
+    @property
+    def socket_path(self) -> str: ...
+    @property
+    def t3code(self) -> dict[str, Any]: ...
+
+
+class BridgeAdapter(Adapter, Protocol):
+    """An adapter with its own receive loop."""
+
+    def bind(self, router: Router) -> None: ...
+    def run(self) -> None: ...
+    def stop(self) -> None: ...
 
 
 class CliError(Exception):
@@ -82,7 +101,9 @@ def chat_command(
     return wrap
 
 
-def open_runtime(config: Any, prompt: str, *, supports_edit: bool = True) -> T3Runtime:
+def open_runtime(
+    config: BridgeConfig, prompt: str, *, supports_edit: bool = True
+) -> T3Runtime:
     """Make the `T3Runtime` of a bridge from its `t3code` and `socket_path` settings.
 
     Chat users drive this agent, so tool approval stays on unless configured off.
@@ -154,14 +175,15 @@ def open_t3_stack(
 
 
 def run_bridge(
-    config: Any,
-    adapter: Any,
+    config: BridgeConfig,
+    adapter: BridgeAdapter,
     runtime: T3Runtime,
     prompt: str,
     *,
     start: Callable[[contextlib.ExitStack, Core], None] = lambda _stack, _core: None,
     handle_signals: bool = False,
-    **options: Any,
+    externals: Sequence[ExternalBackend] = (),
+    resolve_open_project: Callable[[str | None], str] | None = None,
 ) -> None:
     """Run `adapter` on a T3 stack until it stops. `start` adds helpers to the stack.
 
@@ -179,8 +201,9 @@ def run_bridge(
                 runtime=runtime,
                 socket_path=config.socket_path,
                 system_prompt=prompt,
+                externals=externals,
+                resolve_open_project=resolve_open_project,
                 validate_bind_session=runtime.validate_session,
-                **options,
             )
         )
         adapter.bind(t3.router)

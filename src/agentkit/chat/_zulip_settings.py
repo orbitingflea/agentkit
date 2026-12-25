@@ -203,31 +203,25 @@ def validate_stream_policy_config(
     listen_public_streams: object = False,
     listen_private_streams: object = False,
     blocked_stream_ids: object = None,
-    prefix: str = "",
 ) -> tuple[tuple[StreamConfig, ...], bool, bool, frozenset[int]]:
     """Validate default stream switches, explicit `streams`, and `blocked_stream_ids`."""
-    p = f"{prefix}." if prefix else ""
     if not isinstance(listen_public_streams, bool):
-        raise TypeError(f"{p}listen_public_streams must be a bool")
+        raise TypeError("listen_public_streams must be a bool")
     if not isinstance(listen_private_streams, bool):
-        raise TypeError(f"{p}listen_private_streams must be a bool")
+        raise TypeError("listen_private_streams must be a bool")
     has_default = listen_public_streams or listen_private_streams
-    parsed_streams = parse_stream_configs(
-        streams, f"{p}streams", allow_empty=has_default
-    )
+    parsed_streams = parse_stream_configs(streams, "streams", allow_empty=has_default)
     blocked: frozenset[int] = (
         frozenset()
         if blocked_stream_ids is None
         else check_positive_ints(
-            blocked_stream_ids, f"{p}blocked_stream_ids", allow_empty=True
+            blocked_stream_ids, "blocked_stream_ids", allow_empty=True
         )
     )
     overlap = sorted({cfg.stream_id for cfg in parsed_streams} & blocked)
     if overlap:
         ids_str = ", ".join(map(str, overlap))
-        raise ValueError(
-            f"{p}streams and {p}blocked_stream_ids must not overlap: {ids_str}"
-        )
+        raise ValueError(f"streams and blocked_stream_ids must not overlap: {ids_str}")
     return parsed_streams, listen_public_streams, listen_private_streams, blocked
 
 
@@ -256,29 +250,25 @@ def validate_read_stream_policy_config(
     read_public_streams: object = False,
     read_private_streams: object = False,
     blocked_read_stream_ids: object = None,
-    prefix: str = "",
 ) -> tuple[frozenset[int], bool, bool, frozenset[int]]:
     """Validate read-only stream switches, explicit `read_streams`, and blocklist."""
-    p = f"{prefix}." if prefix else ""
     if not isinstance(read_public_streams, bool):
-        raise TypeError(f"{p}read_public_streams must be a bool")
+        raise TypeError("read_public_streams must be a bool")
     if not isinstance(read_private_streams, bool):
-        raise TypeError(f"{p}read_private_streams must be a bool")
-    parsed_read = check_positive_ints(
-        read_streams, f"{p}read_streams", allow_empty=True
-    )
+        raise TypeError("read_private_streams must be a bool")
+    parsed_read = check_positive_ints(read_streams, "read_streams", allow_empty=True)
     blocked: frozenset[int] = (
         frozenset()
         if blocked_read_stream_ids is None
         else check_positive_ints(
-            blocked_read_stream_ids, f"{p}blocked_read_stream_ids", allow_empty=True
+            blocked_read_stream_ids, "blocked_read_stream_ids", allow_empty=True
         )
     )
     overlap = sorted(parsed_read & blocked)
     if overlap:
         ids_str = ", ".join(map(str, overlap))
         raise ValueError(
-            f"{p}read_streams and {p}blocked_read_stream_ids must not overlap: {ids_str}"
+            f"read_streams and blocked_read_stream_ids must not overlap: {ids_str}"
         )
     return parsed_read, read_public_streams, read_private_streams, blocked
 
@@ -322,7 +312,6 @@ class ZulipSettings:
 
     credentials: ZulipCredentials
     streams: Mapping[int, StreamConfig]
-    stream_ids: frozenset[int]
     allowed_user_ids: frozenset[int] | None
     allow_guests: bool
     project: str
@@ -419,7 +408,6 @@ class ZulipSettings:
         return cls(
             credentials=credentials,
             streams=stream_map,
-            stream_ids=frozenset(stream_map),
             allowed_user_ids=checked_users,
             allow_guests=allow_guests,
             project=checked_project,

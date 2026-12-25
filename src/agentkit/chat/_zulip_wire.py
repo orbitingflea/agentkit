@@ -8,7 +8,6 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from agentkit._markdown import render
-from agentkit.chat._validate import require_str
 
 ZULIP_DEFAULT_MAX_CONTENT = 10_000
 ZULIP_DEFAULT_MAX_TOPIC = 60
@@ -68,9 +67,7 @@ __all__ = [
     "parse_speaker_header",
     "pick_topic_name",
     "plan_edit",
-    "require_text",
     "sanitize_display_name",
-    "split_message",
     "topic_fold",
     "topic_title",
 ]
@@ -89,12 +86,6 @@ def parse_message_ids(value: str) -> list[int]:
             raise ValueError(f"Invalid Zulip message id: {value!r}")
         ids.append(int(part))
     return ids
-
-
-def require_text(text: str) -> str:
-    if not require_str(text, "text", non_empty=False).strip():
-        raise ValueError("Zulip message text must not be blank")
-    return text
 
 
 def normalize_topic(
@@ -347,22 +338,6 @@ def neutralize_outbound_mentions(
     out.append(_neutralize_plain_segment(text[pos:]))
     kept = "".join(out)
     return kept if len(kept) <= limit else _neutralize_plain_segment(text)
-
-
-def split_message(text: str, *, limit: int = ZULIP_DEFAULT_MAX_CONTENT) -> list[str]:
-    """Split outbound text into non-blank chunks of at most `limit` characters."""
-    chunks: list[str] = []
-    current = ""
-    for line in text.splitlines(keepends=True):
-        if len(current) + len(line) > limit:
-            chunks.append(current)
-            current = ""
-            while len(line) > limit:
-                chunks.append(line[:limit])
-                line = line[limit:]
-        current += line
-    chunks.append(current)
-    return [chunk for chunk in chunks if chunk.strip()]
 
 
 @dataclass(frozen=True, slots=True)

@@ -285,9 +285,6 @@ class ThreadIngest:
                 item = worker.queue[0]
                 try:
                     await self._process(tid, worker, item)
-                except asyncio.CancelledError:
-                    _finish(item)
-                    raise
                 except Exception:
                     logger.exception(
                         "Failed to process Discord event for thread %s", tid
@@ -359,8 +356,6 @@ class ThreadIngest:
                 raise
             self._ingest_futs.pop(fut, None)
             return res
-        except asyncio.CancelledError:
-            raise
         except OSError:
             if backfill_msg_id is not None:
                 raise

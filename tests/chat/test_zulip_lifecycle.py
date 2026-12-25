@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
+from agentkit.chat._zulip_sync import catch_up_streams
 from agentkit.chat.zulip import StreamConfig, ZulipAdapter
 
 
@@ -354,3 +359,18 @@ def test_stop_before_run_ends_the_run() -> None:
         adapter.stop()
         adapter.run()
         assert srv.register_calls == []
+
+
+def test_stop_during_catch_up_leaves_the_later_messages() -> None:
+    stop = threading.Event()
+    handled: list[int] = []
+    state = Mock(**{"allowed_stream_ids.return_value": {10}})
+    state.highest_user_ext_id.return_value = 1
+    client = Mock(**{"get_messages.return_value": ([{"id": 3}, {"id": 2}], True)})
+
+    def handle(msg: Mapping[str, Any], *_: Any) -> None:
+        handled.append(msg["id"])
+        stop.set()
+
+    catch_up_streams(Mock(), Mock(), client, Mock(), state, stop, handle)
+    assert handled == [2]

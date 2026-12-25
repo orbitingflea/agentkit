@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -197,6 +198,14 @@ def test_refresh_target_tries_each_tab_that_may_show_the_meeting() -> None:
             assert client.evaluate("1") == "second"
             assert client.refresh_target() is False
 
+        first.on_evaluate = Mock(side_effect=ConnectionError)
+        first.targets = [tab(web_client, first), tab(web_client, second)]
+        with CdpClient(first.cdp_url) as client:
+            with pytest.raises(CdpError):
+                client.evaluate("1")
+            assert client.evaluate("1") == "second"
+
+        first.on_evaluate = lambda _e: "first"
         first.targets = [tab(launcher, first)]
         with CdpClient(first.cdp_url) as client:
             assert client.evaluate("1") == "first"

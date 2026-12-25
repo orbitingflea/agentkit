@@ -101,7 +101,10 @@ class FakeAttendee:
                 url = urllib.parse.urlsplit(self.path)
                 assert url.path.endswith("/participants")
                 if stub.names_fail:
-                    self._json(502, {})
+                    self.send_response(502)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"5\r\ncut")
                     return
                 query = urllib.parse.parse_qs(url.query)
                 start = int(query.get("cursor", ["0"])[0])

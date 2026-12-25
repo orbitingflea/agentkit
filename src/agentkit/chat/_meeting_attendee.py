@@ -109,15 +109,16 @@ class AttendeeClient:
             method=method,
         )
         try:
-            with NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
-                raw = resp.read(_MAX_RESPONSE_BYTES + 1)
-        except urllib.error.HTTPError as exc:
-            detail = exc.read(1024).decode("utf-8", errors="replace")
-            exc.close()
-            raise AttendeeError(
-                f"Attendee {method} {path} failed: HTTP {exc.code}: {detail}",
-                status=exc.code,
-            ) from exc
+            try:
+                with NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
+                    raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    detail = exc.read(1024).decode("utf-8", errors="replace")
+                raise AttendeeError(
+                    f"Attendee {method} {path} failed: HTTP {exc.code}: {detail}",
+                    status=exc.code,
+                ) from exc
         except (OSError, http.client.HTTPException) as exc:
             raise AttendeeError(f"Attendee {method} {path} failed: {exc}") from exc
         if len(raw) > _MAX_RESPONSE_BYTES:
