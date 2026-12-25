@@ -49,9 +49,7 @@ def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
             path=Path(item_rel_path(item_id)),
             revision=_dummy_rev(raw),
         )
-        return bool(item.sources) and all(
-            parse_source_ref(src).is_legacy for src in item.sources
-        )
+        return all(parse_source_ref(src).is_legacy for src in item.sources)
     except (UnicodeDecodeError, ValidationError):
         return False
 
@@ -131,10 +129,6 @@ def select_blocking_lint_issues(
 def _extract_valid_before_redirects(
     before_raw: bytes, pool: Pool
 ) -> tuple[RedirectEntry, ...]:
-    try:
-        return parse_redirects_text(before_raw.decode("utf-8"), pool=pool)
-    except (UnicodeDecodeError, ValidationError):
-        pass
     valid: list[RedirectEntry] = []
     seen_old: set[str] = set()
     for line in before_raw.decode("utf-8", errors="replace").splitlines():
@@ -280,6 +274,8 @@ def evaluate_conflict_gate(
     for pair in dict.fromkeys(canonical_conflict_pair(x, y) for x, y in resolved_pairs):
         if pair in checked:
             continue
+        if pool_for_item_id(pair[0]) is not pool:
+            raise GateError(f"H7 resolved pair {pair} is not in the {pool.value} pool")
         card, partner = side(pair[0]), side(pair[1])
         for s in (card, partner):
             if s.before is None:

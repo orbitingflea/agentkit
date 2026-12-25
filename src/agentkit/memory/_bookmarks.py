@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import time
 from collections.abc import Mapping, Sequence
@@ -27,6 +26,7 @@ from agentkit.memory._locks import (
     ensure_real_state_dir,
     ensure_safe_dir,
     file_lock,
+    finite_nonneg_float,
     nonneg_int,
     read_regular_bytes,
 )
@@ -35,7 +35,6 @@ from agentkit.memory._yaml import utc_now_rfc3339
 
 BOOKMARKS_DIRNAME = "bookmarks"
 REVIEW_NEEDED_FILENAME = "review_needed.jsonl"
-_BOOKMARK_VERSION = 3
 _MAX_EXTRACTED_SUMMARIES = 100
 
 
@@ -132,7 +131,6 @@ class TranscriptBookmark:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "v": _BOOKMARK_VERSION,
             "target": self.target.to_dict(),
             "cursor": self.cursor.to_dict(),
             "synced": (
@@ -164,13 +162,6 @@ def bookmarks_dir(state_dir: Path) -> Path:
 def bookmark_path(state_dir: Path, key: str) -> Path:
     """Return `<state_dir>/bookmarks/<key>.json`."""
     return bookmarks_dir(state_dir) / f"{validate_key(key)}.json"
-
-
-def _finite_pos_float(raw: object) -> float | None:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return None
-    val = float(raw)
-    return val if math.isfinite(val) and val > 0.0 else None
 
 
 def _opt_str(raw: object) -> str | None:
@@ -215,10 +206,10 @@ def _parse_bookmark(raw: Mapping[str, Any]) -> TranscriptBookmark | None:
         host_config=_opt_str(raw.get("host_config")),
         session=_opt_str(raw.get("session")),
         extracted_summaries=summaries[-_MAX_EXTRACTED_SUMMARIES:],
-        stop_at=_finite_pos_float(raw.get("stop_at")),
+        stop_at=finite_nonneg_float(raw.get("stop_at")) or None,
         force_extract=raw.get("force_extract") is True,
         reason=reason if isinstance(reason, str) else "",
-        updated_at=_finite_pos_float(raw.get("updated_at")) or 0.0,
+        updated_at=finite_nonneg_float(raw.get("updated_at")),
     )
 
 
@@ -402,8 +393,6 @@ def iter_bookmarks(state_dir: Path) -> list[tuple[str, Path, TranscriptBookmark]
             if not is_valid_key(key):
                 continue
             path = Path(entry.path)
-            if path.is_symlink():
-                raise AgentKitMemoryError(f"bookmark file cannot be a symlink: {path}")
             bm = load_bookmark(path)
             if bm is not None:
                 out.append((key, path, bm))

@@ -35,9 +35,8 @@ from agentkit.memory._compactor_context import (
 )
 from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._git_commit import _resolve_pool_repo
-from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._source import mint_repo_source
-from agentkit.memory._store import init_v3_pool
+from agentkit.memory._store import init_v3_pool, verify_v3_store
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
@@ -85,13 +84,6 @@ def _make_local_config(
         write_lint=WriteLintConfig(enabled=False),
         compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0.0),
         custom_runners=MappingProxyType({}),
-    )
-
-
-def test_i02_pruning_guide_qualifies_git_backed_recovery() -> None:
-    assert (
-        "In git-backed pools, committed deletions remain recoverable"
-        in COMPACTOR_OPERATING_GUIDE
     )
 
 
@@ -157,7 +149,7 @@ def test_i04_and_i08_notes_strip_nul_and_stay_out_of_synced_commits() -> None:
     assert "\x00" not in local_msg
 
 
-def test_i16_init_v3_pool_tolerates_git_init_failure(
+def test_i16_a_git_init_failure_is_shown_and_leaves_a_usable_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import agentkit.memory._store as store_mod
@@ -167,7 +159,9 @@ def test_i16_init_v3_pool_tolerates_git_init_failure(
 
     monkeypatch.setattr(store_mod, "ensure_local_pool_git_repo", _boom)
     local = tmp_path / "local"
-    init_v3_pool(local, Pool.LOCAL)
+    with pytest.raises(AgentKitMemoryError, match="git unavailable"):
+        init_v3_pool(local, Pool.LOCAL)
+    verify_v3_store(local, Pool.LOCAL)
     assert (local / "v3" / "channels" / "global.md").is_file()
 
 
@@ -208,19 +202,6 @@ def test_403_symlinked_git_rejected_by_init_and_commit_snapshot(tmp_path: Path) 
     assert not res_s.committed
     assert any("symlink" in w for w in res_s.warnings)
     assert _git(victim, "rev-parse", "HEAD") == initial_sha
-
-
-def test_403_init_v3_pool_propagates_validation_error_from_ensure_local_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import agentkit.memory._store as store_mod
-
-    def _val_err(_root: Path) -> bool:
-        raise ValidationError("local pool .git cannot be a symlink")
-
-    monkeypatch.setattr(store_mod, "ensure_local_pool_git_repo", _val_err)
-    with pytest.raises(ValidationError, match="symlink"):
-        init_v3_pool(tmp_path / "local-val", Pool.LOCAL)
 
 
 def test_407_record_compactor_notes_scrubs_declared_secrets_and_credentials() -> None:

@@ -13,13 +13,11 @@ from support.chat import chat
 from support.cli import run_cli, run_t3_cli
 
 from agentkit.chat import Core, MockRuntime, OutboundLeakError
-from agentkit.chat._cli import build_parser
 from agentkit.chat._external import ExternalBackend
 from agentkit.chat._leak_guard import check_outbound_text
 from agentkit.chat._listing import ListStatus
-from agentkit.chat._prompts import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat._types import Channel, Thread, ThreadPage
-from agentkit.chat.t3code import T3Bridge, t3_reply_hint, t3_system_prompt
+from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
 
 
@@ -336,6 +334,7 @@ def test_blocks_private_keys_in_every_layout(key: str, layout: str) -> None:
         f'"-----BEGIN PRIVATE KEY-----" was added in {_HEX32}.',
         "-----BEGIN PRIVATE KEY----- is the first line of every key file on disk.",
         '"-----BEGIN PRIVATE KEY-----" in src/agentkit/chat/LeakGuard/PrivateKeyDetector.py',
+        r"-----BEGIN PRIVATE KEY----- is in C:\Users\Alice\Documents\MyProject\Tests\Guard.py",
         "'-----BEGIN PRIVATE KEY-----', 'OutboundLeakErrorHandler', 'PrivateKeyDetectorRule'",
         (
             "-----BEGIN PRIVATE KEY----- https://github.example/Tool/Repo/blob/"
@@ -485,32 +484,3 @@ def test_cli_blocks_leaks_and_allows_heredoc_backticks(tmp_path: Path) -> None:
             assert bad_t3.returncode == 1
             assert "Outbound text blocked" in bad_t3.stderr
             assert secret not in bad_t3.stderr
-
-
-def test_prompts_and_cli_help_default_to_heredoc_and_warn_double_quotes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    sock = tmp_path / "bridge.sock"
-    for prompt in (
-        DEFAULT_SYSTEM_PROMPT,
-        t3_system_prompt(sock),
-        t3_system_prompt(sock, supports_reply=True, supports_files=True),
-        t3_system_prompt(
-            sock, supports_reply=True, supports_files=True, supports_open_thread=True
-        ),
-        t3_reply_hint(sock),
-    ):
-        for needle in ("- <<'MSG'", "double-quoted", "backticks", "$()"):
-            assert needle in prompt
-
-    for prog in ("agentkit chat", "agentkit chat t3"):
-        parser = build_parser(prog)
-        helps = [parser.format_help()]
-        for cmd in ("post", "edit", "open-thread"):
-            with pytest.raises(SystemExit):
-                parser.parse_args([cmd, "--help"])
-            helps.append(capsys.readouterr().out)
-        for text in helps:
-            flat = " ".join(text.replace("-\n", "-").split())
-            for needle in ("- <<'MSG'", "double-quoted", "backticks", "$()"):
-                assert needle in flat

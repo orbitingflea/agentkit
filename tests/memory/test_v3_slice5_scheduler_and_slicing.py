@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import MappingProxyType
 
+import pytest
+
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -42,6 +44,8 @@ from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _make_ids(prefix: str, count: int) -> tuple[str, ...]:
     alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -69,24 +73,6 @@ def _routing(
         conflicts=(),
         redirects=(),
     )
-
-
-def test_r6_min_gap_and_quota_breaker_skip() -> None:
-    now = 1_700_000_000.0
-    policy = CompactorConfig(
-        enabled=True,
-        profile=SeatProfile(name="compactor", runner="claude", model="m"),
-        min_gap_minutes=10.0,
-        patrol_interval_hours=4.0,
-    )
-    ch = Channel(
-        "global", Pool.SYNCED, "Global rules", "always", "2026-01-01", _make_ids("s", 2)
-    )
-    rt = _routing(channels={"global": ch})
-    st = CompactorState(last_run_at=now - 300.0, last_patrol_at=now - 20_000.0)
-
-    assert next_unit(rt, st, policy, now, enforce_min_gap=True) is None
-    assert next_unit(rt, st, policy, now, enforce_min_gap=False) is not None
 
 
 def test_r6_reserved_patrol_beats_aged_buffer_and_oversized_channel() -> None:
@@ -145,11 +131,11 @@ def test_r6_failing_patrol_channel_backs_off_without_starving_peers() -> None:
     rt = _routing(channels={"alpha": ch_a, "beta": ch_b})
     st = CompactorState(last_patrol_at=now - 5 * 3600.0)
 
-    u1 = next_unit(rt, st, policy, now)
+    u1 = next_unit(rt, st, policy, now, buffer_created_at={})
     assert u1 is not None and u1.channel == "alpha"
     record_channel_failure(st, "alpha", now=now)
 
-    u2 = next_unit(rt, st, policy, now + 10.0)
+    u2 = next_unit(rt, st, policy, now + 10.0, buffer_created_at={})
     assert u2 is not None and u2.kind == "patrol" and u2.channel == "beta"
 
 
@@ -268,7 +254,9 @@ def test_compactor_state_persistence_roundtrip(tmp_path: Path) -> None:
     assert loaded.buffer_items["s-03k9ma10002"].failures == 1
 
 
-def test_r6_full_input_context_pagination_bounds_every_section() -> None:
+def test_r6_full_input_context_pagination_bounds_every_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     max_tok = 900
     guide_tok = 150
     labels = [
@@ -296,6 +284,7 @@ def test_r6_full_input_context_pagination_bounds_every_section() -> None:
     pages: list[CompactorSlice] = []
     waiting, shown = items, frozenset[str]()
     while not pages or not pages[-1].is_final_page:
+        monkeypatch.setattr(_SLICE_LIMIT, max_tok)
         page = next_slice(
             wake_header="Wake: patrol on `ops`",
             guide_tokens=guide_tok,
@@ -303,7 +292,6 @@ def test_r6_full_input_context_pagination_bounds_every_section() -> None:
             cards=waiting,
             shown=shown,
             page_number=len(pages) + 1,
-            max_input_tokens=max_tok,
         )
         assert page.item_ids or page.shown_lines
         pages.append(page)
@@ -318,6 +306,7 @@ def test_r6_full_input_context_pagination_bounds_every_section() -> None:
 
 def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -391,6 +380,7 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
             assert not res.is_error, res.text
         return OrganizerResult(reply="Processed buffer flush slice.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 4300)
     out = run_compactor(
         synced,
         None,
@@ -400,7 +390,6 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         mode="flush",
         runner_override={"fake": runner},
         enforce_min_gap=False,
-        max_input_tokens=4300,
     )
     assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
     assert len(flush_prompts) >= 2
@@ -437,6 +426,7 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
             assert not res.is_error, res.text
         return OrganizerResult(reply="Processed aux-only slice.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3450)
     out2 = run_compactor(
         synced,
         None,
@@ -446,7 +436,6 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         mode="flush",
         runner_override={"fake": runner_aux_only},
         enforce_min_gap=False,
-        max_input_tokens=3450,
     )
     assert out2.status == "applied", f"{out2.error_kind}: {out2.error_message}"
     assert "- global (" in aux_only_prompts[0]

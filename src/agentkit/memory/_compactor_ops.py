@@ -287,9 +287,3 @@ def compile_compactor_operations(
             raise ValidationError("each operation must be a JSON object")
         _apply_op(st, raw_op)
     return st.finalize(mark_checked_channel)
-
-
-__all__ = [
-    "DELETE_ITEM_REASONS",
-    "compile_compactor_operations",
-]

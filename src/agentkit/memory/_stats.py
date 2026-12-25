@@ -17,7 +17,8 @@ from agentkit.memory import (
     ValidationError,
 )
 from agentkit.memory._bookmarks import REVIEW_NEEDED_FILENAME
-from agentkit.memory._ids import item_id_created_epoch, pool_for_item_id
+from agentkit.memory._compactor_context import item_created_epoch
+from agentkit.memory._ids import pool_for_item_id
 from agentkit.memory._routing import (
     is_channel_oversized,
     is_channel_undersized,
@@ -27,7 +28,6 @@ from agentkit.memory._session_state import _TELEMETRY_FILENAME
 from agentkit.memory._stats_signals import (
     COMPACTOR_LOG_FILENAME,
     _is_undelivered_read,
-    _iter_jsonl,
     _iter_jsonl_since,
     _selector_deliveries,
 )
@@ -40,23 +40,18 @@ def _percentile(values: Sequence[float], pct: float) -> float | None:
     if not values:
         return None
     ordered = sorted(values)
-    if len(ordered) == 1:
-        return round(float(ordered[0]), 2)
     rank = (pct / 100.0) * (len(ordered) - 1)
     lo, hi = math.floor(rank), math.ceil(rank)
-    if lo == hi:
-        return round(float(ordered[lo]), 2)
     return round(float(ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)), 2)
 
 
 def _summarize_ints(values: Sequence[int]) -> dict[str, Any]:
     if not values:
         return {"count": 0, "p50": None, "p90": None, "max": None}
-    floats = [float(v) for v in values]
     return {
         "count": len(values),
-        "p50": _percentile(floats, 50.0),
-        "p90": _percentile(floats, 90.0),
+        "p50": _percentile(values, 50.0),
+        "p90": _percentile(values, 90.0),
         "max": max(values),
     }
 
@@ -101,7 +96,6 @@ def _scan_store_stats(
     list[int],
     list[float],
     tuple[int | None, str | None, str | None],
-    int,
     dict[str, Any],
 ]:
     body_all: list[int] = []
@@ -110,7 +104,6 @@ def _scan_store_stats(
     oldest_days: int | None = None
     oldest_slug: str | None = None
     oldest_date: str | None = None
-    open_conflicts = 0
     pools_summary: dict[str, Any] = {}
     today = datetime.datetime.fromtimestamp(cur_now, tz=datetime.UTC).date()
 
@@ -122,7 +115,7 @@ def _scan_store_stats(
         require_configured=False,
     ) as routing:
         if routing is None:
-            return body_all, body_win, buf_ages, (None, None, None), 0, {}
+            return body_all, body_win, buf_ages, (None, None, None), {}
         for pool, pr in routing.pools.items():
             pool_items = load_pool_items(pr.root, pool)
             by_id = {it.id: it for it in pool_items}
@@ -133,20 +126,12 @@ def _scan_store_stats(
                 if rec_ts is not None and rec_ts >= cutoff:
                     body_win.append(blen)
             for bid in pr.buffer_ids:
-                it = by_id.get(bid)
-                created = parse_iso_epoch(it.recorded_at) if it is not None else None
-                if created is None:
-                    created = item_id_created_epoch(bid)
+                created = item_created_epoch(bid, by_id.get(bid))
                 buf_ages.append(max(0.0, (cur_now - created) / 3600.0))
 
-            open_conflicts += len(pr.conflicts)
             for slug, ch in pr.channels.items():
-                try:
-                    age_days = max(
-                        0, (today - datetime.date.fromisoformat(ch.checked)).days
-                    )
-                except ValueError:
-                    continue
+                checked = datetime.date.fromisoformat(ch.checked)
+                age_days = max(0, (today - checked).days)
                 if oldest_days is None or age_days > oldest_days:
                     oldest_days = age_days
                     oldest_slug = f"{pool.value}/{slug}"
@@ -172,7 +157,6 @@ def _scan_store_stats(
         body_win,
         buf_ages,
         (oldest_days, oldest_slug, oldest_date),
-        open_conflicts,
         pools_summary,
     )
 
@@ -246,17 +230,15 @@ def compute_stats(
         retired += int(row.get("deleted_count") or 0)
         unv_logged += int(row.get("unverified_conflicts") or 0)
 
-    body_all, body_win, buf_ages, oldest, open_conflicts, pools_summary = (
-        _scan_store_stats(
-            synced,
-            local,
-            state_dir=state_dir,
-            pools=pools,
-            cutoff=cutoff,
-            cur_now=cur_now,
-            drawer_soft_min=drawer_soft_min,
-            drawer_soft_max=drawer_soft_max,
-        )
+    body_all, body_win, buf_ages, oldest, pools_summary = _scan_store_stats(
+        synced,
+        local,
+        state_dir=state_dir,
+        pools=pools,
+        cutoff=cutoff,
+        cur_now=cur_now,
+        drawer_soft_min=drawer_soft_min,
+        drawer_soft_max=drawer_soft_max,
     )
     wl_by_rule = {
         r: {
@@ -298,10 +280,10 @@ def compute_stats(
             "buffer_count": len(buf_ages),
             "buffer_p95_age_hours": _percentile(buf_ages, 95.0),
             "retired_count": retired,
-            "open_conflicts": open_conflicts,
+            "open_conflicts": sum(p["open_conflicts"] for p in pools_summary.values()),
             "unverified_conflicts_logged": unv_logged,
             "review_needed_count": sum(
-                1 for _ in _iter_jsonl(state_dir / REVIEW_NEEDED_FILENAME)
+                1 for _ in _iter_jsonl_since(state_dir / REVIEW_NEEDED_FILENAME, cutoff)
             ),
         },
         "pools": pools_summary,
@@ -369,9 +351,3 @@ def format_stats_text(stats: Mapping[str, Any]) -> str:
             f"buffer={pinfo['buffer']} conflicts={pinfo['open_conflicts']}"
         )
     return "\n".join(lines)
-
-
-__all__ = [
-    "compute_stats",
-    "format_stats_text",
-]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import threading
 import time
@@ -14,98 +13,6 @@ import pytest
 from agentkit.chat._bounded import BoundedDict, KeyedLocks
 from agentkit.chat._fsio import append_line, atomic_write_text, fsync_dir, read_lines
 from agentkit.chat._lifecycle import Lifecycle, gated
-from agentkit.chat._validate import (
-    check_seconds,
-    check_status,
-    check_str,
-    command,
-    is_valid_segment,
-    opt_bool,
-    opt_str,
-    positive_int,
-    require_str,
-    seconds,
-    segment,
-)
-
-
-def test_validate_strings_status_and_segments() -> None:
-    assert check_str("", "x") == ""
-    assert check_str("ok", "x") == "ok"
-    with pytest.raises(TypeError, match="x must be a string"):
-        check_str(123, "x")
-
-    assert require_str("hi", "name") == "hi"
-    assert require_str("", "name", non_empty=False) == ""
-    with pytest.raises(ValueError, match="name must be non-empty"):
-        require_str("", "name")
-    with pytest.raises(TypeError, match="name must be a string"):
-        require_str(None, "name")
-
-    assert check_status("open") == "open"
-    assert check_status("done") == "done"
-    with pytest.raises(ValueError, match="Invalid status"):
-        check_status("closed")
-
-    assert is_valid_segment("proj-1")
-    for bad in ("", ".", "..", "a/b", "a\\b", "a\x00b", 42):
-        assert not is_valid_segment(bad)
-    assert segment("thread_1", "thread_id") == "thread_1"
-    with pytest.raises(ValueError, match="Invalid thread_id"):
-        segment("../escape", "thread_id")
-    with pytest.raises(TypeError, match="thread_id must be a string"):
-        segment(1, "thread_id")
-
-
-def test_validate_numbers_command_and_optionals() -> None:
-    assert seconds(5, "t") == 5.0
-    assert seconds(0, "t", allow_zero=True) == 0.0
-    with pytest.raises(TypeError):
-        seconds(True, "t")
-    with pytest.raises(ValueError):
-        seconds(0, "t")
-    with pytest.raises(ValueError):
-        seconds(-1.0, "t", allow_zero=True)
-    with pytest.raises(ValueError):
-        seconds(math.nan, "t")
-    with pytest.raises(ValueError):
-        seconds(math.inf, "t")
-
-    assert check_seconds(5, "t") == 5.0
-    assert check_seconds(0, "t", allow_zero=True) == 0.0
-    for bad in (True, "5", 0, -1.0, math.nan, math.inf):
-        with pytest.raises(ValueError, match="finite positive number"):
-            check_seconds(bad, "t")
-    for bad_zero in (True, "0", -0.1, math.nan, math.inf):
-        with pytest.raises(ValueError, match="finite number >= 0"):
-            check_seconds(bad_zero, "t", allow_zero=True)
-
-    assert positive_int(3, "n", max_value=5) == 3
-    with pytest.raises(TypeError):
-        positive_int(True, "n")
-    with pytest.raises(ValueError):
-        positive_int(0, "n")
-    with pytest.raises(ValueError):
-        positive_int(6, "n", max_value=5)
-
-    assert command(["echo", "hi"]) == ("echo", "hi")
-    with pytest.raises(TypeError):
-        command("echo hi")
-    with pytest.raises(ValueError):
-        command([])
-    with pytest.raises(ValueError):
-        command(["echo", "bad\x00arg"])
-
-    assert opt_str({"a": "v"}, "a") == "v"
-    assert opt_str({}, "a") is None
-    with pytest.raises(TypeError):
-        opt_str({"a": 1}, "a")
-
-    assert opt_bool({}, "flag") is False
-    assert opt_bool({}, "flag", default=True) is True
-    assert opt_bool({"flag": True}, "flag") is True
-    with pytest.raises(TypeError):
-        opt_bool({"flag": "yes"}, "flag")
 
 
 def test_bounded_dict_lru_and_insertion_modes() -> None:

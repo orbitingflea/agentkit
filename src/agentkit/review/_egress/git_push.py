@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,10 +36,10 @@ from agentkit.review._egress.git_push_checks import (
 )
 from agentkit.review._egress.git_push_commits import (
     PushRefUpdate,
-    list_other_github_slugs,
     prepare_ref_update,
+    read_published_commits,
 )
-from agentkit.review._workflow.privacy import execute_privacy_check
+from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 
 _ZERO_SHA_RE = re.compile(r"^0+$")
 _MAX_HOOK_PAYLOAD_BYTES = 16 * 1024 * 1024
@@ -129,7 +128,7 @@ def _read_bounded(conn: socket.socket, limit: int) -> bytes:
 def _serve_hook_socket(
     sock: socket.socket,
     stop: threading.Event,
-    on_invocation: Callable[[str, str, bytes], bool],
+    on_invocation: Callable[[str, bytes], bool],
     err_out: TextIO,
 ) -> None:
     while not stop.is_set():
@@ -146,16 +145,10 @@ def _serve_hook_socket(
                 header, sep, body = raw.partition(b"\n")
                 if sep:
                     hdr_str = header.decode("utf-8", "surrogateescape")
-                    remote_name, tab, remote_url = hdr_str.partition("\t")
+                    _, tab, remote_url = hdr_str.partition("\t")
                     if tab:
-                        allow = on_invocation(remote_name, remote_url, body)
-            except (
-                AgentKitReviewError,
-                OSError,
-                RuntimeError,
-                ValueError,
-                sqlite3.Error,
-            ) as exc:
+                        allow = on_invocation(remote_url, body)
+            except CHECK_ERRORS as exc:
                 print(f"error: git push blocked: {exc}", file=err_out)
             with contextlib.suppress(OSError):
                 conn.sendall(b"OK" if allow else b"BLOCK")
@@ -172,7 +165,6 @@ def _check_invocation(
     cwd: Path | None,
     runner_override: Mapping[str, RunnerFn] | None,
     err_out: TextIO,
-    repo_cache: list[Path | None],
 ) -> bool:
     """Validate one pre-push hook call against host privacy policy."""
     updates: list[PushRefUpdate] = []
@@ -199,13 +191,7 @@ def _check_invocation(
         if not _ZERO_SHA_RE.fullmatch(u.local_sha) and u.local_sha != u.remote_sha
     ]
     if is_gated and active_updates:
-        if repo_cache[0] is None:
-            repo_cache[0] = _locate_repo(real_git, parsed.global_opts, cwd)
-        repo_path = repo_cache[0]
-        other_github_slugs = list_other_github_slugs(
-            real_git, parsed.global_opts, cwd, remote_url=remote_url
-        )
-        negotiate_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+        repo_path = _locate_repo(real_git, parsed.global_opts, cwd)
         active_checks = [
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
@@ -215,20 +201,21 @@ def _check_invocation(
             prefix="agentkit-review-push-gate-", dir=host.limits.staging_dir
         ) as td:
             scratch_root = Path(td)
-            os.chmod(scratch_root, 0o700)
+            published = read_published_commits(
+                repo_path,
+                remote_url=remote_url,
+                real_git=real_git,
+                global_opts=parsed.global_opts,
+                cwd=cwd,
+                scratch_root=scratch_root,
+            )
             for idx, upd in enumerate(active_updates):
                 try:
                     privacy_target, branch = prepare_ref_update(
                         repo_path,
                         upd,
-                        remote_url=remote_url,
-                        other_github_slugs=other_github_slugs,
-                        real_git=real_git,
-                        global_opts=parsed.global_opts,
-                        cwd=cwd,
-                        scratch_root=scratch_root,
-                        ref_index=idx,
-                        negotiate_cache=negotiate_cache,
+                        published,
+                        ref_dir=scratch_root / f"ref-{idx}",
                         check_branch=bool(active_checks),
                     )
                     if branch is not None:
@@ -242,13 +229,7 @@ def _check_invocation(
                         runner_override=runner_override,
                         repo_slug=repo_slug,
                     )
-                except (
-                    AgentKitReviewError,
-                    OSError,
-                    RuntimeError,
-                    ValueError,
-                    sqlite3.Error,
-                ) as exc:
+                except CHECK_ERRORS as exc:
                     print(
                         f"error: git push blocked for {upd.remote_ref} "
                         f"(checker failed): {type(exc).__name__}: {exc}",
@@ -339,7 +320,6 @@ def run_git_push_gate(
     with contextlib.ExitStack() as stack:
         td = stack.enter_context(tempfile.TemporaryDirectory(prefix="ar-pg-"))
         root = Path(td)
-        os.chmod(root, 0o700)
         hooks_dir = root / "hooks"
         hooks_dir.mkdir(mode=0o700)
         helper_path = root / "helper.py"
@@ -350,7 +330,6 @@ def run_git_push_gate(
             sock_dir = stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="ar-pgs-", dir="/tmp")
             )
-            os.chmod(sock_dir, 0o700)
             sock_path = Path(sock_dir) / "g.sock"
 
         chain_arg = f" {shlex.quote(str(orig_hook))}" if orig_hook is not None else ""
@@ -393,11 +372,8 @@ def run_git_push_gate(
 
         hook_calls = 0
         blocked_by_gate = False
-        repo_cache: list[Path | None] = [None]
 
-        def _on_invocation(
-            _remote_name: str, remote_url: str, stdin_bytes: bytes
-        ) -> bool:
+        def _on_invocation(remote_url: str, stdin_bytes: bytes) -> bool:
             nonlocal hook_calls, blocked_by_gate
             hook_calls += 1
             allow = _check_invocation(
@@ -410,7 +386,6 @@ def run_git_push_gate(
                 cwd=cwd,
                 runner_override=runner_override,
                 err_out=err_out,
-                repo_cache=repo_cache,
             )
             if not allow:
                 blocked_by_gate = True
@@ -443,8 +418,6 @@ def run_git_push_gate(
             return 1
         finally:
             stop.set()
-            with contextlib.suppress(OSError):
-                srv.close()
             listener.join(timeout=5.0)
 
     if blocked_by_gate:
@@ -465,12 +438,3 @@ def run_git_push_gate(
         )
         return 1
     return 0
-
-
-__all__ = [
-    "ParsedPushCommand",
-    "PushRefUpdate",
-    "classify_git_remote",
-    "parse_git_push_args",
-    "run_git_push_gate",
-]

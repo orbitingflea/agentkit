@@ -370,7 +370,7 @@ def test_time_limit_is_for_one_request_and_not_for_the_whole_read(
         lambda _cmd: ProcOutcome(0, token.encode(), b"", False, False),
     )
     items = [_make_item(i, str(i)) for i in range(205)]
-    with _serve_session_view(items=items, valid_tokens={"test"}, delay=0.8) as (
+    with _serve_session_view(items=items, valid_tokens={"test"}, delay=0.15) as (
         origin,
         seen,
     ):
@@ -380,9 +380,9 @@ def test_time_limit_is_for_one_request_and_not_for_the_whole_read(
             base_dir=tmp_path,
             view="trace",
             all_items=True,
-            timeout_seconds=2.0,
+            timeout_seconds=0.6,
         )
         assert len(view.events) == 205
         assert len(seen) == 3
         with pytest.raises(SessionViewError, match="timed out"):
-            read_session_view(thread_id="slow", base_dir=tmp_path, timeout_seconds=0.3)
+            read_session_view(thread_id="slow", base_dir=tmp_path, timeout_seconds=0.05)

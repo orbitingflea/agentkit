@@ -132,11 +132,12 @@ def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) 
     has_sent = False
     uploaded: set[str] = set()
     for path in sorted((state_dir / _OUTBOX_DIRNAME).glob("*.json")):
-        entry = json.loads(path.read_bytes())
+        entry: dict[str, Any] = {}
         try:
+            entry = json.loads(path.read_bytes())
             _send_card(client, entry, uploaded)
             has_sent = True
-        except (AgentKitAgentError, OSError, StoreError) as exc:
+        except (AgentKitAgentError, OSError, StoreError, ValueError) as exc:
             if not _is_refused(exc):
                 result.warnings.append(f"shared card {path.stem} is waiting: {exc}")
                 continue

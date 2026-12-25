@@ -11,7 +11,12 @@ from run_reader import read_run
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
-from agentkit.review._store import SCHEMA_VERSION, RunRecord, save_run
+from agentkit.review._store import (
+    SCHEMA_VERSION,
+    RunRecord,
+    read_latest_ok_review,
+    save_run,
+)
 
 
 def _all_db_bytes(db_path: Path) -> bytes:
@@ -237,3 +242,191 @@ def test_save_run_round_trips_none_fields_and_rejects_newer_schema(
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
     with pytest.raises(RuntimeError):
         save_run(future_db, record, SecretScrubber())
+
+
+def _make_review_run(
+    run_id: str,
+    *,
+    input_id: str = "inp-1",
+    command: str = "code-review",
+    diff_bytes: bytes = b"+ok\n",
+    config_files: tuple[ConfigFileDigest, ...] = (
+        ConfigFileDigest("agentkit.review.toml", "sha-a"),
+    ),
+    outcome: dict[str, object] | None = None,
+) -> RunRecord:
+    return RunRecord(
+        run_id=run_id,
+        written="2026-12-25T00:00:00Z",
+        command=command,
+        workflow="find-dedupe-vote",
+        loader="git",
+        input_id=input_id,
+        base_commit="base",
+        diff_base="base",
+        head_commit="head",
+        commits=("abc1234 msg",),
+        changed_paths=("src/a.py",),
+        diff_bytes=diff_bytes,
+        attachments={"notes": "sha-1"},
+        config_files=config_files,
+        call_ids=("call-1",),
+        outcome={"status": "ok", "findings": []} if outcome is None else outcome,
+    )
+
+
+def _index_names(db_path: Path) -> set[str]:
+    with contextlib.closing(sqlite3.connect(str(db_path))) as con:
+        rows = con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'review_run'"
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+def test_review_run_index_and_explain_query_plan(tmp_path: Path) -> None:
+    runs_db = tmp_path / "runs.sqlite"
+    scrubber = SecretScrubber()
+    for idx in range(5):
+        save_run(
+            runs_db,
+            _make_review_run(f"run-{idx}", input_id=f"inp-{idx}"),
+            scrubber,
+        )
+
+    assert "review_run_command_input" in _index_names(runs_db)
+    query = (
+        "EXPLAIN QUERY PLAN "
+        "SELECT rowid, config_files_json, outcome_json "
+        "FROM review_run "
+        "WHERE command = 'code-review' AND input_id = ? "
+        "ORDER BY rowid DESC"
+    )
+    with contextlib.closing(sqlite3.connect(str(runs_db))) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        for analyze in (False, True):
+            if analyze:
+                con.execute("ANALYZE")
+            plan = [row[3] for row in con.execute(query, ("inp-2",)).fetchall()]
+            assert any(
+                "SEARCH review_run USING INDEX review_run_command_input" in line
+                for line in plan
+            ), plan
+            assert not any("TEMP B-TREE" in line for line in plan), plan
+            assert not any("SCAN review_run" in line for line in plan), plan
+
+
+def test_existing_v3_db_without_index_is_readonly_safe_and_migrates_on_write(
+    tmp_path: Path,
+) -> None:
+    runs_db = tmp_path / "runs.sqlite"
+    scrubber = SecretScrubber()
+    cfg = (ConfigFileDigest("agentkit.review.toml", "sha-a"),)
+    original = _make_review_run("run-1", input_id="inp-v3", config_files=cfg)
+    save_run(runs_db, original, scrubber)
+
+    with contextlib.closing(sqlite3.connect(str(runs_db))) as con:
+        con.execute("DROP INDEX review_run_command_input")
+        con.execute("PRAGMA journal_mode=DELETE")
+        con.commit()
+    assert "review_run_command_input" not in _index_names(runs_db)
+
+    assert read_latest_ok_review(runs_db, "inp-v3", cfg) == original
+    assert "review_run_command_input" not in _index_names(runs_db)
+
+    runs_db.chmod(0o444)
+    try:
+        assert read_latest_ok_review(runs_db, "inp-v3", cfg) == original
+        assert read_latest_ok_review(runs_db, "inp-missing", cfg) is None
+    finally:
+        runs_db.chmod(0o644)
+
+    newer = _make_review_run("run-2", input_id="inp-other", config_files=cfg)
+    save_run(runs_db, newer, scrubber)
+    assert "review_run_command_input" in _index_names(runs_db)
+    with contextlib.closing(sqlite3.connect(str(runs_db))) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert read_latest_ok_review(runs_db, "inp-v3", cfg) == original
+    assert read_latest_ok_review(runs_db, "inp-other", cfg) == newer
+
+
+def test_read_latest_ok_review_selects_newest_match_and_defers_decompression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import zlib
+
+    from agentkit.review import _store as review_store
+
+    runs_db = tmp_path / "runs.sqlite"
+    cfg = (ConfigFileDigest("agentkit.review.toml", "sha-a"),)
+    other_cfg = (ConfigFileDigest("agentkit.review.toml", "sha-b"),)
+    scrubber = SecretScrubber()
+
+    assert read_latest_ok_review(runs_db, "inp-shared", cfg) is None
+
+    older_ok = _make_review_run(
+        "run-1-older-ok",
+        input_id="inp-shared",
+        diff_bytes=b"older-diff",
+        config_files=cfg,
+    )
+    winning_ok = _make_review_run(
+        "run-2-winning-ok",
+        input_id="inp-shared",
+        diff_bytes=b"winning-diff",
+        config_files=cfg,
+        outcome={"status": "ok", "findings": [{"problem": "check me"}]},
+    )
+    newer_other_cmd = _make_review_run(
+        "run-3-privacy",
+        input_id="inp-shared",
+        command="privacy-check",
+        diff_bytes=b"privacy-diff",
+        config_files=cfg,
+    )
+    newer_other_cfg = _make_review_run(
+        "run-4-other-cfg",
+        input_id="inp-shared",
+        diff_bytes=b"other-cfg-diff",
+        config_files=other_cfg,
+    )
+    newer_failed = _make_review_run(
+        "run-5-failed",
+        input_id="inp-shared",
+        diff_bytes=b"failed-diff",
+        config_files=cfg,
+        outcome={"status": "error", "error": "boom"},
+    )
+    for rec in (
+        older_ok,
+        winning_ok,
+        newer_other_cmd,
+        newer_other_cfg,
+        newer_failed,
+    ):
+        save_run(runs_db, rec, scrubber)
+
+    real_decompress = zlib.decompress
+    decompress_calls = 0
+
+    def counting_decompress(data: bytes) -> bytes:
+        nonlocal decompress_calls
+        decompress_calls += 1
+        return real_decompress(data)
+
+    monkeypatch.setattr(review_store.zlib, "decompress", counting_decompress)
+
+    got = read_latest_ok_review(runs_db, "inp-shared", cfg)
+    assert got == winning_ok
+    assert decompress_calls == 1
+
+    decompress_calls = 0
+    assert (
+        read_latest_ok_review(
+            runs_db,
+            "inp-shared",
+            (ConfigFileDigest("agentkit.review.toml", "sha-none"),),
+        )
+        is None
+    )
+    assert read_latest_ok_review(runs_db, "inp-absent", cfg) is None
+    assert decompress_calls == 0

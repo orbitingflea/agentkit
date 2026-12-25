@@ -4,16 +4,18 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import pytest
 
 from agentkit.agent import (
+    FULL_TOOLS,
     CallRecord,
     CallResult,
     ConfigError,
     HostWorkspace,
+    LaunchConfig,
+    OneShotRequest,
     RunnerResult,
     TokenUsage,
 )
@@ -21,21 +23,10 @@ from agentkit.agent import (
 MakeRecord = Callable[..., CallRecord]
 
 
-def test_token_usage_accepts_none_and_zero() -> None:
-    usage = TokenUsage(0, None, 3)
-    assert usage.input_tokens == 0 and usage.cache_read_tokens is None
-
-
 @pytest.mark.parametrize("bad", [-1, 2**63, True, 1.5, "3"])
 def test_token_usage_rejects_bad_counts(bad: Any) -> None:
     with pytest.raises(ConfigError, match="output_tokens"):
         TokenUsage(output_tokens=bad)
-
-
-def test_ok_and_error_records(make_record: MakeRecord) -> None:
-    assert make_record().ok
-    failed = make_record(status="error", error_kind="timed_out", error_message="slow")
-    assert not failed.ok and failed.error_kind == "timed_out"
 
 
 @pytest.mark.parametrize(
@@ -75,28 +66,6 @@ def test_record_rejects_invalid_fields(
 ) -> None:
     with pytest.raises(ConfigError):
         make_record(**overrides)
-
-
-def test_tags_are_frozen_copies(make_record: MakeRecord) -> None:
-    tags = {"run": "r1", "empty": ""}
-    record = make_record(tags=tags)
-    tags["run"] = "changed"
-    assert isinstance(record.tags, MappingProxyType)
-    assert record.tags == {"run": "r1", "empty": ""}
-    frozen: Any = record.tags
-    with pytest.raises(TypeError):
-        frozen["run"] = "x"
-
-
-def test_record_accepts_host_and_session_invalid(make_record: MakeRecord) -> None:
-    record = make_record(
-        workspace_kind="host",
-        home_isolated=False,
-        status="error",
-        error_kind="session_invalid",
-        error_message="not found",
-    )
-    assert record.workspace_kind == "host" and record.error_kind == "session_invalid"
 
 
 def test_host_workspace_validates_and_normalizes(tmp_path: Path) -> None:
@@ -148,3 +117,18 @@ def test_peak_memory_mb_validation_and_call_result_default(
         bad_val: Any = bad
         with pytest.raises(ConfigError, match="peak_memory_mb"):
             RunnerResult(reply="ok", peak_memory_mb=bad_val)
+
+
+def test_one_shot_request_rejects_expire_idle_without_persist_session(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ConfigError, match="persist_session"):
+        OneShotRequest(
+            call_id="c1",
+            config=LaunchConfig(runner="claude", model="opus"),
+            workspace=HostWorkspace(tmp_path),
+            tools=FULL_TOOLS,
+            prompt="hi",
+            timeout_seconds=10.0,
+            expire_idle=True,
+        )

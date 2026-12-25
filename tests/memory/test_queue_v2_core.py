@@ -142,7 +142,6 @@ def test_per_transcript_run_lock_and_invalid_key_rejection(tmp_path: Path) -> No
 def test_179_182_slots_readonly_repair_and_unusable_slot_fallback(
     tmp_path: Path,
 ) -> None:
-    assert not hasattr(slots_mod, "_open_slot_fd")
     slots_dir = tmp_path / "slots"
     slots_dir.mkdir(mode=0o700)
 

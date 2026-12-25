@@ -209,10 +209,7 @@ def _load_host_toml(path: Path | None) -> tuple[dict[str, Any], Path]:
         data = tomllib.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"invalid host config {cfg_path}: {exc}") from exc
-    extra = sorted(set(data.keys()) - _TOP_KEYS)
-    if extra:
-        raise ConfigError(f"unknown key(s) in host.toml: {', '.join(extra)}")
-    return data, cfg_path.resolve().parent
+    return _read_table(data, "host.toml", _TOP_KEYS), cfg_path.resolve().parent
 
 
 def _parse_host_identity(data: dict[str, Any]) -> _t.HostIdentity | None:

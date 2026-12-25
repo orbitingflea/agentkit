@@ -22,7 +22,6 @@ from agentkit.chat import (
     Subscription,
     _web_cli,
 )
-from agentkit.chat._cli import build_parser
 from agentkit.chat._listing import format_messages
 from agentkit.chat.t3code import T3Runtime, t3_reply_hint
 from agentkit.chat.testing import RecordingAdapter
@@ -202,25 +201,6 @@ def test_core_check_unread_is_cli_agnostic_while_router_names_after(
             session.post("x", after="m-bad")
         with pytest.raises(ValueError, match=r"^Unknown message id: 'm-bad-reply'$"):
             session.post("x", after=m1_id, reply_to="m-bad-reply")
-
-
-def test_stale_m1_docs_updated_in_cli_help_and_docstrings(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    # Issue #195: CLI edit help, docstrings, and README use m-1-a1b2c3 / [msg_id].
-    parser = build_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["edit", "--help"])
-    edit_help = capsys.readouterr().out
-    assert "m-1-a1b2c3" in edit_help
-    assert "(e.g. m-1)." not in edit_help
-    assert format_messages.__doc__ is not None
-    assert "[msg_id]" in format_messages.__doc__
-    assert "[m-N]" not in format_messages.__doc__
-    assert Core.open_thread.__doc__ is not None
-    assert "`m-1`" not in Core.open_thread.__doc__
-    assert Router.open_thread.__doc__ is not None
-    assert "`m-1`" not in Router.open_thread.__doc__
 
 
 def test_multi_subscription_missing_after_and_post_conflict_include_thread_flag(

@@ -6,7 +6,7 @@ import base64
 import contextlib
 import json
 import os
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -56,21 +56,13 @@ def build_journal_op(
     create_only: bool = False,
 ) -> dict[str, Any]:
     """Build one serialized WAL op dict for `commit_and_apply_journal_locked`."""
-    if content is None:
-        return {
-            "rel_path": rel_path,
-            "old_sha256": old_sha256,
-            "new_sha256": None,
-            "content_b64": None,
-            "delete": True,
-            "create_only": False,
-        }
     return {
         "rel_path": rel_path,
         "old_sha256": old_sha256,
         "new_sha256": sha256_bytes(content),
-        "content_b64": base64.b64encode(content).decode("ascii"),
-        "delete": False,
+        "content_b64": (
+            None if content is None else base64.b64encode(content).decode("ascii")
+        ),
         "create_only": create_only,
     }
 
@@ -86,11 +78,7 @@ def _safe_pool_target(pool_root: Path, rel_path: str) -> Path:
     return target
 
 
-def apply_committed_journal_locked(
-    committed_path: Path,
-    *,
-    on_before_op: Callable[[str], None] | None = None,
-) -> bool:
+def apply_committed_journal_locked(committed_path: Path) -> bool:
     """Idempotently replay Steps 4–5 of a committed journal while holding `LOCK_EX`."""
     if not committed_path.exists():
         return False
@@ -102,15 +90,12 @@ def apply_committed_journal_locked(
     journal = json.loads(raw.decode("utf-8"))
     if not isinstance(journal, dict):
         raise AgentKitMemoryError(f"corrupt committed journal: {committed_path}")
-    Pool(str(journal["pool"]))
     pool_root = Path(journal["pool_root"])
     tmp_dir = pool_root / TMP_DIRNAME
     ensure_safe_dir(tmp_dir)
 
     for op in journal.get("ops", []):
         rel_path = str(op["rel_path"])
-        if on_before_op is not None:
-            on_before_op(rel_path)
         target = _safe_pool_target(pool_root, rel_path)
         old_sha: str | None = op["old_sha256"]
         new_sha: str | None = op["new_sha256"]
@@ -122,7 +107,7 @@ def apply_committed_journal_locked(
                 f"external mutation detected on {rel_path}: expected {old_sha!r} or "
                 f"{new_sha!r}, found {current_sha!r}"
             )
-        if op.get("delete"):
+        if new_sha is None:
             target.unlink()
             fsync_dir(target.parent)
         else:
@@ -175,8 +160,6 @@ def commit_and_apply_journal_locked(
     pool_root: Path,
     ops: Sequence[Mapping[str, Any]],
     from_owner: bool = False,
-    on_after_journal_commit: Callable[[Path], None] | None = None,
-    on_before_apply_op: Callable[[str], None] | None = None,
 ) -> None:
     """Persist `committed.json` atomically and replay ops while holding `LOCK_EX`."""
     if not from_owner:
@@ -188,9 +171,7 @@ def commit_and_apply_journal_locked(
         "ops": list(ops),
     }
     atomic_write_json(cpath, payload)
-    if on_after_journal_commit is not None:
-        on_after_journal_commit(cpath)
-    apply_committed_journal_locked(cpath, on_before_op=on_before_apply_op)
+    apply_committed_journal_locked(cpath)
 
 
 def recover_pending_tx(state_dir: Path, pool: Pool) -> bool:

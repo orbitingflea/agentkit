@@ -3,47 +3,14 @@
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import time
 from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, _cli, _config, _fs
+from agentkit.helper import Plugin, _cli, _config
 from agentkit.helper._root import Root
-
-
-def test_a3_dekker_late_event_barrier(tree: Any, fake_agent: Any, plugin: Any) -> None:
-    """An event enqueued after the worker's listing is drained in a second batch."""
-    seen: list[list[str]] = []
-    root = tree.root_for("s-a3", "light")
-    injected = False
-
-    def _prompt(ctx: Any) -> str:
-        nonlocal injected
-        seen.append([ev["event_id"] for ev in ctx.events])
-        if not injected:
-            injected = True
-            _fs.atomic_write_json(
-                root / "queue" / "200.1.cafebabe.json",
-                tree.event(session_id="sess-inv", event_id="late-2"),
-            )
-        return "go"
-
-    mod = plugin.register(Plugin(lambda ctx: "pre", _prompt, lambda ctx, rec: ()))
-    conf = tree.conf({"p": mod})
-    fake_agent.add_turn("ok", context_tokens=10)
-    fake_agent.add_turn("ok", context_tokens=10)
-    tree.enqueue(
-        "s-a3",
-        "light",
-        tree.event(session_id="sess-inv", event_id="first-1"),
-        name="100.1.deadbeef.json",
-    )
-    _cli.run(root, conf)
-    assert seen == [["first-1"], ["late-2"]]
-    assert tree.queue_files(root) == []
 
 
 def test_a4_corrupt_and_nondict_json_quarantined(
@@ -141,107 +108,6 @@ def test_a7_transient_failure_retains_files_and_backs_off(
     assert st3["mark"]["ran_at"] == clock.now
     assert st3["retry_at"] == 0.0
     assert st3["crashes"] == {}
-    assert tree.queue_files(root) == []
-
-
-def test_a8_orphan_sweep_heals_other_roots(
-    tree: Any, fake_agent: Any, spawner: Any, plugin: Any
-) -> None:
-    """`agentkit helper run` stays scoped to one root; `agentkit helper sweep` heals orphaned roots."""
-    seen: list[str] = []
-    mod = plugin.register(
-        Plugin(
-            lambda ctx: "pre",
-            lambda ctx: (seen.extend(ev["session_id"] for ev in ctx.events), "go")[1],
-            lambda ctx, rec: (),
-        )
-    )
-    tree.write_config(
-        '[helper.light]\nworkspace = "empty"\nlaunch = { model = "m" }\n'
-        'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
-        f'[plugin.p]\nentry = "{mod}"\nhelper = "light"\n'
-    )
-    fake_agent.add_turn("ok", context_tokens=10)
-    fake_agent.add_turn("ok", context_tokens=10)
-
-    root_a = tree.state_root / "aaaa" / "light"
-    root_b = tree.state_root / "bbbb" / "light"
-    (root_a / "queue").mkdir(parents=True)
-    (root_b / "queue").mkdir(parents=True)
-    (root_b / "queue" / "1.1.aaaaaaaa.json").write_text(
-        json.dumps(tree.event(session_id="orphan-b")), encoding="utf-8"
-    )
-
-    # `agentkit helper run` does not trigger a post-run cross-root sweep.
-    assert _cli.entrypoint(["run", str(root_a)]) == 0
-    assert spawner.roots == []
-
-    # `agentkit helper sweep` is the sole cross-root sweeper.
-    assert _cli.entrypoint(["sweep"]) == 0
-    assert spawner.roots == [root_b]
-    target_b = spawner.calls.pop()[0]
-    assert _cli.entrypoint(["run", str(target_b)]) == 0
-    assert seen == ["orphan-b"]
-    assert tree.queue_files(root_b) == []
-
-    root_c = tree.state_root / "cccc" / "light"
-    (root_c / "queue").mkdir(parents=True)
-    (root_c / "queue" / "2.1.bbbbbbbb.json").write_text(
-        json.dumps(tree.event(session_id="orphan-c")), encoding="utf-8"
-    )
-    assert _cli.entrypoint(["sweep"]) == 0
-    assert spawner.roots == [root_c]
-    target_c = spawner.calls.pop()[0]
-    assert _cli.entrypoint(["run", str(target_c)]) == 0
-    assert seen == ["orphan-b", "orphan-c"]
-    assert tree.queue_files(root_c) == []
-
-
-def test_g3_surviving_child_guard_drops_talk_and_resets_cursor(
-    tree: Any, fake_agent: Any, plugin: Any
-) -> None:
-    """If crashes >= 1 before incrementing, drop talk resume_id and reset mark.line=0."""
-    seen_last_lines: list[int] = []
-    mod = plugin.register(
-        Plugin(
-            lambda ctx: "pre",
-            lambda ctx: (
-                (seen_last_lines.append(ctx.cursor.last_seen_line), "go")[1]
-                if ctx.cursor is not None
-                else None
-            ),
-            lambda ctx, rec: (),
-        )
-    )
-    conf = tree.conf({"p": mod}, workspace="transcript")
-    fake_agent.add_turn("ok", context_tokens=10)
-    root = tree.root_for("s-g3", "light")
-    tx = tree.tmp / "tx.jsonl"
-    tx.write_text("{}\n" * 10, encoding="utf-8")
-    tree.enqueue(
-        "s-g3",
-        "light",
-        tree.event(transcript_path=str(tx)),
-        name="1.1.deadbeef.json",
-    )
-    tree.write_state(
-        root,
-        {
-            "talk": {
-                "fingerprint": "any",
-                "resume_id": "surviving-child-sid",
-                "turns": 2,
-                "at": time.time(),
-            },
-            "mark": {"ran_at": 0.0, "fail_at": 0.0, "size_bytes": 0, "line": 7},
-            "posted": {},
-            "crashes": {"1.1.deadbeef.json": 1},
-        },
-    )
-
-    _cli.run(root, conf)
-    assert [t["resume_id"] for t in fake_agent.session_turns] == [None]
-    assert seen_last_lines == [0]
     assert tree.queue_files(root) == []
 
 

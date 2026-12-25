@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-from agentkit.chat import Core, DeliveryUnknown, MockAdapter, PartialDelivery
+from agentkit.chat import Core, MockAdapter
 from agentkit.chat._log import (
     append_record,
     encode_add,
@@ -18,13 +18,10 @@ from agentkit.chat._log import (
 )
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import (
-    ListedThread,
     LogEntry,
     Message,
-    Subscription,
     Thread,
     ThreadLog,
-    ThreadPage,
 )
 
 
@@ -101,60 +98,6 @@ def test_thread_log_empty_and_live_deleted_anchor_queries() -> None:
     assert all_deleted.live == []
     assert all_deleted.pos("m-1") == 0
     assert all_deleted.after("m-1") == []
-
-
-def test_partial_delivery_and_list_contract_types() -> None:
-    root = OSError("network dropped")
-    err = PartialDelivery("100,101", root)
-    assert isinstance(err, RuntimeError)
-    assert err.ext_id == "100,101"
-    assert err.cause is root
-    assert "100,101" in str(err)
-
-    empty_err = PartialDelivery("", root)
-    assert empty_err.ext_id == ""
-
-    with pytest.raises(TypeError, match="ext_id"):
-        PartialDelivery(cast(Any, 123), root)
-    with pytest.raises(TypeError, match="cause"):
-        PartialDelivery("1", cast(Any, "not-an-exception"))
-
-    unknown = DeliveryUnknown(root, visible_ext_id="100,101")
-    assert isinstance(unknown, RuntimeError)
-    assert not isinstance(unknown, PartialDelivery)
-    assert unknown.cause is root
-    assert unknown.visible_ext_id == "100,101"
-    assert "100,101" in str(unknown)
-
-    unknown_none = DeliveryUnknown(root)
-    assert unknown_none.visible_ext_id is None
-    with pytest.raises(TypeError, match="cause"):
-        DeliveryUnknown(cast(Any, "not-an-exception"))
-    with pytest.raises(TypeError, match="visible_ext_id"):
-        DeliveryUnknown(root, visible_ext_id=cast(Any, 123))
-
-    thread = Thread(id="t-1", key="k-1", title="Topic")
-    assert thread.adoption_floor is None
-    adopted = Thread(id="t-2", key="k-2", title="Adopted", adoption_floor=42)
-    assert adopted.adoption_floor == 42
-    assert Subscription("t-1", "s-1").sub_gen == 0
-    assert Subscription("t-1", "s-1", "m-1", sub_gen=3).sub_gen == 3
-
-    row = ListedThread(
-        channel_id="discord-1",
-        channel_label="#general",
-        id="t-1",
-        key="k-1",
-        status="open",
-        title="Audit",
-        active_at=1700000000.0,
-    )
-    assert row.busy is False
-    page = ThreadPage(threads=(row,))
-    assert page.complete is True
-    capped = ThreadPage(threads=[row], complete=False)
-    assert list(capped.threads) == [row]
-    assert capped.complete is False
 
 
 def test_codec_and_folding_add_edit_delete_match_store_schema(tmp_path: Path) -> None:

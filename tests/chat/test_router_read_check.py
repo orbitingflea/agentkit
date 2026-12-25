@@ -20,9 +20,7 @@ from agentkit.chat import (
 )
 from agentkit.chat._external import ExternalBackend
 from agentkit.chat._listing import ListStatus
-from agentkit.chat._prompts import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat._types import Channel, Thread, ThreadPage
-from agentkit.chat.t3code import t3_reply_hint, t3_system_prompt
 from agentkit.chat.testing import RecordingAdapter
 
 
@@ -398,17 +396,6 @@ def test_cli_empty_after_flag_rejected_not_treated_as_none(tmp_path: Path) -> No
     for code, stderr in results:
         assert code == 1
         assert "post requires --after <msg_id>" in stderr
-
-
-def test_prompts_document_after_flag(tmp_path: Path) -> None:
-    sock = tmp_path / "bridge.sock"
-    for prompt in (
-        DEFAULT_SYSTEM_PROMPT,
-        t3_system_prompt(sock),
-        t3_system_prompt(sock, supports_reply=True, supports_files=True),
-        t3_reply_hint(sock),
-    ):
-        assert "post --after <msg_id|none>" in prompt
 
 
 def test_corrupt_log_propagates_storage_error_instead_of_unknown_after(

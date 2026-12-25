@@ -7,8 +7,6 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
-
 from agentkit.chat._discord_names import STATUS_PREFIXES, DiscordCodec
 from agentkit.chat._names_model import (
     Archived,
@@ -449,16 +447,3 @@ def test_status_write_ok_resets_stale_title_since_unless_concurrent_title() -> N
     st_conc = replace(st_conc, title_since=45.0)
     st_ok2, _ = auto.on_write(st_conc, inf, WriteOk(), (inf.slot,), 46.0)
     assert st_ok2.need_write and st_ok2.title_since == 45.0
-
-
-@pytest.mark.parametrize(
-    "ablation",
-    [
-        "ablate_follow_plan",
-        "ablate_park_wgen_guard",
-        "ablate_wait_wgen_guard",
-    ],
-)
-def test_names_c1_c2_r3_ablations_fail(ablation: str) -> None:
-    ok, _states, _msg = check_names_c1_c2_r3_prod(**{ablation: True})
-    assert not ok, f"Anti-vacuity ablation {ablation} unexpectedly passed"

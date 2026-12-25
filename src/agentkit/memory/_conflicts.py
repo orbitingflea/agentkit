@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
@@ -34,14 +34,7 @@ class PartnerSnapshot(_CatalogLineMixin):
     sources: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "rev": self.rev,
-            "keywords": self.keywords,
-            "summary": self.summary,
-            "as_of": self.as_of,
-            "sources": list(self.sources),
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)

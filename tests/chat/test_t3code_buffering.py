@@ -10,7 +10,7 @@ import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from support.chat import chat, is_msg_id
@@ -98,7 +98,6 @@ def test_active_turn_shows_typing_and_steers_immediately(
         router.bind_thread("p1", "k1", "t3-act")
         fake.shell_send(shell_updated(shell_thread("t3-act", status=status), 2))
         assert _busy(adapter, 1) == [("k1", True)]
-        assert not hasattr(router, "_busy_state")
 
         started = time.monotonic()
         router.on_message("p1", "k1", "steer now")
@@ -150,7 +149,6 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
         router.bind_thread("p1", "k1", "t3-bg")
         fake.shell_send(shell_updated(shell_thread("t3-bg", **state), 2))
         assert _busy(adapter, 1) == [("k1", True)]
-        assert not hasattr(router, "_busy_state")
 
         started = time.monotonic()
         router.on_message("p1", "k1", "human message")
@@ -290,40 +288,6 @@ def test_watcher_crash_in_run_finally_clears_typing(
         assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
 
 
-def test_watcher_works_with_minimal_router_fake(fake: FakeT3) -> None:
-    class _FakeRouter:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, bool]] = []
-            self.cond = threading.Condition()
-
-        def subscriptions_for(self, session_id: str) -> list[Any]:
-            from agentkit.chat._types import Subscription
-
-            return [Subscription("t1", "t3-1", None, 1)] if session_id == "t3-1" else []
-
-        def set_session_busy(self, session_id: str, busy: bool) -> None:
-            with self.cond:
-                self.calls.append((session_id, busy))
-                self.cond.notify_all()
-
-    fake_router = _FakeRouter()
-    with T3FailureWatcher(
-        cast(Any, fake_router),
-        make_t3_runtime(fake),
-        settle_delay=0.0,
-        reconnect_delays=(0.0,),
-    ):
-        fake.wait_for(lambda: len(fake.shell_payloads) == 1)
-        fake.shell_send(shell_snapshot(1), SYNCED)
-        fake.shell_send(shell_updated(shell_thread("t3-1", status="running"), 2))
-        fake.shell_send(shell_updated(shell_thread("t3-1", status="completed"), 3))
-        with fake_router.cond:
-            assert fake_router.cond.wait_for(
-                lambda: len(fake_router.calls) >= 2, timeout=5.0
-            )
-    assert fake_router.calls == [("t3-1", True), ("t3-1", False)]
-
-
 @pytest.mark.parametrize(
     "busy_state",
     [
@@ -395,15 +359,6 @@ def test_partial_typing_idle_failure_still_clears_remaining_threads(
         settled = router.snapshot()
         assert settled.emitted_busy_threads == frozenset()
         assert settled.typing_uncertain_threads == frozenset()
-
-
-def test_t3_turn_returns_none_and_exposes_no_read_check_rpc(fake: FakeT3) -> None:
-    rt = make_t3_runtime(fake)
-    sid = rt.start("SYS")
-    assert rt.turn(sid, "hello", {}) is None
-    assert rt.turn(sid, "steer", {}) is None
-    assert not hasattr(rt, "check_messages_read")
-    assert len(fake.commands("message.dispatch")) == 2
 
 
 def test_immediate_steer_and_t3_bridge_post_conflict_end_to_end(

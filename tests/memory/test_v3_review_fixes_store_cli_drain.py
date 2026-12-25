@@ -19,6 +19,7 @@ from agentkit.memory import (
     RedirectEntry,
     StoreLayout,
     ValidationError,
+    _journal,
     append_item,
     default_state_dir,
     drain_all,
@@ -254,7 +255,12 @@ def test_i05_i19_i21_i22_i30_i34_i49_yaml_init_checkout_config_and_lint(
     class _Crash(RuntimeError):
         pass
 
-    with pytest.raises(_Crash):
+    with pytest.raises(_Crash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            _journal,
+            "apply_committed_journal_locked",
+            lambda _p: (_ for _ in ()).throw(_Crash("boom")),
+        )
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -276,7 +282,6 @@ def test_i05_i19_i21_i22_i30_i34_i49_yaml_init_checkout_config_and_lint(
                 ),
                 auto_commit=False,
             ),
-            _on_after_journal_commit=lambda _p: (_ for _ in ()).throw(_Crash("boom")),
         )
     assert [e.id for e in list_catalog(StoreLayout(synced=synced)).entries] == [S3]
 

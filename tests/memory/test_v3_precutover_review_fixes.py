@@ -80,7 +80,7 @@ def test_i09_quoted_and_json_credentials_redacted(tmp_path: Path) -> None:
     def boom(_req: OrganizerRequest) -> OrganizerResult:
         raise RuntimeError(f'bad payload: {{"api_key": "{s1}"}} token="{s4}"')
 
-    res = evaluate_soft_write_lint(
+    evaluate_soft_write_lint(
         keywords="k",
         summary="Clean summary",
         body="Single invariant.",
@@ -89,10 +89,8 @@ def test_i09_quoted_and_json_credentials_redacted(tmp_path: Path) -> None:
         session="s-i09",
         runner_override={"wl_runner": boom},
     )
-    assert res.model_error_kind == "runner_exception"
-    assert s1 not in res.model_error_detail
-    assert s4 not in res.model_error_detail
     log_text = (cfg.paths.state_dir / WRITE_LINT_LOG_FILENAME).read_text(
         encoding="utf-8"
     )
+    assert '"runner_exception"' in log_text
     assert s1 not in log_text and s4 not in log_text

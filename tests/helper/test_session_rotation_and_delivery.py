@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, Post, State, _batch, _cli, _config
+from agentkit.helper import Plugin, Post, _cli, _config
 
 
 def test_cursor_resets_on_fresh_idle_and_fingerprint_rotation(
@@ -265,49 +264,3 @@ def test_failed_delivery_repeats_the_same_turn_of_a_conversation(
     assert inbox.texts() == ["first", "second again"]
     after = tree.read_state(root)
     assert after["mark"]["ran_at"] == clock.now and after["talk"]["turns"] == 2
-
-
-def test_deliver_wake_flag_cooldown_and_failed_inbox_retry(
-    tree: Any, inbox: Any
-) -> None:
-    inbox.fail_next(1)
-    conf = {"inbox_cmd": inbox.cmd}
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
-    ev = tree.event(launch="headless-cli", session_id="s-del")
-    delivered_cb: list[str] = []
-    post = Post(
-        "ping",
-        "k",
-        cooldown_s=600.0,
-        wake_after_s=120.0,
-        on_delivered=lambda: delivered_cb.append("ok"),
-    )
-
-    with pytest.raises(subprocess.CalledProcessError):
-        _batch.deliver_post(post, "p:k", ev, state, conf)
-    assert "p:k" not in state["posted"] and inbox.records() == []
-    assert delivered_cb == []
-
-    _batch.deliver_post(post, "p:k", ev, state, conf)
-    assert "p:k" in state["posted"]
-    assert delivered_cb == ["ok"]
-
-    _batch.deliver_post(post, "p:k", ev, state, conf)
-    assert delivered_cb == ["ok"]
-
-    _batch.deliver_post(Post("zero", "k0", wake_after_s=0.0), "p:k0", ev, state, conf)
-    _batch.deliver_post(Post("plain", "k2", wake_after_s=None), "p:k2", ev, state, conf)
-
-    assert inbox.records() == [
-        {"args": ["--wake-after-seconds", "120.0", "s-del", "-"], "text": "ping"},
-        {"args": ["--wake-after-seconds", "0.0", "s-del", "-"], "text": "zero"},
-        {"args": ["s-del", "-"], "text": "plain"},
-    ]

@@ -208,10 +208,14 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
 
     def _stop_after_ready() -> None:
         deadline = time.monotonic() + 15.0
-        while (gw.connections < 1 or not sock_path.exists()) and (
-            time.monotonic() < deadline
+        while (
+            not finished.is_set()
+            and (gw.connections < 1 or not sock_path.exists())
+            and time.monotonic() < deadline
         ):
-            time.sleep(0.05)
+            finished.wait(0.05)
+        if finished.is_set():
+            return
         if gw.connections >= 1 and sock_path.exists():
             saw_ready.set()
             gw.push_frame(

@@ -15,6 +15,7 @@ from agentkit.memory import (
     GateError,
     Pool,
     PublishRequest,
+    _journal,
     append_item,
     commit_v3_snapshot,
     format_channel,
@@ -223,6 +224,22 @@ def test_h7_state_diff_conflict_gate_path_a_path_b_and_r2_newly_discovered(
             )
         )
 
+    # A write to the local pool cannot resolve a pair of synced cards.
+    local = tmp_path / "local"
+    init_v3_pool(local, Pool.LOCAL)
+    with pytest.raises(GateError, match="is not in the local pool"):
+        publish(
+            PublishRequest(
+                pool=Pool.LOCAL,
+                pool_root=local,
+                synced_root=synced,
+                state_dir=state,
+                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[ ]\n"),),
+                resolved_pairs=((id_b, id_c),),
+                receipt_log=receipt_log,
+            )
+        )
+
 
 def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
     tmp_path: Path,
@@ -264,7 +281,8 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
     def _crash_after_journal(_cpath: Path) -> None:
         raise _SimulatedCrash("power loss after journal commit")
 
-    with pytest.raises(_SimulatedCrash):
+    with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "apply_committed_journal_locked", _crash_after_journal)
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -280,7 +298,6 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
                 ),
                 auto_commit=False,
             ),
-            _on_after_journal_commit=_crash_after_journal,
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert not (synced / "v3" / "items" / f"{s1}.md").exists()
@@ -300,12 +317,14 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
     ).encode("utf-8")
     seen_ops: list[str] = []
 
-    def _crash_before_second(rel: str) -> None:
+    def _crash_before_second(pool_root: Path, rel: str) -> Path:
         seen_ops.append(rel)
         if len(seen_ops) == 2:
             raise _SimulatedCrash("mid-apply crash")
+        return pool_root / rel
 
-    with pytest.raises(_SimulatedCrash):
+    with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "_safe_pool_target", _crash_before_second)
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -317,7 +336,6 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
                 ),
                 auto_commit=False,
             ),
-            _on_before_apply_op=_crash_before_second,
         )
     assert (synced / "v3" / "items" / f"{s1}.md").read_bytes() == raw1_v2
     assert (synced / "v3" / "items" / f"{s2}.md").read_bytes() == raw2
@@ -328,7 +346,8 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
     raw1_v3 = format_item(
         s1, "k1", "S1 v3.", [src], "Body 1 v3.", as_of="2026-12-13", recorded_at=TS
     ).encode("utf-8")
-    with pytest.raises(_SimulatedCrash):
+    with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "apply_committed_journal_locked", _crash_after_journal)
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -337,7 +356,6 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
                 ops=(FileOp(rel_path=f"v3/items/{s1}.md", content=raw1_v3),),
                 auto_commit=False,
             ),
-            _on_after_journal_commit=_crash_after_journal,
         )
     (synced / "v3" / "items" / f"{s1}.md").write_text(
         "external tamper", encoding="utf-8"

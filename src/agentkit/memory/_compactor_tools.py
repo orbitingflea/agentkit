@@ -409,6 +409,3 @@ class CompactorToolSession:
                 "patrol_channel_rev": self.seen_revs.get(rel) if rel else None,
             },
         )
-
-
-__all__ = ["CompactorToolSession"]

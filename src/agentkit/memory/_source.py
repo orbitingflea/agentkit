@@ -25,7 +25,7 @@ from agentkit.memory._locks import (
     HEX64_RE,
     ensure_safe_dir,
     file_lock,
-    read_regular_bytes,
+    iter_jsonl,
 )
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
@@ -97,10 +97,9 @@ def _verify_excerpt(
     parsed: SourceRef,
     resolved_path: Path | str | None,
     sliced: str,
-    sha256: str,
-    max_chars: int,
 ) -> ResolvedSource:
     path_str = str(resolved_path) if resolved_path is not None else None
+    sha256 = full_excerpt_sha256(sliced)
     if sha256[:12] != parsed.sha12:
         return ResolvedSource(
             ref=parsed.raw,
@@ -111,7 +110,7 @@ def _verify_excerpt(
     return ResolvedSource(
         ref=parsed.raw,
         verified=True,
-        excerpt=sliced[:max_chars],
+        excerpt=sliced[:DEFAULT_MAX_EXCERPT_CHARS],
         excerpt_sha256=sha256,
         resolved_path=path_str,
     )
@@ -158,8 +157,6 @@ def resolve_source(
             parsed,
             found.resolved_path,
             found.excerpt,
-            full_excerpt_sha256(found.excerpt),
-            DEFAULT_MAX_EXCERPT_CHARS,
         )
 
     if parsed.kind == "repo":
@@ -180,8 +177,6 @@ def resolve_source(
             parsed,
             target,
             sliced,
-            full_excerpt_sha256(sliced),
-            DEFAULT_MAX_EXCERPT_CHARS,
         )
 
     return ResolvedSource(
@@ -209,7 +204,7 @@ def append_receipt(
     item_rev: str,
     allowed_sources: Sequence[str],
     resolved: ResolvedSource,
-) -> SourceReceipt:
+) -> None:
     if not resolved.verified or not HEX64_RE.match(resolved.excerpt_sha256):
         raise ValidationError(
             f"cannot issue source receipt for unverified source: {resolved.ref!r} ({resolved.reason})"
@@ -231,13 +226,7 @@ def append_receipt(
     line = (
         json.dumps(asdict(receipt), ensure_ascii=False, sort_keys=True) + "\n"
     ).encode("utf-8")
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_APPEND
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
     with file_lock(receipt_log.with_suffix(receipt_log.suffix + ".lock")):
         fd = os.open(receipt_log, flags, 0o600)
         try:
@@ -245,22 +234,18 @@ def append_receipt(
             os.fsync(fd)
         finally:
             os.close(fd)
-    return receipt
 
 
 def load_receipts(receipt_log: Path | None) -> tuple[SourceReceipt, ...]:
     """Load valid tool-issued source receipts from a JSONL receipt log."""
-    if receipt_log is None or not receipt_log.exists():
+    if receipt_log is None:
         return ()
     if receipt_log.is_symlink():
         raise AgentKitMemoryError(f"receipt log cannot be a symlink: {receipt_log}")
-    raw = read_regular_bytes(receipt_log)
-    if raw is None:
-        return ()
     receipts: list[SourceReceipt] = []
-    for line in raw.decode("utf-8", errors="replace").split("\n"):
+    for row in iter_jsonl(receipt_log):
         try:
-            receipt = SourceReceipt(**json.loads(line))
+            receipt = SourceReceipt(**row)
             parse_source_ref(receipt.source_ref)
             is_valid = HEX64_RE.match(receipt.item_rev) and HEX64_RE.match(
                 receipt.excerpt_sha256

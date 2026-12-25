@@ -131,12 +131,6 @@ def test_load_config_rejects_invalid_status_feed(
         load_config(_write(tmp_path, config))
 
 
-def test_load_config_rejects_unknown_task_key(tmp_path: Path) -> None:
-    config = _base_config(tmp_path, agentkit_task=True)
-    with pytest.raises(ValueError, match="unknown keys: agentkit_task"):
-        load_config(_write(tmp_path, config))
-
-
 @pytest.mark.parametrize(
     ("value", "expected"), [("omit", 60.0), (0, 0.0), (45.5, 45.5)]
 )
@@ -259,7 +253,14 @@ def test_cli_reports_status_feed_startup_failure(
 def test_discord_import_stays_free_of_status_feed_and_discord() -> None:
     code = (
         "import sys, agentkit.chat, agentkit.chat.discord\n"
-        "print(sorted(m for m in sys.modules if m in {'agentkit.chat._status_feed', 'discord'}))\n"
+        "forbidden = {\n"
+        "    'agentkit.chat._status_feed',\n"
+        "    'agentkit.chat.autotitle',\n"
+        "    'agentkit.chat._autotitle',\n"
+        "    'agentkit.chat._taskboard',\n"
+        "    'discord',\n"
+        "}\n"
+        "print(sorted(m for m in sys.modules if m in forbidden))\n"
     )
     env = {**os.environ, "PYTHONPATH": SRC_DIR}
     result = subprocess.run(
@@ -377,19 +378,6 @@ def test_load_config_rejects_invalid_autotitle(
     config = _base_config(tmp_path, autotitle=value)
     with pytest.raises((TypeError, ValueError), match=message):
         load_config(_write(tmp_path, config))
-
-
-def test_discord_import_stays_free_of_autotitle() -> None:
-    code = "import sys, agentkit.chat, agentkit.chat.discord\nprint('agentkit.chat.autotitle' in sys.modules)\n"
-    env = {**os.environ, "PYTHONPATH": SRC_DIR}
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=True,
-    )
-    assert result.stdout == "False\n"
 
 
 def test_cli_wires_autotitle_watcher(

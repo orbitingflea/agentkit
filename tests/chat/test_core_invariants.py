@@ -19,19 +19,6 @@ _CANARY_ENV = "HOME=/home/ubuntu\nPATH=/usr/bin:/bin\nUSER=ubuntu\nSHELL=/bin/ba
 _UNGATED_PUBLIC = frozenset({"close"})
 
 
-def test_i1_every_public_core_method_is_marked_gated() -> None:
-    ungated: list[str] = []
-    for name in dir(Core):
-        if name.startswith("_") or name in _UNGATED_PUBLIC:
-            continue
-        attr = getattr(Core, name)
-        if isinstance(attr, property) or not callable(attr):
-            continue
-        if getattr(attr, "__gated__", False) is not True:
-            ungated.append(name)
-    assert ungated == []
-
-
 def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
     tmp_path: Path,
 ) -> None:

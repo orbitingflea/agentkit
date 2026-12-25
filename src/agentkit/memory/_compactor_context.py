@@ -270,7 +270,6 @@ def channel_sections(
     signal = compute_channel_signals(
         state_dir,
         snap.routing,
-        days=14,
         now=now,
         item_created_epochs={
             iid: item_created_epoch(iid, it) for iid, it in snap.items.items()

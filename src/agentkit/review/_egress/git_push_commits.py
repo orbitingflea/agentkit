@@ -1,12 +1,10 @@
-"""Commit selection and live remote negotiation for git-push-gate."""
+"""Read which commits are already published and select the rest for git-push-gate."""
 
 from __future__ import annotations
 
-import contextlib
 import os
-import re
+import shutil
 import subprocess
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,17 +12,9 @@ from pathlib import Path
 from agentkit._markdown import render
 from agentkit.review import GitTarget, InputError, PathTarget
 from agentkit.review._egress.git_push_args import classify_git_remote
-from agentkit.review._git import (
-    COMMIT_HEX,
-    clean_env,
-    discover_repo,
-    parse_repo_slug,
-    resolve_commit,
-    run_git,
-)
+from agentkit.review._git import clean_env, discover_repo, resolve_commit, run_git
 from agentkit.review._workflow.privacy_regex import extract_added_diff
 
-_ZERO_SHA_RE = re.compile(r"^0+$")
 _DIFF_TREE_ARGS = (
     "--root",
     "-r",
@@ -37,9 +27,17 @@ _DIFF_TREE_ARGS = (
     "--no-textconv",
     "--no-color",
 )
-_GITHUB_PUBLIC_HOSTS: tuple[str, ...] = ("github.com", "ssh.github.com")
-_PROBE_TIMEOUT_SECONDS = 15.0
-_MAX_STALE_FRONTIER_PROBES = 8
+_REMOTE_TIMEOUT_SECONDS = 60.0
+_TEMP_REMOTE = "agentkit-published"
+# Neither the user's refs nor their settings may take part in the fetch.
+_FETCH_OPTIONS = (
+    "--no-write-fetch-head",
+    "--no-prune",
+    "--no-prune-tags",
+    "--no-recurse-submodules",
+    "--no-auto-gc",
+    "--stdin",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,274 +50,136 @@ class PushRefUpdate:
     remote_sha: str
 
 
-def _run_remote_git(
-    cmd: Sequence[str],
-    *,
-    cwd: Path | None,
-    env: dict[str, str] | None = None,
-    timeout: float = _PROBE_TIMEOUT_SECONDS,
-) -> subprocess.CompletedProcess[bytes] | None:
+@dataclass(frozen=True, slots=True)
+class PublishedCommits:
+    """Every ref tip that is published, and a repository that has the history of all of them."""
+
+    repo: Path
+    tips: frozenset[str]
+    remote_is_empty: bool
+
+
+def _remote_git(
+    cmd: Sequence[str], *, cwd: Path | None, env: Mapping[str, str], stdin: str = ""
+) -> str | None:
     try:
-        return subprocess.run(
+        proc = subprocess.run(
             cmd,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            input=stdin.encode(),
             capture_output=True,
             env=env,
-            timeout=timeout,
+            timeout=_REMOTE_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
+    return None if proc.returncode else proc.stdout.decode("utf-8", "replace")
 
 
-def _negotiated_commits(
-    proc: subprocess.CompletedProcess[bytes] | None,
-) -> tuple[str, ...]:
-    if proc is None or proc.returncode != 0:
-        return ()
-    return tuple(
-        dict.fromkeys(
-            oid
-            for line in proc.stdout.decode("ascii", "replace").splitlines()
-            if COMMIT_HEX.fullmatch(oid := line.strip())
-        )
-    )
-
-
-def list_other_github_slugs(
-    real_git: str,
-    global_opts: Sequence[str],
-    cwd: Path | None,
-    *,
-    remote_url: str,
-) -> tuple[str, ...]:
-    """Return sorted GitHub owner/repo slugs from configured remotes other than remote_url."""
-    is_target_gh, target_slug = classify_git_remote(
-        remote_url, gated_hosts=_GITHUB_PUBLIC_HOSTS, gate_all_remotes=False
-    )
-    exclude_slug = target_slug if is_target_gh else None
-    proc = _run_remote_git([real_git, *global_opts, "remote"], cwd=cwd)
-    if proc is None or proc.returncode != 0:
-        return ()
-    slugs: set[str] = set()
-    for raw_name in proc.stdout.decode("utf-8", "replace").splitlines():
-        name = raw_name.strip()
-        if not name:
-            continue
-        urls_proc = _run_remote_git(
-            [real_git, *global_opts, "remote", "get-url", "--all", "--", name], cwd=cwd
-        )
-        if urls_proc is None or urls_proc.returncode != 0:
-            continue
-        for raw_url in urls_proc.stdout.decode("utf-8", "replace").splitlines():
-            url = raw_url.strip()
-            if not url:
-                continue
-            is_gh, slug = classify_git_remote(
-                url, gated_hosts=_GITHUB_PUBLIC_HOSTS, gate_all_remotes=False
-            )
-            if is_gh and slug is not None and slug != exclude_slug:
-                slugs.add(slug)
-    return tuple(sorted(slugs))
-
-
-def negotiate_remote_commits(
-    real_git: str,
-    global_opts: Sequence[str],
-    cwd: Path | None,
-    remote_url: str,
-    tip_commit: str,
-    *,
-    timeout: float = _PROBE_TIMEOUT_SECONDS,
-) -> tuple[str, ...]:
-    """Return ancestors of tip_commit confirmed live on remote_url via git fetch --negotiate-only."""
-    if not remote_url.strip() or not COMMIT_HEX.fullmatch(tip_commit):
-        return ()
+def _fetch_tips(
+    git: Sequence[str], url: str, *, cwd: Path | None, env: Mapping[str, str]
+) -> frozenset[str] | None:
+    """List all ref tips at url and fetch the commits that are not local, without their files."""
+    # --filter would write to the repository's config, so the filter comes in through -c.
     cmd = [
-        real_git,
-        *global_opts,
-        "-c",
-        "protocol.version=2",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "fetch",
-        "--negotiate-only",
-        f"--negotiation-tip={tip_commit}",
-        "--",
-        remote_url,
+        *git,
+        *("-c", f"remote.{_TEMP_REMOTE}.url={url}"),
+        *("-c", f"remote.{_TEMP_REMOTE}.promisor=true"),
+        *("-c", f"remote.{_TEMP_REMOTE}.partialCloneFilter=tree:0"),
     ]
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
-    return _negotiated_commits(_run_remote_git(cmd, cwd=cwd, env=env, timeout=timeout))
-
-
-def _init_probe_repo(
-    repo_path: Path, scratch_root: Path, real_git: str, timeout: float
-) -> tuple[Path, Path] | None:
-    probe_dir = scratch_root / "probe.git"
-    empty_home = scratch_root / "probe-home"
-    alt_file = probe_dir / "objects" / "info" / "alternates"
-    if alt_file.is_file():
-        return probe_dir, empty_home
-    try:
-        repo = discover_repo(repo_path)
-    except InputError:
-        return None
-    empty_home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fmt = f"--object-format={repo.object_format}"
-    init = _run_remote_git(
-        [real_git, "init", "--bare", fmt, str(probe_dir)],
-        cwd=None,
-        env=clean_env({"HOME": str(empty_home)}),
-        timeout=timeout,
+    refs = _remote_git([*cmd, "ls-remote", "--refs", _TEMP_REMOTE], cwd=cwd, env=env)
+    if not refs:
+        return None if refs is None else frozenset()
+    tips = frozenset(line.split("\t")[0] for line in refs.splitlines())
+    fetched = _remote_git(
+        [*cmd, "fetch", *_FETCH_OPTIONS, _TEMP_REMOTE],
+        cwd=cwd,
+        env=env,
+        stdin="\n".join(tips),
     )
-    if init is None or init.returncode:
-        return None
-    alt_file.parent.mkdir(parents=True, exist_ok=True)
-    alt_file.write_text(f"{repo.common_dir / 'objects'}\n", encoding="utf-8")
-    return probe_dir, empty_home
+    return None if fetched is None else tips
 
 
-def negotiate_public_github_commits(
+def _other_github_slugs(
+    git: Sequence[str], cwd: Path | None, remote_url: str
+) -> set[str]:
+    """Return the owner/repo of each configured GitHub fetch remote other than remote_url."""
+
+    def github_slug(url: str) -> str | None:
+        return classify_git_remote(url, gated_hosts=("github.com",))[1]
+
+    remotes = _remote_git([*git, "remote", "-v"], cwd=cwd, env=os.environ) or ""
+    slugs = {
+        github_slug(line.partition("\t")[2].partition(" (fetch)")[0])
+        for line in remotes.splitlines()
+        if " (fetch)" in line
+    }
+    return {slug for slug in slugs if slug} - {github_slug(remote_url)}
+
+
+def read_published_commits(
     repo_path: Path,
-    repo_slug: str,
-    tip_commit: str,
     *,
-    real_git: str = "git",
-    scratch_root: Path | None = None,
-    timeout: float = _PROBE_TIMEOUT_SECONDS,
-) -> tuple[str, ...]:
-    """Return ancestors of tip_commit confirmed live on public github.com/<repo_slug> without auth."""
-    try:
-        slug = parse_repo_slug(repo_slug)
-    except ValueError:
-        return ()
-    if not COMMIT_HEX.fullmatch(tip_commit):
-        return ()
-    with contextlib.ExitStack() as stack:
-        root = scratch_root
-        if root is None:
-            td = stack.enter_context(tempfile.TemporaryDirectory(prefix="ar-probe-"))
-            root = Path(td)
-            os.chmod(root, 0o700)
-        probe = _init_probe_repo(repo_path, root, real_git, timeout)
-        if probe is None:
-            return ()
-        probe_dir, empty_home = probe
-        cmd = [
-            real_git,
-            "-C",
-            str(probe_dir),
-            "-c",
-            "protocol.version=2",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "core.askPass=",
-            "-c",
-            "http.extraHeader=",
-            "fetch",
-            "--negotiate-only",
-            f"--negotiation-tip={tip_commit}",
-            "--",
-            f"https://github.com/{slug}.git",
-        ]
-        env = clean_env(
-            {
-                "HOME": str(empty_home),
-                "GIT_ASKPASS": "",
-                "SSH_ASKPASS": "",
-                "GIT_ALLOW_PROTOCOL": "https",
-            }
-        )
-        return _negotiated_commits(
-            _run_remote_git(cmd, cwd=None, env=env, timeout=timeout)
-        )
+    remote_url: str,
+    real_git: str,
+    global_opts: Sequence[str],
+    cwd: Path | None,
+    scratch_root: Path,
+) -> PublishedCommits:
+    """Read from the remotes which commits are public or already at remote_url."""
+    repo = discover_repo(repo_path)
+    scratch = scratch_root / "published.git"
+    object_format = f"--object-format={repo.object_format}"
+    run_git(scratch_root, "init", "--bare", object_format, str(scratch))
+    alternates = scratch / "objects" / "info" / "alternates"
+    alternates.write_text(f"{repo.common_dir / 'objects'}\n", encoding="utf-8")
+    if repo.shallow is not None:
+        shutil.copyfile(repo.shallow, scratch / "shallow")
+
+    git = [real_git, *global_opts]
+    user_env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OBJECT_DIRECTORY": str(scratch / "objects"),
+    }
+    remote_tips = _fetch_tips(git, remote_url, cwd=cwd, env=user_env)
+    if remote_tips is None:
+        raise InputError("cannot read the published commits of the push remote")
+
+    # Without the user's config and credentials, only a public repository answers.
+    public_env = clean_env(
+        {
+            "HOME": str(scratch_root),
+            "GIT_ASKPASS": "",
+            "SSH_ASKPASS": "",
+            "GIT_ALLOW_PROTOCOL": "https",
+        }
+    )
+    tips = set(remote_tips)
+    for slug in _other_github_slugs(git, cwd, remote_url):
+        url = f"https://github.com/{slug}.git"
+        public_git = [real_git, "-C", str(scratch)]
+        tips |= _fetch_tips(public_git, url, cwd=None, env=public_env) or set()
+    return PublishedCommits(scratch, frozenset(tips), not remote_tips)
 
 
-def _list_commits(
-    repo_path: Path, head_commit: str, excluded_commits: Sequence[str]
-) -> tuple[list[str], list[str], dict[str, tuple[str, ...]]]:
-    lines = [head_commit, *(f"^{sha}" for sha in dict.fromkeys(excluded_commits))]
-    out = run_git(
-        repo_path,
-        "rev-list",
-        "--reverse",
-        "--date-order",
-        "--boundary",
-        "--parents",
-        "--stdin",
-        stdin=("\n".join(lines) + "\n").encode("ascii"),
-    ).stdout
-    commits: list[str] = []
-    boundary: list[str] = []
-    parents: dict[str, tuple[str, ...]] = {}
-    for line in out.decode("ascii").splitlines():
-        parts = line.split()
-        if not parts:
-            continue
-        if parts[0].startswith("-"):
-            boundary.append(parts[0][1:])
-        else:
-            commits.append(parts[0])
-            parents[parts[0]] = tuple(parts[1:])
-    return commits, boundary, parents
-
-
-def _mark_ancestors(
-    start: str, parents: Mapping[str, tuple[str, ...]], seen: set[str]
-) -> None:
-    stack = [start]
-    while stack:
-        sha = stack.pop()
-        if sha in seen:
-            continue
-        seen.add(sha)
-        stack.extend(p for p in parents.get(sha, ()) if p in parents and p not in seen)
-
-
-_MULTI_ENTRY = ""
-
-
-def _next_negotiation_frontier(
-    commits: Sequence[str],
-    parents: Mapping[str, tuple[str, ...]],
-    tried: set[str],
-) -> str | None:
-    entry_of: dict[str, str | None] = {}
-    for sha in commits:
-        entry: str | None = None
-        for parent in parents[sha]:
-            incoming = entry_of.get(parent, sha)
-            if incoming is None:
-                continue
-            if entry is None or entry == incoming:
-                entry = incoming
-            else:
-                entry = _MULTI_ENTRY
-                break
-        entry_of[sha] = entry
-
-    for sha in reversed(commits):
-        sha_entry = entry_of[sha]
-        if sha_entry is None:
-            continue
-        sha_parents = parents[sha]
-        has_excluded_parent = any(p not in entry_of for p in sha_parents)
-        for parent in sha_parents:
-            if (
-                parent in entry_of
-                and parent not in tried
-                and (has_excluded_parent or entry_of[parent] != sha_entry)
-            ):
-                return parent
-    return None
+def _unpublished_commits(
+    published: PublishedCommits, head_commit: str
+) -> tuple[list[str], list[str]]:
+    """Return the unpublished commits of head_commit and the published parents they stand on."""
+    revs = "\n".join([head_commit, *(f"^{tip}" for tip in published.tips)])
+    options = ("--reverse", "--date-order", "--boundary", "--stdin")
+    out = run_git(published.repo, "rev-list", *options, stdin=revs.encode()).stdout
+    listed = out.decode("ascii").split()
+    return (
+        [oid for oid in listed if not oid.startswith("-")],
+        [oid[1:] for oid in listed if oid.startswith("-")],
+    )
 
 
 def _branch_target(
-    repo_path: Path, head: str, boundary: list[str], scratch_root: Path, real_git: str
+    repo_path: Path, head: str, boundary: Sequence[str], scratch: Path
 ) -> GitTarget:
     """Compare the push with the union of its published parents."""
     if not boundary:
@@ -332,11 +192,6 @@ def _branch_target(
     if not others:
         return GitTarget(repo=repo_path, base=base, head=head)
 
-    probe = _init_probe_repo(repo_path, scratch_root, real_git, _PROBE_TIMEOUT_SECONDS)
-    if probe is None:
-        raise InputError("cannot prepare published history for push gate checks")
-    repo, _ = probe
-
     def join(tree: str, left: str, right: str) -> str:
         identity = (
             "-c",
@@ -344,12 +199,14 @@ def _branch_target(
             "-c",
             "user.email=agentkit-review@localhost",
         )
-        commit = run_git(repo, *identity, "commit-tree", tree, "-p", left, "-p", right)
+        commit = run_git(
+            scratch, *identity, "commit-tree", tree, "-p", left, "-p", right
+        )
         return commit.stdout.decode("ascii").strip()
 
     for other in others:
         merge = run_git(
-            repo,
+            scratch,
             "merge-tree",
             "--write-tree",
             "--allow-unrelated-histories",
@@ -360,92 +217,7 @@ def _branch_target(
         if merge.returncode not in (0, 1):
             raise InputError("cannot merge published history for push gate checks")
         base = join(merge.stdout.splitlines()[0].decode("ascii"), base, other)
-    return GitTarget(repo=repo, base=base, head=join(f"{head}^{{tree}}", base, head))
-
-
-def _select_unscanned_commits(
-    repo_path: Path,
-    head_commit: str,
-    update: PushRefUpdate,
-    *,
-    remote_url: str,
-    other_github_slugs: Sequence[str],
-    real_git: str,
-    global_opts: Sequence[str],
-    cwd: Path | None,
-    scratch_root: Path,
-    negotiate_cache: dict[tuple[str, str], tuple[str, ...]],
-    check_branch: bool,
-) -> tuple[list[str], GitTarget | None]:
-    excluded: list[str] = []
-    if not _ZERO_SHA_RE.fullmatch(update.remote_sha):
-        with contextlib.suppress(InputError):
-            excluded.append(resolve_commit(repo_path, update.remote_sha))
-
-    commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
-    if not commits:
-        return commits, None
-
-    def _probe(slug: str | None, tip: str) -> tuple[str, ...]:
-        key = (slug or "same", tip)
-        if key not in negotiate_cache:
-            negotiate_cache[key] = (
-                negotiate_remote_commits(real_git, global_opts, cwd, remote_url, tip)
-                if slug is None
-                else negotiate_public_github_commits(
-                    repo_path,
-                    slug,
-                    tip,
-                    real_git=real_git,
-                    scratch_root=scratch_root,
-                )
-            )
-        return negotiate_cache[key]
-
-    for slug in (None, *other_github_slugs):
-        tried: set[str] = {head_commit}
-        acks = _probe(slug, head_commit)
-        if not acks:
-            if slug is None and check_branch:
-                refs = _run_remote_git(
-                    [real_git, *global_opts, "ls-remote", "--", remote_url],
-                    cwd=cwd,
-                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-                )
-                if refs is None or refs.returncode or refs.stdout:
-                    raise InputError(
-                        "cannot negotiate a remote base for push gate checks"
-                    )
-                check_branch = False
-            continue
-
-        excluded.extend(acks)
-        commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
-        if not commits:
-            return commits, None
-
-        stale = 0
-        while (
-            stale < _MAX_STALE_FRONTIER_PROBES
-            and (tip := _next_negotiation_frontier(commits, parents, tried)) is not None
-        ):
-            tip_acks = _probe(slug, tip)
-            if not tip_acks:
-                _mark_ancestors(tip, parents, tried)
-                stale += 1
-                continue
-            tried.add(tip)
-            prev_count = len(commits)
-            excluded.extend(tip_acks)
-            commits, boundary, parents = _list_commits(repo_path, head_commit, excluded)
-            if not commits:
-                return commits, None
-            stale = 0 if len(commits) < prev_count else stale + 1
-    if not check_branch:
-        return commits, None
-    return commits, _branch_target(
-        repo_path, head_commit, boundary, scratch_root, real_git
-    )
+    return GitTarget(repo=scratch, base=base, head=join(f"{head}^{{tree}}", base, head))
 
 
 def _full_commit_messages(repo_path: Path, commits: Sequence[str]) -> str:
@@ -479,15 +251,9 @@ def _format_push_meta(
 def prepare_ref_update(
     repo_path: Path,
     update: PushRefUpdate,
+    published: PublishedCommits,
     *,
-    remote_url: str,
-    other_github_slugs: Sequence[str],
-    real_git: str,
-    global_opts: Sequence[str],
-    cwd: Path | None,
-    scratch_root: Path,
-    ref_index: int,
-    negotiate_cache: dict[tuple[str, str], tuple[str, ...]],
+    ref_dir: Path,
     check_branch: bool,
 ) -> tuple[PathTarget, GitTarget | None]:
     """Prepare the privacy-check directory and branch diff range for one pushed ref."""
@@ -509,21 +275,16 @@ def prepare_ref_update(
             f"unsupported pushed git object type {obj_type!r} for {update.remote_ref}"
         )
 
-    commits, target = _select_unscanned_commits(
-        repo_path,
-        head_commit,
-        update,
-        remote_url=remote_url,
-        other_github_slugs=other_github_slugs,
-        real_git=real_git,
-        global_opts=global_opts,
-        cwd=cwd,
-        scratch_root=scratch_root,
-        negotiate_cache=negotiate_cache,
-        check_branch=check_branch
+    commits, boundary = _unpublished_commits(published, head_commit)
+    target = None
+    if (
+        check_branch
+        and commits
+        and not published.remote_is_empty
         and obj_type == "commit"
-        and update.remote_ref.startswith("refs/heads/"),
-    )
+        and update.remote_ref.startswith("refs/heads/")
+    ):
+        target = _branch_target(repo_path, head_commit, boundary, published.repo)
     meta = _format_push_meta(
         update.remote_ref, _full_commit_messages(repo_path, commits), tag_text
     )
@@ -541,8 +302,7 @@ def prepare_ref_update(
         if added_patch:
             diff_patch = (added_patch + "\n").encode("utf-8")
 
-    ref_dir = scratch_root / f"ref-{ref_index}"
-    ref_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ref_dir.mkdir()
     (ref_dir / "push-meta.txt").write_text(meta, encoding="utf-8")
     if diff_patch:
         (ref_dir / "diff.patch").write_bytes(diff_patch)

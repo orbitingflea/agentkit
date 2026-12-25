@@ -94,34 +94,6 @@ def test_coalesced_wakes_preserve_reply_fallback_quotes_and_lru_caps_at_1024(
         assert "Kept quote" in cap_prompt
 
 
-def test_formatted_cache_refreshes_lru_order_on_read(tmp_path: Path) -> None:
-    fail = {"yes": True}
-
-    def on_turn(_sid: str, _prompt: str, _env: Mapping[str, str]) -> None:
-        if fail["yes"]:
-            raise RuntimeError("retry")
-
-    rt = MockRuntime(on_turn)
-    with chat(tmp_path, RecordingAdapter(), rt) as (_, router):
-        router.bind_thread("p1", "k1", "reader")
-        hot = router.ingest_message(
-            "p1",
-            "k1",
-            "Hot reply",
-            reply_to_ext_id="ext",
-            reply_fallback="External quote",
-        )
-        router.ingest_message("p1", "other", "inserted after")
-        with pytest.raises(RuntimeError, match="retry"):
-            router.dispatch_ingested(hot)
-        assert "External quote" in rt.calls[0][1]
-        for idx in range(1022):
-            router.ingest_message("p1", "other", f"filler-{idx}")
-        fail["yes"] = False
-        router.on_message("p1", "k1", "trigger retry")
-        assert "External quote" in rt.calls[1][1]
-
-
 def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
     tmp_path: Path,
 ) -> None:

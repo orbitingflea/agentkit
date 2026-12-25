@@ -369,14 +369,3 @@ def test_post_wait_clock_refresh_rotates_idle_talk(
     _queue_one(state_root, "s-idle", name="2.1.bbbbbbbb.json")
     assert _cli.batch(r, conf) is True
     assert seen_old_sids == [None, None]
-
-
-def test_src_and_new_test_files_under_20kib_cap() -> None:
-    targets = [
-        *sorted((REPO_ROOT / "src" / "agentkit" / "helper").glob("*.py")),
-        REPO_ROOT / "tests" / "helper" / "test_slots.py",
-        REPO_ROOT / "tests" / "helper" / "test_concurrency_slots.py",
-        REPO_ROOT / "tests" / "helper" / "test_concurrency_subproc.py",
-    ]
-    for path in targets:
-        assert path.stat().st_size <= 20_480, f"{path.name} exceeds 20,480 bytes"

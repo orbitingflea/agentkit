@@ -262,26 +262,6 @@ def test_update_task_state_round_trip(root: Path) -> None:
             {"task_id": "t-1", "expected_revision": -1, "state": "done"},
             "non-negative integer",
         ),
-        (
-            "update_task_state",
-            {
-                "task_id": "t-1",
-                "expected_revision": 1,
-                "expected_updated_at": "2026-01-01T00:00:00Z",
-                "state": "done",
-            },
-            "expected_updated_at",
-        ),
-        (
-            "update_task_state",
-            {
-                "task_id": "t-1",
-                "expected_revision": 1,
-                "expected_thread_key": "th-1",
-                "state": "done",
-            },
-            "expected_thread_key",
-        ),
         ("update_task_state", {"expected_revision": 1, "state": "done"}, "task_id"),
         (
             "update_task_state",

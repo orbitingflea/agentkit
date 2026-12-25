@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -13,7 +12,7 @@ from string import Formatter
 from typing import Literal, NamedTuple, TextIO
 
 from agentkit._markdown import render
-from agentkit.review import AgentKitReviewError, GitTarget, RunnerFn
+from agentkit.review import GitTarget, RunnerFn
 from agentkit.review._config import HostConfig, PushGateCheck
 from agentkit.review._git import merge_base, run_git
 from agentkit.review._runner import initial_scrubber
@@ -23,6 +22,7 @@ from agentkit.review._store import (
     read_privacy_verdict,
     save_privacy_verdict,
 )
+from agentkit.review._workflow.privacy import CHECK_ERRORS
 from agentkit.review._workflow.run import execute_classify
 
 PUSH_REBUTTAL_ENV = "AGENTKIT_REVIEW_PUSH_REBUTTAL"
@@ -123,7 +123,6 @@ def _print_block(
 
 
 def _save_verdict(
-    db: Path,
     key: str,
     classifier: str,
     stage: Literal["fast", "recheck"],
@@ -133,21 +132,22 @@ def _save_verdict(
     host: HostConfig,
 ) -> PrivacyVerdict:
     now = now_utc_iso()
+    verdict = PrivacyVerdict(
+        payload_hash=key,
+        rules_digest=classifier,
+        repo_slug="",
+        verdict_id=uuid.uuid4().hex[:16],
+        stage=stage,
+        choice=choice,
+        reason=reason,
+        run_id=run_id,
+        created_at=now,
+        updated_at=now,
+    )
+    if host.runs_database is None:
+        return verdict
     return save_privacy_verdict(
-        db,
-        PrivacyVerdict(
-            payload_hash=key,
-            rules_digest=classifier,
-            repo_slug="",
-            verdict_id=uuid.uuid4().hex[:16],
-            stage=stage,
-            choice=choice,
-            reason=reason,
-            run_id=run_id,
-            created_at=now,
-            updated_at=now,
-        ),
-        initial_scrubber(host.harnesses),
+        host.runs_database, verdict, initial_scrubber(host.harnesses)
     )
 
 
@@ -180,19 +180,9 @@ def _run_one_check(
         return result.choice, result.reason, result.run_id
 
     db = host.runs_database
-    if db is None:
-        outcome = _classify()
-        if outcome is None:
-            return False
-        choice, reason, _ = outcome
-        if choice in check.block_choices:
-            _print_block(
-                error, check, host, choice, reason, recheck=False, err_out=err_out
-            )
-            return False
-        return True
-
-    verdict = read_privacy_verdict(db, key, check.classifier, "")
+    verdict = (
+        None if db is None else read_privacy_verdict(db, key, check.classifier, "")
+    )
     if verdict is None:
         outcome = _classify()
         if outcome is None:
@@ -201,7 +191,7 @@ def _run_one_check(
         if choice not in check.block_choices:
             return True
         verdict = _save_verdict(
-            db, key, check.classifier, "fast", choice, reason, run_id, host
+            key, check.classifier, "fast", choice, reason, run_id, host
         )
     elif verdict.stage == "fast" and check.rebuttal_template and rebuttal:
         if not rebuttal_pattern(check.rebuttal_template).fullmatch(rebuttal):
@@ -219,7 +209,7 @@ def _run_one_check(
             return False
         choice, reason, run_id = outcome
         verdict = _save_verdict(
-            db, key, check.classifier, "recheck", choice, reason, run_id, host
+            key, check.classifier, "recheck", choice, reason, run_id, host
         )
 
     if verdict.choice not in check.block_choices:
@@ -262,13 +252,7 @@ def run_push_gate_checks(
                 err_out=err_out,
             ):
                 return False
-        except (
-            AgentKitReviewError,
-            OSError,
-            RuntimeError,
-            ValueError,
-            sqlite3.Error,
-        ) as exc:
+        except CHECK_ERRORS as exc:
             print(
                 f"{error} (checker failed): {type(exc).__name__}: {exc}", file=err_out
             )

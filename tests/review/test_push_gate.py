@@ -447,7 +447,7 @@ def test_push_gate_skip_repos_and_multi_check_rebuttals(
     _commit(work, "a.py", "a = 1\n", "base")
     _git(work, "push", "origin", "main")
     _git(work, "checkout", "-b", "feat")
-    head_sha = _commit(work, "a.py", "a = 2\n", "change")
+    _commit(work, "a.py", "a = 2\n", "change")
 
     host_toml = host_config_writer(
         "multi.toml",
@@ -517,24 +517,18 @@ def test_push_gate_skip_repos_and_multi_check_rebuttals(
     assert push() == (0, "")
 
     real_run = subprocess.run
-    public_url = "https://github.com/public/repo.git"
+    for step in ("ls-remote", "fetch"):
 
-    def timeout_fetch(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
-        if "--negotiate-only" in cmd:
-            if cmd[-1] == public_url:
-                return subprocess.CompletedProcess(cmd, 0, stdout=head_sha.encode())
-            raise subprocess.TimeoutExpired(cmd, 15)
-        if "ls-remote" in cmd and unreachable:
-            return subprocess.CompletedProcess(cmd, 128, stdout=b"")
-        return real_run(cmd, *args, **kwargs)
+        def failing_run(
+            cmd: list[str], *args: Any, _step: str = step, **kw: Any
+        ) -> Any:
+            if _step in cmd:
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return real_run(cmd, *args, **kw)
 
-    monkeypatch.setattr(subprocess, "run", timeout_fetch)
-    for public in (False, True):
-        if public:
-            _git(work, "remote", "add", "upstream", public_url)
-        for unreachable in (False, True):
-            rc, error = push()
-            assert rc == 1 and "negotiat" in error
+        monkeypatch.setattr(subprocess, "run", failing_run)
+        rc, error = push()
+        assert rc == 1 and "cannot read the published commits" in error
 
 
 def test_push_gate_e2e_via_portable_git_wrapper_exec(
@@ -596,7 +590,7 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
 
     git_wrapper = bin_dir / "git"
     git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml, agentkit_bin=str(agentkit_shim)),
+        render_git_wrapper(host_config=host_toml),
         encoding="utf-8",
     )
     os.chmod(git_wrapper, 0o755)

@@ -27,17 +27,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._types import OrganizerMcpServer
 
-__all__ = [
-    "_invoke_runner",
-    "_open_runner_session",
-    "_parse_json_reply",
-    "_resolve_seat_runner",
-    "_scrub_secret_text",
-    "_scrub_secrets",
-    "_strip_json_fence",
-    "load_custom_runner",
-]
-
 _T = TypeVar("_T")
 
 _MIN_SECRET_CHARS = 8
@@ -108,7 +97,6 @@ def _scrub_secrets(text: str, secrets: Sequence[str]) -> str:
             json.dumps(secret)[1:-1],
             json.dumps(secret, ensure_ascii=False)[1:-1],
         )
-        if form
     }
     spans: list[tuple[int, int]] = []
     for form in forms:
@@ -178,17 +166,6 @@ class _WindowRunner(ABC):
         """Bind a built-in runner to a single extraction window."""
 
 
-def _builtin_pass_runner(
-    *,
-    reason: str,
-    warnings: list[str] | None = None,
-) -> RunnerFn:
-    """Load the agent runtime only for built-in passes."""
-    from agentkit.memory._builtin_runner import _BuiltinPassRunner
-
-    return _BuiltinPassRunner(reason=reason, warnings=warnings)
-
-
 def _resolve_seat_runner(
     runner_name: str,
     config: HostConfig,
@@ -201,7 +178,10 @@ def _resolve_seat_runner(
         return runner_override[runner_name]
     if runner_name in config.custom_runners:
         return load_custom_runner(config.custom_runners[runner_name])
-    return _builtin_pass_runner(reason=reason, warnings=warnings)
+    # Load the agent runtime only for built-in passes.
+    from agentkit.memory._builtin_runner import _BuiltinPassRunner
+
+    return _BuiltinPassRunner(reason=reason, warnings=warnings)
 
 
 def _invoke_runner(

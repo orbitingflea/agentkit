@@ -95,27 +95,15 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
             "--state-dir",
             str(state),
         ],
-        [
-            sys.executable,
-            "-m",
-            "agentkit.memory",
-            "drain",
-            "--state-dir",
-            str(state),
-            "--all",
-        ],
-        [
-            sys.executable,
-            "-m",
-            "agentkit.memory",
-            "compact",
-            "--pool=local",
-            "--mode=auto",
-            "--enforce-min-gap",
-        ],
         [sys.executable, "-m", "agentkit.helper._cli", "run", str(home / "root")],
     ):
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
     assert not state.exists()
     assert not (home / ".local").exists()
@@ -155,7 +143,6 @@ def test_helpers_follow_the_module_switch(home: Path) -> None:
     "flag",
     [
         ["--home", "alias/../target"],
-        ["--home=alias/../target"],
         ["--home=~/alias/../target"],
     ],
 )

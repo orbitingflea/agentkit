@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 
 from agentkit.review import InputError
+from agentkit.review import _git as review_git
 from agentkit.review._config import REVIEW_MD_CAP_BYTES, collect_review_md
+from agentkit.review._git import BlobTooLargeError, read_blobs
 
 
 def test_review_md_reads_from_base_and_expands_includes_skipping_tests(
@@ -90,3 +92,171 @@ def test_review_md_non_utf8_folder_header_is_escaped(git_repo: Any) -> None:
     assert got is not None
     assert "DIR_GUIDE" in got
     assert '"d\\udcff/"' in got
+
+
+def test_read_blobs_filters_deduplicates_handles_special_paths_and_chunks(
+    git_repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_repo.write("sub/deep/a.py", "x = 1\n")
+    git_repo.write("dup1.md", "SAME\n")
+    git_repo.write("dup2.md", "SAME\n")
+    git_repo.write("exec.md", "EXEC\n")
+    (git_repo.path / "exec.md").chmod(0o755)
+    git_repo.write("empty.md", b"")
+    git_repo.write("bin.dat", b"a\x00b\r\nc\n")
+    git_repo.write("huge.bin", b"z" * 1024)
+    git_repo.write("dir/REVIEW.md/REVIEW.md", "NESTED\n")
+    git_repo.write("dir/REVIEW.md/extra.txt", "EXTRA\n")
+    git_repo.write("star*dir/a.md", "STAR\n")
+    git_repo.write("colon:dir/a.md", "COLON\n")
+    git_repo.write("space dir/a.md", "SPACE\n")
+    git_repo.write("tab\tdir/a.md", "TAB\n")
+    git_repo.write("nl\ndir/a.md", "NL\n")
+    (git_repo.path / "link.md").symlink_to("dup1.md")
+    non_utf8 = os.fsencode(git_repo.path) + b"/d\xfe"
+    os.mkdir(non_utf8)
+    (Path(os.fsdecode(non_utf8)) / "a.md").write_bytes(b"NONUTF8\n")
+    sha = git_repo.commit("init")
+
+    nested = git_repo.path / "sub" / "deep"
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")
+    monkeypatch.setenv("GIT_ICASE_PATHSPECS", "1")
+
+    calls: list[tuple[str, bytes | None]] = []
+    real_run_git = review_git.run_git
+
+    def spy_run_git(where: Path, *args: str, **kwargs: Any) -> Any:
+        calls.append((args[0], kwargs.get("stdin")))
+        return real_run_git(where, *args, **kwargs)
+
+    monkeypatch.setattr(review_git, "run_git", spy_run_git)
+    monkeypatch.setattr(review_git, "_LS_TREE_ARG_BUDGET", 60)
+
+    non_utf8_rel = os.fsdecode(b"d\xfe/a.md")
+    expected_blobs = {
+        "dup1.md": b"SAME\n",
+        "./dup1.md": b"SAME\n",
+        "dup2.md": b"SAME\n",
+        "exec.md": b"EXEC\n",
+        "empty.md": b"",
+        "bin.dat": b"a\x00b\r\nc\n",
+        "dir/REVIEW.md/REVIEW.md": b"NESTED\n",
+        "star*dir/a.md": b"STAR\n",
+        "colon:dir/a.md": b"COLON\n",
+        "space dir/a.md": b"SPACE\n",
+        "tab\tdir/a.md": b"TAB\n",
+        "nl\ndir/a.md": b"NL\n",
+        non_utf8_rel: b"NONUTF8\n",
+    }
+    ignored = (
+        "dir/REVIEW.md",
+        "link.md",
+        "missing.md",
+        "",
+        ".",
+        "dir/",
+        "dir/.",
+        "../escape",
+        "/abs",
+        "bad\x00path",
+    )
+    got = read_blobs(nested, sha, [*expected_blobs, "huge.bin", *ignored], 100)
+
+    assert isinstance(got["huge.bin"], BlobTooLargeError)
+    assert {k: v for k, v in got.items() if k != "huge.bin"} == expected_blobs
+    assert "dir/REVIEW.md/extra.txt" not in got
+
+    ls_tree_calls = [c for c in calls if c[0] == "ls-tree"]
+    cat_calls = [c for c in calls if c[0] == "cat-file"]
+    assert len(ls_tree_calls) > 1
+    assert len(cat_calls) == 1
+    assert cat_calls[0][1] is not None
+    assert len(cat_calls[0][1].splitlines()) == 11
+
+    zero_cap = read_blobs(nested, sha, ["empty.md", "dup1.md"], 0)
+    assert zero_cap["empty.md"] == b""
+    assert isinstance(zero_cap["dup1.md"], BlobTooLargeError)
+
+    calls.clear()
+    assert read_blobs(nested, sha, ["", ".", "../x", "dir/"], 100) == {}
+    assert calls == []
+
+    with pytest.raises(InputError):
+        read_blobs(nested, "0" * 40, ["dup1.md"], 100)
+
+
+def test_read_blobs_sha256_repo(tmp_path: Path, git_repo: Any) -> None:
+    r256 = type(git_repo)(tmp_path / "sha256_repo")
+    r256.path.mkdir()
+    r256.git("init", "-q", "--object-format=sha256", "-b", "main")
+    r256.git("config", "user.name", "T")
+    r256.git("config", "user.email", "t@example.invalid")
+    r256.write("REVIEW.md", "SHA256_ROOT\n")
+    (r256.path / "sym.md").symlink_to("REVIEW.md")
+    sha = r256.commit("init")
+
+    got = read_blobs(r256.path, sha, ["REVIEW.md", "sym.md", "missing.md"], 1024)
+    assert got == {"REVIEW.md": b"SHA256_ROOT\n"}
+
+
+def test_collect_review_md_batches_wide_diff_and_includes(
+    git_repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, str] = {
+        "shared.md": "\ufeffSHARED_RULE\n",
+        "empty.md": "   \n",
+        "big.md": "b" * 25_000,
+        "REVIEW.md": (
+            "\ufeffRoot.\n@shared.md\n@sym_inc.md\n@big.md\n@../bad\n"
+            "~~~\n@shared.md\n~~~\n"
+        ),
+        "pkg_00/REVIEW.md": "PKG_00\n@shared.md\n",
+        "pkg_01/REVIEW.md": "@empty.md\n",
+        "pkg_02/sub/REVIEW.md": "PKG_02_SUB\n",
+        "pkg_03/REVIEW.md/REVIEW.md": "NESTED_DIR_NAME\n",
+        "tests/REVIEW.md": "SKIP_TESTS\n",
+    }
+    changed: list[str] = ["tests/t.py", "pkg_02/sub/f.py", "pkg_03/REVIEW.md/x.py"]
+    for i in range(40):
+        changed.append(f"pkg_{i:02d}/mod.py")
+        files[f"pkg_{i:02d}/mod.py"] = "x = 1\n"
+    for rel, content in files.items():
+        git_repo.write(rel, content)
+    (git_repo.path / "sym_inc.md").symlink_to("shared.md")
+    (git_repo.path / "pkg_04" / "REVIEW.md").symlink_to("../REVIEW.md")
+    sha = git_repo.commit("wide")
+
+    calls: list[str] = []
+    real_run_git = review_git.run_git
+
+    def spy_run_git(where: Path, *args: str, **kwargs: Any) -> Any:
+        calls.append(args[0])
+        return real_run_git(where, *args, **kwargs)
+
+    monkeypatch.setattr(review_git, "run_git", spy_run_git)
+
+    got = collect_review_md(git_repo.path, sha, changed)
+    assert got is not None
+    assert "Root." in got
+    assert got.count("SHARED_RULE") == 2
+    assert "~~~\n@shared.md\n~~~" in got
+    assert "@sym_inc.md" in got
+    assert "@big.md" in got
+    assert "@../bad" in got
+    assert "PKG_00" in got
+    assert "pkg_01/REVIEW.md" not in got
+    assert "PKG_02_SUB" in got
+    assert "NESTED_DIR_NAME" in got
+    assert "pkg_04/REVIEW.md" not in got
+    assert "SKIP_TESTS" not in got
+    assert got.index("Root.") < got.index("PKG_00") < got.index("PKG_02_SUB")
+    assert len(calls) == 4
+    assert calls.count("ls-tree") == 2
+    assert calls.count("cat-file") == 2
+
+    empty_repo = type(git_repo).init(git_repo.path.parent / "empty_review_md")
+    empty_files = {f"d_{i:02d}/a.py": "x = 1\n" for i in range(30)}
+    empty_sha = empty_repo.commit("no review md", files=empty_files)
+    calls.clear()
+    assert collect_review_md(empty_repo.path, empty_sha, list(empty_files)) is None
+    assert calls == ["ls-tree"]
