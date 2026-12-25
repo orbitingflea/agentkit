@@ -24,6 +24,7 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
 S1 = "s-03k9ma10001"
@@ -32,7 +33,6 @@ S3 = "s-03k9ma10003"
 S4 = "s-03k9ma10004"
 L1 = "l-03k9ma10001"
 L2 = "l-03k9ma10002"
-from tests.memory._support import write_item
 
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"

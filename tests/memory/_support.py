@@ -306,13 +306,13 @@ class BatchResult(NamedTuple):
     record: Any
 
 
-def ok_record(reply: str, *, duration_ms: int = 500) -> SimpleNamespace:
+def ok_record(reply: str) -> SimpleNamespace:
     return SimpleNamespace(
         status="ok",
         reply=reply,
         error_kind=None,
         error_message="",
-        duration_ms=duration_ms,
+        duration_ms=500,
         usage=SimpleNamespace(
             input_tokens=100,
             cache_read_tokens=8000,

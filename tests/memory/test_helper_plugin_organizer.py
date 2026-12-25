@@ -17,14 +17,11 @@ from agentkit.memory import (
     load_session_context,
 )
 from agentkit.memory.helper_plugin import handle, requests
-from tests.memory._support import BatchResult
+from tests.memory._support import BatchResult, SelectorCtx
 
 S1 = "s-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-from tests.memory._support import SelectorCtx
 
 
 def _setup_plugin_env(tmp_path: Path) -> tuple[Path, Path, Path]:

@@ -31,13 +31,11 @@ from tests.memory._support import (
     write_item,
     write_paths_config,
 )
+from tests.memory._support import err_record as _err
+from tests.memory._support import ok_record as _ok
 from tests.memory.conftest import record_injected
 
 TS = "2026-12-13T20:15:00Z"
-
-
-from tests.memory._support import err_record as _err
-from tests.memory._support import ok_record as _ok
 
 
 def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliation(

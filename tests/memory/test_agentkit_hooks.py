@@ -29,14 +29,13 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
 S1 = "s-03k9ma10001"
 L1 = "l-03k9ma10001"
-from tests.memory._support import write_item
 
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
-TS = "2026-12-13T20:15:00Z"
 
 
 def _seed(pool_root: Path, item_id: str, summary: str, body: str) -> Path:

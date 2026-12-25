@@ -20,13 +20,12 @@ from agentkit.memory import (
     lint_store,
     publish,
 )
-from tests.memory._support import append_a1, git
+from tests.memory._support import append_a1, git, write_item
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
 L1 = "l-03k9ma10001"
 L2 = "l-03k9ma10002"
-from tests.memory._support import write_item
 
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"

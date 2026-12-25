@@ -202,7 +202,6 @@ def ops_runner(
     *,
     notes: str | None = None,
     expect_error: str | None = None,
-    reply: str = "Done.",
 ) -> Callable[[OrganizerRequest], OrganizerResult]:
     """Return a Compactor runner that submits `operations` via MCP `apply_operations`."""
 
@@ -216,6 +215,6 @@ def ops_runner(
                 assert not res.is_error, res.text
             else:
                 assert res.is_error and expect_error in res.text, res.text
-        return OrganizerResult(reply=reply)
+        return OrganizerResult(reply="Done.")
 
     return _run

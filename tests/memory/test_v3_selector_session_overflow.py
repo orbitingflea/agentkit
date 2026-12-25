@@ -42,6 +42,7 @@ from tests.memory._support import (
     write_item,
     write_paths_config,
 )
+from tests.memory._support import ok_record as _ok
 
 TS = "2026-12-13T20:15:00Z"
 
@@ -51,9 +52,6 @@ class _Cursor(NamedTuple):
     total_lines: int = 1
     committed_line: int = 0
     delta: str = "User: check"
-
-
-from tests.memory._support import ok_record as _ok
 
 
 def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(

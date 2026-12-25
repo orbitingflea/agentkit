@@ -40,12 +40,10 @@ from tests.memory._support import (
     write_item,
     write_paths_config,
 )
-
-TS = "2026-12-13T20:15:00Z"
-
-
 from tests.memory._support import err_record as _err
 from tests.memory._support import ok_record as _ok
+
+TS = "2026-12-13T20:15:00Z"
 
 
 def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(
