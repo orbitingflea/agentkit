@@ -280,17 +280,40 @@ def _mark_ancestors(
         stack.extend(p for p in parents.get(sha, ()) if p in parents and p not in seen)
 
 
+_MULTI_ENTRY = ""
+
+
 def _next_negotiation_frontier(
     commits: Sequence[str],
     parents: Mapping[str, tuple[str, ...]],
     tried: set[str],
 ) -> str | None:
+    entry_of: dict[str, str | None] = {}
+    for sha in commits:
+        entry: str | None = None
+        for parent in parents[sha]:
+            incoming = entry_of.get(parent, sha)
+            if incoming is None:
+                continue
+            if entry is None or entry == incoming:
+                entry = incoming
+            else:
+                entry = _MULTI_ENTRY
+                break
+        entry_of[sha] = entry
+
     for sha in reversed(commits):
-        sha_parents = parents[sha]
-        if len(sha_parents) < 2:
+        sha_entry = entry_of[sha]
+        if sha_entry is None:
             continue
+        sha_parents = parents[sha]
+        has_excluded_parent = any(p not in entry_of for p in sha_parents)
         for parent in sha_parents:
-            if parent in parents and parent not in tried:
+            if (
+                parent in entry_of
+                and parent not in tried
+                and (has_excluded_parent or entry_of[parent] != sha_entry)
+            ):
                 return parent
     return None
 
