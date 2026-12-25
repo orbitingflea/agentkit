@@ -146,6 +146,8 @@ def load_automaton(
     store: RouterStore,
     scan_threads: Callable[[], Iterable[tuple[str, str, Thread | Exception]]],
     thread_log: Callable[[str, str], ThreadLog],
+    *,
+    max_turn_files: int = 0,
 ) -> tuple[RouterAutomaton, tuple[str, ...]]:
     ts: dict[str, tuple[ThreadStatus, ThreadLog]] = {}
     logs: dict[str, ThreadLog] = {}
@@ -175,7 +177,7 @@ def load_automaton(
             raise RuntimeError("Cannot migrate v1 subscriptions: incomplete scan")
 
     rows, gen, existed = store.load_or_migrate(_scan, check_complete=_ok)
-    auto = RouterAutomaton(rows, next_sub_gen=gen)
+    auto = RouterAutomaton(rows, next_sub_gen=gen, max_turn_files=max_turn_files)
     if existed:
         _scan()
         if auto.reset_and_repair(ts, prune_missing=not inc):

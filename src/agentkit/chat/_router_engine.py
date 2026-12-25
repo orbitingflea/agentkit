@@ -80,7 +80,10 @@ class DeliveryEngine:
         self._cond = threading.Condition(self.lock)
         self._seq, self._order, self._rewake = 0, {}, set()
         self.auto, self._startup_due = load_automaton(
-            self._store, core.scan_threads, core.thread_log
+            self._store,
+            core.scan_threads,
+            core.thread_log,
+            max_turn_files=self.runtime.max_turn_files,
         )
         self.life = Lifecycle(self._cond, "Router", idle=self.auto.is_idle)
         self._ipc = IPCServer(dispatch_command)

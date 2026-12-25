@@ -200,3 +200,90 @@ def test_agent_files_are_not_sent_back_to_runtime(tmp_path: Path) -> None:
 
     assert "done" in runtime.calls[-1][1]
     assert runtime.received == [[], []]
+
+
+def test_t3_attachment_backlog_over_100_drains_in_bounded_turns(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with chat(tmp_path / "data", RecordingAdapter(), make_t3_runtime(fake)) as (
+        _,
+        router,
+    ):
+        for i in range(101):
+            path = _write(tmp_path / f"in/clip-{i:03d}.wav", f"clip-{i}".encode())
+            router.on_message("p1", "k1", f"clip {i}", addressed=False, files=[path])
+        router.on_message("p1", "k1", "please summarize")
+        router.on_message("p1", "k1", "text only follow-up")
+
+    dispatches = fake.commands("message.dispatch")
+    assert [len(d["attachments"]) for d in dispatches] == [100, 1, 0]
+    uploaded = [fake.uploads[att["id"]] for d in dispatches for att in d["attachments"]]
+    assert uploaded == [f"clip-{i}".encode() for i in range(101)]
+    assert "clip 0" in dispatches[0]["text"]
+    assert "clip 99" in dispatches[0]["text"]
+    assert "clip 100" in dispatches[1]["text"]
+    assert "please summarize" in dispatches[1]["text"]
+    assert "text only follow-up" in dispatches[2]["text"]
+
+
+def test_single_message_over_max_turn_files_is_rejected_on_ingest(
+    tmp_path: Path,
+) -> None:
+    class CappedRuntime(FileRuntime):
+        max_turn_files = 2
+
+    files = [_write(tmp_path / f"in/f{i}.txt", b"x") for i in range(3)]
+    runtime = CappedRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        with pytest.raises(ValueError, match="at most 2 files per turn"):
+            router.on_message("p1", "k1", "too many", files=files)
+        assert core.find_thread_by_key("p1", "k1") is None
+        assert runtime.calls == []
+
+
+def test_capped_drain_advances_cursor_per_batch_and_preserves_rebuild(
+    tmp_path: Path,
+) -> None:
+    class CappedRuntime(FileRuntime):
+        max_turn_files = 2
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_on_call: int | None = None
+
+        def turn(
+            self,
+            session_id: str,
+            input_text: str,
+            env: Mapping[str, str],
+            files: Sequence[Attachment] = (),
+        ) -> None:
+            if self.fail_on_call is not None and len(self.calls) == self.fail_on_call:
+                self.fail_on_call = None
+                raise RuntimeError("transient outage")
+            super().turn(session_id, input_text, env, files)
+
+    runtime = CappedRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (_, router):
+        router.on_message("p1", "k1", "warm up")
+        for i in range(5):
+            path = _write(tmp_path / f"in/a{i}.txt", f"d{i}".encode())
+            router.ingest_message("p1", "k1", f"m{i}", files=[path])
+        # Fail on the second capped batch (call index 2: after warm-up + batch 1).
+        runtime.fail_on_call = 2
+        thread = router.core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        with pytest.raises(RuntimeError, match="transient outage"):
+            router.wake(thread.id, sync=True)
+        # Batch 1 already advanced the cursor; adding one more message retries only from m2.
+        path5 = _write(tmp_path / "in/a5.txt", b"d5")
+        runtime.invalid_turns = 1
+        router.on_message("p1", "k1", "m5", files=[path5])
+
+    assert runtime.received == [
+        [],
+        [("a0.txt", b"d0"), ("a1.txt", b"d1")],
+        [("a2.txt", b"d2"), ("a3.txt", b"d3")],
+        [("a2.txt", b"d2"), ("a3.txt", b"d3")],
+        [("a4.txt", b"d4"), ("a5.txt", b"d5")],
+    ]

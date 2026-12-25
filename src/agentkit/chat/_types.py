@@ -241,7 +241,8 @@ class Runtime(Protocol):
     """Lower-level agent harness contract (no tool wiring).
 
     A runtime that takes user attachments sets `max_file_bytes` to its per-file
-    limit and accepts `files: Sequence[Attachment]` in `turn`; the open files are
+    limit (and optionally `max_turn_files` to cap total attachments per `turn`)
+    and accepts `files: Sequence[Attachment]` in `turn`; the open files are
     valid only during the call. Router refuses attachments for other runtimes.
     """
 

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
+from agentkit.chat._router_typing import TypingAutomaton, TypingFlight, TypingHave
 from agentkit.chat._types import Message, Subscription, ThreadLog, ThreadStatus
+
+__all__ = ["TypingAutomaton", "TypingFlight", "TypingHave"]
 
 TAIL_MESSAGES = 50
 _EMPTY_LOG = ThreadLog()
@@ -14,8 +17,6 @@ SpawnToken = tuple[Literal["spawn"], str]
 Token = str | SpawnToken
 RowKey = tuple[str, str | None]
 BatchSig = tuple[str, ...]
-TypingHave = Literal["on", "off", "?"]
-TypingFlight = Literal["idle", "run", "run+again"]
 DurableSnapshot = tuple[
     dict[str, dict[str | None, "Row"]], int, dict[RowKey, BatchSig], set[str]
 ]
@@ -119,21 +120,39 @@ def own_end(log: ThreadLog, pos: int, as_id: str) -> int:
     return q
 
 
-def _snapshot(r: Row, log: ThreadLog) -> tuple[DrainStep, str | None]:
+def _cap_files(
+    items: list[tuple[int, Message]], limit: int
+) -> list[tuple[int, Message]]:
+    out: list[tuple[int, Message]] = []
+    used = 0
+    for item in items:
+        n = len(item[1].files) if item[1].role == "user" else 0
+        if out and used + n > limit:
+            break
+        out.append(item)
+        used += n
+    return out
+
+
+def _snapshot(
+    r: Row, log: ThreadLog, *, max_files: int = 0
+) -> tuple[DrainStep, str | None]:
     idx = _unread_idx(r, log)
     u = [m for _, m in idx if m.role == "user" and m.addressed]
     kind: Literal["spawn", "turn"] = "spawn" if r.session_id is None else "turn"
     earl = earlier(r, log) if r.fresh else ()
     if r.fresh:
         s = max(0, r.cur + 1)
-        fidx = [
+        items = [
             (i, e.message)
             for i, e in enumerate(log.entries[s:], start=s)
             if not e.deleted
         ]
-        batch, end = tuple(m for _, m in fidx), (fidx[-1][0] if fidx else -1)
     else:
-        batch, end = tuple(m for _, m in idx), (idx[-1][0] if idx else -1)
+        items = idx
+    if max_files > 0:
+        items = _cap_files(items, max_files)
+    batch, end = tuple(m for _, m in items), (items[-1][0] if items else -1)
     return DrainStep(kind, r, batch, end, tuple(m.id for m in u), earl), (
         u[0].ts if u else None
     )
@@ -167,57 +186,19 @@ def migrate_v1_rows(
     return tuple(rows), gen
 
 
-@dataclass(slots=True)
-class TypingAutomaton:
-    have_map: dict[str, TypingHave] = field(default_factory=dict)
-    flight_map: dict[str, TypingFlight] = field(default_factory=dict)
-
-    def have(self, tid: str) -> TypingHave:
-        return self.have_map.get(tid, "off")
-
-    def flight(self, tid: str) -> TypingFlight:
-        return self.flight_map.get(tid, "idle")
-
-    def stale_threads(self) -> tuple[str, ...]:
-        return tuple(sorted(t for t, v in self.have_map.items() if v == "?"))
-
-    def trigger(self, tid: str, *, closed: bool = False) -> bool:
-        if closed:
-            return False
-        idle = tid not in self.flight_map
-        self.flight_map[tid] = "run" if idle else "run+again"
-        return idle
-
-    def begin_step(self, tid: str, want: bool, *, closed: bool = False) -> bool | None:
-        ws: TypingHave = "on" if want else "off"
-        if closed or self.have_map.get(tid, "off") == ws:
-            self.flight_map.pop(tid, None)
-            if not closed and ws == "off":
-                self.have_map.pop(tid, None)
-            return None
-        self.flight_map[tid] = "run"
-        return want
-
-    def finish_ok(self, tid: str, sent: bool) -> None:
-        if sent:
-            self.have_map[tid] = "on"
-        else:
-            self.have_map.pop(tid, None)
-
-    def finish_error(self, tid: str, *, closed: bool = False) -> bool:
-        self.have_map[tid] = "?"
-        if not closed and self.flight_map.get(tid) == "run+again":
-            return True
-        self.flight_map.pop(tid, None)
-        return False
-
-
 class RouterAutomaton:
     """Pure Spec A v2 delivery and Spec T typing state under lock `mu`."""
 
-    def __init__(self, rows: Iterable[Row] = (), *, next_sub_gen: int = 1) -> None:
+    def __init__(
+        self,
+        rows: Iterable[Row] = (),
+        *,
+        next_sub_gen: int = 1,
+        max_turn_files: int = 0,
+    ) -> None:
         self.rows: dict[str, dict[str | None, Row]] = {}
         self.next_sub_gen = max(1, next_sub_gen)
+        self.max_turn_files = max_turn_files
         self.busy: set[Token] = set()
         self.failed: dict[RowKey, BatchSig] = {}
         self.opening_subs: dict[str, int] = {}
@@ -302,7 +283,7 @@ class RouterAutomaton:
             for r in self._token_rows(tok):
                 if (log := logs.get(r.thread_id)) is None or not due(r, log):
                     continue
-                step, ts = _snapshot(r, log)
+                step, ts = _snapshot(r, log, max_files=self.max_turn_files)
                 if ts is not None and self.failed.get(r.key) != step.sig_snap:
                     key = (ts, order.get(r.thread_id, 0) if order else 0, r.thread_id)
                     if best is None or key < best[0]:
@@ -502,7 +483,10 @@ class RouterAutomaton:
     ) -> tuple[DrainStep | None, bool]:
         if self.closed or (r := self.row_for(tid, sid)) is None:
             return None, self.handoff_or_drop(sid, logs)
-        return _snapshot(r, logs.get(tid, _EMPTY_LOG))[0], False
+        return (
+            _snapshot(r, logs.get(tid, _EMPTY_LOG), max_files=self.max_turn_files)[0],
+            False,
+        )
 
     def reset_and_repair(
         self,

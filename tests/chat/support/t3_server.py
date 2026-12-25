@@ -350,6 +350,16 @@ class FakeT3:
                         "archivedAt": None,
                     }
                 elif payload["type"] == "message.dispatch":
+                    if len(payload.get("attachments", ())) > 100:
+                        return rpc_failure(
+                            {
+                                "_tag": "ValidationError",
+                                "message": (
+                                    "You can attach up to 100 files per message "
+                                    "or question response."
+                                ),
+                            }
+                        )
                     self.messages.setdefault(payload["threadId"], []).append(
                         {"id": payload["messageId"], "text": payload["text"]}
                     )

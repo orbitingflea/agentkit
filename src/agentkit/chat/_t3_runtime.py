@@ -28,6 +28,7 @@ class T3Runtime:
     """Dispatch-and-return `Runtime` backed by T3 Code threads over WebSocket RPC."""
 
     max_file_bytes = 10 * 1024 * 1024
+    max_turn_files = 100
 
     def __init__(
         self,
