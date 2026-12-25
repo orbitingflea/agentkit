@@ -1,0 +1,40 @@
+# Live meetings (Zoom and Google Meet)
+
+`agentkit chat meeting` connects an external [Attendee](https://github.com/attendee-labs/attendee) server to Zoom and Google Meet calls. It runs separately from the text bridges, listens to per-participant audio as WAV clips, and replies only in meeting chat.
+
+## Behavior
+
+- **Join:** invite the bot from any T3 Code thread with `agentkit chat meeting join <url>`. By default it binds `T3CODE_THREAD_ID`; pass `--new-thread` to start a new T3 thread.
+- **Listen:** each speaker's 16 kHz audio is sliced on natural pauses via `MultiSpeakerSegmenter` and forwarded as WAV attachments, alongside inbound meeting chat messages (`[chat] Speaker: ...`).
+- **Reply:** the agent posts only in meeting chat and never speaks aloud. Meeting chat messages cannot be edited or deleted.
+- **Leave:** participants remove the bot or end the call in Zoom or Google Meet. No leave command is exposed to the agent.
+
+## Setup
+
+1. Install the extra with `python -m pip install '.[t3code]'`.
+2. Run an Attendee server reachable from this host and expose `webhook_url` (HTTP POST) and `websocket_url` (WebSocket) back to the bridge.
+3. Copy [examples/meeting.json](../examples/meeting.json) and replace the placeholders. Choose a model that accepts audio.
+4. Start the bridge against a running T3 Code server:
+
+```sh
+export AGENTKIT_CHAT_ATTENDEE_API_KEY="<attendee-api-key>"
+export AGENTKIT_CHAT_MEETING_SECRET="<fixed-webhook-and-ws-secret>"
+export AGENTKIT_CHAT_T3_TOKEN="<t3-token>"
+agentkit chat meeting --config /path/to/meeting.json
+```
+
+| Key | Meaning |
+| --- | --- |
+| `data_dir`, `socket_path`, `control_socket_path` | Local storage, agent chat socket, and local `join` Unix socket. |
+| `project`, `bot_name` | Chat project name (default `meeting`) and display name in the call. |
+| `attendee_url`, `webhook_url`, `websocket_url` | Attendee base URL and the callback URLs Attendee calls back into. |
+| `webhook_listen`, `websocket_listen` | Local bind host and port for the webhook HTTP and audio WebSocket listeners. |
+| `zoom_oauth_connection_user_id` | Optional Attendee Zoom OAuth connection user ID for Zoom on-behalf-of (OBF) tokens; omitted for Google Meet guest joins. |
+| `use_t3_turn_endpoint` | Optional (default `false`). Enable only against a T3 Code fork exposing `/api/fork/voice/turn-endpoint`. |
+| `t3code`, `autotitle` | Same settings as in [docs/chat.md](chat.md). |
+
+## Notes
+
+- Set a fixed `AGENTKIT_CHAT_MEETING_SECRET` so active bots stay authenticated across bridge restarts; omitting it generates a random per-process token.
+- Invite a bot with `agentkit chat meeting join <url>` (passing `--socket` or setting `AGENTKIT_CHAT_MEETING_SOCKET`).
+- Clips are recordings of participants. Inform participants that the bot is listening and follow applicable recording rules.

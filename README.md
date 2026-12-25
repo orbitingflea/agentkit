@@ -51,7 +51,7 @@ export AGENTKIT_CHAT_DISCORD_TOKEN="<bot-token>"
 agentkit chat discord --config /path/to/discord.json
 ```
 
-To let an agent listen in Discord voice channels, see [docs/chat-discord-voice.md](docs/chat-discord-voice.md).
+To let an agent listen in Discord voice channels, see [docs/chat-discord-voice.md](docs/chat-discord-voice.md). For Zoom and Google Meet calls via Attendee, see [docs/chat-meeting.md](docs/chat-meeting.md).
 
 ## Optional components
 
