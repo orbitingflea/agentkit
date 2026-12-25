@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +18,7 @@ from agentkit.helper import (
     Cursor,
     _agent,
     _config,
+    _reply,
     _slots,
 )
 from agentkit.helper._batch import Batch
@@ -34,15 +35,10 @@ class _ErrorRecord:
     error_kind: str
     error_message: str
     reply: str | None = None
-    ok: bool = False
-    duration_ms: int = 0
-    usage: Any = None
 
 
 def _supports_native_system_prompt(h: Config) -> bool:
-    launch = h.get("launch")
-    runner = launch.get("runner") if isinstance(launch, Mapping) else None
-    return runner not in ("codex", "agy")
+    return h["launch"].get("runner") not in ("codex", "agy")
 
 
 def _prepare_stateless_prompts(
@@ -51,14 +47,13 @@ def _prepare_stateless_prompts(
     raw_prompt: str,
     *,
     preserve_empty_sys: bool,
-    sanitize: Callable[[str], str],
 ) -> tuple[str | None, str]:
     if _supports_native_system_prompt(h):
         if raw_sys is None or (not preserve_empty_sys and not raw_sys):
-            return None, sanitize(raw_prompt)
-        return sanitize(raw_sys), sanitize(raw_prompt)
+            return None, _agent.sanitize_prompt(raw_prompt)
+        return _agent.sanitize_prompt(raw_sys), _agent.sanitize_prompt(raw_prompt)
     combined = f"{raw_sys}\n\n{raw_prompt}" if raw_sys else raw_prompt
-    return None, sanitize(combined)
+    return None, _agent.sanitize_prompt(combined)
 
 
 def _unpack_batch_request(item: Any) -> BatchRequest:
@@ -103,7 +98,6 @@ def _run_one_request(
         req.system_prompt,
         req.prompt,
         preserve_empty_sys=True,
-        sanitize=_agent.sanitize_prompt,
     )
     try:
         rec, _ = b.timed_turn(
@@ -148,11 +142,10 @@ def _execute_wave(
 
     extras: list[SlotLease] = []
     try:
-        if parallelism > 1 and len(reqs) > 1:
-            for _ in range(min(parallelism, len(reqs)) - 1):
-                if (ex := _slots.try_acquire_slot(slots_dir, cap)) is None:
-                    break
-                extras.append(ex)
+        for _ in range(min(parallelism, len(reqs)) - 1):
+            if (ex := _slots.try_acquire_slot(slots_dir, cap)) is None:
+                break
+            extras.append(ex)
         if not extras:
             return tuple(_run(i, b.lease) for i in range(len(reqs))), time.time()
 
@@ -199,12 +192,8 @@ def _run_batch_requests(
     req_fn: Callable[[Ctx], Sequence[Any]],
 ) -> bool:
     name, row, plugin, _ = item
-    ctx = Ctx(
-        b.events,
-        cur,
-        row.get("options", {}),
-        max_input_tokens=b.max_input_tokens,
-        delivered_receipts=b.delivered_receipts(name),
+    ctx = _reply.make_ctx(
+        b.events, cur, row, b.max_input_tokens, b.delivered_receipts(name)
     )
     posts: tuple[Any, ...] | None = None
     reqs: tuple[BatchRequest, ...] = ()
@@ -322,7 +311,6 @@ def _run_single_stateless(
         pre,
         turn_prompt,
         preserve_empty_sys=False,
-        sanitize=_agent.sanitize_prompt,
     )
     try:
         rec, done_at = b.timed_turn(
@@ -364,12 +352,8 @@ def run_stateless(b: Batch) -> bool:
         if not pre_text and callable(getattr(plugin, "requests", None)):
             try:
                 pre_text = plugin.preamble(
-                    Ctx(
-                        b.events,
-                        base,
-                        r.get("options", {}),
-                        max_input_tokens=b.max_input_tokens,
-                        delivered_receipts=b.delivered_receipts(n),
+                    _reply.make_ctx(
+                        b.events, base, r, b.max_input_tokens, b.delivered_receipts(n)
                     )
                 )
             except Exception:

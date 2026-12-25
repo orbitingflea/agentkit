@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentkit.helper import Config, Talk
+from agentkit.helper._fs import finite_nonneg
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,19 +19,11 @@ class LaunchOption:
     weight: float
 
 
-@dataclass(frozen=True, slots=True)
-class LaunchDistribution:
-    options: tuple[LaunchOption, ...]
+LaunchDistribution = tuple[LaunchOption, ...]
 
 
 def _parse_weight(raw: Any) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise TypeError("launch weight must be a finite non-negative number")
-    try:
-        weight = float(raw)
-    except OverflowError as exc:
-        raise ValueError("launch weight must be a finite non-negative number") from exc
-    if not math.isfinite(weight) or weight < 0.0:
+    if (weight := finite_nonneg(raw)) is None:
         raise ValueError("launch weight must be a finite non-negative number")
     return weight
 
@@ -63,21 +56,13 @@ def parse_launch_distribution(raw: Any) -> LaunchDistribution:
         raise ValueError("launch weights must have a finite positive total") from exc
     if not math.isfinite(total) or total <= 0.0:
         raise ValueError("launch weights must have a finite positive total")
-    return LaunchDistribution(options=options)
+    return options
 
 
 def sample_launch(dist: LaunchDistribution) -> dict[str, Any]:
-    positive = [opt for opt in dist.options if opt.weight > 0.0]
-    if not positive:
-        raise ValueError("launch distribution has no positive-weight entries")
-    if len(positive) == 1:
-        return dict(positive[0].config)
+    positive = [opt for opt in dist if opt.weight > 0.0]
     weights = [opt.weight for opt in positive]
     return dict(random.choices(positive, weights=weights, k=1)[0].config)
-
-
-def resolve_launch(raw: Any) -> dict[str, Any]:
-    return sample_launch(parse_launch_distribution(raw))
 
 
 def _canonical_json(obj: Any) -> str | None:
@@ -88,28 +73,21 @@ def _canonical_json(obj: Any) -> str | None:
 
 
 def resumed_launch(dist: LaunchDistribution, talk: Talk) -> dict[str, Any] | None:
-    positive = [opt.config for opt in dist.options if opt.weight > 0.0]
     if "launch" not in talk:
-        return dict(positive[0]) if len(positive) == 1 else None
-    saved = talk["launch"]
-    saved_key = _canonical_json(saved)
+        return None
+    saved_key = _canonical_json(talk["launch"])
     if saved_key is None:
         return None
-    for cfg in positive:
-        if _canonical_json(cfg) == saved_key:
-            return dict(cfg)
+    for opt in dist:
+        if opt.weight > 0.0 and _canonical_json(opt.config) == saved_key:
+            return dict(opt.config)
     return None
 
 
 def launch_telemetry(launch: Mapping[str, Any]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    runner = launch.get("runner")
-    if isinstance(runner, str) and runner:
-        out["runner"] = runner
-    model = launch.get("model")
-    if isinstance(model, str) and model:
-        out["model"] = model
-    return out
+    return {
+        k: v for k in ("runner", "model") if isinstance(v := launch.get(k), str) and v
+    }
 
 
 def with_launch(helper_cfg: Config, launch: Mapping[str, Any]) -> dict[str, Any]:

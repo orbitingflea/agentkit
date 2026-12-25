@@ -39,9 +39,7 @@ class _SubRecord:
 _RECENT_RECEIPTS_LIMIT = 32
 
 
-def delivered_receipts_for(state: State | None, plugin_name: str) -> tuple[str, ...]:
-    if state is None:
-        return ()
+def delivered_receipts_for(state: State, plugin_name: str) -> tuple[str, ...]:
     pfx = f"{plugin_name}:"
     posted = sorted(
         (
@@ -62,6 +60,22 @@ def delivered_receipts_for(state: State | None, plugin_name: str) -> tuple[str, 
     return tuple(dict.fromkeys((*recent, *delivered)))
 
 
+def make_ctx(
+    events: tuple[HookEvent, ...],
+    cursor: Cursor | None,
+    row: Config,
+    max_input_tokens: int | None,
+    delivered_receipts: tuple[str, ...],
+) -> Ctx:
+    return Ctx(
+        events,
+        cursor,
+        row.get("options", {}),
+        max_input_tokens=max_input_tokens,
+        delivered_receipts=delivered_receipts,
+    )
+
+
 def load_plugins(
     conf: Config,
     helper_name: str,
@@ -71,8 +85,8 @@ def load_plugins(
     stateless: bool,
     handled: set[str],
     log: logging.Logger,
-    max_input_tokens: int | None = None,
-    state: State | None = None,
+    max_input_tokens: int | None,
+    state: State,
 ) -> tuple[list[_LoadedItem], list[str], list[str]]:
     bound: list[str] = []
     loaded: list[_LoadedItem] = []
@@ -87,12 +101,12 @@ def load_plugins(
                 ""
                 if stateless and callable(getattr(plugin, "requests", None))
                 else plugin.preamble(
-                    Ctx(
+                    make_ctx(
                         evs,
                         base,
-                        row.get("options", {}),
-                        max_input_tokens=max_input_tokens,
-                        delivered_receipts=delivered_receipts_for(state, name),
+                        row,
+                        max_input_tokens,
+                        delivered_receipts_for(state, name),
                     )
                 )
             )
@@ -119,30 +133,25 @@ def collect_active(
     failed: list[str],
     log: logging.Logger,
     *,
-    max_input_tokens: int | None = None,
-    state: State | None = None,
+    max_input_tokens: int | None,
+    state: State,
 ) -> list[_ActiveItem]:
     active: list[_ActiveItem] = []
     for name, row, plugin, pre_text in items:
         if name in handled:
             continue
-        ctx = Ctx(
-            events,
-            cur,
-            row.get("options", {}),
-            max_input_tokens=max_input_tokens,
-            delivered_receipts=delivered_receipts_for(state, name),
+        ctx = make_ctx(
+            events, cur, row, max_input_tokens, delivered_receipts_for(state, name)
         )
         try:
             text = plugin.prompt(ctx)
         except Exception:
-            if name not in failed:
-                failed.append(name)
+            failed.append(name)
             log.exception("plugin %s prompt failed", name)
             continue
         if text:
             active.append((name, row, plugin, pre_text, text, ctx))
-        elif name not in handled:
+        else:
             handled.append(name)
     return active
 
@@ -183,13 +192,12 @@ def route_reply(
         name, _, plugin, _, _, ctx = active[0]
         posts, err, mark_fail = _call_handle(plugin, ctx, rec, name, log)
         if err is not None:
-            if mark_fail and name not in failed:
+            if mark_fail:
                 failed.append(name)
             return err, not mark_fail
         assert posts is not None
         deliver_posts(name, posts)
-        if name not in handled:
-            handled.append(name)
+        handled.append(name)
         return None, False
     parsed = _parse_merged_reply(
         getattr(rec, "reply", None), [name for name, *_ in active]
@@ -201,8 +209,7 @@ def route_reply(
     for name, _, plugin, _, _, ctx in active:
         if name not in parsed:
             log.warning("merged reply missing key %r", name)
-            if name not in failed:
-                failed.append(name)
+            failed.append(name)
             continue
         val = parsed[name]
         sub = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
@@ -211,17 +218,14 @@ def route_reply(
         )
         if err is not None:
             if mark_fail:
-                if name not in failed:
-                    failed.append(name)
+                failed.append(name)
             else:
                 retry_err = retry_err or err
             continue
         assert posts is not None
         deliver_posts(name, posts)
         newly.append(name)
-    for name in newly:
-        if name not in handled:
-            handled.append(name)
+    handled.extend(newly)
     if retry_err is not None:
         return retry_err, True
     if not newly and not handled:
@@ -305,8 +309,6 @@ def _collect_fenced(
         else:
             if isinstance(parsed, dict):
                 out.append((m.start(), parsed))
-    if not parts:
-        return text
     parts.append(text[last:])
     return "".join(parts)
 
@@ -314,14 +316,7 @@ def _collect_fenced(
 def _select_candidate(
     candidates: list[tuple[int, dict[str, Any]]], req: set[str]
 ) -> dict[str, Any] | None:
-    if not candidates:
-        return None
     candidates.sort(key=lambda pair: pair[0])
-    if not req:
-        return candidates[-1][1]
-    full = [obj for _, obj in candidates if req <= obj.keys()]
-    if full:
-        return full[-1]
     best: dict[str, Any] | None = None
     best_hits = 0
     for _, obj in candidates:

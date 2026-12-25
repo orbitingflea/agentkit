@@ -81,8 +81,6 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
             "light": {
                 "workspace": "transcript",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"], "every_s": 0}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "light"}},
@@ -194,8 +192,6 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"], "every_s": 0}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "light"}},
@@ -208,13 +204,28 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
     assert Root(r_arr).load()["retry_at"] == clock[0] + _config.RETRY_S
 
     # 7) Distinct plugins whose names share a colon prefix get distinct keyless receipts.
-    st_colon = Root(tmp_path / "state" / "agentkit-helper" / "s6" / "light").load()
+    colon_root = Root(tmp_path / "state" / "agentkit-helper" / "s6" / "light")
+    colon_root.path.mkdir(parents=True, exist_ok=True)
+    st_colon = colon_root.load()
+    logger = logging.getLogger(__name__)
     before_count = len(inbox_log.read_text("utf-8").splitlines())
     _batch.deliver_post(
-        Post("same-text"), "bridge:alpha:", _ev(), st_colon, {"inbox_cmd": inbox_cmd}
+        Post("same-text"),
+        "bridge:alpha:",
+        _ev(),
+        st_colon,
+        {"inbox_cmd": inbox_cmd},
+        root=colon_root,
+        log=logger,
     )
     _batch.deliver_post(
-        Post("same-text"), "bridge:beta:", _ev(), st_colon, {"inbox_cmd": inbox_cmd}
+        Post("same-text"),
+        "bridge:beta:",
+        _ev(),
+        st_colon,
+        {"inbox_cmd": inbox_cmd},
+        root=colon_root,
+        log=logger,
     )
     assert inbox_log.read_text("utf-8").splitlines()[before_count:] == [
         "same-text",
@@ -238,5 +249,7 @@ def test_receipt_scoping_ttl_rename_fifo_overflow_and_timeout(
     assert inbox_log.read_text("utf-8").splitlines()[before_nul:] == ["notice"]
 
     # 9) Fenced merged reply accepts Unicode whitespace (e.g. NBSP) after ```json.
-    parsed_nbsp = _reply._parse_merged_reply('```json\u00a0\n{"a": "ok", "b": 1}\n```')
+    parsed_nbsp = _reply._parse_merged_reply(
+        '```json\u00a0\n{"a": "ok", "b": 1}\n```', ("a", "b")
+    )
     assert parsed_nbsp == {"a": "ok", "b": 1}

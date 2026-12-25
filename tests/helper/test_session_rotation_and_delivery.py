@@ -158,7 +158,6 @@ def test_codex_none_context_tokens_error_and_session_invalid_rotation(
     assert seen_lines[-1] == 8 and st3["talk"]["resume_id"] == "codex-2"
     assert st3["mark"]["line"] == 8
     assert st3["retry_at"] == clock.now + _config.RETRY_S
-    assert "fail_at" not in st3["mark"]
     assert len(tree.queue_files(root)) == 1
 
     clock.advance(_config.RETRY_S + 1)

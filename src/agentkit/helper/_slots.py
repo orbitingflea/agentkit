@@ -5,7 +5,6 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -68,38 +67,6 @@ def _write_all_or_rollback(fd: int, start: int, data: bytes) -> bool:
     return True
 
 
-def turn_record(
-    *,
-    ts: float,
-    helper: str,
-    session: str,
-    status: str,
-    lease: SlotLease,
-    duration_ms: int,
-    launch: Mapping[str, Any] | None = None,
-    slot_wait_ms: int | None = None,
-    request_key: str | None = None,
-    call_id: str | None = None,
-) -> dict[str, Any]:
-    rec: dict[str, Any] = {
-        "ts": ts,
-        "helper": helper,
-        "session": session,
-        "status": status,
-        "slot_wait_ms": lease.wait_ms if slot_wait_ms is None else slot_wait_ms,
-        "duration_ms": duration_ms,
-        "slot": lease.slot,
-        "max_concurrency": lease.cap,
-    }
-    if launch is not None:
-        rec.update(launch_telemetry(launch))
-    if request_key is not None:
-        rec["request_key"] = request_key
-    if isinstance(call_id, str) and call_id:
-        rec["call_id"] = call_id
-    return rec
-
-
 def run_timed_turn(
     turns: list[dict[str, Any]],
     lock: Any,
@@ -115,18 +82,21 @@ def run_timed_turn(
     t0 = time.monotonic()
 
     def _rec(status: str, ts: float, call_id: str | None = None) -> None:
-        row = turn_record(
-            ts=ts,
-            helper=helper,
-            session=session,
-            status=status,
-            lease=lease,
-            duration_ms=max(0, int((time.monotonic() - t0) * 1000)),
-            launch=launch,
-            slot_wait_ms=slot_wait_ms,
-            request_key=request_key,
-            call_id=call_id,
-        )
+        row: dict[str, Any] = {
+            "ts": ts,
+            "helper": helper,
+            "session": session,
+            "status": status,
+            "slot_wait_ms": lease.wait_ms if slot_wait_ms is None else slot_wait_ms,
+            "duration_ms": max(0, int((time.monotonic() - t0) * 1000)),
+            "slot": lease.slot,
+            "max_concurrency": lease.cap,
+            **launch_telemetry(launch),
+        }
+        if request_key is not None:
+            row["request_key"] = request_key
+        if isinstance(call_id, str) and call_id:
+            row["call_id"] = call_id
         with lock:
             turns.append(row)
 
@@ -136,17 +106,12 @@ def run_timed_turn(
         _rec("error", time.time())
         raise
     done_at = time.time()
-    raw = getattr(rec, "status", None)
-    status = raw if isinstance(raw, str) and raw else "unknown"
-    _rec(status, done_at, getattr(rec, "call_id", None))
+    _rec(rec.status, done_at, getattr(rec, "call_id", None))
     return rec, done_at
 
 
-def concurrency_log_path(state_root: Path, now: float | None = None) -> Path:
-    ts = time.time() if now is None else now
-    if not math.isfinite(ts):
-        raise ValueError("non-finite concurrency log timestamp")
-    dt = datetime.fromtimestamp(ts, tz=UTC)
+def concurrency_log_path(state_root: Path) -> Path:
+    dt = datetime.fromtimestamp(time.time(), tz=UTC)
     return state_root / f"concurrency-{dt.year:04d}-{dt.month:02d}-{dt.day:02d}.jsonl"
 
 
@@ -156,21 +121,15 @@ def append_concurrency_log(
     *,
     lock_timeout_s: float = _LOG_LOCK_TIMEOUT_S,
 ) -> bool:
+    lk_fd: int | None = None
     try:
         payload = json.dumps(rec, ensure_ascii=False).encode("utf-8") + b"\n"
-    except (TypeError, ValueError):
-        return False
-
-    lk_fd: int | None = None
-    locked = False
-    try:
         state_root.mkdir(parents=True, exist_ok=True)
         lk_fd = open_private_file(state_root / ".concurrency.jsonl.lock")
         deadline = time.monotonic() + max(0.0, float(lock_timeout_s))
         while True:
             try:
                 fcntl.flock(lk_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -188,12 +147,4 @@ def append_concurrency_log(
         return False
     finally:
         if lk_fd is not None:
-            if locked:
-                try:
-                    fcntl.flock(lk_fd, fcntl.LOCK_UN | fcntl.LOCK_NB)
-                except OSError:
-                    pass
-            try:
-                os.close(lk_fd)
-            except OSError:
-                pass
+            os.close(lk_fd)

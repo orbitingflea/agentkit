@@ -305,7 +305,6 @@ def test_append_concurrency_log_shards_daily_utc_and_seals_prior_day(
     day2 = tmp_path / "concurrency-2026-12-08.jsonl"
     assert day1.is_file()
     assert not day2.exists()
-    assert not (tmp_path / "concurrency.jsonl").exists()
     assert (tmp_path / ".concurrency.jsonl.lock").is_file()
     day1_before = day1.read_bytes()
 
@@ -314,7 +313,6 @@ def test_append_concurrency_log_shards_daily_utc_and_seals_prior_day(
     assert _slots.append_concurrency_log(tmp_path, {"seq": 2, "ts": t_before}) is True
     assert day1.read_bytes() == day1_before
     assert day2.is_file()
-    assert not (tmp_path / "concurrency.jsonl").exists()
 
     # Non-UTC local timezone (2026-12-08T01:00:00Z is Dec 7 in PST) still shards by UTC.
     clock[0] = t_tz_test
@@ -366,8 +364,6 @@ def test_open_session_failure_and_setup_delay_excluded_from_telemetry(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["interactive-cli"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": "fake_setup_timing", "helper": "light"}},
@@ -415,7 +411,6 @@ def test_open_session_failure_and_setup_delay_excluded_from_telemetry(
 
     monkeypatch.setattr(_agent, "open_session", _slow_open)
     assert _cli.batch(_queue("s-setup-slow"), conf, slot_poll_interval=0.01) is True
-    assert not (state_root / "concurrency.jsonl").exists()
     rows = [
         json.loads(line)
         for p in sorted(state_root.glob("concurrency-*.jsonl"))

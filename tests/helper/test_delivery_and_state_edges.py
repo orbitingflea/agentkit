@@ -1,4 +1,4 @@
-"""Delivery receipts, cooldown validation, fault isolation, and state-edge tests (M4-M5)."""
+"""Delivery receipts, cooldown validation, fault isolation, and state-edge tests."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, Post, State, _batch, _cli, _config, _reply
+from agentkit.helper import Plugin, Post, _batch, _cli, _config, _reply
 from agentkit.helper._root import Root
 
 
@@ -73,19 +73,28 @@ def test_m4_keyless_receipt_cooldown_validation_and_callback_safety(
     assert Root(root).load()["delivered"] == []
     assert Root(root).load()["delivered_for"] == []
 
-    # Invalid bool / negative cooldown_s falls back to 0.0 cleanly.
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    direct = Root(root)
+    state = direct.load()
+    logger = logging.getLogger(__name__)
     ev = tree.event(session_id="sess-m")
-    _batch.deliver_post(Post("bool-cd", "kb", cooldown_s=True), "p:kb", ev, state, conf)
-    _batch.deliver_post(Post("neg-cd", "kn", cooldown_s=-5.0), "p:kn", ev, state, conf)
+    _batch.deliver_post(
+        Post("bool-cd", "kb", cooldown_s=True),
+        "p:kb",
+        ev,
+        state,
+        conf,
+        root=direct,
+        log=logger,
+    )
+    _batch.deliver_post(
+        Post("neg-cd", "kn", cooldown_s=-5.0),
+        "p:kn",
+        ev,
+        state,
+        conf,
+        root=direct,
+        log=logger,
+    )
     assert inbox_log.read_text("utf-8").splitlines()[-2:] == ["bool-cd", "neg-cd"]
 
 
@@ -97,17 +106,10 @@ def test_edge_cases_surrogate_cooldown_fences_and_delivered_scope(
     plugin: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # 1. Keyless Post with lone UTF-16 surrogate & huge integer cooldown_s deliver cleanly.
     conf: dict[str, Any] = {"inbox_cmd": inbox.cmd}
-    st: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    st_root = Root(tree.root_for("s-edge", "light"))
+    st_root.path.mkdir(parents=True, exist_ok=True)
+    st = st_root.load()
     with caplog.at_level(logging.WARNING):
         _batch.deliver_post(
             Post("keyless \ud800 ok", "", cooldown_s=10**5000),
@@ -115,18 +117,19 @@ def test_edge_cases_surrogate_cooldown_fences_and_delivered_scope(
             tree.event(session_id="sess-m"),
             st,
             conf,
+            root=st_root,
+            log=logging.getLogger(__name__),
         )
     assert inbox.texts() == ["keyless ? ok"]
     assert any("invalid cooldown_s <int>" in r.getMessage() for r in caplog.records)
 
-    # 2. Non-JSON fenced blocks alongside JSON fenced block parse reliably.
     for text in (
         'Checked:\n```python\nx = 1\n```\n```json\n{"a": "ok", "b": "ok"}\n```',
         'Ran:\n```bash\npytest -q\n```\n\n```json\n{"a": "ok", "b": "ok"}\n```',
         '```json\n{"a": "ok", "b": "ok"}\n```\n```bash\necho 1\n```\n```bash\necho 2\n```',
         '```json\u00a0\n{"a": "ok", "b": "ok"}\n```',
     ):
-        assert _reply._parse_merged_reply(text) == {"a": "ok", "b": "ok"}
+        assert _reply._parse_merged_reply(text, ("a", "b")) == {"a": "ok", "b": "ok"}
 
     # 3. Coalescing 2.json with 1.json unions delivered_for so expiring 1.json keeps receipts for 2.json.
     clock.set(1_000_000.0)

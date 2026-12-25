@@ -11,9 +11,7 @@ from operator import methodcaller
 from pathlib import Path
 from typing import Any, TypeGuard
 
-_OPEN_SAFE_FLAGS = (
-    os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-)
+_OPEN_SAFE_FLAGS = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
 _CREATE_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_SAFE_FLAGS
 
 
@@ -46,11 +44,8 @@ def open_regular(
 def read_regular_text(path: Path) -> str:
     """Read a regular UTF-8 text file via open_regular without leaking FDs."""
     fd, _ = open_regular(path, os.O_RDONLY)
-    try:
-        with open(fd, "rb", closefd=False) as fh:
-            return fh.read().decode("utf-8")
-    finally:
-        os.close(fd)
+    with open(fd, "rb") as fh:
+        return fh.read().decode("utf-8")
 
 
 def json_text(payload: Any) -> str:
@@ -60,30 +55,13 @@ def json_text(payload: Any) -> str:
 
 def atomic_write_json(path: Path, payload: Any) -> None:
     data = json_text(payload).encode("utf-8")
-    fd = -1
-    tmp: Path | None = None
-    for _ in range(8):
-        cand = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
-        try:
-            fd = os.open(cand, _CREATE_EXCL_FLAGS, 0o600)
-            tmp = cand
-            break
-        except FileExistsError:
-            continue
-    if tmp is None or fd < 0:
-        raise FileExistsError(f"failed to create unique temp file for {path}")
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    fd = os.open(tmp, _CREATE_EXCL_FLAGS, 0o600)
     try:
-        try:
-            view = memoryview(data)
-            written = 0
-            while written < len(view):
-                n = os.write(fd, view[written:])
-                if n <= 0:
-                    raise OSError("short write")
-                written += n
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with open(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -101,7 +79,7 @@ def is_num(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
-def _finite_nonneg_ts(val: Any) -> float | None:
+def finite_nonneg(val: Any) -> float | None:
     if not is_num(val):
         return None
     try:
@@ -114,14 +92,14 @@ def _finite_nonneg_ts(val: Any) -> float | None:
 
 
 def clamp_past_ts(val: Any, now: float) -> float:
-    ts = _finite_nonneg_ts(val)
+    ts = finite_nonneg(val)
     if ts is None:
         return 0.0
     return min(ts, now)
 
 
 def clamp_deadline_ts(val: Any, now: float, max_horizon: float) -> float:
-    ts = _finite_nonneg_ts(val)
+    ts = finite_nonneg(val)
     if ts is None or ts > now + max_horizon:
         return 0.0
     return ts

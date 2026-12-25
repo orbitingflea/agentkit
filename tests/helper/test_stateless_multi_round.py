@@ -107,7 +107,9 @@ def test_config_validation_max_rounds_parallelism_and_max_input_tokens(
     dist_zero = _launch.parse_launch_distribution(
         {"runner": "claude", "model": "claude-haiku-5-5", "max_input_tokens": 0}
     )
-    assert _agent.resolve_max_input_tokens(dist_zero, {}) is None
+    assert (
+        _agent.resolve_max_input_tokens(dist_zero, {"max_input_tokens": 95000}) is None
+    )
 
     dist_multi = _launch.parse_launch_distribution(
         [

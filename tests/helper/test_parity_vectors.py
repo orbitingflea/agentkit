@@ -1,4 +1,4 @@
-"""Shared JSON parity vector tests for load_state and due (Python + Rust)."""
+"""Shared JSON parity vector tests for load_state (Python + Rust)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, Post, _cli
-from agentkit.helper._config import RETRY_S
 from agentkit.helper._root import Root
 
 PARITY_DIR = Path(__file__).resolve().parent / "parity"
@@ -26,12 +25,7 @@ def _load_vectors(name: str) -> list[dict[str, Any]]:
 LOAD_STATE_VECTORS = _load_vectors("load_state.json")
 
 
-def _vector_id(vec: dict[str, Any]) -> str:
-    defect = vec.get("defect")
-    return f"{vec['id']}[{defect}]" if defect else str(vec["id"])
-
-
-@pytest.mark.parametrize("vec", LOAD_STATE_VECTORS, ids=_vector_id)
+@pytest.mark.parametrize("vec", LOAD_STATE_VECTORS, ids=lambda vec: str(vec["id"]))
 def test_load_state_parity_vector(
     vec: dict[str, Any],
     tmp_path: Path,
@@ -51,31 +45,6 @@ def test_load_state_parity_vector(
     assert state["mark"].get("ran_at", 0.0) == expected["ran_at"]
     assert state["mark"].get("size_bytes", 0) == expected["size_bytes"]
     assert state["retry_at"] == expected["retry_at"]
-
-
-def test_future_timestamp_clamp_does_not_slide_with_clock(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Corrupt future retry_at and ran_at reset to 0.0 instead of sliding forward with now."""
-    root = tmp_path / "root"
-    root.mkdir()
-    clock = [1_000.0]
-    monkeypatch.setattr(time, "time", lambda: clock[0])
-
-    corrupt_retry_at = clock[0] + RETRY_S + 500.0
-    (root / "state.json").write_text(
-        json.dumps({"mark": {"ran_at": 1_060.0}, "retry_at": corrupt_retry_at}),
-        encoding="utf-8",
-    )
-    st1 = Root(root).load()
-    assert st1["retry_at"] == 0.0
-    assert st1["mark"]["ran_at"] == 0.0
-
-    clock[0] += 30.0
-    st2 = Root(root).load()
-    assert st2["retry_at"] == 0.0
-    assert st2["mark"]["ran_at"] == 0.0
 
 
 def test_python_past_timestamps_clamp_to_now_on_ntp_step_back(

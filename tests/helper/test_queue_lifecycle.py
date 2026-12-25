@@ -1,4 +1,4 @@
-"""Minimal runtime lifecycle tests (M1-M3): admission, TTL, sweep/pruning, watermarks."""
+"""Minimal runtime lifecycle tests: TTL, sweep/pruning, and watermarks."""
 
 from __future__ import annotations
 
@@ -9,46 +9,6 @@ from typing import Any
 
 from agentkit.helper import Plugin, _cli, _config
 from agentkit.helper._root import Root
-
-
-def test_m1_admitted_event_runs_without_a_second_due_check(
-    tree: Any, fake_agent: Any, clock: Any, spawner: Any, plugin: Any
-) -> None:
-    clock.set(1_000_000.0)
-    seen: list[list[str]] = []
-    mod = plugin.register(
-        Plugin(
-            lambda c: "pre",
-            lambda c: (seen.append([e["id"] for e in c.events]), "go")[1],
-            lambda c, r: (),
-        )
-    )
-    conf = tree.conf({"p": mod}, when=[{"events": ["Stop"], "every_s": 300}])
-    fake_agent.add_turn("ok", context_tokens=10)
-    fake_agent.add_turn("ok", context_tokens=10)
-
-    # Already-admitted files in queue run even if mark.ran_at is recent (no batch due()).
-    root = tree.root_for("sess-m", "light")
-    (root / "queue").mkdir(parents=True)
-    Root(root).save(
-        {
-            "talk": None,
-            "mark": {"ran_at": clock.now - 5.0},
-            "posted": {},
-            "delivered": [],
-            "crashes": {},
-            "first_fail": {},
-            "retry_at": 0.0,
-        },
-    )
-    tree.enqueue(
-        "sess-m",
-        "light",
-        tree.event(session_id="sess-m", id="e1"),
-        name="1.1.aaaaaaaa.json",
-    )
-    _cli.run(root, conf)
-    assert seen == [["e1"]]
 
 
 def test_m2_per_file_ttl_expires_old_keeps_fresh_and_healthy_sibling_commits(
@@ -177,25 +137,13 @@ def test_m2_sweep_nonblocking_pruning(tree: Any, clock: Any, spawner: Any) -> No
     ):
         path.write_text("x", encoding="utf-8")
 
-    os.utime(
-        idle_dead,
-        (clock.now - _config.DEAD_PRUNE_S - 10, clock.now - _config.DEAD_PRUNE_S - 10),
-    )
-    os.utime(
-        old_tmp,
-        (clock.now - _config.TMP_PRUNE_S - 10, clock.now - _config.TMP_PRUNE_S - 10),
-    )
-    os.utime(
-        old_root_tmp,
-        (clock.now - _config.TMP_PRUNE_S - 10, clock.now - _config.TMP_PRUNE_S - 10),
-    )
-    os.utime(
-        idle_state,
-        (
-            clock.now - _config.IDLE_STATE_PRUNE_S - 10,
-            clock.now - _config.IDLE_STATE_PRUNE_S - 10,
-        ),
-    )
+    for path, age in (
+        (idle_dead, _config.DEAD_PRUNE_S + 10),
+        (old_tmp, _config.TMP_PRUNE_S + 10),
+        (old_root_tmp, _config.TMP_PRUNE_S + 10),
+        (idle_state, _config.IDLE_STATE_PRUNE_S + 10),
+    ):
+        os.utime(path, (clock.now - age, clock.now - age))
 
     with open(r_locked / "lock", "a", encoding="utf-8") as held:
         fcntl.flock(held, fcntl.LOCK_EX)

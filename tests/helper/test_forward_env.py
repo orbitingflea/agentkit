@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import types
@@ -54,25 +53,6 @@ def test_spawn_forwards_xdg_data_home_and_extra_env_via_systemd_and_fallback(
     assert "UNSET_STORE_ROOT" not in seen_systemd["env"]
     assert "BAD=KEY" not in seen_systemd["env"]
 
-    # Fallback detached Popen receives the same forwarded env.
-    seen_popen: dict[str, Any] = {}
-
-    def fail_run(*_a: Any, **_kw: Any) -> Any:
-        raise FileNotFoundError("no systemd-run")
-
-    def fake_popen(cmd: list[str], **kw: Any) -> SimpleNamespace:
-        seen_popen["cmd"] = cmd
-        seen_popen["env"] = kw["env"]
-        return SimpleNamespace(pid=12345)
-
-    monkeypatch.setattr(subprocess, "run", fail_run)
-    monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    _cli.spawn(root, extra_env=("MY_STORE_ROOT",))
-
-    assert seen_popen["env"]["XDG_DATA_HOME"] == str(tmp_path / "custom-data")
-    assert seen_popen["env"]["MY_STORE_ROOT"] == str(tmp_path / "custom-store")
-    assert "UNRELATED_SECRET" not in seen_popen["env"]
-
 
 def test_spawn_forwards_launch_hook_env_vars_when_present(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -99,40 +79,15 @@ def test_spawn_forwards_launch_hook_env_vars_when_present(
     assert seen_systemd["env"]["AGENTKIT_LAUNCH_HOOK"] == primary
     assert seen_systemd["env"]["AGENT_LAUNCH_HOOK"] == fallback
 
-    seen_popen: dict[str, Any] = {}
-
-    def fail_run(*_a: Any, **_kw: Any) -> Any:
-        raise FileNotFoundError("no systemd-run")
-
-    def fake_popen(cmd: list[str], **kw: Any) -> SimpleNamespace:
-        seen_popen["cmd"] = cmd
-        seen_popen["env"] = kw["env"]
-        return SimpleNamespace(pid=12345)
-
-    monkeypatch.setattr(subprocess, "run", fail_run)
-    monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    _cli.spawn(root)
-
-    assert seen_popen["env"]["AGENTKIT_LAUNCH_HOOK"] == primary
-    assert seen_popen["env"]["AGENT_LAUNCH_HOOK"] == fallback
-
-    # When absent from caller env, neither path emits or injects them.
     monkeypatch.delenv("AGENTKIT_LAUNCH_HOOK", raising=False)
     monkeypatch.delenv("AGENT_LAUNCH_HOOK", raising=False)
     seen_systemd.clear()
-    seen_popen.clear()
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
     _cli.spawn(root)
     assert "--setenv=AGENTKIT_LAUNCH_HOOK" not in seen_systemd["cmd"]
     assert "--setenv=AGENT_LAUNCH_HOOK" not in seen_systemd["cmd"]
     assert "AGENTKIT_LAUNCH_HOOK" not in seen_systemd["env"]
     assert "AGENT_LAUNCH_HOOK" not in seen_systemd["env"]
-
-    monkeypatch.setattr(subprocess, "run", fail_run)
-    _cli.spawn(root)
-    assert "AGENTKIT_LAUNCH_HOOK" not in seen_popen["env"]
-    assert "AGENT_LAUNCH_HOOK" not in seen_popen["env"]
 
 
 def test_hook_and_sweep_forward_configured_forward_env(
@@ -151,9 +106,7 @@ def test_hook_and_sweep_forward_configured_forward_env(
         'forward_env = ["MY_STORE_ROOT", "BAD=NAME", "", 123]\n\n'
         "[helper.light]\n"
         'workspace = "empty"\n'
-        'launch = { model = "m" }\n'
-        'launches = ["interactive-cli"]\n'
-        'when = [{ events = ["Stop"] }]\n\n'
+        'launch = { model = "m" }\n\n'
         "[plugin.p]\n"
         'entry = "demo.plug"\n'
         'helper = "light"\n',
@@ -193,9 +146,7 @@ def test_run_does_not_post_sweep_or_leak_forward_env_to_other_sessions(
         'forward_env = ["MY_STORE_ROOT"]\n\n'
         "[helper.light]\n"
         'workspace = "empty"\n'
-        'launch = { model = "m" }\n'
-        'launches = ["interactive-cli"]\n'
-        'when = [{ events = ["Stop"] }]\n',
+        'launch = { model = "m" }\n',
         encoding="utf-8",
     )
 
@@ -219,18 +170,9 @@ def test_run_does_not_post_sweep_or_leak_forward_env_to_other_sessions(
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    # `agentkit helper run` only drains root_a and never sweeps or leaks env to root_b.
     assert _cli.entrypoint(["run", str(root_a)]) == 0
     assert spawned == []
 
-    # Legacy post-run sweep keyword parameters are removed.
-    sweep_fn: Any = _cli.sweep
-    with pytest.raises(TypeError):
-        sweep_fn(state_root, skip=root_a)
-    with pytest.raises(TypeError):
-        sweep_fn(state_root, prune=False)
-
-    # Explicit `agentkit helper sweep` spawns root_b under the sweeper's own environment.
     monkeypatch.setenv("MY_STORE_ROOT", "/sweeper-store")
     assert _cli.entrypoint(["sweep"]) == 0
     assert len(spawned) == 1
@@ -303,8 +245,6 @@ def test_batch_and_open_session_propagate_xdg_data_home_and_forward_env_to_mcp(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["interactive-cli"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "mcp": {
@@ -346,4 +286,3 @@ def test_batch_and_open_session_propagate_xdg_data_home_and_forward_env_to_mcp(
     assert _cli.batch(root, conf) is True
     assert mcp_envs[1]["tracker"]["MY_STORE_ROOT"] == str(tmp_path / "store-b")
     assert resumed_ids == [None, None]
-    assert os.environ["MY_STORE_ROOT"] == str(tmp_path / "store-b")

@@ -51,32 +51,26 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
     )
     opened: list[tuple[str | None, int]] = []
     script: list[dict[str, Any]] = [
-        # Turn 1: ok, 30k tokens (< 50k max_context) -> saved in Talk.context_tokens.
         {"status": "ok", "context_tokens": 30_000, "next_sid": "sid-1"},
-        # Turn 2: transient error with small non-zero usage -> preserves 30k context_tokens.
         {
             "status": "error",
             "error_kind": "model_busy",
             "context_tokens": 30,
             "next_sid": "sid-1",
         },
-        # Turn 3: ok turn with context_tokens=None and cache_read_tokens=12_000 -> does NOT save summed cache reads as context_tokens.
         {
             "status": "ok",
             "context_tokens": None,
             "cache_read_tokens": 12_000,
             "next_sid": "sid-1",
         },
-        # Turn 4: resumed turn returns input_too_large -> clears state["talk"] & mark["line"].
         {
             "status": "error",
             "error_kind": "input_too_large",
             "context_tokens": None,
             "next_sid": "sid-1",
         },
-        # Turn 5: fresh retry succeeds with 55k (>= 50k max_context) -> rotates Talk to None.
         {"status": "ok", "context_tokens": 55_000, "next_sid": "sid-2"},
-        # Turn 6: starts fresh again (old=None, prior_ctx=0).
         {"status": "ok", "context_tokens": 10_000, "next_sid": "sid-3"},
     ]
 
@@ -124,8 +118,6 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
                 "read_files": False,
                 "max_context": 50_000,
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "light"}},
@@ -258,7 +250,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
             prompt=lambda c: "USR_PROMPT",
             handle=lambda c, r: (
                 (
-                    handled_ok_flags.append([x.record.ok for x in r])
+                    handled_ok_flags.append([x.record.status == "ok" for x in r])
                     if isinstance(r, tuple)
                     else None
                 ),
@@ -279,8 +271,6 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"runner": "codex", "model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod_codex, "helper": "batch"}},
@@ -333,8 +323,6 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": {"runner": "claude", "model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {

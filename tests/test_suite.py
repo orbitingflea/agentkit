@@ -96,7 +96,7 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
             "--state-dir",
             str(state),
         ],
-        [sys.executable, "-m", "agentkit.helper._cli", "run", str(home / "root")],
+        [sys.executable, "-m", "agentkit", "helper", "run", str(home / "root")],
     ):
         proc = subprocess.run(
             cmd,

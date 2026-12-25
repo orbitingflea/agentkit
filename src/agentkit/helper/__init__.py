@@ -6,8 +6,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
-from agentkit import __version__ as __version__
-
 if TYPE_CHECKING:
     from agentkit.agent import SessionCursor, SessionTarget
 

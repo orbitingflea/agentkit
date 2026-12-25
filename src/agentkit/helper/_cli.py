@@ -1,4 +1,4 @@
-"""Hook intake, detached worker runtime, batch dispatch, and non-blocking sweep."""
+"""Detached worker runtime, batch dispatch, and non-blocking sweep."""
 
 import logging
 import os
@@ -12,7 +12,7 @@ from typing import Any
 
 from agentkit.helper import Config, _slots
 from agentkit.helper._batch import admit
-from agentkit.helper._config import forward_env_names, max_concurrency, valid_env_name
+from agentkit.helper._config import forward_env_names, max_concurrency
 from agentkit.helper._fs import home, open_regular
 from agentkit.helper._root import Root
 from agentkit.helper._stateful import run_stateful
@@ -33,7 +33,7 @@ _ENV = (
 
 def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
     cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run", str(root)]
-    keys = dict.fromkeys((*_ENV, *(k for k in extra_env if valid_env_name(k))))
+    keys = dict.fromkeys((*_ENV, *extra_env))
     env = {k: os.environ[k] for k in keys if k in os.environ}
     args = [cmd[0], *(a.replace("$", "$$") for a in cmd[1:])]
     unit = ["systemd-run", *_UNIT, *(f"--setenv={k}" for k in env), "--", *args]
@@ -114,7 +114,7 @@ def sweep(
     log = logging.getLogger(__name__)
     base = home("XDG_STATE_HOME", ".local/state") if state_root is None else state_root
     now = time.time()
-    extra = tuple(dict.fromkeys(k for k in extra_env if valid_env_name(k)))
+    extra = tuple(extra_env)
     spawned: list[Path] = []
     for session in _subdirs(base):
         if os.path.basename(session) in ("archive", "slots", "empty"):
@@ -135,10 +135,7 @@ def sweep(
                 with r.lock() as got:
                     pass
                 if got:
-                    if extra:
-                        spawn(root, extra_env=extra)
-                    else:
-                        spawn(root)
+                    spawn(root, extra_env=extra)
                     spawned.append(root)
             except Exception:
                 log.exception("sweep spawn failed for %s", root)
@@ -166,9 +163,3 @@ def entrypoint(argv: list[str] | None = None) -> int:
         run(Path(args[1]), conf)
         return 0
     return 1
-
-
-if __name__ == "__main__":
-    from agentkit.cli import main
-
-    raise SystemExit(main(["helper", *sys.argv[1:]]))

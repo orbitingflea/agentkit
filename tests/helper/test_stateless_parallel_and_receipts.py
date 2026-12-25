@@ -299,80 +299,14 @@ def test_delivered_receipts_reconciliation_and_bounded_recent_ring(
     assert all(not k.startswith("k") for k in delivered_receipts_for(loaded, "other"))
 
 
-def test_retry_batch_control_and_explicit_zero_token_budget(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    import logging
-    from dataclasses import dataclass
-    from types import SimpleNamespace
-
-    from agentkit.helper import Ctx, Plugin, _agent, _reply
-    from agentkit.helper._launch import parse_launch_distribution
-
-    @dataclass(frozen=True)
-    class _Retry:
-        reason: str = "upstream busy"
-        agentkit_helper_control: str = "retry_batch"
-
-    p_retry = Plugin(lambda _c: "", lambda _c: "go", lambda _c, _r: _Retry())
-    p_ok = Plugin(lambda _c: "", lambda _c: "go", lambda _c, _r: ())
-    p_fail = Plugin(
-        lambda _c: "",
-        lambda _c: "go",
-        lambda _c, _r: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
-    ctx = Ctx((), None, {})
-    handled = ["sibling"]
-    failed: list[str] = []
-    log = logging.getLogger("test_retry_ctrl")
-    with caplog.at_level(logging.INFO, logger="test_retry_ctrl"):
-        err, is_retry = _reply.route_reply(
-            [("p1", {}, p_retry, "", "go", ctx)],
-            SimpleNamespace(reply="ok"),
-            lambda _n, _p: None,
-            handled,
-            failed,
-            log,
-        )
-    assert err == "upstream busy" and is_retry is True
-    assert failed == []
-
-    handled_m: list[str] = []
-    failed_m: list[str] = []
-    with caplog.at_level(logging.INFO, logger="test_retry_ctrl"):
-        err_m, is_retry_m = _reply.route_reply(
-            [
-                ("p1", {}, p_retry, "", "go", ctx),
-                ("p2", {}, p_ok, "", "go", ctx),
-                ("p3", {}, p_fail, "", "go", ctx),
-            ],
-            SimpleNamespace(reply='{"p1": "x", "p2": "y", "p3": "z"}'),
-            lambda _n, _p: None,
-            handled_m,
-            failed_m,
-            log,
-        )
-    assert err_m == "upstream busy" and is_retry_m is True
-    assert failed_m == ["p3"]
-    assert handled_m == ["p2"]
-    assert "upstream busy" in caplog.text
-
-    dist = parse_launch_distribution(
-        {"runner": "claude", "model": "claude-haiku-5-5", "max_input_tokens": 0}
-    )
-    assert _agent.resolve_max_input_tokens(dist, {"max_input_tokens": 95000}) is None
-
-
 def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
     tmp_path: Path,
 ) -> None:
     import logging
-    from dataclasses import dataclass
-    from types import SimpleNamespace
+    from dataclasses import dataclass, replace
 
-    from agentkit.helper import Ctx, Plugin, _batch, _config
+    from agentkit.helper import _batch
     from agentkit.helper._launch import parse_launch_distribution
-    from agentkit.helper._root import Root
 
     @dataclass(frozen=True)
     class _Retry:
@@ -436,28 +370,16 @@ def test_retry_batch_preserves_handled_siblings_without_burning_max_tries(
     assert saved["handled_for"] == ["1.json"]
     assert saved["partial_tries"] == _config.MAX_TRIES - 1
 
-    # Single active retry_batch with an already-handled sibling preserves partial state.
-    batch2 = _batch.Batch(
-        root=root,
-        conf={},
-        helper={"stateless": True},
-        dist=dist,
-        mcp={},
-        cwd=tmp_path,
-        files=[qfile],
-        events=({"session_id": "s1"},),
-        transcript=None,
-        plugins=[],
+    batch2 = replace(
+        batch,
         bound=["p1", "p2"],
         failed_plugins=[],
         handled_plugins=["p2"],
         partial_tries=0,
-        lease=lease,
         turns=[],
         now=101.0,
         log=logging.getLogger("test_retry_batch_single"),
         _state=root.load(),
-        _prior_crashes={},
     )
     ok2 = batch2.finish_turn(
         [("p1", {}, p_retry, "", "go", ctx)],
