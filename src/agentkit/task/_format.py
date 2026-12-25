@@ -27,7 +27,7 @@ _REQUIRED_KEYS: frozenset[str] = frozenset(
 _KEY_RE: re.Pattern[str] = re.compile(r"^([a-z][a-z0-9_]*):(.*)$")
 _LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^ +- +(.+)$")
 _SAFE_BARE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z][A-Za-z0-9._/-]*$")
-_REVISION_RE: re.Pattern[str] = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
+_REVISION_RE: re.Pattern[str] = re.compile(r"^(?:0|[1-9][0-9]{0,17})\Z")
 _YAML_NULLS: frozenset[str] = frozenset({"null", "Null", "NULL", "~"})
 _YAML_RESERVED: frozenset[str] = _YAML_NULLS | frozenset(
     {"true", "True", "TRUE", "false", "False", "FALSE"}
@@ -44,19 +44,11 @@ def _parse_scalar(raw: str, field: str) -> str:
     trimmed = raw.strip(" ")
     if not trimmed:
         raise ValidationError(f"empty value for {field!r}")
-    if trimmed[0].isspace() or trimmed[-1].isspace():
-        raise ValidationError(
-            f"disallowed non-ASCII or control whitespace in {field!r}"
-        )
     if trimmed.startswith('"'):
-        if len(trimmed) < 2 or not trimmed.endswith('"'):
-            raise ValidationError(f"invalid quoted string for {field!r}")
         try:
-            decoded = json.loads(trimmed)
+            decoded: str = json.loads(trimmed)
         except json.JSONDecodeError as exc:
             raise ValidationError(f"invalid quoted string for {field!r}") from exc
-        if not isinstance(decoded, str):
-            raise ValidationError(f"{field!r} must decode to a string")
         return decoded
     if trimmed.startswith("'"):
         if len(trimmed) < 2 or not trimmed.endswith("'"):
@@ -72,20 +64,11 @@ def _parse_scalar(raw: str, field: str) -> str:
     return trimmed
 
 
-_MAX_SAFE_REVISION = (1 << 63) - 1
-
-
 def _parse_revision(raw: str) -> int:
     trimmed = raw.strip(" ")
     if _REVISION_RE.fullmatch(trimmed) is None:
         raise ValidationError(f"invalid revision: {raw!r}")
-    try:
-        value = int(trimmed)
-    except ValueError as exc:
-        raise ValidationError(f"invalid revision: {raw!r}") from exc
-    if value > _MAX_SAFE_REVISION:
-        raise ValidationError(f"invalid revision: {raw!r}")
-    return value
+    return int(trimmed)
 
 
 def format_task(task: Task) -> str:

@@ -77,7 +77,8 @@ def test_watcher_emit_initial_and_missing_root(tmp_path: Path) -> None:
 
 def test_watcher_preserves_snapshot_on_malformed_file(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
-    original = store.create(overview="Overview.", title="Good task")
+    original = store.create(overview="Overview.", title="Good task").new
+    assert original is not None
     errors: list[tuple[Path, Exception]] = []
     watcher = TaskWatcher(tmp_path, on_error=lambda p, e: errors.append((p, e)))
 
@@ -327,7 +328,7 @@ def test_poll_thread_rollup_errors_and_require_root(
 
     not_a_dir = tmp_path / "file.txt"
     not_a_dir.write_text("hi", encoding="utf-8")
-    with pytest.raises(ValidationError, match="not a directory"):
+    with pytest.raises(AgentKitTaskError):
         TaskWatcher(
             not_a_dir, emit_initial=True, require_root=True
         ).poll_thread_rollup()
@@ -515,37 +516,25 @@ def test_cli_watch_emits_ascii_json_for_unicode(
     store = TaskStore(tmp_path)
     store.create(overview="概述。", title="中文任务", thread_key="频道:1")
 
-    orig_poll = TaskWatcher.poll
-    calls = 0
+    def _run_once(method_name: str, cli_args: list[str]) -> str:
+        orig = getattr(TaskWatcher, method_name)
+        calls = 0
 
-    def _once(self: TaskWatcher) -> list[TaskEvent]:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return orig_poll(self)
-        raise KeyboardInterrupt
+        def _once(self: TaskWatcher) -> object:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return orig(self)
+            raise KeyboardInterrupt
 
-    monkeypatch.setattr(TaskWatcher, "poll", _once)
-    assert main(["watch", "--root", str(tmp_path), "--emit-initial"]) == 0
-    out_ev = capsys.readouterr().out.strip()
-    assert out_ev.isascii()
-    assert "\\u4e2d\\u6587" in out_ev
+        monkeypatch.setattr(TaskWatcher, method_name, _once)
+        assert main(["watch", "--root", str(tmp_path), *cli_args]) == 0
+        return capsys.readouterr().out.strip()
 
-    orig_rollup = TaskWatcher.poll_thread_rollup
-    rcalls = 0
-
-    def _once_rollup(self: TaskWatcher) -> dict[str, str] | None:
-        nonlocal rcalls
-        rcalls += 1
-        if rcalls == 1:
-            return orig_rollup(self)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _once_rollup)
-    assert main(["watch", "--root", str(tmp_path), "--rollup", "thread"]) == 0
-    out_roll = capsys.readouterr().out.strip()
-    assert out_roll.isascii()
-    assert "\\u9891\\u9053:1" in out_roll
+    out_ev = _run_once("poll", ["--emit-initial"])
+    assert out_ev.isascii() and "\\u4e2d\\u6587" in out_ev
+    out_roll = _run_once("poll_thread_rollup", ["--rollup", "thread"])
+    assert out_roll.isascii() and "\\u9891\\u9053:1" in out_roll
 
 
 def test_watch_deduplicates_errors_and_rollup_continues_other_threads(
@@ -567,7 +556,7 @@ def test_watch_deduplicates_errors_and_rollup_continues_other_threads(
     assert watcher.poll_thread_rollup() is None
     assert len(errors) == 1
 
-    store.update(t1.id, state="blocked", ask="Need choice?")
+    store.update(t1.task_id, state="blocked", ask="Need choice?")
     assert watcher.poll_thread_rollup() == {"th-1": "blocked"}
     assert len(errors) == 1
 

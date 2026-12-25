@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from agentkit._mcp import McpToolReply, McpToolSpec, serve_stdio_mcp
 from agentkit.task._store import TaskStore
-from agentkit.task._types import STATES, AgentKitTaskError, TaskEvent, ValidationError
+from agentkit.task._types import STATES, AgentKitTaskError, ValidationError
 
 SERVER_NAME = "agentkit-task-state"
 
@@ -34,57 +34,39 @@ def _schema(properties: _Json, *, required: tuple[str, ...] = ()) -> _Json:
 
 
 _TASK_ID = _string("Task ID (for example, t-1).")
-_TYPE_NAMES: dict[type, str] = {bool: "boolean", int: "integer", str: "string"}
+_SCHEMA_TYPES: dict[str, tuple[type, str]] = {
+    "boolean": (bool, "a boolean"),
+    "integer": (int, "an integer"),
+    "string": (str, "a string"),
+}
 
 
-def _check_args(
-    arguments: _Json, types: dict[str, type], *, required: tuple[str, ...] = ()
-) -> None:
-    unknown = sorted(set(arguments) - set(types))
+def _check_args(arguments: _Json, schema: Mapping[str, Any]) -> None:
+    props: Mapping[str, Any] = schema["properties"]
+    unknown = sorted(set(arguments) - set(props))
     if unknown:
         raise ValidationError(f"unsupported argument(s): {', '.join(unknown)}")
-    for key in required:
+    for key in schema.get("required", ()):
         if key not in arguments:
             raise ValidationError(f"missing required argument: {key}")
     for key, value in arguments.items():
-        expected_type = types[key]
-        if expected_type is int and isinstance(value, bool):
-            raise ValidationError(f"argument {key} must be an integer")
-        if not isinstance(value, expected_type):
-            type_name = _TYPE_NAMES[expected_type]
-            article = "an" if type_name[0] in "aeiou" else "a"
-            raise ValidationError(f"argument {key} must be {article} {type_name}")
+        expected_type, label = _SCHEMA_TYPES[props[key]["type"]]
+        if (expected_type is int and isinstance(value, bool)) or not isinstance(
+            value, expected_type
+        ):
+            raise ValidationError(f"argument {key} must be {label}")
 
 
 def _list_tasks(root: Path, arguments: _Json) -> Any:
-    _check_args(
-        arguments,
-        {"include_done": bool, "state": str, "project": str, "thread_key": str},
-    )
     tasks = TaskStore(root).list(**arguments)
     return [{k: v for k, v in task.to_dict().items() if k != "body"} for task in tasks]
 
 
 def _show_task(root: Path, arguments: _Json) -> Any:
-    _check_args(arguments, {"task_id": str}, required=("task_id",))
     return TaskStore(root).get(arguments["task_id"]).to_dict()
 
 
 def _update_task_state(root: Path, arguments: _Json) -> Any:
-    _check_args(
-        arguments,
-        {
-            "task_id": str,
-            "expected_revision": int,
-            "state": str,
-            "status": str,
-            "clear_status": bool,
-            "ask": str,
-        },
-        required=("task_id", "expected_revision"),
-    )
-    if arguments["expected_revision"] < 0:
-        raise ValidationError("expected_revision must be a non-negative integer")
     kwargs: _Json = {
         k: arguments[k] for k in ("state", "status", "ask") if k in arguments
     }
@@ -96,13 +78,15 @@ def _update_task_state(root: Path, arguments: _Json) -> Any:
         raise ValidationError(
             "update_task_state requires state, status, clear_status, or ask"
         )
-    events: list[TaskEvent] = []
-    TaskStore(root, on_event=events.append).update(
-        arguments["task_id"],
-        expected_revision=arguments["expected_revision"],
-        **kwargs,
+    return (
+        TaskStore(root)
+        .update(
+            arguments["task_id"],
+            expected_revision=arguments["expected_revision"],
+            **kwargs,
+        )
+        .to_dict()
     )
-    return events[-1].to_dict()
 
 
 _TOOL_ENTRIES: tuple[tuple[McpToolSpec, _Handler], ...] = (
@@ -164,7 +148,9 @@ _TOOL_ENTRIES: tuple[tuple[McpToolSpec, _Handler], ...] = (
     ),
 )
 _TOOL_SPECS: tuple[McpToolSpec, ...] = tuple(spec for spec, _ in _TOOL_ENTRIES)
-_HANDLERS: dict[str, _Handler] = {spec.name: handler for spec, handler in _TOOL_ENTRIES}
+_HANDLERS: dict[str, tuple[McpToolSpec, _Handler]] = {
+    spec.name: (spec, handler) for spec, handler in _TOOL_ENTRIES
+}
 
 
 def serve_state_mcp(
@@ -174,7 +160,9 @@ def serve_state_mcp(
 
     def _call(name: str, arguments: _Json) -> McpToolReply:
         try:
-            payload = _HANDLERS[name](root, arguments)
+            spec, handler = _HANDLERS[name]
+            _check_args(arguments, spec.input_schema)
+            payload = handler(root, arguments)
         except (AgentKitTaskError, OSError) as exc:
             return McpToolReply(text=str(exc), is_error=True)
         return McpToolReply(
@@ -188,6 +176,3 @@ def serve_state_mcp(
         stdin=stdin,
         stdout=stdout,
     )
-
-
-__all__ = ["SERVER_NAME", "serve_state_mcp"]

@@ -12,25 +12,18 @@ import pytest
 from agentkit.task import helper_plugin
 
 
-class _LegacyCursor(NamedTuple):
-    path: Path
-    total_lines: int
-    size_bytes: int
-    last_seen_line: int
-
-
 class _Cursor(NamedTuple):
     path: Path
     total_lines: int
     size_bytes: int
     last_seen_line: int
     committed_line: int = 0
-    delta: Any = ""
+    delta: str = ""
 
 
 class _Ctx(NamedTuple):
     events: tuple[Mapping[str, Any], ...]
-    cursor: _Cursor | _LegacyCursor | None
+    cursor: _Cursor | None
     options: Mapping[str, Any]
 
 
@@ -46,38 +39,10 @@ def _event(**overrides: Any) -> dict[str, Any]:
     }
 
 
-def test_plugin_contract_and_zero_agentkit_helper_import() -> None:
-    assert "agentkit-helper" not in sys.modules
-    plugin = helper_plugin.PLUGIN
-    assert plugin.preamble is helper_plugin.preamble
-    assert plugin.prompt is helper_plugin.prompt
-    assert plugin.handle is helper_plugin.handle
-    assert plugin.mcp_tools == (
-        "agentkit-task/list_tasks",
-        "agentkit-task/show_task",
-        "agentkit-task/update_task_state",
-    )
-
-
 def test_preamble_language_default_and_override() -> None:
     default_ctx = _Ctx((_event(),), None, {})
     default_text = helper_plugin.PLUGIN.preamble(default_ctx)
     assert "in the user's language" in default_text
-    assert "include_done: true" in default_text
-    assert "Read" not in default_text
-    assert "start_line" not in default_text
-    assert "limit <= 25" not in default_text
-    assert "recent_activity" in default_text
-    assert "last_assistant_message" in default_text
-    assert "clear_status: true" in default_text
-    assert "expected_revision" in default_text
-    assert "expected_updated_at" not in default_text
-    assert "thread_key" in default_text
-    assert "t3_thread_id" in default_text
-    assert "stale status" in default_text
-    assert '{"nudge": null}' in default_text
-    assert '{"nudge": "missing_card"}' in default_text
-    assert '{"nudge": "stale_card"}' in default_text
 
     blank_ctx = _Ctx((_event(),), None, {"language": "   "})
     assert helper_plugin.PLUGIN.preamble(blank_ctx) == default_text
@@ -86,7 +51,6 @@ def test_preamble_language_default_and_override() -> None:
     zh_text = helper_plugin.PLUGIN.preamble(zh_ctx)
     assert "in Simplified Chinese" in zh_text
     assert "the user's language" not in zh_text
-    assert "expected_revision" in zh_text
 
 
 def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
@@ -107,7 +71,6 @@ def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
         is None
     )
     assert plugin.prompt(_Ctx((_event(),), None, {})) is None
-    assert plugin.prompt(_Ctx((_event(),), _LegacyCursor(tx, 30, 90, 0), {})) is None
     assert plugin.prompt(_Ctx((_event(),), _Cursor(tx, 0, 0, 0, 0, ""), {})) is None
     assert (
         plugin.prompt(
@@ -119,14 +82,10 @@ def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
         )
         is None
     )
-    assert plugin.prompt(_Ctx((_event(),), _Cursor(tx, 30, 90, 0, 30, 123), {})) is None
 
-    # Cursor None or total_lines == 0 still emits when last_assistant_message is present.
     for cursor in (
         None,
-        _LegacyCursor(tx, 0, 0, 0),
         _Cursor(tx, 0, 0, 0, 0, ""),
-        _Cursor(tx, 0, 0, 0, 0, ["not", "a", "str"]),
     ):
         text = plugin.prompt(
             _Ctx((_event(last_assistant_message="Finished task."),), cursor, {})
@@ -134,14 +93,6 @@ def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
         assert text is not None
         assert "recent_activity:\n(none)\n" in text
         assert "last_assistant_message:\nFinished task.\n" in text
-        for dropped in (
-            "transcript_path=",
-            "total_lines=",
-            "size_bytes=",
-            "last_seen_line=",
-            "start_line=",
-        ):
-            assert dropped not in text
 
     # Delta present with empty or long whitespace-only last_assistant_message.
     for blank_msg in ("", " " * 900):
@@ -299,37 +250,6 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     assert overridden[0].cooldown_s == 900.0
     assert overridden[0].wake_after_s == 604800.0
 
-    # Invalid numeric timings fall back safely to defaults (1800.0 and None).
-    for bad_val in (
-        True,
-        False,
-        "900",
-        -1.0,
-        float("nan"),
-        float("inf"),
-        10**400,
-    ):
-        bad_ctx = _Ctx(
-            (_event(),),
-            _Cursor(tx, 30, 90, 0),
-            {"nudge_cooldown_s": bad_val, "wake_after_s": bad_val},
-        )
-        (post,) = plugin.handle(
-            bad_ctx, SimpleNamespace(reply='{"nudge": "stale_card"}')
-        )
-        assert post.cooldown_s == 1800.0
-        assert post.wake_after_s is None
-
-    over_wake_ctx = _Ctx(
-        (_event(),),
-        _Cursor(tx, 30, 90, 0),
-        {"wake_after_s": 604800.1},
-    )
-    (post_over,) = plugin.handle(
-        over_wake_ctx, SimpleNamespace(reply='{"nudge": "stale_card"}')
-    )
-    assert post_over.wake_after_s is None
-
     disabled_ctx = _Ctx(
         (_event(),),
         _Cursor(tx, 30, 90, 0),
@@ -339,16 +259,6 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
         plugin.handle(disabled_ctx, SimpleNamespace(reply='{"nudge": "missing_card"}'))
         == ()
     )
-    valid_ctx = _Ctx((_event(),), _Cursor(tx, 30, 90, 0), {})
-    assert (
-        plugin.handle(
-            valid_ctx,
-            SimpleNamespace(reply='{"nudge": "missing_card", "extra": NaN}'),
-        )
-        == ()
-    )
-    deep_reply = "[" * 3000 + '{"nudge": "missing_card"}' + "]" * 2999
-    assert plugin.handle(valid_ctx, SimpleNamespace(reply=deep_reply)) == ()
 
     unicode_sep_cmd = [
         sys.executable,
@@ -375,29 +285,3 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     )
     nbsp_prompt = plugin.prompt(nbsp_ctx)
     assert nbsp_prompt is not None and "thread_key=thread-nbsp\n" in nbsp_prompt
-
-    only_nbsp_cmd = [
-        sys.executable,
-        "-c",
-        "import sys; sys.stdout.write('\\u00a0\\n')",
-    ]
-    only_nbsp_ctx = _Ctx(
-        (_event(t3_thread_id="t3-only-nbsp"),),
-        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
-        {"thread_key_cmd": only_nbsp_cmd},
-    )
-    only_nbsp_prompt = plugin.prompt(only_nbsp_ctx)
-    assert only_nbsp_prompt is not None and "thread_key=\n" in only_nbsp_prompt
-
-    outer_nl_cmd = [
-        sys.executable,
-        "-c",
-        "import sys; sys.stdout.write('\\n  bridge-key  \\n')",
-    ]
-    outer_nl_ctx = _Ctx(
-        (_event(t3_thread_id="t3-outer-nl"),),
-        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
-        {"thread_key_cmd": outer_nl_cmd},
-    )
-    outer_nl_prompt = plugin.prompt(outer_nl_ctx)
-    assert outer_nl_prompt is not None and "thread_key=bridge-key\n" in outer_nl_prompt

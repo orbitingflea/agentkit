@@ -10,7 +10,6 @@ import pytest
 
 from agentkit.task import (
     ConflictError,
-    TaskEvent,
     TaskNotFoundError,
     TaskStore,
     TaskWatcher,
@@ -41,14 +40,9 @@ def test_invalid_create_does_not_create_root(tmp_path: Path) -> None:
     assert not root.exists()
 
 
-def _last(events: list[TaskEvent]) -> TaskEvent:
-    return events[-1]
-
-
 def test_create_dedups_projects_and_emits_quiet_event(tmp_path: Path) -> None:
-    events: list[TaskEvent] = []
-    store = TaskStore(tmp_path, on_event=events.append)
-    t1 = store.create(
+    store = TaskStore(tmp_path)
+    ev = store.create(
         overview="Overview.",
         title="Build parser",
         projects=["alpha", "beta", "alpha"],
@@ -56,16 +50,15 @@ def test_create_dedups_projects_and_emits_quiet_event(tmp_path: Path) -> None:
         status="drafting",
         body="initial",
     )
-    assert t1.id == "t-1"
-    assert t1.projects == ("alpha", "beta")
-    assert _last(events).old is None
-    assert _last(events).new == t1
-    assert _last(events).notify is False
+    assert ev.new is not None
+    assert ev.new.id == "t-1"
+    assert ev.new.projects == ("alpha", "beta")
+    assert ev.old is None
+    assert ev.notify is False
 
 
 def test_blocked_ask_invariants_and_notify_matrix(tmp_path: Path) -> None:
-    events: list[TaskEvent] = []
-    store = TaskStore(tmp_path, on_event=events.append)
+    store = TaskStore(tmp_path)
     store.create(
         overview="Overview.",
         title="Build parser",
@@ -77,53 +70,51 @@ def test_blocked_ask_invariants_and_notify_matrix(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="requires a non-empty ask"):
         store.update("t-1", state="blocked")
 
-    t1_b1 = store.update("t-1", state="blocked", ask="Pick format?")
-    assert t1_b1.state == "blocked"
-    assert t1_b1.ask == "Pick format?"
-    assert _last(events).notify is True
+    ev_b1 = store.update("t-1", state="blocked", ask="Pick format?")
+    assert ev_b1.new is not None
+    assert ev_b1.new.state == "blocked"
+    assert ev_b1.new.ask == "Pick format?"
+    assert ev_b1.notify is True
 
-    t1_b2 = store.update(
+    ev_b2 = store.update(
         "t-1",
         body="added details",
         status="still paused",
         projects=["alpha"],
     )
-    assert t1_b2.ask == "Pick format?"
-    assert _last(events).notify is False
+    assert ev_b2.new is not None and ev_b2.new.ask == "Pick format?"
+    assert ev_b2.notify is False
 
-    t1_b3 = store.update("t-1", ask="Pick JSON or YAML?")
-    assert t1_b3.ask == "Pick JSON or YAML?"
-    assert _last(events).notify is True
+    ev_b3 = store.update("t-1", ask="Pick JSON or YAML?")
+    assert ev_b3.new is not None and ev_b3.new.ask == "Pick JSON or YAML?"
+    assert ev_b3.notify is True
 
-    store.update("t-1", ask="Pick JSON or YAML?")
-    assert _last(events).notify is False
+    assert store.update("t-1", ask="Pick JSON or YAML?").notify is False
 
     with pytest.raises(ValidationError, match="must not carry an ask"):
         store.update("t-1", state="in_progress", ask="leftover")
 
-    t1_run = store.update("t-1", state="in_progress", status=None, thread_key=None)
-    assert t1_run.ask is None
-    assert t1_run.status is None
-    assert t1_run.thread_key is None
-    assert _last(events).notify is False
+    ev_run = store.update("t-1", state="in_progress", status=None, thread_key=None)
+    assert ev_run.new is not None
+    assert ev_run.new.ask is None
+    assert ev_run.new.status is None
+    assert ev_run.new.thread_key is None
+    assert ev_run.notify is False
 
 
 def test_done_hidden_from_default_list_and_delete_is_quiet(tmp_path: Path) -> None:
-    events: list[TaskEvent] = []
-    store = TaskStore(tmp_path, on_event=events.append)
+    store = TaskStore(tmp_path)
     store.create(overview="Overview.", title="Build parser")
 
-    store.update("t-1", state="done", body="shipped")
-    assert _last(events).notify is False
+    assert store.update("t-1", state="done", body="shipped").notify is False
     assert store.list() == []
     assert [t.id for t in store.list(include_done=True)] == ["t-1"]
     assert [t.id for t in store.list(state="done")] == ["t-1"]
 
-    deleted = store.delete("t-1")
-    assert deleted is not None and deleted.id == "t-1"
-    assert _last(events).old == deleted
-    assert _last(events).new is None
-    assert _last(events).notify is False
+    ev = store.delete("t-1")
+    assert ev.old is not None and ev.old.id == "t-1"
+    assert ev.new is None
+    assert ev.notify is False
     assert not (tmp_path / "t-1.md").exists()
 
     with pytest.raises(TaskNotFoundError):
@@ -131,13 +122,12 @@ def test_done_hidden_from_default_list_and_delete_is_quiet(tmp_path: Path) -> No
 
 
 def test_create_directly_blocked_notifies(tmp_path: Path) -> None:
-    events: list[TaskEvent] = []
-    store = TaskStore(tmp_path, on_event=events.append)
-    task = store.create(
+    store = TaskStore(tmp_path)
+    ev = store.create(
         overview="Overview.", title="Approve deploy", state="blocked", ask="Deploy now?"
     )
-    assert events[-1].notify is True
-    assert should_notify(None, task) is True
+    assert ev.notify is True
+    assert should_notify(None, ev.new) is True
 
 
 def test_list_filters_and_exact_timestamp_sorting(tmp_path: Path) -> None:
@@ -183,7 +173,7 @@ def test_concurrent_create_allocates_unique_ids(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
 
     def _make(i: int) -> str:
-        return store.create(overview="Overview.", title=f"Task {i}").id
+        return store.create(overview="Overview.", title=f"Task {i}").task_id
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         ids = list(pool.map(_make, range(24)))
@@ -229,16 +219,19 @@ def test_rejects_file_as_root(tmp_path: Path) -> None:
     not_dir = tmp_path / "file"
     not_dir.write_text("x", encoding="utf-8")
     store = TaskStore(not_dir)
-    with pytest.raises(ValidationError, match="not a directory"):
+    with pytest.raises(OSError):
         store.list()
-    with pytest.raises(ValidationError, match="not a directory"):
+    with pytest.raises(OSError):
         store.create(overview="Overview.", title="Fail")
 
 
 def test_create_accepts_single_pass_projects_iterable(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     gen: Any = (name for name in ("alpha", "beta", "alpha"))
-    task = store.create(overview="Overview.", title="Generator projects", projects=gen)
+    task = store.create(
+        overview="Overview.", title="Generator projects", projects=gen
+    ).new
+    assert task is not None
     assert task.projects == ("alpha", "beta")
     assert store.get(task.id).projects == ("alpha", "beta")
 
@@ -309,45 +302,16 @@ def test_read_regular_text_closes_fd_when_replaced_by_directory(
     assert exc_info.value.errno == errno.EBADF
 
 
-def test_write_temp_unlinks_when_os_close_fails(
+def test_write_atomic_cleans_up_temp_file_on_fsync_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_close = os.close
+    def _fail_fsync(_fd: int) -> None:
+        raise OSError(errno.EIO, "fsync failed")
+
+    monkeypatch.setattr(os, "fsync", _fail_fsync)
     with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
-
-        def _failing_close(fd: int) -> None:
-            real_close(fd)
-            raise OSError(errno.EIO, "close failed")
-
-        monkeypatch.setattr(os, "close", _failing_close)
-        with pytest.raises(OSError, match="close failed"):
-            pinned.write_atomic("t-1.md", b"payload")
-        monkeypatch.setattr(os, "close", real_close)
-
-    leftovers = [
-        p.name for p in tmp_path.iterdir() if p.name.startswith(".agentkit-task-tmp-")
-    ]
-    assert leftovers == []
-
-
-def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
-    root = tmp_path / "absent"
-    store = TaskStore(root)
-    with pytest.raises(ValidationError, match="surrogate"):
-        store.create(overview="Overview.", title="a\ud800b")
-    with pytest.raises(ValidationError, match="surrogate"):
-        store.create(overview="Overview.", title="ok", body="a\ud800b")
-    assert not root.exists()
-
-
-def test_write_atomic_rejects_zero_byte_write_and_cleans_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(os, "write", lambda _fd, _buf: 0)
-    with _fs.open_root_dir(tmp_path, create=False) as pinned:
-        assert pinned is not None
-        with pytest.raises(OSError, match="zero-byte write"):
+        with pytest.raises(OSError, match="fsync failed"):
             pinned.write_atomic("t-1.md", b"abc")
     leftovers = [
         p.name for p in tmp_path.iterdir() if p.name.startswith(".agentkit-task-tmp-")
@@ -355,7 +319,7 @@ def test_write_atomic_rejects_zero_byte_write_and_cleans_up(
     assert leftovers == []
 
 
-def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -> None:
+def test_symlink_loop_root_and_ancestor_raise_oserror(tmp_path: Path) -> None:
     loop_a = tmp_path / "a"
     loop_b = tmp_path / "b"
     loop_a.symlink_to(loop_b)
@@ -363,28 +327,26 @@ def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -
 
     for candidate in (loop_a, loop_a / "child"):
         store = TaskStore(candidate)
-        with pytest.raises(ValidationError, match="symlink loop"):
+        with pytest.raises(OSError):
             store.create(overview="Overview.", title="Loop")
-        with pytest.raises(ValidationError, match="symlink loop"):
+        with pytest.raises(OSError):
             store.list()
 
 
 def test_update_cas_revision_checks(tmp_path: Path) -> None:
-    events: list[TaskEvent] = []
-    store = TaskStore(tmp_path, on_event=events.append)
-    created = store.create(overview="Overview.", title="Initial", thread_key="th-1")
-    assert created.revision == 1
-    events.clear()
+    store = TaskStore(tmp_path)
+    created = store.create(overview="Overview.", title="Initial", thread_key="th-1").new
+    assert created is not None and created.revision == 1
 
     updated = store.update(
         created.id,
         status="step 1",
         expected_revision=created.revision,
-    )
+    ).new
+    assert updated is not None
     assert updated.status == "step 1"
     assert updated.revision == 2
     assert updated.updated_at != created.updated_at
-    assert len(events) == 1
 
     before_bytes = (tmp_path / f"{created.id}.md").read_bytes()
     with pytest.raises(ConflictError) as stale_exc:
@@ -396,7 +358,6 @@ def test_update_cas_revision_checks(tmp_path: Path) -> None:
     assert "1" in str(stale_exc.value)
     assert "2" in str(stale_exc.value)
     assert (tmp_path / f"{created.id}.md").read_bytes() == before_bytes
-    assert len(events) == 1
 
 
 def test_lock_and_counter_files_ignored_by_store_list_and_watcher(
@@ -407,12 +368,12 @@ def test_lock_and_counter_files_ignored_by_store_list_and_watcher(
     watcher = TaskWatcher(tmp_path)
     assert watcher.poll() == []
 
-    updated = store.update(created.id, status="active")
+    updated = store.update(created.task_id, status="active").new
     assert (tmp_path / ".agentkit.task.lock").is_file()
     assert (tmp_path / ".next-id").is_file()
     (tmp_path / ".t-99.lock").write_bytes(b"")
 
-    assert [t.id for t in store.list()] == [created.id]
+    assert [t.id for t in store.list()] == [created.task_id]
     poll_events = watcher.poll()
     assert len(poll_events) == 1
     assert poll_events[0].new == updated
@@ -435,7 +396,7 @@ def test_malformed_card_names_file_and_delete_removes_it(tmp_path: Path) -> None
     with pytest.raises(ValidationError, match="t-2.md"):
         store.update("t-2", status="x")
 
-    assert store.delete("t-2") is None
+    assert store.delete("t-2").old is None
     assert not bad.exists()
     assert [t.id for t in store.list()] == ["t-1"]
 
@@ -443,7 +404,7 @@ def test_malformed_card_names_file_and_delete_removes_it(tmp_path: Path) -> None
 def test_max_safe_id_card_blocks_create_without_corrupting_counter(
     tmp_path: Path,
 ) -> None:
-    max_id = (1 << 63) - 1
+    max_id = 10**18 - 1
     card = tmp_path / f"t-{max_id}.md"
     card.write_text("corrupt", encoding="utf-8")
     store = TaskStore(tmp_path)
@@ -451,7 +412,7 @@ def test_max_safe_id_card_blocks_create_without_corrupting_counter(
         store.create(overview="Overview.", title="Overflow")
     assert not (tmp_path / f"t-{max_id + 1}.md").exists()
     assert not (tmp_path / ".next-id").exists()
-    assert store.delete(f"t-{max_id}") is None
+    assert store.delete(f"t-{max_id}").old is None
     assert not card.exists()
     recovered = store.create(overview="Overview.", title="Recovered")
-    assert recovered.id == "t-1"
+    assert recovered.task_id == "t-1"

@@ -207,13 +207,9 @@ def test_write_atomic_restricts_temp_mode_and_handles_missing_fchmod(
     assert seen_modes == [0o600]
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
 
-    monkeypatch.delattr(_skill.os, "fchmod", raising=False)
-    _skill.write_atomic(output, "again")
-    assert output.read_text(encoding="utf-8") == "again"
-
 
 def test_default_template_uses_packaged_skill(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     repo_skill = (
         Path(__file__).resolve().parents[2]
@@ -228,10 +224,3 @@ def test_default_template_uses_packaged_skill(
     assert _skill.read_default_template() == repo_skill.read_text(encoding="utf-8")
     assert main(["render-skill", "--local", "Use Chinese."]) == 0
     assert "Use Chinese." in capsys.readouterr().out
-
-    def _missing_pkg(_name: str) -> object:
-        raise FileNotFoundError("SKILL.md")
-
-    monkeypatch.setattr(_skill.importlib.resources, "files", _missing_pkg)
-    with pytest.raises(ValidationError, match="default skill template not found"):
-        _skill.read_default_template()

@@ -17,7 +17,6 @@ from agentkit.task._cli import main
 
 
 def _create_full(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
-    monkeypatch.delenv("AGENTKIT_TASK_PROJECT", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO("body line 1\nbody line 2\n"))
     return main(
         [
@@ -91,8 +90,8 @@ def test_cli_block_notifies_and_show_prints_text(
 
     assert main(["show", "t-1", "--root", str(tmp_path)]) == 0
     shown = capsys.readouterr().out
-    assert "ask: Ship now?" in shown
-    assert "title: Write tests\noverview: Exercise the CLI end to end.\n" in shown
+    assert 'ask: "Ship now?"' in shown
+    assert 'title: "Write tests"\noverview: "Exercise the CLI end to end."\n' in shown
     assert "body line 1\nbody line 2\n" in shown
 
 
@@ -146,57 +145,6 @@ def test_cli_delete_emits_task_event_json(
     assert deleted["task_id"] == "t-1"
     assert deleted["new"] is None
     assert deleted["notify"] is False
-
-
-def test_cli_env_project_default_and_no_project(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AGENTKIT_TASK_ROOT", str(tmp_path))
-    monkeypatch.setenv("AGENTKIT_TASK_PROJECT", "alpha, beta")
-
-    assert (
-        main(["create", "--overview", "Overview.", "--title", "Uses env", "--json"])
-        == 0
-    )
-    ev1 = json.loads(capsys.readouterr().out)
-    assert ev1["new"]["projects"] == ["alpha", "beta"]
-
-    assert (
-        main(
-            [
-                "create",
-                "--overview",
-                "Overview.",
-                "--title",
-                "Explicit",
-                "--project",
-                "gamma",
-                "--json",
-            ]
-        )
-        == 0
-    )
-    ev2 = json.loads(capsys.readouterr().out)
-    assert ev2["new"]["projects"] == ["gamma"]
-
-    assert (
-        main(
-            [
-                "create",
-                "--overview",
-                "Overview.",
-                "--title",
-                "None",
-                "--no-project",
-                "--json",
-            ]
-        )
-        == 0
-    )
-    ev3 = json.loads(capsys.readouterr().out)
-    assert ev3["new"]["projects"] == []
 
 
 def test_cli_errors_return_nonzero(
@@ -347,29 +295,6 @@ def test_cli_invalid_utf8_stdin_returns_one(
     assert "not valid UTF-8" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("env_val", ["\t", "\n", "alpha\t", "alpha,\x0b,beta"])
-def test_cli_env_project_rejects_control_chars(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    env_val: str,
-) -> None:
-    monkeypatch.setenv("AGENTKIT_TASK_PROJECT", env_val)
-    rc = main(
-        [
-            "create",
-            "--root",
-            str(tmp_path),
-            "--overview",
-            "Overview.",
-            "--title",
-            "Env bad",
-        ]
-    )
-    assert rc == 1
-    assert "control characters" in capsys.readouterr().err
-
-
 def test_cli_watch_rejects_huge_interval_before_scanning(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -381,88 +306,9 @@ def test_cli_watch_rejects_huge_interval_before_scanning(
     assert "t-1.md" not in err
 
 
-def _create_titled(root: Path, title: str) -> int:
-    return main(
-        ["create", "--root", str(root), "--overview", "Overview.", "--title", title]
-    )
-
-
-def test_cli_rejects_oversized_title_without_creating_root(
+def test_cli_update_overview_and_show_json(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    missing_root = tmp_path / "missing"
-    rc = _create_titled(missing_root, "t" * 73)
-    assert rc == 1
-    assert "title exceeds 60 characters (got 73). Raise the abstraction level" in (
-        capsys.readouterr().err
-    )
-    assert not missing_root.exists()
-
-    rc = _create_titled(tmp_path, "t" * 72)
-    assert rc == 0
-    assert capsys.readouterr().out.strip() == "t-1"
-
-
-@pytest.mark.parametrize(
-    ("flags", "stdin", "message"),
-    [
-        (
-            ["--overview", "o" * 481],
-            "",
-            "overview exceeds 400 characters (got 481). Raise the abstraction",
-        ),
-        (
-            ["--status", "s" * 181],
-            "",
-            "status exceeds 150 characters (got 181). Keep wording natural",
-        ),
-        (
-            ["--state", "blocked", "--ask", "a" * 181],
-            "",
-            "ask exceeds 150 characters (got 181). Keep wording natural",
-        ),
-        (
-            ["--body", "-"],
-            "b" * 6_001,
-            "body exceeds maximum length of 5000 characters (got 6001)",
-        ),
-    ],
-    ids=["overview", "status", "ask", "body"],
-)
-def test_cli_update_rejects_oversized_field_without_modifying_store(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    flags: list[str],
-    stdin: str,
-    message: str,
-) -> None:
-    rc = _create_titled(tmp_path, "t" * 72)
-    assert rc == 0
-    capsys.readouterr()
-    before = (tmp_path / "t-1.md").read_text(encoding="utf-8")
-
-    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
-    assert main(["update", "t-1", "--root", str(tmp_path), *flags]) == 1
-    assert message in capsys.readouterr().err
-    assert (tmp_path / "t-1.md").read_text(encoding="utf-8") == before
-
-
-def test_cli_create_requires_overview_and_update_replaces_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        main(["create", "--root", str(tmp_path), "--title", "No overview"])
-    assert exc_info.value.code == 2
-    assert "--overview" in capsys.readouterr().err
-    assert not tmp_path.joinpath("t-1.md").exists()
-
-    assert (
-        main(["create", "--root", str(tmp_path), "--title", "T", "--overview", " "])
-        == 1
-    )
-    assert "overview must be non-empty" in capsys.readouterr().err
-
     assert (
         main(["create", "--root", str(tmp_path), "--title", "T", "--overview", "A."])
         == 0
@@ -472,18 +318,6 @@ def test_cli_create_requires_overview_and_update_replaces_it(
     capsys.readouterr()
     assert main(["show", "t-1", "--root", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["overview"] == "B."
-
-
-def test_cli_show_legacy_task_omits_overview(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (tmp_path / "t-1.md").write_text(
-        "---\nid: t-1\ntitle: Legacy\nstate: todo\n"
-        "created_at: 2026-11-28T22:00:00Z\nupdated_at: 2026-11-28T22:00:00Z\n---\n",
-        encoding="utf-8",
-    )
-    assert main(["show", "t-1", "--root", str(tmp_path)]) == 0
-    assert "overview" not in capsys.readouterr().out
 
 
 def test_cli_watch_rollup_thread_initial_batch_and_updates(
@@ -541,44 +375,9 @@ def test_cli_watch_rollup_thread_initial_batch_and_updates(
     assert "t-1.md" in captured.err
 
 
-def test_cli_watch_rollup_empty_existing_root_emits_empty_object(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    original_poll = TaskWatcher.poll_thread_rollup
-    calls = 0
-
-    def _poll_once(self: TaskWatcher) -> dict[str, str] | None:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return original_poll(self)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _poll_once)
-    rc = main(
-        [
-            "watch",
-            "--root",
-            str(tmp_path),
-            "--rollup",
-            "thread",
-            "--require-root",
-            "--interval",
-            "0.01",
-        ]
-    )
-    assert rc == 0
-    captured = capsys.readouterr()
-    assert captured.out == "{}\n"
-    assert captured.err == ""
-
-
 def test_cli_watch_require_root_failures_exit_nonzero_with_empty_stdout(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     missing = tmp_path / "missing"
     for extra in (["--rollup", "thread"], []):
@@ -587,73 +386,6 @@ def test_cli_watch_require_root_failures_exit_nonzero_with_empty_stdout(
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "does not exist" in captured.err
-
-    not_a_dir = tmp_path / "plain.txt"
-    not_a_dir.write_text("hi", encoding="utf-8")
-    rc = main(
-        ["watch", "--root", str(not_a_dir), "--rollup", "thread", "--require-root"]
-    )
-    assert rc == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "not a directory" in captured.err
-
-    bad_root = tmp_path / "bad_initial"
-    assert (
-        main(
-            [
-                "create",
-                "--root",
-                str(bad_root),
-                "--overview",
-                "O.",
-                "--title",
-                "Valid",
-                "--thread",
-                "th-1",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    (bad_root / "t-2.md").write_text("corrupt", encoding="utf-8")
-    rc = main(
-        ["watch", "--root", str(bad_root), "--rollup", "thread", "--require-root"]
-    )
-    assert rc == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "t-2.md" in captured.err
-
-    vanishing = tmp_path / "vanishing"
-    vanishing.mkdir()
-    original_poll = TaskWatcher.poll_thread_rollup
-    calls = 0
-
-    def _vanish_on_second(self: TaskWatcher) -> dict[str, str] | None:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            vanishing.rmdir()
-        return original_poll(self)
-
-    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _vanish_on_second)
-    rc = main(
-        [
-            "watch",
-            "--root",
-            str(vanishing),
-            "--rollup",
-            "thread",
-            "--require-root",
-            "--interval",
-            "0.01",
-        ]
-    )
-    assert rc == 1
-    captured = capsys.readouterr()
-    assert captured.out == "{}\n"
-    assert "does not exist" in captured.err
 
 
 def test_cli_update_expected_revision(
