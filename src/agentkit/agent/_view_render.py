@@ -78,9 +78,7 @@ _TEXT_LABELS: Mapping[SessionEventKind, str] = {
 def _format_arg_value(key: str | None, value: Any, *, is_file_tool: bool) -> str:
     key_low = key.lower() if key is not None else ""
     no_clip = key_low in _NO_CLIP_ARG_KEYS
-    bulky = (not no_clip) and (
-        key_low in _BULKY_FILE_ARG_KEYS and (is_file_tool or key_low != "content")
-    )
+    bulky = key_low in _BULKY_FILE_ARG_KEYS and (is_file_tool or key_low != "content")
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -213,8 +211,6 @@ def render_trace_event(event: SessionEvent) -> str:
 
 
 def _tail_join(seq: Sequence[str], limit: int) -> tuple[str, int]:
-    if not seq or limit <= 0:
-        return "", len(seq)
     kept: list[str] = []
     total = 0
     first_kept = len(seq)
@@ -243,15 +239,8 @@ def render_session_view(
     preserve_last_user: bool = False,
 ) -> str:
     """Render a SessionView or SessionEvent sequence into compact readable text."""
-    events: Sequence[SessionEvent]
-    if isinstance(source, SessionView):
-        events = (
-            filter_session_events(source.events, view)
-            if view is not None
-            else source.events
-        )
-    else:
-        events = filter_session_events(source, view) if view is not None else source
+    raw_events = source.events if isinstance(source, SessionView) else source
+    events = filter_session_events(raw_events, view) if view is not None else raw_events
 
     if max_chars is not None and max_chars <= 0:
         return ""
@@ -260,11 +249,7 @@ def render_session_view(
     if assistant_max_chars is not None:
         check_positive_int(assistant_max_chars, "assistant_max_chars")
 
-    effective_view: SessionViewKind | None = (
-        view
-        if view is not None
-        else (source.view if isinstance(source, SessionView) else None)
-    )
+    effective_view = view or (source.view if isinstance(source, SessionView) else None)
     rendered: list[tuple[SessionEventKind, str]] = []
     for event in events:
         rendered.extend(

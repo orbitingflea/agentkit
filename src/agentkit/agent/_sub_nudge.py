@@ -129,9 +129,6 @@ def scan_transcript_for_reads(
     tracked_offset: int | None,
 ) -> tuple[set[str], str | None, int | None]:
     """Scan complete transcript lines from the read-window offset and confirm full-body matches."""
-    if not pending:
-        return set(), tracked_path, tracked_offset
-
     unmatched: dict[str, set[str]] = {}
     confirmed: set[str] = set()
     skipped = False
@@ -396,26 +393,14 @@ def handle_post_tool(
         remaining = tuple(p for p in active if p not in confirmed)
         if not remaining:
             return None, None
-        if len(remaining) < len(active):
+        if len(remaining) < len(active) or tracker.grace:
             return (
                 ReadTracker(
                     remaining,
                     tracker.nudges,
                     next_tp,
                     next_offset,
-                    True,
-                    tracker.session_id,
-                ),
-                None,
-            )
-        if tracker.grace:
-            return (
-                ReadTracker(
-                    remaining,
-                    tracker.nudges,
-                    next_tp,
-                    next_offset,
-                    False,
+                    len(remaining) < len(active),
                     tracker.session_id,
                 ),
                 None,

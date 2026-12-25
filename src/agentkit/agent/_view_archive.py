@@ -10,7 +10,6 @@ from pathlib import Path, PurePosixPath
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._view_archive_config import (
     ARCHIVE_DIR_ENV,
-    ARCHIVE_INDEX_ENV,
     UUID_RE,
     ArchiveConfig,
     ArchiveMatch,
@@ -18,8 +17,6 @@ from agentkit.agent._view_archive_config import (
     extract_path_query,
     is_jsonl_name,
     provider_path,
-    resolve_archive_config,
-    validate_archive_inputs,
     view_provider_name,
 )
 from agentkit.agent._view_archive_dir import (
@@ -34,18 +31,6 @@ from agentkit.agent._view_archive_index import IndexMatches, IndexRow, read_inde
 from agentkit.agent._view_archive_pack import Group, Member, load_group
 
 _VERSION_RE = re.compile(r"__v([0-9]+)$")
-
-__all__ = [
-    "ARCHIVE_DIR_ENV",
-    "ARCHIVE_INDEX_ENV",
-    "ArchiveConfig",
-    "ArchiveMatch",
-    "resolve_archive_config",
-    "resolve_archived_attachments",
-    "resolve_archived_for_path",
-    "resolve_archived_for_session_id",
-    "validate_archive_inputs",
-]
 
 
 def _strip_remote_prefix(remote_key: str) -> tuple[bool, str]:

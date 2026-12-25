@@ -24,7 +24,7 @@ from agentkit.agent import (
 )
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._sub_scope import T3_TOKEN_PREFIX
-from agentkit.agent._view_archive import ARCHIVE_INDEX_ENV
+from agentkit.agent._view_archive_config import ARCHIVE_INDEX_ENV
 
 
 def _t3_token(base_dir: Path, thread_id: str) -> str:

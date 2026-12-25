@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -23,8 +23,9 @@ from agentkit.agent import (
     _proc,
     run,
 )
-from agentkit.agent._env_hook import HookLane, LaunchWatch, PreparedLaunch, watch_launch
+from agentkit.agent._env_hook import LaunchWatch, PreparedLaunch, watch_launch
 from agentkit.agent._lease import LaunchLease, launch_lease
+from agentkit.agent._types import LaunchLane
 
 HAS_PROC = Path("/proc/self/status").exists()
 
@@ -210,7 +211,7 @@ def _open_lease(
     session_id: str,
     *,
     watch_delay_seconds: float | None = None,
-    lane: HookLane = "call",
+    lane: LaunchLane = "call",
     model: str = "sonnet",
     ephemeral: bool = True,
 ) -> AbstractContextManager[LaunchLease]:
@@ -387,9 +388,9 @@ def test_concurrent_exit_during_watch_spawn_leaves_no_orphan(
         prepared: PreparedLaunch,
         *,
         provider: str,
-        model: str = "",
-        cwd: str = "",
-        env: dict[str, str] | None = None,
+        model: str,
+        cwd: str,
+        env: Mapping[str, str],
     ) -> LaunchWatch | None:
         spawn_started.set()
         allow_spawn.wait(timeout=5.0)
@@ -505,9 +506,9 @@ def test_keyboard_interrupt_during_mid_spawn_join_waits_for_cleanup(
         prepared: PreparedLaunch,
         *,
         provider: str,
-        model: str = "",
-        cwd: str = "",
-        env: dict[str, str] | None = None,
+        model: str,
+        cwd: str,
+        env: Mapping[str, str],
     ) -> LaunchWatch | None:
         spawn_started.set()
         allow_spawn.wait(timeout=5.0)
@@ -610,7 +611,10 @@ def test_watch_launch_missing_binary_returns_none_with_warning(
         extra_args=(),
     )
     with caplog.at_level("WARNING", logger="agentkit"):
-        assert watch_launch(prepared, provider="claude") is None
+        assert (
+            watch_launch(prepared, provider="claude", model="m", cwd="/tmp", env={})
+            is None
+        )
     assert "watch failed to start" in caplog.text.lower()
 
 
@@ -627,7 +631,9 @@ def test_watch_launch_stop_is_idempotent(
         env={},
         extra_args=(),
     )
-    watch = watch_launch(prepared, provider="claude", env=env)
+    watch = watch_launch(
+        prepared, provider="claude", model="m", cwd=str(tmp_path), env=env
+    )
     assert watch is not None
     assert _wait_for(lambda: (state / "tracked.flag").exists())
     watch.stop()

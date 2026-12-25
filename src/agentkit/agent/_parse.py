@@ -247,7 +247,6 @@ def _parse_agy_stream(text: str) -> ParsedOutput:
     seq = 0
     result: Mapping[str, Any] | None = None
     error_event = ""
-    saw_event = False
     for raw_line in _split_ascii_lines(text):
         line = raw_line.strip(" \t")
         if not line:
@@ -261,7 +260,6 @@ def _parse_agy_stream(text: str) -> ParsedOutput:
                 session_id=init_sid,
                 invalid_session_id=bad_init_sid,
             )
-        saw_event = True
         kind = event.get("event")
         if kind == "init":
             init_sid, bad_init_sid = _session_id_field(event, "conversation_id")
@@ -295,10 +293,6 @@ def _parse_agy_stream(text: str) -> ParsedOutput:
         if error_event:
             return ParsedOutput(
                 None, "cli_reported_error", error_event, usage, init_sid, bad_init_sid
-            )
-        if not saw_event:
-            return ParsedOutput(
-                error_kind="invalid_output", error_message="agy: bad JSON"
             )
         detail = "agy output has no result event"
         return ParsedOutput(

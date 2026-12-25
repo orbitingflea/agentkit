@@ -18,7 +18,6 @@ from agentkit.agent._allowlist import (
 from agentkit.agent._argv import builtin_argv
 from agentkit.agent._builtin import BwrapWrap, SpawnPlan, run_builtin
 from agentkit.agent._env_hook import HookMount, PreparedLaunch, find_mount
-from agentkit.agent._errors import ConfigError
 from agentkit.agent._mounts import DEFAULT_SANDBOX_CWD
 from agentkit.agent._types import (
     FULL_TOOLS,
@@ -117,11 +116,7 @@ def shebang_interpreter(program: str, host_path: str) -> str | None:
     if os.path.basename(words[0]) == "env":
         names = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
         interp = shutil.which(names[0], path=host_path) if names else None
-    if not interp:
-        return None
-    if os.path.isabs(interp):
-        return os.path.normpath(interp)
-    return None
+    return os.path.normpath(interp) if interp and os.path.isabs(interp) else None
 
 
 def _program_binds(program: str, host_path: str) -> tuple[list[Path], str]:
@@ -319,7 +314,6 @@ def _write_box(
     if system_prompt is not None:
         prompt_dir = box / "sysprompt"
         prompt_dir.mkdir(mode=0o700)
-        os.chmod(prompt_dir, 0o700)
         write_private_text(prompt_dir / "system_prompt.txt", system_prompt)
 
 
@@ -334,8 +328,7 @@ def _plan_sandbox(
     bwrap: str | None,
     prepared: PreparedLaunch | None,
 ) -> Generator[SpawnPlan, None, None]:
-    if bwrap is None:
-        raise ConfigError("bwrap not found")
+    assert bwrap is not None
     binds, sandbox_path = _program_binds(
         program, os.environ.get("PATH", "/usr/bin:/bin")
     )
@@ -412,11 +405,9 @@ def _plan_sandbox(
 
 def run_sandboxed(req: OneShotRequest) -> RunnerResult:
     config, workspace = req.config, req.workspace
-    if not isinstance(workspace, SandboxWorkspace):
-        raise ConfigError("run_sandboxed needs a SandboxWorkspace")
+    assert isinstance(workspace, SandboxWorkspace)
     runner = config.runner
-    if not isinstance(runner, str):
-        raise ConfigError("run_sandboxed needs a built-in runner")
+    assert isinstance(runner, str)
     auth = read_auth_files(workspace.auth_files)
     secrets = tuple(s for _, data in auth for s in auth_file_secrets(data))
     return run_builtin(

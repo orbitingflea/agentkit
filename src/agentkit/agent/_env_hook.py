@@ -15,24 +15,7 @@ from typing import IO, Any, Literal
 from agentkit.agent._proc import ManagedProcess, ProcError, run_process, spawn_process
 from agentkit.agent._types import ErrorKind, LaunchLane
 
-__all__ = [
-    "HookLane",
-    "HookMode",
-    "HookMount",
-    "LaunchHookError",
-    "LaunchWatch",
-    "PreparedLaunch",
-    "find_mount",
-    "host_bwrap_options",
-    "prepare_launch",
-    "release_launch",
-    "resolve_launch_hook",
-    "watch_launch",
-    "write_bwrap_args",
-]
-
 HookMode = Literal["host", "sandbox"]
-HookLane = LaunchLane
 
 _HOOK_ENV_PRIMARY = "AGENTKIT_LAUNCH_HOOK"
 _HOOK_ENV_FALLBACK = "AGENT_LAUNCH_HOOK"
@@ -45,17 +28,10 @@ _log = logging.getLogger("agentkit")
 class LaunchHookError(Exception):
     """Structured failure raised when preparing an external launch hook."""
 
-    def __init__(
-        self,
-        error_kind: ErrorKind,
-        message: str,
-        *,
-        retry_after_s: float | None = None,
-    ) -> None:
+    def __init__(self, error_kind: ErrorKind, message: str) -> None:
         super().__init__(message)
         self.error_kind = error_kind
         self.message = message
-        self.retry_after_s = retry_after_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,15 +57,12 @@ class PreparedLaunch:
     provider: str | None = None
 
 
-def resolve_launch_hook(
-    env: Mapping[str, str] | None = None,
-) -> tuple[str, ...] | None:
+def resolve_launch_hook(env: Mapping[str, str]) -> tuple[str, ...] | None:
     """Return parsed hook argv from AGENTKIT_LAUNCH_HOOK or AGENT_LAUNCH_HOOK, else None."""
-    source = os.environ if env is None else env
-    if _HOOK_ENV_PRIMARY in source:
-        raw = source[_HOOK_ENV_PRIMARY]
+    if _HOOK_ENV_PRIMARY in env:
+        raw = env[_HOOK_ENV_PRIMARY]
     else:
-        raw = source.get(_HOOK_ENV_FALLBACK)
+        raw = env.get(_HOOK_ENV_FALLBACK)
     if raw is None or not raw.strip():
         return None
     try:
@@ -231,7 +204,6 @@ def _prepare_failure(returncode: int, stderr: bytes, stdout: bytes) -> LaunchHoo
         return LaunchHookError(
             "model_busy",
             f"launch hook: no_available_account{suffix}",
-            retry_after_s=retry_after,
         )
     detail = stderr_text or stdout_text or f"exit {returncode}"
     return LaunchHookError("setup_failed", f"launch hook prepare failed: {detail}")
@@ -242,7 +214,7 @@ def prepare_launch(
     *,
     session_id: str,
     provider: str,
-    lane: HookLane,
+    lane: LaunchLane,
     model: str,
     cwd: str,
     mode: HookMode,
@@ -252,7 +224,7 @@ def prepare_launch(
     resume_id: str | None = None,
     alternate_providers: Sequence[str] = (),
     timeout_seconds: float = _PREPARE_MAX_TIMEOUT_S,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> PreparedLaunch:
     """Invoke ``<hook> prepare`` and validate the returned launch configuration."""
     payload: dict[str, Any] = {
@@ -275,12 +247,11 @@ def prepare_launch(
         payload["alternate_providers"] = list(alternate_providers)
     stdin_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     hook_timeout = min(max(float(timeout_seconds), 1.0), _PREPARE_MAX_TIMEOUT_S)
-    proc_env: Mapping[str, str] = os.environ if env is None else env
     try:
         outcome = run_process(
             [*hook_cmd, "prepare"],
             stdin=stdin_bytes,
-            env=proc_env,
+            env=env,
             timeout_seconds=hook_timeout,
         )
     except (OSError, ProcError) as exc:
@@ -322,9 +293,9 @@ def watch_launch(
     prepared: PreparedLaunch,
     *,
     provider: str,
-    model: str = "",
-    cwd: str = "",
-    env: Mapping[str, str] | None = None,
+    model: str,
+    cwd: str,
+    env: Mapping[str, str],
 ) -> LaunchWatch | None:
     """Invoke ``<hook> watch`` and track ``prepared`` (best-effort; never raises)."""
     track_payload: dict[str, Any] = {
@@ -333,19 +304,16 @@ def watch_launch(
         "lease_epoch": prepared.lease_epoch,
         "provider": provider,
         "host_config_dir": prepared.host_config_dir,
+        "model": model,
+        "cwd": cwd,
     }
-    if model:
-        track_payload["model"] = model
-    if cwd:
-        track_payload["cwd"] = cwd
     untrack_payload: dict[str, Any] = {
         "cmd": "untrack",
         "lease_id": prepared.lease_id,
         "lease_epoch": prepared.lease_epoch,
     }
-    proc_env: Mapping[str, str] = os.environ if env is None else env
     try:
-        proc = spawn_process([*prepared.hook_cmd, "watch"], env=proc_env)
+        proc = spawn_process([*prepared.hook_cmd, "watch"], env=env)
     except (OSError, ProcError) as exc:
         _log.warning("launch hook watch failed to start: %s", exc)
         return None
@@ -367,7 +335,7 @@ def release_launch(
     reason: str,
     native_session_id: str | None = None,
     error_kind: ErrorKind | None = None,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> None:
     """Invoke ``<hook> release`` (best-effort; never raises)."""
     payload: dict[str, Any] = {
@@ -384,12 +352,11 @@ def release_launch(
             report["rate_limit"] = True
         payload["report"] = report
     stdin_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    proc_env: Mapping[str, str] = os.environ if env is None else env
     try:
         outcome = run_process(
             [*prepared.hook_cmd, "release"],
             stdin=stdin_bytes,
-            env=proc_env,
+            env=env,
             timeout_seconds=_RELEASE_TIMEOUT_S,
         )
     except (OSError, ProcError) as exc:

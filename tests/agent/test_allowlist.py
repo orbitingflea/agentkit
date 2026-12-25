@@ -17,7 +17,7 @@ from agentkit.agent import (
 )
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
 from agentkit.agent._allowlist import active_server_tools, prepare_allowlist
-from agentkit.agent._argv import host_argv
+from agentkit.agent._argv import _build_argv
 
 
 def test_mcp_server_freezes_and_validates() -> None:
@@ -126,9 +126,15 @@ def test_claude_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
                 }
             }
         }
-        argv = host_argv(
-            "claude", "/x/claude", "m", "low", tools=allow, allowlist_dir=root
-        )
+        argv = _build_argv(
+            "claude",
+            "/x/claude",
+            "m",
+            "low",
+            sandboxed=False,
+            tools=allow,
+            allowlist_dir=root,
+        )[0]
         assert "--restricted" not in argv
         assert argv[argv.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in argv
@@ -147,7 +153,9 @@ def test_claude_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
     ro_only = AllowlistTools(allow_readonly_builtins=True)
     with prepare_allowlist("claude", ro_only) as root_ro:
         assert root_ro is None
-        argv_ro = host_argv("claude", "/x/claude", "m", "low", tools=ro_only)
+        argv_ro = _build_argv(
+            "claude", "/x/claude", "m", "low", sandboxed=False, tools=ro_only
+        )[0]
         assert "--restricted" not in argv_ro
         assert argv_ro[argv_ro.index("--setting-sources") + 1] == ""
         assert "--settings" not in argv_ro
@@ -159,14 +167,16 @@ def test_claude_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
     no_mcp = AllowlistTools(mcp_servers={"helper": srv}, allow_readonly_builtins=False)
     with prepare_allowlist("claude", no_mcp) as root_none:
         assert root_none is None
-        argv2 = host_argv("claude", "/x/claude", "m", "low", tools=no_mcp)
+        argv2 = _build_argv(
+            "claude", "/x/claude", "m", "low", sandboxed=False, tools=no_mcp
+        )[0]
         assert "--restricted" in argv2
         assert argv2[argv2.index("--tools") + 1] == ""
         assert "--mcp-config" not in argv2
         assert not any(a.startswith("--allowedTools") for a in argv2)
 
     with pytest.raises(ConfigError, match="allowlist_dir"):
-        host_argv("claude", "/x/claude", "m", "low", tools=allow)
+        _build_argv("claude", "/x/claude", "m", "low", sandboxed=False, tools=allow)
 
 
 def test_codex_allowlist_argv_and_resume_ordering() -> None:
@@ -179,17 +189,18 @@ def test_codex_allowlist_argv_and_resume_ordering() -> None:
     with prepare_allowlist("codex", allow) as root:
         assert root is None
     tid = "019d0000-0000-7000-8000-000000000001"
-    argv = host_argv(
+    argv = _build_argv(
         "codex",
         "/x/codex",
         "m",
         "low",
+        sandboxed=False,
         cwd=Path("/repo"),
         writable=True,
         persist=True,
         resume_id=tid,
         tools=allow,
-    )
+    )[0]
     resume_idx = argv.index("resume")
     assert argv[argv.index("--sandbox") + 1] == "read-only"
     assert argv.index("--ignore-user-config") < resume_idx
@@ -220,7 +231,7 @@ def test_codex_allowlist_argv_and_resume_ordering() -> None:
 
     # allow_readonly_builtins=True keeps shell_tool in read-only sandbox.
     ro = AllowlistTools(allow_readonly_builtins=True)
-    ro_argv = host_argv("codex", "/x/codex", "m", "low", tools=ro)
+    ro_argv = _build_argv("codex", "/x/codex", "m", "low", sandboxed=False, tools=ro)[0]
     assert "shell_tool" not in ro_argv
     assert ro_argv[ro_argv.index("--sandbox") + 1] == "read-only"
 
@@ -272,7 +283,15 @@ def test_agy_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
         assert "write_file(*)" in settings["permissions"]["deny"]
         assert "command(*)" in settings["permissions"]["deny"]
         assert "download_url(*)" in settings["permissions"]["deny"]
-        argv = host_argv("agy", "/x/agy", "m", "low", tools=allow, allowlist_dir=root)
+        argv = _build_argv(
+            "agy",
+            "/x/agy",
+            "m",
+            "low",
+            sandboxed=False,
+            tools=allow,
+            allowlist_dir=root,
+        )[0]
         assert "--dangerously-skip-permissions" not in argv
         assert "--add-dir" not in argv
         assert argv[argv.index("--agent") + 1] == "agentkit_allowlist"
@@ -295,7 +314,7 @@ def test_agy_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
         assert "read_file(*)" in settings2["permissions"]["deny"]
 
     with pytest.raises(ConfigError, match="allowlist_dir"):
-        host_argv("agy", "/x/agy", "m", "low", tools=allow)
+        _build_argv("agy", "/x/agy", "m", "low", sandboxed=False, tools=allow)
 
 
 def test_agy_mcp_server_env_overrides_default_host_home(

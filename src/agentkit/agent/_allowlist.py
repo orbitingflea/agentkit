@@ -14,7 +14,6 @@ from agentkit._markdown import render
 from agentkit.agent._agy_home import (
     acquire_agy_session_dir,
     agy_allowlist_base,
-    is_valid_session_token,
 )
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._types import AllowlistTools, Tools
@@ -228,11 +227,7 @@ def prepare_allowlist(
     if not needs_dir:
         yield None
         return
-    if (
-        runner == "agy"
-        and session_token is not None
-        and is_valid_session_token(session_token)
-    ):
+    if runner == "agy" and session_token is not None:
         base = agy_allowlist_base()
         with acquire_agy_session_dir(base, session_token) as session_root:
             if session_root is not None:
@@ -248,7 +243,6 @@ def prepare_allowlist(
                 return
     with tempfile.TemporaryDirectory(prefix="agentkit-allowlist-") as td:
         root = Path(os.path.realpath(td))
-        os.chmod(root, 0o700)
         write_allowlist_files(
             runner,
             tools,

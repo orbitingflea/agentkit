@@ -23,7 +23,6 @@ from agentkit.agent._store import DEFAULT_LEDGER, _Default
 from agentkit.agent._turn import (
     call_custom,
     check_common,
-    check_system_prompt,
     clean_session_id,
     prepare_env,
     record_and_save,
@@ -44,6 +43,7 @@ from agentkit.agent._types import (
     _check_count,
     _check_name,
     _check_type,
+    check_system_prompt,
     check_tags,
 )
 
@@ -166,37 +166,21 @@ class Session:
         next_sid: str | None,
         result: RunnerResult,
     ) -> TokenUsage:
-        # Codex turn.completed reports cumulative thread totals on resume.
         if runner != "codex":
             return result.usage
         if result.error_kind == "session_invalid":
             self._hwm_session = None
-            self._hwm = _EMPTY_HWM
-            self._hwm_attached = False
             return result.usage
         if sent_resume is not None and self._hwm_session == sent_resume:
             delta, next_hwm = _hwm_delta(
                 self._hwm, result.usage, unknown_unseeded=self._hwm_attached
             )
-            if next_sid is None:
-                self._hwm_session = None
-                self._hwm = _EMPTY_HWM
-                self._hwm_attached = False
-            else:
-                self._hwm_session = next_sid
-                self._hwm = next_hwm
+            self._hwm_session, self._hwm = next_sid, next_hwm
             return delta
-        if next_sid is None:
-            self._hwm_session = None
-            self._hwm = _EMPTY_HWM
-            self._hwm_attached = False
-        else:
-            self._hwm_session = next_sid
-            self._hwm = _hwm_seed(result.usage)
-            self._hwm_attached = sent_resume is not None
+        self._hwm_session = next_sid
+        self._hwm = _hwm_seed(result.usage)
+        self._hwm_attached = sent_resume is not None
         if sent_resume is not None:
-            # Attached to an existing Codex thread with no prior baseline: do not
-            # record cumulative prior-thread totals as this turn's token usage.
             return TokenUsage(context_tokens=result.usage.context_tokens)
         return result.usage
 
