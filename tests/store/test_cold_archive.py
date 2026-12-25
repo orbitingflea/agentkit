@@ -734,6 +734,10 @@ def test_startup_and_sync_clean_stale_export_dirs(tmp_path: Path, repo: _Repo) -
     startup_stale.mkdir(parents=True)
     (startup_stale / "artifact").write_bytes(b"leftover")
     startup_stale.chmod(0o500)
+    unreadable = store.tmp_dir / ".export-crashed-startup" / "unreadable"
+    unreadable.mkdir()
+    (unreadable / "artifact").write_bytes(b"leftover")
+    unreadable.chmod(0o000)
     LocalStore(data_dir, cold_archive=repo.archive)
     assert list(store.tmp_dir.glob(".export-*")) == []
 

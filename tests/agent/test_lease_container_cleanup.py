@@ -10,11 +10,7 @@ from pathlib import Path
 import pytest
 
 from agentkit.agent import HostWorkspace, LaunchConfig, RunnerResult, Session
-from agentkit.agent._env_hook import (
-    HookLane,
-    mark_container_ephemeral,
-    remove_hook_container,
-)
+from agentkit.agent._env_hook import mark_container_ephemeral
 from agentkit.agent._lease import launch_lease
 
 _PROVIDER_CONTAINER_HOOK = """#!/usr/bin/env python3
@@ -175,38 +171,7 @@ def test_long_lane_session_keeps_container_without_ephemeral_marker(
     ]
 
 
-@pytest.mark.parametrize("lane", ["short", "long"])
-def test_failed_first_turn_removes_unreachable_container(
-    tmp_path: Path,
-    write_exe: Callable[..., Path],
-    lane: HookLane,
-) -> None:
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _PROVIDER_CONTAINER_HOOK)
-    env = {
-        "AGENTKIT_LAUNCH_HOOK": f"{sys.executable} {hook}",
-        "MOCK_HOOK_STATE": str(state),
-    }
-
-    with launch_lease(
-        session_id="dead-turn-1",
-        provider="claude",
-        lane=lane,
-        model="opus",
-        cwd=str(tmp_path),
-        mode="host",
-        ephemeral=False,
-        env=env,
-    ) as lease:
-        assert lease.prepared is not None
-        cdir = Path(lease.prepared.host_config_dir).parent
-        assert cdir.is_dir()
-        lease.result = RunnerResult(error_kind="quota_exhausted", error_message="limit")
-
-    assert not cdir.exists()
-
-
-def test_session_invalid_resume_does_not_delete_existing_container(
+def test_failed_first_turn_preserves_container_and_respects_lane_ephemerality(
     tmp_path: Path,
     write_exe: Callable[..., Path],
 ) -> None:
@@ -218,7 +183,7 @@ def test_session_invalid_resume_does_not_delete_existing_container(
     }
 
     with launch_lease(
-        session_id="orig-sess",
+        session_id="timed-out-long",
         provider="claude",
         lane="long",
         model="opus",
@@ -228,30 +193,34 @@ def test_session_invalid_resume_does_not_delete_existing_container(
         env=env,
     ) as lease:
         assert lease.prepared is not None
-        cdir = Path(lease.prepared.host_config_dir).parent
-        lease.result = RunnerResult(reply="ok", native_session_id="native-existing")
-
-    with launch_lease(
-        session_id="resume-turn",
-        provider="claude",
-        lane="long",
-        model="opus",
-        cwd=str(tmp_path),
-        mode="host",
-        ephemeral=False,
-        resume_id="native-existing",
-        env=env,
-    ) as lease:
-        assert lease.prepared is not None
-        assert Path(lease.prepared.host_config_dir).parent == cdir
-        lease.result = RunnerResult(
-            error_kind="session_invalid",
-            error_message="not found",
-            native_session_id="native-existing",
+        long_cdir = Path(lease.prepared.host_config_dir).parent
+        (Path(lease.prepared.host_config_dir) / "partial.jsonl").write_text(
+            "{}\n", encoding="utf-8"
         )
+        lease.result = RunnerResult(error_kind="timed_out", error_message="timeout")
 
-    assert cdir.is_dir()
-    assert not (cdir / ".ephemeral").exists()
+    assert (long_cdir / "claude" / "partial.jsonl").is_file()
+    assert not (long_cdir / ".ephemeral").exists()
+
+    with launch_lease(
+        session_id="timed-out-short",
+        provider="claude",
+        lane="short",
+        model="opus",
+        cwd=str(tmp_path),
+        mode="host",
+        ephemeral=False,
+        env=env,
+    ) as lease:
+        assert lease.prepared is not None
+        short_cdir = Path(lease.prepared.host_config_dir).parent
+        (Path(lease.prepared.host_config_dir) / "partial.jsonl").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        lease.result = RunnerResult(error_kind="timed_out", error_message="timeout")
+
+    assert (short_cdir / "claude" / "partial.jsonl").is_file()
+    assert (short_cdir / ".ephemeral").is_file()
 
 
 def test_container_helpers_reject_non_container_and_symlink_paths(
@@ -264,42 +233,25 @@ def test_container_helpers_reject_non_container_and_symlink_paths(
     non_provider = tmp_path / "cfg" / "lease-1"
     non_provider.mkdir(parents=True)
     assert not mark_container_ephemeral(str(non_provider), env=env)
-    assert not remove_hook_container(
-        str(non_provider), expected_names=("cfg", "lease-1"), env=env
-    )
-    assert non_provider.is_dir()
+    assert not (non_provider.parent / ".ephemeral").exists()
 
     assert not mark_container_ephemeral(str(fake_home / "claude"), env=env)
-    assert not remove_hook_container(
-        str(fake_home / "claude"), expected_names=(fake_home.name,), env=env
-    )
-    assert fake_home.is_dir()
+    assert not (fake_home / ".ephemeral").exists()
 
     underscore = tmp_path / "_templates" / "claude"
     underscore.mkdir(parents=True)
     assert not mark_container_ephemeral(str(underscore), env=env)
-    assert not remove_hook_container(
-        str(underscore), expected_names=("_templates",), env=env
-    )
-    assert underscore.is_dir()
+    assert not (underscore.parent / ".ephemeral").exists()
 
     real_target = tmp_path / "real-target"
     (real_target / "claude").mkdir(parents=True)
     symlink_dir = tmp_path / "link-container"
     symlink_dir.symlink_to(real_target)
     assert not mark_container_ephemeral(str(symlink_dir / "claude"), env=env)
-    assert not remove_hook_container(
-        str(symlink_dir / "claude"), expected_names=("link-container",), env=env
-    )
-    assert real_target.is_dir()
+    assert not (real_target / ".ephemeral").exists()
 
     valid = tmp_path / "abc123"
     (valid / "claude").mkdir(parents=True)
-    assert not remove_hook_container(
-        str(valid / "claude"), expected_names=("other-name",), env=env
-    )
-    assert valid.is_dir()
-
     outside = tmp_path / "outside.txt"
     outside.write_text("keep", encoding="utf-8")
     (valid / ".ephemeral").symlink_to(outside)

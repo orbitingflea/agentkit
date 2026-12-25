@@ -260,25 +260,21 @@ class LocalStore:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def _remove_export_leftovers(self) -> None:
-        def _chmod_and_retry(
-            func: Callable[..., object], path: str, exc: BaseException
-        ) -> None:
-            if not isinstance(exc, PermissionError):
-                return
-            parent = os.path.dirname(path)
-            with contextlib.suppress(OSError):
-                if parent != str(self.tmp_dir) and not os.path.islink(parent):
-                    os.chmod(parent, 0o700)
-                if not os.path.islink(path):
-                    os.chmod(path, 0o700)
-                func(path)
-
         for leftover in self.tmp_dir.glob(".export-*"):
             if leftover.is_symlink() or not leftover.is_dir():
                 leftover.unlink(missing_ok=True)
                 continue
-            with contextlib.suppress(OSError):
-                shutil.rmtree(leftover, onexc=_chmod_and_retry)
+            shutil.rmtree(leftover, ignore_errors=True)
+            if leftover.exists():
+                with contextlib.suppress(OSError):
+                    os.chmod(leftover, 0o700)
+                for root, dirs, _ in os.walk(leftover, topdown=True):
+                    for name in dirs:
+                        subdir = os.path.join(root, name)
+                        if not os.path.islink(subdir):
+                            with contextlib.suppress(OSError):
+                                os.chmod(subdir, 0o700)
+                shutil.rmtree(leftover, ignore_errors=True)
 
     def _clean_stale_exports(self) -> None:
         if not any(self.tmp_dir.glob(".export-*")):

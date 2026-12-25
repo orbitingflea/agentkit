@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import shlex
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +27,6 @@ __all__ = [
     "mark_container_ephemeral",
     "prepare_launch",
     "release_launch",
-    "remove_hook_container",
     "resolve_launch_hook",
     "watch_launch",
     "write_bwrap_args",
@@ -458,26 +456,6 @@ def mark_container_ephemeral(
             os.close(fd)
     except OSError as exc:
         _log.warning("cannot mark launch hook container ephemeral: %s", exc)
-        return False
-    return True
-
-
-def remove_hook_container(
-    host_config_dir: str,
-    *,
-    expected_names: Sequence[str],
-    env: Mapping[str, str] | None = None,
-) -> bool:
-    """Remove a newly created hook container matching ``expected_names`` (best-effort)."""
-    container_dir = _container_dir_from_host_config(host_config_dir, env=env)
-    if container_dir is None or container_dir.name not in expected_names:
-        return False
-    try:
-        shutil.rmtree(container_dir)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        _log.warning("cannot remove launch hook container: %s", exc)
         return False
     return True
 

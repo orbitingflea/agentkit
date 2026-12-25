@@ -165,7 +165,6 @@ def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
             "maybe_prepare_launch",
             "release_launch",
             "release_result",
-            "remove_hook_container",
             "watch_launch",
         }
     )
