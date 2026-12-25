@@ -21,6 +21,11 @@ ${base}
 
 In Discord, mention a user with `<@user_id>` from their message header (for example `<@123>`) and link a thread with `<#thread_key>`. `open-thread` works in text and announcement channels only.
 
+<!-- discord_voice -->
+${base}
+
+This thread is a Discord voice channel. A message starting with `[voice]` is live speech from the call. You hear everyone, but most speech is between people and not for you; stay silent unless someone speaks to you or clearly needs you. Mention a user with `<@user_id>` from their message header.
+
 <!-- zulip -->
 ${base}
 

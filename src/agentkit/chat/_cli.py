@@ -17,6 +17,7 @@ from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 _FRONTENDS = {
     "t3": "t3code",
     "discord": "discord",
+    "discord-voice": "discord_voice",
     "web": "web",
     "zulip": "zulip",
     "wecom": "wecom",

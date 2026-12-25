@@ -1,4 +1,4 @@
-"""Discord voice-channel frontend (`DiscordVoiceAdapter`)."""
+"""Optional Discord voice-channel frontend (`DiscordVoiceAdapter`) and `agentkit chat discord-voice` runner."""
 
 from __future__ import annotations
 
@@ -38,8 +38,9 @@ from agentkit.chat._router import Ingested, Router
 from agentkit.chat._validate import check_seconds, require_str, segment
 from agentkit.chat._voice_segmenter import AudioClip, format_voice_message
 
-__all__ = ["DiscordVoiceAdapter"]
+__all__ = ["ENV_DISCORD_VOICE_CONFIG", "DiscordVoiceAdapter", "cli_entrypoint"]
 
+ENV_DISCORD_VOICE_CONFIG = "AGENTKIT_CHAT_DISCORD_VOICE_CONFIG"
 VOICE_CHANNEL_TYPE = 2
 
 logger = logging.getLogger("agentkit.chat.discord_voice")
@@ -355,3 +356,10 @@ class DiscordVoiceAdapter:
                     await self._shutdown()
                 finally:
                     self._bridge.attach(None, None)
+
+
+def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
+    """Run the `agentkit chat discord-voice` bridge connecting voice channels to T3 Code."""
+    from agentkit.chat._discord_voice_cli import run
+
+    return run(argv)

@@ -27,6 +27,7 @@ Install optional extras when you use chat bridges:
 
 ```sh
 python -m pip install '.[discord]'   # Discord bridge (includes T3 Code client)
+python -m pip install '.[discord-voice]'   # Discord voice-channel bridge
 python -m pip install '.[t3code]'    # T3 Code, web UI, Zulip, or WeCom bridge
 ```
 
@@ -49,6 +50,8 @@ Enable the **Message Content** privileged intent for your bot and follow the Dis
 export AGENTKIT_CHAT_DISCORD_TOKEN="<bot-token>"
 agentkit chat discord --config /path/to/discord.json
 ```
+
+To let an agent listen in Discord voice channels, see [docs/chat-discord-voice.md](docs/chat-discord-voice.md).
 
 ## Optional components
 
