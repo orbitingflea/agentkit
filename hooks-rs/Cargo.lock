@@ -50,7 +50,6 @@ name = "agentkit-memory-write-guard"
 version = "0.1.0"
 dependencies = [
  "agentkit-hook-common",
- "libc",
  "serde_json",
  "toml",
 ]

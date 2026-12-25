@@ -5,9 +5,8 @@ mod policy;
 use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 
-pub use config::load_protected_roots;
-pub use path_util::{abspath_lexical, expanduser, safe_realpath};
-pub use policy::{blocked_write_reason, format_block_reply, is_protected_shell_write, shlex_quote};
+use config::load_protected_roots;
+use policy::{blocked_write_reason, format_block_reply};
 
 /// Process one decoded `agentkit` hook JSON payload from stdin.
 /// Returns `Some(json_line_with_newline)` when a write must be blocked, else `None`.
