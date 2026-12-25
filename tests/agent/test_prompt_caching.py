@@ -25,8 +25,6 @@ _RUNNERS: tuple[_Runner, ...] = ("claude", "codex", "agy")
 def test_host_env_prompt_caching_across_providers(
     runner: _Runner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("DISABLE_PROMPT_CACHING", raising=False)
-
     monkeypatch.setenv("DISABLE_PROMPT_CACHING", "0")
     disabled_over_outer = _host_env(
         LaunchConfig(runner=runner, model="m", prompt_caching=False)

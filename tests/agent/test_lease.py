@@ -284,7 +284,10 @@ def test_session_quota_error_releases_and_next_turn_prepares_cleanly(
 
     events = _read_events(state)
     assert [e["cmd"] for e in events] == ["prepare", "release"] * 3
+    preps = [events[i]["req"] for i in (0, 2, 4)]
+    assert len({p["session_id"] for p in preps}) == 3 and "resume_id" not in preps[0]
     rel1, rel2, rel3 = (events[i]["req"] for i in (1, 3, 5))
+    assert [r["lease_epoch"] for r in (rel1, rel2, rel3)] == [1, 2, 3]
     assert rel1["lease_id"] == "lease-1" and rel1["reason"] == "completed"
     assert rel2["lease_id"] == "lease-2" and rel2["reason"] == "error"
     assert rel2["report"] == {"error_kind": "quota_exhausted", "rate_limit": True}
