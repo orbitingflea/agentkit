@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
 import pytest
@@ -149,29 +151,46 @@ def test_zoom_web_dom_poll_and_send_chat() -> None:
         assert cleared == 1
 
 
-def test_a_lost_tab_leaves_the_text_in_the_next_tab_alone() -> None:
+def test_a_message_and_its_cleanup_stay_in_one_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cleared: list[str] = []
+    lost_at = "chatMessages"
 
-    def on_eval(name: str) -> Any:
-        def evaluate(expr: str) -> Any:
-            if "chat-box__send-btn" in expr and name == "lost":
+    def on_eval(name: str) -> Callable[[str], str]:
+        def evaluate(expr: str) -> str:
+            if lost_at in expr and name == "first":
                 raise ConnectionError
             if "HTMLTextAreaElement" in expr:
                 cleared.append(name)
-            return "focused"
+            return "empty" if "chat-box__send-btn" in expr else "focused"
 
         return evaluate
 
     with (
-        FakeCdpServer(on_evaluate=on_eval("lost")) as lost,
-        FakeCdpServer(on_evaluate=on_eval("next")) as other,
+        FakeCdpServer(on_evaluate=on_eval("first")) as first,
+        FakeCdpServer(on_evaluate=on_eval("second")) as second,
     ):
-        lost.targets = [
-            {"type": "page", "url": lost.page_url, "webSocketDebuggerUrl": s.ws_url}
-            for s in (lost, other)
+        first.targets = [
+            {"type": "page", "url": first.page_url, "webSocketDebuggerUrl": s.ws_url}
+            for s in (first, second)
         ]
-        for expected in ([], ["lost"]):
-            with CdpClient(lost.cdp_url) as client, pytest.raises(DeliveryUnknown):
-                ZoomWebDom(client).send_chat("Hi")
-            assert cleared == expected
-            lost.targets.pop()
+        with CdpClient(first.cdp_url) as client, ThreadPoolExecutor(1) as pool:
+            dom = ZoomWebDom(client)
+            polls: list[Future[Any]] = []
+            insert_text = client.insert_text
+
+            def insert_then_poll(text: str) -> None:
+                insert_text(text)
+                polls.append(pool.submit(dom.poll_state))
+                wait(polls, timeout=0.3)
+
+            monkeypatch.setattr(client, "insert_text", insert_then_poll)
+            dom.send_chat("one\ntwo")
+            assert isinstance(polls[0].exception(30), CdpError)
+        assert (first.inserted, second.inserted) == (["one", "two"], [])
+
+        lost_at = "chat-box__send-btn"
+        with CdpClient(first.cdp_url) as client, pytest.raises(DeliveryUnknown):
+            ZoomWebDom(client).send_chat("Hi")
+        assert cleared == ["first"]
