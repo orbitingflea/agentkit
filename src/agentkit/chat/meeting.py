@@ -12,7 +12,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentkit.chat._bounded import BoundedDict
 from agentkit.chat._meeting_attendee import (
     ENV_ATTENDEE_API_KEY,
     ENV_MEETING_CONFIG,
@@ -20,12 +19,12 @@ from agentkit.chat._meeting_attendee import (
     ENV_MEETING_SOCKET,
     ENV_T3_TOKEN,
     AttendeeClient,
-    MeetingPlatform,
+    AttendeeError,
     detect_meeting_platform,
     split_meeting_message,
 )
 from agentkit.chat._router import Router
-from agentkit.chat._types import Channel
+from agentkit.chat._types import Channel, DeliveryUnknown, PartialDelivery
 from agentkit.chat._validate import segment
 from agentkit.chat._voice_segmenter import (
     AudioClip,
@@ -46,7 +45,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger("agentkit.chat.meeting")
-_DEDUP_CAP = 4096
 _ECHO_WINDOW_SECONDS = 30.0
 _TERMINAL_BOT_STATES = frozenset({"ended", "fatal_error"})
 
@@ -54,8 +52,6 @@ _TERMINAL_BOT_STATES = frozenset({"ended", "fatal_error"})
 @dataclass
 class _ActiveMeeting:
     bot_id: str
-    platform: MeetingPlatform
-    meeting_url: str
     bot_name: str
     segmenter: MultiSpeakerSegmenter
     clip_seq: int = 0
@@ -102,7 +98,7 @@ class MeetingAdapter:
         self._router: Router | None = None
         self._validate_session: Callable[[str], None] | None = None
         self._meetings: dict[str, _ActiveMeeting] = {}
-        self._seen_chat_ids: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
+        self._joining_sessions: set[str] = set()
 
     def bind(
         self,
@@ -121,6 +117,30 @@ class MeetingAdapter:
     def list_channels(self) -> list[Channel]:
         return [Channel(self._project, "Meetings")]
 
+    def _new_meeting(self, bot_id: str, bot_name: str) -> _ActiveMeeting:
+        return _ActiveMeeting(
+            bot_id=bot_id,
+            bot_name=bot_name,
+            segmenter=MultiSpeakerSegmenter(
+                config=self._voice_config,
+                turn_endpoint_fn=self._turn_endpoint_fn,
+            ),
+        )
+
+    def _get_or_restore_meeting(
+        self, bot_id: str, router: Router
+    ) -> _ActiveMeeting | None:
+        with self._lock:
+            meeting = self._meetings.get(bot_id)
+        if meeting is not None:
+            return meeting
+        thread = router.core.find_thread_by_key(self._project, bot_id)
+        if thread is None or thread.status != "open":
+            return None
+        restored = self._new_meeting(bot_id, self._bot_name)
+        with self._lock:
+            return self._meetings.setdefault(bot_id, restored)
+
     def join_meeting(
         self,
         meeting_url: str,
@@ -134,60 +154,73 @@ class MeetingAdapter:
         with self._lock:
             router = self._router
             validate_session = self._validate_session
-        if router is None:
-            raise RuntimeError("MeetingAdapter is not bound to a Router")
-        if session_id is not None and validate_session is not None:
-            validate_session(session_id)
-
-        effective_name = (bot_name or self._bot_name).strip() or self._bot_name
-        created = self._client.create_bot(
-            meeting_url,
-            bot_name=effective_name,
-            webhook_url=self._webhook_url,
-            websocket_url=self._websocket_url,
-            zoom_oauth_connection_user_id=self._zoom_oauth_user_id,
-            sample_rate=self._voice_config.sample_rate,
-        )
-        bot_id = created.get("id")
-        if not isinstance(bot_id, str) or not bot_id:
-            raise RuntimeError("Attendee create_bot response did not include a bot id")
-
-        resolved_title = (
-            " ".join(title.split())
-            if isinstance(title, str) and title.strip()
-            else f"{platform} meeting {bot_id}"
-        )
-        meeting = _ActiveMeeting(
-            bot_id=bot_id,
-            platform=platform,
-            meeting_url=meeting_url.strip(),
-            bot_name=effective_name,
-            segmenter=MultiSpeakerSegmenter(
-                config=self._voice_config,
-                turn_endpoint_fn=self._turn_endpoint_fn,
-            ),
-        )
-        with self._lock:
-            self._meetings[bot_id] = meeting
+            if router is None:
+                raise RuntimeError("MeetingAdapter is not bound to a Router")
+            if session_id is not None:
+                if session_id in self._joining_sessions:
+                    raise ValueError(f"session_id already bound: {session_id!r}")
+                self._joining_sessions.add(session_id)
 
         try:
             if session_id is not None:
-                router.bind_thread(
-                    self._project, bot_id, session_id, title=resolved_title
+                if router.subscriptions_for(session_id):
+                    raise ValueError(f"session_id already bound: {session_id!r}")
+                if validate_session is not None:
+                    validate_session(session_id)
+
+            effective_name = (bot_name or self._bot_name).strip() or self._bot_name
+            created = self._client.create_bot(
+                meeting_url,
+                bot_name=effective_name,
+                webhook_url=self._webhook_url,
+                websocket_url=self._websocket_url,
+                zoom_oauth_connection_user_id=self._zoom_oauth_user_id,
+                sample_rate=self._voice_config.sample_rate,
+            )
+            bot_id = created.get("id")
+            if not isinstance(bot_id, str) or not bot_id:
+                raise RuntimeError(
+                    "Attendee create_bot response did not include a bot id"
                 )
-            else:
-                router.core.ensure_thread(self._project, bot_id, title=resolved_title)
-        except BaseException:
+
+            resolved_title = (
+                " ".join(title.split())
+                if isinstance(title, str) and title.strip()
+                else None
+            )
+            meeting = self._new_meeting(bot_id, effective_name)
             with self._lock:
-                self._meetings.pop(bot_id, None)
-            raise
-        return {
-            "bot_id": bot_id,
-            "platform": platform,
-            "thread_key": bot_id,
-            "session_id": session_id or "",
-            "title": resolved_title,
-        }
+                self._meetings[bot_id] = meeting
+
+            try:
+                if session_id is not None:
+                    summary = router.bind_thread(
+                        self._project, bot_id, session_id, title=resolved_title
+                    )
+                    final_title = summary.title
+                else:
+                    thread, _ = router.core.ensure_thread(
+                        self._project,
+                        bot_id,
+                        title=resolved_title,
+                        title_auto=0 if resolved_title is None else None,
+                    )
+                    final_title = thread.title
+            except BaseException:
+                with self._lock:
+                    self._meetings.pop(bot_id, None)
+                raise
+            return {
+                "bot_id": bot_id,
+                "platform": platform,
+                "thread_key": bot_id,
+                "session_id": session_id or "",
+                "title": final_title,
+            }
+        finally:
+            if session_id is not None:
+                with self._lock:
+                    self._joining_sessions.discard(session_id)
 
     def send(self, project: str, key: str, text: str) -> str:
         """Send chat text to everyone in the meeting identified by Attendee `bot_id`."""
@@ -198,17 +231,29 @@ class MeetingAdapter:
             raise ValueError("Meeting send requires non-empty text")
         now = time.monotonic()
         with self._lock:
+            router = self._router
             meeting = self._meetings.get(key)
-            if meeting is not None:
+        if meeting is None and router is not None:
+            meeting = self._get_or_restore_meeting(key, router)
+        if meeting is not None:
+            with self._lock:
                 for chunk in chunks:
                     meeting.sent_echoes.append((now, chunk))
-        last_id = ""
+        sent_ids: list[str] = []
         for chunk in chunks:
-            resp = self._client.send_chat_message(key, chunk)
+            try:
+                resp = self._client.send_chat_message(key, chunk)
+            except AttendeeError as exc:
+                visible = ",".join(sent_ids)
+                if exc.status is None:
+                    raise DeliveryUnknown(exc, visible or None) from exc
+                if visible:
+                    raise PartialDelivery(visible, exc) from exc
+                raise
             msg_id = resp.get("id")
             if isinstance(msg_id, str) and msg_id:
-                last_id = msg_id
-        return last_id
+                sent_ids.append(msg_id)
+        return ",".join(sent_ids)
 
     def edit(self, project: str, key: str, msg_id: str, text: str) -> str | None:
         raise ValueError("Meeting chat does not support editing messages")
@@ -226,9 +271,11 @@ class MeetingAdapter:
         ):
             return
         with self._lock:
-            meeting = self._meetings.get(bot_id)
             router = self._router
-        if meeting is None or router is None:
+        if router is None:
+            return
+        meeting = self._get_or_restore_meeting(bot_id, router)
+        if meeting is None:
             return
 
         if trigger == "participant_events.join_leave":
@@ -260,9 +307,11 @@ class MeetingAdapter:
         if not isinstance(chunk_b64, str) or not chunk_b64:
             return
         with self._lock:
-            meeting = self._meetings.get(bot_id)
             router = self._router
-        if meeting is None or router is None:
+        if router is None:
+            return
+        meeting = self._get_or_restore_meeting(bot_id, router)
+        if meeting is None:
             return
         try:
             pcm = base64.b64decode(chunk_b64)
@@ -348,11 +397,6 @@ class MeetingAdapter:
         cleaned_text = text.strip()
         if self._is_self_echo(meeting, sender_name, cleaned_text):
             return
-        with self._lock:
-            if ext_id and ext_id in self._seen_chat_ids:
-                return
-            if ext_id:
-                self._seen_chat_ids[ext_id] = True
         formatted = f"[chat] {sender_name}: {cleaned_text}"
         ingested = router.ingest_message(
             self._project,
@@ -421,6 +465,9 @@ class MeetingAdapter:
         if clips:
             self._dispatch_clips(meeting, router, clips)
         router.core.on_close(self._project, bot_id)
+        if thread := router.core.find_thread_by_key(self._project, bot_id):
+            for sub in router.subscribers_of(thread.id):
+                router.unsubscribe(sub.session_id, thread.id)
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

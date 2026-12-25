@@ -96,6 +96,12 @@ To run the Discord bridge against a local T3 Code server:
   - History applies `allowed_user_ids` before it skips messages the WebSocket already delivered, matched by type and time (within 30 seconds for equal text, 3 seconds for media). AMR voice files become WAV when `ffmpeg` is available. Sync cursors persist in `<data_dir>/wecom_history_state.json`.
 - `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs the adapter with `Core`, `Router`, the T3 Code stack, and optional `autotitle`, using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN`. Agents on one bridge can read all its chats, so `allowed_user_ids` does not isolate users. Separate bots isolate them only when each also runs under its own Unix account or host, because any process of the account can use the bridge socket and data directory.
 
+### Meetings (`agentkit chat meeting`)
+
+- `MeetingAdapter` connects an external Attendee server to Zoom (with optional `zoom_oauth_connection_user_id` for OBF tokens) and Google Meet (guest join), segmenting per-participant 16 kHz audio into WAV attachments via `MultiSpeakerSegmenter` and posting replies only in meeting chat.
+- `agentkit chat meeting --config <path>` (or `AGENTKIT_CHAT_MEETING_CONFIG`, see `examples/meeting.json`) requires `agentkit[t3code]`, `AGENTKIT_CHAT_ATTENDEE_API_KEY`, reachable `webhook_url` and `websocket_url` endpoints, and optional `AGENTKIT_CHAT_MEETING_SECRET` and `AGENTKIT_CHAT_T3_TOKEN`. Set `"use_t3_turn_endpoint": true` only against a T3 Code fork that exposes `/api/fork/voice/turn-endpoint`.
+- Invite a bot into a call with `agentkit chat meeting join <url>` (using `--socket` or `AGENTKIT_CHAT_MEETING_SOCKET`), which binds `T3CODE_THREAD_ID` by default or starts a new thread with `--new-thread`.
+
 ### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)
 
 - `AutoTitleWatcher(core, ..., generate=..., milestones=(1, 5), quiet_seconds=25.0)` polls thread logs via `Core` and titles open bot-owned threads (`Thread.title_auto is not None`) using `core.set_title`. Generators return `SetTitle(title)`, `KeepTitle()`, or `NoResult()`. `CommandTitleGenerator` runs a local CLI over stdin without a shell and terminates its process group on timeout or shutdown.

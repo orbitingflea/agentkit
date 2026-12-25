@@ -201,9 +201,3 @@ class AttendeeClient:
             f"/api/v1/bots/{urllib.parse.quote(bot_id, safe='')}/send_chat_message",
             {"message": message, "to": "everyone"},
         )
-
-    def get_bot(self, bot_id: str) -> dict[str, Any]:
-        """Fetch current state for `bot_id`."""
-        return self._request(
-            "GET", f"/api/v1/bots/{urllib.parse.quote(bot_id, safe='')}"
-        )

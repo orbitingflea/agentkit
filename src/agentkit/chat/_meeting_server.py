@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import http.server
 import json
@@ -10,7 +11,6 @@ import logging
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 
@@ -122,8 +122,7 @@ class MeetingReceiverServer:
 
             self._control = UnixRpcServer(
                 control_socket_path,
-                self._handle_control,
-                enter_request=self._authorize_control,
+                self._on_control,
                 prepare_path=True,
                 unlink_socket=True,
                 thread_name="agentkit-meeting-control",
@@ -163,21 +162,15 @@ class MeetingReceiverServer:
             self._http.server_close()
         if self._http_thread is not None:
             self._http_thread.join(timeout=2.0)
-        if self._ws_loop is not None and self._ws_stop is not None:
-            self._ws_loop.call_soon_threadsafe(self._ws_stop.set)
+        ws_loop = self._ws_loop
+        ws_stop = self._ws_stop
+        if ws_loop is not None and ws_stop is not None and not ws_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                ws_loop.call_soon_threadsafe(ws_stop.set)
         if self._ws_thread is not None:
             self._ws_thread.join(timeout=2.0)
         if self._tick_thread is not None:
             self._tick_thread.join(timeout=2.0)
-
-    @contextmanager
-    def _authorize_control(self, token: str, _cmd: str, _args: dict[str, Any]) -> Any:
-        yield token
-
-    def _handle_control(
-        self, session_id: str, cmd: str, args: dict[str, Any]
-    ) -> dict[str, Any]:
-        return self._on_control(session_id, cmd, args)
 
     def _tick_loop(self) -> None:
         while not self._stop.wait(self._tick_interval):
@@ -279,14 +272,18 @@ class MeetingReceiverServer:
                                 "Meeting audio frame handler failed", exc_info=True
                             )
 
-            async with ws_server.serve(
-                _handler, host, port, max_size=_MAX_WS_BYTES
-            ) as server:
-                sockets = server.sockets or ()
-                if sockets:
-                    self._ws_port = int(sockets[0].getsockname()[1])
-                self._ws_ready.set()
-                await stop_event.wait()
+            try:
+                async with ws_server.serve(
+                    _handler, host, port, max_size=_MAX_WS_BYTES
+                ) as server:
+                    sockets = server.sockets or ()
+                    if sockets:
+                        self._ws_port = int(sockets[0].getsockname()[1])
+                    self._ws_ready.set()
+                    await stop_event.wait()
+            finally:
+                self._ws_loop = None
+                self._ws_stop = None
 
         try:
             asyncio.run(_serve())

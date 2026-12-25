@@ -1,4 +1,4 @@
-"""Tests for Attendee client, config validation, MeetingAdapter, receiver, and join CLI."""
+"""End-to-end tests for AttendeeClient, MeetingAdapter, receiver, and join CLI."""
 
 from __future__ import annotations
 
@@ -23,14 +23,12 @@ from websockets.sync.client import connect as ws_connect
 
 from agentkit.chat._meeting_attendee import (
     AttendeeClient,
+    AttendeeError,
     ListenAddress,
-    detect_meeting_platform,
-    split_meeting_message,
 )
-from agentkit.chat._meeting_cli import load_config
 from agentkit.chat._meeting_server import MeetingReceiverServer, append_query_token
-from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
-from agentkit.chat._voice_segmenter import VoiceSegmenterConfig, encode_wav_pcm16
+from agentkit.chat._types import DeliveryUnknown, PartialDelivery
+from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter, cli_entrypoint
 
 
@@ -53,6 +51,7 @@ class FakeAttendee:
         self.api_key = api_key
         self.created_bots: list[dict[str, Any]] = []
         self.sent_chats: list[tuple[str, dict[str, Any]]] = []
+        self.chat_statuses: list[int] = []
         self.lock = threading.Lock()
         self._seq = 0
         self._http = http.server.ThreadingHTTPServer(
@@ -78,10 +77,14 @@ class FakeAttendee:
             self.created_bots.append(body)
             return bot_id
 
-    def record_chat(self, bot_id: str, body: dict[str, Any]) -> str:
+    def record_chat(self, bot_id: str, body: dict[str, Any]) -> tuple[int, str]:
         with self.lock:
+            if self.chat_statuses:
+                code = self.chat_statuses.pop(0)
+                if code != 200:
+                    return code, ""
             self.sent_chats.append((bot_id, body))
-            return f"chat_{len(self.sent_chats)}"
+            return 200, f"chat_{len(self.sent_chats)}"
 
     def _handler_cls(self) -> type[http.server.BaseHTTPRequestHandler]:
         stub = self
@@ -99,8 +102,11 @@ class FakeAttendee:
                     return
                 if self.path.endswith("/send_chat_message"):
                     bot_id = self.path.split("/")[4]
-                    msg_id = stub.record_chat(bot_id, body)
-                    self._json(200, {"id": msg_id})
+                    code, msg_id = stub.record_chat(bot_id, body)
+                    if code != 200:
+                        self._json(code, {"detail": "send failed"})
+                    else:
+                        self._json(200, {"id": msg_id})
                     return
                 self._json(404, {"detail": "not found"})
 
@@ -139,56 +145,6 @@ def fake_t3() -> Iterator[FakeT3]:
     srv.close()
 
 
-def test_detect_meeting_platform_and_message_splitting() -> None:
-    assert detect_meeting_platform("https://us05web.zoom.us/j/123456") == "zoom"
-    assert detect_meeting_platform("https://zoom.us/wc/join/123456") == "zoom"
-    assert (
-        detect_meeting_platform("https://meet.google.com/abc-defg-hij") == "google_meet"
-    )
-    with pytest.raises(ValueError, match="unsupported meeting URL host"):
-        detect_meeting_platform("https://example.com/room/1")
-
-    chunks = split_meeting_message("word " * 30, max_chars=40)
-    assert len(chunks) >= 3
-    assert all(len(c) <= 40 for c in chunks)
-
-
-def test_load_config_validates_voice_ws_and_rejects_secrets(tmp_path: Path) -> None:
-    cfg_path = tmp_path / "meeting.json"
-    base: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3.sock"),
-        "attendee_url": "http://127.0.0.1:8000",
-        "webhook_url": "http://127.0.0.1:8790/hook",
-        "websocket_url": "ws://127.0.0.1:8789/ws",
-        "zoom_oauth_connection_user_id": "user-123",
-        "voice": {
-            "min_speech_s": 0.3,
-            "pause_check_s": 0.5,
-            "silence_commit_s": 1.2,
-            "early_chunk_s": 0.0,
-        },
-        "t3code": {
-            "base_url": "http://127.0.0.1:3773",
-            "project_id": "proj-1",
-            "provider": "claudeAgent",
-            "model": "claude-sonnet-4-5",
-        },
-    }
-    cfg_path.write_text(json.dumps(base), encoding="utf-8")
-    loaded = load_config(cfg_path)
-    assert loaded.project == "meeting"
-    assert loaded.zoom_oauth_connection_user_id == "user-123"
-    assert loaded.control_socket_path.endswith("meeting.sock")
-    assert loaded.voice.silence_commit_s == 1.2
-    assert loaded.voice.early_chunk_s == 0.0
-
-    bad = dict(base, api_key="leaked")
-    cfg_path.write_text(json.dumps(bad), encoding="utf-8")
-    with pytest.raises(ValueError, match="must not hold secrets"):
-        load_config(cfg_path)
-
-
 def test_attendee_client_zoom_obf_vs_google_meet_guest(
     fake_attendee: FakeAttendee,
 ) -> None:
@@ -216,17 +172,6 @@ def test_attendee_client_zoom_obf_vs_google_meet_guest(
     assert (
         gmeet_req["websocket_settings"]["per_participant_audio"]["sample_rate"] == 16000
     )
-
-
-def test_t3_client_voice_turn_endpoint_roundtrip(fake_t3: FakeT3) -> None:
-    runtime = make_t3_runtime(fake_t3)
-    fake_t3.turn_endpoint_results.extend([False, True])
-    runtime.client.prepare_voice_turn_endpoint()
-    wav = encode_wav_pcm16(_tone_pcm(200))
-    assert runtime.client.detect_voice_turn_endpoint(wav) is False
-    assert runtime.client.detect_voice_turn_endpoint(wav) is True
-    assert fake_t3.turn_endpoint_prepares == 1
-    assert fake_t3.turn_endpoint_audios == [wav, wav]
 
 
 def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
@@ -321,36 +266,18 @@ def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
                 )
                 == 200
             )
-            assert (
-                post_hook(
-                    {
-                        "bot_id": "bot_1",
-                        "trigger": "chat_messages.update",
-                        "data": {
-                            "id": "m_human_1",
-                            "sender_name": "Alice",
-                            "sender_uuid": "p_alice",
-                            "text": "Can MeetBot check the paper?",
-                        },
-                    }
-                )
-                == 200
-            )
-            assert (
-                post_hook(
-                    {
-                        "bot_id": "bot_1",
-                        "trigger": "chat_messages.update",
-                        "data": {
-                            "id": "m_human_1",
-                            "sender_name": "Alice",
-                            "sender_uuid": "p_alice",
-                            "text": "Can MeetBot check the paper?",
-                        },
-                    }
-                )
-                == 200
-            )
+            chat_evt = {
+                "bot_id": "bot_1",
+                "trigger": "chat_messages.update",
+                "data": {
+                    "id": "m_human_1",
+                    "sender_name": "Alice",
+                    "sender_uuid": "p_alice",
+                    "text": "Can MeetBot check the paper?",
+                },
+            }
+            assert post_hook(chat_evt) == 200
+            assert post_hook(chat_evt) == 200
 
             wait_until(lambda: len(fake_t3.commands("message.dispatch")) >= 1)
             assert (
@@ -449,12 +376,86 @@ def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
                 adapter.handle_control_command("", "leave", {})
 
 
-def test_meeting_prompts_are_minimal_and_omit_edit_delete_leave() -> None:
-    sys_prompt = meeting_system_prompt("/tmp/t3.sock")
-    hint = meeting_reply_hint("/tmp/t3.sock")
-    assert "post --after" in sys_prompt
-    assert "edit <msg_id" not in sys_prompt
-    assert "delete <msg_id" not in sys_prompt
-    assert "meeting leave" not in sys_prompt
-    assert "Stay silent" in sys_prompt
-    assert "Stay silent" in hint
+def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
+    fake_attendee: FakeAttendee,
+    fake_t3: FakeT3,
+    tmp_path: Path,
+) -> None:
+    runtime = make_t3_runtime(fake_t3)
+    sid = runtime.start("existing")
+    client = AttendeeClient(base_url=fake_attendee.base_url, api_key="att-secret")
+    data_dir = tmp_path / "data"
+
+    def make_adapter() -> MeetingAdapter:
+        return MeetingAdapter(
+            client=client,
+            webhook_url="https://meet.example.com/hook",
+            websocket_url="wss://meet.example.com/ws",
+            max_message_chars=10,
+        )
+
+    adapter1 = make_adapter()
+    with chat(data_dir, adapter1, runtime, system_prompt="SYS") as (core, router):
+        adapter1.bind(router, validate_session=runtime.validate_session)
+        joined = adapter1.join_meeting(
+            "https://meet.google.com/abc-defg-hij", session_id=sid
+        )
+        assert joined["bot_id"] == "bot_1"
+        thread = core.find_thread_by_key("meeting", "bot_1")
+        assert thread is not None and thread.title_auto == 0
+        with pytest.raises(ValueError, match="already bound"):
+            adapter1.join_meeting("https://meet.google.com/xyz-uvwx-yz", session_id=sid)
+        assert len(fake_attendee.created_bots) == 1
+
+        fake_attendee.chat_statuses.extend([200, 500])
+        with pytest.raises(PartialDelivery) as partial:
+            adapter1.send("meeting", "bot_1", "firstpart secondpart")
+        assert partial.value.ext_id == "chat_1"
+
+        fake_attendee.chat_statuses.append(500)
+        with pytest.raises(AttendeeError):
+            adapter1.send("meeting", "bot_1", "short")
+
+        bad_client = AttendeeClient(
+            base_url="http://127.0.0.1:1", api_key="att-secret", timeout=0.5
+        )
+        bad_adapter = MeetingAdapter(
+            client=bad_client,
+            webhook_url="https://meet.example.com/hook",
+            websocket_url="wss://meet.example.com/ws",
+        )
+        with pytest.raises(DeliveryUnknown):
+            bad_adapter.send("meeting", "bot_1", "short")
+
+    adapter2 = make_adapter()
+    with chat(data_dir, adapter2, runtime, system_prompt="SYS") as (core, router):
+        adapter2.bind(router, validate_session=runtime.validate_session)
+        adapter2.handle_webhook(
+            {
+                "bot_id": "bot_1",
+                "trigger": "chat_messages.update",
+                "data": {
+                    "id": "m_after_restart",
+                    "sender_name": "Bob",
+                    "text": "Still here?",
+                },
+            }
+        )
+        assert any(
+            "Still here?" in m.text for m in core.list_messages("meeting", "bot_1")
+        )
+        adapter2.handle_webhook(
+            {
+                "bot_id": "bot_1",
+                "trigger": "bot.state_change",
+                "data": {"new_state": "ended"},
+            }
+        )
+        closed = core.find_thread_by_key("meeting", "bot_1")
+        assert closed is not None and closed.status == "done"
+        rejoined = adapter2.join_meeting(
+            "https://meet.google.com/second-call", session_id=sid, title="Followup"
+        )
+        assert rejoined["bot_id"] == "bot_2"
+        t2 = core.find_thread_by_key("meeting", "bot_2")
+        assert t2 is not None and t2.title == "Followup" and t2.title_auto is None

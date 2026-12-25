@@ -214,7 +214,7 @@ def load_config(path: str | Path) -> MeetingConfig:
                 "config.zoom_oauth_connection_user_id must be a non-empty string or null"
             )
         zoom_user = zoom_user.strip()
-    use_endpoint = data.get("use_t3_turn_endpoint", True)
+    use_endpoint = data.get("use_t3_turn_endpoint", False)
     if not isinstance(use_endpoint, bool):
         raise TypeError("config.use_t3_turn_endpoint must be a boolean")
     max_chars = positive_int(
