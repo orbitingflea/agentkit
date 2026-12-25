@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use Some, false, true, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.bookmark.crate.given use settle-given
-from Rattle.bookmark.specs use Accounted, Blocked, Received, Session
+from Rattle.bookmark.specs use Accounted, Blocked, Later, Received, Session
 from native.List use get_elem?
 
 abbrev pub settle {𝓁} : settle-given {𝓁, _}
@@ -12,6 +12,10 @@ settle = record {
     × ((now.next ≡ now.start) ⊎ (now.next ≤ now.seen))
     × (now.is_full ≡ false → now.has_pending ≡ false → now.seen ≤ now.next)
     × ((i p : ℕ) → i < now.row → get_elem? now.delivered.now i ≡ Some p → p < now.next)
+    × (now.is_full ≡ true → 0 < now.limit → now.start < now.next)
+    × (now.next ≡ now.start → now.work ≡ 0)
+    × (Later now.start now.entries.now
+        → (now.start < now.next) ⊎ ((now.is_full ≡ true) ⊎ ((now.has_pending ≡ true) ⊎ Later now.start now.entry-iterator)))
     × ((session : Session) → Received session now.first now.entries.now now.is_end
         → Received session now.seen now.entry-iterator now.is_end
           × Accounted session now.start now.next now.delivered.now now.omitted

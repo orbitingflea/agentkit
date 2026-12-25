@@ -133,7 +133,8 @@ def test_t3_idle_and_pending_reads_skip_full_history_and_bound_quiet_check(
     unread_batch = target.read(cursor=T3SessionCursor(position=501))
     assert unread_batch.has_unread is True
     assert [ev.seq for ev in unread_batch.events] == [1, 501, 503]
-    assert any("--all" in c for c in seen_cmds)
+    reads = [c[c.index("--after-position") + 1 : c.index("--json")] for c in seen_cmds]
+    assert reads == [["501"], ["-1", "--limit", "502"]]
 
 
 def test_t3_source_excerpt_bounds_page_limit(

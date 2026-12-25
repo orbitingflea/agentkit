@@ -49,19 +49,13 @@ def _follow(
     return decode_events(answer), answer
 
 
-def _read_t3_batch(
+def _make_batch(
     target: T3SessionTarget,
+    events: Sequence[SessionEvent],
+    answer: Mapping[str, Any],
     *,
-    context_after: int | None,
     cur_pos: int,
 ) -> SessionStreamBatch:
-    events, answer = _follow(
-        target.thread_id,
-        base_dir=target.base_dir,
-        run_id=target.run_id,
-        after_position=cur_pos,
-        context_after=context_after,
-    )
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
     for ev in filter_session_events(events, "trace"):
@@ -165,31 +159,39 @@ class T3SessionTarget:
         except (ConfigError, SessionViewError):
             return False
 
-    def unread_work(
-        self,
-        cursor: SessionCursor,
-    ) -> int | None:
-        if not isinstance(cursor, T3SessionCursor):
-            raise ConfigError("t3 session target requires a t3 cursor")
-        if cursor.position < 0:
-            return None
-        return _read_t3_batch(
-            self, context_after=None, cur_pos=cursor.position
-        ).unread_work_tokens
-
     def read(
         self,
         *,
         cursor: SessionCursor | None = None,
-    ) -> SessionStreamBatch:
+        min_work: int = 0,
+    ) -> SessionStreamBatch | None:
+        """Return None when the thread has some new work below `min_work`."""
         if cursor is not None and not isinstance(cursor, T3SessionCursor):
             raise ConfigError("t3 session target requires a t3 cursor")
         cur_pos = cursor.position if cursor is not None else -1
-        if cur_pos >= 0:
-            tail_batch = _read_t3_batch(self, context_after=None, cur_pos=cur_pos)
-            if not tail_batch.has_unread:
-                return tail_batch
-        return _read_t3_batch(self, context_after=0, cur_pos=cur_pos)
+
+        def follow(
+            after: int, limit: int | None = None
+        ) -> tuple[tuple[SessionEvent, ...], Mapping[str, Any]]:
+            return _follow(
+                self.thread_id,
+                base_dir=self.base_dir,
+                run_id=self.run_id,
+                after_position=after,
+                limit=limit,
+            )
+
+        events, answer = follow(cur_pos)
+        batch = _make_batch(self, events, answer, cur_pos=cur_pos)
+        if 0 < batch.unread_work_tokens < min_work:
+            return None
+        if cur_pos < 0 or not batch.has_unread:
+            return batch
+        history, _ = follow(-1, cur_pos + 1)
+        before = [
+            ev for ev in history if ev.line is not None and ev.line <= cur_pos + 1
+        ]
+        return _make_batch(self, [*before, *events], answer, cur_pos=cur_pos)
 
     def read_tail(
         self,
@@ -223,6 +225,7 @@ class T3SessionTarget:
             events=events,
             end_cursor=T3SessionCursor(position=end),
             continued=start >= 0,
+            start_seq=start + 1,
             end_seq=end + 1,
             has_pending=answer["has_pending"],
             has_more=answer["has_more"],

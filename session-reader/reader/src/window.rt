@@ -78,7 +78,7 @@ impl Window {
         true
     }
 
-    /// Gives the new bookmark and the events for the caller; `is_end` tells that the session has nothing after the last entry.
+    /// Gives the new bookmark and the events for the caller; `is_end` tells that the session has nothing after the last entry and did not change.
     pub fn close(self, is_end: bool) -> Result<(Reading, Vec<Event>), Fault> {
         let delivered: Vec<u64> = self.rows.iter().map(|row| row.position).collect();
         let reading =

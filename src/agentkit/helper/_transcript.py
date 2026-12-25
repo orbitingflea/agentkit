@@ -112,9 +112,9 @@ def read_snapshot(
         if not tail.work_tokens or (
             not tail.continued and min_work is not None and tail.work_tokens < min_work
         ):
-            if tail.has_pending:
+            if tail.has_pending and not more:
                 raise ValueError("transcript ends in an unfinished record")
             return Work.WAIT if more else Work.EMPTY
         more = more or tail.has_pending or not quiet
-    read_from = mark.get("committed_line", 0) if tail.continued else 0
+    read_from = tail.start_seq
     return StreamSnapshot(tail, read_from, min(seen, read_from), more, size)

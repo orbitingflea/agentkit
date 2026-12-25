@@ -1,5 +1,5 @@
 from Prim.Native.Nat use suc
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.bookmark.types use Entry, Reading
 from native.List use get_elem?
 
@@ -40,10 +40,32 @@ Blocked session next =
   (p : ℕ) × (is_silent : Bool) × (next ≤ p) × (session p ≡ Some (false, is_silent))
     × ((q : ℕ) → next ≤ q → q < p → session q ≡ None)
 
-abbrev pub Sound : Session → ℕ → List ℕ → Reading → Type 0
-Sound session start delivered reading =
+-- The first entry after the bookmark is finished.
+abbrev pub Waiting : Session → ℕ → Type 0
+Waiting session start =
+  (p : ℕ) × (is_silent : Bool) × (start ≤ p) × (session p ≡ Some (true, is_silent))
+    × ((q : ℕ) → start ≤ q → q < p → session q ≡ None)
+
+-- The source gave an entry after the bookmark.
+abbrev pub Later : ℕ → List Entry → Type 0
+Later start entries = (i : ℕ) × (entry : Entry) × (get_elem? entries i ≡ Some entry) × (start ≤ entry.position)
+
+-- The session can change while the source reads it, but not when the source says that it gave the last entry.
+abbrev pub Stays : Session → Session → Bool → Type 0
+Stays session now is_end = is_end ≡ true → (p : ℕ) → now p ≡ session p
+
+-- The first four lines tell what the caller may forget; the third says that what it heard before and what it hears now
+-- are as good as one reading of all. The next two tell what is left, also when the session grew during the reading. The
+-- last one says that a reading with any work limit moves behind a finished entry.
+abbrev pub Sound : Session → ℕ → ℕ → List Entry → Bool → List ℕ → Reading → Type 0
+Sound session start limit entries is_end delivered reading =
   (start ≤ reading.next)
     × Accounted session start reading.next delivered reading.omitted
+    × ((first : ℕ) (heard missed : List ℕ) → Accounted session first start heard missed
+      → Accounted session first reading.next (heard ++ delivered) (missed ++ reading.omitted))
     × ((p : ℕ) → In p delivered → p < reading.next)
     × (reading.has_pending ≡ true → Blocked session reading.next)
-    × (reading.has_pending ≡ false → reading.has_more ≡ false → (p : ℕ) → reading.next ≤ p → session p ≡ None)
+    × ((now : Session) → Stays session now is_end → reading.has_more ≡ false
+      → (reading.has_pending ≡ true → Blocked now reading.next)
+        × (reading.has_pending ≡ false → (p : ℕ) → reading.next ≤ p → now p ≡ None))
+    × (0 < limit → (is_end ≡ true) ⊎ Later start entries → Waiting session start → start < reading.next)

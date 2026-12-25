@@ -365,11 +365,7 @@ def capture_batch(
     threshold: int = 0,
 ) -> TranscriptBatch | None:
     """Capture a stream snapshot when unread work meets `threshold`."""
-    if threshold > 1 and bm.cursor != bm.target.initial_cursor():
-        unread = bm.target.unread_work(bm.cursor)
-        if unread is not None and 0 < unread < threshold:
-            return None
-    stream = bm.target.read(cursor=bm.cursor)
+    stream = bm.target.read(cursor=bm.cursor, min_work=threshold)
     if stream is None:
         return None
     current = load_bookmark(bm_file)

@@ -23,7 +23,7 @@ pub struct Reading {
     pub has_more: bool,
 }
 
-/// Judges what was read from `first` on. `bookmark` is the old one if it still fits the session, and `delivered` has the positions of the entries for the caller. It returns `None` when something is missing between two entries, or when `delivered` does not fit them.
+/// Judges what was read from `first` on. `bookmark` is the old one if it still fits the session, `is_end` tells that the session has nothing after the last entry and did not change, and `delivered` has the positions of the entries for the caller. It returns `None` when something is missing between two entries, or when `delivered` does not fit them.
 pub fn settle(
     first: u64,
     bookmark: Option<u64>,
@@ -35,7 +35,7 @@ pub fn settle(
     ensures {
         (reading : types.Reading) → result ≡ Some reading → (session : specs.Session)
             → specs.Received session first entries.now is_end
-            → specs.Sound session (specs.begin first bookmark) delivered.now reading
+            → specs.Sound session (specs.begin first bookmark) limit entries.now is_end delivered.now reading
     }
 {
     let start = bookmark.unwrap_or(first);
@@ -75,6 +75,6 @@ pub fn settle(
     if row != delivered.len() {
         return None;
     }
-    let has_more = is_full || (!has_pending && !is_end);
+    let has_more = is_full || !is_end;
     Some(Reading { next, work, omitted, has_pending, has_more })
 }

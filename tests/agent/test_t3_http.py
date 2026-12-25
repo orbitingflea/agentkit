@@ -297,8 +297,13 @@ def test_long_t3_reads_use_bounded_http_pages(
         )
         assert excerpt.found
         assert pages() == [(-1, 100)]
-        assert target.unread_work(T3SessionCursor(position=200))
+        cursor = T3SessionCursor(position=200)
+        assert target.read(cursor=cursor, min_work=10**6) is None
         assert pages() == [(200, 100), (400, 100)]
+        resumed = target.read(cursor=cursor)
+        assert (resumed.events, resumed.end_cursor) == (full.events, full.end_cursor)
+        assert resumed.through_seq == 201
+        assert pages() == [(200, 100), (400, 100), (-1, 100), (198, 2)]
         tail = target.read_tail(max_items=120)
         assert [e.text for e in tail.events] == [str(i) for i in range(85, 205)]
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
@@ -306,8 +311,8 @@ def test_long_t3_reads_use_bounded_http_pages(
         assert partial.has_more and partial.end_seq == 1
         assert pages() == [(-1, 100)]
         start, end = T3SessionCursor(position=0), T3SessionCursor(position=200)
-        whole, rest = target.unread_work(start), target.unread_work(end)
-        assert whole and rest
+        whole = target.read(cursor=start).unread_work_tokens
+        rest = target.read(cursor=end).unread_work_tokens
         seen.clear()
         partial = target.read_tail(cursor=start, work_limit=whole - rest)
         assert partial.has_more and partial.end_cursor == end
@@ -339,12 +344,9 @@ def test_long_t3_reads_use_bounded_http_pages(
         assert pending.has_pending and pending.end_seq == 199
         assert pages() == [(-1, 100), (198, 100)]
         cursor = T3SessionCursor(position=198)
-        assert target.unread_work(cursor) == 0
         assert target.read(cursor=cursor).has_pending
-        assert pages() == [(198, 100), (198, 100)]
+        assert pages() == [(198, 100)]
         items[100]["finalized"] = True
-        assert target.unread_work(cursor)
-        assert pages() == [(198, 100), (398, 100)]
         items[101]["position"] = items[100]["position"]
         with pytest.raises(SessionViewError, match="non-advancing"):
             read_session_view(thread_id="long", base_dir=tmp_path)
