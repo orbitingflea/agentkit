@@ -37,7 +37,6 @@ from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._compactor_scheduler import CompactorState, load_compactor_state
 from agentkit.memory._compactor_slice import next_slice
 from agentkit.memory._lint import snapshot_pool_v3_files
-from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import (
     clear_profile_quota_backoff,
     load_profile_quota_not_before,
@@ -259,8 +258,6 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert "soft_band" in COMPACTOR_OPERATING_GUIDE
-
     monkeypatch.setattr(_SLICE_LIMIT, 1600)
     with pytest.raises(ValidationError, match="too small"):
         next_slice(

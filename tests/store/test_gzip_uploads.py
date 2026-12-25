@@ -12,7 +12,7 @@ import pytest
 
 from agentkit.store import StoreClient, StoreServer
 
-_TRANSCRIPT = b'{"role": "user", "text": "hello"}\n' * 1000
+_TRANSCRIPT = b'{"role": "user", "text": "hello"}\n' * 200
 
 
 @pytest.mark.parametrize("accepts_gzip", [True, False])
@@ -127,13 +127,26 @@ def test_server_stores_the_uncompressed_content(
 @pytest.mark.parametrize(
     ("body", "encoding", "expected"),
     [
-        (gzip.compress(b"x" * 1025), "gzip", 413),
-        (gzip.compress(b"x" * 1000) + gzip.compress(b"x" * 1000), "gzip", 413),
-        (gzip.compress(b"hello")[:-4], "gzip", 400),
+        (gzip.compress(b"x" * 1025, mtime=0), "gzip", 413),
+        (
+            gzip.compress(b"x" * 1000, mtime=0) + gzip.compress(b"x" * 1000, mtime=0),
+            "gzip",
+            413,
+        ),
+        (gzip.compress(b"hello", mtime=0)[:-4], "gzip", 400),
         (b"", "gzip", 400),
         (b"not gzip", "gzip", 400),
-        (gzip.compress(b"hello")[:10] + b"\xff" * 20, "gzip", 400),
+        (gzip.compress(b"hello", mtime=0)[:10] + b"\xff" * 20, "gzip", 400),
         (b"hello", "br", 415),
+    ],
+    ids=[
+        "oversized-single-member",
+        "oversized-concatenated-members",
+        "truncated-gzip",
+        "empty-gzip",
+        "not-gzip",
+        "corrupt-deflate",
+        "unsupported-br",
     ],
 )
 def test_server_rejects_bad_or_oversized_content(

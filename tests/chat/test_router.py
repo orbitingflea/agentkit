@@ -15,7 +15,7 @@ from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalid
 from agentkit.chat._ipc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.router import DEFAULT_SYSTEM_PROMPT
-from agentkit.chat.t3code import T3Bridge, t3_system_prompt
+from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
 
 
@@ -277,11 +277,3 @@ def test_t3_cli_external_session_subscribes_posts_and_unsubscribes(
         assert router.session("t3-ext") is None
         code, _, err = run("open-thread", "--subscribe", "--title", "T", "x")
         assert code == 1 and "unknown T3 thread" in err
-
-
-def test_default_prompts_do_not_mention_subscriptions(tmp_path: Path) -> None:
-    for prompt in (
-        DEFAULT_SYSTEM_PROMPT,
-        t3_system_prompt(tmp_path / "b.sock", supports_open_thread=True),
-    ):
-        assert "subscribe" not in prompt

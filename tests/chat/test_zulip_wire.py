@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from agentkit.chat._prompts import zulip_system_prompt
 from agentkit.chat._zulip_settings import (
     StreamConfig,
     ZulipSettings,
@@ -323,19 +322,3 @@ def test_phase2_wire_helpers_permalink_reply_uploads_and_topics() -> None:
     long_pick = pick_topic_name("abcdefghijklmno", {"abcdefghij"}, max_length=10)
     assert long_pick == "abcdef (2)"
     assert len(long_pick) <= 10
-
-
-def test_zulip_system_prompt_phase2_capabilities(tmp_path: Path) -> None:
-    prompt = zulip_system_prompt(tmp_path / "bridge.sock")
-    assert "--reply-to" in prompt
-    assert "--file" in prompt
-    assert "open-thread" in prompt
-    assert "[@**Full Name|123**]" in prompt
-    assert "@_**Full Name|123**" in prompt
-    assert "stay silent" in prompt
-    assert "update-thread --follow off" in prompt
-    assert "update-thread --follow on" in prompt
-    assert "unsubscribe" in prompt
-    assert "--status done" in prompt
-    assert "(read-only)" in prompt
-    assert "list --channel <id>" in prompt

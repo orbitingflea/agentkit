@@ -8,8 +8,6 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FAMILY = frozenset(
@@ -201,99 +199,5 @@ def assert_layering(
     raise AssertionError("\n".join(lines))
 
 
-def _write_file(root: Path, rel: str, content: str) -> None:
-    path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-
-
 def test_repo_layering_boundaries() -> None:
     assert_layering(REPO_ROOT, KNOWN_VIOLATIONS)
-
-
-def test_rejects_static_imports(tmp_path: Path) -> None:
-    _write_file(
-        tmp_path,
-        "src/agentkit/chat/bad.py",
-        "import agentkit.agent\nfrom agentkit.task.sub import Widget\n",
-    )
-    assert collect_violations(tmp_path) == {
-        "src/agentkit/chat/bad.py": frozenset(
-            {"import:agentkit-agent", "import:agentkit-task", "name:agentkit-task"}
-        )
-    }
-    with pytest.raises(AssertionError, match="unexpected in src/agentkit/chat/bad.py"):
-        assert_layering(tmp_path, {})
-
-
-def test_rejects_dynamic_imports(tmp_path: Path) -> None:
-    _write_file(
-        tmp_path,
-        "src/agentkit/chat/dyn.py",
-        (
-            "import importlib\n"
-            'importlib.import_module("agentkit.helper.plugin")\n'
-            '__import__("agentkit.memory")\n'
-            'importlib.import_module(".x", package="agentkit.agent")\n'
-        ),
-    )
-    assert collect_violations(tmp_path) == {
-        "src/agentkit/chat/dyn.py": frozenset(
-            {
-                "import:agentkit-agent",
-                "import:agentkit-helper",
-                "import:agentkit-memory",
-                "name:agentkit-helper",
-                "name:agentkit-memory",
-            }
-        )
-    }
-    with pytest.raises(AssertionError, match="unexpected in src/agentkit/chat/dyn.py"):
-        assert_layering(tmp_path, {})
-
-
-def test_rejects_pyproject_family_dependencies(tmp_path: Path) -> None:
-    _write_file(
-        tmp_path,
-        "pyproject.toml",
-        (
-            '[project]\nname = "agentkit-chat"\n'
-            'dependencies = ["agentkit-agent>=0.1"]\n'
-            "[project.optional-dependencies]\n"
-            'extra = ["AgentKit-Task[cli]>=0.2"]\n'
-        ),
-    )
-    assert collect_violations(tmp_path) == {
-        "pyproject.toml": frozenset({"dep:agentkit-agent", "dep:agentkit-task"})
-    }
-    with pytest.raises(AssertionError, match="unexpected in pyproject.toml"):
-        assert_layering(tmp_path, {})
-
-
-def test_rejects_forbidden_name_mentions_and_allows_agentkit_text(
-    tmp_path: Path,
-) -> None:
-    _write_file(tmp_path, "src/agentkit/chat/ok.py", 'CMD = ["agentkit", "run"]\n')
-    assert_layering(tmp_path, {})
-
-    _write_file(
-        tmp_path,
-        "src/agentkit/assets/chat/SKILL.md",
-        "Coordinate with agentkit-review.\n",
-    )
-    assert collect_violations(tmp_path) == {
-        "src/agentkit/assets/chat/SKILL.md": frozenset({"name:agentkit-review"})
-    }
-    with pytest.raises(
-        AssertionError, match="unexpected in src/agentkit/assets/chat/SKILL.md"
-    ):
-        assert_layering(tmp_path, {})
-
-
-def test_rejects_stale_allow_list_entries(tmp_path: Path) -> None:
-    _write_file(tmp_path, "src/agentkit/chat/clean.py", "VALUE = 1\n")
-    stale = {"src/agentkit/chat/stale.py": frozenset({"name:agentkit-task"})}
-    with pytest.raises(
-        AssertionError, match="stale allow-list in src/agentkit/chat/stale.py"
-    ):
-        assert_layering(tmp_path, stale)

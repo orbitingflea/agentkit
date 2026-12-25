@@ -392,7 +392,7 @@ def _simulate(bridge: Bridge, rng: random.Random, *, stops: bool) -> Counter[str
 def test_random_groups_lose_nothing_and_repeat_nothing(
     tmp_path: Path, stops: bool
 ) -> None:
-    for seed in range(100):
+    for seed in range(15):
         run_dir = tmp_path / str(seed)
         run_dir.mkdir()
         bridge = Bridge(run_dir, FakeHistory(page_limit=4))

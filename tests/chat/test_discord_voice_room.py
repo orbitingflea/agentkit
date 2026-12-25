@@ -63,7 +63,7 @@ def test_stops_after_the_last_human_leaves_and_keeps_their_words() -> None:
         call.voice.say(call.alice)
         call.channel.members = [call.bot]
         call.now += 4
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.05)
         assert not task.done()
         call.now += 4
 

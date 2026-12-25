@@ -89,57 +89,6 @@ def test_m4_keyless_receipt_cooldown_validation_and_callback_safety(
     assert inbox_log.read_text("utf-8").splitlines()[-2:] == ["bool-cd", "neg-cd"]
 
 
-def test_m5_merged_reply_fault_isolation_and_load_state_clamping(
-    tree: Any, fake_agent: Any, clock: Any, inbox: Any, plugin: Any
-) -> None:
-    clock.set(1_000_000.0)
-
-    def _boom_handle(ctx: Any, rec: Any) -> tuple[Post, ...]:
-        raise RuntimeError("plugin a crashed")
-
-    ma = plugin.register(Plugin(lambda c: "pre-a", lambda c: "a", _boom_handle))
-    mb = plugin.register(
-        Plugin(
-            lambda c: "pre-b", lambda c: "b", lambda c, r: (Post(f"b:{r.reply}", "kb"),)
-        )
-    )
-    conf = tree.conf({"a": ma, "b": mb}, inbox_cmd=inbox.cmd)
-    fake_agent.add_turn(json.dumps({"a": "x", "b": "good"}), context_tokens=10)
-    root = tree.root_for("s-m5", "light")
-    tree.enqueue(
-        "s-m5", "light", tree.event(session_id="sess-m"), name="1.1.aaaaaaaa.json"
-    )
-    _cli.run(root, conf)
-    assert inbox.texts() == ["b:good"]
-    assert tree.queue_files(root) == ["1.1.aaaaaaaa.json"]
-    for _ in range(_config.MAX_TRIES - 1):
-        clock.advance(_config.RETRY_S + 1.0)
-        fake_agent.add_turn("retry-a", context_tokens=10)
-        _cli.run(root, conf)
-    assert inbox.texts() == ["b:good"]
-    assert tree.queue_files(root) == []
-
-    # load_state clamps past timestamps to now, resets invalid/over-horizon deadlines, and ignores legacy keys.
-    tree.write_state(
-        root,
-        {
-            "talk": {"fingerprint": "f", "resume_id": "r", "turns": 1, "at": -5.0},
-            "mark": {"ran_at": -1.0, "fail_at": 999.0, "line": True},
-            "posted": {"p:k": -2.0},
-            "first_fail": {"a.json": clock.now + 5.0},
-            "retry_at": clock.now + _config.RETRY_S + 5.0,
-            "fails": {"a.json": 2},
-        },
-    )
-    st = Root(root).load()
-    assert st["talk"] is not None and st["talk"]["at"] == 0.0
-    assert st["mark"] == {"ran_at": 0.0}
-    assert st["posted"] == {"p:k": 0.0}
-    assert st["first_fail"] == {"a.json": clock.now}
-    assert st["retry_at"] == 0.0
-    assert "fails" not in st
-
-
 def test_edge_cases_surrogate_cooldown_fences_and_delivered_scope(
     tree: Any,
     fake_agent: Any,

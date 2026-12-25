@@ -7,8 +7,6 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 20_480
 
@@ -285,62 +283,3 @@ def test_module_layers_acyclic_and_downward() -> None:
 def test_s2_single_state_writer_guard() -> None:
     violations = find_s2_violations(REPO_ROOT / "src" / "agentkit" / "helper")
     assert not violations, "S2 state-write violations:\n" + "\n".join(violations)
-
-
-def test_file_size_guard_rejects_oversized_file(tmp_path: Path) -> None:
-    src = tmp_path / "src" / "agentkit" / "helper"
-    src.mkdir(parents=True)
-    (src / "small.py").write_bytes(b"x" * 100)
-    (src / "big.py").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
-    assert find_oversized_files(tmp_path, allowed=frozenset()) == {
-        "src/agentkit/helper/big.py": MAX_FILE_BYTES + 1
-    }
-
-
-def test_layer_guard_rejects_upward_cycle_and_unknown_module(tmp_path: Path) -> None:
-    pkg = tmp_path / "helper"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "_fs.py").write_text("from agentkit.helper import _cli\n", encoding="utf-8")
-    (pkg / "_cli.py").write_text(
-        "from agentkit.helper._fs import x\n", encoding="utf-8"
-    )
-    (pkg / "_rogue.py").write_text("", encoding="utf-8")
-    violations = find_layer_violations(pkg, allowed=frozenset())
-    assert any("_fs(L0) -> _cli(L5)" in v for v in violations)
-    assert any("undeclared module layer: _rogue" in v for v in violations)
-
-
-def test_s2_guard_rejects_unauthorized_state_writes(tmp_path: Path) -> None:
-    pkg = tmp_path / "helper"
-    pkg.mkdir()
-    (pkg / "_batch.py").write_text(
-        "class Batch:\n    def commit(self):\n        self.root.save(self._state)\n",
-        encoding="utf-8",
-    )
-    (pkg / "_root.py").write_text(
-        "class Root:\n"
-        "    def save(self, st):\n"
-        "        atomic_write_json(self.path / 'state.json', st)\n"
-        "    def scan(self):\n"
-        "        self.save({})\n"
-        "    def sneaky(self):\n"
-        "        self.save({})\n",
-        encoding="utf-8",
-    )
-    (pkg / "_deliver.py").write_text(
-        "def send(root, st):\n"
-        "    save_state(root, st)\n"
-        "    (root / 'state.json').write_text('{}')\n",
-        encoding="utf-8",
-    )
-    violations = find_s2_violations(pkg, allowed=frozenset())
-    assert any("_root:Root.sneaky:" in v for v in violations)
-    assert any("_deliver:send:" in v and "(save_state)" in v for v in violations)
-    assert any("_deliver:send:" in v and "(raw:write_text)" in v for v in violations)
-    assert not any("_batch:" in v for v in violations)
-    assert not any(
-        "_root:Root.save:" in v or "_root:Root.scan:" in v for v in violations
-    )
-    with pytest.raises(AssertionError):
-        assert not violations

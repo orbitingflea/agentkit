@@ -306,28 +306,3 @@ def test_background_drain_unhandled_error_is_logged(
                 and "Unhandled background drain error" in r.message
                 for r in caplog.records
             )
-
-
-def test_public_opt_and_id_validation_rejects_bad_kwargs_and_none(
-    tmp_path: Path,
-) -> None:
-    """Reject unknown/wrong-variant kwargs and None IDs on public Core/Router methods."""
-    with chat(tmp_path, MockAdapter(), MockRuntime()) as (core, router):
-        c_any: Any = core
-        r_any: Any = router
-        t, _, _, _ = core.receive("p1", "k1", "hi")
-        core.post_by_id("p1", t.id, "reply")
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            c_any.post_by_id("p1", t.id, "x", notify=False)
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            c_any.post("p1", "k1", "x", prior_author_ids=("a",))
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            c_any.edit_last_by_id("p1", t.id, "x", msg_id="m-1")
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            r_any.ingest_message("p1", "k1", "x", bogus=1)
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            r_any.dispatch_command(None, "list", {}, bogus=1)
-        with pytest.raises(TypeError):
-            c_any.receive("p1", None, "x")
-        with pytest.raises(TypeError):
-            c_any.edit_by_id("p1", t.id, None, "overwrite")

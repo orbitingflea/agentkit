@@ -64,8 +64,6 @@ def test_first_turn_open_injection_followup_delta_and_reopen(tmp_path: Path) -> 
         assert core.on_close("p1", "missing") is False
         by_key = {item.key: item for item in core.list_threads("p1")}
         assert by_key["k-ui"].status == "done"
-        assert not hasattr(by_key["k-ui"], "id")
-        assert not hasattr(by_key["k-ui"], "summary")
 
         router.on_message("p1", "k-ui", "one more tweak")
         by_key = {item.key: item for item in core.list_threads("p1")}

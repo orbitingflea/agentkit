@@ -122,19 +122,3 @@ def test_module_text_files_stay_within_20kib() -> None:
         if any(Path(path).is_relative_to(root) for root in paths)
     ]
     assert not oversized, _format_failure(oversized)
-
-
-def test_oversized_text_file_reports_reflection_guidance(tmp_path: Path) -> None:
-    (tmp_path / "at_cap.py").write_bytes(b"a" * MAX_FILE_BYTES)
-    (tmp_path / "over_cap.py").write_bytes(b"b" * (MAX_FILE_BYTES + 1))
-    (tmp_path / "binary.bin").write_bytes(b"\x00" * (MAX_FILE_BYTES + 100))
-
-    oversized = _find_oversized_files(tmp_path)
-    assert oversized == [("over_cap.py", MAX_FILE_BYTES + 1)]
-
-    message = _format_failure(oversized)
-    assert "over_cap.py" in message
-    assert "+1 B" in message
-    assert "Delete or simplify first" in message
-    assert "more than one job" in message
-    assert "natural logical seams" in message

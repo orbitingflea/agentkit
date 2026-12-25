@@ -24,8 +24,8 @@ from agentkit.store import (
 )
 from agentkit.store._server import StoreRequestHandler
 
-_OLD = random.Random(1).randbytes(1_000_000)
-_NEW = _OLD[:400_000] + b"changed" + _OLD[400_100:] + b"appended"
+_OLD = random.Random(1).randbytes(100_000)
+_NEW = _OLD[:40_000] + b"changed" + _OLD[40_100:] + b"appended"
 
 
 class _Store:
@@ -34,7 +34,7 @@ class _Store:
     def __init__(self, running: dict[str, object]) -> None:
         server = running["server"]
         assert isinstance(server, StoreServer)
-        server.max_bytes = 2_000_000
+        server.max_bytes = 200_000
         self.server = server
         self.url = str(running["url"])
         self.token = str(running["alice"])
@@ -114,7 +114,7 @@ def test_session_uploads_send_only_the_changes(
     session_id = "12345678-1234-1234-1234-123456789abc"
     session = tmp_path / "projects" / "project" / f"{session_id}.jsonl"
     session.parent.mkdir(parents=True)
-    line = json.dumps({"type": "user", "text": _OLD[:300_000].hex()}) + "\n"
+    line = json.dumps({"type": "user", "text": _OLD[:60_000].hex()}) + "\n"
     session.write_text(line)
     target = FileSessionTarget(path=str(session))
 

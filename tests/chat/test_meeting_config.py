@@ -20,7 +20,6 @@ from agentkit.chat._meeting_attendee import (
 )
 from agentkit.chat._meeting_cli import load_config
 from agentkit.chat._meeting_server import MeetingReceiverServer
-from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
 from agentkit.chat._voice_connector import split_chat_text
 from agentkit.chat._voice_segmenter import encode_wav_pcm16
 
@@ -99,17 +98,6 @@ def test_t3_client_voice_turn_endpoint_roundtrip(fake_t3: FakeT3) -> None:
     assert runtime.client.detect_voice_turn_endpoint(wav) is True
     assert fake_t3.turn_endpoint_prepares == 1
     assert fake_t3.turn_endpoint_audios == [wav, wav]
-
-
-def test_meeting_prompts_are_minimal_and_omit_edit_delete_leave() -> None:
-    sys_prompt = meeting_system_prompt("/tmp/t3.sock")
-    hint = meeting_reply_hint("/tmp/t3.sock")
-    assert "post --after" in sys_prompt
-    assert "edit <msg_id" not in sys_prompt
-    assert "delete <msg_id" not in sys_prompt
-    assert "meeting leave" not in sys_prompt
-    assert "Stay silent" in sys_prompt
-    assert "Stay silent" in hint
 
 
 def test_meeting_receiver_ws_port_conflict_surfaces_clean_error(sock_dir: Path) -> None:

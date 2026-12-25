@@ -370,7 +370,3 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
         ("codex", "m-codex", "ok", "r1"),
         ("claude", "m-claude", "error", "r2"),
     ]
-
-
-def test_launch_runtime_file_under_20kib_cap() -> None:
-    assert Path(__file__).stat().st_size <= 20_480

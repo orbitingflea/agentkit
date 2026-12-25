@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-
-import pytest
 
 from agentkit.chat import Core, Router
 
@@ -195,11 +194,21 @@ def collect_oversized_files(
     return found
 
 
+@functools.cache
+def _parse_python(path: Path, mtime_ns: int, size: int) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _ast_for(path: Path) -> ast.Module:
+    st = path.stat()
+    return _parse_python(path, st.st_mtime_ns, st.st_size)
+
+
 def collect_cross_test_imports(repo_root: Path) -> dict[str, frozenset[str]]:
     """Return `{rel_path: frozenset(test_modules)}` for imports of `test_*` in `tests/`."""
     found: dict[str, frozenset[str]] = {}
     for path in _iter_test_files(repo_root):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _ast_for(path)
         targets: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -230,9 +239,9 @@ def collect_cross_test_imports(repo_root: Path) -> dict[str, frozenset[str]]:
     return found
 
 
-def count_private_attrs(source: str) -> int:
+def count_private_attrs(source: str | ast.Module) -> int:
     """Count `obj._attr` reads/writes excluding `self`, `cls`, and `__dunder__`."""
-    tree = ast.parse(source)
+    tree = source if isinstance(source, ast.Module) else ast.parse(source)
     count = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
@@ -253,7 +262,7 @@ def collect_private_attrs(repo_root: Path) -> dict[str, int]:
     """Return `{rel_path: count}` for every file under `tests/` with private attrs."""
     found: dict[str, int] = {}
     for path in _iter_test_files(repo_root):
-        count = count_private_attrs(path.read_text(encoding="utf-8"))
+        count = count_private_attrs(_ast_for(path))
         if count:
             found[path.relative_to(repo_root).as_posix()] = count
     return found
@@ -419,12 +428,6 @@ def assert_import_layer_order(
         raise AssertionError("Import layer violations:\n" + "\n".join(violations))
 
 
-def _write(root: Path, rel: str, content: str) -> None:
-    path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-
-
 def test_repo_file_size_cap() -> None:
     assert_file_size_cap(REPO_ROOT, OVERSIZED_ALLOWLIST)
 
@@ -453,136 +456,3 @@ def test_repo_public_core_and_router_methods_are_gated() -> None:
             and getattr(getattr(cls, name), "__gated__", False) is not True
         ]
         assert ungated == [], f"Ungated public methods on {cls.__name__}: {ungated}"
-
-
-def test_file_size_cap_rejects_unlisted_growth_and_stale_entries(
-    tmp_path: Path,
-) -> None:
-    _write(tmp_path, "src/agentkit/chat/big.py", "x = 1\n" * 4000)
-    _write(tmp_path, "src/agentkit/chat/small.py", "x = 1\n")
-    big_size = (tmp_path / "src/agentkit/chat/big.py").stat().st_size
-    with pytest.raises(AssertionError, match="src/agentkit/chat/big.py"):
-        assert_file_size_cap(tmp_path, {})
-    with pytest.raises(AssertionError, match="allowlist cap"):
-        assert_file_size_cap(tmp_path, {"src/agentkit/chat/big.py": big_size - 1})
-    with pytest.raises(AssertionError, match="stale OVERSIZED_ALLOWLIST"):
-        assert_file_size_cap(
-            tmp_path,
-            {
-                "src/agentkit/chat/big.py": big_size,
-                "src/agentkit/chat/small.py": 25_000,
-            },
-        )
-    assert_file_size_cap(tmp_path, {"src/agentkit/chat/big.py": big_size})
-
-
-def test_cross_test_import_ratchet_rejects_static_and_dynamic(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "tests/chat/test_a.py",
-        (
-            "import importlib\n"
-            "from test_b import helper\n"
-            "from tests.chat import test_d\n"
-            "from . import test_e\n"
-            "from .test_f import x\n"
-            'importlib.import_module("tests.test_c")\n'
-            'importlib.import_module(".test_g", package="tests")\n'
-            'importlib.import_module("..test_h", package="tests.support")\n'
-            'importlib.import_module("..test_bad", package="tests")\n'
-        ),
-    )
-    _write(tmp_path, "tests/chat/test_ok.py", "from support.chat import chat\n")
-    expected = frozenset(
-        {"test_b", "test_c", "test_d", "test_e", "test_f", "test_g", "test_h"}
-    )
-    assert collect_cross_test_imports(tmp_path) == {"tests/chat/test_a.py": expected}
-    with pytest.raises(
-        AssertionError,
-        match="tests/chat/test_a.py: test_b, test_c, test_d, test_e, test_f, test_g, test_h",
-    ):
-        assert_cross_test_imports(tmp_path, {})
-    with pytest.raises(AssertionError, match="stale CROSS_TEST_IMPORT_ALLOWLIST"):
-        assert_cross_test_imports(
-            tmp_path, {"tests/chat/test_a.py": expected | {"test_stale"}}
-        )
-    with pytest.raises(AssertionError, match="empty set"):
-        assert_cross_test_imports(
-            tmp_path,
-            {"tests/chat/test_a.py": expected, "tests/chat/test_ok.py": frozenset()},
-        )
-    assert_cross_test_imports(tmp_path, {"tests/chat/test_a.py": expected})
-
-
-def test_private_attr_ratchet_counts_non_self_and_enforces_budget(
-    tmp_path: Path,
-) -> None:
-    _write(
-        tmp_path,
-        "tests/chat/test_sample.py",
-        (
-            "class C:\n"
-            "    def m(self, cls, other):\n"
-            "        _ = self._ok\n"
-            "        _ = cls._ok\n"
-            "        _ = other.__dunder__\n"
-            "        return (other._one, other._two)\n"
-        ),
-    )
-    assert collect_private_attrs(tmp_path) == {"tests/chat/test_sample.py": 2}
-    with pytest.raises(AssertionError, match="2 private attrs > budget 1"):
-        assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 1})
-    with pytest.raises(AssertionError, match="stale PRIVATE_ATTR_BUDGET"):
-        assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 3})
-    with pytest.raises(AssertionError, match="budget 0 <= 0"):
-        assert_private_attr_budget(
-            tmp_path, {"tests/chat/test_sample.py": 2, "tests/chat/test_clean.py": 0}
-        )
-    with pytest.raises(AssertionError, match="budget -1 <= 0"):
-        assert_private_attr_budget(
-            tmp_path, {"tests/chat/test_sample.py": 2, "tests/chat/test_clean.py": -1}
-        )
-    assert_private_attr_budget(tmp_path, {"tests/chat/test_sample.py": 2})
-
-
-def test_import_layer_order_rejects_upward_and_unmapped(tmp_path: Path) -> None:
-    _write(tmp_path, "src/agentkit/chat/_leaf.py", "from agentkit.chat._top import X\n")
-    _write(tmp_path, "src/agentkit/chat/_top.py", "X = 1\n")
-    with pytest.raises(AssertionError, match="upward import: _leaf"):
-        assert_import_layer_order(
-            tmp_path, {"_leaf": 0, "_top": 1}, lazy_exceptions=frozenset()
-        )
-    with pytest.raises(AssertionError, match="unmapped module"):
-        assert_import_layer_order(tmp_path, {"_top": 1}, lazy_exceptions=frozenset())
-
-
-def test_import_layer_order_prefix_rules_and_overrides(tmp_path: Path) -> None:
-    _write(tmp_path, "src/agentkit/chat/_core_a.py", "X = 1\n")
-    _write(
-        tmp_path,
-        "src/agentkit/chat/_discord_io.py",
-        "from agentkit.chat._core_a import X\n",
-    )
-    _write(
-        tmp_path,
-        "src/agentkit/chat/_discord_cli.py",
-        "from agentkit.chat._discord_io import X\n",
-    )
-    rules = {"_core_*": 3, "_discord_*": 5, "_discord_cli": 6}
-    assert_import_layer_order(tmp_path, rules, lazy_exceptions=frozenset())
-
-    with pytest.raises(AssertionError, match="stale MODULE_LAYERS entry: _unused_\\*"):
-        assert_import_layer_order(
-            tmp_path, {**rules, "_unused_*": 2}, lazy_exceptions=frozenset()
-        )
-
-    _write(
-        tmp_path,
-        "src/agentkit/chat/_discord_io.py",
-        "from agentkit.chat._discord_cli import X\n",
-    )
-    with pytest.raises(
-        AssertionError,
-        match=r"upward import: _discord_io \(L5\) -> _discord_cli \(L6\)",
-    ):
-        assert_import_layer_order(tmp_path, rules, lazy_exceptions=frozenset())

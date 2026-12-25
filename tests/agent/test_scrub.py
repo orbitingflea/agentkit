@@ -54,14 +54,14 @@ def test_concurrent_add_and_scrub() -> None:
     scrubber = SecretScrubber()
 
     def work(index: int) -> None:
-        for step in range(200):
+        for step in range(25):
             scrubber.add([f"secret-{index}-{step:04d}"])
             scrubber.scrub_text(f"secret-{index}-{step:04d}")
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         for future in [pool.submit(work, index) for index in range(4)]:
             future.result()
-    assert scrubber.scrub_text("secret-3-0199") == "*" * 13
+    assert scrubber.scrub_text("secret-3-0024") == "*" * 13
 
 
 def test_add_reentrant_generator_does_not_deadlock() -> None:

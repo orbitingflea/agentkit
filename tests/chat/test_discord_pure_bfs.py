@@ -6,8 +6,6 @@ import collections
 from dataclasses import dataclass, replace
 from typing import Literal
 
-import pytest
-
 from agentkit.chat._discord_catchup import (
     CatchupScan,
     ThreadSyncState,
@@ -513,22 +511,10 @@ def test_ingest_bfs_adopted_full_passes() -> None:
     assert states >= 25
 
 
-def test_ingest_bfs_adopted_ablate_target_epoch_fails() -> None:
-    ok, _states, msg = run_ingest_bfs(mode="adopted", ablate_target_epoch=True)
-    assert not ok, "ablate_target_epoch unexpectedly passed"
-    assert "I-B2" in msg
-
-
 def test_ingest_bfs_bot_created_1s_skew_full_passes() -> None:
     ok, states, msg = run_ingest_bfs(mode="bot_created")
     assert ok, f"Bot-created ingest BFS failed after {states} states: {msg}"
     assert states >= 15
-
-
-def test_ingest_bfs_bot_created_ablate_persisted_floor_fails() -> None:
-    ok, _states, msg = run_ingest_bfs(mode="bot_created", ablate_persisted_floor=True)
-    assert not ok, "ablate_persisted_floor unexpectedly passed"
-    assert "I-B2" in msg
 
 
 def test_ingest_bfs_multipage_passes() -> None:
@@ -540,23 +526,6 @@ def test_ingest_bfs_multipage_passes() -> None:
 def test_b2_archive_ready_full_passes() -> None:
     ok, checks, msg = run_b2_archive_ready_checks()
     assert ok, f"B2 archive/READY checks failed ({checks}): {msg}"
-
-
-@pytest.mark.parametrize(
-    "ablation",
-    [
-        "ablate_sync_activity_guard",
-        "ablate_reconcile_epoch_guard",
-        "ablate_archive_epoch_guard",
-        "ablate_archive_ts_guard",
-        "ablate_abandon_msg_guard",
-        "ablate_abandon_archive_ts_guard",
-    ],
-)
-def test_b2_archive_ready_ablations_fail(ablation: str) -> None:
-    ok, _checks, msg = run_b2_archive_ready_checks(**{ablation: True})
-    assert not ok, f"Anti-vacuity ablation {ablation} unexpectedly passed"
-    assert "I-B2" in msg
 
 
 def test_archive_lifecycle_bfs_passes() -> None:

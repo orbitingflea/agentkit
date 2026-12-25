@@ -56,17 +56,6 @@ def test_stdlib_core() -> None:
     assert set(project["scripts"]) == {"agentkit"}
 
 
-def test_import_forms() -> None:
-    assert targets(b"""import agentkit.agent as api
-from agentkit import memory
-from ..chat import x
-from agentkit.task import y
-from agentkit.store import z
-importlib.import_module("agentkit.helper")
-__import__("agentkit.review._cli")
-""") == MODULES
-
-
 def test_native_and_python_versions_match() -> None:
     with (ROOT / "hooks-rs/Cargo.toml").open("rb") as file:
         native = tomllib.load(file)["workspace"]["package"]

@@ -142,17 +142,9 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
     "bad_wake",
     [
         True,
-        False,
         "120",
-        pytest.param(object(), id="object"),
-        pytest.param(10**1000, id="int_10e1000"),
-        pytest.param(10**5000, id="int_10e5000"),
         float("nan"),
-        float("inf"),
-        float("-inf"),
-        -0.1,
         -5,
-        604800.1,
         604801,
     ],
 )

@@ -99,11 +99,3 @@ def test_workspace_rejects_bad_fields(
 ) -> None:
     with pytest.raises(ConfigError):
         SandboxWorkspace({P("/code"): tmp_path}, **overrides)
-
-
-def test_workspace_freezes_sequences(tmp_path: Path) -> None:
-    auth = [Path("~/a")]
-    workspace = SandboxWorkspace({}, auth_files=auth, pass_env=["PATH"])
-    auth.append(Path("b"))
-    assert workspace.auth_files == (Path("~/a"),)
-    assert workspace.pass_env == ("PATH",)

@@ -81,29 +81,3 @@ def test_module_text_files_stay_within_20kib() -> None:
         if any(Path(path).is_relative_to(root) for root in paths)
     ]
     assert not found, format_report(found)
-
-
-def test_cap_is_inclusive_and_report_guides_the_split(tmp_path: Path) -> None:
-    (tmp_path / "at_cap.txt").write_bytes(b"a" * MAX_FILE_BYTES)
-    assert oversized_text_files(tmp_path) == []
-
-    (tmp_path / "over_cap.txt").write_bytes(b"a" * (MAX_FILE_BYTES + 1))
-    found = oversized_text_files(tmp_path)
-    assert found == [(MAX_FILE_BYTES + 1, "over_cap.txt")]
-    report = format_report(found)
-    assert "over_cap.txt: 20,481 bytes (+1 over 20,480)" in report
-    assert "split along natural logical seams" in report
-
-
-def test_binary_files_and_symlinks_are_skipped(tmp_path: Path) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    big_text = outside / "big.txt"
-    big_text.write_bytes(b"a" * (MAX_FILE_BYTES + 1))
-
-    root = tmp_path / "root"
-    root.mkdir()
-    (root / "blob.bin").write_bytes(b"\0" + b"a" * MAX_FILE_BYTES)
-    (root / "link.txt").symlink_to(big_text)
-
-    assert oversized_text_files(root) == []

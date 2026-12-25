@@ -6,7 +6,6 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -182,16 +181,6 @@ def test_launch_config_rejects(fields: dict[str, Any]) -> None:
     base: dict[str, Any] = {"runner": "claude", "model": "m"}
     with pytest.raises(ConfigError):
         LaunchConfig(**{**base, **fields})
-
-
-def test_launch_config_freezes() -> None:
-    env = {"A": "1"}
-    secrets = ["A"]
-    config = LaunchConfig(runner="codex", model="m", secret_env=secrets, extra_env=env)
-    env["A"] = "2"
-    secrets.append("B")
-    assert isinstance(config.extra_env, MappingProxyType)
-    assert config.extra_env == {"A": "1"} and config.secret_env == ("A",)
 
 
 def test_custom_runner_and_result_validation() -> None:

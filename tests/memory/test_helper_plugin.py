@@ -67,7 +67,8 @@ def _write_item(
     body: str = "Durable fact body.",
 ) -> Path:
     pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
+    if not (pool_root / "v3" / "items").is_dir():
+        init_v3_pool(pool_root, pool)
     path = pool_root / "v3" / "items" / f"{item_id}.md"
     path.write_text(
         format_item(
@@ -415,7 +416,7 @@ def test_replay_while_a_batch_is_planned_loses_no_card(
 
     def _plan_during_replay(*args: Any, **kwargs: Any) -> Any:
         hook.start()
-        hook.join(timeout=1.0)
+        hook.join(timeout=0.1)
         return plan_delivery(*args, **kwargs)
 
     monkeypatch.setattr(
