@@ -407,11 +407,22 @@ class MultiSpeakerSegmenter:
             return None, None
 
         if rms >= self._cfg.speech_rms_continue:
+            brief_pause_s = min(0.25, self._cfg.pause_check_s)
+            emitted: AudioClip | None = None
+            if (
+                self._early_chunk_frames > 0
+                and track.silence_s + _TIME_EPS >= brief_pause_s
+                and self._has_emittable_speech(track)
+                and (len(track.frames) - track.sent_frames) >= self._early_chunk_frames
+            ):
+                emitted = self._emit_preliminary_locked(speaker_id, track)
             track.frames.append(frame)
             track.speech_frames += 1
             track.last_speech_frame = len(track.frames)
             track.silence_s = 0.0
             track.checked_speech_end = -1
+            if emitted is not None:
+                return emitted, None
         else:
             track.silence_s += self._cfg.frame_s
             if track.is_continuation and track.speech_frames == 0:
@@ -439,13 +450,6 @@ class MultiSpeakerSegmenter:
             and track.silence_s + _TIME_EPS >= self._cfg.pause_check_s
         ):
             return None, self._make_probe_locked(speaker_id, track)
-
-        if (
-            self._early_chunk_frames > 0
-            and self._has_emittable_speech(track)
-            and (len(track.frames) - track.sent_frames) >= self._early_chunk_frames
-        ):
-            return self._emit_preliminary_locked(speaker_id, track), None
 
         return None, None
 

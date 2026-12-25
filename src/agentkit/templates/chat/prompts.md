@@ -67,7 +67,7 @@ ${rows}
 - ${text}
 
 <!-- voice_preliminary -->
-[voice] ${speaker} (${duration}s, utterance ${utterance_id}, partial ${chunk_index}; still speaking; read-only prep only, do not post yet)
+[voice] ${speaker} (${duration}s, utterance ${utterance_id}, partial ${chunk_index}, still speaking)
 
 <!-- voice_final_part -->
 [voice] ${speaker} (${duration}s, utterance ${utterance_id}, final ${chunk_index})

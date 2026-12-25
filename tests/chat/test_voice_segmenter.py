@@ -163,24 +163,37 @@ def test_turn_endpoint_error_falls_back_to_silence_commit() -> None:
     assert clips[0].kind == "final"
 
 
-def test_early_preliminary_chunk_and_final_continuation() -> None:
+def test_early_preliminary_chunk_emits_on_pause_resume_not_silence() -> None:
     cfg = VoiceSegmenterConfig(
         pre_roll_s=0.0,
         min_speech_s=0.2,
-        pause_check_s=0.3,
-        silence_commit_s=0.6,
+        pause_check_s=0.4,
+        silence_commit_s=0.8,
         early_chunk_s=1.0,
         max_utterance_s=5.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    prelim = seg.push_pcm16("u1", _tone(1.0), now=1.0)
+    # Continuous speech + trailing silence reaching early_chunk_s without resuming
+    # must emit a single final clip, never a misleading "still speaking" partial.
+    assert seg.push_pcm16("u1", _tone(0.9), now=0.9) == []
+    done = seg.push_pcm16("u1", _silence(0.9), now=1.8)
+    assert len(done) == 1
+    assert done[0].kind == "final"
+    assert done[0].chunk_index == 1
+
+    # Speaking >= early_chunk_s, pausing briefly (>= 0.25s), then resuming emits
+    # the preliminary clip at the pause boundary and keeps the resumed speech for final.
+    assert seg.push_pcm16("u1", _tone(1.0), now=10.0) == []
+    assert seg.push_pcm16("u1", _silence(0.3), now=10.3) == []
+    prelim = seg.push_pcm16("u1", _tone(0.4), now=10.7)
     assert len(prelim) == 1
     assert prelim[0].kind == "preliminary"
     assert prelim[0].chunk_index == 1
-    assert "partial 1" in format_voice_message(prelim[0])
+    msg = format_voice_message(prelim[0])
+    assert "partial 1, still speaking" in msg
+    assert "do not post" not in msg
 
-    assert seg.push_pcm16("u1", _tone(0.4), now=1.4) == []
-    final = seg.tick(now=2.1)
+    final = seg.tick(now=11.6)
     assert len(final) == 1
     assert final[0].kind == "final"
     assert final[0].utterance_id == prelim[0].utterance_id
@@ -242,27 +255,29 @@ def test_unaligned_chunks_and_max_utterance_cap() -> None:
     assert _wav_duration(clips[0].wav_bytes) == pytest.approx(0.6, abs=0.02)
 
 
-def test_empty_final_closes_preliminary_utterance_after_silence() -> None:
+def test_early_preliminary_chunk_works_across_dropped_silence_gap() -> None:
     cfg = VoiceSegmenterConfig(
         pre_roll_s=0.0,
         min_speech_s=0.2,
-        pause_check_s=0.3,
-        silence_commit_s=0.5,
+        pause_check_s=0.4,
+        silence_commit_s=0.8,
         early_chunk_s=1.0,
         max_utterance_s=5.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    prelim = seg.push_pcm16("u1", _tone(1.0), now=1.0)
+    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+    # 0.3s dropped silence gap before speech resumes (chunk starts at 1.3, ends at 1.7).
+    prelim = seg.push_pcm16("u1", _tone(0.4), now=1.7)
     assert len(prelim) == 1
     assert prelim[0].kind == "preliminary"
+    assert _wav_duration(prelim[0].wav_bytes) == pytest.approx(1.0, abs=0.02)
 
-    final = seg.tick(now=1.6)
+    final = seg.tick(now=2.6)
     assert len(final) == 1
     assert final[0].kind == "final"
     assert final[0].utterance_id == prelim[0].utterance_id
     assert final[0].chunk_index == 2
-    assert final[0].wav_bytes == b""
-    assert final[0].duration_s == 0.0
+    assert _wav_duration(final[0].wav_bytes) == pytest.approx(0.4, abs=0.02)
 
 
 def test_stale_pre_roll_and_partial_pending_do_not_bleed_across_gaps() -> None:
