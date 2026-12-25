@@ -1,4 +1,4 @@
-"""Locked selector snapshots and indivisible conflict-group graph/rendering (R3, H7)."""
+"""Locked selector snapshots and conflict-group graph/rendering (R3, H7)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class SelectorSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ConflictGroupSpec:
-    """Indivisible connected component of unresolved conflict records."""
+    """Connected component of unresolved conflict records."""
 
     canonical_id: str
     records: tuple[ConflictRecord, ...]
@@ -270,7 +270,7 @@ def format_conflict_group(
     group: ConflictGroupSpec,
     items: Mapping[str, SnapshotItem],
 ) -> str:
-    """Render one indivisible conflict group with dates, summaries, sources, and R3 warnings."""
+    """Render the members of a conflict group with dates, summaries, sources, and R3 warnings."""
     lines = [render("memory/catalog#conflict")]
     recs_by_partner: dict[str, list[ConflictRecord]] = {}
     for rec in group.records:
