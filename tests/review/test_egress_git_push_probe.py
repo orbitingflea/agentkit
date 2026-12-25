@@ -412,3 +412,236 @@ def test_push_gate_prints_why_staging_dir_is_unusable(
     )
     assert rc == 1
     assert "git push blocked" in err.getvalue() and staging in err.getvalue()
+
+
+def test_push_gate_negotiates_both_merge_parents_sharing_common_base(
+    tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "init", "-b", "main", str(work)], check=True, capture_output=True
+    )
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "remote", "add", "origin", str(bare))
+
+    base = _dated_commit(work, "base.txt", "base\n", "base", 1700000000)
+    left_pub = _dated_commit(
+        work, "left_pub.txt", "published left SECRET_LEAK\n", "left pub", 1700001000
+    )
+    _git(work, "push", "origin", "main")
+
+    _git(work, "checkout", "-b", "right", base)
+    _dated_commit(
+        work, "right_pub.txt", "published right SECRET_LEAK\n", "right pub", 1700001100
+    )
+    _git(work, "push", "origin", "right")
+    right_local = _dated_commit(work, "r_loc.txt", "r\n", "right local", 1700001200)
+
+    _git(work, "checkout", "-b", "topic", left_pub)
+    left_local = _dated_commit(work, "l_loc.txt", "l\n", "left local", 1700001300)
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "1700001400 +0000",
+        "GIT_COMMITTER_DATE": "1700001400 +0000",
+    }
+    _git(work, "merge", "--no-ff", "right", "-m", "merge topic", env=merge_env)
+    head = _git(work, "rev-parse", "HEAD")
+
+    probed: list[str] = []
+    real_negotiate = git_push_commits.negotiate_remote_commits
+
+    def _only_base_on_head(
+        real_git: str,
+        global_opts: Any,
+        cwd: Path | None,
+        remote_url: str,
+        tip_commit: str,
+        **kw: Any,
+    ) -> tuple[str, ...]:
+        probed.append(tip_commit)
+        if tip_commit == head:
+            return (base,)
+        return real_negotiate(real_git, global_opts, cwd, remote_url, tip_commit, **kw)
+
+    monkeypatch.setattr(
+        git_push_commits, "negotiate_remote_commits", _only_base_on_head
+    )
+
+    host_toml = host_config_writer(
+        "host.toml",
+        limits={"staging_dir": tmp_path / "stage"},
+        runs_database=tmp_path / "runs.sqlite",
+        profiles={"fast": ("fake", "m-fast")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "inline"\n'
+            'classifier = "fast"\n'
+            "gate_all_git_remotes = true\n"
+        ),
+    )
+
+    prompts: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        prompts.append(req.prompt)
+        if "SECRET_LEAK" in req.prompt:
+            return SeatResult(reply='{"choice": "leak", "reason": "found SECRET_LEAK"}')
+        return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
+
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "topic"],
+        host_config=host_toml,
+        runner_override={"fake": _runner},
+        stderr=err,
+    )
+    assert rc == 0, err.getvalue()
+    assert left_local in probed and right_local in probed
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "left local" in prompts[0] and "right local" in prompts[0]
+
+
+def test_push_gate_skips_stacked_local_merges_above_published_merge(
+    tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "init", "-b", "main", str(work)], check=True, capture_output=True
+    )
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "remote", "add", "origin", str(bare))
+
+    base = _dated_commit(work, "base.txt", "base\n", "base", 1700000000)
+    main_tip = _dated_commit(work, "main.txt", "main\n", "main advance", 1700000100)
+    _git(work, "push", "origin", "main")
+
+    _git(work, "checkout", "-b", "side", base)
+    _dated_commit(work, "pub1.txt", "published side SECRET_LEAK\n", "pub1", 1700000200)
+    _dated_commit(work, "pub2.txt", "pub2\n", "pub2", 1700000300)
+    side_pub = _dated_commit(work, "pub3.txt", "pub3\n", "pub3", 1700000400)
+    _git(work, "push", "origin", "side")
+
+    _git(work, "checkout", "-b", "topic", main_tip)
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "1700000500 +0000",
+        "GIT_COMMITTER_DATE": "1700000500 +0000",
+    }
+    _git(work, "merge", "--no-ff", "side", "-m", "merge side", env=merge_env)
+
+    ts = 1700000600
+    for idx in range(5):
+        cur = _git(work, "rev-parse", "HEAD")
+        _git(work, "checkout", "-b", f"local-{idx}", cur)
+        _dated_commit(work, f"lb{idx}.txt", f"b{idx}\n", f"local b {idx}", ts)
+        ts += 10
+        _git(work, "checkout", "topic")
+        _dated_commit(work, f"la{idx}.txt", f"a{idx}\n", f"local a {idx}", ts)
+        ts += 10
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_DATE": f"{ts} +0000",
+            "GIT_COMMITTER_DATE": f"{ts} +0000",
+        }
+        _git(
+            work,
+            "merge",
+            "--no-ff",
+            f"local-{idx}",
+            "-m",
+            f"local merge {idx}",
+            env=env,
+        )
+        ts += 10
+
+    probed: list[str] = []
+    real_negotiate = git_push_commits.negotiate_remote_commits
+
+    def _main_only_above_merge(
+        real_git: str,
+        global_opts: Any,
+        cwd: Path | None,
+        remote_url: str,
+        tip_commit: str,
+        **kw: Any,
+    ) -> tuple[str, ...]:
+        probed.append(tip_commit)
+        if tip_commit != side_pub:
+            return (main_tip,)
+        return real_negotiate(real_git, global_opts, cwd, remote_url, tip_commit, **kw)
+
+    monkeypatch.setattr(
+        git_push_commits, "negotiate_remote_commits", _main_only_above_merge
+    )
+
+    host_toml = host_config_writer(
+        "host_stacked.toml",
+        limits={"staging_dir": tmp_path / "stage"},
+        runs_database=tmp_path / "runs.sqlite",
+        profiles={"fast": ("fake", "m-fast")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "inline"\n'
+            'classifier = "fast"\n'
+            "gate_all_git_remotes = true\n"
+        ),
+    )
+
+    prompts: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        prompts.append(req.prompt)
+        if "SECRET_LEAK" in req.prompt:
+            return SeatResult(reply='{"choice": "leak", "reason": "found SECRET_LEAK"}')
+        return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
+
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "topic"],
+        host_config=host_toml,
+        runner_override={"fake": _runner},
+        stderr=err,
+    )
+    assert rc == 0, err.getvalue()
+    assert len(probed) == 2
+    assert side_pub in probed
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+
+
+def test_next_negotiation_frontier_linear_memory_on_repeated_merges() -> None:
+    import tracemalloc
+
+    n = 2000
+    commits = [f"c{i}" for i in range(n)]
+    parents: dict[str, tuple[str, ...]] = {"c0": ("pub0",)}
+    for i in range(1, n):
+        parents[f"c{i}"] = (f"c{i - 1}", f"pub{i}")
+    tried = {f"c{i}" for i in range(n - 1)}
+
+    tracemalloc.start()
+    try:
+        assert (
+            git_push_commits._next_negotiation_frontier(commits, parents, tried) is None
+        )
+        assert (
+            git_push_commits._next_negotiation_frontier(commits, parents, set())
+            == f"c{n - 2}"
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * 1024 * 1024
