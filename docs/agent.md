@@ -13,6 +13,9 @@ sources:
   - id: builtin
     resource: "../src/agentkit/agent/_builtin.py"
     title: "Built-in runner launch code"
+  - id: allowlist
+    resource: "../src/agentkit/agent/_allowlist.py"
+    title: "Tool allowlist flags"
   - id: limits
     resource: "../src/agentkit/agent/_limits.py"
     title: "Input-token limits"
@@ -36,7 +39,7 @@ sources:
     title: "Local runs with bubblewrap 0.9.0, codex-cli 0.180.0 and agy 1.6.4"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:44:40+00:00
+  at: 2026-12-25T14:50:55+00:00
 status: stable
 ---
 
@@ -134,7 +137,7 @@ agentkit prune --older-than-days 90
 - `agentkit.agent.Session(config, HostWorkspace(...), resume_id=..., system_prompt=..., store_prompt=...).turn(prompt)` runs a logical multi-turn conversation in one host folder. It holds no external resource between turns, requires no close step, and continues from any process via `Session(..., resume_id=session.session_id)`. It keeps the native session ID and forwards `system_prompt` across turns (so Claude retains it after compaction or when snapshotting is off, and resumable `CustomRunner`s always see it), reporting missing or invalid sessions (rejecting non-UUID Codex resume IDs before starting the CLI) as `error_kind="session_invalid"` without retrying silently.
 - Setting `AGENTKIT_LAUNCH_HOOK` (or fallback `AGENT_LAUNCH_HOOK`) enables an external prepare/watch/release launch hook for built-in CLIs. Each CLI launch runs one `prepare` and one `release` before returning, with a unique `session_id` per launch; launches running longer than 300s lazily start `<hook> watch` with NDJSON `track`/`untrack` commands to renew the lease and tear it down before `release`. Hooks index resumable state by the native session ID delivered in `release`. Pass `lane` (`"call"`, `"short"`, or `"long"`) via `LaunchConfig`, `run()`, `Session()`, or `agentkit run --lane` to override the default routing lane (`"call"` for `run`, `"long"` for `Session`); it has no effect when no launch hook env var is set. The lane only selects routing. How long a session lives is a separate choice: the hook keeps the state of a `Session` by default, and `Session(..., expire_idle=True)` sends `"expire_idle": true` in each `prepare` to let the hook delete that state after it was idle for the hook's cleanup age. The session can be resumed until then; a later resume reports `error_kind="session_invalid"`. The helper's stateful sessions and the memory extraction sessions set it. For eligible stateless `claude` one-shot `run()` calls (`claude-opus-5-5` or `claude-sonnet-5-5` at `low`, `medium`, or `high` effort, `call` or `short` lane, `FULL_TOOLS`, no `system_prompt`, no `binary_path`, no persisted or resumed session, none of `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `CLAUDE_CONFIG_DIR` in `extra_env`, `secret_env` or `pass_env`, and `agy` on `PATH` or, for a sandbox, named by `AGENTKIT_AGY_BIN`), `prepare` sends `"alternate_providers": ["agy"]` and transparently runs `agy` when the hook responds with `"provider": "agy"`, keeping the returned `CallRecord` shape unchanged.[^builtin]
 - `LaunchConfig.max_input_tokens` enables a pre-flight input-token guard (`0` disables). Effective cap precedence: explicit `LaunchConfig.max_input_tokens`, then `~/.agentkit/config.json` `"modelMaxInputTokens"` glob map, then built-in `{"claude-haiku-*": 95_000}`, then unlimited. Built-in CLI tool/prompt overhead applies to built-in CLIs only (not `CustomRunner`). `Session.turn()` tracks prior turn context (from reported `context_tokens`, Codex turn deltas, or text estimates when absent) and allows one resumed compaction turn if an in-session turn leaves context above the cap; oversized calls are refused before spawning the CLI and recorded with `status="error"` and `error_kind="input_too_large"`.[^limits]
-- `AllowlistTools(mcp_servers={name: McpServer(command, env)}, allowed_mcp_tools=("server/tool", ...), allow_readonly_builtins=True)` restricts `HostWorkspace` runs and sessions to optional read-only built-ins and only the named private stdio MCP tools, without editing host CLI config files. One-shot `SandboxWorkspace` runs accept it too, but only without `mcp_servers`. Empty `allowed_mcp_tools` grants zero MCP tools, and calls record `tools_kind="allowlist"`.
+- `AllowlistTools(mcp_servers={name: McpServer(command, env)}, allowed_mcp_tools=("server/tool", ...), allow_readonly_builtins=True)` restricts `HostWorkspace` runs and sessions to optional read-only built-ins and only the named private stdio MCP tools, without editing host CLI config files. One-shot `SandboxWorkspace` runs accept it too, but only without `mcp_servers`. Empty `allowed_mcp_tools` grants zero MCP tools, and calls record `tools_kind="allowlist"`. For `codex`, it turns off web search and a fixed list of features, not every other built-in tool, so do not rely on it as a complete security boundary.[^allowlist]
 - Every call writes one scrubbed record to `~/.agentkit/state/calls.sqlite` with normalized per-turn token counts and compressed transcripts. Pass `ledger_path=None` (or `--no-ledger`) to skip persistence.
 - `agentkit view <target>` (and `agentkit.agent.read_session_view(...)`) reads local 3-CLI JSONL transcripts or forwards T3 thread IDs to `t3 thread show` at `messages`, `trace`, or `activity` granularity. When a local transcript path or local thread ID is missing, it can fall back to an externally configured transcript archive via `--archive-dir` / `--archive-index`, `AGENTKIT_TRANSCRIPT_ARCHIVE_DIR` / `AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX`, or `transcriptArchive` (`dir` / `index`) in `~/.agentkit/config.json`. Archive fallback is disabled by default when none of these are set.[^archive]
 - `agentkit view <target> --view messages` includes chat replies with a literal body and a successful send receipt in the transcript. Confirmed edits replace the original text in place. Local T3 views use the messages and receipts returned by `t3 thread show --json`. The dialogue limit applies after merging edits. Linked environments use their own server's messages.
@@ -154,6 +157,7 @@ agentkit prune --older-than-days 90
 [^hooks-readme]: Hook setup reference
 [^sync-readme]: Sync contract
 [^builtin]: Built-in runner launch code
+[^allowlist]: Tool allowlist flags
 [^limits]: Input-token limits
 [^reader]: Session reader lookup
 [^archive]: Transcript archive settings
