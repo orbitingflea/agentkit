@@ -169,7 +169,3 @@ systemctl --user enable --now agentkit-memory-drain.timer
 ```
 
 On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memory drain --all [--state-dir <dir>]` with `cron` or `launchd`.
-
-## Rebuild a version 2 store
-
-The source checkout includes [rebuild tools](../tools/rebuild_v3/). From the repository root with `agentkit` installed, run `python -m tools.rebuild_v3 --help` for commands that group old items, validate the grouping, write version 3 items to a staging directory, and generate a report.

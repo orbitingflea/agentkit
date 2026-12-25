@@ -29,7 +29,6 @@ SHIPPED_DIRS: tuple[str, ...] = (
     "src/agentkit/memory",
     "src/agentkit/assets/memory",
     "hooks-rs/memory",
-    "tools/rebuild_v3",
 )
 
 # Exact map of pre-existing violations to burn down to empty.

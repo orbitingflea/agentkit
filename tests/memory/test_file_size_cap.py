@@ -112,7 +112,6 @@ def test_module_text_files_stay_within_20kib() -> None:
         "src/agentkit/assets/memory",
         "tests/memory",
         "docs/memory.md",
-        "tools/rebuild_v3",
         "hooks-rs/memory",
         "systemd/agentkit-memory-drain.service",
         "systemd/agentkit-memory-drain.timer",

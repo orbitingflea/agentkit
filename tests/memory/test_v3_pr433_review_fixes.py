@@ -51,10 +51,6 @@ from agentkit.memory._sync_git_ops import read_git_v3_snapshot
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 from agentkit.memory.helper_plugin import handle, requests
-from tools.rebuild_v3 import ChannelTaxonomy, TaxonomyChannel
-from tools.rebuild_v3.decompose import run_checkpointed_decomposition
-from tools.rebuild_v3.report import generate_dry_run_report
-from tools.rebuild_v3.v2_reader import load_all_v2_items
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -254,82 +250,6 @@ def test_i06_push_timeout_returns_push_failed(
     assert res.status == "push_failed"
     assert res.pushed is False
     assert "timed out" in res.error_message.lower()
-
-
-def test_i08_dry_run_report_rejects_post_decompose_legacy_edit(tmp_path: Path) -> None:
-    cfg = _make_cfg(tmp_path)
-    v2_s = tmp_path / "v2-s"
-    items_dir = v2_s / "items"
-    items_dir.mkdir(parents=True)
-    card_path = items_dir / "s-001.md"
-    card_path.write_text(
-        '---\nid: s-001\nkeywords: "k"\nsummary: "Orig"\nsources:\n  - "session:orig-s-001#1"\n---\n\nOriginal body.\n',
-        encoding="utf-8",
-    )
-    tax = ChannelTaxonomy(
-        version=1,
-        generated_at="2026-12-15T00:00:00Z",
-        channels=(TaxonomyChannel(slug="global", label="Global.", scan="always"),),
-    )
-    stage_s, work_dir = tmp_path / "stage-s", tmp_path / "work"
-    orig_items = load_all_v2_items(v2_s, None, include_git_dates=False)
-
-    def _runner(_req: OrganizerRequest) -> OrganizerResult:
-        return OrganizerResult(
-            reply=json.dumps(
-                {
-                    "dispositions": [
-                        {
-                            "legacy_id": "s-001",
-                            "action": "migrated",
-                            "atoms": [
-                                {
-                                    "keywords": "k",
-                                    "summary": "Orig",
-                                    "body": "Original body.",
-                                    "channels": ["global"],
-                                    "sources": ["session:orig-s-001#1"],
-                                }
-                            ],
-                        }
-                    ]
-                }
-            )
-        )
-
-    run_checkpointed_decomposition(
-        items=orig_items,
-        taxonomy=tax,
-        staging_synced=stage_s,
-        staging_local=None,
-        work_dir=work_dir,
-        config=cfg,
-        runner_override={"mock": _runner},
-        checked_date="2026-12-15",
-    )
-    rep_ok = generate_dry_run_report(
-        legacy_items=orig_items,
-        staging_synced=stage_s,
-        staging_local=None,
-        work_dir=work_dir,
-    )
-    assert rep_ok.ready_for_cutover is True
-
-    card_path.write_text(
-        '---\nid: s-001\nkeywords: "k"\nsummary: "Edited"\nsources:\n  - "session:orig-s-001#1"\n---\n\nUpdated body after decompose.\n',
-        encoding="utf-8",
-    )
-    edited_items = load_all_v2_items(v2_s, None, include_git_dates=False)
-    rep_stale = generate_dry_run_report(
-        legacy_items=edited_items,
-        staging_synced=stage_s,
-        staging_local=None,
-        work_dir=work_dir,
-    )
-    assert rep_stale.ready_for_cutover is False
-    assert rep_stale.missing_dispositions == ("s-001",)
-    assert "migrated" not in rep_stale.dispositions_summary
-    assert rep_stale.samples[0].action == "missing"
 
 
 def test_i10_window_groups_same_line_events_without_skipping_or_overwriting() -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +61,6 @@ class CompiledCompactorPlan:
     discarded_buffer_ids: tuple[str, ...] = ()
     channels_deleted: tuple[str, ...] = ()
     conflicts_resolved: int = 0
-    post_channel_counts: Mapping[str, int] = field(default_factory=dict)
 
 
 def req_str(obj: Mapping[str, Any], key: str, op: str) -> str:
@@ -357,5 +356,4 @@ class OpState:
             discarded_buffer_ids=tuple(self.discarded_buffer),
             channels_deleted=tuple(self.channels_deleted),
             conflicts_resolved=self.conflicts_resolved,
-            post_channel_counts={s: len(ch.members) for s, ch in self.channels.items()},
         )

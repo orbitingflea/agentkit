@@ -247,20 +247,17 @@ def build_channel_context_data(
     state_dir: Path,
     config: HostConfig,
     now: float,
-    extra_buffer_ids: Sequence[str] = (),
-    triage_suggestions: Mapping[str, Sequence[str]] = {},
 ) -> tuple[
     list[str],
     list[str],
     list[str],
     list[str],
     list[tuple[str, str]],
-    list[tuple[str, str]],
 ]:
     """Collect labels, global lines, open conflicts, signals, and item cards for one channel."""
     ch = snap.routing.channels[slug]
     labels, global_lines = build_pool_routing_lines(snap, state)
-    focus_ids = set(ch.members) | set(extra_buffer_ids)
+    focus_ids = set(ch.members)
     conflict_lines = [
         format_conflict_line(rec)
         for rec in snap.routing.conflicts
@@ -304,25 +301,12 @@ def build_channel_context_data(
         for mid in sorted(ch.members, key=item_sort_key)
         if mid in snap.items
     ]
-    extra_items = [
-        (
-            bid,
-            format_item_card(
-                snap.items[bid],
-                channels=sorted(item_ch_map.get(bid, ())),
-                triage_channels=triage_suggestions.get(bid, ()),
-            ),
-        )
-        for bid in sorted(extra_buffer_ids, key=item_sort_key)
-        if bid in snap.items
-    ]
     return (
         labels,
         global_lines,
         conflict_lines,
         signal_lines,
         primary_items,
-        extra_items,
     )
 
 
@@ -344,7 +328,6 @@ def paginate_next_slice(
     signal_lines: Sequence[str],
     primary_items: Sequence[tuple[str, str]],
     seen_aux: AuxSeenSets,
-    extra_items: Sequence[tuple[str, str]] = (),
     cursor_item_id: str = "",
     page_offset: int = 0,
     max_input_tokens: int | None = None,
@@ -362,7 +345,6 @@ def paginate_next_slice(
         conflict_lines=rem_conflicts,
         signal_lines=rem_signals,
         primary_items=primary_items,
-        extra_items=extra_items,
         cursor_item_id=cursor_item_id,
         page_offset=page_offset,
         max_input_tokens=max_input_tokens,
@@ -383,11 +365,9 @@ def paginate_next_channel_slice(
     cursor_item_id: str,
     page_offset: int = 0,
     max_input_tokens: int | None = None,
-    extra_buffer_ids: Sequence[str] = (),
-    triage_suggestions: Mapping[str, Sequence[str]] = {},
 ) -> CompactorSlice:
     """Build channel context, drop already-shown aux lines, and return the next slice."""
-    labels, global_lines, conflict_lines, signal_lines, primary_items, extra_items = (
+    labels, global_lines, conflict_lines, signal_lines, primary_items = (
         build_channel_context_data(
             snap,
             slug=slug,
@@ -395,8 +375,6 @@ def paginate_next_channel_slice(
             state_dir=state_dir,
             config=config,
             now=now,
-            extra_buffer_ids=extra_buffer_ids,
-            triage_suggestions=triage_suggestions,
         )
     )
     return paginate_next_slice(
@@ -408,7 +386,6 @@ def paginate_next_channel_slice(
         signal_lines=signal_lines,
         primary_items=primary_items,
         seen_aux=seen_aux,
-        extra_items=extra_items,
         cursor_item_id=cursor_item_id,
         page_offset=page_offset,
         max_input_tokens=max_input_tokens,

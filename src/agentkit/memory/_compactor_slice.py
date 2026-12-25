@@ -28,10 +28,9 @@ _GLOBAL_LINES = _heading("global_lines")
 _CONFLICTS = _heading("conflicts")
 _SIGNALS = _heading("signals")
 _ITEMS = _heading("items")
-_EXTRA = _heading("extra")
 _SECTION_HEADERS_OVERHEAD = sum(
     _est_tokens("\n" + heading)
-    for heading in (_LABELS, _GLOBAL_LINES, _CONFLICTS, _SIGNALS, _ITEMS, _EXTRA)
+    for heading in (_LABELS, _GLOBAL_LINES, _CONFLICTS, _SIGNALS, _ITEMS)
 )
 
 
@@ -52,12 +51,9 @@ def format_item_card(
     item: Item,
     *,
     channels: Sequence[str] = (),
-    triage_channels: Sequence[str] = (),
 ) -> str:
     """Format one full atomic item card verbatim for Compactor inspection."""
     loc = f"channels={','.join(channels)}" if channels else "L0-buffer"
-    if triage_channels:
-        loc = f"{loc}; triage_suggested={','.join(triage_channels)}"
     src_lines = "\n".join(render("memory/slice#source", value=s) for s in item.sources)
     return render(
         "memory/slice#item",
@@ -124,7 +120,6 @@ def _render_section_block(
     conflict_lines: Sequence[str],
     signal_lines: Sequence[str],
     item_blocks: Sequence[str],
-    extra_blocks: Sequence[str],
     page_num: int,
     total_pages: int,
 ) -> str:
@@ -139,8 +134,6 @@ def _render_section_block(
         parts.append(_SIGNALS + "\n".join(signal_lines))
     if item_blocks:
         parts.append(_ITEMS + "\n\n".join(item_blocks))
-    if extra_blocks:
-        parts.append(_EXTRA + "\n\n".join(extra_blocks))
     return "\n".join(parts)
 
 
@@ -159,7 +152,6 @@ def paginate_compactor_slices(
     conflict_lines: Sequence[str],
     signal_lines: Sequence[str],
     primary_items: Sequence[tuple[str, str]],
-    extra_items: Sequence[tuple[str, str]] = (),
     cursor_item_id: str = "",
     page_offset: int = 0,
     max_input_tokens: int | None = None,
@@ -189,13 +181,8 @@ def paginate_compactor_slices(
         if not cursor_item_id or item_sort_key(iid) > item_sort_key(cursor_item_id)
     ]
 
-    full_item_cap = (
-        max_section_tok
-        - header_tok
-        - _est_tokens("\n" + _ITEMS)
-        - _est_tokens("\n" + _EXTRA)
-    )
-    for iid, blk in (*filtered_primary, *extra_items):
+    full_item_cap = max_section_tok - header_tok - _est_tokens("\n" + _ITEMS)
+    for iid, blk in filtered_primary:
         card_tok = _est_tokens("\n\n" + blk)
         if card_tok > full_item_cap:
             raise ValidationError(
@@ -203,11 +190,7 @@ def paginate_compactor_slices(
             )
 
     avail_body = max_section_tok - base_framing
-    first_card = (
-        filtered_primary[0][1]
-        if filtered_primary
-        else (extra_items[0][1] if extra_items else "")
-    )
+    first_card = filtered_primary[0][1] if filtered_primary else ""
     first_item_tok = _est_tokens("\n\n" + first_card) if first_card else 0
     active_aux = max(
         1,
@@ -234,11 +217,8 @@ def paginate_compactor_slices(
     )
 
     prim_idx = 0
-    extra_idx = 0
     raw_pages: list[
         tuple[
-            tuple[str, ...],
-            tuple[str, ...],
             tuple[str, ...],
             tuple[str, ...],
             tuple[str, ...],
@@ -257,10 +237,7 @@ def paginate_compactor_slices(
     base_offset = max(0, page_offset)
     page_idx = 0
     while (
-        page_idx < aux_page_count
-        or prim_idx < len(filtered_primary)
-        or extra_idx < len(extra_items)
-        or not raw_pages
+        page_idx < aux_page_count or prim_idx < len(filtered_primary) or not raw_pages
     ):
         lbls, lbl_keys = (
             label_pages[page_idx] if page_idx < len(label_pages) else ((), frozenset())
@@ -292,50 +269,20 @@ def paginate_compactor_slices(
 
         it_blocks: list[str] = []
         it_ids: list[str] = []
-        ex_blocks: list[str] = []
-        ex_ids: list[str] = []
 
         if prim_idx < len(filtered_primary):
             hdr_p = _est_tokens("\n" + _ITEMS)
-            p_rem = rem - hdr_p
-            if extra_idx < len(extra_items) and p_rem > 0:
-                extra_reserve = min(
-                    p_rem // 3,
-                    _est_tokens("\n" + _EXTRA)
-                    + _est_tokens("\n\n" + extra_items[extra_idx][1]),
-                )
-                p_budget = max(0, p_rem - extra_reserve)
-            else:
-                p_budget = max(0, p_rem)
+            p_budget = max(0, rem - hdr_p)
             p_used = 0
             while prim_idx < len(filtered_primary):
                 iid, blk = filtered_primary[prim_idx]
                 cost = _est_tokens(("\n\n" if it_blocks else "") + blk)
                 if p_used + cost > p_budget:
-                    if not it_blocks and p_used + cost <= p_rem:
-                        pass
-                    else:
-                        break
+                    break
                 it_blocks.append(blk)
                 it_ids.append(iid)
                 p_used += cost
                 prim_idx += 1
-            if it_blocks:
-                rem -= hdr_p + p_used
-
-        if extra_idx < len(extra_items):
-            hdr_e = _est_tokens("\n" + _EXTRA)
-            e_budget = max(0, rem - hdr_e)
-            e_used = 0
-            while extra_idx < len(extra_items):
-                iid, blk = extra_items[extra_idx]
-                cost = _est_tokens(("\n\n" if ex_blocks else "") + blk)
-                if e_used + cost > e_budget:
-                    break
-                ex_blocks.append(blk)
-                ex_ids.append(iid)
-                e_used += cost
-                extra_idx += 1
 
         raw_pages.append(
             (
@@ -345,8 +292,6 @@ def paginate_compactor_slices(
                 sigs,
                 tuple(it_blocks),
                 tuple(it_ids),
-                tuple(ex_blocks),
-                tuple(ex_ids),
                 (lbl_keys, glb_keys, cnf_keys, sig_keys),
             )
         )
@@ -362,12 +307,9 @@ def paginate_compactor_slices(
         p_sigs,
         p_blocks,
         p_ids,
-        e_blocks,
-        e_ids,
         aux_keys,
     ) in enumerate(raw_pages):
         ordered_primary_ids = tuple(sorted(p_ids, key=item_sort_key))
-        ordered_all_ids = tuple(sorted(set(p_ids) | set(e_ids), key=item_sort_key))
         if ordered_primary_ids:
             last_cursor = ordered_primary_ids[-1]
         section_text = _render_section_block(
@@ -377,14 +319,13 @@ def paginate_compactor_slices(
             conflict_lines=p_cnfs,
             signal_lines=p_sigs,
             item_blocks=p_blocks,
-            extra_blocks=e_blocks,
             page_num=base_offset + idx + 1,
             total_pages=page_count,
         )
         slices.append(
             CompactorSlice(
                 is_final_page=(idx + 1 == len(raw_pages)),
-                item_ids=ordered_all_ids,
+                item_ids=ordered_primary_ids,
                 cursor_item_id=last_cursor,
                 section_text=section_text,
                 aux_lines=(
