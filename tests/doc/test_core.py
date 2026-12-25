@@ -200,10 +200,36 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     with pytest.raises(DocError, match="does not exist"):
         inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
 
+    (repo_dir / "wiki").symlink_to("docs")
+    linked = RepoConfig("app", repo_dir, subdir="wiki", ignore=("docs/drafts/**",))
+    assert discover_folders(linked) == ("docs", "docs/guides")
+
     whole = inspect_repo_status(
         RepoConfig(name="app", path=repo_dir), RepoState(checkpoint=outside)
     )
     assert whole.unconfirmed_commit_count == 2
+
+
+def test_scoped_status_reports_merge_that_reverts_checkpointed_docs(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "# Old\n", "init")
+    _git(repo_dir, "branch", "side")
+    checkpoint = _commit(repo_dir, "docs/index.md", "# New\n", "update docs")
+    trunk = _git(repo_dir, "branch", "--show-current")
+    _git(repo_dir, "checkout", "-q", "side")
+    _commit(repo_dir, "src/a.txt", "a\n", "code only")
+    _git(repo_dir, "checkout", "-q", trunk)
+    _git(repo_dir, "merge", "-q", "--no-commit", "side")
+    _git(repo_dir, "checkout", "side", "--", "docs")
+    _git(repo_dir, "commit", "-q", "-m", "merge side")
+
+    repo = RepoConfig(name="app", path=repo_dir, subdir="docs")
+    st = inspect_repo_status(repo, RepoState(checkpoint=checkpoint))
+    assert st.unconfirmed_commit_count == 0
+    assert st.has_unconfirmed is True
 
 
 def test_cli_status_checkpoint_and_mark_visited(tmp_path: Path) -> None:

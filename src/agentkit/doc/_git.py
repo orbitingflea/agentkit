@@ -120,7 +120,8 @@ def resolve_commit(repo_path: Path, ref: str) -> str:
 
 def _doc_tree(repo: RepoConfig) -> _DocTree:
     root = ensure_git_repo(repo.path)
-    subdir = _resolve_folder(root, repo.subdir)
+    target = root / _resolve_folder(root, repo.subdir)
+    subdir = target.resolve().relative_to(root).as_posix()
     if subdir == "." and not repo.ignore:
         return _DocTree(root, subdir, ())
     excludes = (f":(exclude,glob){pattern}" for pattern in repo.ignore)
@@ -359,6 +360,7 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
     dirty_files = _status_entries(resolved, pathspec)
     commits: tuple[CommitSummary, ...] = ()
     commit_count = 0
+    changed = checkpoint is not None and head is None
     missing = False
     diverged = False
 
@@ -387,16 +389,21 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
                     == 0
                 )
                 diverged = not anc
+                # A merge can change the tree without a listed commit in scope.
+                changed = (
+                    _run_git(
+                        resolved,
+                        ["diff-tree", "-r", "--quiet", checkpoint, head, *pathspec],
+                        check=False,
+                    ).returncode
+                    != 0
+                )
                 commits, commit_count = _read_commits(
                     resolved, f"{checkpoint}..{head}", pathspec
                 )
 
     has_unconfirmed = bool(
-        dirty_files
-        or commit_count
-        or missing
-        or diverged
-        or (checkpoint is not None and head is None)
+        dirty_files or commit_count or missing or diverged or changed
     )
     folders = discover_folders(repo)
     oldest, oldest_at = select_oldest_unvisited(folders, visits)
