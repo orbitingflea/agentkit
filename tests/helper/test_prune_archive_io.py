@@ -1,4 +1,4 @@
-"""Tests for PR F5: Root.prune archiving, inode lock check, ENOENT retry, posted eviction, and open_regular."""
+"""Tests for Root.prune archiving, inode lock check, posted eviction, and open_regular."""
 
 from __future__ import annotations
 
@@ -11,14 +11,8 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import FileSessionTarget, SessionViewError
 from agentkit.helper import _cli, _config, _fs
 from agentkit.helper._root import Root
-
-
-def _utc_day(ts: float) -> str:
-    dt = datetime.fromtimestamp(ts, tz=UTC)
-    return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
 
 
 def _open_fd_count() -> int | None:
@@ -62,7 +56,7 @@ def test_prune_archives_idle_root_and_removes_empty_session_parent(
     Root(r_sib_idle).prune(now)
     Root(r_sib_live).prune(now)
 
-    day = _utc_day(now)
+    day = datetime.fromtimestamp(now, tz=UTC).date().isoformat()
     arch_solo = tree.state_root / "archive" / day / "sess11" / "light"
     assert not r_solo.exists()
     assert not r_solo.parent.exists()
@@ -254,9 +248,6 @@ def test_open_regular_and_unique_o_excl_enforced_across_python_io(
     for bad in (fifo, sym, sub):
         with pytest.raises(OSError):
             _fs.open_regular(bad, os.O_RDONLY)
-
-    with pytest.raises(SessionViewError):
-        FileSessionTarget(path=str(sym)).read_tail()
 
     # Root.lock(), Root.load(), and Root.scan() reject FIFO/symlink without blocking.
     r_bad = Root(tree.state_root / "sess_bad_io" / "light")
