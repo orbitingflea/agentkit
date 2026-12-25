@@ -10,6 +10,7 @@ from typing import Any
 
 from agentkit.chat._validate import check_seconds, positive_int
 from agentkit.chat._validate import command as validate_command
+from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 
 T3_ATTACH_KEYS = frozenset({"base_url", "timeout"})
 T3_SPAWN_REQUIRED_KEYS = ("base_url", "project_id", "provider", "model")
@@ -39,6 +40,8 @@ STATUS_FEED_KEYS = frozenset(
     {"command", "startup_timeout", "restart_delay", "max_restart_delay"}
 )
 TASKBOARD_KEYS = frozenset({"command", "command_name", "timeout", "page_size"})
+_VOICE_INT_KEYS = frozenset({"sample_rate", "frame_ms"})
+_VOICE_ZERO_KEYS = frozenset({"pre_roll_s", "early_chunk_s"})
 
 _TASKBOARD_COMMAND_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 
@@ -55,6 +58,7 @@ __all__ = [
     "parse_status_feed",
     "parse_t3code",
     "parse_taskboard",
+    "parse_voice",
     "reject_unknown_keys",
     "require_path",
 ]
@@ -71,6 +75,9 @@ def load_object(path: str | Path) -> dict[str, Any]:
     return data
 
 
+_SECRET_WORDS = ("token", "secret", "api_key", "password")
+
+
 def reject_unknown_keys(
     data: Mapping[str, Any],
     allowed: Collection[str],
@@ -80,11 +87,13 @@ def reject_unknown_keys(
 ) -> None:
     """Raise `ValueError` if `data` has keys outside `allowed`.
 
-    When `secret_hint` is given and an unknown key contains `"token"`, the error
+    When `secret_hint` is given and an unknown key names a secret, the error
     instructs the user to supply secrets outside the config file.
     """
     unknown = sorted(set(data) - set(allowed))
-    if secret_hint is not None and any("token" in key.lower() for key in unknown):
+    if secret_hint is not None and any(
+        word in key.lower() for key in unknown for word in _SECRET_WORDS
+    ):
         raise ValueError(f"{where} must not hold secrets; {secret_hint}")
     if unknown:
         raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
@@ -243,3 +252,23 @@ def parse_taskboard(
                 f"{where}.page_size must be an integer between 1 and 8"
             ) from None
     return dict(value)
+
+
+def parse_voice(value: object, *, where: str = "config.voice") -> VoiceSegmenterConfig:
+    """Validate a `voice` config section."""
+    if value is None:
+        return VoiceSegmenterConfig()
+    if not isinstance(value, dict):
+        raise TypeError(f"{where} must be an object")
+    reject_unknown_keys(value, VoiceSegmenterConfig.__dataclass_fields__, where)
+    settings: dict[str, Any] = {
+        key: (
+            positive_int(raw, f"{where}.{key}")
+            if key in _VOICE_INT_KEYS
+            else float(
+                check_seconds(raw, f"{where}.{key}", allow_zero=key in _VOICE_ZERO_KEYS)
+            )
+        )
+        for key, raw in value.items()
+    }
+    return VoiceSegmenterConfig(**settings)

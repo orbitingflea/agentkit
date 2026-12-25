@@ -1,0 +1,111 @@
+"""What connectors share when they listen to a call and write in its chat."""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable
+from typing import TypeVar
+
+from agentkit.chat._types import DeliveryUnknown, PartialDelivery
+from agentkit.chat._validate import positive_int
+from agentkit.chat._voice_segmenter import AudioClip, format_voice_message
+
+__all__ = [
+    "DEFAULT_MAX_CHAT_CHARS",
+    "CallChat",
+    "ingest_clip",
+    "split_chat_text",
+]
+
+DEFAULT_MAX_CHAT_CHARS = 1000
+_ECHO_WINDOW_S = 60.0
+_T = TypeVar("_T")
+
+
+def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
+    """Pass `clip` to `ingest` as a message with its recording attached."""
+    text = format_voice_message(clip)
+    if not clip.wav_bytes:
+        return ingest(text, blocks_post=False)
+    with tempfile.TemporaryFile() as fp:
+        fp.write(clip.wav_bytes)
+        fp.seek(0)
+        name = f"{clip.utterance_id}-{clip.chunk_index}.wav"
+        return ingest(text, blocks_post=False, files=[(name, fp)])
+
+
+def split_chat_text(text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS) -> list[str]:
+    """Split `text` into parts of at most `max_chars`, at line ends or spaces if possible."""
+    positive_int(max_chars, "max_chars")
+    rest = text.strip("\r\n")
+    parts: list[str] = []
+    while len(rest) > max_chars:
+        cut, skip = rest.rfind("\n", 0, max_chars + 1), 1
+        if not rest[: max(cut, 0)].strip():
+            cut = rest.rfind(" ", 0, max_chars + 1)
+        if not rest[: max(cut, 0)].strip():
+            cut, skip = max_chars, 0
+        parts.append(rest[:cut])
+        rest = rest[cut + skip :]
+    return [part.rstrip() for part in (*parts, rest) if part.strip()]
+
+
+def _echo_key(text: str) -> str:
+    return "".join(text.split()).lower()
+
+
+class CallChat:
+    """Writes text of any length in a call's chat and knows its own messages again."""
+
+    def __init__(
+        self,
+        max_chars: int = DEFAULT_MAX_CHAT_CHARS,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._max_chars = positive_int(max_chars, "max_chars")
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._sent: deque[tuple[str, float]] = deque(maxlen=128)
+
+    def send(self, text: str, send_part: Callable[[str], object]) -> str:
+        """Send `text` in parts and return their made-up ids, joined by commas.
+
+        A failure after the first part raises `PartialDelivery` or `DeliveryUnknown`
+        with the ids of the parts that people in the call can already see.
+        """
+        parts = split_chat_text(text, self._max_chars)
+        if not parts:
+            raise ValueError("chat message must be non-empty")
+        seen: list[str] = []
+        for part in parts:
+            entry = (_echo_key(part), self._clock())
+            with self._lock:
+                self._sent.append(entry)
+            try:
+                send_part(part)
+            except DeliveryUnknown as exc:
+                raise DeliveryUnknown(exc.cause, ",".join(seen) or None) from exc
+            except Exception as exc:
+                with self._lock:
+                    if entry in self._sent:
+                        self._sent.remove(entry)
+                if seen:
+                    raise PartialDelivery(",".join(seen), exc) from exc
+                raise
+            seen.append(f"call-chat-{uuid.uuid4().hex}")
+        return ",".join(seen)
+
+    def is_echo(self, text: str) -> bool:
+        """Return whether `text` is a part sent lately; each part matches once."""
+        key, oldest = _echo_key(text), self._clock() - _ECHO_WINDOW_S
+        with self._lock:
+            for entry in self._sent:
+                if entry[0] == key and entry[1] >= oldest:
+                    self._sent.remove(entry)
+                    return True
+        return False

@@ -122,6 +122,7 @@ def _validate_client_url(url: str) -> str:
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
+        (parts.hostname or "").encode("idna")
     except ValueError as exc:
         raise StoreValidationError("invalid store url") from exc
     if (

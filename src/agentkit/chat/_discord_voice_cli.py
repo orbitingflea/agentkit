@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib
-import logging
 import os
 import sys
 from collections.abc import Sequence
@@ -13,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import open_t3_stack
+from agentkit.chat._app import open_t3_stack, start_logging
 from agentkit.chat._app_config import (
     load_object,
     parse_t3code,
@@ -117,10 +116,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         )
     except (OSError, TypeError, ValueError) as exc:
         return _fail(exc)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    start_logging()
     with open_t3_stack(
         data_dir=config.data_dir,
         adapter=adapter,

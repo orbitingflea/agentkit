@@ -15,7 +15,7 @@ sources:
     title: "Attendee"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:44:40+00:00
+  at: 2026-12-25T14:53:29+00:00
 status: stable
 ---
 
@@ -28,7 +28,8 @@ status: stable
 - **Join:** invite the bot from any T3 Code thread with `agentkit chat meeting join <url>`. By default it binds `T3CODE_THREAD_ID`; pass `--new-thread` to start a new T3 thread.
 - **Listen:** each speaker's 16 kHz audio is sliced on natural pauses via `MultiSpeakerSegmenter` and forwarded as WAV attachments, alongside inbound meeting chat messages (`[chat] Speaker: ...`).
 - **Reply:** the agent posts only in meeting chat and never speaks aloud. Meeting chat messages cannot be edited or deleted.[^adapter]
-- **Leave:** participants remove the bot or end the call in Zoom or Google Meet. No leave command is exposed to the agent.
+- **Access:** the meeting thread has full access to tools and files, so an agent can act on what any participant says. To make it ask first, set `"runtime_mode": "approval-required"` in `t3code`.
+- **Leave:** participants remove the bot or end the call in Zoom or Google Meet. No leave command is exposed to the agent. The thread takes another meeting after the last one ended; until then its agent can still read the ended meeting, but cannot post there.
 
 ## Setup
 

@@ -1,4 +1,4 @@
-"""Attendee HTTP client, meeting URL classification, and message chunking."""
+"""Attendee HTTP client and meeting URL classification."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from agentkit.chat._t3_client import NO_REDIRECT_OPENER, validate_http_url
 from agentkit.chat._validate import check_seconds
 
 __all__ = [
-    "DEFAULT_MAX_CHAT_CHARS",
     "ENV_ATTENDEE_API_KEY",
     "ENV_MEETING_CONFIG",
     "ENV_MEETING_SECRET",
@@ -25,7 +24,6 @@ __all__ = [
     "ListenAddress",
     "MeetingPlatform",
     "detect_meeting_platform",
-    "split_meeting_message",
 ]
 
 MeetingPlatform = Literal["zoom", "google_meet"]
@@ -35,7 +33,6 @@ ENV_MEETING_CONFIG = "AGENTKIT_CHAT_MEETING_CONFIG"
 ENV_MEETING_SECRET = "AGENTKIT_CHAT_MEETING_SECRET"
 ENV_MEETING_SOCKET = "AGENTKIT_CHAT_MEETING_SOCKET"
 ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
-DEFAULT_MAX_CHAT_CHARS = 1000
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _WEBHOOK_TRIGGERS = (
@@ -77,32 +74,6 @@ def detect_meeting_platform(url: str) -> MeetingPlatform:
     raise ValueError(
         f"unsupported meeting URL host {host!r}; expected zoom.us or meet.google.com"
     )
-
-
-def split_meeting_message(
-    text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS
-) -> list[str]:
-    """Split meeting chat text into chunks of at most `max_chars` characters."""
-    cleaned = text.strip()
-    if not cleaned:
-        return []
-    if len(cleaned) <= max_chars:
-        return [cleaned]
-    chunks: list[str] = []
-    remaining = cleaned
-    while len(remaining) > max_chars:
-        cut = remaining.rfind("\n", 0, max_chars + 1)
-        if cut < max_chars // 2:
-            cut = remaining.rfind(" ", 0, max_chars + 1)
-        if cut < max_chars // 2:
-            cut = max_chars
-        part = remaining[:cut].rstrip()
-        if part:
-            chunks.append(part)
-        remaining = remaining[cut:].lstrip()
-    if remaining:
-        chunks.append(remaining)
-    return chunks
 
 
 class AttendeeClient:
@@ -177,6 +148,7 @@ class AttendeeClient:
         body: dict[str, Any] = {
             "meeting_url": meeting_url.strip(),
             "bot_name": bot_name,
+            "metadata": {"bot_name": bot_name},
             "recording_settings": {"format": "none"},
             "webhooks": [{"url": webhook_url, "triggers": list(_WEBHOOK_TRIGGERS)}],
             "websocket_settings": {
@@ -194,10 +166,34 @@ class AttendeeClient:
             }
         return self._request("POST", "/api/v1/bots", body)
 
+    def _request_bot(
+        self,
+        method: str,
+        bot_id: str,
+        action: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        bot = urllib.parse.quote(bot_id, safe="")
+        return self._request(method, f"/api/v1/bots/{bot}/{action}", payload)
+
     def send_chat_message(self, bot_id: str, message: str) -> dict[str, Any]:
         """Post one chat message to everyone in the bot's active meeting."""
-        return self._request(
-            "POST",
-            f"/api/v1/bots/{urllib.parse.quote(bot_id, safe='')}/send_chat_message",
-            {"message": message, "to": "everyone"},
-        )
+        payload = {"message": message, "to": "everyone"}
+        return self._request_bot("POST", bot_id, "send_chat_message", payload)
+
+    def leave(self, bot_id: str) -> None:
+        """Tell the bot to leave its meeting."""
+        self._request_bot("POST", bot_id, "leave", {})
+
+    def participant_names(self, bot_id: str) -> dict[str, str]:
+        """Return the names of everyone the bot has met in its meeting, by speaker id."""
+        names: dict[str, str] = {}
+        action = "participants"
+        while True:
+            page = self._request_bot("GET", bot_id, action)
+            for person in page.get("results") or ():
+                if isinstance(name := person.get("name"), str):
+                    names[str(person.get("uuid"))] = name
+            if not (following := page.get("next")):
+                return names
+            action = f"participants?{urllib.parse.urlsplit(following).query}"

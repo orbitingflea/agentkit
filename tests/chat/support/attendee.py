@@ -1,0 +1,118 @@
+"""In-process stand-in for Attendee's bot REST API."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import threading
+import urllib.parse
+from typing import Any
+
+
+class FakeAttendee:
+    """Minimal in-process Attendee REST API stub."""
+
+    def __init__(self, *, api_key: str = "att-secret") -> None:
+        self.api_key = api_key
+        self.created_bots: list[dict[str, Any]] = []
+        self.sent_chats: list[tuple[str, dict[str, Any]]] = []
+        self.chat_statuses: list[int] = []
+        self.left: list[str] = []
+        self.names: list[tuple[str, str]] = []
+        self.names_fail = False
+        self.lock = threading.Lock()
+        self._seq = 0
+        self._http = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), self._handler_cls()
+        )
+        self.base_url = f"http://127.0.0.1:{self._http.server_address[1]}"
+        self._thread = threading.Thread(
+            target=self._http.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            daemon=True,
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+        self._thread.join(timeout=2.0)
+
+    def record_bot(self, body: dict[str, Any]) -> str:
+        with self.lock:
+            self._seq += 1
+            bot_id = f"bot_{self._seq}"
+            self.created_bots.append(body)
+            return bot_id
+
+    def record_chat(self, bot_id: str, body: dict[str, Any]) -> tuple[int, str]:
+        with self.lock:
+            if self.chat_statuses:
+                code = self.chat_statuses.pop(0)
+                if code != 200:
+                    return code, ""
+            self.sent_chats.append((bot_id, body))
+            return 200, f"chat_{len(self.sent_chats)}"
+
+    def _handler_cls(self) -> type[http.server.BaseHTTPRequestHandler]:
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                url = urllib.parse.urlsplit(self.path)
+                assert url.path.endswith("/participants")
+                if stub.names_fail:
+                    self._json(502, {})
+                    return
+                query = urllib.parse.parse_qs(url.query)
+                start = int(query.get("cursor", ["0"])[0])
+                following = f"{stub.base_url}{url.path}?cursor={start + 1}"
+                self._json(
+                    200,
+                    {
+                        "results": [
+                            {"uuid": uuid, "name": name}
+                            for uuid, name in stub.names[start : start + 1]
+                        ],
+                        "next": following if start + 1 < len(stub.names) else None,
+                    },
+                )
+
+            def do_POST(self) -> None:
+                if self.headers.get("Authorization") != f"Token {stub.api_key}":
+                    self._json(401, {"detail": "unauthorized"})
+                    return
+                length = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if self.path == "/api/v1/bots":
+                    bot_id = stub.record_bot(body)
+                    self._json(201, {"id": bot_id, "state": "ready"})
+                    return
+                if self.path.endswith("/send_chat_message"):
+                    bot_id = self.path.split("/")[4]
+                    code, _msg_id = stub.record_chat(bot_id, body)
+                    if code != 200:
+                        self._json(code, {"detail": "send failed"})
+                    else:
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    return
+                if self.path.endswith("/leave"):
+                    stub.left.append(self.path.split("/")[4])
+                    self._json(200, {})
+                    return
+                self._json(404, {"detail": "not found"})
+
+            def _json(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        return Handler

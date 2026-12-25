@@ -8,25 +8,24 @@ import hashlib
 import importlib.util
 import logging
 import os
-import signal
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import open_t3_stack
+from agentkit.chat._app import install_signals, open_t3_stack, start_logging
 from agentkit.chat._app_config import (
     load_object,
     parse_t3code,
+    parse_voice,
     reject_unknown_keys,
     require_path,
 )
-from agentkit.chat._core import Core
 from agentkit.chat._prompts import t3_reply_hint
-from agentkit.chat._router import Router
 from agentkit.chat._validate import check_seconds, opt_bool, positive_int, segment
+from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat._zoom_web_audio import (
     IsolatedAudioSink,
@@ -39,11 +38,11 @@ from agentkit.chat._zoom_web_cdp import (
     validate_cdp_url,
 )
 from agentkit.chat._zoom_web_dom import (
-    DEFAULT_MAX_CHAT_CHARS,
     ZoomWebDom,
     derive_meeting_key,
     extract_meeting_id_key,
 )
+from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zoom_web import (
     DEFAULT_POLL_INTERVAL,
     DEFAULT_SPEAKER_HOLD_SECONDS,
@@ -149,16 +148,12 @@ def load_config(path: str | Path) -> ZoomWebConfig:
     socket_path = require_path(raw, "socket_path")
     project = _check_str(raw, "project", "zoom-web")
     segment(project, "config.project")
-    t3code = parse_t3code(
+    t3code = {"runtime_mode": "approval-required"} | parse_t3code(
         raw.get("t3code"),
         secret_hint=f"pass T3 tokens via {ENV_T3_TOKEN}",
     )
     raw_cdp = _check_opt_str(raw, "cdp_url")
     cdp_url = validate_cdp_url(raw_cdp) if raw_cdp else None
-    voice_raw = raw.get("voice", {})
-    if not isinstance(voice_raw, dict):
-        raise TypeError("config.voice must be a JSON object")
-    voice = VoiceSegmenterConfig(**voice_raw)
     self_raw = raw.get("self_names", [])
     if not isinstance(self_raw, list) or not all(isinstance(n, str) for n in self_raw):
         raise TypeError("config.self_names must be a list of strings")
@@ -194,20 +189,14 @@ def load_config(path: str | Path) -> ZoomWebConfig:
         self_names=self_names,
         require_in_meeting=opt_bool(raw, "require_in_meeting", default=True),
         session_id=_check_opt_str(raw, "session_id"),
-        voice=voice,
+        voice=parse_voice(raw.get("voice")),
     )
 
 
-def _install_stop_signals(
-    stack: contextlib.ExitStack, stop_cb: Callable[[], None]
-) -> None:
-    def _handle(_signum: int, _frame: Any) -> None:
-        stop_cb()
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        prev = signal.getsignal(sig)
-        signal.signal(sig, _handle)
-        stack.callback(signal.signal, sig, prev)
+def _stop_after(chrome: VisibleChromeProcess, stop: threading.Event) -> None:
+    chrome.wait()
+    logger.info("Visible Chrome exited; stopping Zoom Web connector")
+    stop.set()
 
 
 def run(argv: Sequence[str] | None = None) -> int:
@@ -251,15 +240,9 @@ def run(argv: Sequence[str] | None = None) -> int:
             meeting_key = derive_meeting_key(meeting_url)
         meeting_title = args.title.strip() if args.title else config.meeting_title
         cdp_url = validate_cdp_url(args.cdp_url) if args.cdp_url else config.cdp_url
-        from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
-
         prompt = zoom_web_system_prompt(config.socket_path)
-        t3_kwargs: dict[str, Any] = {
-            "runtime_mode": "approval-required",
-            **config.t3code,
-        }
         runtime = T3Runtime(
-            **t3_kwargs,
+            **config.t3code,
             token=os.environ.get(ENV_T3_TOKEN, ""),
             system_prompt=prompt,
             reply_hint=t3_reply_hint(config.socket_path, supports_edit=False),
@@ -268,135 +251,94 @@ def run(argv: Sequence[str] | None = None) -> int:
         print(f"agentkit chat zoom-web: {exc}", file=sys.stderr)
         return 2
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
-    adapter_holder: list[ZoomWebAdapter] = []
-
-    def _on_stop() -> None:
-        if adapter_holder:
-            adapter_holder[0].stop()
-        else:
-            raise KeyboardInterrupt
-
+    start_logging()
+    stop = threading.Event()
     with contextlib.ExitStack() as stack:
-        _install_stop_signals(stack, _on_stop)
+        install_signals(stack, stop)
         try:
-            with contextlib.suppress(KeyboardInterrupt):
-                if session_id is not None:
-                    runtime.validate_session(session_id)
-                sink: IsolatedAudioSink | None = None
-                audio_source: str | None = None
-                if config.audio_capture:
-                    if cdp_url is None:
-                        sink = stack.enter_context(
-                            IsolatedAudioSink(
-                                config.audio_sink_name or f"agentkit_zoom_{os.getpid()}"
-                            )
-                        )
-                        audio_source = sink.monitor_source
-                    elif config.audio_sink_name:
-                        audio_source = f"{config.audio_sink_name}.monitor"
-                    else:
-                        logger.warning(
-                            "Attach mode (--cdp-url) without audio_sink_name: audio capture disabled"
-                        )
-                chrome: VisibleChromeProcess | None = None
+            if session_id is not None:
+                runtime.validate_session(session_id)
+            sink: IsolatedAudioSink | None = None
+            audio_source: str | None = None
+            if config.audio_capture:
                 if cdp_url is None:
-                    profile = (
-                        Path(config.profile_dir)
-                        if config.profile_dir
-                        else Path(config.data_dir) / "zoom_web_profile"
-                    )
-                    chrome = stack.enter_context(
-                        VisibleChromeProcess(
-                            profile_dir=profile,
-                            initial_url=meeting_url,
-                            chrome_binary=config.chrome_binary,
-                            pulse_sink=sink.sink_name if sink is not None else None,
-                            display=config.display,
+                    sink = stack.enter_context(
+                        IsolatedAudioSink(
+                            config.audio_sink_name or f"agentkit_zoom_{os.getpid()}"
                         )
                     )
-                    cdp_url = chrome.cdp_url
-
-                numeric_key = extract_meeting_id_key(meeting_url)
-                url_hint = numeric_key.removeprefix("zoom-") if numeric_key else ""
-                dom = ZoomWebDom(
+                    audio_source = sink.monitor_source
+                elif config.audio_sink_name:
+                    audio_source = f"{config.audio_sink_name}.monitor"
+                else:
+                    logger.warning(
+                        "Attach mode (--cdp-url) without audio_sink_name: audio capture disabled"
+                    )
+            if cdp_url is None:
+                chrome = stack.enter_context(
+                    VisibleChromeProcess(
+                        profile_dir=config.profile_dir
+                        or Path(config.data_dir) / "zoom_web_profile",
+                        initial_url=meeting_url,
+                        chrome_binary=config.chrome_binary,
+                        pulse_sink=sink.sink_name if sink is not None else None,
+                        display=config.display,
+                    )
+                )
+                cdp_url = chrome.cdp_url
+                threading.Thread(
+                    target=_stop_after,
+                    args=(chrome, stop),
+                    name="zoom-web-chrome-watch",
+                    daemon=True,
+                ).start()
+            numeric_key = extract_meeting_id_key(meeting_url)
+            url_hint = numeric_key.removeprefix("zoom-") if numeric_key else ""
+            adapter = ZoomWebAdapter(
+                dom=ZoomWebDom(
                     stack.enter_context(CdpClient(cdp_url, target_url_hint=url_hint))
+                ),
+                project=config.project,
+                meeting_key=meeting_key,
+                meeting_title=meeting_title,
+                dynamic_meeting_key=not explicit_key and session_id is None,
+                segmenter_config=config.voice,
+                poll_interval=config.poll_interval,
+                speaker_hold_seconds=config.speaker_hold_seconds,
+                max_chat_chars=config.max_chat_chars,
+                self_names=config.self_names,
+                require_in_meeting=config.require_in_meeting,
+            )
+            t3 = stack.enter_context(
+                open_t3_stack(
+                    data_dir=config.data_dir,
+                    adapter=adapter,
+                    runtime=runtime,
+                    socket_path=config.socket_path,
+                    system_prompt=prompt,
+                    validate_bind_session=runtime.validate_session,
                 )
-
-                def _on_pcm(pcm: bytes) -> None:
-                    adapter_holder[0].push_audio_pcm(pcm)
-
-                capture = (
-                    PcmAudioCapture(
-                        parec_command(
-                            audio_source,
-                            sample_rate=config.voice.sample_rate,
-                            frame_ms=config.voice.frame_ms,
-                        ),
-                        on_pcm=_on_pcm,
-                        frame_bytes=config.voice.frame_bytes,
-                    )
-                    if audio_source is not None
-                    else None
+            )
+            if session_id is not None:
+                t3.router.bind_thread(
+                    config.project, meeting_key, session_id, title=meeting_title
                 )
-                adapter = ZoomWebAdapter(
-                    dom=dom,
-                    project=config.project,
-                    meeting_key=meeting_key,
-                    meeting_title=meeting_title,
-                    dynamic_meeting_key=not explicit_key and session_id is None,
-                    audio_capture=capture,
-                    segmenter_config=config.voice,
-                    poll_interval=config.poll_interval,
-                    speaker_hold_seconds=config.speaker_hold_seconds,
-                    max_chat_chars=config.max_chat_chars,
-                    self_names=config.self_names,
-                    require_in_meeting=config.require_in_meeting,
-                )
-                adapter_holder.append(adapter)
-                t3 = stack.enter_context(
-                    open_t3_stack(
-                        data_dir=config.data_dir,
-                        adapter=adapter,
-                        runtime=runtime,
-                        socket_path=config.socket_path,
-                        system_prompt=prompt,
-                        validate_bind_session=runtime.validate_session,
-                        core_factory=Core,
-                        router_factory=Router,
-                        bridge_factory=T3Bridge,
-                        watcher_factory=T3FailureWatcher,
-                    )
-                )
-                if session_id is not None:
-                    t3.router.bind_thread(
-                        config.project,
-                        meeting_key,
-                        session_id,
-                        title=meeting_title,
-                    )
-                adapter.bind(t3.router)
-                if chrome is not None:
-                    managed_chrome = chrome
-
-                    def _watch_chrome() -> None:
-                        if managed_chrome.wait() is not None and adapter_holder:
-                            logger.info(
-                                "Visible Chrome exited; stopping Zoom Web connector"
-                            )
-                            adapter_holder[0].stop()
-
-                    threading.Thread(
-                        target=_watch_chrome, name="zoom-web-chrome-watch", daemon=True
-                    ).start()
-                print(
-                    f"Zoom Web connector ready (cdp={cdp_url}, meeting={meeting_key}, "
-                    f"audio={audio_source or 'disabled'}). Sign in and join in Chrome.",
-                    file=sys.stderr,
-                )
-                adapter.run()
+            adapter.bind(t3.router)
+            print(
+                f"Zoom Web connector ready (cdp={cdp_url}, meeting={meeting_key}, "
+                f"audio={audio_source or 'disabled'}). Sign in and join in Chrome.",
+                file=sys.stderr,
+            )
+            capture = audio_source and PcmAudioCapture(
+                parec_command(
+                    audio_source,
+                    sample_rate=config.voice.sample_rate,
+                    frame_ms=config.voice.frame_ms,
+                ),
+                on_pcm=adapter.push_audio_pcm,
+                frame_bytes=config.voice.frame_bytes,
+            )
+            adapter.run(stop, capture or None)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             print(f"agentkit chat zoom-web: {exc}", file=sys.stderr)
             return 2

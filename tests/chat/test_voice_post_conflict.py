@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import array
 import base64
 import json
-import math
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from support.audio import silence, tone
 from support.chat import chat, wait_until
 from support.discord_voice_harness import running_voice
 
@@ -25,18 +24,6 @@ from agentkit.chat.testing import RecordingAdapter
 from agentkit.chat.zoom_web import ZoomWebAdapter
 
 
-def _tone_pcm(duration_ms: int, *, amp: int = 3000, rate: int = 16_000) -> bytes:
-    count = round(duration_ms * rate / 1000.0)
-    samples = array.array(
-        "h",
-        (
-            int(amp * math.sin(2.0 * math.pi * 440.0 * idx / rate))
-            for idx in range(count)
-        ),
-    )
-    return samples.tobytes()
-
-
 class _StubAttendeeClient(AttendeeClient):
     def __init__(self) -> None:
         self.sent_chats: list[tuple[str, str]] = []
@@ -47,7 +34,11 @@ class _StubAttendeeClient(AttendeeClient):
 
     def send_chat_message(self, bot_id: str, message: str) -> dict[str, Any]:
         self.sent_chats.append((bot_id, message))
-        return {"id": f"sent_{len(self.sent_chats)}"}
+        return {}
+
+    def participant_names(self, bot_id: str) -> dict[str, str]:
+        del bot_id
+        return {}
 
 
 class _StubZoomDom:
@@ -63,9 +54,6 @@ class _StubZoomDom:
 
     def send_chat(self, text: str) -> None:
         self.sent.append(text)
-
-    def close(self) -> None:
-        pass
 
 
 def test_blocks_post_false_wakes_reopens_persists_and_preserves_unread(
@@ -181,7 +169,7 @@ def test_meeting_continuous_audio_avoids_post_conflict_and_preserves_unread(
     )
 
     def emit_clip(speaker_uuid: str) -> None:
-        pcm = base64.b64encode(_tone_pcm(600)).decode("ascii")
+        pcm = base64.b64encode(tone(0.6)).decode("ascii")
         adapter.handle_audio_frame(
             {
                 "bot_id": "bot_1",
@@ -355,11 +343,10 @@ def test_zoom_web_voice_clip_is_non_blocking_while_history_stays_passive(
         adapter.poll_once()
         assert runtime.calls == []
 
-        silence = b"\x00\x00" * 8_000
         now[0] += 0.4
-        adapter.push_audio_pcm(_tone_pcm(300))
+        adapter.push_audio_pcm(tone(0.3))
         now[0] += 0.5
-        adapter.push_audio_pcm(silence)
+        adapter.push_audio_pcm(silence(0.5))
         wait_until(lambda: len(runtime.calls) == 1)
 
         dom.state = ZoomPageState(
@@ -371,9 +358,9 @@ def test_zoom_web_voice_clip_is_non_blocking_while_history_stays_passive(
         )
         adapter.poll_once()
         now[0] += 0.4
-        adapter.push_audio_pcm(_tone_pcm(300))
+        adapter.push_audio_pcm(tone(0.3))
         now[0] += 0.5
-        adapter.push_audio_pcm(silence)
+        adapter.push_audio_pcm(silence(0.5))
         wait_until(lambda: len(runtime.calls) == 2)
 
         msgs = core.list_messages("zoom-web", "zoom-1")

@@ -171,3 +171,29 @@ def test_cdp_client_zoom_tab_selection_and_enter_events() -> None:
             )
             assert client.refresh_target() is True
             assert client.evaluate("1") == "meeting-tab"
+
+
+def test_refresh_target_leaves_the_meeting_tab_only_for_a_better_one() -> None:
+    with (
+        FakeCdpServer(on_evaluate=lambda _e: "first") as first,
+        FakeCdpServer(on_evaluate=lambda _e: "second") as second,
+    ):
+
+        def tab(url: str, server: FakeCdpServer) -> dict[str, str]:
+            return {"type": "page", "url": url, "webSocketDebuggerUrl": server.ws_url}
+
+        web_client = "https://app.zoom.us/wc/1234567890/join"
+        launcher = "https://us05web.zoom.us/j/1234567890"
+        first.targets = [tab(web_client, first), tab(web_client, second)]
+        with CdpClient(first.cdp_url) as client:
+            assert client.evaluate("1") == "first"
+            first.targets.reverse()
+            assert client.refresh_target() is False
+            assert client.evaluate("1") == "first"
+
+        first.targets = [tab(launcher, first)]
+        with CdpClient(first.cdp_url) as client:
+            assert client.evaluate("1") == "first"
+            first.targets.append(tab(web_client, second))
+            assert client.refresh_target() is True
+            assert client.evaluate("1") == "second"

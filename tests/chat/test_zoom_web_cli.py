@@ -58,6 +58,10 @@ def test_load_config_example_and_validation(
         ({"self_names": "Alice"}, TypeError),
         ({"max_chat_chars": 0}, ValueError),
         ({"poll_interval": 0}, ValueError),
+        ({"voice": {"silence_commit_s": "1"}}, ValueError),
+        ({"voice": {"silence_commit_s": -1}}, ValueError),
+        ({"voice": {"silence_comit_s": 1}}, ValueError),
+        ({"voice": {"sample_rate": 16000.0}}, TypeError),
     ):
         p = tmp_path / f"bad_{next(iter(patch))}.json"
         p.write_text(json.dumps({**_base_config(tmp_path), **patch}))
