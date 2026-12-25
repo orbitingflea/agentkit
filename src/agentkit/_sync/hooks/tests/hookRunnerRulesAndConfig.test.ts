@@ -10,6 +10,7 @@ import {
   makeHookSandbox,
   recorded,
   useTempFolder,
+  writeFile,
 } from "./kit.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -18,18 +19,17 @@ const NodePath = process.getBuiltinModule("node:path");
 const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
 
+const writeRule = (hooksDir: string, name: string, rule: unknown): void =>
+  writeFile(
+    NodePath.join(hooksDir, `${name}.json`),
+    typeof rule === "string" ? rule : JSON.stringify(rule),
+  );
+const startSession = (sandbox: Sandbox, at?: string) =>
+  sandbox.call("claude", "SessionStart", recorded.claude.sessionStart, at);
+
 describe("the rule files of a hooks folder", () => {
-  const writeRule = (hooksDir: string, name: string, rule: unknown): void => {
-    NodeFS.mkdirSync(hooksDir, { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(hooksDir, `${name}.json`),
-      typeof rule === "string" ? rule : JSON.stringify(rule),
-    );
-  };
   const says = (text: string): ReadonlyArray<string> => ["/bin/sh", "-c", `printf %s '${text}'`];
   const adds = (name: string) => ({ events: ["SessionStart"], command: says(context(name)) });
-  const startSession = (sandbox: Sandbox, at?: string) =>
-    sandbox.call("claude", "SessionStart", recorded.claude.sessionStart, at);
 
   it("merge in the code point order of their names, and a name can be a number", async () => {
     const sandbox = makeSandbox();
@@ -239,19 +239,10 @@ describe("automated runs and rule filtering", () => {
 });
 
 describe("multi-source host config (~/.agentkit/config.json)", () => {
-  const writeRule = (hooksDir: string, name: string, rule: unknown): void => {
-    NodeFS.mkdirSync(hooksDir, { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(hooksDir, `${name}.json`),
-      typeof rule === "string" ? rule : JSON.stringify(rule),
-    );
-  };
   const adds = (name: string) => ({
     events: ["SessionStart"],
     command: ["/bin/sh", "-c", 'printf %s "$1"', "sh", context(name)],
   });
-  const startSession = (sandbox: Sandbox, at?: string) =>
-    sandbox.call("claude", "SessionStart", recorded.claude.sessionStart, at);
 
   it("runs hooks from configured sources and ~/.agentkit/hooks in name order, resolving relative scripts per source", async () => {
     const sandbox = makeSandbox();

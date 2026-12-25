@@ -12,7 +12,7 @@ export type Snapshot =
       readonly state: "file";
       readonly path: string;
       readonly landing: string;
-      readonly bytes: Uint8Array;
+      readonly bytes: Buffer;
       readonly mode: number;
     }
   | { readonly state: "blocked"; readonly path: string; readonly problem: string };
@@ -27,12 +27,7 @@ export type LstatResult =
 
 export const snapshotText = (
   snapshot: Extract<Snapshot, { readonly state: "file" }>,
-): string =>
-  Buffer.from(
-    snapshot.bytes.buffer,
-    snapshot.bytes.byteOffset,
-    snapshot.bytes.byteLength,
-  ).toString("utf8");
+): string => snapshot.bytes.toString("utf8");
 
 export const lstatEntry = (path: string): LstatResult => {
   try {
@@ -46,7 +41,7 @@ export const lstatEntry = (path: string): LstatResult => {
 const readRegularFile = (
   path: string,
 ):
-  | { readonly ok: true; readonly bytes: Uint8Array; readonly mode: number }
+  | { readonly ok: true; readonly bytes: Buffer; readonly mode: number }
   | { readonly ok: false; readonly problem: string } => {
   const { O_NONBLOCK, O_RDONLY } = NodeFS.constants;
   let fd: number;
@@ -81,7 +76,7 @@ export const createSnapshots = (): Snapshots => {
   const byPath = new Map<string, Snapshot>();
   const byLanding = new Map<
     string,
-    | { readonly state: "file"; readonly bytes: Uint8Array; readonly mode: number }
+    | { readonly state: "file"; readonly bytes: Buffer; readonly mode: number }
     | { readonly state: "blocked"; readonly problem: string }
   >();
 

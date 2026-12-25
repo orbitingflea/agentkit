@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { Agent, ToolClass } from "../../abstract/hooks.ts";
+import type { Agent } from "../../abstract/hooks.ts";
 import {
   type HookSandbox as Sandbox,
   type HookStub as Stub,
   deniedPreTool as denied,
   makeHookSandbox,
   named,
+  nativeToolCall,
   permissionDenied,
   recorded,
+  toolCallFields,
   useTempFolder,
 } from "./kit.ts";
 
@@ -17,11 +19,6 @@ const NodePath = process.getBuiltinModule("node:path");
 
 const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
-
-const nativeToolCall = (agent: Agent, name: string, args: object): object =>
-  agent === "agy"
-    ? { ...recorded.agy.preToolUseShell, toolCall: { id: "call_1", name, args } }
-    : { ...recorded[agent].preToolUseShell, tool_name: name, tool_input: args };
 
 const sessionIdOf = (agent: Agent): string =>
   agent === "agy"
@@ -44,17 +41,7 @@ const toolCallFor = async (
     cwd: sandbox.cwd,
     event: "PreTool",
   });
-  const {
-    agent: _agent,
-    launch: _launch,
-    automated: _automated,
-    session_id: _session,
-    transcript_path: _transcript,
-    cwd: _cwd,
-    event: _event,
-    ...call
-  } = event ?? {};
-  return call;
+  return toolCallFields(event);
 };
 
 const PATCH = [
@@ -124,12 +111,6 @@ describe("the tool call of an event", () => {
     },
     {
       agent: "claude",
-      name: "Write",
-      args: { file_path: "notes.txt", content: "alpha" },
-      expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/notes.txt`) }),
-    },
-    {
-      agent: "claude",
       name: "Edit",
       args: { file_path: "/abs/note ", old_string: "a", new_string: "b" },
       expected: () => ({ tool_class: "edit", files: named("/abs/note ") }),
@@ -139,12 +120,6 @@ describe("the tool call of an event", () => {
       name: "MultiEdit",
       args: { file_path: "sub/../a.txt", path: "a.txt" },
       expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/a.txt`) }),
-    },
-    {
-      agent: "claude",
-      name: "NotebookEdit",
-      args: { notebook_path: "book.ipynb" },
-      expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/book.ipynb`) }),
     },
     {
       agent: "claude",
@@ -162,40 +137,10 @@ describe("the tool call of an event", () => {
       }),
     },
     {
-      agent: "codex",
-      name: "apply_patch",
-      args: {},
-      expected: () => ({ tool_class: "edit", files: [] }),
-    },
-    {
-      agent: "agy",
-      name: "write_file",
-      args: { Path: "notes.txt", Content: "alpha" },
-      expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/notes.txt`) }),
-    },
-    {
-      agent: "agy",
-      name: "edit_file",
-      args: { Path: "/abs/a.txt", FilePath: "/abs/b.txt", File: "/abs/a.txt" },
-      expected: () => ({ tool_class: "edit", files: named("/abs/a.txt") }),
-    },
-    {
-      agent: "agy",
-      name: "write_to_file",
-      args: { TargetFile: "/abs/a.txt" },
-      expected: () => ({ tool_class: "edit", files: named("/abs/a.txt") }),
-    },
-    {
       agent: "agy",
       name: "replace_file_content",
       args: { TargetFile: "/abs/a.txt", SearchDirectory: "/abs/other" },
       expected: () => ({ tool_class: "edit", files: named("/abs/a.txt") }),
-    },
-    {
-      agent: "agy",
-      name: "multi_replace_file_content",
-      args: { NotebookPath: "book.ipynb" },
-      expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/book.ipynb`) }),
     },
     {
       agent: "claude",

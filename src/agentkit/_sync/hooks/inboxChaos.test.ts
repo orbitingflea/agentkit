@@ -1,23 +1,17 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "./bridge.ts";
 import { postInbox } from "./tests/inbox.ts";
+import { sessionInboxDir, useTempFolder } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
-const NodeCrypto = process.getBuiltinModule("node:crypto");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
 const RUNNER_BIN = resolveRunnerBinary();
 const SESSION = "chaos-session";
 
-const sessionFolderName = (sessionId: string): string =>
-  `s-${NodeCrypto.createHash("sha256").update(`s\0${sessionId}`, "utf8").digest("hex")}`;
-
-const tempFolders: Array<string> = [];
-afterAll(() => {
-  for (const folder of tempFolders.splice(0)) NodeFS.rmSync(folder, { recursive: true, force: true });
-});
+const tempFolder = useTempFolder();
 
 type Fault = "kill" | "pipe" | null;
 
@@ -37,15 +31,14 @@ const runSession = async (seed: number, turns: number) => {
     state = (state * 1664525 + 1013904223) % 4294967296;
     return state / 4294967296;
   };
-  const root = NodeFS.realpathSync(NodeFS.mkdtempSync("/tmp/agentkit-inbox-chaos-"));
-  tempFolders.push(root);
+  const root = tempFolder("agentkit-inbox-chaos-");
   const home = NodePath.join(root, "home");
   const cwd = NodePath.join(root, "work");
   NodeFS.mkdirSync(home);
   NodeFS.mkdirSync(cwd);
   const transcript = NodePath.join(root, "session.jsonl");
   NodeFS.writeFileSync(transcript, "");
-  const dir = NodePath.join(home, ".agentkit", "state", "inbox", sessionFolderName(SESSION));
+  const dir = sessionInboxDir(home, SESSION);
   const record = (value: object) => NodeFS.appendFileSync(transcript, `${JSON.stringify(value)}\n`);
   const posted: Array<{ readonly text: string; readonly path: string }> = [];
   const missing: Array<string> = [];

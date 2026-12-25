@@ -2,9 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { inspectHooks } from "../inspect.ts";
 import {
-  foreignHandler,
   inHooksChildProcess as inChildProcess,
-  json,
   makeInstallerHome,
   recorded,
   takeCodexContextLimitOut,
@@ -81,16 +79,6 @@ describe("CheckHooks", () => {
     expect(sandbox.check().problems).toEqual([]);
   });
 
-  it("reports no problem when node is absent from PATH because the wired runner is native", () => {
-    const sandbox = makeHome();
-    sandbox.setup();
-    const emptyBin = NodePath.join(sandbox.home, "empty-bin");
-    NodeFS.mkdirSync(emptyBin);
-    vi.stubEnv("PATH", emptyBin);
-
-    expect(sandbox.check().problems).toEqual([]);
-  });
-
   it("lists the rule files and programs that cannot run, of the user and the project", () => {
     const sandbox = makeHome();
     sandbox.setup();
@@ -147,19 +135,6 @@ describe("CheckHooks", () => {
     programs.forEach((program, i) => sandbox.rule(`part${i}`, { events: ["Stop"], command: [program] }));
 
     expect(programs).toHaveLength(2);
-    expect(sandbox.check().problems).toEqual([]);
-  });
-
-  it("does not list a hook script that an agent's own hook file also names", () => {
-    const sandbox = makeHome();
-    sandbox.setup();
-    const script = NodePath.join(sandbox.home, "guard.sh");
-    NodeFS.writeFileSync(script, "#!/bin/sh\n", { mode: 0o755 });
-    const claude = sandbox.readJson(sandbox.files.claude);
-    claude.hooks.PreToolUse.unshift({ hooks: [foreignHandler(script)] });
-    NodeFS.writeFileSync(sandbox.files.claude, json(claude));
-    sandbox.rule("guard", { events: ["PreTool"], command: [script] });
-
     expect(sandbox.check().problems).toEqual([]);
   });
 

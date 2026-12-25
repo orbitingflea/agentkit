@@ -10,7 +10,6 @@ import {
   makeHookSandbox,
   permissionDenied,
   recorded,
-  refusalReason,
   useTempFolder,
 } from "./kit.ts";
 

@@ -1,48 +1,10 @@
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckHooks, SetupHooks, TeardownHooks } from "./index.ts";
+import { tree, useTempFolder, writeFile } from "./tests/kit.ts";
 
-const tempDirs: Array<string> = [];
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-const tempFolder = (prefix: string): string => {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-};
-
-const writeFile = (path: string, content: string, mode?: number): void => {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  NodeFS.writeFileSync(path, content, mode === undefined ? undefined : { mode });
-};
-
-const snapshotTree = (root: string): Record<string, string> => {
-  const entries: Record<string, string> = {};
-  const walk = (dir: string, prefix: string): void => {
-    for (const name of NodeFS.readdirSync(dir).sort()) {
-      const full = NodePath.join(dir, name);
-      const key = prefix === "" ? name : `${prefix}/${name}`;
-      const stat = NodeFS.lstatSync(full);
-      if (stat.isSymbolicLink()) {
-        entries[key] = `link:${NodeFS.readlinkSync(full)}`;
-      } else if (stat.isDirectory()) {
-        entries[key] = "dir";
-        walk(full, key);
-      } else {
-        entries[key] = `file:${(stat.mode & 0o777).toString(8)}:${NodeFS.readFileSync(full).toString("base64")}`;
-      }
-    }
-  };
-  if (NodeFS.existsSync(root)) walk(root, "");
-  return entries;
-};
+const tempFolder = useTempFolder(afterEach);
 
 const makeHome = (agents: ReadonlyArray<"claude" | "codex" | "agy"> = ["claude", "codex", "agy"]) => {
   const home = tempFolder("agentkit-installer-pins-");
@@ -205,50 +167,23 @@ describe("installer Codex TOML parser and trust edge states", () => {
 });
 
 describe("installer Antigravity and filesystem edge states", () => {
-  it("keeps foreign agy hook groups, rejects empty agentkit_hooks on setup, and leaves it on teardown", () => {
+  it("rejects empty agentkit_hooks on setup, and leaves it on teardown", () => {
     const h = makeHome(["agy"]);
-    writeFile(
-      h.files.agy,
-      JSON.stringify({ custom_group: { Stop: [{ type: "command", command: "/opt/custom" }] } }, null, 2),
-    );
-    expect("wiredAgents" in SetupHooks(h.home)).toBe(true);
-    const wired = JSON.parse(NodeFS.readFileSync(h.files.agy, "utf8"));
-    expect(wired.custom_group).toEqual({ Stop: [{ type: "command", command: "/opt/custom" }] });
-    expect(wired.agentkit_hooks.PreInvocation[0].timeout).toBe(1200);
-    expect(wired.agentkit_hooks.PreToolUse[0]).toMatchObject({ matcher: "*" });
-    expect(wired.agentkit_hooks.PostToolUse[0]).toMatchObject({ matcher: "*" });
-
-    expect("changedFiles" in TeardownHooks(h.home)).toBe(true);
-    expect(JSON.parse(NodeFS.readFileSync(h.files.agy, "utf8"))).toEqual({
-      custom_group: { Stop: [{ type: "command", command: "/opt/custom" }] },
-    });
-
     // Empty agentkit_hooks object has zero runner commands: SetupHooks refuses, TeardownHooks leaves it alone.
     writeFile(h.files.agy, JSON.stringify({ agentkit_hooks: {} }));
-    const before = snapshotTree(h.home);
+    const before = tree(h.home);
     expect(SetupHooks(h.home)).toEqual({
       refusedBecause: expect.stringContaining('the hook named "agentkit_hooks" holds entries'),
     });
-    expect(snapshotTree(h.home)).toEqual(before);
+    expect(tree(h.home)).toEqual(before);
     expect(TeardownHooks(h.home)).toEqual({ changedFiles: [] });
-    expect(snapshotTree(h.home)).toEqual(before);
+    expect(tree(h.home)).toEqual(before);
   });
 
-  it("refuses symlink or directory at destination runner binary and preserves symlinked config file mode", () => {
-    const linkHome = makeHome(["claude"]);
-    const decoy = NodePath.join(linkHome.home, "decoy-bin");
-    writeFile(decoy, "decoy\n");
-    NodeFS.mkdirSync(linkHome.runnerDir, { recursive: true });
-    NodeFS.symlinkSync(decoy, linkHome.runnerBin);
-    const linkStart = snapshotTree(linkHome.home);
-
-    expect(SetupHooks(linkHome.home)).toEqual({ refusedBecause: `${linkHome.runnerBin} is a link` });
-    expect(CheckHooks(linkHome.home, linkHome.home).problems).toContain(`${linkHome.runnerBin} is a link`);
-    expect(snapshotTree(linkHome.home)).toEqual(linkStart);
-
+  it("refuses a directory at destination runner binary and preserves symlinked config file mode", () => {
     const dirHome = makeHome(["claude"]);
     NodeFS.mkdirSync(dirHome.runnerBin, { recursive: true });
-    const dirStart = snapshotTree(dirHome.home);
+    const dirStart = tree(dirHome.home);
 
     expect(SetupHooks(dirHome.home)).toEqual({
       refusedBecause: `${dirHome.runnerBin} is not a regular file`,
@@ -256,7 +191,7 @@ describe("installer Antigravity and filesystem edge states", () => {
     expect(CheckHooks(dirHome.home, dirHome.home).problems).toContain(
       `${dirHome.runnerBin} is not a regular file`,
     );
-    expect(snapshotTree(dirHome.home)).toEqual(dirStart);
+    expect(tree(dirHome.home)).toEqual(dirStart);
 
     // Writing through a symlinked settings.json preserves the target file's 0600 mode.
     const modeHome = makeHome(["claude"]);

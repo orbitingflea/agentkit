@@ -1,93 +1,63 @@
 import { describe, expect, it } from "vitest";
 
-import type { Finding } from "../abstract/sync.ts";
 import { runnerPaths } from "../hooks/shapes.ts";
 import { guardWrites } from "./guard.ts";
-import { CheckConfig, SyncConfig } from "./index.ts";
-import { makeLink, makeSkill, tree, useTempFolder, writeFile } from "./tests/kit.ts";
+import {
+  expectRefused,
+  makeLink,
+  makeSkill,
+  makeSourcedHome,
+  syncedSkillsPath,
+  useTempFolder,
+  writeFile,
+} from "./tests/kit.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
 const tempFolder = useTempFolder();
 
-const makeMultiSourceHome = () => {
-  const home = tempFolder("agentkit-d7-home-");
-  const srcA = tempFolder("agentkit-d7-src-");
-  const claude = NodePath.join(home, ".claude");
-  NodeFS.mkdirSync(claude, { recursive: true });
-  writeFile(NodePath.join(srcA, "AGENTS.md"), "# from source A\n");
-  makeSkill(NodePath.join(srcA, "skills"), "alpha");
-  writeFile(
-    NodePath.join(home, ".agentkit", "config.json"),
-    `${JSON.stringify({ sources: [srcA] }, null, 2)}\n`,
-  );
-  return {
-    home,
-    srcA,
-    claude,
-    syncedSkillsPath: NodePath.join(runnerPaths(home).stateDir, "synced-skills.json"),
-  };
-};
-
-const expectRefusedUnchanged = (
-  home: string,
-  srcA: string,
-  expected: Partial<Finding<"conflict">>,
-) => {
-  const before = [tree(home), tree(srcA)];
-  const checked = CheckConfig({ scope: "global" }, home).findings.filter(
-    (finding): finding is Finding<"conflict"> => finding.level === "conflict",
-  );
-  const synced = SyncConfig({ scope: "global" }, home);
-  expect("conflicts" in synced).toBe(true);
-  if (!("conflicts" in synced)) throw new Error("expected SyncRefusal");
-  expect(checked).toEqual(synced.conflicts);
-  expect(synced.conflicts).toContainEqual(expect.objectContaining({ level: "conflict", ...expected }));
-  expect([tree(home), tree(srcA)]).toEqual(before);
-};
-
 describe("D7: single-pass guardWrites across materialize and agents zones", () => {
   it("refuses a stage-2 skill link that lands on stage-1 synced-skills.json", () => {
-    const { home, srcA, claude, syncedSkillsPath } = makeMultiSourceHome();
+    const { home, srcA, claude, statePath } = makeSourcedHome(tempFolder);
     makeSkill(NodePath.join(srcA, "skills"), "synced-skills.json");
-    const stateDir = NodePath.dirname(syncedSkillsPath);
+    const stateDir = NodePath.dirname(statePath);
     NodeFS.mkdirSync(stateDir, { recursive: true });
     makeLink(stateDir, NodePath.join(claude, "skills"));
 
-    expectRefusedUnchanged(home, srcA, {
+    expectRefused({ scope: "global" }, home, {
       kind: "skills",
       agent: "claude",
       path: NodePath.join(claude, "skills", "synced-skills.json"),
-      text: `the same file as ${syncedSkillsPath}, which sync also writes`,
-    });
+      text: `the same file as ${statePath}, which sync also writes`,
+    }, [home, srcA]);
   });
 
   it("refuses a stage-2 hook file write symlinked to stage-1 synced-skills.json", () => {
-    const { home, srcA, claude, syncedSkillsPath } = makeMultiSourceHome();
-    writeFile(syncedSkillsPath, `${JSON.stringify({ links: {} }, null, 2)}\n`);
+    const { home, srcA, claude, statePath } = makeSourcedHome(tempFolder);
+    writeFile(statePath, `${JSON.stringify({ links: {} }, null, 2)}\n`);
     const settings = NodePath.join(claude, "settings.json");
-    makeLink(syncedSkillsPath, settings);
+    makeLink(statePath, settings);
 
-    expectRefusedUnchanged(home, srcA, {
+    expectRefused({ scope: "global" }, home, {
       kind: "hooks",
       agent: "claude",
       path: settings,
-      text: `the same file as ${syncedSkillsPath}, which sync also writes`,
-    });
+      text: `the same file as ${statePath}, which sync also writes`,
+    }, [home, srcA]);
   });
 
   it("refuses a stage-2 entry that lands as an ancestor of stage-1 synced-skills.json", () => {
-    const { home, srcA, claude, syncedSkillsPath } = makeMultiSourceHome();
+    const { home, srcA, claude, statePath } = makeSourcedHome(tempFolder);
     makeSkill(NodePath.join(srcA, "skills"), "state");
     makeLink(NodePath.join(home, ".agentkit"), NodePath.join(claude, "skills"));
 
-    expectRefusedUnchanged(home, srcA, {
+    expectRefused({ scope: "global" }, home, {
       kind: "skills",
       agent: "claude",
       path: NodePath.join(claude, "skills", "state"),
-      text: `${syncedSkillsPath}, which sync also writes, is below it`,
-    });
+      text: `${statePath}, which sync also writes, is below it`,
+    }, [home, srcA]);
   });
 
   it("refuses a stage-2 hook file write symlinked to synced-skills.json during managed-state cleanup", () => {
@@ -97,29 +67,17 @@ describe("D7: single-pass guardWrites across materialize and agents zones", () =
     const goneTarget = NodePath.join(home, "gone-src", "skills", "alpha");
     const canonicalSkill = NodePath.join(home, ".agents", "skills", "alpha");
     makeLink(goneTarget, canonicalSkill);
-    const syncedSkillsPath = NodePath.join(runnerPaths(home).stateDir, "synced-skills.json");
-    writeFile(syncedSkillsPath, `${JSON.stringify({ links: { alpha: goneTarget } }, null, 2)}\n`);
+    const statePath = syncedSkillsPath(home);
+    writeFile(statePath, `${JSON.stringify({ links: { alpha: goneTarget } }, null, 2)}\n`);
     const settings = NodePath.join(claude, "settings.json");
-    makeLink(syncedSkillsPath, settings);
+    makeLink(statePath, settings);
 
-    const before = tree(home);
-    const checked = CheckConfig({ scope: "global" }, home).findings.filter(
-      (finding): finding is Finding<"conflict"> => finding.level === "conflict",
-    );
-    const synced = SyncConfig({ scope: "global" }, home);
-    expect("conflicts" in synced).toBe(true);
-    if (!("conflicts" in synced)) throw new Error("expected SyncRefusal");
-    expect(checked).toEqual(synced.conflicts);
-    expect(synced.conflicts).toContainEqual(
-      expect.objectContaining({
-        level: "conflict",
-        kind: "hooks",
-        agent: "claude",
-        path: settings,
-        text: `the same file as ${syncedSkillsPath}, which sync also writes`,
-      }),
-    );
-    expect(tree(home)).toEqual(before);
+    expectRefused({ scope: "global" }, home, {
+      kind: "hooks",
+      agent: "claude",
+      path: settings,
+      text: `the same file as ${statePath}, which sync also writes`,
+    });
   });
 
   it("judges a state op through its last symlink for source bounds and dangling links", () => {

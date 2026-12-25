@@ -1,4 +1,4 @@
-import { afterAll, expect } from "vitest";
+import { expect } from "vitest";
 
 import type {
   CheckScope,
@@ -11,7 +11,12 @@ import type {
   TargetHomes,
 } from "../../abstract/sync.ts";
 import { SetupHooks } from "../../hooks/index.ts";
+import { runnerPaths } from "../../hooks/shapes.ts";
+import { writeFile } from "../../hooks/tests/kit.ts";
 import { CheckConfig, SyncConfig } from "../index.ts";
+
+export { useTempFolder } from "../../hooks/tests/kit.ts";
+export { writeFile };
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeCrypto = process.getBuiltinModule("node:crypto");
@@ -23,47 +28,6 @@ const SYNC_DIR = NodePath.resolve(import.meta.dirname, "..");
 export const SYNC_CLI = NodePath.join(SYNC_DIR, "cli.ts");
 export const SYNC_MODULE = NodePath.join(SYNC_DIR, "index.ts");
 export const RUNNER_FILES = ["agentkit-hooks-runner"];
-
-export interface TempFolderTracker {
-  readonly tempFolder: (prefix: string) => string;
-  readonly cleanup: () => void;
-}
-
-/** Creates a temp-folder tracker under /tmp so walks upward never leave for the user's home folder. */
-export const createTempFolders = (): TempFolderTracker => {
-  const folders: Array<string> = [];
-  return {
-    tempFolder: (prefix: string): string => {
-      const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
-      folders.push(folder);
-      return folder;
-    },
-    cleanup: (): void => {
-      for (const folder of folders.splice(0)) {
-        try {
-          NodeFS.chmodSync(folder, 0o700);
-        } catch {
-          // Folder may already be removed or inaccessible.
-        }
-        NodeFS.rmSync(folder, { recursive: true, force: true });
-      }
-    },
-  };
-};
-
-/** Registers temp-folder cleanup with a Vitest lifecycle hook and returns `tempFolder`. */
-export const useTempFolder = (
-  registerCleanup: (fn: () => void) => void = afterAll,
-): ((prefix: string) => string) => {
-  const tracker = createTempFolders();
-  registerCleanup(() => tracker.cleanup());
-  return tracker.tempFolder;
-};
-
-export const writeFile = (path: string, content: string, mode?: number): void => {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  NodeFS.writeFileSync(path, content, mode === undefined ? {} : { mode });
-};
 
 export const makeLink = (target: string, path: string): void => {
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
@@ -131,6 +95,21 @@ export const makeHome = (
 };
 
 export type SyncHome = ReturnType<typeof makeHome>;
+
+/** A home folder with Claude Code and one configured source, which holds an AGENTS.md and the skill alpha. */
+export const makeSourcedHome = (tempFolder: (prefix: string) => string) => {
+  const home = tempFolder("agentkit-sync-sourced-");
+  const srcA = tempFolder("agentkit-sync-source-");
+  const claude = NodePath.join(home, ".claude");
+  NodeFS.mkdirSync(claude);
+  writeFile(NodePath.join(srcA, "AGENTS.md"), "# from source A\n");
+  makeSkill(NodePath.join(srcA, "skills"), "alpha");
+  writeFile(NodePath.join(home, ".agentkit", "config.json"), JSON.stringify({ sources: [srcA] }));
+  return { home, srcA, claude, statePath: syncedSkillsPath(home) };
+};
+
+export const syncedSkillsPath = (home: string): string =>
+  NodePath.join(runnerPaths(home).stateDir, "synced-skills.json");
 
 /**
  * A home folder laid out as a host where the unify-agent-config skill already ran: relative Claude Code links,
@@ -222,10 +201,26 @@ export const makeProject = (tempFolder: (prefix: string) => string) => {
   };
 };
 
-export type SyncProject = ReturnType<typeof makeProject>;
-
 export const isRefusal = (result: SyncReport | SyncRefusal | SyncFailure): result is SyncRefusal =>
   "conflicts" in result;
+
+/** Expects SyncConfig to refuse with the conflicts that CheckConfig lists, and to change nothing under `roots`. */
+export const expectRefused = (
+  scope: SyncScope & CheckScope,
+  home: string,
+  expected: Partial<Finding<"conflict">>,
+  roots: ReadonlyArray<string> = [home],
+): ReadonlyArray<Finding<"conflict">> => {
+  const trees = () => roots.map((root) => tree(root));
+  const before = trees();
+  const checked = CheckConfig(scope, home).findings.filter((finding) => finding.level === "conflict");
+  const synced = SyncConfig(scope, home);
+  if (!isRefusal(synced)) throw new Error("expected SyncRefusal");
+  expect(checked).toEqual(synced.conflicts);
+  expect(synced.conflicts).toContainEqual(expect.objectContaining({ level: "conflict", ...expected }));
+  expect(trees()).toEqual(before);
+  return synced.conflicts;
+};
 
 export const levels = (findings: ReadonlyArray<Finding>, ...wanted: ReadonlyArray<FindingLevel>) =>
   findings.filter((finding) => wanted.includes(finding.level));

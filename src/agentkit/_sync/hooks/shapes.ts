@@ -1,5 +1,3 @@
-import type { Stats } from "node:fs";
-
 import type { Agent, HookRule } from "../abstract/hooks.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -10,9 +8,6 @@ export type JsonObject = Record<string, unknown>;
 
 export const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-export const stringOr = <T>(value: unknown, fallback: T): string | T =>
-  typeof value === "string" ? value : fallback;
 
 export const errorText = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -30,15 +25,6 @@ export const isFile = (path: string): boolean => {
   }
 };
 
-export const readTextIfPresent = (path: string): string | null => {
-  try {
-    return NodeFS.readFileSync(path, "utf8");
-  } catch (cause) {
-    if (isMissingFile(cause)) return null;
-    throw cause;
-  }
-};
-
 export const readBytesIfPresent = (path: string): Buffer | null => {
   try {
     return NodeFS.readFileSync(path);
@@ -48,10 +34,12 @@ export const readBytesIfPresent = (path: string): Buffer | null => {
   }
 };
 
+/** Writes a temporary file beside `path`; `place` then puts it there, by default over what stands there. */
 export const writeFileAtomic = (
   path: string,
   content: string | Uint8Array,
   mode?: number,
+  place: (temporary: string, path: string) => void = NodeFS.renameSync,
 ): void => {
   const folder = NodePath.dirname(path);
   NodeFS.mkdirSync(folder, { recursive: true });
@@ -60,23 +48,19 @@ export const writeFileAtomic = (
     folder,
     `.${NodePath.basename(path)}.${process.pid}.${NodeCrypto.randomUUID()}.tmp`,
   );
-  let written = false;
   try {
     NodeFS.writeFileSync(
       temporary,
       content,
       mode === undefined ? { flag: "wx" } : { flag: "wx", mode },
     );
-    written = true;
     if (mode !== undefined) NodeFS.chmodSync(temporary, mode);
-    NodeFS.renameSync(temporary, path);
+    place(temporary, path);
   } catch (cause) {
-    if (written || !isCode(cause, "EEXIST")) {
-      try {
-        NodeFS.unlinkSync(temporary);
-      } catch {
-        // Best-effort cleanup of our temporary file.
-      }
+    try {
+      NodeFS.unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup of our temporary file.
     }
     throw cause;
   }
@@ -91,7 +75,6 @@ export interface RunnerPaths {
 }
 
 export const MAX_HOOK_TIMEOUT_SECONDS = 590;
-export const MAX_SESSION_ID_BYTES = 120;
 
 /** ENOENT only: ENOTDIR, a path through a file, is an error that the caller reports. */
 export const isNoEntry = (cause: unknown): boolean => isCode(cause, "ENOENT");
@@ -183,10 +166,7 @@ const makeStateFolder = (paths: RunnerPaths, folder: string): void => {
 /** Writes a file in the state folder through a new temporary file. The file is open only to this user. */
 export const writeStateFile = (paths: RunnerPaths, file: string, content: string): void => {
   makeStateFolder(paths, NodePath.dirname(file));
-  const temporary = `${file}.${process.pid}.tmp`;
-  NodeFS.rmSync(temporary, { force: true });
-  NodeFS.writeFileSync(temporary, content, { mode: 0o600, flag: "wx" });
-  NodeFS.renameSync(temporary, file);
+  writeFileAtomic(file, content, 0o600);
 };
 
 const stateFolderExists = (paths: RunnerPaths, folder: string): boolean => {
@@ -198,30 +178,19 @@ const stateFolderExists = (paths: RunnerPaths, folder: string): boolean => {
   return true;
 };
 
-const openRegularStateFile = (file: string, flags: number): { readonly fd: number; readonly stat: Stats } => {
-  const { O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
-  // Without O_NONBLOCK, the open of a FIFO waits until another process opens its other end.
-  const fd = NodeFS.openSync(file, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
-  try {
-    const stat = NodeFS.fstatSync(fd);
-    if (!stat.isFile()) throw new Error(`${file} is not a regular file`);
-    return { fd, stat };
-  } catch (cause) {
-    NodeFS.closeSync(fd);
-    throw cause;
-  }
-};
-
 export const readStateFile = (paths: RunnerPaths, file: string): string | null => {
   if (!stateFolderExists(paths, NodePath.dirname(file))) return null;
+  const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = NodeFS.constants;
   let fd: number;
   try {
-    fd = openRegularStateFile(file, NodeFS.constants.O_RDONLY).fd;
+    // Without O_NONBLOCK, the open of a FIFO waits until another process opens its other end.
+    fd = NodeFS.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (cause) {
     if (isMissingFile(cause)) return null;
     throw cause;
   }
   try {
+    if (!NodeFS.fstatSync(fd).isFile()) throw new Error(`${file} is not a regular file`);
     return NodeFS.readFileSync(fd, "utf8");
   } finally {
     NodeFS.closeSync(fd);

@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
-import { postInbox } from "./inbox.ts";
+import {
+  OVERDUE,
+  entriesOf,
+  extractBlock,
+  extractContext,
+  postInbox,
+  stripBatchTag,
+  unreadOf,
+} from "./inbox.ts";
 import {
   type HookStub as Stub,
-  blockOutput as block,
   contextOutput as context,
   makeHookSandbox,
   recorded,
-  sessionFolderName,
+  sessionInboxDir,
   useTempFolder,
 } from "./kit.ts";
 
@@ -20,34 +27,6 @@ const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
 
 describe("session inbox (Claude Code transcript confirmation)", () => {
-  const inboxDir = (home: string, sessionId: string) =>
-    NodePath.join(home, ".agentkit", "state", "inbox", sessionFolderName(sessionId));
-  const pointer = /^\[Message saved to (\/\S+) \((\d+) bytes\); read that file\.\]$/;
-  const BATCH_TAG = /\[inbox:[0-9a-f]{12}\]\n/;
-  const stripBatchTag = (text: string): string => text.replace(BATCH_TAG, "");
-  const extractContext = (raw: string, expectedEvent: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.hookSpecificOutput.hookEventName).toBe(expectedEvent);
-    return String(parsed.hookSpecificOutput.additionalContext);
-  };
-  const extractBlock = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.decision).toBe("block");
-    return String(parsed.reason);
-  };
-  const extractAgyInjected = (raw: string): string => {
-    const parsed = JSON.parse(raw);
-    expect(parsed.injectSteps).toHaveLength(1);
-    return String(parsed.injectSteps[0].systemMessage.systemMessage);
-  };
-  const entriesOf = (home: string, sessionId: string): ReadonlyArray<string> => {
-    const dir = inboxDir(home, sessionId);
-    return NodeFS.existsSync(dir) ? NodeFS.readdirSync(dir).sort() : [];
-  };
-  const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
-    entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = ["--deadline-seconds", "0"] as const;
-
   describe("confirmed by the transcript of Claude Code", () => {
     const claude = recorded.claude;
     const session = claude.stop.session_id;
@@ -87,7 +66,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
       agent.recordsContext(delivered, "PostToolUse");
       expect(await agent.fire("PreToolUse", claude.preToolUseShell)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
       expect(await agent.fire("PostToolUse", claude.postToolUseEdit)).toBe("");
       expect(agent.errors()).toEqual([]);
     });
@@ -154,7 +133,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
       agent.asksModel();
 
       expect(await agent.fire("Stop", claude.stop)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
     });
 
     it("hands the messages out again when the agent went on without them", async () => {
@@ -172,7 +151,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
       agent.recordsContext(redelivered, "PostToolUse");
       expect(await agent.fire("Stop", claude.stop)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
       expect(agent.errors().map((error) => String(error.problem))).toEqual([
         "inbox: the agent did not take 1 inbox message(s); they stay unread",
       ]);
@@ -189,7 +168,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
       agent.recordsStopBlock(reason);
       agent.asksModel();
       expect(await agent.fire("PostToolUse", claude.postToolUseEdit)).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
       expect(await agent.fire("Stop", claude.stopAfterContinue)).toBe("");
     });
 
@@ -210,7 +189,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
       expect(stripBatchTag(nextTurnStop)).toBe("due");
       agent.recordsStopBlock(nextTurnStop);
       expect(await agent.fire("Stop", { ...claude.stopAfterContinue, prompt_id: "turn-2" })).toBe("");
-      expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
+      expect(NodeFS.existsSync(sessionInboxDir(agent.home, session))).toBe(false);
     });
 
     it("preserves a same-turn mid-turn prompt and recovers on a new turn or SessionStart", async () => {

@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 
-import { physicalPath, realPath } from "../hooks/shapes.ts";
-import { describe, linkTextOf, lstatOrNull, realPathOrNull } from "./findings.ts";
+import { physicalPath, realPath, realPathOrNull } from "../hooks/shapes.ts";
+import { describe, linkTextOf, lstatOrNull } from "./findings.ts";
 import { type Claim, OWNED } from "./layout.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -31,7 +31,6 @@ export type PlannedCanonicalTarget =
 /** What judging a claim needs to know about the run. */
 export interface Context {
   readonly home: string;
-  readonly realHome: string;
   /** The real project root, or null in global scope. */
   readonly root: string | null;
   /** Canonical paths under home/.agents/ that this run creates or updates before wiring agents. */
@@ -147,22 +146,16 @@ export const relate = (claim: Claim, canonical: string, context: Context): Look 
     end ?? (planned !== undefined && realParent !== null && linkText !== null ? plannedEnd(realParent, linkText) : null);
   if (effectiveEnd !== null && effectiveEnd === canonicalPhysical) return look("ours");
   const real = realPathOrNull(claim.path);
-  if (planned !== undefined) {
-    if (planned.kind === "link") {
-      if ((real !== null && real === realPathOrNull(planned.target)) || sameContent(claim.path, planned.target)) {
-        return look("same");
-      }
-    } else if (
-      real !== null &&
-      NodeFS.statSync(real).isFile() &&
-      NodeFS.readFileSync(real, "utf8") === planned.content
-    ) {
-      return look("same");
+  const isSame = (): boolean => {
+    if (planned?.kind === "content") {
+      return (
+        real !== null &&
+        NodeFS.statSync(real).isFile() &&
+        NodeFS.readFileSync(real, "utf8") === planned.content
+      );
     }
-    return look("other");
-  }
-  if ((real !== null && real === realPathOrNull(canonical)) || sameContent(claim.path, canonical)) {
-    return look("same");
-  }
-  return look("other");
+    const source = planned?.target ?? canonical;
+    return (real !== null && real === realPathOrNull(source)) || sameContent(claim.path, source);
+  };
+  return look(isSame() ? "same" : "other");
 };

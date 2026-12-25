@@ -1,19 +1,14 @@
 import { resolveRunnerBinaryLookup, RUNNER_BINARY_NAME } from "./bridge.ts";
-import { errorText, isObject, type LoadedRule, type RuleSet } from "./shapes.ts";
+import { errorText, isObject, type LoadedRule, type RuleConflict, type RuleSet } from "./shapes.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodePath = process.getBuiltinModule("node:path");
-
-export interface InspectProblem {
-  readonly path: string;
-  readonly text: string;
-}
 
 export interface InspectConfig {
   readonly path: string;
   readonly sources: ReadonlyArray<string>;
   readonly disabledHooks: ReadonlyArray<string>;
-  readonly problems: ReadonlyArray<InspectProblem>;
+  readonly problems: ReadonlyArray<RuleConflict>;
   readonly moduleSources?: ReadonlyArray<string>;
 }
 
@@ -33,7 +28,6 @@ export interface InspectReport {
 export interface InspectOptions {
   readonly user?: boolean;
   readonly projectsOf?: ReadonlyArray<string>;
-  readonly moduleDir?: string;
 }
 
 export interface InspectFailure {
@@ -51,7 +45,7 @@ export const configPath = (home: string): string => NodePath.join(home, ".agentk
 const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
-const isInspectProblem = (value: unknown): value is InspectProblem =>
+const isInspectProblem = (value: unknown): value is RuleConflict =>
   isObject(value) && typeof value.path === "string" && typeof value.text === "string";
 
 const isLoadedRule = (value: unknown): value is LoadedRule =>
@@ -110,23 +104,17 @@ const extractInspectError = (
 
 /** Inspects host config, hook rules, and recent failures via the Rust runner binary. */
 export const inspectHooks = (home: string, options: InspectOptions = {}): InspectOutcome => {
-  if (home === "" || home.includes("\0")) {
-    return { ok: false, path: home || null, reason: "invalid home folder" };
-  }
   const wantUser = options.user === true;
   const projectsOf: Array<string> = [];
   for (const dir of options.projectsOf ?? []) {
-    if (dir.includes("\0")) {
-      return { ok: false, path: dir, reason: "project folder contains a NUL byte" };
-    }
     try {
-      projectsOf.push(dir === "" || !NodePath.isAbsolute(dir) ? NodePath.resolve(dir) : dir);
+      projectsOf.push(NodePath.isAbsolute(dir) ? dir : NodePath.resolve(dir));
     } catch (cause) {
       return { ok: false, path: dir || null, reason: errorText(cause) };
     }
   }
 
-  const found = resolveRunnerBinaryLookup(options.moduleDir);
+  const found = resolveRunnerBinaryLookup();
   if (!found.ok) return found;
 
   const args: Array<string> = ["--home", home, "inspect", "--json"];

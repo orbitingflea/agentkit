@@ -1,30 +1,14 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { SetupHooks } from "./index.ts";
 import { postInbox } from "./tests/inbox.ts";
-import { canonicalizeBaseDir } from "./tests/kit.ts";
+import { encodeT3InboxTarget, useTempFolder } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-const tempFolders: Array<string> = [];
-
-const tempFolder = (prefix: string): string => {
-  const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
-  tempFolders.push(folder);
-  return folder;
-};
-
-const encodeT3InboxTarget = (baseDir: string, threadId: string): string =>
-  `agentkit:t3:v1:${Buffer.from(
-    JSON.stringify({ b: canonicalizeBaseDir(baseDir.trim()), t: threadId.trim() }),
-    "utf8",
-  ).toString("base64url")}`;
-
-afterAll(() => {
-  for (const folder of tempFolders.splice(0)) NodeFS.rmSync(folder, { recursive: true, force: true });
-});
+const tempFolder = useTempFolder();
 
 describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
   it("does nothing on empty and future-only ticks", () => {

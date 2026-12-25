@@ -1,5 +1,12 @@
 import { type FileWrite, jsonTextLike } from "../hooks/installer.ts";
-import { errorText, isMissingFile, isObject, physicalPath, realPath } from "../hooks/shapes.ts";
+import {
+  errorText,
+  isMissingFile,
+  isObject,
+  physicalPath,
+  realPath,
+  realPathOrNull,
+} from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
   describe,
@@ -9,7 +16,6 @@ import {
   lstatOrNull,
   type Op,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 import type { Claim, Want } from "./layout.ts";
 import { type Context, type Look, plannedEnd, relate, type Relation, samePlace } from "./relate.ts";
@@ -33,14 +39,12 @@ const VERDICTS = {
 
 const fix = (claim: Claim, op: Op, text: string): Planned => ({ ...findingAt("fix", claim, text), op });
 
-// The kernel resolves a relative link from the real folder that holds it, so the text is made from there, to
-// the canonical path in the real home folder.
+// The kernel resolves a relative link from the real folder that holds it, so the text is made from there.
 const linkTextFor = (path: string, canonical: string, context: Context): string => {
   const folder = physicalPath(NodePath.dirname(path), true);
   if (context.root !== null) return NodePath.relative(folder, canonical);
-  if (!isAtOrInside(folder, context.realHome) || !isAtOrInside(canonical, context.home)) return canonical;
-  const inRealHome = NodePath.join(context.realHome, NodePath.relative(context.home, canonical));
-  return NodePath.relative(folder, inRealHome);
+  if (!isAtOrInside(folder, context.home) || !isAtOrInside(canonical, context.home)) return canonical;
+  return NodePath.relative(folder, canonical);
 };
 
 const conflictText = (claim: Claim, want: Want, look: Look): string => {

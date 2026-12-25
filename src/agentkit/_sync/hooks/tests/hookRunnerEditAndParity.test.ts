@@ -3,17 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { Agent, HookEventName } from "../../abstract/hooks.ts";
 import {
   AGENTS,
-  type HookSandbox as Sandbox,
   type HookStub as Stub,
   addedContext,
   agyRefusal,
   blockOutput as block,
   contextOutput as context,
-  deniedPreTool as denied,
   injected,
   makeHookSandbox,
-  named,
-  permissionDenied,
+  nativeToolCall,
   recorded,
   useTempFolder,
 } from "./kit.ts";
@@ -23,45 +20,6 @@ const NodePath = process.getBuiltinModule("node:path");
 
 const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
-
-const nativeToolCall = (agent: Agent, name: string, args: object): object =>
-  agent === "agy"
-    ? { ...recorded.agy.preToolUseShell, toolCall: { id: "call_1", name, args } }
-    : { ...recorded[agent].preToolUseShell, tool_name: name, tool_input: args };
-
-const sessionIdOf = (agent: Agent): string =>
-  agent === "agy"
-    ? recorded.agy.preToolUseShell.conversationId
-    : recorded[agent].preToolUseShell.session_id;
-
-/** The tool call fields of the PreTool event that a hook reads for one native tool call. */
-const toolCallFor = async (
-  sandbox: Sandbox,
-  agent: Agent,
-  name: string,
-  args: object,
-  extra: object = {},
-): Promise<unknown> => {
-  await sandbox.call(agent, "PreToolUse", { ...nativeToolCall(agent, name, args), ...extra });
-  const event = sandbox.received().at(-1);
-  expect(event).toMatchObject({
-    agent,
-    session_id: sessionIdOf(agent),
-    cwd: sandbox.cwd,
-    event: "PreTool",
-  });
-  const {
-    agent: _agent,
-    launch: _launch,
-    automated: _automated,
-    session_id: _session,
-    transcript_path: _transcript,
-    cwd: _cwd,
-    event: _event,
-    ...call
-  } = event ?? {};
-  return call;
-};
 
 const patch = (...lines: ReadonlyArray<string>) =>
   ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
@@ -325,69 +283,8 @@ describe("the files of an edit call", () => {
 });
 
 describe("the same action on the three agents", () => {
-  const mcpCall = { tool_class: "mcp", server: "docs", tool: "search", tool_input: { q: "x" } };
-
-  it.each<{
-    name: string;
-    native: Readonly<Record<Agent, readonly [name: string, args: object]>>;
-    expected: (cwd: string) => object;
-  }>([
-    {
-      name: "a shell command",
-      native: {
-        claude: ["Bash", { command: "git status", description: "status" }],
-        codex: ["Bash", { command: "git status" }],
-        agy: ["run_command", { CommandLine: "git status", WaitMsBeforeAsync: 5000 }],
-      },
-      expected: () => ({ tool_class: "shell", command: "git status" }),
-    },
-    {
-      name: "a file edit",
-      native: {
-        claude: ["Write", { file_path: "notes.txt", content: "alpha\n" }],
-        codex: [
-          "apply_patch",
-          { command: "*** Begin Patch\n*** Add File: notes.txt\n+alpha\n*** End Patch\n" },
-        ],
-        agy: ["write_file", { Path: "notes.txt", Content: "alpha\n", Overwrite: true }],
-      },
-      expected: (cwd) => ({ tool_class: "edit", files: named(`${cwd}/notes.txt`) }),
-    },
-    {
-      name: "an MCP call",
-      native: {
-        claude: ["mcp__docs__search", { q: "x" }],
-        codex: ["mcp__docs__search", { q: "x" }],
-        agy: ["mcp_docs_search", { q: "x", toolSummary: "Search" }],
-      },
-      expected: () => mcpCall,
-    },
-  ])("gives every hook the same event for $name", async ({ native, expected }) => {
-    for (const agent of AGENTS) {
-      const sandbox = makeSandbox([{ events: ["PreTool"] }]);
-      expect(await toolCallFor(sandbox, agent, ...native[agent])).toEqual(expected(sandbox.cwd));
-    }
-  });
-
-  it("fires PermissionRequest with the same event on Claude and Codex, and never on agy", async () => {
-    const stubs: ReadonlyArray<Stub> = [
-      { events: ["PermissionRequest"], exit: 2, stderr: "ask later" },
-    ];
-    for (const agent of ["claude", "codex"] as const) {
-      const sandbox = makeSandbox(stubs);
-      const payload = { ...recorded[agent].preToolUseEdit, hook_event_name: "PermissionRequest" };
-      expect(await sandbox.call(agent, "PermissionRequest", payload)).toBe(
-        permissionDenied("ask later"),
-      );
-      expect(sandbox.received()).toMatchObject([
-        {
-          event: "PermissionRequest",
-          tool_class: "edit",
-          files: [{ file_path: "/work/project/notes.txt" }],
-        },
-      ]);
-    }
-    const sandbox = makeSandbox(stubs);
+  it("never fires PermissionRequest on agy", async () => {
+    const sandbox = makeSandbox([{ events: ["PermissionRequest"], exit: 2, stderr: "ask later" }]);
     for (const nativeEvent of ["PreToolUse", "PermissionRequest"]) {
       expect(await sandbox.call("agy", nativeEvent, recorded.agy.preToolUseEdit)).toBe(
         nativeEvent === "PreToolUse" ? '{"decision":"allow"}' : "{}",

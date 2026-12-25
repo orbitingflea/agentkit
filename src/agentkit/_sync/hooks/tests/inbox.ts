@@ -1,3 +1,5 @@
+import { expect } from "vitest";
+
 import { resolveRunnerBinary } from "../bridge.ts";
 import { canonicalizeBaseDir, inboxRoot, MESSAGE_RE, sessionInboxDir, t3FolderName } from "./kit.ts";
 
@@ -47,3 +49,34 @@ export const takeUnread = (target: InboxTarget, home: string): ReadonlyArray<str
       return text;
     });
 };
+
+export const POINTER = /^\[Message saved to (\/\S+) \((\d+) bytes\); read that file\.\]$/;
+export const OVERDUE = ["--deadline-seconds", "0"] as const;
+
+export const stripBatchTag = (text: string): string => text.replace(/\[inbox:[0-9a-f]{12}\]\n/, "");
+
+export const extractContext = (raw: string, expectedEvent: string): string => {
+  const parsed = JSON.parse(raw);
+  expect(parsed.hookSpecificOutput.hookEventName).toBe(expectedEvent);
+  return String(parsed.hookSpecificOutput.additionalContext);
+};
+
+export const extractBlock = (raw: string): string => {
+  const parsed = JSON.parse(raw);
+  expect(parsed.decision).toBe("block");
+  return String(parsed.reason);
+};
+
+export const extractAgyInjected = (raw: string): string => {
+  const parsed = JSON.parse(raw);
+  expect(parsed.injectSteps).toHaveLength(1);
+  return String(parsed.injectSteps[0].systemMessage.systemMessage);
+};
+
+export const entriesOf = (home: string, sessionId: string): ReadonlyArray<string> => {
+  const dir = sessionInboxDir(home, sessionId);
+  return NodeFS.existsSync(dir) ? NodeFS.readdirSync(dir).sort() : [];
+};
+
+export const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
+  entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));

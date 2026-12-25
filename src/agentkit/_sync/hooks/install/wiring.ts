@@ -20,7 +20,7 @@ import {
   NATIVE_EVENTS,
   runnerWords,
   shimGroup,
-  shimHandlerForms,
+  shimHandler,
   startsRunner,
   withShimGroups,
 } from "./shims.ts";
@@ -155,9 +155,11 @@ export const planHookWiring = (
     // An entry of ours as it stands is ours too, such as one that the user edited and Codex trusted again.
     const ourHashes = new Set([
       ...runnerWords(runner).flatMap((word) =>
-        NATIVE_EVENTS.codex.flatMap((nativeEvent) =>
-          shimHandlerForms(word, "codex", nativeEvent).map((handler) =>
-            codexTrustHash(nativeEvent, shimGroup(word, "codex", nativeEvent), handler),
+        NATIVE_EVENTS.codex.map((nativeEvent) =>
+          codexTrustHash(
+            nativeEvent,
+            shimGroup(word, "codex", nativeEvent),
+            shimHandler(word, "codex", nativeEvent),
           ),
         ),
       ),

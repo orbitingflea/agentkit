@@ -5,8 +5,6 @@ import type { Finding, FindingLevel } from "../abstract/sync.ts";
 import type { FileWrite } from "../hooks/installer.ts";
 import { isNoEntry, realPathOrNull } from "../hooks/shapes.ts";
 
-export { realPathOrNull };
-
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 

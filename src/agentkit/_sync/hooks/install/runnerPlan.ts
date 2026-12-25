@@ -13,7 +13,6 @@ import {
 } from "./targets.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
-const NodePath = process.getBuiltinModule("node:path");
 
 /** What stops a change of the runner folder, or null. */
 const folderProblem = (dir: string): WiringProblem | null => {
@@ -58,7 +57,7 @@ export const planRunner = (home: string, files: Snapshots = createSnapshots()): 
     const what = binEntry.stat.isSymbolicLink() ? "a link" : "not a regular file";
     problemAt(runner.entry, `it is ${what}`, `${runner.entry} is ${what}`);
   } else {
-    const binSource = resolveRunnerBinaryLookup(NodePath.dirname(import.meta.dirname));
+    const binSource = resolveRunnerBinaryLookup();
     if (!binSource.ok) {
       problemAt(binSource.path, binSource.reason, `${binSource.path}: ${binSource.reason}`);
     } else {

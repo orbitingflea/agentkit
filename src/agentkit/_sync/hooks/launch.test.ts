@@ -1,24 +1,14 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { Agent, AgentLaunch } from "../abstract/hooks.ts";
 import { SetupHooks } from "./index.ts";
-import { recorded } from "./tests/kit.ts";
+import { recorded, useTempFolder } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-const tempFolders: Array<string> = [];
-
-const tempFolder = (prefix: string): string => {
-  const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
-  tempFolders.push(folder);
-  return folder;
-};
-
-afterAll(() => {
-  for (const folder of tempFolders.splice(0)) NodeFS.rmSync(folder, { recursive: true, force: true });
-});
+const tempFolder = useTempFolder();
 
 const CODEX_SESSION = recorded.codex.preToolUseShell.session_id;
 
@@ -74,22 +64,16 @@ const makeLaunchSandbox = () => {
   const nodeProxy = [process.execPath, "--input-type=module", "-e", `/* NodeChildProcessProxy */\n${HOP}`];
   const run = (
     agent: Agent,
-    nativeEvent: string,
     payload: object,
     chain: ReadonlyArray<ReadonlyArray<string>>,
     env: Readonly<Record<string, string>>,
   ): Record<string, unknown> | undefined => {
     const runner = NodePath.join(home, ".agentkit", "hooks-runner", "agentkit-hooks-runner");
-    const shell = ["/bin/sh", "-c", `"$0" run ${agent} ${nativeEvent}; exit $?`, runner];
+    const shell = ["/bin/sh", "-c", `"$0" run ${agent} PreToolUse; exit $?`, runner];
     const [first = [], ...rest] = [...chain, shell];
-    const cleanEnv: Record<string, string | undefined> = { ...process.env };
-    delete cleanEnv.T3CODE_BASE_DIR;
-    delete cleanEnv.T3CODE_THREAD_ID;
-    delete cleanEnv.T3CODE_SESSION;
-    delete cleanEnv.AGENTKIT_AUTOMATED;
     const result = NodeChildProcess.spawnSync(first[0] ?? "", first.slice(1), {
       env: {
-        ...cleanEnv,
+        ...process.env,
         ...env,
         HOP_CHAIN: JSON.stringify(rest),
         HOP_INPUT: JSON.stringify({ ...payload, cwd }),
@@ -116,7 +100,6 @@ describe("the launch of a hook event, from a real process tree", () => {
   it.each<{
     name: string;
     agent: Agent;
-    nativeEvent?: string;
     payload: object;
     chain: (sandbox: LaunchSandbox) => ReadonlyArray<ReadonlyArray<string>>;
     env?: (sandbox: LaunchSandbox) => Readonly<Record<string, string>>;
@@ -253,9 +236,9 @@ describe("the launch of a hook event, from a real process tree", () => {
       expected: { launch: "subagent" },
     },
   ])("$name", (row) => {
-    const { agent, nativeEvent = "PreToolUse", payload, chain, env, expected } = row;
+    const { agent, payload, chain, env, expected } = row;
     const sandbox = makeLaunchSandbox();
-    const event = sandbox.run(agent, nativeEvent, payload, chain(sandbox), env?.(sandbox) ?? {});
+    const event = sandbox.run(agent, payload, chain(sandbox), env?.(sandbox) ?? {});
 
     expect(event).toMatchObject({ agent, launch: expected.launch });
     expect(event?.t3_thread_id).toBe(expected.t3_thread_id);
@@ -267,7 +250,6 @@ describe("the launch of a hook event, from a real process tree", () => {
     const sandbox = makeLaunchSandbox();
     const event = sandbox.run(
       "codex",
-      "PreToolUse",
       codexTool,
       [sandbox.t3Server, sandbox.nodeProxy, sandbox.program("codex", "app-server")],
       {
@@ -285,14 +267,12 @@ describe("the launch of a hook event, from a real process tree", () => {
     const sandbox = makeLaunchSandbox();
     const normal = sandbox.run(
       "claude",
-      "PreToolUse",
       claudeTool,
       [sandbox.program("claude", "-p", "hi")],
       {},
     );
     const automated = sandbox.run(
       "claude",
-      "PreToolUse",
       claudeTool,
       [sandbox.program("claude", "-p", "hi")],
       { AGENTKIT_AUTOMATED: "1" },

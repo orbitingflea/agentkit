@@ -17,19 +17,12 @@ import {
   type Snapshots,
   snapshotText,
 } from "../hooks/installer.ts";
-import {
-  AGENTS,
-  errorText,
-  isNoEntry,
-  isObject,
-  realPath,
-} from "../hooks/shapes.ts";
+import { AGENTS, errorText, isNoEntry, isObject, realPath, realPathOrNull } from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
   findingAt,
   kernelPath,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");

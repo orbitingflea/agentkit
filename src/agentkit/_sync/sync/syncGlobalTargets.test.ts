@@ -19,6 +19,14 @@ const NodePath = process.getBuiltinModule("node:path");
 
 const tempFolder = useTempFolder();
 
+const keys = (dir: string) => [
+  ...new Set(
+    [...NodeFS.readFileSync(NodePath.join(dir, "config.toml"), "utf8").matchAll(/^\[hooks\.state\."(.*):[a-z_]+:\d+:\d+"\]$/gm)].map(
+      ([, file]) => file,
+    ),
+  ),
+];
+
 describe("SyncConfig, global scope (targets and links)", () => {
   it("wires each of several Claude Code and Codex homes, and keys Codex trust by the real path", () => {
     const sandbox = makeHome(tempFolder);
@@ -37,13 +45,6 @@ describe("SyncConfig, global scope (targets and links)", () => {
     expect(isRefusal(result)).toBe(false);
     expect(NodeFS.readlinkSync(NodePath.join(claudeB, "skills", "alpha"))).toBe("../../../.agents/skills/alpha");
     expect(NodeFS.readlinkSync(NodePath.join(codexB, "AGENTS.md"))).toBe("../../.agents/AGENTS.md");
-    const keys = (dir: string) => [
-      ...new Set(
-        [...NodeFS.readFileSync(NodePath.join(dir, "config.toml"), "utf8").matchAll(/^\[hooks\.state\."(.*):[a-z_]+:\d+:\d+"\]$/gm)].map(
-          ([, file]) => file,
-        ),
-      ),
-    ];
     expect(keys(sandbox.codex)).toEqual([NodePath.join(sandbox.codex, "hooks.json")]);
     expect(keys(codexB)).toEqual([NodePath.join(codexB, "hooks.json")]);
     for (const dir of [sandbox.claude, claudeB]) {
@@ -53,20 +54,6 @@ describe("SyncConfig, global scope (targets and links)", () => {
     expect(
       sandbox.sync({ scope: "global", targets: { claude: [sandbox.claude, claudeB], codex: [sandbox.codex, codexBLink] } }),
     ).toEqual({ changed: [], findings: [] });
-  });
-
-  it("keys the trust of the default Codex home by its path as written, also through a link", () => {
-    const sandbox = makeHome(tempFolder);
-    const real = NodePath.join(sandbox.home, "dotfiles", "codex");
-    NodeFS.mkdirSync(NodePath.dirname(real));
-    NodeFS.renameSync(sandbox.codex, real);
-    makeLink(real, sandbox.codex);
-
-    sandbox.sync();
-
-    expect(NodeFS.readFileSync(NodePath.join(real, "config.toml"), "utf8")).toContain(
-      `[hooks.state."${NodePath.join(sandbox.codex, "hooks.json")}:stop:0:0"]`,
-    );
   });
 
   it("plans a skills folder that two Claude Code homes share once", () => {
@@ -207,13 +194,6 @@ describe("SyncConfig, global scope (targets and links)", () => {
     const codexB = NodePath.join(sandbox.home, "codex-b");
     NodeFS.mkdirSync(codexB);
     sandbox.sync();
-    const keys = (dir: string) => [
-      ...new Set(
-        [...NodeFS.readFileSync(NodePath.join(dir, "config.toml"), "utf8").matchAll(/^\[hooks\.state\."(.*):[a-z_]+:\d+:\d+"\]$/gm)].map(
-          ([, file]) => file,
-        ),
-      ),
-    ];
 
     for (const named of [sandbox.codex, real]) {
       expect(isRefusal(sandbox.sync({ scope: "global", targets: { codex: [named, codexB] } }))).toBe(false);

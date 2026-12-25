@@ -5,32 +5,15 @@ import {
   type HookStub as Stub,
   deniedPreTool,
   makeHookSandbox,
+  nativeToolCall,
   permissionDenied,
   recorded,
+  toolCallFields,
   useTempFolder,
 } from "./kit.ts";
 
 const tempFolder = useTempFolder();
 const makeSandbox = (stubs: ReadonlyArray<Stub> = []) => makeHookSandbox(tempFolder, stubs);
-
-const nativeToolCall = (agent: Agent, name: string, args: object): object =>
-  agent === "agy"
-    ? { ...recorded.agy.preToolUseShell, toolCall: { id: "call_1", name, args } }
-    : { ...recorded[agent].preToolUseShell, tool_name: name, tool_input: args };
-
-const toolCallFields = (event: Record<string, unknown> | undefined) => {
-  const {
-    agent: _agent,
-    launch: _launch,
-    automated: _automated,
-    session_id: _session,
-    transcript_path: _transcript,
-    cwd: _cwd,
-    event: _event,
-    ...call
-  } = event ?? {};
-  return call;
-};
 
 describe("t3-code/tool_call proxy unwrapping", () => {
   it.each<{

@@ -211,10 +211,7 @@ describe("SetupHooks (Codex trust and TOML)", () => {
     "keeps a Codex multiline %s string whose lines look like trust tables",
     (quote) => {
       const sandbox = makeHome();
-      NodeFS.writeFileSync(sandbox.files.codexConfig, "");
-      sandbox.setup();
-      const ourTables = sandbox.read(sandbox.files.codexConfig).trimEnd();
-      sandbox.teardown();
+      const ourTables = ourTrustTables(sandbox);
       const config = [
         `developer_instructions = ${quote}`,
         ourTables,

@@ -1,4 +1,4 @@
-import { isObject, type JsonObject, stringOr } from "../shapes.ts";
+import { isObject, type JsonObject } from "../shapes.ts";
 
 export const sameJson = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
@@ -38,7 +38,7 @@ const jsonSpans = (text: string): JsonSpan => {
         if (open === "{") {
           const keyStart = at;
           skipString();
-          key = stringOr(JSON.parse(text.slice(keyStart, at)), "");
+          key = JSON.parse(text.slice(keyStart, at)) as string;
           skipSpace();
           at += 1;
         }

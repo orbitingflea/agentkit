@@ -1,12 +1,11 @@
 import type { FileWrite } from "../hooks/installer.ts";
-import { errorText, isFile } from "../hooks/shapes.ts";
+import { errorText, isFile, realPathOrNull } from "../hooks/shapes.ts";
 import {
   describe,
   findingAt,
   linkTextOf,
   lstatOrNull,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 import { isReadableFile } from "./relate.ts";
 

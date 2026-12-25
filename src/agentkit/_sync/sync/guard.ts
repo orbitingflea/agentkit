@@ -1,6 +1,6 @@
 import type { Agent } from "../abstract/hooks.ts";
 import { configPath } from "../hooks/inspect.ts";
-import { errorText, physicalPath } from "../hooks/shapes.ts";
+import { errorText, physicalPath, realPathOrNull } from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
   findingAt,
@@ -8,7 +8,6 @@ import {
   type Op,
   opPath,
   type Planned,
-  realPathOrNull,
 } from "./findings.ts";
 import type { Sources } from "./layout.ts";
 

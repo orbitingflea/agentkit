@@ -235,7 +235,6 @@ export const entryClaims = (
   sources: Sources,
 ): ReadonlyArray<Claim> => {
   const names = sources.skillNames ?? [];
-  const canonical = new Set(names);
   const present = new Set(entries);
   const claim = (name: string, is: "reach" | "shadow" | "stray"): Claim => ({
     kind: "skills",
@@ -249,7 +248,7 @@ export const entryClaims = (
       .map((name) => claim(name, place.named)),
     ...(place.others === "stray"
       ? [...present]
-          .filter((name) => !canonical.has(name) && !sources.skillEntries.has(name))
+          .filter((name) => !sources.skillEntries.has(name))
           .sort()
           .map((name) => claim(name, "stray"))
       : []),

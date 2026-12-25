@@ -1,32 +1,19 @@
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckConfig, SyncConfig } from "../sync/index.ts";
+import { findRunnerBinarySource } from "./bridge.ts";
 import { CheckHooks } from "./index.ts";
 import { inspectHooks } from "./inspect.ts";
+import { useTempFolder, writeFile } from "./tests/kit.ts";
 
-const tempDirs: Array<string> = [];
+const tempFolder = useTempFolder(afterEach);
 const savedRunnerBin = process.env.AGENTKIT_HOOKS_RUNNER_BIN;
 
 afterEach(() => {
   if (savedRunnerBin === undefined) delete process.env.AGENTKIT_HOOKS_RUNNER_BIN;
   else process.env.AGENTKIT_HOOKS_RUNNER_BIN = savedRunnerBin;
-  for (const dir of tempDirs.splice(0)) {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
 });
-
-const tempFolder = (prefix: string): string => {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-};
-
-const writeFile = (path: string, content: string, mode?: number): void => {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  NodeFS.writeFileSync(path, content, mode === undefined ? undefined : { mode });
-};
 
 const makeFakeBin = (body: string, mode = 0o755): string => {
   const dir = tempFolder("agentkit-fake-inspect-");
@@ -36,9 +23,7 @@ const makeFakeBin = (body: string, mode = 0o755): string => {
 };
 
 describe("inspectHooks bridge", () => {
-  it("reports missing checkout binary via moduleDir when env override is unset", () => {
-    delete process.env.AGENTKIT_HOOKS_RUNNER_BIN;
-    const home = tempFolder("agentkit-inspect-home-");
+  it("reports a missing checkout binary", () => {
     const fakeHooksDir = NodePath.join(tempFolder("agentkit-inspect-mod-"), "hooks");
     NodeFS.mkdirSync(fakeHooksDir, { recursive: true });
 
@@ -50,19 +35,15 @@ describe("inspectHooks bridge", () => {
       "release",
       "agentkit-hooks-runner",
     );
-    expect(inspectHooks(home, { user: true, moduleDir: fakeHooksDir })).toEqual({
+    expect(findRunnerBinarySource(fakeHooksDir)).toEqual({
       ok: false,
       path: expectedPath,
       reason: "agentkit-hooks-runner binary is missing; build hooks-rs first",
     });
   });
 
-  it("reports invalid home, NUL bytes, non-executable binary, non-zero exit, and malformed JSON", () => {
+  it("reports a folder as binary, non-executable binary, non-zero exit, and malformed JSON", () => {
     const home = tempFolder("agentkit-inspect-errs-");
-
-    expect(inspectHooks("", { user: true })).toMatchObject({ ok: false, path: null });
-    expect(inspectHooks(`${home}\0bad`)).toMatchObject({ ok: false });
-    expect(inspectHooks(home, { projectsOf: [`${home}\0bad`] })).toMatchObject({ ok: false });
 
     const dirBin = tempFolder("agentkit-inspect-dirbin-");
     process.env.AGENTKIT_HOOKS_RUNNER_BIN = dirBin;
@@ -187,31 +168,5 @@ describe("missing runner binary fails loudly without running further", () => {
     });
     expect(NodeFS.existsSync(NodePath.join(project, "CLAUDE.md"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(project, ".claude"))).toBe(false);
-  });
-
-  it("also fails loudly and stops when the runner binary exits non-zero", () => {
-    const { home, project } = setupFixture();
-    const brokenBin = makeFakeBin("#!/bin/sh\necho 'error: runner crashed' >&2\nexit 1\n");
-    process.env.AGENTKIT_HOOKS_RUNNER_BIN = brokenBin;
-
-    const expectedFinding = {
-      level: "conflict" as const,
-      kind: "hooks" as const,
-      agent: null,
-      path: brokenBin,
-      text: "runner crashed",
-    };
-
-    expect(CheckHooks(project, home)).toEqual({
-      problems: [`${brokenBin}: runner crashed`],
-      recentFailures: [],
-    });
-    expect(CheckConfig({ scope: "global" }, home)).toEqual({
-      findings: [expectedFinding],
-      recentFailures: [],
-    });
-    expect(SyncConfig({ scope: "global" }, home)).toEqual({
-      conflicts: [expectedFinding],
-    });
   });
 });

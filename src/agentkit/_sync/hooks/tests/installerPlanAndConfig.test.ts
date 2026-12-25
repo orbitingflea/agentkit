@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { findRunnerBinarySource } from "../bridge.ts";
-import { SetupHooks } from "../index.ts";
 import { planHookWiring } from "../installer.ts";
 import { makeInstallerHome, useTempFolder } from "./kit.ts";
 
@@ -167,10 +166,11 @@ describe("CheckHooks with ~/.agentkit/config.json", () => {
 
   it("reports self-referential symlink loops instead of throwing in findRunnerBinarySource", () => {
     const dir = tempFolder("agentkit-eloop-");
-    const loopPath = NodePath.join(dir, "agentkit-hooks-runner");
+    const loopPath = NodePath.join(dir, "hooks-rs", "target", "release", "agentkit-hooks-runner");
+    NodeFS.mkdirSync(NodePath.dirname(loopPath), { recursive: true });
     NodeFS.symlinkSync("agentkit-hooks-runner", loopPath);
 
-    const found = findRunnerBinarySource(dir);
+    const found = findRunnerBinarySource(NodePath.join(dir, "src", "agentkit", "_sync", "hooks"));
     expect(found.ok).toBe(false);
     if (!found.ok) {
       expect(found.path).toBe(loopPath);

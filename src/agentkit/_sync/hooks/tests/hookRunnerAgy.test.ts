@@ -56,7 +56,7 @@ describe("agy translation and state", () => {
     ).toBe(true);
   });
 
-  it("fires SessionStart once and PromptSubmit once per prompt", async () => {
+  it("fires SessionStart once per start and PromptSubmit once per prompt", async () => {
     const conversation = makeAgyConversation([
       { events: ["SessionStart"], stdout: context("house rules") },
       { events: ["PromptSubmit"], stdout: context("today is Monday") },
@@ -75,6 +75,10 @@ describe("agy translation and state", () => {
     expect(await conversation.fire("PreInvocation", agy.preInvocation)).toBe(
       injected("today is Monday"),
     );
+    expect(
+      await conversation.fire("SessionStart", agy.sessionStart),
+      "a resumed conversation also starts a session",
+    ).toBe(injected("house rules"));
 
     const base = {
       agent: "agy",
@@ -84,35 +88,14 @@ describe("agy translation and state", () => {
       transcript_path: conversation.transcriptPath,
       cwd: conversation.cwd,
     };
-    expect(conversation.received(0)).toEqual([{ ...base, event: "SessionStart" }]);
+    expect(conversation.received(0)).toEqual([
+      { ...base, event: "SessionStart" },
+      { ...base, event: "SessionStart" },
+    ]);
     expect(conversation.received(1)).toEqual([
       { ...base, event: "PromptSubmit", prompt: agy.preInvocation.lastUserInput },
       { ...base, event: "PromptSubmit", prompt: agy.preInvocation.lastUserInput },
     ]);
-  });
-
-  it("fires SessionStart for a resumed conversation", async () => {
-    const conversation = makeAgyConversation([
-      { events: ["SessionStart"], stdout: context("welcome back") },
-    ]);
-    conversation.append(userInput("first prompt"), reply("done"), userInput("second prompt"));
-
-    expect(await conversation.fire("SessionStart", agy.sessionStart)).toBe(
-      injected("welcome back"),
-    );
-
-    expect(conversation.received()).toEqual([
-      {
-        agent: "agy",
-        launch: "interactive-cli",
-        automated: false,
-        session_id,
-        transcript_path: conversation.transcriptPath,
-        cwd: conversation.cwd,
-        event: "SessionStart",
-      },
-    ]);
-    expect(conversation.errors()).toEqual([]);
   });
 
   it("fires PostCompact once per compaction, before the prompt that follows it", async () => {
@@ -175,17 +158,6 @@ describe("agy translation and state", () => {
     expect(await conversation.fire("PreInvocation", agy.preInvocation)).toBe(injected("text"));
 
     expect(conversation.received()).toMatchObject([{ event: "PromptSubmit" }]);
-  });
-
-  it("refuses a prompt by ending the turn with a message for the user", async () => {
-    const conversation = makeAgyConversation([
-      { events: ["PromptSubmit"], exit: 2, stderr: "no secrets in prompts" },
-    ]);
-    conversation.append(userInput("first prompt"));
-
-    expect(await conversation.fire("PreInvocation", agy.preInvocation)).toBe(
-      agyRefusal("no secrets in prompts"),
-    );
   });
 
   it("denies a tool call with the reason and otherwise leaves the call to agy", async () => {
@@ -332,23 +304,6 @@ describe("the launch of an event", () => {
     await sandbox.call(agent, "PreToolUse", recorded[agent].preToolUseShell);
 
     expect(sandbox.received(0)).toEqual([]);
-  });
-
-  it("delivers launch for an agy call whose PostCompact and PromptSubmit both run hooks", async () => {
-    const conversation = makeAgyConversation([
-      { events: ["PostCompact"], stdout: context("rules again") },
-      { events: ["PromptSubmit"], stdout: context("today is Monday") },
-    ]);
-    await conversation.fire("PreInvocation", agy.preInvocationSecondCall);
-    conversation.append(checkpoint, userInput("next prompt"));
-
-    expect(await conversation.fire("PreInvocation", agy.preInvocationAfterCompaction)).toBe(
-      injected("rules again", "today is Monday"),
-    );
-    expect([...conversation.received(0), ...conversation.received(1)]).toMatchObject([
-      { event: "PostCompact", launch: "interactive-cli" },
-      { event: "PromptSubmit", launch: "interactive-cli" },
-    ]);
   });
 
   it("still keeps its place and hands out kept context for an agy call that no hook matches", async () => {

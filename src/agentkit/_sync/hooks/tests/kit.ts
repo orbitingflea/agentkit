@@ -5,7 +5,11 @@ import agyRecorded from "../fixtures/recorded/agy.json" with { type: "json" };
 import claudeRecorded from "../fixtures/recorded/claude.json" with { type: "json" };
 import codexRecorded from "../fixtures/recorded/codex.json" with { type: "json" };
 import { CheckHooks, SetupHooks, TeardownHooks } from "../index.ts";
+import { codexTrustHash } from "../install/codexTrust.ts";
 import { runHooks } from "./runner.ts";
+
+export { commandsIn as commands } from "../install/shims.ts";
+export { codexTrustHash };
 
 export const recorded = {
   claude: claudeRecorded,
@@ -37,39 +41,29 @@ export const ALL_EVENTS: ReadonlyArray<HookEventName> = [
 ];
 
 export const DEFAULT_INBOX_DEADLINE_MS = 60_000;
-export const MESSAGE_NAME_RE = /^\d{15}-\d{6}-[0-9a-f]{12}-\d{15}-none\.msg$/;
 export const MESSAGE_RE =
   /^(\d{15})-(\d{6})-[0-9a-f]{12}(?:-(\d{15}|none)(?:-(\d{15}|none))?)?\.msg$/;
 
-export interface TempFolderTracker {
-  readonly tempFolder: (prefix: string) => string;
-  readonly cleanup: () => void;
-}
-
-/** Creates a temp-folder tracker under /tmp so walks upward never hit the user home folder. */
-export const createTempFolders = (): TempFolderTracker => {
-  const folders: Array<string> = [];
-  return {
-    tempFolder: (prefix: string): string => {
-      const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
-      folders.push(folder);
-      return folder;
-    },
-    cleanup: (): void => {
-      for (const folder of folders.splice(0)) {
-        NodeFS.rmSync(folder, { recursive: true, force: true });
-      }
-    },
-  };
-};
-
-/** Registers temp-folder cleanup with a Vitest lifecycle hook and returns `tempFolder`. */
+/** Makes temp folders under /tmp, so walks upward never hit the user home folder, and removes them in a Vitest hook. */
 export const useTempFolder = (
   registerCleanup: (fn: () => void) => void = afterAll,
 ): ((prefix: string) => string) => {
-  const tracker = createTempFolders();
-  registerCleanup(() => tracker.cleanup());
-  return tracker.tempFolder;
+  const folders: Array<string> = [];
+  registerCleanup(() => {
+    for (const folder of folders.splice(0)) {
+      try {
+        NodeFS.chmodSync(folder, 0o700);
+      } catch {
+        // The test may already have removed the folder.
+      }
+      NodeFS.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+  return (prefix) => {
+    const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
+    folders.push(folder);
+    return folder;
+  };
 };
 
 /** Canonical absolute path for a T3 base directory, resolving existing symlinks natively. */
@@ -112,15 +106,7 @@ export const inboxDeadline = (messagePath: string): number | null => {
   return deadline === "none" ? null : Number(deadline);
 };
 
-export const inboxWakeAt = (messagePath: string): number | null => {
-  const match = MESSAGE_RE.exec(NodePath.basename(messagePath));
-  const wake = match?.[4];
-  return wake === undefined || wake === "none" ? null : Number(wake);
-};
-
 export const stamp = (ms: number): string => String(Math.floor(ms)).padStart(15, "0");
-
-export const fileMode = (path: string): number => NodeFS.statSync(path).mode & 0o777;
 
 export const postedMs = (path: string): number => Number(NodePath.basename(path).slice(0, 15));
 
@@ -292,6 +278,35 @@ export const makeHookSandbox = (
 
 export type HookSandbox = ReturnType<typeof makeHookSandbox>;
 
+/** A PreToolUse payload of one agent for one native tool call. */
+export const nativeToolCall = (agent: Agent, name: string, args: object): object =>
+  agent === "agy"
+    ? { ...recorded.agy.preToolUseShell, toolCall: { id: "call_1", name, args } }
+    : { ...recorded[agent].preToolUseShell, tool_name: name, tool_input: args };
+
+/** The fields of an event that only its tool call sets. */
+export const toolCallFields = (event: Record<string, unknown> | undefined) => {
+  const {
+    agent: _agent,
+    launch: _launch,
+    automated: _automated,
+    session_id: _session,
+    transcript_path: _transcript,
+    cwd: _cwd,
+    event: _event,
+    ...call
+  } = event ?? {};
+  return call;
+};
+
+/** Writes `refuse.sh`, a hook program that refuses with `reason`. */
+export const writeRefuseScript = (folder: string, reason: string): void =>
+  writeFile(
+    NodePath.join(folder, "refuse.sh"),
+    `#!/bin/sh\necho ${reason} >&2\nexit 2\n`,
+    0o755,
+  );
+
 export const foreignHandler = (command: string) => ({
   type: "command",
   command,
@@ -420,51 +435,10 @@ export const makeInstallerHome = (
 
 export type InstallerHome = ReturnType<typeof makeInstallerHome>;
 
-const snakeCase = (eventName: string): string =>
-  eventName.replace(
-    /[A-Z]/g,
-    (letter, offset: number) => `${offset > 0 ? "_" : ""}${letter.toLowerCase()}`,
-  );
-
-const withSortedKeys = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(withSortedKeys)
-    : typeof value === "object" && value !== null
-      ? Object.fromEntries(
-          Object.entries(value)
-            .sort(([left], [right]) => (left < right ? -1 : 1))
-            .map(([key, item]) => [key, withSortedKeys(item)]),
-        )
-      : value;
-
-export interface CodexHandler {
+type CodexHandler = {
   readonly command: string;
   readonly timeout: number;
   readonly additionalContextLimit?: number;
-}
-
-/** Codex's own rule for the `trusted_hash` of one command handler of a matcher group. */
-export const codexTrustHash = (
-  eventName: string,
-  group: { readonly matcher?: string },
-  handler: CodexHandler,
-): string => {
-  const identity = {
-    event_name: snakeCase(eventName),
-    ...(group.matcher === undefined ? {} : { matcher: group.matcher }),
-    hooks: [{ type: "command", async: false, ...handler }],
-  };
-  const text = JSON.stringify(withSortedKeys(identity));
-  return `sha256:${NodeCrypto.createHash("sha256").update(text).digest("hex")}`;
-};
-
-export const commands = (value: unknown): ReadonlyArray<string> => {
-  if (Array.isArray(value)) return value.flatMap(commands);
-  if (typeof value !== "object" || value === null) return [];
-  return [
-    ...("command" in value && typeof value.command === "string" ? [value.command] : []),
-    ...Object.values(value).flatMap(commands),
-  ];
 };
 
 export const refusal = (text: string) => ({ refusedBecause: expect.stringContaining(text) });
