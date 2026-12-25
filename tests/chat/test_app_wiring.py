@@ -99,7 +99,7 @@ def test_parse_t3code_attach_only_and_spawn_modes() -> None:
         )
 
 
-def test_parse_autotitle_status_feed_and_taskboard() -> None:
+def test_parse_autotitle() -> None:
     assert parse_autotitle(None) is None
     assert parse_autotitle(False) is None
     at = parse_autotitle(

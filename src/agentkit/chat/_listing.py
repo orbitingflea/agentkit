@@ -199,7 +199,9 @@ def render_list(
     matched.sort(key=lambda r: (-r.active_at, r.channel_id, r.id))
     shown, hidden = matched[: q.limit], matched[q.limit :]
     lbls = {r.channel_id: r.channel_label for r in rows if r.channel_label}
-    lbls.update({c.id: c.label for c in channels if c.label or c.id not in lbls})
+    lbls.update(
+        {c.id: c.label for c in reversed(channels) if c.label or c.id not in lbls}
+    )
     totals = Counter(r.channel_id for r in matched)
     groups: dict[str, list[ListedThread]] = {}
     for r in shown:

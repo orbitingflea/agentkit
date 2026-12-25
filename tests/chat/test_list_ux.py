@@ -469,4 +469,12 @@ def test_list_review_edge_cases(tmp_path: Path) -> None:
     assert "ext [unavailable]" in merged["text"]
     assert any("unavailable" in note for note in merged["notes"])
 
-    # Legacy str-returning ExternalBackend is rejected (must return ThreadPage).
+
+def test_list_header_keeps_the_newest_channel_label() -> None:
+    rows = [
+        ListedThread("x:1", label, key, key, "open", "T", _NOW - age)
+        for label, key, age in (("#new", "a", 1), ("#old", "b", 2), ("", "c", 3))
+    ]
+    channels = [Channel(row.channel_id, row.channel_label) for row in rows]
+    query = ListQuery(all_channels=True)
+    assert "#new (x:1)" in render_list(channels, rows, query, now=_NOW)["text"]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 
@@ -12,7 +11,6 @@ from agentkit.chat import _listing as L
 from agentkit.chat import _session as S
 from agentkit.chat._core_outbox import check_opts
 from agentkit.chat._leak_guard import check_outbound_text
-from agentkit.chat._types import Channel, ListedThread
 from agentkit.chat._validate import check_str, opt_bool, opt_str
 
 if TYPE_CHECKING:
@@ -63,12 +61,6 @@ def dispatch(
     return _run(router, sid, cmd, args, res_ch, val_sid)
 
 
-def _list_out(
-    chans: Sequence[Channel], rows: Sequence[ListedThread], q: L.ListQuery
-) -> dict[str, Any]:
-    return L.render_list(chans, rows, q)
-
-
 def _handle_list(
     router: Router, sid: str, args: dict[str, Any], resolve_ch: S.ChannelResolver | None
 ) -> dict[str, Any]:
@@ -90,14 +82,14 @@ def _handle_list(
                 bad = (res or q.channel) if unk else q.channel
                 raise ValueError(L.unknown_channel_error(bad, avail)) from None
             raise
-        return _list_out(chans, rows, replace(q, channel=res))
+        return L.render_list(chans, rows, replace(q, channel=res))
     own = None if q.all_channels else S.sole_channel(router, sid)
     chans, rows = router.core.list_thread_rows(channel=own, status=q.status)
     if own is not None:
-        return _list_out(chans, rows, replace(q, channel=own))
+        return L.render_list(chans, rows, replace(q, channel=own))
     if router.externals:
         return E.list_with_externals_rows(chans, rows, router.externals, q)
-    return _list_out(chans, rows, q)
+    return L.render_list(chans, rows, q)
 
 
 def _dispatch_external(
