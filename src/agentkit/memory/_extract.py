@@ -38,13 +38,13 @@ from agentkit.memory._extract_validate import (
     _run_hard_validation_loop,
     _run_soft_lint_stage,
 )
-from agentkit.memory._journal import is_pool_copy, recover_pending_tx
+from agentkit.memory._journal import recover_pending_tx
 from agentkit.memory._locks import (
     _trylock_run,
     _unlock_and_unlink,
     ensure_real_state_dir,
 )
-from agentkit.memory._pool_sync import resolve_synced_url
+from agentkit.memory._pool_sync import check_copy_has_owner
 from agentkit.memory._prompts import build_extractor_prompt, build_window_context
 from agentkit.memory._runners import (
     _open_runner_session,
@@ -193,19 +193,11 @@ def extract_batches(
     available_pools = initialized_pools(layout)
     if not available_pools:
         raise ValidationError("no initialized v3 memory pools found")
-    if (
-        Pool.SYNCED in available_pools
-        and layout.synced is not None
-        and is_pool_copy(layout.synced)
-        and resolve_synced_url(
-            layout.synced, config.paths.layout.synced, config.paths.synced_url
-        )
-        is None
-    ):
-        return _fail(
-            "store_error",
-            f"{layout.synced} is a read-only copy without paths.synced_url configured",
-        )
+    if Pool.SYNCED in available_pools and layout.synced is not None:
+        try:
+            check_copy_has_owner(layout.synced, config.paths)
+        except ValidationError as exc:
+            return _fail("store_error", str(exc))
     try:
         runner = _resolve_seat_runner(
             config.extractor.profile.runner,

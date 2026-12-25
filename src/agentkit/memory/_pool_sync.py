@@ -19,7 +19,7 @@ from agentkit._store_access import (
     upload_session,
 )
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
-from agentkit.memory import AgentKitMemoryError, HostPaths, Pool
+from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._bookmarks import append_review_needed
 from agentkit.memory._ids import mint_item_id
 from agentkit.memory._journal import (
@@ -192,6 +192,15 @@ def resolve_synced_url(
     if effective is None or configured is None or not url:
         return None
     return url if os.path.realpath(effective) == os.path.realpath(configured) else None
+
+
+def check_copy_has_owner(root: Path, paths: HostPaths) -> None:
+    """Raise if `root` is a copy of the shared pool and `paths` names no owner for it."""
+    url = resolve_synced_url(root, paths.layout.synced, paths.synced_url)
+    if is_pool_copy(root) and url is None:
+        raise ValidationError(
+            f"{root} is a read-only copy without paths.synced_url configured"
+        )
 
 
 def sync_shared_pool(paths: HostPaths, state_dir: Path) -> PoolSync:
