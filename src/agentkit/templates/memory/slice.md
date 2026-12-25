@@ -1,5 +1,5 @@
 <!-- item -->
-### ${id} [${location}] as_of=${as_of} recorded_at=${recorded_at}
+### ${id} [${location}] as_of=${as_of}
 keywords: ${keywords}
 summary: ${summary}
 sources:

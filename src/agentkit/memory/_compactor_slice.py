@@ -60,7 +60,6 @@ def format_item_card(
         id=item.id,
         location=loc,
         as_of=item.as_of,
-        recorded_at=item.recorded_at,
         keywords=item.keywords,
         summary=item.summary,
         sources=src_lines,
