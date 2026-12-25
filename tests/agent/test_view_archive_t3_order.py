@@ -240,7 +240,7 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
     )
     from agentkit.agent._view_archive_config import ArchiveConfig as Config
     from agentkit.agent._view_archive_config import view_provider_name
-    from agentkit.agent._view_archive_index import read_matching_index_rows
+    from agentkit.agent._view_archive_index import read_index
     from agentkit.agent._view_archive_pack import (
         Frame,
         Member,
@@ -258,18 +258,18 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
     config = ArchiveConfig(archive_index=index, pack_dir=tmp_path)
     assert isinstance(config, Config)
     for uid in (t3.THREAD, t3.CHILD):
-        (row,) = read_matching_index_rows(index, uid, "t3")
+        (row,) = read_index(index, thread_id=uid).rows(uid, "t3")
         assert row.rel == t3_member_name(t3.THREAD)
-        hit = load_member(tmp_path, row)
+        hit = load_member(config, row)
         assert isinstance(hit, Member) and isinstance(hit.source, Version)
         (frame,) = hit.frames
         assert (
             isinstance(frame, Frame)
-            and len(_read_object(tmp_path, frame.name, frame)) == frame.size
+            and len(_read_object(config, frame.name, frame)) == frame.size
         )
         archive = read_t3_archive(config, uid, view="activity", limit=None)
         assert archive and archive.raw == raw
-        assert _decode(hit, hit.read(tmp_path), "activity", None) == archive
+        assert _decode(hit, hit.read(config), "activity", None) == archive
     path = tmp_path / f"{t3.NATIVE}.jsonl"
     record = {"type": "user", "message": {"role": "user", "content": "native"}}
     path.write_text(json.dumps(record) + "\n")

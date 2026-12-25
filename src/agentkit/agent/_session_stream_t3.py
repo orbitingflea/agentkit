@@ -23,7 +23,6 @@ from agentkit.agent._session_stream_types import (
     extract_iso_date,
 )
 from agentkit.agent._view import (
-    DEFAULT_T3_TIMEOUT_SECONDS,
     _resolve_t3_base_dir,
     iter_t3_pages,
     make_t3_request,
@@ -249,9 +248,6 @@ def _resolve_t3_source_excerpt(
     pos_start: int | None = None,
     pos_end: int | None = None,
     base_dir: Path | str | None = None,
-    archive_dir: Path | str | None = None,
-    archive_index: Path | str | None = None,
-    timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
 ) -> ResolvedSessionExcerpt:
     """Resolve one T3 item or position range from live T3 or cold T3 archive."""
     end = pos_end if pos_end is not None else pos_start
@@ -275,7 +271,6 @@ def _resolve_t3_source_excerpt(
                 if item_id is None and pos_start is not None and end is not None
                 else None
             ),
-            timeout_seconds=timeout_seconds,
         )
         if item_id is not None:
             selected = [ev for ev in events if ev.item_id == item_id]
@@ -299,9 +294,7 @@ def _resolve_t3_source_excerpt(
 
     if not selected:
         try:
-            cfg = resolve_archive_config(
-                archive_dir=archive_dir, archive_index=archive_index
-            )
+            cfg = resolve_archive_config()
             archived = (
                 read_t3_archive(cfg, thread_id, view="activity", limit=None)
                 if cfg.enabled

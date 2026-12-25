@@ -51,20 +51,20 @@ class Member(NamedTuple):
     frames: tuple[Frame, ...]
     metadata: dict[str, object] | None = None
 
-    def match(self, root: Path | ArchiveConfig) -> ArchiveMatch:
+    def match(self, config: ArchiveConfig) -> ArchiveMatch:
         return ArchiveMatch(
             Path(self.source.origin),
             view_provider_name(self.source.provider),
-            partial(self.read, root),
+            partial(self.read, config),
         )
 
-    def read(self, root: Path | ArchiveConfig) -> bytes:
+    def read(self, config: ArchiveConfig) -> bytes:
         stream = io.BytesIO()
         try:
             for frame in self.frames:
                 decoder = zlib.decompressobj(31)
                 chunk = decoder.decompress(
-                    _read_object(root, frame.name, frame), _FRAME_SIZE + 1
+                    _read_object(config, frame.name, frame), _FRAME_SIZE + 1
                 )
                 if (
                     not chunk
@@ -90,11 +90,9 @@ class Member(NamedTuple):
         return data
 
 
-def _read_object(
-    root: Path | ArchiveConfig, name: str, frame: Frame | None = None
-) -> bytes:
+def _read_object(config: ArchiveConfig, name: str, frame: Frame | None = None) -> bytes:
     total = frame.total if frame is not None else None
-    with open_object(root, name, total) as (fd, size):
+    with open_object(config, name, total) as (fd, size):
         if frame is None:
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 data = stream.read(size)
@@ -227,15 +225,15 @@ class Group(NamedTuple):
         return tuple(sorted(members, key=lambda item: item.source.rel))
 
 
-def load_member(root: Path | ArchiveConfig | None, row: IndexRow) -> Member:
-    return load_group(root, row, include_attachments=False).indexed
+def load_member(config: ArchiveConfig, row: IndexRow) -> Member:
+    return load_group(config, row, include_attachments=False).indexed
 
 
 def load_group(
-    root: Path | ArchiveConfig | None, row: IndexRow, *, include_attachments: bool
+    config: ArchiveConfig, row: IndexRow, *, include_attachments: bool
 ) -> Group:
-    path = root.pack_dir if isinstance(root, ArchiveConfig) else root
-    if root is None or path is None or not path.is_absolute():
+    path = config.pack_dir
+    if path is None or not path.is_absolute():
         raise SessionViewError({"transcriptArchive.packDir": str(path)})
     key = row.remote_key
     t3 = row.provider == "t3"
@@ -249,7 +247,7 @@ def load_group(
             or any(part in (".", "..") for part in key.split(":")[-1].split("/"))
         ):
             raise ValueError
-        data = _read_object(root, key.rsplit("/", 1)[-1])
+        data = _read_object(config, key.rsplit("/", 1)[-1])
         selected = None
         siblings = []
         previous = b""

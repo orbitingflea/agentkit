@@ -29,7 +29,6 @@ from agentkit.agent._view_archive_config import (
     ARCHIVE_CACHE_MAX_BYTES_ENV,
     validate_archive_inputs,
 )
-from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_pack import Frame, _read_object
 
 archive = packs.archive
@@ -41,7 +40,7 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "cache" / "pack1"
 
 
-def test_settings(tmp_path: Path) -> None:
+def test_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     default = resolve_archive_config()
     assert default.cache_dir is None
     assert default.cache_max_bytes == 2 << 30
@@ -52,12 +51,15 @@ def test_settings(tmp_path: Path) -> None:
     configured = resolve_archive_config()
     assert configured.cache_dir == tmp_path / "a"
     assert configured.cache_max_bytes == 42
-    override = resolve_archive_config(
-        env={ARCHIVE_CACHE_DIR_ENV: "~/b", ARCHIVE_CACHE_MAX_BYTES_ENV: "1234"}
-    )
+    monkeypatch.setenv(ARCHIVE_CACHE_DIR_ENV, "~/b")
+    monkeypatch.setenv(ARCHIVE_CACHE_MAX_BYTES_ENV, "1234")
+    override = resolve_archive_config()
     assert override.cache_dir == tmp_path / "b"
     assert override.cache_max_bytes == 1234
-    assert resolve_archive_config(env={ARCHIVE_CACHE_DIR_ENV: ""}).cache_dir is None
+    monkeypatch.setenv(ARCHIVE_CACHE_DIR_ENV, "")
+    assert resolve_archive_config().cache_dir is None
+    monkeypatch.delenv(ARCHIVE_CACHE_DIR_ENV)
+    monkeypatch.delenv(ARCHIVE_CACHE_MAX_BYTES_ENV)
     for invalid in ("", "relative", True, "/x\0"):
         settings.write_text(json.dumps({"transcriptArchive": {"cacheDir": invalid}}))
         with pytest.raises(agentkit.agent.ConfigError):
@@ -68,11 +70,13 @@ def test_settings(tmp_path: Path) -> None:
         )
         with pytest.raises(agentkit.agent.ConfigError):
             resolve_archive_config()
+    settings.unlink()
     for value in ("0", "-1", "1.1", "1MiB"):
+        monkeypatch.setenv(ARCHIVE_CACHE_MAX_BYTES_ENV, value)
         with pytest.raises(agentkit.agent.ConfigError):
-            resolve_archive_config(env={ARCHIVE_CACHE_MAX_BYTES_ENV: value})
+            resolve_archive_config()
         with pytest.raises(agentkit.agent.ConfigError):
-            validate_archive_inputs(env={ARCHIVE_CACHE_MAX_BYTES_ENV: value})
+            validate_archive_inputs()
 
 
 def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
@@ -94,10 +98,9 @@ def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
     )
 
     cfg = resolve_archive_config()
-    index = read_index(tmp_path / "index", (packs.NATIVE,))
-    (tmp_path / "index").unlink()
-    hit = resolve_archived_for_path(origin, cfg, index=index)
+    hit = resolve_archived_for_path(origin, cfg)
     assert hit and hit.read and hit.read() == packs.CLAUDE.encode()
+    (tmp_path / "index").unlink()
     with pytest.raises(agentkit.agent.SessionViewError):
         resolve_archived_for_path(origin, cfg)
 

@@ -19,6 +19,7 @@ from agentkit.agent import (
     resolve_session_source_excerpt,
 )
 from agentkit.agent._view_archive import (
+    ARCHIVE_DIR_ENV,
     resolve_archive_config,
     resolve_archived_for_session_id,
 )
@@ -55,15 +56,14 @@ def _resolve(
     loc: str,
     *,
     transcript_roots: tuple[Path, ...] = (),
-    archive_dir: Path | str | None = None,
-    archive_index: Path | str | None = None,
+    archive_dir: Path | None = None,
 ) -> ResolvedSessionExcerpt:
-    return resolve_session_source_excerpt(
-        parse_source_locator(loc),
-        transcript_roots=transcript_roots,
-        archive_dir=archive_dir,
-        archive_index=archive_index,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        if archive_dir is not None:
+            patch.setenv(ARCHIVE_DIR_ENV, str(archive_dir))
+        return resolve_session_source_excerpt(
+            parse_source_locator(loc), transcript_roots=transcript_roots
+        )
 
 
 def _write_archive_config(home: Path, archive_cfg: dict[str, object]) -> None:
@@ -369,18 +369,11 @@ def test_archive_errors_return_source_not_found_and_preserve_direct_lookup(
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     text = '{"role":"user","content":"err-hdr"}\n{"role":"assistant","content":"err-line"}\n'
-    loc = parse_source_locator(_locator(text, 2, session_id=UID_CLAUDE))
+    locator = _locator(text, 2, session_id=UID_CLAUDE)
+    loc = parse_source_locator(locator)
 
-    assert (
-        resolve_session_source_excerpt(
-            loc, archive_index=tmp_path / "missing.tsv"
-        ).reason
-        == "source_not_found"
-    )
-    assert (
-        resolve_session_source_excerpt(loc, archive_dir="bad\x00path").reason
-        == "source_not_found"
-    )
+    _write_archive_config(home, {"index": str(tmp_path / "missing.tsv")})
+    assert resolve_session_source_excerpt(loc).reason == "source_not_found"
 
     ambig_arch = tmp_path / "ambig"
     _write(
@@ -394,10 +387,7 @@ def test_archive_errors_return_source_not_found_and_preserve_direct_lookup(
         / f"rollout-2026-12-01-{UID_CLAUDE}.jsonl",
         text,
     )
-    assert (
-        resolve_session_source_excerpt(loc, archive_dir=ambig_arch).reason
-        == "source_not_found"
-    )
+    assert _resolve(locator, archive_dir=ambig_arch).reason == "source_not_found"
     with pytest.raises(SessionViewError, match="matched multiple providers"):
         resolve_archived_for_session_id(
             UID_CLAUDE, resolve_archive_config(archive_dir=ambig_arch)
@@ -417,12 +407,6 @@ def test_archive_errors_return_source_not_found_and_preserve_direct_lookup(
 
     _write_archive_config(home, {"index": "~no_such_archive_user_xyz/index.tsv"})
     assert resolve_session_source_excerpt(loc).reason == "source_not_found"
-    assert (
-        resolve_session_source_excerpt(
-            loc, archive_index="~no_such_archive_user_xyz/index.tsv"
-        ).reason
-        == "source_not_found"
-    )
 
 
 def test_live_lookup_streams_candidates_without_retaining_all_buffers(

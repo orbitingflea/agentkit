@@ -536,7 +536,6 @@ def test_public_callable_signatures() -> None:
         _kw("max_chars", None),
         _kw("user_max_chars", None),
         _kw("assistant_max_chars", None),
-        _kw("error_max_chars", 400),
         _kw("preserve_last_user", False),
     )
     assert _sig(agentkit.agent.estimate_event_work_tokens) == (_pos("event"),)

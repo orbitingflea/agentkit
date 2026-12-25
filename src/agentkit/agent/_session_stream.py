@@ -20,7 +20,6 @@ from agentkit.agent._session_stream_t3 import (
 from agentkit.agent._session_stream_types import ResolvedSessionExcerpt
 from agentkit.agent._sub_restore import T3_MAIN_LAUNCHES
 from agentkit.agent._sub_scope import T3_TOKEN_PREFIX, resolve_subscription_scope
-from agentkit.agent._view import DEFAULT_T3_TIMEOUT_SECONDS
 
 SessionTarget: TypeAlias = FileSessionTarget | T3SessionTarget
 
@@ -190,9 +189,6 @@ def resolve_session_source_excerpt(
     *,
     transcript_roots: Sequence[Path] = (),
     base_dir: Path | str | None = None,
-    archive_dir: Path | str | None = None,
-    archive_index: Path | str | None = None,
-    timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
 ) -> ResolvedSessionExcerpt:
     """Resolve one parsed file (`session:`/`file:`) or T3 (`t3:`) session locator."""
     if ref.kind in {"session", "file"}:
@@ -207,8 +203,6 @@ def resolve_session_source_excerpt(
             ref.line_end,
             session_id=ref.session_id,
             transcript_roots=transcript_roots,
-            archive_dir=archive_dir,
-            archive_index=archive_index,
         )
 
     if ref.kind == "t3":
@@ -220,8 +214,5 @@ def resolve_session_source_excerpt(
             pos_start=ref.pos_start,
             pos_end=ref.pos_end,
             base_dir=base_dir,
-            archive_dir=archive_dir,
-            archive_index=archive_index,
-            timeout_seconds=timeout_seconds,
         )
     return ResolvedSessionExcerpt(found=False, reason="unsupported_session_source")
