@@ -72,19 +72,19 @@ class InboundMessage:
     msgtype: str = ""
 
 
+def text_content(payload: object) -> str | None:
+    """Return the `content` string of a text or voice payload, or None if it has none."""
+    content = payload.get("content") if isinstance(payload, Mapping) else None
+    return content if isinstance(content, str) else None
+
+
 def _extract_quote(quote: object) -> str:
     if not isinstance(quote, Mapping):
         return ""
     msgtype = str(quote.get("msgtype", ""))
     parts: list[str] = []
-    if msgtype == "text":
-        text = quote.get("text")
-        if isinstance(text, Mapping) and isinstance(text.get("content"), str):
-            parts.append(text["content"])
-    elif msgtype == "voice":
-        voice = quote.get("voice")
-        if isinstance(voice, Mapping) and isinstance(voice.get("content"), str):
-            parts.append(voice["content"])
+    if msgtype in ("text", "voice"):
+        parts.append(text_content(quote.get(msgtype)) or "")
     elif msgtype == "mixed":
         mixed = quote.get("mixed")
         items = mixed.get("msg_item") if isinstance(mixed, Mapping) else None
@@ -93,9 +93,7 @@ def _extract_quote(quote: object) -> str:
                 if not isinstance(item, Mapping):
                     continue
                 if item.get("msgtype") == "text":
-                    t = item.get("text")
-                    if isinstance(t, Mapping) and isinstance(t.get("content"), str):
-                        parts.append(t["content"])
+                    parts.append(text_content(item.get("text")) or "")
                 elif item.get("msgtype") == "image":
                     parts.append("[image]")
     elif msgtype in ("image", "file", "video"):
@@ -145,13 +143,11 @@ def parse_callback_message(body: Mapping[str, Any]) -> InboundMessage | None:
     media: list[InboundMedia] = []
 
     if msgtype == "text":
-        t = body.get("text")
-        if isinstance(t, Mapping) and isinstance(t.get("content"), str):
-            texts.append(t["content"])
+        texts.append(text_content(body.get("text")) or "")
     elif msgtype == "voice":
-        v = body.get("voice")
-        if isinstance(v, Mapping) and isinstance(v.get("content"), str):
-            texts.append(f"[voice] {v['content']}")
+        transcript = text_content(body.get("voice"))
+        if transcript is not None:
+            texts.append(f"[voice] {transcript}")
     elif msgtype in ("image", "file", "video"):
         if item := _extract_media(msgtype, body.get(msgtype)):
             media.append(item)
@@ -164,9 +160,7 @@ def parse_callback_message(body: Mapping[str, Any]) -> InboundMessage | None:
                     continue
                 kind = entry.get("msgtype")
                 if kind == "text":
-                    t = entry.get("text")
-                    if isinstance(t, Mapping) and isinstance(t.get("content"), str):
-                        texts.append(t["content"])
+                    texts.append(text_content(entry.get("text")) or "")
                 elif kind == "image" and (
                     item := _extract_media("image", entry.get("image"))
                 ):
@@ -219,36 +213,23 @@ def format_inbound_text(
 
 def split_markdown(text: str, max_bytes: int = MAX_MARKDOWN_BYTES) -> list[str]:
     """Split `text` into chunks each fitting within `max_bytes` UTF-8 bytes."""
-    if not text:
-        return []
-    if len(text.encode("utf-8")) <= max_bytes:
-        return [text]
     chunks: list[str] = []
-    remaining = text
-    while remaining:
-        if len(remaining.encode("utf-8")) <= max_bytes:
-            chunks.append(remaining)
+    while text:
+        encoded = text.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            chunks.append(text)
             break
-        encoded = remaining.encode("utf-8")
         cut = len(encoded[:max_bytes].decode("utf-8", errors="ignore"))
-        if cut <= 0:
-            cut = 1
-        window = remaining[:cut]
-        split_at = -1
         skip = 0
         for sep in ("\n\n", "\n", " "):
-            idx = window.rfind(sep)
+            idx = text.rfind(sep, 0, cut)
             if idx > 0:
-                split_at = idx
-                skip = len(sep)
+                cut, skip = idx, len(sep)
                 break
-        if split_at <= 0:
-            split_at = cut
-            skip = 0
-        chunk = remaining[:split_at].rstrip()
+        chunk = text[:cut].rstrip()
         if chunk:
             chunks.append(chunk)
-        remaining = remaining[split_at + skip :]
+        text = text[cut + skip :]
     return chunks
 
 

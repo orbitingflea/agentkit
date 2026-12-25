@@ -17,11 +17,15 @@ import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from http.client import HTTPMessage
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
-from agentkit.chat._wecom_wire import MAX_DOWNLOAD_BYTES, sanitize_filename
+from agentkit.chat._t3_client import NO_REDIRECT_OPENER
+from agentkit.chat._wecom_wire import (
+    MAX_DOWNLOAD_BYTES,
+    sanitize_filename,
+    text_content,
+)
 
 logger = logging.getLogger("agentkit.chat.wecom")
 
@@ -29,22 +33,6 @@ _BEIJING_TZ = timezone(timedelta(hours=8))
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _MAX_PAGES = 20
 _FFMPEG_TIMEOUT = 20.0
-
-
-class _RejectRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        return None
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_RejectRedirects)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,9 +153,7 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
     text = ""
     media_ids: list[str] = []
     if msg_type == "text":
-        t = raw.get("text")
-        if isinstance(t, dict) and isinstance(t.get("content"), str):
-            text = t["content"]
+        text = text_content(raw.get("text")) or ""
     elif msg_type in ("voice", "image", "file", "video"):
         payload = raw.get(msg_type)
         if isinstance(payload, dict):
@@ -175,9 +161,9 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
             if isinstance(mid, str) and mid:
                 media_ids.append(mid)
             if msg_type == "voice":
-                transcript = payload.get("content")
-                if isinstance(transcript, str) and transcript.strip():
-                    text = f"[voice] {transcript.strip()}"
+                transcript = (text_content(payload) or "").strip()
+                if transcript:
+                    text = f"[voice] {transcript}"
     elif msg_type == "mixed":
         mixed = raw.get("mixed")
         items = mixed.get("msg_item") if isinstance(mixed, dict) else None
@@ -188,9 +174,7 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
                     continue
                 et = entry.get("msg_type") or entry.get("msgtype")
                 if et == "text":
-                    t = entry.get("text")
-                    if isinstance(t, dict) and isinstance(t.get("content"), str):
-                        parts.append(t["content"])
+                    parts.append(text_content(entry.get("text")) or "")
                 elif et == "image":
                     img = entry.get("image")
                     mid = img.get("media_id") if isinstance(img, dict) else None
@@ -250,7 +234,7 @@ class WeComMsgMcpClient:
             method="POST",
         )
         try:
-            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
+            with NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
                 new_sid = resp.headers.get("Mcp-Session-Id") or session_id
                 if expected_id is None:
                     resp.read(max_bytes)
@@ -450,15 +434,7 @@ def save_history_media(
     media_dir: Path,
 ) -> list[tuple[str, str]]:
     """Download history attachments for `msg` to `media_dir`, converting AMR voice to WAV."""
-    kind = (
-        "image"
-        if msg.msg_type == "mixed"
-        else (
-            msg.msg_type
-            if msg.msg_type in ("voice", "image", "file", "video")
-            else "file"
-        )
-    )
+    kind = "image" if msg.msg_type == "mixed" else msg.msg_type
     default_name = {
         "voice": "voice.amr",
         "image": "image.bin",

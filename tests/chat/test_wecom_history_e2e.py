@@ -5,14 +5,15 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.chat import wait_until
 from support.wecom import (
     FakeMcpServer,
     FakeWeComGateway,
+    fake_ffmpeg,
     msg_frame,
     running_bridge,
     text_frame,
@@ -54,20 +55,6 @@ def _install_manual_clock(monkeypatch: pytest.MonkeyPatch) -> _ManualMonoClock:
     return clock
 
 
-def _wait_until(predicate: Callable[[], bool], timeout: float = 15.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.01)
-    return True
-
-
-def _fake_ffmpeg(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-    Path(cmd[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-    return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-
 def test_wecom_adapter_backfill_poll_and_resilience(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -76,7 +63,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
     gateway.start()
     mcp.start()
     clock = _install_manual_clock(monkeypatch)
-    monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg)
 
     now_bj = time.time()
     mcp.messages["wr-team"] = [
@@ -177,7 +164,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
 
             calls_after_expiry = mcp.list_call_count + 1
             clock.advance(1790.0)
-            assert _wait_until(lambda: mcp.list_call_count == calls_after_expiry)
+            wait_until(lambda: mcp.list_call_count == calls_after_expiry, timeout=15.0)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj - 1),
@@ -241,7 +228,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     gateway.start()
     mcp.start()
     clock = _install_manual_clock(monkeypatch)
-    monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg)
 
     late_ws_matched = threading.Event()
     orig_receive = WeComHistoryTracker.receive
@@ -306,9 +293,9 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     def _run_extra_poll() -> None:
         calls = mcp.list_call_count
         clock.advance(15.0)
-        assert _wait_until(lambda: mcp.list_call_count >= calls + 1)
+        wait_until(lambda: mcp.list_call_count >= calls + 1, timeout=15.0)
         clock.advance(15.0)
-        assert _wait_until(lambda: mcp.list_call_count >= calls + 2)
+        wait_until(lambda: mcp.list_call_count >= calls + 2, timeout=15.0)
 
     runtime = MockRuntime(on_turn=_on_turn)
     adapter = WeComAdapter(
@@ -393,7 +380,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 ]
             )
             clock.advance(15.0)
-            assert _wait_until(lambda: _count("[image] saved:") == 2)
+            wait_until(lambda: _count("[image] saved:") == 2, timeout=15.0)
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             _run_extra_poll()
@@ -411,7 +398,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 }
             )
             clock.advance(15.0)
-            assert _wait_until(lambda: _count("polled first") == 1)
+            wait_until(lambda: _count("polled first") == 1, timeout=15.0)
 
             gateway.push_frame(
                 msg_frame(
@@ -470,7 +457,7 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
             }
         ]
         clock.advance(15.0)
-        assert _wait_until(lambda: any(text in turn for turn in turns), timeout=10.0)
+        wait_until(lambda: any(text in turn for turn in turns), timeout=10.0)
 
     now = int(time.time())
     try:
@@ -479,7 +466,7 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
                 gateway.push_frame(
                     text_frame(f"m-{idx}", "@bot hi", user="alice", group=group, ts=now)
                 )
-                assert _wait_until(lambda want=idx + 1: len(turns) >= want)
+                wait_until(lambda want=idx + 1: len(turns) >= want, timeout=15.0)
             follow_up("wr-a", "slow follow-up")
             follow_up("wr-b", "quick follow-up")
             slow_may_end.set()
@@ -534,7 +521,7 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
                 gateway.push_frame(
                     text_frame(f"m-{idx}", "@bot hi", user="bob", group=group, ts=now)
                 )
-                assert _wait_until(lambda want=idx + 1: len(turns) >= want)
+                wait_until(lambda want=idx + 1: len(turns) >= want, timeout=15.0)
             real_ingest = router.ingest_message
 
             def slow_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
@@ -566,7 +553,7 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
             clock.advance(15.0)
             assert polled_other.wait(15.0)
             may_go_on.set()
-            assert _wait_until(lambda: any("why?" in turn for turn in turns))
+            wait_until(lambda: any("why?" in turn for turn in turns), timeout=15.0)
             answers = [turn for turn in turns if "why?" in turn]
             assert len(answers) == 1
             assert 'replying to: "rain today"' in answers[0]

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.chat import wait_until
 from support.wecom import (
     FakeWeComGateway,
     encrypt_wecom,
@@ -182,10 +183,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
                 adapter.send(group_proj, "wr-team-1", "   \n  ")
 
             gateway.close_active()
-            deadline = time.monotonic() + 5.0
-            while gateway.connections < 2 and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert gateway.connections >= 2
+            wait_until(lambda: gateway.connections >= 2)
 
             conns_before = gateway.connections
             gateway.push_frame(
@@ -461,9 +459,7 @@ def test_full_queue_drops_and_accepts_the_message_again(
         dropped.set()
 
     def wait_stored(count: int) -> None:
-        deadline = time.monotonic() + 15.0
-        while len(stored) < count and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: len(stored) >= count, timeout=15.0)
 
     monkeypatch.setattr(wecom_mod.logger, "error", on_error)
     try:
