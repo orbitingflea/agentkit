@@ -11,28 +11,35 @@ import socketserver
 import sqlite3
 import stat
 import tempfile
+import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
 
 from agentkit.review import AgentKitReviewError, ConfigError, PathTarget, RunnerFn
 from agentkit.review._config import (
+    DEFAULT_HOST_CONFIG,
     PRIVACY_PASS_CHOICE,
     load_host_config,
 )
 from agentkit.review._egress.github_http import (
+    _OBSERVE_RESPONSE_CAP,
     MalformedWriteError,
     RepoNodeCache,
     format_block_response,
     inspect_github_request,
 )
+from agentkit.review._egress.http_pool import UpstreamConnectionPool
 from agentkit.review._egress.http_wire import (
+    PUBLIC_READ_METHODS,
     BadHttpRequest,
     BlockedHostError,
     UpstreamForwarder,
     UpstreamRequest,
     UpstreamResponse,
-    default_https_forwarder,
+    build_redirect_request,
+    is_json_content_type,
+    public_read_headers,
+    read_bounded_stream,
     read_http_request,
     resolve_public_addrs,
     write_http_response,
@@ -40,78 +47,17 @@ from agentkit.review._egress.http_wire import (
 from agentkit.review._workflow.privacy import execute_privacy_check
 
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+_DEFAULT_CLIENT_TIMEOUT = 30.0
 _MAX_REDIRECTS = 10
-_PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
-_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
-_PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
-    {
-        "accept",
-        "accept-encoding",
-        "accept-language",
-        "cache-control",
-        "if-match",
-        "if-modified-since",
-        "if-none-match",
-        "if-range",
-        "if-unmodified-since",
-        "range",
-        "user-agent",
-    }
-)
 
 
-def _public_read_headers(
-    headers: Iterable[tuple[str, str]],
-) -> tuple[tuple[str, str], ...]:
-    return tuple((k, v) for k, v in headers if k.lower() in _PUBLIC_READ_HEADERS)
-
-
-def _redirect_request(
-    request: UpstreamRequest,
-    response: UpstreamResponse,
-    *,
-    preserve_host: str | None = None,
-) -> UpstreamRequest | None:
-    if (
-        request.method not in _PUBLIC_READ_METHODS
-        or request.body
-        or response.status not in _REDIRECT_STATUSES
-    ):
+def _resolve_host_config_path(host_config: Path | None) -> Path | None:
+    if host_config is not None:
+        return host_config
+    if os.environ.get("HOME") == "":
         return None
-    locations = [v for k, v in response.headers if k.lower() == "location"]
-    if len(locations) != 1:
-        return None
-    raw_location = locations[0].strip()
-    if not raw_location or any(ch in raw_location for ch in "\r\n"):
-        return None
-    base_host = f"[{request.host}]" if ":" in request.host else request.host
-    try:
-        url = urlsplit(urljoin(f"https://{base_host}{request.target}", raw_location))
-        port = url.port
-    except ValueError:
-        return None
-    if (
-        url.scheme.lower() != "https"
-        or url.username is not None
-        or url.password is not None
-    ):
-        return None
-    host = (url.hostname or "").lower()
-    if (
-        port not in (None, 443)
-        or not host
-        or any(ch in host for ch in " \t\r\n/@\\")
-        or (preserve_host is not None and host.rstrip(".") == preserve_host.rstrip("."))
-    ):
-        return None
-    target = url.path or "/"
-    if url.query:
-        target = f"{target}?{url.query}"
-    if any(ch in target for ch in "\r\n"):
-        return None
-    return UpstreamRequest(
-        request.method, host, target, _public_read_headers(request.headers), b""
-    )
+    expanded = os.path.expanduser(DEFAULT_HOST_CONFIG)
+    return Path(expanded) if expanded.startswith("/") else None
 
 
 def _prepare_socket_path(socket_path: Path) -> None:
@@ -167,6 +113,10 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         assert isinstance(self.server, PrivacyProxyServer)
         return self.server
 
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(self._proxy().client_timeout)
+
     def handle(self) -> None:
         proxy = self._proxy()
         try:
@@ -184,7 +134,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
 
         allowed_hosts = proxy.effective_allowed_hosts()
         if host not in allowed_hosts:
-            if method not in _PUBLIC_READ_METHODS or body:
+            if method not in PUBLIC_READ_METHODS or body:
                 self._send_json_error(
                     403,
                     f"Blocked by privacy gate: upstream host {host!r} is not allowed",
@@ -194,7 +144,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 return
             self._forward_and_write(
                 UpstreamRequest(
-                    method, host, target, _public_read_headers(headers), b""
+                    method, host, target, public_read_headers(headers), b""
                 ),
                 path=path,
                 observe=False,
@@ -235,13 +185,14 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             )
             if blocked is not None:
                 status, err_body = blocked
-                write_http_response(
-                    self.wfile,
-                    status=status,
-                    reason="Forbidden" if status == 403 else "Service Unavailable",
-                    headers=(("Content-Type", "application/json; charset=utf-8"),),
-                    body=err_body,
-                )
+                with contextlib.suppress(OSError):
+                    write_http_response(
+                        self.wfile,
+                        status=status,
+                        reason="Forbidden" if status == 403 else "Service Unavailable",
+                        headers=(("Content-Type", "application/json; charset=utf-8"),),
+                        body=err_body,
+                    )
                 return
 
         self._forward_and_write(
@@ -278,7 +229,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                         if hops == 0 and request.host in allowed_hosts
                         else None
                     )
-                    redirect = _redirect_request(
+                    redirect = build_redirect_request(
                         request, response, preserve_host=preserve_host
                     )
                     if redirect is None:
@@ -296,17 +247,40 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     request = redirect
                     observe = False
                 payload = response.body
-                if observe and 200 <= response.status < 300:
-                    if not isinstance(payload, bytes):
-                        payload = payload.read()
+                prefix: bytes | bytearray = b""
+                omit_body = request.method == "HEAD"
+                no_body_status = response.status in (204, 304) or (
+                    100 <= response.status < 200
+                )
+                should_observe = (
+                    observe
+                    and 200 <= response.status < 300
+                    and not omit_body
+                    and not no_body_status
+                    and is_json_content_type(response.headers)
+                )
+                if should_observe:
                     encodings = [
                         v
                         for k, v in response.headers
                         if k.lower() == "content-encoding"
                     ]
-                    proxy.node_cache.observe_response(
-                        path, ", ".join(encodings) or None, payload
-                    )
+                    encoding = ", ".join(encodings) or None
+                    if isinstance(payload, bytes):
+                        proxy.node_cache.observe_response(path, encoding, payload)
+                    elif (
+                        payload.length is None
+                        or payload.length <= _OBSERVE_RESPONSE_CAP
+                    ):
+                        buffered, complete = read_bounded_stream(
+                            payload, _OBSERVE_RESPONSE_CAP
+                        )
+                        if complete:
+                            data = bytes(buffered)
+                            proxy.node_cache.observe_response(path, encoding, data)
+                            payload = data
+                        else:
+                            prefix = buffered
             except BlockedHostError as exc:
                 self._send_json_error(
                     403,
@@ -330,14 +304,16 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 )
                 return
 
-            write_http_response(
-                self.wfile,
-                status=response.status,
-                reason=response.reason,
-                headers=response.headers,
-                body=payload,
-                omit_body=request.method == "HEAD",
-            )
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                write_http_response(
+                    self.wfile,
+                    status=response.status,
+                    reason=response.reason,
+                    headers=response.headers,
+                    body=payload,
+                    omit_body=omit_body,
+                    prefix=prefix,
+                )
 
     def _send_json_error(
         self,
@@ -361,14 +337,15 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         )
         if omit_body:
             headers = (*headers, ("Content-Length", str(len(body))))
-        write_http_response(
-            self.wfile,
-            status=status,
-            reason=reasons.get(status, "Error"),
-            headers=headers,
-            body=body,
-            omit_body=omit_body,
-        )
+        with contextlib.suppress(OSError):
+            write_http_response(
+                self.wfile,
+                status=status,
+                reason=reasons.get(status, "Error"),
+                headers=headers,
+                body=body,
+                omit_body=omit_body,
+            )
 
 
 class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
@@ -386,32 +363,75 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         forwarder: UpstreamForwarder | None = None,
         runner_override: Mapping[str, RunnerFn] | None = None,
         max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES,
+        client_timeout: float = _DEFAULT_CLIENT_TIMEOUT,
     ) -> None:
         self.socket_path = Path(socket_path)
         self.host_config = host_config
         self.extra_allowed_hosts = frozenset(
             h.strip().lower() for h in extra_allowed_hosts if h.strip()
         )
-        self.forwarder: UpstreamForwarder = forwarder or default_https_forwarder
+        if forwarder is not None:
+            self._pool: UpstreamConnectionPool | None = None
+            self.forwarder: UpstreamForwarder = forwarder
+        else:
+            pool = UpstreamConnectionPool()
+            self._pool = pool
+            self.forwarder = pool.forward
         self.runner_override = runner_override
         self.max_body_bytes = max_body_bytes
+        self.client_timeout = client_timeout
         self.node_cache = RepoNodeCache()
+        self._allowed_hosts_lock = threading.Lock()
+        self._allowed_hosts_key: (
+            tuple[Path, tuple[int, int, int, int, int] | None] | None
+        ) = None
+        self._allowed_hosts_val: frozenset[str] | None = None
         _prepare_socket_path(self.socket_path)
         try:
             super().__init__(str(self.socket_path), _ProxyHandler)
             os.chmod(self.socket_path, 0o600)
         except OSError as exc:
+            if self._pool is not None:
+                self._pool.close()
             raise ConfigError(
                 f"cannot bind proxy socket {self.socket_path}: {exc}"
             ) from exc
 
     def effective_allowed_hosts(self) -> frozenset[str]:
+        target = _resolve_host_config_path(self.host_config)
+        if target is None:
+            return self.extra_allowed_hosts
         try:
-            cfg = load_host_config(self.host_config)
-            configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
-        except AgentKitReviewError:
-            configured = frozenset()
-        return configured | self.extra_allowed_hosts
+            st = os.stat(target)
+            stat_sig: tuple[int, int, int, int, int] | None = (
+                st.st_dev,
+                st.st_ino,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                st.st_size,
+            )
+        except OSError:
+            stat_sig = None
+        cache_key = (target, stat_sig)
+        with self._allowed_hosts_lock:
+            if (
+                self._allowed_hosts_key == cache_key
+                and self._allowed_hosts_val is not None
+            ):
+                return self._allowed_hosts_val
+        if stat_sig is None:
+            configured: frozenset[str] = frozenset()
+        else:
+            try:
+                cfg = load_host_config(self.host_config)
+                configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
+            except AgentKitReviewError:
+                return self.extra_allowed_hosts
+        effective = configured | self.extra_allowed_hosts
+        with self._allowed_hosts_lock:
+            self._allowed_hosts_key = cache_key
+            self._allowed_hosts_val = effective
+        return effective
 
     def check_payload(
         self,
@@ -461,6 +481,8 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         try:
             super().server_close()
         finally:
+            if self._pool is not None:
+                self._pool.close()
             with contextlib.suppress(OSError):
                 if self.socket_path.is_socket():
                     self.socket_path.unlink()

@@ -4,17 +4,40 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import os
 import shutil
 import socket
 import ssl
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 _MAX_HEADER_BYTES = 64 * 1024
 _DEFAULT_UPSTREAM_TIMEOUT = 60.0
 _LOCAL_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
+_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+_PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-range",
+        "if-unmodified-since",
+        "range",
+        "user-agent",
+    }
+)
+_ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
+_SSL_CONTEXT_LOCK = threading.Lock()
+_SSL_CONTEXT_CACHE_KEY: tuple[str | None, str | None] | None = None
+_SSL_CONTEXT_CACHE: ssl.SSLContext | None = None
 _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
     {
         "connection",
@@ -58,8 +81,12 @@ class UpstreamResponse:
     headers: tuple[tuple[str, str], ...]
     body: bytes | http.client.HTTPResponse
     connection: http.client.HTTPConnection | None = None
+    on_close: Callable[[], None] | None = None
 
     def close(self) -> None:
+        if self.on_close is not None:
+            self.on_close()
+            return
         if not isinstance(self.body, bytes):
             self.body.close()
         if self.connection is not None:
@@ -288,6 +315,99 @@ def read_http_request(
     return method.upper(), host, path, query, headers, body
 
 
+def _default_ssl_context() -> ssl.SSLContext:
+    factory = ssl.create_default_context
+    if factory is not _ORIG_CREATE_DEFAULT_CONTEXT:
+        return factory()
+    key = (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
+    global _SSL_CONTEXT_CACHE_KEY, _SSL_CONTEXT_CACHE
+    with _SSL_CONTEXT_LOCK:
+        if _SSL_CONTEXT_CACHE is not None and _SSL_CONTEXT_CACHE_KEY == key:
+            return _SSL_CONTEXT_CACHE
+        ctx = factory()
+        _SSL_CONTEXT_CACHE_KEY = key
+        _SSL_CONTEXT_CACHE = ctx
+        return ctx
+
+
+def public_read_headers(
+    headers: Iterable[tuple[str, str]],
+) -> tuple[tuple[str, str], ...]:
+    """Filter headers to the credential-free allowlist for public reads and redirects."""
+    return tuple((k, v) for k, v in headers if k.lower() in _PUBLIC_READ_HEADERS)
+
+
+def build_redirect_request(
+    request: UpstreamRequest,
+    response: UpstreamResponse,
+    *,
+    preserve_host: str | None = None,
+) -> UpstreamRequest | None:
+    """Return a credential-stripped HTTPS redirect hop, or None to pass the response through."""
+    if (
+        request.method not in PUBLIC_READ_METHODS
+        or request.body
+        or response.status not in _REDIRECT_STATUSES
+    ):
+        return None
+    locations = [v for k, v in response.headers if k.lower() == "location"]
+    if len(locations) != 1:
+        return None
+    raw_location = locations[0].strip()
+    if not raw_location or any(ch in raw_location for ch in "\r\n"):
+        return None
+    base_host = f"[{request.host}]" if ":" in request.host else request.host
+    try:
+        url = urlsplit(urljoin(f"https://{base_host}{request.target}", raw_location))
+        port = url.port
+    except ValueError:
+        return None
+    if (
+        url.scheme.lower() != "https"
+        or url.username is not None
+        or url.password is not None
+    ):
+        return None
+    host = (url.hostname or "").lower()
+    if (
+        port not in (None, 443)
+        or not host
+        or any(ch in host for ch in " \t\r\n/@\\")
+        or (preserve_host is not None and host.rstrip(".") == preserve_host.rstrip("."))
+    ):
+        return None
+    target = url.path or "/"
+    if url.query:
+        target = f"{target}?{url.query}"
+    if any(ch in target for ch in "\r\n"):
+        return None
+    return UpstreamRequest(
+        request.method, host, target, public_read_headers(request.headers), b""
+    )
+
+
+def is_json_content_type(headers: Iterable[tuple[str, str]]) -> bool:
+    """Return True when Content-Type is absent, application/json, or +json."""
+    raw = next((v for k, v in headers if k.lower() == "content-type"), None)
+    if raw is None:
+        return True
+    ctype = raw.split(";", 1)[0].strip().lower()
+    return not ctype or ctype == "application/json" or ctype.endswith("+json")
+
+
+def read_bounded_stream(
+    stream: http.client.HTTPResponse, limit: int
+) -> tuple[bytearray, bool]:
+    """Read at most limit + 1 bytes from stream; return (buffer, reached_eof)."""
+    buf = bytearray()
+    while len(buf) <= limit:
+        chunk = stream.read(min(64 * 1024, limit + 1 - len(buf)))
+        if not chunk:
+            return buf, True
+        buf.extend(chunk)
+    return buf, False
+
+
 class _PinnedHTTPSConnection(http.client.HTTPConnection):
     """TLS HTTPConnection pinned to pre-validated socket addresses."""
 
@@ -303,10 +423,12 @@ class _PinnedHTTPSConnection(http.client.HTTPConnection):
         super().__init__(host, port, timeout=timeout)
         self._addrs = addrs
         self._context = context
+        self.connected_addr: ResolvedAddress | None = None
 
     def connect(self) -> None:
         last_err: OSError | None = None
-        for family, socktype, proto, sockaddr in self._addrs:
+        for addr in self._addrs:
+            family, socktype, proto, sockaddr = addr
             sock: socket.socket | None = None
             try:
                 sock = socket.socket(family, socktype, proto)
@@ -320,11 +442,28 @@ class _PinnedHTTPSConnection(http.client.HTTPConnection):
                 continue
             try:
                 self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.connected_addr = addr
                 return
             except BaseException:
                 sock.close()
                 raise
         raise last_err or OSError(f"no upstream addresses for {self.host!r}")
+
+
+def _send_upstream_request(
+    conn: http.client.HTTPConnection, req: UpstreamRequest
+) -> http.client.HTTPResponse:
+    conn.putrequest(req.method, req.target, skip_host=True, skip_accept_encoding=True)
+    conn.putheader("Host", f"[{req.host}]" if ":" in req.host else req.host)
+    for name, val in req.headers:
+        low = name.lower()
+        if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
+            continue
+        conn.putheader(name, val)
+    if req.body or req.method in ("POST", "PUT", "PATCH"):
+        conn.putheader("Content-Length", str(len(req.body)))
+    conn.endheaders(req.body if req.body else None)
+    return conn.getresponse()
 
 
 def default_https_forwarder(
@@ -333,7 +472,7 @@ def default_https_forwarder(
     timeout: float = _DEFAULT_UPSTREAM_TIMEOUT,
 ) -> UpstreamResponse:
     """Forward one validated request upstream over HTTPS (port 443)."""
-    context = ssl.create_default_context()
+    context = _default_ssl_context()
     conn: http.client.HTTPConnection = (
         _PinnedHTTPSConnection(
             req.host, 443, req.resolved_addrs, timeout=timeout, context=context
@@ -344,19 +483,7 @@ def default_https_forwarder(
         )
     )
     try:
-        conn.putrequest(
-            req.method, req.target, skip_host=True, skip_accept_encoding=True
-        )
-        conn.putheader("Host", f"[{req.host}]" if ":" in req.host else req.host)
-        for name, val in req.headers:
-            low = name.lower()
-            if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
-                continue
-            conn.putheader(name, val)
-        if req.body or req.method in ("POST", "PUT", "PATCH"):
-            conn.putheader("Content-Length", str(len(req.body)))
-        conn.endheaders(req.body if req.body else None)
-        resp = conn.getresponse()
+        resp = _send_upstream_request(conn, req)
         return UpstreamResponse(
             resp.status, resp.reason, tuple(resp.getheaders()), resp, conn
         )
@@ -373,6 +500,7 @@ def write_http_response(
     headers: Iterable[tuple[str, str]],
     body: bytes | http.client.HTTPResponse,
     omit_body: bool = False,
+    prefix: bytes | bytearray = b"",
 ) -> None:
     """Write one HTTP/1.1 response preserving upstream Content-Length on HEAD."""
     lines: list[bytes] = [f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1")]
@@ -384,7 +512,7 @@ def write_http_response(
         if low == "content-length" and (not omit_body or no_body_status):
             continue
         lines.append(f"{name}: {val}\r\n".encode("latin-1"))
-    length = len(body) if isinstance(body, bytes) else body.length
+    length = len(body) if isinstance(body, bytes) else (None if prefix else body.length)
     if not omit_body and not no_body_status:
         if length is None:
             lines.append(b"Transfer-Encoding: chunked\r\n")
@@ -398,6 +526,12 @@ def write_http_response(
         elif length is not None:
             shutil.copyfileobj(body, wfile, length=64 * 1024)
         else:
+            if prefix:
+                for off in range(0, len(prefix), 64 * 1024):
+                    part = bytes(prefix[off : off + 64 * 1024])
+                    wfile.write(f"{len(part):x}\r\n".encode("ascii"))
+                    wfile.write(part)
+                    wfile.write(b"\r\n")
             while chunk := body.read(64 * 1024):
                 wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
                 wfile.write(chunk)
