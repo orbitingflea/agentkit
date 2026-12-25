@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 #[test]
-fn stray_file_in_inbox_folder_does_not_trigger_sweep_or_sqlite() {
+fn stray_file_in_inbox_folder_does_not_trigger_sweep() {
     let now_ms = epoch_ms();
     assert!(
         !folder_needs_sweep(&["stray.txt".to_string()], now_ms),
@@ -41,7 +41,7 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep_or_sqlite() {
     fs::set_permissions(&sdir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(sdir.join("stray.txt"), "unrelated").unwrap();
 
-    // 1. sweep_old_inbox must not request permission or open inbox.lock.
+    // 1. sweep_old_inbox must not request permission.
     let mut permitted_calls = 0usize;
     sweep_old_inbox(Some(home_str), || {
         permitted_calls += 1;
@@ -50,11 +50,7 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep_or_sqlite() {
     .unwrap();
     assert_eq!(
         permitted_calls, 0,
-        "D13: sweep_old_inbox must not open SQLite for a stray-only folder"
-    );
-    assert!(
-        !home.join(".agentkit/state/inbox.lock").exists(),
-        "D13: inbox.lock must not be created for a stray-only folder"
+        "D13: sweep_old_inbox must not start for a stray-only folder"
     );
 
     // 2. wake-scan idle tick must open zero SQLite files when only a stray file exists.
@@ -69,14 +65,6 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep_or_sqlite() {
     .unwrap();
     assert_eq!(rep.scanned, 1);
     assert_eq!(rep.wakes_dispatched, 0);
-    assert!(
-        !home.join(".agentkit/state/wake-scan.lock").exists(),
-        "D13: wake-scan must not open wake-scan.lock for a stray-only folder"
-    );
-    assert!(
-        !home.join(".agentkit/state/inbox.lock").exists(),
-        "D13: wake-scan must not open inbox.lock for a stray-only folder"
-    );
 
     // 3. A stray file alongside orphan metadata sweeps metadata once, then goes idle on tick 2.
     fs::write(sdir.join(TARGET_FILE), "{}").unwrap();

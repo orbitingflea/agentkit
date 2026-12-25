@@ -14,7 +14,7 @@ fn setup_dedup_trigger(home: &Path, target_ms: u64, abort_after: bool) -> PathBu
     let state_dir = home.join(".agentkit/state");
     fs::create_dir_all(&state_dir).unwrap();
     fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    let lock_path = state_dir.join("inbox.lock");
+    let lock_path = state_dir.join("inbox-keys.sqlite");
     let conn = Connection::open(&lock_path).unwrap();
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS dedup_keys (

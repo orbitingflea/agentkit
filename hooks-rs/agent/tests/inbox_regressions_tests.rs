@@ -6,7 +6,7 @@ use agentkit_hooks_runner::inbox::{
 };
 use agentkit_hooks_runner::shapes::parse_iso_date_ms;
 use agentkit_hooks_runner::transcript::InboxSlot;
-use common::{claim_for, default_facts, session_dir, temp_dir, SESSION};
+use common::{claim_for, default_facts, entries, session_dir, temp_dir, SESSION};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::fs;
@@ -122,18 +122,18 @@ fn pr2b_review_regressions_deadlines_flag_forms_sqlite_surrogates_and_iso() {
         "error: the message is empty\n"
     );
 
-    // 4. Malformed dedup_keys table fails immediately without creating orphan inbox directory.
+    // 4. Malformed dedup_keys table fails immediately and stores no message.
     let bad_sql_home = root.join("bad-sql-home");
     let bad_sql_state = bad_sql_home.join(".agentkit/state");
     fs::create_dir_all(&bad_sql_state).unwrap();
     fs::set_permissions(&bad_sql_state, fs::Permissions::from_mode(0o700)).unwrap();
-    let bad_lock = bad_sql_state.join("inbox.lock");
+    let bad_keys = bad_sql_state.join("inbox-keys.sqlite");
     {
-        let conn = Connection::open(&bad_lock).unwrap();
+        let conn = Connection::open(&bad_keys).unwrap();
         conn.execute_batch("CREATE TABLE dedup_keys (key_hash TEXT PRIMARY KEY, path TEXT)")
             .unwrap();
     }
-    fs::set_permissions(&bad_lock, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&bad_keys, fs::Permissions::from_mode(0o600)).unwrap();
     let sql_err = post_inbox(
         &InboxTargetInput::RawOrOpaque("sess-sql".to_string()),
         "hi",
@@ -148,7 +148,7 @@ fn pr2b_review_regressions_deadlines_flag_forms_sqlite_surrogates_and_iso() {
         sql_err.contains("expires_at_ms"),
         "expected SQLite schema error, got: {sql_err}"
     );
-    assert!(!bad_sql_state.join("inbox").exists());
+    assert!(entries(&session_dir(&bad_sql_home, "sess-sql")).is_empty());
 
     // 5. TS-written flight.json containing an escaped lone surrogate is parsed cleanly instead of dropped.
     let surr_home = root.join("surr-home");

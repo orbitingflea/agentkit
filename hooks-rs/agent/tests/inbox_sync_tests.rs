@@ -237,6 +237,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         &PostInboxOptions::default(),
     )
     .unwrap();
+    let mut problems: Vec<String> = Vec::new();
     for _ in 0..MAX_INBOX_RETRIES {
         let mut d = sync_inbox(
             &call_target,
@@ -244,7 +245,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
             Some(claim_for(InboxSlot::PostTool, 10_000)),
             Some(home_str),
             || true,
-            |_| {},
+            |problem| problems.push(problem.to_string()),
         )
         .unwrap()
         .unwrap();
@@ -268,11 +269,17 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         Some(claim_for(InboxSlot::PostTool, 10_000)),
         Some(home_str),
         || true,
-        |_| {},
+        |problem| problems.push(problem.to_string()),
     )
     .unwrap()
     .unwrap();
     assert_eq!(strip_batch(&d_fresh.text), "fresh-sibling");
+    let undelivered: Vec<&String> = problems
+        .iter()
+        .filter(|problem| problem.contains("undelivered"))
+        .collect();
+    assert_eq!(undelivered.len(), 1, "{problems:?}");
+    assert!(undelivered[0].contains(&old_path));
     d_fresh.settle(true).unwrap();
     assert!(Path::new(&old_path).exists());
     assert!(Path::new(&fresh_path).exists());

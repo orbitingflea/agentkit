@@ -1,11 +1,11 @@
 use super::flight::{read_flight, read_ledger, write_ledger, Flight, FlightItem, FlightRead};
-use super::lock::with_inbox_lock;
+use super::lock::lock_inbox;
 use super::names::{is_overdue, stamp, unread_names};
 use super::reconcile::{finish, reconcile_inbox_folder, FinishOutcome};
 use super::sweep::{cleanup_if_empty, sweep_inbox_folder};
 use super::target::{resolve_call_target, InboxCallTarget};
 use super::{
-    inbox_folder_for, list_folder, remove_quietly, write_json_atomic, FLIGHT, LEDGER, LOCK_WAIT_MS,
+    inbox_folder_for, list_folder, remove_quietly, write_json_atomic, FLIGHT, LEDGER,
     MAX_INBOX_RETRIES,
 };
 use crate::shapes::{
@@ -170,29 +170,27 @@ fn settle_flight(
     if written && has_transcript {
         return Ok(());
     }
-    with_inbox_lock(paths, LOCK_WAIT_MS, |lock| {
-        if !state_folder_exists(lock.paths(), dir)? {
-            return Ok(());
+    let Some(lock) = &lock_inbox(paths, dir)? else {
+        return Ok(());
+    };
+    let FlightRead::Active(flight) = read_flight(lock.paths(), dir)? else {
+        return Ok(());
+    };
+    if flight.batch_id != batch_id {
+        return Ok(());
+    }
+    if !written {
+        finish(lock, &flight, FinishOutcome::Failed)?;
+    } else if flight.transcript_path.is_none() {
+        finish(lock, &flight, FinishOutcome::Confirmed)?;
+        let current = read_ledger(lock.paths(), dir);
+        if !current.failures.is_empty() || current.stop_guard.is_some() {
+            let present = list_folder(dir)?.unwrap_or_default();
+            write_ledger(lock, &current, &present)?;
         }
-        let FlightRead::Active(flight) = read_flight(lock.paths(), dir)? else {
-            return Ok(());
-        };
-        if flight.batch_id != batch_id {
-            return Ok(());
-        }
-        if !written {
-            finish(lock, dir, &flight, FinishOutcome::Failed)?;
-        } else if flight.transcript_path.is_none() {
-            finish(lock, dir, &flight, FinishOutcome::Confirmed)?;
-            let current = read_ledger(lock.paths(), dir);
-            if !current.failures.is_empty() || current.stop_guard.is_some() {
-                let present = list_folder(dir)?.unwrap_or_default();
-                write_ledger(lock, dir, &current, &present)?;
-            }
-        }
-        cleanup_if_empty(lock, dir);
-        Ok(())
-    })
+    }
+    cleanup_if_empty(lock);
+    Ok(())
 }
 
 fn folder_has_sync_work(
@@ -257,101 +255,99 @@ where
         return Ok(None);
     }
 
-    with_inbox_lock(&paths, LOCK_WAIT_MS, |lock| {
-        if !state_folder_exists(lock.paths(), &dir)? {
+    let Some(lock) = &lock_inbox(&paths, &dir)? else {
+        return Ok(None);
+    };
+    let in_flight = reconcile_inbox_folder(lock, Some(facts), now_ms, &mut on_problem)?;
+    sweep_inbox_folder(lock, now_ms);
+    let Some(ref mut claim_spec) = claim else {
+        cleanup_if_empty(lock);
+        return Ok(None);
+    };
+    if in_flight {
+        cleanup_if_empty(lock);
+        return Ok(None);
+    }
+    let entries = list_folder(&dir)?.unwrap_or_default();
+    let all_names = unread_names(&entries);
+    let ledger = read_ledger(lock.paths(), &dir);
+    let eligible: Vec<String> = all_names
+        .into_iter()
+        .filter(|name| ledger.failures.get(name).copied().unwrap_or(0) < MAX_INBOX_RETRIES)
+        .collect();
+    if eligible.is_empty() {
+        cleanup_if_empty(lock);
+        return Ok(None);
+    }
+    if claim_spec.slot == InboxSlot::Stop {
+        let suppressed: HashSet<&str> = ledger
+            .stop_guard
+            .as_ref()
+            .map(|sg| sg.names.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        if !eligible
+            .iter()
+            .any(|name| is_overdue(name, now_ms) && !suppressed.contains(name.as_str()))
+        {
             return Ok(None);
         }
-        let in_flight = reconcile_inbox_folder(lock, &dir, Some(facts), now_ms, &mut on_problem)?;
-        sweep_inbox_folder(lock, &dir, now_ms);
-        let Some(ref mut claim_spec) = claim else {
-            cleanup_if_empty(lock, &dir);
-            return Ok(None);
-        };
-        if in_flight {
-            cleanup_if_empty(lock, &dir);
-            return Ok(None);
-        }
-        let entries = list_folder(&dir)?.unwrap_or_default();
-        let all_names = unread_names(&entries);
-        let ledger = read_ledger(lock.paths(), &dir);
-        let eligible: Vec<String> = all_names
-            .into_iter()
-            .filter(|name| ledger.failures.get(name).copied().unwrap_or(0) < MAX_INBOX_RETRIES)
-            .collect();
-        if eligible.is_empty() {
-            cleanup_if_empty(lock, &dir);
-            return Ok(None);
-        }
-        if claim_spec.slot == InboxSlot::Stop {
-            let suppressed: HashSet<&str> = ledger
-                .stop_guard
-                .as_ref()
-                .map(|sg| sg.names.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            if !eligible
-                .iter()
-                .any(|name| is_overdue(name, now_ms) && !suppressed.contains(name.as_str()))
-            {
-                return Ok(None);
+    }
+    let taken = take(
+        &dir,
+        &eligible,
+        claim_spec.inline_budget_chars,
+        now_ms,
+        &mut on_problem,
+    );
+    if taken.is_empty() {
+        cleanup_if_empty(lock);
+        return Ok(None);
+    }
+    let drop_links = |items: &[Taken]| {
+        for t in items {
+            if let Some(ref delivered) = t.delivered {
+                remove_quietly(&path_join(&dir, delivered));
             }
         }
-        let taken = take(
-            &dir,
-            &eligible,
-            claim_spec.inline_budget_chars,
-            now_ms,
-            &mut on_problem,
-        );
-        if taken.is_empty() {
-            cleanup_if_empty(lock, &dir);
-            return Ok(None);
-        }
-        let drop_links = |items: &[Taken]| {
-            for t in items {
-                if let Some(ref delivered) = t.delivered {
-                    remove_quietly(&path_join(&dir, delivered));
-                }
-            }
-        };
-        let batch_id = random_hex(6);
-        let items: Vec<InboxItem> = taken.iter().map(|t| t.item.clone()).collect();
-        let Some(text) = (claim_spec.render)(&items, &batch_id) else {
-            drop_links(&taken);
-            return Ok(None);
-        };
-        let offset = facts.transcript_path.as_deref().and_then(transcript_size);
-        let pid = std::process::id() as i32;
-        let flight = Flight {
-            batch_id: batch_id.clone(),
-            agent: facts.agent,
-            slot: claim_spec.slot,
-            claimed_at_ms: now_ms,
-            pid,
-            pid_start: process_start(pid),
-            turn_key: facts.turn_key.clone(),
-            transcript_path: offset.and_then(|_| facts.transcript_path.clone()),
-            transcript_offset: offset.unwrap_or(0),
-            expected_text: text.clone(),
-            items: taken
-                .iter()
-                .map(|t| FlightItem {
-                    name: t.name.clone(),
-                    delivered: t.delivered.clone(),
-                })
-                .collect(),
-        };
-        if let Err(err) = write_json_atomic(lock.paths(), &dir, FLIGHT, &flight) {
-            drop_links(&taken);
-            return Err(err);
-        }
-        let has_transcript = flight.transcript_path.is_some();
-        Ok(Some(InboxDelivery {
-            text,
-            paths: paths.clone(),
-            dir: dir.clone(),
-            batch_id,
-            has_transcript,
-            settled: false,
-        }))
-    })
+    };
+    let batch_id = random_hex(6);
+    let items: Vec<InboxItem> = taken.iter().map(|t| t.item.clone()).collect();
+    let Some(text) = (claim_spec.render)(&items, &batch_id) else {
+        drop_links(&taken);
+        return Ok(None);
+    };
+    let offset = facts.transcript_path.as_deref().and_then(transcript_size);
+    let pid = std::process::id() as i32;
+    let flight = Flight {
+        batch_id: batch_id.clone(),
+        agent: facts.agent,
+        slot: claim_spec.slot,
+        claimed_at_ms: now_ms,
+        pid,
+        pid_start: process_start(pid),
+        turn_key: facts.turn_key.clone(),
+        transcript_path: offset.and_then(|_| facts.transcript_path.clone()),
+        transcript_offset: offset.unwrap_or(0),
+        expected_text: text.clone(),
+        items: taken
+            .iter()
+            .map(|t| FlightItem {
+                name: t.name.clone(),
+                delivered: t.delivered.clone(),
+            })
+            .collect(),
+    };
+    if let Err(err) = write_json_atomic(lock, FLIGHT, &flight) {
+        drop_links(&taken);
+        return Err(err);
+    }
+    let has_transcript = flight.transcript_path.is_some();
+    Ok(Some(InboxDelivery {
+        text,
+        paths: paths.clone(),
+        dir: dir.clone(),
+        batch_id,
+        has_transcript,
+        settled: false,
+    }))
 }

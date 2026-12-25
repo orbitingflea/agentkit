@@ -387,10 +387,10 @@ fn inbox_usage_and_runtime_errors() {
 
 #[test]
 fn inbox_wake_scan_human_and_json_golden() {
-    let report = |s: usize, d: usize, r: usize, m: bool| {
+    let report = |s: usize, d: usize, r: usize| {
         json!({
             "scanned": s, "wakesDispatched": d, "resumed": r, "skipped": 0,
-            "failed": 0, "cleaned": 0, "skippedOverlap": false, "maintenanceRan": m
+            "failed": 0, "cleaned": 0, "skippedOverlap": false, "maintenanceRan": false
         })
     };
 
@@ -401,7 +401,7 @@ fn inbox_wake_scan_human_and_json_golden() {
     );
     empty
         .run(&["inbox", "wake-scan", "--json"])
-        .expect_json(0, report(0, 0, 0, false));
+        .expect_json(0, report(0, 0, 0));
 
     let base = empty.t3_base();
     let base_arg = format!("--t3-base-dir={base}");
@@ -428,7 +428,7 @@ fn inbox_wake_scan_human_and_json_golden() {
         "th-j",
         &["inbox", "wake-scan", "--json"],
     )
-    .expect_json(0, report(1, 1, 1, true));
+    .expect_json(0, report(1, 1, 1));
 }
 
 #[test]

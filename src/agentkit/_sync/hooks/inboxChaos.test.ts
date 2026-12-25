@@ -185,6 +185,12 @@ const runSession = async (seed: number, turns: number) => {
     const tag = text.slice(0, text.indexOf(" ") + 1);
     return contexts.reduce((total, context) => total + (context.includes(text) ? context.split(tag).length - 1 : 0), 0);
   };
+  // The runner gives up on a message after 3 failed deliveries, and logs that.
+  const ledger = NodePath.join(dir, "ledger.json");
+  const failures: Record<string, number> = NodeFS.existsSync(ledger)
+    ? JSON.parse(NodeFS.readFileSync(ledger, "utf8")).failures
+    : {};
+  const gaveUp = Object.keys(failures).filter((name) => failures[name] === 3);
   const errorLog = NodePath.join(home, ".agentkit", "state", "errors.jsonl");
   const problems = (NodeFS.existsSync(errorLog) ? NodeFS.readFileSync(errorLog, "utf8") : "")
     .split("\n")
@@ -193,20 +199,27 @@ const runSession = async (seed: number, turns: number) => {
   return {
     posted: posted.length,
     counts,
-    lost: posted.filter((message) => timesTaken(message) === 0).map((message) => message.text),
+    lost: posted
+      .filter((message) => timesTaken(message) === 0 && !gaveUp.includes(NodePath.basename(message.path)))
+      .map((message) => message.text),
     twice: posted.filter((message) => timesTaken(message) > 1).map((message) => message.text),
     missing,
-    left: unsettled() ? NodeFS.readdirSync(dir) : [],
-    otherProblems: problems.filter((problem) => !/did not take \d+ inbox message/.test(problem)),
+    left: unsettled()
+      ? NodeFS.readdirSync(dir).filter(
+          (name) => !name.startsWith("delivered-") && !gaveUp.includes(name) && !(gaveUp.length > 0 && name === "ledger.json"),
+        )
+      : [],
+    unlogged: gaveUp.filter((name) => !problems.some((problem) => problem.includes("undelivered") && problem.includes(name))),
+    otherProblems: problems.filter((problem) => !/did not take (\d+ inbox message|.*\.msg in 3 tries)/.test(problem)),
   };
 };
 
 describe("the session inbox of an agent whose hook calls fail in every way", () => {
-  it.each([1, 2, 3])("gives the agent each message once and loses none (seed %i)", async (seed) => {
+  it.each([1, 2, 3])("gives the agent each message once or logs it as undelivered (seed %i)", async (seed) => {
     const result = await runSession(seed, 6);
 
     expect(result.posted).toBeGreaterThan(5);
     expect(result.counts.killed + result.counts.closed + result.counts.dropped).toBeGreaterThan(5);
-    expect(result).toMatchObject({ lost: [], twice: [], missing: [], left: [], otherProblems: [] });
+    expect(result).toMatchObject({ lost: [], twice: [], missing: [], left: [], unlogged: [], otherProblems: [] });
   }, 120_000);
 });

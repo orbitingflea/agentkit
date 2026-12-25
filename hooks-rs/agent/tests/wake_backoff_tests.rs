@@ -16,12 +16,12 @@ use std::fs;
 use std::path::Path;
 
 #[test]
-fn wake_scan_idle_empty_future_and_exhausted_open_zero_sqlite() {
+fn wake_scan_idle_empty_future_and_exhausted_wake_nothing() {
     let root = temp_dir("agentkit-wake-idle");
     let t3_base = temp_dir("agentkit-wake-idle-base");
     let base_str = t3_base.to_str().unwrap();
 
-    // 1. Empty home opens zero SQLite files.
+    // 1. An empty home stays empty.
     let empty_home = root.join("empty");
     fs::create_dir_all(&empty_home).unwrap();
     let empty_rep = scan_inbox_wakes_with(
@@ -35,10 +35,9 @@ fn wake_scan_idle_empty_future_and_exhausted_open_zero_sqlite() {
     .unwrap();
     assert_eq!(empty_rep.scanned, 0);
     assert_eq!(empty_rep.wakes_dispatched, 0);
-    assert!(!empty_home.join(".agentkit/state/wake-scan.lock").exists());
-    assert!(!empty_home.join(".agentkit/state/inbox.lock").exists());
+    assert!(!empty_home.join(".agentkit").exists());
 
-    // 2. Future-only & retry-exhausted idle ticks open zero SQLite files (no wake-scan.lock).
+    // 2. Future-only & retry-exhausted idle ticks.
     let future_home = root.join("future");
     let future_str = future_home.to_str().unwrap();
     post_inbox(
@@ -66,9 +65,8 @@ fn wake_scan_idle_empty_future_and_exhausted_open_zero_sqlite() {
     .unwrap();
     assert_eq!(fut_rep.scanned, 1);
     assert_eq!(fut_rep.wakes_dispatched, 0);
-    assert!(!future_home.join(".agentkit/state/wake-scan.lock").exists());
 
-    // Exhausted ledger idle tick opens zero SQLite files even with due wake.json.
+    // Exhausted ledger idle tick, even with due wake.json.
     let exh_home = root.join("exhausted");
     let exh_str = exh_home.to_str().unwrap();
     let posted_exh = post_inbox(
@@ -112,7 +110,6 @@ fn wake_scan_idle_empty_future_and_exhausted_open_zero_sqlite() {
     .unwrap();
     assert_eq!(exh_rep.scanned, 1);
     assert_eq!(exh_rep.wakes_dispatched, 0);
-    assert!(!exh_home.join(".agentkit/state/wake-scan.lock").exists());
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&t3_base);

@@ -1,11 +1,10 @@
-use crate::inbox::{TARGET_FILE, WAKE_FILE};
+use crate::inbox::{keys_file, TARGET_FILE, WAKE_FILE};
 use crate::resume::ResumeResult;
 use crate::shapes::{
     parse_json_lenient_surrogates, path_join, read_state_file, JsonObject, RunnerPaths,
 };
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::{t3_folder_name, validate_t3_parts};
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::CString;
@@ -74,11 +73,7 @@ pub(super) fn read_wake_state(paths: &RunnerPaths, folder: &str) -> Option<WakeS
 }
 
 pub(super) fn is_maintenance_due(paths: &RunnerPaths, now_ms: i64) -> bool {
-    let lock_path = path_join(&paths.state_dir, "inbox.lock");
-    let Ok(lock_meta) = fs::symlink_metadata(&lock_path) else {
-        return false;
-    };
-    if !lock_meta.is_file() {
+    if !fs::symlink_metadata(keys_file(paths)).is_ok_and(|meta| meta.is_file()) {
         return false;
     }
     let marker = path_join(&paths.state_dir, MAINTENANCE_MARKER);
@@ -176,15 +171,5 @@ pub(super) fn set_file_mtime_ms(path: &str, ms: i64) {
     let times = [tv, tv];
     unsafe {
         libc::utimes(c_path.as_ptr(), times.as_ptr());
-    }
-}
-
-pub(super) struct ScanLockGuard<'a> {
-    pub(super) conn: &'a Connection,
-}
-
-impl Drop for ScanLockGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.conn.execute_batch("ROLLBACK");
     }
 }
