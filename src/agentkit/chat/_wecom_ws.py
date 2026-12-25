@@ -164,6 +164,7 @@ class WeComWSClient:
 
     async def _session(self, ws: Any) -> None:
         reader = asyncio.create_task(self._read_frames(ws))
+        reader.add_done_callback(lambda _: self._clear_connection())
         heartbeat: asyncio.Task[None] | None = None
         try:
             await self._rpc(

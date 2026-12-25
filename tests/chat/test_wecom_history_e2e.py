@@ -175,13 +175,9 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert len(seen_turns) == 2
             assert ".wav" in seen_turns[1][1]
 
-            assert clock.tracker is not None
+            calls_after_expiry = mcp.list_call_count + 1
             clock.advance(1790.0)
-            assert _wait_until(
-                lambda: clock.tracker is not None
-                and clock.tracker.active_since_wall("wr-team") is None
-            )
-            calls_after_expiry = mcp.list_call_count
+            assert _wait_until(lambda: mcp.list_call_count == calls_after_expiry)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj - 1),
@@ -192,7 +188,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             clock.advance(60.0)
-            assert clock.tracker.active_since_wall("wr-team") is None
             assert mcp.list_call_count == calls_after_expiry
             assert len(seen_turns) == 2
 
@@ -207,7 +202,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             core.post(proj, "wr-team", "收到，马上处理")
-            assert clock.tracker.active_since_wall("wr-team") is not None
             clock.advance(15.0)
             assert _wait_turns(3)
             assert len(seen_turns) == 3
@@ -250,19 +244,22 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
 
     late_ws_matched = threading.Event()
-    orig_consume = WeComHistoryTracker.consume_recent_history_match
+    orig_receive = WeComHistoryTracker.receive
 
-    def _spy_consume(
-        self: WeComHistoryTracker, chat_id: str, msgtype: str, text: str, ts: int
-    ) -> bool:
-        matched = orig_consume(self, chat_id, msgtype, text, ts)
-        if matched and "polled first" in text:
+    def _spy_receive(
+        self: WeComHistoryTracker,
+        chat_id: str,
+        msg_type: str,
+        raw_text: str,
+        ts: int,
+        **opts: Any,
+    ) -> str | None:
+        thread_id = orig_receive(self, chat_id, msg_type, raw_text, ts, **opts)
+        if thread_id is None and "polled first" in raw_text:
             late_ws_matched.set()
-        return matched
+        return thread_id
 
-    monkeypatch.setattr(
-        WeComHistoryTracker, "consume_recent_history_match", _spy_consume
-    )
+    monkeypatch.setattr(WeComHistoryTracker, "receive", _spy_receive)
 
     now_bj = time.time()
     voice_ts = _fmt_beijing(now_bj - 8)
@@ -302,6 +299,9 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             return turn_cond.wait_for(
                 lambda: len(seen_turns) >= expected, timeout=timeout
             )
+
+    def _count(part: str) -> int:
+        return sum(text.count(part) for _, text in seen_turns)
 
     def _run_extra_poll() -> None:
         calls = mcp.list_call_count
@@ -393,12 +393,11 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 ]
             )
             clock.advance(15.0)
-            assert _wait_turns(3)
-            assert seen_turns[2][1].count("[image] saved:") == 2
+            assert _wait_until(lambda: _count("[image] saved:") == 2)
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             _run_extra_poll()
-            assert len(seen_turns) == 3
+            assert _count("[image] saved:") == 2
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             polled_at_ts = int(now_bj + 3)
@@ -412,8 +411,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 }
             )
             clock.advance(15.0)
-            assert _wait_turns(4)
-            assert "polled first" in seen_turns[3][1]
+            assert _wait_until(lambda: _count("polled first") == 1)
 
             gateway.push_frame(
                 msg_frame(
@@ -430,7 +428,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 )
             )
             assert late_ws_matched.wait(15.0)
-            assert len(seen_turns) == 4
+            assert _count("polled first") == 1
     finally:
         adapter.stop()
         runner.join(timeout=5.0)
@@ -487,5 +485,92 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
             slow_may_end.set()
     finally:
         slow_may_end.set()
+        mcp.stop()
+        gateway.stop()
+
+
+def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeWeComGateway()
+    mcp = FakeMcpServer()
+    gateway.start()
+    mcp.start()
+    clock = _install_manual_clock(monkeypatch)
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+        msg_mcp_url=mcp.url,
+    )
+    turns: list[str] = []
+    began, may_go_on, polled_other, queued = (threading.Event() for _ in range(4))
+    real_poll = WeComHistoryTracker.poll
+
+    def spy_poll(
+        self: WeComHistoryTracker, chat_id: str, floor: int, store: Any
+    ) -> str | None:
+        thread_id = real_poll(self, chat_id, floor, store)
+        if chat_id == "wr-b":
+            polled_other.set()
+        return thread_id
+
+    real_parse = wecom_mod.parse_callback_message
+
+    def spy_parse(body: Any) -> Any:
+        if body.get("msgid") == "m-after-why":
+            queued.set()
+        return real_parse(body)
+
+    monkeypatch.setattr(WeComHistoryTracker, "poll", spy_poll)
+    monkeypatch.setattr(wecom_mod, "parse_callback_message", spy_parse)
+    try:
+        with running_bridge(
+            adapter, tmp_path, lambda _sid, text, _env: turns.append(text)
+        ) as (_, router):
+            now = int(time.time())
+            for idx, group in enumerate(("wr-a", "wr-b")):
+                gateway.push_frame(
+                    text_frame(f"m-{idx}", "@bot hi", user="bob", group=group, ts=now)
+                )
+                assert _wait_until(lambda want=idx + 1: len(turns) >= want)
+            real_ingest = router.ingest_message
+
+            def slow_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
+                if "slow question" in text:
+                    began.set()
+                    may_go_on.wait(15.0)
+                return real_ingest(project, key, text, **opts)
+
+            monkeypatch.setattr(router, "ingest_message", slow_ingest)
+            gateway.push_frame(text_frame("m-slow", "slow question", user="alice"))
+            assert began.wait(15.0)
+            why = text_frame("m-why", "@bot why?", user="bob", group="wr-a", ts=now + 2)
+            why["body"]["quote"] = {
+                "msgtype": "text",
+                "text": {"content": "rain today"},
+            }
+            mcp.messages["wr-a"] = [
+                {
+                    "send_time": _fmt_beijing(now + 2),
+                    "userid": "wo-bob",
+                    "user_name": "Bob",
+                    "msg_type": "text",
+                    "text": {"content": "@botwhy?"},
+                }
+            ]
+            gateway.push_frame(why)
+            gateway.push_frame(text_frame("m-after-why", "ok", user="alice"))
+            assert queued.wait(15.0)
+            clock.advance(15.0)
+            assert polled_other.wait(15.0)
+            may_go_on.set()
+            assert _wait_until(lambda: any("why?" in turn for turn in turns))
+            answers = [turn for turn in turns if "why?" in turn]
+            assert len(answers) == 1
+            assert 'replying to: "rain today"' in answers[0]
+    finally:
+        may_go_on.set()
         mcp.stop()
         gateway.stop()
