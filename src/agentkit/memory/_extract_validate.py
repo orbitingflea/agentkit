@@ -413,33 +413,22 @@ def _run_soft_lint_stage(
     kept_revised: list[_ValidatedDraft] = []
     for rev in revised:
         sig = (rev.pool, rev.keywords, rev.summary, rev.body)
-        if sig in flagged_sigs:
-            if not (rev.forced and rev.force_reason):
-                failed_after_soft.append(
-                    (
-                        rev.raw_dict,
-                        "soft-lint flagged draft returned unchanged without force=true and force_reason",
-                    )
+        if sig in flagged_sigs and not (rev.forced and rev.force_reason):
+            failed_after_soft.append(
+                (
+                    rev.raw_dict,
+                    "soft-lint flagged draft returned unchanged without force=true and force_reason",
                 )
-                continue
+            )
+            continue
+        if rev.forced:
             log_write_lint_event(
                 state_dir,
                 outcome="force",
                 pool=rev.pool,
                 session=session,
-                rules=flagged_sigs[sig],
-                force_reason=rev.force_reason,
+                rules=flagged_sigs.get(sig, flagged_rules),
+                force_reason=rev.force_reason or "extractor confirmed force",
             )
-            kept_revised.append(rev)
-        else:
-            if rev.forced:
-                log_write_lint_event(
-                    state_dir,
-                    outcome="force",
-                    pool=rev.pool,
-                    session=session,
-                    rules=flagged_rules,
-                    force_reason=rev.force_reason or "extractor confirmed force",
-                )
-            kept_revised.append(rev)
+        kept_revised.append(rev)
     return [*clean, *kept_revised], failed_after_soft, hard_err

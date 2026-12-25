@@ -15,11 +15,10 @@ from agentkit.memory._compactor_context import (
     record_compactor_notes,
 )
 from agentkit.memory._ids import pool_for_item_id, validate_item_id
-from agentkit.memory._locks import atomic_write_json
+from agentkit.memory._locks import atomic_write_json, iter_jsonl
 from agentkit.memory._pool_server import received_sources
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session import show_source
-from agentkit.memory._stats_signals import _iter_jsonl
 
 
 @dataclass(slots=True)
@@ -152,7 +151,7 @@ def fold_telemetry_events(
 ) -> ToolTelemetrySummary:
     """Add all tool telemetry records in `telemetry_log` to `acc`."""
     summary = ToolTelemetrySummary()
-    for event in _iter_jsonl(telemetry_log):
+    for event in iter_jsonl(telemetry_log):
         for note in event.pop("notes", ()):
             record_compactor_notes(acc, note, secrets=secrets)
         acc.add(event)
@@ -165,12 +164,3 @@ def fold_telemetry_events(
             summary.channels_deleted.update(event["channels_deleted"])
             summary.patrol_channel_rev = event["patrol_channel_rev"]
     return summary
-
-
-__all__ = [
-    "CompactorToolContext",
-    "ToolTelemetrySummary",
-    "fold_telemetry_events",
-    "item_to_dict",
-    "verify_requested_sources",
-]

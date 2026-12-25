@@ -20,15 +20,7 @@ from agentkit.chat import (
     SessionInvalidError,
 )
 from agentkit.chat._cli import build_parser
-from agentkit.chat._prompts import (
-    DEFAULT_SYSTEM_PROMPT,
-    discord_system_prompt,
-    t3_reply_hint,
-    t3_system_prompt,
-)
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.t3code import t3_reply_hint as t3_reexport_reply_hint
-from agentkit.chat.t3code import t3_system_prompt as t3_reexport_system_prompt
 from agentkit.chat.testing import RecordingAdapter
 
 EN_DRAFT = (
@@ -50,36 +42,6 @@ ZH_REVISED = (
     "目前测试结果汇总如下：数据库迁移脚本已经全部执行完成，队列消费进程正常退出且没有遗留任务，"
     "灰度节点的健康检查和延迟指标也都达标，修正一下灰度比例是 25%，接下来准备切全量流量。"
 )
-
-
-def test_prompts_present_edit_beside_post_and_consistent_view_rule(
-    tmp_path: Path,
-) -> None:
-    sock = tmp_path / "b.sock"
-    assert t3_reexport_system_prompt is t3_system_prompt
-    assert t3_reexport_reply_hint is t3_reply_hint
-    discord_prompt = discord_system_prompt(sock)
-    for prompt in (
-        DEFAULT_SYSTEM_PROMPT,
-        t3_system_prompt(sock),
-        t3_system_prompt(
-            sock, supports_reply=True, supports_files=True, supports_open_thread=True
-        ),
-        t3_reply_hint(sock),
-        discord_prompt,
-    ):
-        assert "edit <msg_id|--last> - <<'MSG'" in prompt
-        assert "consistent, current view" in prompt
-        assert "Fix older messages in place too." in prompt
-        lower = prompt.lower()
-        assert "notif" not in lower
-        assert "short new message" not in lower
-        assert "only a new message" not in lower
-    assert "mention a user with `<@user_id>`" in discord_prompt
-    assert "link a thread with `<#thread_key>`" in discord_prompt
-    assert (
-        "`open-thread` works in text and announcement channels only." in discord_prompt
-    )
 
 
 @pytest.mark.parametrize(

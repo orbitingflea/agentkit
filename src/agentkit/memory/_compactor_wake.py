@@ -84,7 +84,6 @@ class Wake:
     state_dir: Path
     now: float
     acc: RunAccumulator
-    max_input_tokens: int | None = None
     repo_root: Path | None = None
 
     def run(self) -> None:
@@ -137,7 +136,6 @@ class Wake:
                 cards=[(iid, format_item_card(snap.items[iid])) for iid in waiting],
                 shown=shown,
                 page_number=page_number,
-                max_input_tokens=self.max_input_tokens,
             )
             try:
                 self.run_page(
@@ -199,7 +197,6 @@ class Wake:
                 ],
                 shown=shown,
                 page_number=page_number,
-                max_input_tokens=self.max_input_tokens,
             )
             try:
                 done = self.run_page(
@@ -335,9 +332,8 @@ class Wake:
             raise WakeError("conflict", str(exc)) from exc
         except GateError as exc:
             raise WakeError("gate_error", str(exc)) from exc
+        except (AgentKitMemoryError, OSError) as exc:
+            raise WakeError("store_error", str(exc)) from exc
         record_plan_telemetry(
             self.acc, plan, snap=snap, state_dir=self.state_dir, published=published
         )
-
-
-__all__ = ["Wake", "WakeError"]

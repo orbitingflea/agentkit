@@ -18,6 +18,7 @@ from agentkit.review._config import (
     PrivacyRegexRule,
     SeatChain,
 )
+from agentkit.review._workflow.flows import _choice_reminder
 from agentkit.review._workspace import FrozenWorkspace
 from agentkit.review._workspace.tree import walk_tree
 
@@ -132,12 +133,7 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], list[str]]:
         if in_hunk:
             if line.startswith("\\"):
                 continue
-            if (
-                len(line) >= prefix_len
-                and all(ch in "+- " for ch in line[:prefix_len])
-                and not line.startswith(_FILE_START_PREFIXES)
-                and not line.startswith("@@")
-            ):
+            if len(line) >= prefix_len and all(ch in "+- " for ch in line[:prefix_len]):
                 prefix = line[:prefix_len]
                 if "-" in prefix:
                     for idx, ch in enumerate(prefix):
@@ -228,8 +224,6 @@ def scan_workspace_regex(
     repo_slug: str | None = None,
 ) -> tuple[str, ...]:
     """Deterministically scan added diff, commits, paths, files, and inspected attachments."""
-    if not rules:
-        return ()
     self_tokens = _self_repo_tokens(repo_slug)
     scopes: list[tuple[str, str]] = []
     if ws.loader == "git":
@@ -255,9 +249,7 @@ def scan_workspace_regex(
                         scopes.append(("file", "\n".join(added_lines)))
 
     for att_name in sorted(ws.inspected_attachments):
-        mount = ws.attachments.get(att_name)
-        if mount is None:
-            continue
+        mount = ws.attachments[att_name]
         scopes.append(("attachment", att_name))
         att_texts = iter_path_texts(ws.mounts[mount], prefix=att_name)
         if att_texts:
@@ -298,9 +290,6 @@ def regex_block_result(
         if "leak" in choice_names
         else next(c for c in choice_names if c != PRIVACY_PASS_CHOICE)
     )
-    reminder = next(
-        (c.reminder or None for c in spec.choices if c.name == block_choice), None
-    )
     return ClassifyResult(
         run_id=run_id,
         command=BUILTIN_PRIVACY_COMMAND,
@@ -309,5 +298,5 @@ def regex_block_result(
         choice=block_choice,
         reason=f"Matched configured privacy regex rule(s): {', '.join(hits)}",
         ballots=MappingProxyType({"regex": block_choice}),
-        reminder=reminder,
+        reminder=_choice_reminder(spec, "ok", block_choice),
     )

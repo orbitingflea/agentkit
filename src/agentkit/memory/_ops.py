@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from agentkit.memory._publish import (
 from agentkit.memory._routing import (
     ChannelScan,
     _read_optional_utf8,
+    _scan_valid_item_ids,
     channel_sort_key,
     format_channel,
     parse_channel_text,
@@ -155,7 +155,6 @@ def append_item(
             "synced_root is required when local item revises a synced item"
         )
 
-    existing_ids: set[str] = set()
     read_deps: dict[str, str | None] = {}
     synced_read_deps: dict[str, str | None] = {}
     resolved_targets: list[tuple[str, str, Any | None]] = []
@@ -166,11 +165,7 @@ def append_item(
         local=(pool is Pool.LOCAL),
     ):
         verify_v3_store(pool_root, pool)
-        items_dir = pool_items_dir(pool_root, pool)
-        if items_dir.is_dir():
-            for entry in items_dir.iterdir():
-                if entry.suffix == ".md" and not entry.is_symlink() and entry.is_file():
-                    existing_ids.add(entry.stem)
+        existing_ids = _scan_valid_item_ids(pool_items_dir(pool_root, pool), pool)
 
         existing_conflicts: list[ConflictRecord] = []
         if revises_clean:
@@ -186,14 +181,10 @@ def append_item(
             else:
                 read_deps[conflicts_rel] = None
 
-        seen_resolved: set[str] = set()
         for target_id in revises_clean:
             for rid, rev_sha, snap in _resolve_revises_targets(
                 target_id, pool=pool, pool_root=pool_root, synced_root=synced_root
             ):
-                if rid in seen_resolved:
-                    continue
-                seen_resolved.add(rid)
                 resolved_targets.append((rid, rev_sha, snap))
                 if pool_for_item_id(rid) is pool:
                     read_deps[item_rel_path(rid)] = rev_sha
@@ -272,20 +263,7 @@ def append_item(
 def _plan_routing_repairs_with_deps(
     pool_root: Path, pool: Pool
 ) -> tuple[list[tuple[str, bytes]], dict[str, str | None]]:
-    items_dir = pool_items_dir(pool_root, pool)
-    live_ids: set[str] = set()
-    if items_dir.is_dir():
-        with os.scandir(items_dir) as it:
-            for entry in it:
-                if (
-                    entry.name.endswith(".md")
-                    and not entry.is_symlink()
-                    and entry.is_file(follow_symlinks=False)
-                ):
-                    try:
-                        live_ids.add(validate_item_id(entry.name[:-3], pool=pool))
-                    except ValidationError:
-                        continue
+    live_ids = set(_scan_valid_item_ids(pool_items_dir(pool_root, pool), pool))
 
     channels_dir = pool_channels_dir(pool_root, pool)
     global_path = channels_dir / "global.md"

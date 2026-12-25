@@ -16,6 +16,7 @@ _YAML_LEADING_CHARS: frozenset[str] = frozenset("[{>|&*!?@`#%\"'-")
 _YAML_RESERVED_LITERALS: frozenset[str] = frozenset(
     {"null", "Null", "NULL", "~", "true", "True", "TRUE", "false", "False", "FALSE"}
 )
+_YAML_LINE_ENDS = {ord(c): json.dumps(c)[1:-1] for c in "\x85\u2028\u2029"}
 
 
 def parse_yaml_scalar(raw: str) -> str:
@@ -69,8 +70,6 @@ def format_yaml_scalar(value: str) -> str:
     """Format one single-line string scalar safely for standard YAML parsers."""
     if "\n" in value or "\r" in value:
         raise ValidationError("frontmatter scalar must be single-line")
-    if len(value.splitlines()) > 1 or value != value.strip():
-        return json.dumps(value)  # YAML also ends lines at U+2028 and similar.
     if (
         not value
         or value[0] in _YAML_LEADING_CHARS
@@ -81,8 +80,10 @@ def format_yaml_scalar(value: str) -> str:
         or value.endswith(":")
         or " #" in value
         or "\t#" in value
+        or value != value.strip()
+        or len(value.splitlines()) > 1
     ):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False).translate(_YAML_LINE_ENDS)
     return value
 
 

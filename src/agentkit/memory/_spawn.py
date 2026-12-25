@@ -88,26 +88,18 @@ def _run_lock_path(state_dir: Path, key: str) -> Path:
 def _resolve_extractor_policy(
     host_config: Path | None,
 ) -> tuple[float, int, str | None]:
-    target = host_config
-    if target is None and not default_host_config_path().is_file():
-        return (
-            DEFAULT_IDLE_FALLBACK_SECONDS,
-            DEFAULT_DELTA_TOKENS_THRESHOLD,
-            None,
-        )
+    default = (DEFAULT_IDLE_FALLBACK_SECONDS, DEFAULT_DELTA_TOKENS_THRESHOLD, None)
+    if host_config is None and not default_host_config_path().is_file():
+        return default
     try:
-        cfg = load_host_config(target)
+        cfg = load_host_config(host_config)
         return (
             cfg.extractor.idle_fallback_seconds,
             cfg.extractor.delta_tokens_threshold,
             cfg.extractor.profile.name,
         )
     except (ConfigError, OSError):
-        return (
-            DEFAULT_IDLE_FALLBACK_SECONDS,
-            DEFAULT_DELTA_TOKENS_THRESHOLD,
-            None,
-        )
+        return default
 
 
 def _spawn_via_systemd_user(cmd: list[str]) -> bool:
@@ -142,21 +134,20 @@ def _spawn_via_systemd_user(cmd: list[str]) -> bool:
     return result.returncode == 0
 
 
-def _drain_cmd(
-    key: str, state_dir: Path, *, host_config: Path | None = None
-) -> list[str]:
-    cmd = [
-        sys.executable,
-        "-m",
-        "agentkit",
-        "memory",
-        "drain",
-        f"--key={key}",
-        f"--state-dir={state_dir}",
-    ]
+def _memory_cmd(*args: str, state_dir: Path, host_config: Path | None) -> list[str]:
+    cmd = [sys.executable, "-m", "agentkit", "memory", *args]
+    cmd.append(f"--state-dir={state_dir}")
     if host_config is not None:
         cmd.append(f"--host={os.path.realpath(host_config.expanduser())}")
     return cmd
+
+
+def _drain_cmd(
+    key: str, state_dir: Path, *, host_config: Path | None = None
+) -> list[str]:
+    return _memory_cmd(
+        "drain", f"--key={key}", state_dir=state_dir, host_config=host_config
+    )
 
 
 def _spawn_detached(cmd: list[str]) -> int | None:
@@ -214,22 +205,10 @@ def _compact_cmd(
     host_config: Path | None = None,
     auto_push: bool = False,
 ) -> list[str]:
-    cmd = [
-        sys.executable,
-        "-m",
-        "agentkit",
-        "memory",
-        "compact",
-        f"--pool={pool.value}",
-        "--mode=auto",
-        "--enforce-min-gap",
-        f"--state-dir={state_dir}",
-    ]
+    args = ["compact", f"--pool={pool.value}", "--mode=auto", "--enforce-min-gap"]
     if auto_push:
-        cmd.append("--push")
-    if host_config is not None:
-        cmd.append(f"--host={os.path.realpath(host_config.expanduser())}")
-    return cmd
+        args.append("--push")
+    return _memory_cmd(*args, state_dir=state_dir, host_config=host_config)
 
 
 def _spawn_compactor(

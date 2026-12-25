@@ -260,8 +260,6 @@ def test_save_evicts_old_posted_entries_past_idle_prune_window(
 def test_open_regular_and_unique_o_excl_enforced_across_python_io(
     tree: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert not hasattr(_fs, "read_regular_bytes")
-
     before_fds = _open_fd_count()
 
     # open_regular rejects FIFO, symlink, and directory without blocking or leaking FDs.

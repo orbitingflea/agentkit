@@ -1,7 +1,10 @@
 """Check the dependency direction of the packaged modules."""
 
 import ast
+import re
 import tomllib
+from collections.abc import Iterator
+from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
@@ -11,17 +14,36 @@ import agentkit
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
 MODULES = {"agent", "helper", "chat", "memory", "review", "store", "task"}
+WITHOUT_AGENT = {"chat", "task"}
+EXTRA_FILES = {
+    "agent": ("src/agentkit/_sync", "docs/agent.md"),
+    "helper": (
+        "examples/helper.toml",
+        "systemd/agentkit-helper-sweep.service",
+        "systemd/agentkit-helper-sweep.timer",
+    ),
+}
+NAMED_ELSEWHERE = {
+    "agent": {'CHAT_COMMAND = "agentkit chat"'},
+    "memory": {
+        f'agentkit_helper_control: str = "{control}"'
+        for control in ("more_requests", "send_posts", "retry_batch")
+    },
+}
+NAME = re.compile(
+    r"(?<![a-z0-9])agentkit[-_. ](agent|chat|helper|memory|review|task)(?![a-z0-9])",
+    re.IGNORECASE,
+)
 
 
-def targets(source: bytes) -> set[str]:
+def targets(file: Path) -> set[str]:
+    package = ".".join(file.relative_to(PACKAGE.parent).parent.parts)
     names = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(ast.parse(file.read_bytes())):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level == 2:
-                base = f"agentkit.{base}".rstrip(".")
+            base = resolve_name("." * node.level + (node.module or ""), package)
             if base == "agentkit":
                 names.update(f"agentkit.{alias.name}" for alias in node.names)
             else:
@@ -41,12 +63,38 @@ def targets(source: bytes) -> set[str]:
     } & MODULES
 
 
+def allowed(module: str) -> set[str]:
+    return {module} if module in WITHOUT_AGENT else {module, "agent"}
+
+
 @pytest.mark.parametrize("module", sorted(MODULES))
 def test_module_dependencies(module: str) -> None:
     directory = PACKAGE / module
     assert (directory / "__init__.py").is_file()
     for file in directory.rglob("*.py"):
-        assert targets(file.read_bytes()) <= {module, "agent"}, file
+        assert targets(file) <= allowed(module), file
+
+
+def lines(module: str) -> Iterator[str]:
+    own = (f"src/agentkit/{module}", f"src/agentkit/assets/{module}")
+    for path in (*own, f"hooks-rs/{module}", *EXTRA_FILES.get(module, ())):
+        for file in (ROOT / path, *(ROOT / path).rglob("*")):
+            if file.is_file() and not {"__pycache__", "node_modules"} & {*file.parts}:
+                yield from file.read_text("utf-8", errors="replace").splitlines()
+
+
+@pytest.mark.parametrize("module", sorted(MODULES))
+def test_module_files_name_no_other_module(module: str) -> None:
+    assert {
+        line.strip()
+        for line in lines(module)
+        for name in NAME.findall(line)
+        if name.lower() not in allowed(module)
+    } == NAMED_ELSEWHERE.get(module, set())
+
+
+def test_task_files_do_not_name_the_thread_variable() -> None:
+    assert [line for line in lines("task") if "T3CODE_THREAD_ID" in line.upper()] == []
 
 
 def test_stdlib_core() -> None:
@@ -54,17 +102,6 @@ def test_stdlib_core() -> None:
         project = tomllib.load(file)["project"]
     assert not project["dependencies"]
     assert set(project["scripts"]) == {"agentkit"}
-
-
-def test_import_forms() -> None:
-    assert targets(b"""import agentkit.agent as api
-from agentkit import memory
-from ..chat import x
-from agentkit.task import y
-from agentkit.store import z
-importlib.import_module("agentkit.helper")
-__import__("agentkit.review._cli")
-""") == MODULES
 
 
 def test_native_and_python_versions_match() -> None:

@@ -139,7 +139,10 @@ def read_item_detail(
         items_dir = pool_items_dir(root, pool)
         path = items_dir / f"{item_id}.md"
         if not (path.exists() or path.is_symlink()):
-            targets, live_targets = resolve_pool_redirect(root, pool, item_id)
+            try:
+                targets, live_targets = resolve_pool_redirect(root, pool, item_id)
+            except ValidationError as exc:
+                raise _ItemMissingError(str(exc)) from exc
             if live_targets:
                 return ReadResult(
                     id=item_id,

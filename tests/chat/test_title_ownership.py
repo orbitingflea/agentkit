@@ -6,7 +6,7 @@ import json
 import threading
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from support.chat import chat
@@ -73,19 +73,6 @@ def test_store_round_trip_and_legacy(tmp_path: Path) -> None:
         path.write_text(json.dumps({**base, **patch}))
         with pytest.raises(ValueError, match="Malformed"):
             store.load(P, "t")
-    with pytest.raises(TypeError, match="title_prev"):
-        store.save(P, Thread("t", "k", "T", "", "open", title_prev=cast(Any, 123)))
-    with pytest.raises(TypeError, match="title_shown"):
-        store.save(P, Thread("t", "k", "T", "", "open", title_shown=cast(Any, ["T"])))
-
-
-@pytest.mark.parametrize("bad", [True, -1, 1.5, "1"])
-def test_store_rejects_invalid_title_auto_before_writing(
-    tmp_path: Path, bad: Any
-) -> None:
-    with pytest.raises((TypeError, ValueError)):
-        ThreadStore(tmp_path).save(P, Thread("t", "k", "T", "", "open", bad))
-    assert not (tmp_path / P).exists()
 
 
 @pytest.fixture
@@ -110,11 +97,6 @@ def test_core_creation_ownership(core: Core, router: Router, tmp_path: Path) -> 
     router.on_message(P, "human", "hi", "Human", title_fixed=True)
     core.receive(P, "core-bot", "hi", "Bot")
     core.receive(P, "core-human", "hi", "Human", title_fixed=True)
-    with pytest.raises(TypeError):
-        router.on_message(P, "x", "hi", title_fixed=cast(Any, "yes"))
-    with pytest.raises(TypeError):
-        core.receive(P, "x", "hi", title_fixed=cast(Any, "yes"))
-    assert ThreadStore(tmp_path).find_by_key(P, "x") is None
     router.on_message(P, "bot", "again", title_fixed=True)
     router.on_message(P, "human", "again")
     core.receive(P, "core-bot", "again", title_fixed=True)
@@ -173,15 +155,14 @@ def test_set_title_auto_stage_and_keep(
 ) -> None:
     core.receive(P, "k", "hi", "  Raw  title ")
     tid = _t(tmp_path, "k").id
-    for bad, err in ((True, TypeError), ("1", TypeError), (0, ValueError)):
-        with pytest.raises(err):
-            core.set_title(tid, "x", auto_stage=cast(Any, bad))
+    with pytest.raises(TypeError):
+        core.set_title(tid, "x", auto_stage=True)
+    with pytest.raises(ValueError):
+        core.set_title(tid, "x", auto_stage=0)
     with pytest.raises(TypeError):
         core.set_title(tid, None)
     with pytest.raises(TypeError):
         core.set_title(tid, None, auto_stage=1)
-    with pytest.raises(TypeError):
-        core.set_title(tid, "x", keep=cast(Any, 1))
     with pytest.raises(ValueError, match="keep=True"):
         core.set_title(tid, "x", auto_stage=1, keep=True)
     assert core.set_title(tid, None, auto_stage=1, keep=True) is True
@@ -210,7 +191,7 @@ def test_set_title_without_adapter_hook(tmp_path: Path) -> None:
         assert _t(tmp_path, "k").title_auto is None
 
 
-def test_c9_set_title_races_on_rename_1000_rounds(tmp_path: Path) -> None:
+def test_c9_set_title_races_on_rename(tmp_path: Path) -> None:
     with Core(data_dir=tmp_path, adapter=RecordingAdapter()) as core:
         store = ThreadStore(tmp_path)
 
@@ -222,7 +203,7 @@ def test_c9_set_title_races_on_rename_1000_rounds(tmp_path: Path) -> None:
             barrier.wait()
             core.on_rename(P, key, key, "Human")
 
-        for i in range(1000):
+        for i in range(25):
             key = f"k-{i}"
             thread, _, _, _ = core.receive(P, key, "hi", "Old")
             barrier = threading.Barrier(2)

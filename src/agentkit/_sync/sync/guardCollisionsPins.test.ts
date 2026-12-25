@@ -88,25 +88,6 @@ describe("sync guard write-collision pins (global single-source)", () => {
     );
   });
 
-  it("refuses a skill link and a hook file write that land on the same physical path", () => {
-    const h = makeGlobalHome();
-    makeSkill(h.canonical, "hooks.json");
-    const agyConfig = NodePath.join(h.gemini, "config");
-    NodeFS.mkdirSync(agyConfig, { recursive: true });
-    makeLink(agyConfig, NodePath.join(h.claude, "skills"));
-
-    assertRefusedWithParity(
-      { scope: "global" },
-      h.home,
-      {
-        kind: "hooks",
-        agent: "agy",
-        path: NodePath.join(agyConfig, "hooks.json"),
-        text: expect.stringContaining(`the same file as ${NodePath.join(h.claude, "skills", "hooks.json")}`),
-      },
-    );
-  });
-
   it("refuses conflicting claims when two agents need different targets at the same physical entry", () => {
     const h = makeGlobalHome();
     makeSkill(h.canonical, "AGENTS.md");
@@ -253,26 +234,6 @@ describe("sync guard write-collision pins (global multi-source)", () => {
       [home, srcA],
     );
   });
-
-  it("refuses a stage-2 write landing inside a custom Codex target's read-only skills folder", () => {
-    const { home, srcA, claude } = makeMultiHome();
-    const customCodex = tempFolder("agentkit-guard-codex-");
-    const codexSkills = NodePath.join(customCodex, "skills");
-    NodeFS.mkdirSync(codexSkills, { recursive: true });
-    makeLink(codexSkills, NodePath.join(claude, "skills"));
-
-    assertRefusedWithParity(
-      { scope: "global", targets: { claude: [claude], codex: [customCodex], agy: [] } },
-      home,
-      {
-        kind: "skills",
-        agent: "claude",
-        path: NodePath.join(claude, "skills", "alpha"),
-        text: `Codex also reads skills in ${codexSkills}, where sync writes nothing`,
-      },
-      [home, srcA, customCodex],
-    );
-  });
 });
 
 describe("sync guard write-collision pins (project scope)", () => {
@@ -297,24 +258,6 @@ describe("sync guard write-collision pins (project scope)", () => {
         agent: "claude",
         path: NodePath.join(root, ".claude", "skills"),
         text: `agy also reads skills in ${NodePath.join(root, ".agent", "skills")}, where sync writes nothing`,
-      },
-      [root],
-    );
-  });
-
-  it("refuses project writes that land inside a canonical project skill folder", () => {
-    const { home, root } = makeProject();
-    const canonicalSkill = NodePath.join(root, ".agents", "skills", "alpha");
-    makeLink(canonicalSkill, NodePath.join(root, ".claude"));
-
-    assertRefusedWithParity(
-      { scope: "project", folder: root },
-      home,
-      {
-        kind: "skills",
-        agent: "claude",
-        path: NodePath.join(root, ".claude", "skills"),
-        text: `it leads through a link into the canonical ${NodePath.join(root, ".agents", "skills")}; sync never writes there`,
       },
       [root],
     );

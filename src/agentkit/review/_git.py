@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -233,6 +234,47 @@ def merge_base(repo: Path, base: str, target: str) -> str:
     return proc.stdout.decode("ascii", "replace").strip()
 
 
+_LS_TREE_ARG_BUDGET = 32_768
+
+
+def _normalize_rel_path(rel_path: str) -> str | None:
+    if (
+        not rel_path
+        or rel_path == "."
+        or rel_path.endswith(("/", "/."))
+        or "\0" in rel_path
+    ):
+        return None
+    rel = PurePosixPath(rel_path)
+    return None if rel.is_absolute() or ".." in rel.parts else rel.as_posix()
+
+
+def _blob_oid_if_regular(
+    commit: str,
+    norm_rel: str,
+    meta: bytes,
+    max_bytes: int,
+    *,
+    reject_non_regular: bool = False,
+) -> str | BlobTooLargeError | None:
+    mode, obj_type, oid_b, size_b = meta.split()
+    if obj_type != b"blob" or mode not in (b"100644", b"100755"):
+        if reject_non_regular:
+            raise NonRegularBlobError(f"{commit}:{norm_rel} is not a regular file")
+        return None
+    try:
+        size = int(size_b)
+    except ValueError as exc:
+        raise InputError(
+            f"unexpected blob size {size_b!r} for {commit}:{norm_rel}"
+        ) from exc
+    if size > max_bytes:
+        return BlobTooLargeError(
+            f"{commit}:{norm_rel} is {size} bytes, exceeding limit {max_bytes}"
+        )
+    return oid_b.decode("ascii", "replace")
+
+
 def read_blob(
     repo: Path,
     commit: str,
@@ -242,17 +284,9 @@ def read_blob(
     reject_non_regular: bool = False,
 ) -> bytes | None:
     """Read a regular git blob (never a symlink) at commit:rel_path up to max_bytes."""
-    if (
-        not rel_path
-        or rel_path == "."
-        or rel_path.endswith(("/", "/."))
-        or "\0" in rel_path
-    ):
+    norm_rel = _normalize_rel_path(rel_path)
+    if norm_rel is None:
         return None
-    rel = PurePosixPath(rel_path)
-    if rel.is_absolute() or ".." in rel.parts:
-        return None
-    norm_rel = rel.as_posix()
     tree = run_git(
         repo,
         "ls-tree",
@@ -266,24 +300,88 @@ def read_blob(
     entries = [e for e in tree.stdout.split(b"\0") if e]
     if not entries:
         return None
-    meta, _, _ = entries[0].partition(b"\t")
-    mode, obj_type, oid_b, size_b = meta.split()
-    if obj_type != b"blob" or mode not in (b"100644", b"100755"):
-        if reject_non_regular:
-            raise NonRegularBlobError(f"{commit}:{norm_rel} is not a regular file")
-        return None
-    try:
-        size = int(size_b)
-    except ValueError as exc:
-        raise InputError(
-            f"unexpected blob size {size_b!r} for {commit}:{norm_rel}"
-        ) from exc
-    if size > max_bytes:
-        raise BlobTooLargeError(
-            f"{commit}:{norm_rel} is {size} bytes, exceeding limit {max_bytes}"
-        )
-    oid = oid_b.decode("ascii", "replace")
-    return run_git(repo, "cat-file", "blob", oid).stdout
+    oid = _blob_oid_if_regular(
+        commit,
+        norm_rel,
+        entries[0].partition(b"\t")[0],
+        max_bytes,
+        reject_non_regular=reject_non_regular,
+    )
+    if isinstance(oid, BlobTooLargeError):
+        raise oid
+    return None if oid is None else run_git(repo, "cat-file", "blob", oid).stdout
+
+
+def _cat_file_batch(repo: Path, oids: list[str]) -> dict[str, bytes]:
+    if not oids:
+        return {}
+    out = run_git(
+        repo, "cat-file", "--batch", stdin="\n".join(oids).encode("ascii") + b"\n"
+    ).stdout
+    blobs: dict[str, bytes] = {}
+    pos, total = 0, len(out)
+    for oid in oids:
+        nl = out.find(b"\n", pos)
+        header = out[pos:nl].split() if nl != -1 else []
+        if len(header) != 3 or header[0] != oid.encode("ascii") or header[1] != b"blob":
+            raise InputError(f"unexpected cat-file --batch header for {oid}")
+        try:
+            size = int(header[2])
+        except ValueError as exc:
+            raise InputError(f"unexpected cat-file --batch size for {oid}") from exc
+        end = nl + 1 + size
+        if size < 0 or end >= total or out[end : end + 1] != b"\n":
+            raise InputError(f"truncated cat-file --batch body for {oid}")
+        blobs[oid] = out[nl + 1 : end]
+        pos = end + 1
+    if pos != total:
+        raise InputError("unexpected trailing data in cat-file --batch output")
+    return blobs
+
+
+def read_blobs(
+    repo: Path, commit: str, rel_paths: Iterable[str], max_bytes: int
+) -> dict[str, bytes | BlobTooLargeError]:
+    """Read regular git blobs (never symlinks) at commit for rel_paths in batches."""
+    orig_to_raw: dict[str, bytes] = {}
+    raw_to_norm: dict[bytes, str] = {}
+    for rel_path in rel_paths:
+        if rel_path not in orig_to_raw and (norm := _normalize_rel_path(rel_path)):
+            raw = os.fsencode(norm)
+            orig_to_raw[rel_path] = raw
+            raw_to_norm.setdefault(raw, norm)
+    if not raw_to_norm:
+        return {}
+
+    matched: dict[bytes, str | BlobTooLargeError] = {}
+    items = sorted(raw_to_norm.items())
+    idx = 0
+    while idx < len(items):
+        specs: list[str] = []
+        used = 0
+        while idx < len(items):
+            raw, norm = items[idx]
+            arg_bytes = len(b":(literal)") + len(raw) + 1
+            if specs and used + arg_bytes > _LS_TREE_ARG_BUDGET:
+                break
+            specs.append(f":(literal){norm}")
+            used += arg_bytes
+            idx += 1
+        tree = run_git(repo, "ls-tree", "-l", "-z", "--full-tree", commit, "--", *specs)
+        for entry in tree.stdout.split(b"\0"):
+            meta, sep, path_b = entry.partition(b"\t")
+            if sep and path_b in raw_to_norm:
+                oid = _blob_oid_if_regular(commit, raw_to_norm[path_b], meta, max_bytes)
+                if oid is not None:
+                    matched[path_b] = oid
+
+    oids = list(dict.fromkeys(v for v in matched.values() if isinstance(v, str)))
+    blobs_by_oid = _cat_file_batch(repo, oids)
+    return {
+        orig: val if isinstance(val, BlobTooLargeError) else blobs_by_oid[val]
+        for orig, raw in orig_to_raw.items()
+        if (val := matched.get(raw)) is not None
+    }
 
 
 @dataclass(frozen=True, slots=True)

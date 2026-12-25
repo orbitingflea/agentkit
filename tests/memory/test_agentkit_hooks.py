@@ -36,7 +36,6 @@ from tests.memory.conftest import record_injected
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 S1 = "s-03k9ma10001"
-S2 = "s-03k9ma10002"
 L1 = "l-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
@@ -284,6 +283,14 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
     )
 
 
+def test_a_card_that_cannot_be_checked_is_logged(env: _Env) -> None:
+    read_item(env.synced, env.local, S1, session="s1", state_dir=env.state)
+    (env.synced / "v3" / "items" / f"{S1}.md").write_text("corrupt\n", "utf-8")
+    assert _any(env.paths, "PromptSubmit", "s1", prompt="Next") is None
+    log = (env.state / "events.jsonl").read_text("utf-8")
+    assert "hook_error" in log and S1 in log
+
+
 def test_stop_without_transcript_and_unconfigured_store_log_diagnostics(
     env: _Env, tmp_path: Path
 ) -> None:
@@ -376,21 +383,3 @@ def test_cli_hook_agentkit_stdio_reads_host_toml(
     }
     reply = json.loads(run(json.dumps(event), "--no-spawn"))
     assert f"- {S1} [new 2026-12-13]: test | Default host config." in reply["context"]
-
-
-def test_agentkit_rule_files_and_shared_skill() -> None:
-    def rule(name: str) -> dict[str, Any]:
-        path = _REPO_ROOT / "src" / "agentkit" / "assets" / "memory" / "hooks" / name
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    lifecycle = rule("agentkit-memory-lifecycle.json")
-    assert lifecycle["events"] == ["PromptSubmit", "PostCompact", "Stop"]
-    assert lifecycle["automated"] is False
-    assert lifecycle["command"] == ["agentkit", "memory", "hook", "agentkit"]
-    assert "toolClasses" not in lifecycle
-
-    guard = rule("agentkit-memory-write-guard.json")
-    assert guard["events"] == ["PreTool"]
-    assert guard["toolClasses"] == ["edit", "shell"]
-    assert guard["command"] == ["agentkit-memory-write-guard"]
-    assert "automated" not in guard

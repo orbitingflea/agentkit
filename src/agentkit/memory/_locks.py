@@ -6,13 +6,14 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import stat
 import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from agentkit.memory import AgentKitMemoryError, Pool
 
@@ -21,6 +22,7 @@ PoolLockMode = Literal["sh", "ex"]
 _LOCKS_DIRNAME = "locks"
 _QUEUE_DIRNAME = "queue"
 _QUEUE_RUN_DIRNAME = "run"
+_REVERSE_CHUNK_BYTES = 65536
 HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 
 
@@ -53,12 +55,7 @@ def _open_rw_file(path: Path, flags: int) -> int:
     try:
         return os.open(path, flags, 0o600)
     except PermissionError:
-        ro_flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+        ro_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
         ro_fd = os.open(path, ro_flags)
         try:
             if not stat.S_ISREG(os.fstat(ro_fd).st_mode):
@@ -75,12 +72,7 @@ def file_lock(lock_path: Path, *, shared: bool = False) -> Generator[None]:
     if lock_path.is_symlink():
         raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
     ensure_safe_dir(lock_path.parent)
-    flags = (
-        os.O_CREAT
-        | os.O_RDWR
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = _open_rw_file(lock_path, flags)
     try:
         st = os.fstat(fd)
@@ -178,8 +170,8 @@ def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     atomic_write_bytes(path, encoded)
 
 
-def read_regular_bytes(path: Path) -> bytes | None:
-    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
+@contextlib.contextmanager
+def _open_regular(path: Path) -> Generator[BinaryIO | None]:
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -187,21 +179,63 @@ def read_regular_bytes(path: Path) -> bytes | None:
         | getattr(os, "O_CLOEXEC", 0)
     )
     fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            return None
-        handle = os.fdopen(fd, "rb")
-    except BaseException:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        raise
-    with handle:
-        return handle.read()
+        yield None
+        return
+    with os.fdopen(fd, "rb") as handle:
+        yield handle
+
+
+def read_regular_bytes(path: Path) -> bytes | None:
+    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
+    with _open_regular(path) as handle:
+        return handle.read() if handle is not None else None
+
+
+def _parse_jsonl_line(raw: bytes) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def iter_jsonl(path: Path, *, reverse: bool = False) -> Iterator[dict[str, Any]]:
+    """Yield the JSON objects of a JSONL file, without its unreadable lines."""
+    if path.is_symlink() or not path.exists():
+        return
+    with _open_regular(path) as handle:
+        if handle is None:
+            return
+        lines = _reversed_lines(handle) if reverse else handle
+        for raw in lines:
+            if (row := _parse_jsonl_line(raw)) is not None:
+                yield row
+
+
+def _reversed_lines(handle: BinaryIO) -> Iterator[bytes]:
+    pos, carry = handle.seek(0, os.SEEK_END), b""
+    while pos > 0:
+        read_start = max(0, pos - _REVERSE_CHUNK_BYTES)
+        handle.seek(read_start)
+        lines = (handle.read(pos - read_start) + carry).split(b"\n")
+        pos, carry = read_start, lines[0]
+        yield from reversed(lines[1:])
+    yield carry
 
 
 def sha256_bytes(data: bytes | None) -> str | None:
     """Return SHA-256 hex digest of `data`, or None when `data` is None."""
     return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def finite_nonneg_float(value: object) -> float:
+    """Return `value` when it is a finite non-negative number, else `0.0`."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    num = float(value)
+    return num if math.isfinite(num) and num >= 0.0 else 0.0
 
 
 def nonneg_int(value: object) -> int:
@@ -226,17 +260,16 @@ def sha256_file_if_exists(path: Path) -> str | None:
     return sha256_bytes(data)
 
 
-def _release_lock(fd: int | None) -> None:
-    if fd is None:
-        return
+def _release_lock(fd: int) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
 
-def _trylock_run(lock_path: Path) -> int | None:
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+def _trylock_run(lock_path: Path, *, create: bool = True) -> int | None:
+    """Take the lock file at `lock_path`, or return None while another process has it."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
     while True:
         if lock_path.is_symlink():
             raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
@@ -250,48 +283,26 @@ def _trylock_run(lock_path: Path) -> int | None:
             os.close(fd)
             raise
         try:
-            fd_st = os.fstat(fd)
-            path_st = os.lstat(lock_path)
+            if os.path.samestat(os.fstat(fd), os.lstat(lock_path)):
+                return fd
         except FileNotFoundError:
-            _release_lock(fd)
-            continue
+            pass
         except BaseException:
             _release_lock(fd)
             raise
-        if (fd_st.st_dev, fd_st.st_ino) == (path_st.st_dev, path_st.st_ino):
-            return fd
         _release_lock(fd)
 
 
 def _probe_run_lock(lock_path: Path) -> bool:
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    while True:
-        if lock_path.is_symlink():
-            raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
-        try:
-            fd = os.open(lock_path, flags)
-        except FileNotFoundError:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            return False
-        except BaseException:
-            os.close(fd)
-            raise
-        try:
-            fd_st = os.fstat(fd)
-            path_st = os.lstat(lock_path)
-        except FileNotFoundError:
-            _release_lock(fd)
-            return True
-        except BaseException:
-            _release_lock(fd)
-            raise
-        _release_lock(fd)
-        if (fd_st.st_dev, fd_st.st_ino) == (path_st.st_dev, path_st.st_ino):
-            return True
+    """Return whether no process holds the lock file at `lock_path`."""
+    try:
+        fd = _trylock_run(lock_path, create=False)
+    except FileNotFoundError:
+        return True
+    if fd is None:
+        return False
+    _release_lock(fd)
+    return True
 
 
 def _unlock_and_unlink(lock_path: Path, fd: int) -> None:

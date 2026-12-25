@@ -326,7 +326,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     for name, cmd in sub.choices.items():
-        if name not in {"hook", "source"}:
+        if name not in {"hook", "serve", "source"}:
             cmd.add_argument(
                 "--json",
                 action="store_true",

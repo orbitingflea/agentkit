@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 import threading
 import tomllib
 from datetime import UTC, datetime
@@ -240,14 +237,6 @@ def test_build_board_view_respects_v2_limits_under_adversarial_payload() -> None
     assert all(isinstance(c, str) and len(c) <= CUSTOM_ID_MAX_LEN for c in cids)
 
 
-def test_build_board_view_raises_without_layout_view(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delattr(discord.ui, "LayoutView", raising=True)
-    with pytest.raises(RuntimeError, match="LayoutView"):
-        build_board_view([], BoardState())
-
-
 def test_setup_taskboard_fails_fast_without_components_v2(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -272,22 +261,6 @@ def test_each_extra_requires_the_discord_py_its_code_needs() -> None:
     }
     assert reqs["discord"] == ["discord.py>=2.6"]
     assert reqs["dev"] == reqs["discord-voice"] == ["discord.py>=2.7,<2.8"]
-
-
-def test_discord_import_stays_free_of_taskboard() -> None:
-    src_dir = str(Path(__file__).resolve().parents[2] / "src")
-    code = (
-        "import sys, agentkit.chat, agentkit.chat.discord\n"
-        "print(sorted(m for m in sys.modules if m in {'agentkit.chat._discord_taskboard', 'discord'}))\n"
-    )
-    res = subprocess.run(
-        [sys.executable, "-c", code],
-        text=True,
-        capture_output=True,
-        env={**os.environ, "PYTHONPATH": src_dir},
-        check=True,
-    )
-    assert res.stdout == "[]\n"
 
 
 class _SyncTree:

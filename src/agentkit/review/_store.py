@@ -99,10 +99,28 @@ def _connect(path: Path) -> sqlite3.Connection:
     if version < SCHEMA_VERSION:
         with con:
             con.execute(_RUNS_DDL)
+            con.execute(_RUNS_INDEX_DDL)
             con.execute(_PRIVACY_VERDICT_DDL)
             con.execute(_PR_PUBLICATION_DDL)
             con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    elif not _has_index(con, _RUNS_INDEX_NAME) and _has_table(con, "review_run"):
+        with con:
+            con.execute(_RUNS_INDEX_DDL)
     return con
+
+
+_RUNS_INDEX_NAME = "review_run_command_input"
+_RUNS_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS {_RUNS_INDEX_NAME} "
+    "ON review_run (command, input_id)"
+)
+
+_RUN_COLS = (
+    "run_id, written, command, workflow, loader, input_id, "
+    "base_commit, diff_base, head_commit, commits_json, "
+    "changed_paths_json, diff_zlib, attachments_json, "
+    "config_files_json, call_ids_json, outcome_json"
+)
 
 
 _RUNS_DDL = """
@@ -208,27 +226,24 @@ def save_run(db_path: Path, record: RunRecord, scrubber: SecretScrubber) -> None
     )
     with contextlib.closing(_connect(db_path)) as con, con:
         con.execute(
-            """
-                INSERT INTO review_run (
-                    run_id, written, command, workflow, loader, input_id,
-                    base_commit, diff_base, head_commit, commits_json,
-                    changed_paths_json, diff_zlib, attachments_json,
-                    config_files_json, call_ids_json, outcome_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+            f"INSERT INTO review_run ({_RUN_COLS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             row,
         )
 
 
+def _parse_config_files(raw: str) -> tuple[ConfigFileDigest, ...]:
+    return tuple(ConfigFileDigest(c["path"], c["sha256"]) for c in json.loads(raw))
+
+
 def _row_to_run(row: tuple[Any, ...]) -> RunRecord:
-    cfg_raw = json.loads(row[13])
     return RunRecord(
         *row[:9],
         commits=tuple(json.loads(row[9])),
         changed_paths=tuple(json.loads(row[10])),
         diff_bytes=zlib.decompress(bytes(row[11])),
         attachments=json.loads(row[12]),
-        config_files=tuple(ConfigFileDigest(c["path"], c["sha256"]) for c in cfg_raw),
+        config_files=_parse_config_files(row[13]),
         call_ids=tuple(json.loads(row[14])),
         outcome=json.loads(row[15]),
     )
@@ -246,23 +261,32 @@ def read_latest_ok_review(
     with contextlib.closing(con):
         if not _has_table(con, "review_run"):
             return None
-        rows = con.execute(
-            """
-            SELECT run_id, written, command, workflow, loader, input_id,
-                   base_commit, diff_base, head_commit, commits_json,
-                   changed_paths_json, diff_zlib, attachments_json,
-                   config_files_json, call_ids_json, outcome_json
-            FROM review_run
-            WHERE command = 'code-review' AND input_id = ?
-            ORDER BY rowid DESC
-            """,
-            (input_id,),
-        ).fetchall()
-    for row in rows:
-        rec = _row_to_run(row)
-        if rec.config_files == config_files and rec.outcome.get("status") == "ok":
-            return rec
-    return None
+        match_rowid: int | None = None
+        with contextlib.closing(
+            con.execute(
+                """
+                SELECT rowid, config_files_json, outcome_json
+                FROM review_run
+                WHERE command = 'code-review' AND input_id = ?
+                ORDER BY rowid DESC
+                """,
+                (input_id,),
+            )
+        ) as cursor:
+            for rowid, config_files_json, outcome_json in cursor:
+                if (
+                    _parse_config_files(config_files_json) == config_files
+                    and json.loads(outcome_json).get("status") == "ok"
+                ):
+                    match_rowid = rowid
+                    break
+        if match_rowid is None:
+            return None
+        row = con.execute(
+            f"SELECT {_RUN_COLS} FROM review_run WHERE rowid = ?",
+            (match_rowid,),
+        ).fetchone()
+    return None if row is None else _row_to_run(row)
 
 
 def _row_to_verdict(row: tuple[Any, ...]) -> PrivacyVerdict:
@@ -274,6 +298,16 @@ def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
         con.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _has_index(con: sqlite3.Connection, index_name: str) -> bool:
+    return (
+        con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            (index_name,),
         ).fetchone()
         is not None
     )

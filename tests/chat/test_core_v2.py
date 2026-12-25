@@ -21,11 +21,6 @@ from agentkit.chat._store import ThreadStore
 from agentkit.chat.testing import RecordingAdapter
 
 
-def test_core_uses_composition_without_inheritance_or_getattr() -> None:
-    assert Core.__bases__ == (object,)
-    assert not hasattr(Core, "__getattr__")
-
-
 def test_store_adoption_floor_round_trip_and_validation(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
     store.save("p1", Thread("t1", "k1", "T", adoption_floor=0))

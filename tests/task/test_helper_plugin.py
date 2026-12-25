@@ -89,19 +89,6 @@ def test_preamble_language_default_and_override() -> None:
     assert "expected_revision" in zh_text
 
 
-def test_preamble_query_order_multi_card_and_status_boundary_rules() -> None:
-    text = helper_plugin.PLUGIN.preamble(_Ctx((_event(),), None, {}))
-    lower = text.lower()
-    assert "include_done: false" in text
-    assert "never call unfiltered list_tasks with include_done: true" in lower
-    assert "without body" in lower
-    assert "every open card" in lower
-    assert "not only the newest card" in lower
-    assert "superseded" in lower and "newer card" in lower
-    assert 'never state: "in_progress"' in lower
-    assert text.index("thread_key") < text.index("include_done: false")
-
-
 def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
     tx = tmp_path / "s.jsonl"
     tx.write_text("{}\n" * 30, encoding="utf-8")

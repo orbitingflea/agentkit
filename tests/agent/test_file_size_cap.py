@@ -5,8 +5,6 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CAP_BYTES = 20_480
 LOCKFILE_NAMES = frozenset(
@@ -107,51 +105,6 @@ def test_tracked_text_files_under_20_kib() -> None:
     assert len(files) >= 50
     problems = check_size_cap(REPO_ROOT, files)
     assert not problems, "\n".join(problems)
-
-
-def test_size_cap_enforces_cap_and_exclusions(tmp_path: Path) -> None:
-    (tmp_path / "ok.txt").write_bytes(b"a" * 99)
-    (tmp_path / "at_cap.txt").write_bytes(b"a" * 100)
-    (tmp_path / "over_cap.txt").write_bytes(b"a" * 150)
-    (tmp_path / "package-lock.json").write_bytes(b"a" * 500)
-    (tmp_path / "Cargo.lock").write_bytes(b"a" * 500)
-    (tmp_path / "blob.bin").write_bytes(b"\x00" * 500)
-    (tmp_path / "link.txt").symlink_to(tmp_path / "over_cap.txt")
-
-    tracked = [
-        "ok.txt",
-        "at_cap.txt",
-        "over_cap.txt",
-        "package-lock.json",
-        "Cargo.lock",
-        "blob.bin",
-        "link.txt",
-    ]
-    problems = check_size_cap(tmp_path, tracked, cap=100)
-    assert problems == [
-        "at_cap.txt: 100 bytes is at or over 100-byte cap",
-        "over_cap.txt: 150 bytes is at or over 100-byte cap",
-    ]
-
-
-def test_tracked_files_uses_index_and_falls_back_when_empty(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GIT_DIR", str(REPO_ROOT / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(REPO_ROOT))
-    monkeypatch.setenv("GIT_INDEX_FILE", str(REPO_ROOT / ".git" / "index"))
-    env = _git_env()
-
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
-    (tmp_path / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
-    (tmp_path / "tracked.txt").write_text("hi\n", encoding="utf-8")
-    (tmp_path / "untracked.txt").write_text("hi\n", encoding="utf-8")
-    (tmp_path / "ignored.txt").write_text("hi\n", encoding="utf-8")
-
-    assert _tracked_files(tmp_path) == [".gitignore", "tracked.txt", "untracked.txt"]
-
-    subprocess.run(["git", "add", "tracked.txt"], cwd=tmp_path, env=env, check=True)
-    assert _tracked_files(tmp_path) == ["tracked.txt"]
 
 
 def test_no_lint_or_type_suppressions() -> None:

@@ -119,15 +119,6 @@ def test_lint_allows_home_paths_only_on_local_pool(tmp_path: Path) -> None:
     assert any("machine-local home path" in i.message for i in synced_rep.issues)
     assert lint_store(synced, local, pools=(Pool.LOCAL,)).ok
 
-    extra_rep = lint_store(
-        synced,
-        local,
-        pools=(Pool.LOCAL,),
-        extra_forbidden=((r"alice", "alice token"),),
-    )
-    assert not extra_rep.ok
-    assert any("alice token" in i.message for i in extra_rep.issues)
-
     _seed(local, L2, f"See [other](./{L1}.md).")
     rel_rep = lint_store(synced, local, pools=(Pool.LOCAL,))
     assert not rel_rep.ok

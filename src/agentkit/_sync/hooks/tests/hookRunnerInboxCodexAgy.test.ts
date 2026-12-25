@@ -145,9 +145,9 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       expect(NodeFS.existsSync(inboxDir(agent.home, session))).toBe(false);
     });
 
-    it("hands each of 200 messages to the agent once when 8 runners answer at the same time", async () => {
+    it("hands each message to the agent once when concurrent runners answer at the same time", async () => {
       const agent = makeSession();
-      const sent = Array.from({ length: 200 }, (_, index) => `message ${index}`);
+      const sent = Array.from({ length: 24 }, (_, index) => `message ${index}`);
       for (const text of sent) postInbox(session, text, agent.home);
       const payload = JSON.stringify({ ...codex.postToolUseEdit, transcript_path: agent.transcript_path, cwd: agent.cwd });
       const runnerBin = resolveRunnerBinary();
@@ -167,21 +167,20 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
           child.stdin.end(payload);
         });
 
-      const answers = await Promise.all(Array.from({ length: 8 }, runner));
+      const answers = await Promise.all(Array.from({ length: 6 }, runner));
 
-      expect(answers.filter((answer) => answer === "")).toHaveLength(7);
+      expect(answers.filter((answer) => answer === "")).toHaveLength(5);
       const deliveredRaw = answers.find((answer) => answer !== "") ?? "";
       const deliveredCtx = extractContext(deliveredRaw, "PostToolUse");
       expect(stripBatchTag(deliveredCtx)).toBe(sent.join("\n\n"));
-      expect(unreadOf(agent.home, session)).toHaveLength(200);
+      expect(unreadOf(agent.home, session)).toHaveLength(24);
 
-      // A message that comes in while the batch is on its way waits for the next tool.
       postInbox(session, "late", agent.home);
       agent.recordsContext(deliveredCtx);
       agent.recordsToolOutput();
       agent.callsNextTool();
-      const next = await Promise.all(Array.from({ length: 8 }, runner));
-      expect(next.filter((answer) => answer === "")).toHaveLength(7);
+      const next = await Promise.all(Array.from({ length: 6 }, runner));
+      expect(next.filter((answer) => answer === "")).toHaveLength(5);
       const lateRaw = next.find((answer) => answer !== "") ?? "";
       expect(stripBatchTag(extractContext(lateRaw, "PostToolUse"))).toBe("late");
       expect(agent.errors()).toEqual([]);

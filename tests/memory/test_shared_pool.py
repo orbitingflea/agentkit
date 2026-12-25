@@ -319,6 +319,19 @@ def test_card_waits_while_the_store_does_not_take_it(
     assert len(machines.waiting()) == 1
 
 
+def test_an_unreadable_waiting_card_does_not_stop_the_others(
+    machines: Machines,
+) -> None:
+    machines.stop()
+    machines.extract(_session(1), ("synced", _SHARED))
+    bad = machines.root / "remote" / "state" / "outbox" / "a.json"
+    bad.write_text("{")
+    machines.start()
+    (warning,) = machines.sync()
+    assert "shared card a is waiting" in warning
+    assert len(machines.cards("host")) == 1 and bad.exists()
+
+
 def test_repeated_card_is_added_once(machines: Machines) -> None:
     machines.stop()
     machines.extract(_session(1), ("synced", _SHARED))

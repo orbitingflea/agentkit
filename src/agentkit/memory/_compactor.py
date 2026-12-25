@@ -118,7 +118,7 @@ def select_unit(
         if not batch:
             return None
         return CompactorUnit("buffer", pool, "explicit flush", buffer_ids=batch)
-    signals = compute_channel_signals(state_dir, routing, days=14, now=now)
+    signals = compute_channel_signals(state_dir, routing, now=now)
     miss_counts = {slug: sig.miss_count_14d for slug, sig in signals.items()}
     if mode == "auto":
         return next_unit(
@@ -128,7 +128,6 @@ def select_unit(
             now,
             miss_counts=miss_counts,
             buffer_created_at=created_at,
-            enforce_min_gap=False,
         )
     if not routing.channels:
         return None
@@ -237,7 +236,6 @@ class _Run:
         enforce_min_gap: bool,
         auto_push: bool,
         runner_override: Mapping[str, RunnerFn] | None,
-        max_input_tokens: int | None,
         repo_root: Path | None,
     ) -> CompactorOutcome:
         """Run one unit under the Compactor lock, between the two halves of a sync."""
@@ -296,7 +294,6 @@ class _Run:
                     state_dir=self.state_dir,
                     now=now,
                     acc=self.acc,
-                    max_input_tokens=max_input_tokens,
                     repo_root=repo_root,
                 ).run()
             except WakeError as exc:
@@ -371,7 +368,6 @@ def run_compactor(
     enforce_min_gap: bool = True,
     auto_commit: bool = True,
     auto_push: bool = False,
-    max_input_tokens: int | None = None,
     repo_root: Path | None = None,
     now_fn: Callable[[], float] | None = None,
 ) -> CompactorOutcome:
@@ -415,7 +411,6 @@ def run_compactor(
             enforce_min_gap=enforce_min_gap,
             auto_push=auto_push,
             runner_override=runner_override,
-            max_input_tokens=max_input_tokens,
             repo_root=repo_root,
         )
     finally:

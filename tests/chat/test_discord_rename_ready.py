@@ -385,7 +385,6 @@ def test_discord_rename_with_archive_update_adopts_via_rest_and_no_on_change(
     tmp_path: Path,
 ) -> None:
     with running_title(tmp_path) as h:
-        assert not hasattr(h.adapter, "on_change")
         thread = h.mention("Starter")
         fetches_before = h.client.fetches
         thread.name = "Archived Human Name"

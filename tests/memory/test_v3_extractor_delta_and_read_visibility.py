@@ -22,6 +22,7 @@ from agentkit.memory import (
     SeatProfile,
     SourcesConfig,
     StoreLayout,
+    ValidationError,
     WriteLintConfig,
     _extract_io,
     append_item,
@@ -34,10 +35,8 @@ from agentkit.memory import (
     read_item,
 )
 from agentkit.memory._extract_io import (
-    _MAX_DELIVERED_CATALOG_LINES,
     _load_delivered_catalog_lines,
 )
-from agentkit.memory._prompts import build_extractor_prompt, build_window_context
 from tests.memory.conftest import record_injected
 
 
@@ -187,12 +186,14 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
 
 
 def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    cap = 10
+    monkeypatch.setattr("agentkit.memory._extract_io._MAX_DELIVERED_CATALOG_LINES", cap)
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
 
-    total_injected = _MAX_DELIVERED_CATALOG_LINES + 6
+    total_injected = cap + 6
     injected_ids = [
         _append_seed(synced, Pool.SYNCED, state, summary=f"Injected item {i}")
         for i in range(total_injected)
@@ -235,8 +236,8 @@ def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(
     lines, ids = _load_delivered_catalog_lines(
         StoreLayout(synced=synced), session="sess-cap", state_dir=state
     )
-    assert len(lines) == _MAX_DELIVERED_CATALOG_LINES
-    assert len(ids) == _MAX_DELIVERED_CATALOG_LINES
+    assert len(lines) == cap
+    assert len(ids) == cap
     assert deleted_injected not in ids
     assert deleted_read not in ids
 
@@ -253,8 +254,8 @@ def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(
     assert tail_ids == expected_live_reads
 
     extracted_line_ids = [line.split()[1] for line in lines]
-    assert len(set(extracted_line_ids)) == _MAX_DELIVERED_CATALOG_LINES
-    expected_unread_count = _MAX_DELIVERED_CATALOG_LINES - len(expected_live_reads)
+    assert len(set(extracted_line_ids)) == cap
+    expected_unread_count = cap - len(expected_live_reads)
     unread_injected = [
         iid for iid in injected_ids if iid not in {early_read_a, early_read_b}
     ]
@@ -285,31 +286,6 @@ def test_delivered_catalog_fallback_includes_read_ids_on_catalog_error(
     assert ids == frozenset({inj_id, read_id})
 
 
-def test_extractor_prompt_encodes_epistemic_delta_primary_evidence_and_contrast() -> (
-    None
-):
-    prompt = build_extractor_prompt(
-        available_pools=(Pool.SYNCED, Pool.LOCAL)
-    ) + build_window_context(
-        chunk_text="[NEW CONTENT TO EXTRACT]\n[L1] user: run standard check",
-        delivered_catalog=(
-            "l-3fkdxv1001a [2026-12-01]: ops, floor | Keep local cache floor at 8 GiB",
-        ),
-        extracted_summaries=(),
-    )
-    lower = prompt.lower()
-    assert "newly established" in lower
-    assert "new knowledge delta" in lower
-    assert "output: `[]`" in lower
-    assert "primary" in lower
-    assert "non-empty verbatim substring" in lower
-    assert "12 chars" not in lower
-    assert "injected or read" in lower
-    assert "l-3fkdxv1001a" in prompt
-    for forbidden_hardcode in ("scheduled-task", "cron"):
-        assert forbidden_hardcode not in lower
-
-
 @pytest.mark.parametrize("is_replaced", [False, True])
 def test_next_run_knows_the_cards_written_before_a_store_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_replaced: bool
@@ -324,8 +300,11 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         nonlocal has_failed
         if kwargs["summary"] == "Keep logs for 30 days." and not has_failed:
             has_failed = True
-            raise OSError("no space left on device")
+            raise ValidationError("bad card")
         return append(*args, **kwargs)
+
+    def _full_disk(*args: Any, **kwargs: Any) -> None:
+        raise OSError("no space left on device")
 
     def _run(req: OrganizerRequest) -> OrganizerResult:
         drafts = [
@@ -342,6 +321,7 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         return OrganizerResult(reply=json.dumps(drafts))
 
     monkeypatch.setattr(_extract_io, "append_item", _fail_once)
+    monkeypatch.setattr(_extract_io, "append_review_needed", _full_disk)
     texts = [list(rules)] * 3
     if is_replaced:
         texts.insert(0, ["An older chat."])
@@ -365,3 +345,37 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
     assert errors[-3:] == ["store_error", None, None]
     items = load_pool_items(synced, Pool.SYNCED)
     assert [item.summary for item in items] == list(rules)
+
+
+def test_card_is_recorded_when_its_bookmark_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    transcript = tmp_path / "chat.jsonl"
+    _write_transcript(transcript, [{"role": "user", "content": "Use port 8080."}])
+    draft = {
+        "pool": "synced",
+        "keywords": "ops, rule",
+        "summary": "Use port 8080.",
+        "body": "The user said: Use port 8080.",
+        "evidence": [{"line_start": 1, "line_end": 1, "quote": "Use port 8080."}],
+    }
+
+    def _full_disk(*args: Any, **kwargs: Any) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(_extract_io.TranscriptBatch, "publish", _full_disk)
+    run = extract_session(
+        synced,
+        None,
+        targets=[FileSessionTarget.from_input(transcript)],
+        config=_make_cfg(synced, None, state),
+        state_dir=state,
+        runner_override={"fake": lambda _: OrganizerResult(json.dumps([draft]))},
+        auto_commit=False,
+    )
+    (item,) = load_pool_items(synced, Pool.SYNCED)
+    assert run.error_kind == "store_error"
+    assert run.created_ids == (item.id,)
+    assert f"synced/v3/items/{item.id}.md" in run.changed_files

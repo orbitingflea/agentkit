@@ -1,5 +1,3 @@
-import json
-
 from agentkit.memory import Pool
 from agentkit.memory._prompts import (
     COMPACTOR_OPERATING_GUIDE,
@@ -11,7 +9,6 @@ from agentkit.memory._prompts import (
     build_write_lint_prompt,
 )
 from agentkit.memory._selector_format import _est_tokens
-from agentkit.memory._write_lint import _parse_model_warnings
 
 
 def test_all_memory_writing_turns_receive_the_same_constitution() -> None:
@@ -28,11 +25,3 @@ def test_all_memory_writing_turns_receive_the_same_constitution() -> None:
 
 def test_guide_leaves_existing_page_capacity_for_long_cards() -> None:
     assert _est_tokens(COMPACTOR_OPERATING_GUIDE) <= 2064
-
-
-def test_write_lint_forwards_constitution_warnings() -> None:
-    rules = ["writing_style", "repository_fact"]
-    reply = {"warnings": [{"rule": rule, "reason": "revise"} for rule in rules]}
-    warnings, error = _parse_model_warnings(json.dumps(reply))
-    assert not error and warnings is not None
-    assert [w.rule for w in warnings] == rules

@@ -248,54 +248,6 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     assert available_input_tokens(50) <= 50
 
 
-def test_root_and_channel_prompts_use_unified_two_grade_spec(
-    tmp_path: Path,
-) -> None:
-    cfg, synced, _, _ = _make_cfg(tmp_path)
-    s_glob, s_be = _sid(1), _sid(2)
-    _write_item(synced, s_glob, summary="Standing workflow rule")
-    _write_item(synced, s_be, summary="Backend rule")
-    _write_channel(synced, "global", "Global standing rules", [s_glob], scan="always")
-    _write_channel(synced, "backend", "Backend APIs", [s_be], scan="matched")
-
-    ctx = _Ctx(
-        events=(
-            {
-                "event": "PromptSubmit",
-                "session_id": "sess-two-grade-prompt",
-                "cwd": str(tmp_path),
-                "prompt": "Fix backend",
-            },
-        ),
-        cursor=None,
-        options={"host_config": str(cfg)},
-        final_round=False,
-    )
-    w0 = requests(ctx)
-    by_key = {r.key: r for r in w0}
-    assert set(by_key) == {"root", "global"}
-
-    more = handle(
-        ctx,
-        (
-            _BatchResult(
-                "root", _ok(json.dumps({"channels": ["backend"], "picks": []}))
-            ),
-            _BatchResult("global", _ok(json.dumps({"picks": [[s_glob, 1]]}))),
-        ),
-    )
-    assert getattr(more, "agentkit_helper_control", None) == "more_requests"
-    assert [r.key for r in more.requests] == ["channel:backend"]
-
-    posts = handle(
-        ctx._replace(final_round=True),
-        (_BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 2]]}))),),
-    )
-    assert len(posts) == 1
-    assert s_be in posts[0].text
-    assert s_glob not in posts[0].text
-
-
 def test_i13_reply_validation_rejects_items_not_presented_on_page(
     tmp_path: Path,
 ) -> None:

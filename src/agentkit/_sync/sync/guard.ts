@@ -10,7 +10,7 @@ import {
   type Planned,
   realPathOrNull,
 } from "./findings.ts";
-import { isStrictlyInside, type Sources } from "./layout.ts";
+import type { Sources } from "./layout.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
@@ -87,6 +87,93 @@ export interface GuardedItem {
   readonly item: Planned;
 }
 
+interface IndexedEntry<T> {
+  readonly index: number;
+  readonly value: T;
+}
+
+interface IndexedBounds {
+  readonly sources: ReadonlyMap<string, IndexedEntry<string>>;
+  readonly readOnly: ReadonlyMap<string, IndexedEntry<{ readonly folder: string; readonly reader: Agent }>>;
+}
+
+interface AcceptedWrite {
+  readonly index: number;
+  readonly path: string | null;
+  readonly makes: boolean;
+}
+
+const strictPrefixes = (path: string): Array<string> => {
+  const prefixes: Array<string> = [];
+  const sep = NodePath.sep;
+  let at = path.indexOf(sep);
+  while (at !== -1) {
+    prefixes.push(path.slice(0, at));
+    at = path.indexOf(sep, at + sep.length);
+  }
+  return prefixes;
+};
+
+const indexBounds = (bounds: WriteBounds): IndexedBounds => {
+  const sources = new Map<string, IndexedEntry<string>>();
+  for (let index = 0; index < bounds.sources.length; index++) {
+    const path = bounds.sources[index];
+    if (path !== undefined && !sources.has(path)) sources.set(path, { index, value: path });
+  }
+  const readOnly = new Map<string, IndexedEntry<{ readonly folder: string; readonly reader: Agent }>>();
+  let index = 0;
+  for (const [folder, reader] of bounds.readOnly) {
+    readOnly.set(folder, { index, value: { folder, reader } });
+    index += 1;
+  }
+  return { sources, readOnly };
+};
+
+const earliestMatch = <T>(
+  landing: string,
+  prefixes: ReadonlyArray<string>,
+  map: ReadonlyMap<string, IndexedEntry<T>>,
+): T | undefined => {
+  if (map.size === 0) return undefined;
+  let best = map.get(landing);
+  for (const prefix of prefixes) {
+    const hit = map.get(prefix);
+    if (hit !== undefined && (best === undefined || hit.index < best.index)) best = hit;
+  }
+  return best?.value;
+};
+
+const earliestWriteConflict = (
+  landing: string,
+  prefixes: ReadonlyArray<string>,
+  itemMakes: boolean,
+  exactWrites: ReadonlyMap<string, AcceptedWrite>,
+  earliestDescendant: ReadonlyMap<string, AcceptedWrite>,
+): string | null => {
+  let bestIndex = Number.POSITIVE_INFINITY;
+  let bestText: string | null = null;
+  const exact = exactWrites.get(landing);
+  if (exact !== undefined) {
+    bestIndex = exact.index;
+    bestText = `the same file as ${exact.path}, which sync also writes`;
+  }
+  for (const prefix of prefixes) {
+    const ancestor = exactWrites.get(prefix);
+    if (ancestor !== undefined && ancestor.makes && ancestor.index < bestIndex) {
+      bestIndex = ancestor.index;
+      bestText = `it is below ${ancestor.path}, which sync makes in this run`;
+    }
+  }
+  if (itemMakes) {
+    const descendant = earliestDescendant.get(landing);
+    if (descendant !== undefined && descendant.index < bestIndex) {
+      bestIndex = descendant.index;
+      bestText = `${descendant.path}, which sync also writes, is below it`;
+    }
+  }
+  return bestText;
+};
+
 /**
  * The plan with a conflict in place of each fix whose write lands, through links, outside the project, in a
  * canonical source, in a skills folder where another agent only reads, or at or below where an earlier fix
@@ -97,8 +184,17 @@ export const guardWrites = (
   items: ReadonlyArray<GuardedItem>,
   boundsByZone: Readonly<Record<Zone, WriteBounds>>,
 ): ReadonlyArray<Planned> => {
-  const writes: Array<{ readonly landing: string; readonly item: Planned & { readonly level: "fix" } }> = [];
-  // After such an op, a write below its path goes through what it made.
+  const exactWrites = new Map<string, AcceptedWrite>();
+  const earliestDescendant = new Map<string, AcceptedWrite>();
+  const indexedByBounds = new Map<WriteBounds, IndexedBounds>();
+  const boundsIndexFor = (bounds: WriteBounds): IndexedBounds => {
+    let indexed = indexedByBounds.get(bounds);
+    if (indexed === undefined) {
+      indexed = indexBounds(bounds);
+      indexedByBounds.set(bounds, indexed);
+    }
+    return indexed;
+  };
   const makesEntry = (op: Op): boolean => op.op !== "unlink" && op.op !== "delete-file";
   return items.map(({ zone, item }): Planned => {
     if (item.level !== "fix") return item;
@@ -115,28 +211,25 @@ export const guardWrites = (
       const text = `its folder leads out of the project ${bounds.root} through a link; sync writes only inside it`;
       return conflict(text);
     }
-    const source = bounds.sources.find((path) => isAtOrInside(landing, path));
+    const prefixes = strictPrefixes(landing);
+    const indexed = boundsIndexFor(bounds);
+    const source = earliestMatch(landing, prefixes, indexed.sources);
     if (source !== undefined) {
       const how = landing === opPath(item.op) ? "it is in" : "it leads through a link into";
       return conflict(`${how} the canonical ${source}; sync never writes there`);
     }
-    for (const [folder, reader] of bounds.readOnly) {
-      if (isAtOrInside(landing, folder)) {
-        return conflict(`${AGENT_NAMES[reader]} also reads skills in ${folder}, where sync writes nothing`);
-      }
+    const readOnly = earliestMatch(landing, prefixes, indexed.readOnly);
+    if (readOnly !== undefined) {
+      return conflict(`${AGENT_NAMES[readOnly.reader]} also reads skills in ${readOnly.folder}, where sync writes nothing`);
     }
-    for (const earlier of writes) {
-      if (earlier.landing === landing) {
-        return conflict(`the same file as ${earlier.item.path}, which sync also writes`);
-      }
-      if (makesEntry(earlier.item.op) && isStrictlyInside(landing, earlier.landing)) {
-        return conflict(`it is below ${earlier.item.path}, which sync makes in this run`);
-      }
-      if (makesEntry(item.op) && isStrictlyInside(earlier.landing, landing)) {
-        return conflict(`${earlier.item.path}, which sync also writes, is below it`);
-      }
+    const itemMakes = makesEntry(item.op);
+    const writeConflict = earliestWriteConflict(landing, prefixes, itemMakes, exactWrites, earliestDescendant);
+    if (writeConflict !== null) return conflict(writeConflict);
+    const accepted: AcceptedWrite = { index: exactWrites.size, path: item.path, makes: itemMakes };
+    exactWrites.set(landing, accepted);
+    for (const prefix of prefixes) {
+      if (!earliestDescendant.has(prefix)) earliestDescendant.set(prefix, accepted);
     }
-    writes.push({ landing, item });
     const { op } = item;
     return op.op === "file" ? { ...item, op: { op: "file", change: { ...op.change, path: landing } } } : item;
   });

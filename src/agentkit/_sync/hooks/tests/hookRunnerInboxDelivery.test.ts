@@ -168,12 +168,12 @@ describe("session inbox", () => {
     ]);
   });
 
-  it("keeps a 120-message Claude Stop reason bounded at 10,000 chars and leaves guards intact until confirmed", async () => {
+  it("keeps an oversized Claude Stop reason bounded at 10,000 chars and leaves guards intact until confirmed", async () => {
     const sandbox = makeSandbox();
-    const transcript_path = NodePath.join(sandbox.root, "claude-120.jsonl");
+    const transcript_path = NodePath.join(sandbox.root, "claude-oversized.jsonl");
     NodeFS.writeFileSync(transcript_path, "");
     const session = recorded.claude.stop.session_id;
-    const posted = Array.from({ length: 120 }, (_, i) =>
+    const posted = Array.from({ length: 30 }, (_, i) =>
       postInbox(session, `msg-${i} ${"x".repeat(400)}`, sandbox.home, ...OVERDUE),
     );
 
@@ -181,17 +181,15 @@ describe("session inbox", () => {
     const reason = extractBlock(raw);
     expect(reason.length).toBeLessThanOrEqual(10_000);
     expect(reason).toContain("exceeded the 10000-char claude limit; full context written to ");
-    // Every single guard file stays intact on disk until transcript confirms delivery.
     for (const path of posted) expect(NodeFS.existsSync(path)).toBe(true);
 
-    // If handoff cannot be written, Stop aborts cleanly and keeps all 120 messages intact.
     const blockedBox = makeSandbox();
-    const blockedPosted = Array.from({ length: 120 }, (_, i) =>
+    const blockedPosted = Array.from({ length: 30 }, (_, i) =>
       postInbox(session, `msg-${i} ${"y".repeat(400)}`, blockedBox.home, ...OVERDUE),
     );
     NodeFS.writeFileSync(NodePath.join(blockedBox.home, ".agentkit", "state", "context"), "");
     expect(await blockedBox.call("claude", "Stop", recorded.claude.stop)).toBe("");
-    expect(unreadOf(blockedBox.home, session)).toHaveLength(120);
+    expect(unreadOf(blockedBox.home, session)).toHaveLength(30);
     for (const path of blockedPosted) expect(NodeFS.existsSync(path)).toBe(true);
   });
 

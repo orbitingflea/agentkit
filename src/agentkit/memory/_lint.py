@@ -75,7 +75,7 @@ def _lint_item_content(
     pool: Pool,
     label: str,
     allow_legacy_sources: bool,
-    all_forbidden: Sequence[tuple[re.Pattern[str], str]],
+    forbidden: Sequence[tuple[re.Pattern[str], str]],
     issues: list[LintIssue],
 ) -> None:
     for src in item.sources:
@@ -101,7 +101,7 @@ def _lint_item_content(
         item.body,
         *(item.sources if pool is Pool.SYNCED else ()),
     )
-    for pattern, desc in all_forbidden:
+    for pattern, desc in forbidden:
         if any(pattern.search(text) for text in checked_texts):
             issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
 
@@ -110,7 +110,6 @@ def lint_virtual_pool(
     pool: Pool,
     files: Mapping[str, bytes],
     *,
-    extra_forbidden: Sequence[tuple[str, str]] = (),
     allow_legacy_sources: bool = True,
 ) -> tuple[int, list[LintIssue]]:
     """Run deterministic H1–H5 validation over an in-memory `v3/` file snapshot."""
@@ -132,12 +131,7 @@ def lint_virtual_pool(
         except ValidationError as exc:
             issues.append(LintIssue(f"{pool.value}/{store_toml_rel}", str(exc)))
 
-    compiled_extra = [(re.compile(p), desc) for p, desc in extra_forbidden]
-    all_forbidden = (
-        (*_DEFAULT_FORBIDDEN_PATTERNS, *compiled_extra)
-        if pool is Pool.SYNCED
-        else tuple(compiled_extra)
-    )
+    forbidden = _DEFAULT_FORBIDDEN_PATTERNS if pool is Pool.SYNCED else ()
 
     item_rels = sorted(
         (rel for rel in files if rel.startswith(prefix_items)),
@@ -177,7 +171,7 @@ def lint_virtual_pool(
             pool=pool,
             label=label,
             allow_legacy_sources=allow_legacy_sources,
-            all_forbidden=all_forbidden,
+            forbidden=forbidden,
             issues=issues,
         )
 
@@ -231,7 +225,7 @@ def lint_virtual_pool(
             issues.append(
                 LintIssue(label, "H4 channel member IDs must be sorted canonically")
             )
-        for pattern, desc in all_forbidden:
+        for pattern, desc in forbidden:
             if pattern.search(ch.label):
                 issues.append(LintIssue(label, f"H5 forbidden {desc} in channel label"))
         if pool is Pool.SYNCED:
@@ -280,18 +274,11 @@ def lint_virtual_pool(
             issues.append(LintIssue(label, str(exc)))
         else:
             for rec in conflicts:
-                if pool_for_item_id(rec.id_a) is pool and rec.id_a not in own_ids:
-                    issues.append(
-                        LintIssue(
-                            label, f"conflict references missing item: {rec.id_a}"
+                for iid in (rec.id_a, rec.id_b):
+                    if pool_for_item_id(iid) is pool and iid not in own_ids:
+                        issues.append(
+                            LintIssue(label, f"conflict references missing item: {iid}")
                         )
-                    )
-                if pool_for_item_id(rec.id_b) is pool and rec.id_b not in own_ids:
-                    issues.append(
-                        LintIssue(
-                            label, f"conflict references missing item: {rec.id_b}"
-                        )
-                    )
 
     if redirects_rel in files:
         label = f"{pool.value}/{redirects_rel}"
@@ -387,7 +374,6 @@ def lint_store(
     *,
     pools: Sequence[Pool] = (),
     state_dir: Path | None = None,
-    extra_forbidden: Sequence[tuple[str, str]] = (),
     allow_legacy_sources: bool = True,
 ) -> LintReport:
     """Validate v3 H1–H5 invariants across one or both configured memory pools."""
@@ -395,6 +381,8 @@ def lint_store(
     target_pools = resolve_target_pools(layout, pools)
 
     def _run() -> LintReport:
+        issues: list[LintIssue] = []
+        total_checked = 0
         for pool in target_pools:
             root = layout.pool_root(pool)
             assert root is not None
@@ -403,17 +391,11 @@ def lint_store(
                     f"{pool.value} pool directory does not exist: {root}"
                 )
             verify_v3_store(root, pool)
-        issues: list[LintIssue] = []
-        total_checked = 0
-        for pool in target_pools:
-            root = layout.pool_root(pool)
-            assert root is not None
             snap, fs_issues = snapshot_pool_v3_files(root, pool)
             issues.extend(fs_issues)
             checked, pool_issues = lint_virtual_pool(
                 pool,
                 snap,
-                extra_forbidden=extra_forbidden,
                 allow_legacy_sources=allow_legacy_sources,
             )
             total_checked += checked

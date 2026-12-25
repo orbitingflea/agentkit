@@ -14,7 +14,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
-from agentkit.memory._bookmarks import append_review_needed
+from agentkit.memory._bookmarks import TranscriptBatch, append_review_needed
 from agentkit.memory._extract_validate import _ValidatedDraft
 from agentkit.memory._git_commit import commit_v3_snapshot
 from agentkit.memory._journal import is_pool_copy
@@ -90,15 +90,17 @@ def _commit_window_drafts(
     layout: StoreLayout,
     config: HostConfig,
     state_dir: Path,
+    batch: TranscriptBatch,
+    through_line: int,
     window: TranscriptWindow,
     session: str | None,
     created_ids: list[str],
     changed_files: list[str],
     modified_pools: set[Pool],
     warnings: list[str],
-) -> tuple[int, list[dict[str, str]], str | None]:
+) -> tuple[int, str | None]:
+    """Write the cards of one window, and record each one before the next is written."""
     review_added = 0
-    new_summaries: list[dict[str, str]] = []
     has_queued = False
     for draft in drafts:
         root = layout.pool_root(draft.pool)
@@ -143,7 +145,7 @@ def _commit_window_drafts(
             except ConflictError as exc:
                 if attempt < 2:
                     continue
-                return review_added, new_summaries, str(exc)
+                return review_added, str(exc)
             except ValidationError as exc:
                 append_window_review_needed(
                     state_dir,
@@ -155,25 +157,27 @@ def _commit_window_drafts(
                 review_added += 1
                 break
             except (AgentKitMemoryError, OSError) as exc:
-                return review_added, new_summaries, str(exc)
+                return review_added, str(exc)
         if published is None:
             continue
         new_id, pub_res = published
         created_ids.append(new_id)
-        new_summaries.append({"id": new_id, "summary": draft.summary})
-        if pub_res is None:
-            continue
-        changed_files.extend(f"{draft.pool.value}/{p}" for p in pub_res.changed_paths)
-        modified_pools.add(draft.pool)
-        warnings.extend(pub_res.warnings)
+        if pub_res is not None:
+            changed_files.extend(
+                f"{draft.pool.value}/{p}" for p in pub_res.changed_paths
+            )
+            modified_pools.add(draft.pool)
+            warnings.extend(pub_res.warnings)
+        # If this run stops here, the next one reads the window again and knows the card.
+        batch.publish(through_line, [{"id": new_id, "summary": draft.summary}])
     if has_queued:
         synced = sync_shared_pool(config.paths, state_dir)
         warnings.extend(synced.warnings)
         refused = synced.refused_ids.intersection(created_ids)
         review_added += len(refused)
         created_ids[:] = [i for i in created_ids if i not in refused]
-        new_summaries = [s for s in new_summaries if s["id"] not in refused]
-    return review_added, new_summaries, None
+        batch.summaries = [s for s in batch.summaries if s["id"] not in refused]
+    return review_added, None
 
 
 def commit_validated_pool_snapshot(
@@ -182,7 +186,7 @@ def commit_validated_pool_snapshot(
     *,
     state_dir: Path,
     message: str = "",
-    warnings: list[str] | None = None,
+    warnings: list[str],
 ) -> None:
     """Commit a pool's `v3/` snapshot only after `verify_v3_store` and H1–H5 lint pass."""
     root = layout.pool_root(pool)
@@ -194,21 +198,18 @@ def commit_validated_pool_snapshot(
             layout.synced, layout.local, pools=(pool,), state_dir=state_dir
         )
     except (AgentKitMemoryError, OSError) as exc:
-        if warnings is not None:
-            warnings.append(
-                f"skipped git snapshot commit for {pool.value}: store validation failed ({exc})"
-            )
+        warnings.append(
+            f"skipped git snapshot commit for {pool.value}: store validation failed ({exc})"
+        )
         return
     if not report.ok:
-        if warnings is not None:
-            first = report.issues[0]
-            warnings.append(
-                f"skipped git snapshot commit for {pool.value}: lint failed "
-                f"({len(report.issues)} issue(s), e.g. {first.file}: {first.message})"
-            )
+        first = report.issues[0]
+        warnings.append(
+            f"skipped git snapshot commit for {pool.value}: lint failed "
+            f"({len(report.issues)} issue(s), e.g. {first.file}: {first.message})"
+        )
         return
     git_res = commit_v3_snapshot(
         root, pool, state_dir=state_dir, message=message, auto_push=False
     )
-    if warnings is not None:
-        warnings.extend(git_res.warnings)
+    warnings.extend(git_res.warnings)

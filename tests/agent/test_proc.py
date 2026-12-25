@@ -73,7 +73,10 @@ def test_run_process_uses_given_cwd(tmp_path: Path) -> None:
     )
 
 
-def test_timeout_kills_whole_group_including_descendants(tmp_path: Path) -> None:
+def test_timeout_kills_whole_group_including_descendants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.1)
     pid_file = tmp_path / "child.pid"
     code = (
         "import subprocess, sys, time;"
@@ -82,9 +85,9 @@ def test_timeout_kills_whole_group_including_descendants(tmp_path: Path) -> None
         "time.sleep(60)"
     )
     started = time.monotonic()
-    out = run_process([PY, "-c", code], stdin=b"", env=ENV, timeout_seconds=1.0)
+    out = run_process([PY, "-c", code], stdin=b"", env=ENV, timeout_seconds=0.5)
     assert out.timed_out and out.returncode != 0
-    assert time.monotonic() - started < 1.0 + _proc.KILL_GRACE_SECONDS + 5
+    assert time.monotonic() - started < 0.5 + _proc.KILL_GRACE_SECONDS + 5
     child = int(pid_file.read_text())
     for _ in range(100):
         if not _alive(child):
@@ -93,7 +96,10 @@ def test_timeout_kills_whole_group_including_descendants(tmp_path: Path) -> None
     assert not _alive(child)
 
 
-def test_lingering_descendant_is_killed_after_leader_exits(tmp_path: Path) -> None:
+def test_lingering_descendant_is_killed_after_leader_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.1)
     pid_file = tmp_path / "child.pid"
     code = (
         "import subprocess, sys;"

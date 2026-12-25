@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 from agentkit._markdown import render
-from agentkit.review._git import BlobTooLargeError, read_blob
+from agentkit.review._git import BlobTooLargeError, read_blobs
 
 REVIEW_MD_CAP_BYTES = 20_480
 REVIEW_MD_NAME = "REVIEW.md"
@@ -50,12 +50,13 @@ _SKIPPED_DIRS: frozenset[str] = frozenset(
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def _expand_includes(repo: Path, commit: str, text: str) -> str:
-    """Expand one level of standalone `@<path>` include lines outside fenced code blocks."""
-    out: list[str] = []
+def _parse_include_lines(text: str) -> tuple[list[str], dict[int, str]]:
+    """Return split lines and a map of line index to `@<path>` target outside fences."""
+    lines = text.splitlines()
+    includes: dict[int, str] = {}
     fence_char: str | None = None
     fence_len = 0
-    for line in text.splitlines():
+    for idx, line in enumerate(lines):
         m = _FENCE_RE.match(line)
         if m:
             tok = m.group(1)
@@ -63,21 +64,30 @@ def _expand_includes(repo: Path, commit: str, text: str) -> str:
                 fence_char, fence_len = tok[0], len(tok)
             elif tok[0] == fence_char and len(tok) >= fence_len and line.strip() == tok:
                 fence_char = None
-            out.append(line)
             continue
         if fence_char is None and line.lstrip(" ").startswith("@"):
             leading = len(line) - len(line.lstrip(" "))
             if leading <= 3:
-                inc = line.strip()[1:].strip()
-                try:
-                    blob = read_blob(repo, commit, inc, REVIEW_MD_CAP_BYTES)
-                except BlobTooLargeError:
-                    blob = None
-                if blob is not None:
-                    out.append(
-                        blob.decode("utf-8", "replace").lstrip("\ufeff").rstrip()
-                    )
-                    continue
+                includes[idx] = line.strip()[1:].strip()
+    return lines, includes
+
+
+def _expand_parsed_includes(
+    lines: list[str],
+    includes: dict[int, str],
+    include_blobs: dict[str, bytes | BlobTooLargeError],
+) -> str:
+    """Expand one level of pre-fetched `@<path>` include targets."""
+    if not includes:
+        return "\n".join(lines)
+    out: list[str] = []
+    for idx, line in enumerate(lines):
+        inc = includes.get(idx)
+        if inc is not None:
+            blob = include_blobs.get(inc)
+            if isinstance(blob, bytes):
+                out.append(blob.decode("utf-8", "replace").lstrip("\ufeff").rstrip())
+                continue
         out.append(line)
     return "\n".join(out)
 
@@ -99,26 +109,49 @@ def collect_review_md(
         seen_folders,
         key=lambda d: (len(d.parts) if d != PurePosixPath(".") else 0, d.as_posix()),
     )
+    rel_by_folder = [
+        (
+            folder,
+            (
+                REVIEW_MD_NAME
+                if folder == PurePosixPath(".")
+                else f"{folder.as_posix()}/{REVIEW_MD_NAME}"
+            ),
+        )
+        for folder in folders
+    ]
+    blobs = read_blobs(
+        repo, base_commit, [rel for _, rel in rel_by_folder], REVIEW_MD_CAP_BYTES
+    )
+    parsed: dict[str, tuple[list[str], dict[int, str]]] = {}
+    include_targets: list[str] = []
+    for _, rel in rel_by_folder:
+        item = blobs.get(rel)
+        if isinstance(item, bytes):
+            lines, includes = _parse_include_lines(
+                item.decode("utf-8", "replace").lstrip("\ufeff")
+            )
+            parsed[rel] = (lines, includes)
+            include_targets.extend(includes.values())
+    include_blobs = (
+        read_blobs(repo, base_commit, include_targets, REVIEW_MD_CAP_BYTES)
+        if include_targets
+        else {}
+    )
+
     heading = render("review/repository#heading")
     parts: list[str] = [heading]
     budget = len(heading.encode("utf-8"))
     omitted = False
-    for folder in folders:
-        rel = (
-            REVIEW_MD_NAME
-            if folder == PurePosixPath(".")
-            else f"{folder.as_posix()}/{REVIEW_MD_NAME}"
-        )
-        try:
-            raw_blob = read_blob(repo, base_commit, rel, REVIEW_MD_CAP_BYTES)
-        except BlobTooLargeError:
+    for folder, rel in rel_by_folder:
+        item = blobs.get(rel)
+        if isinstance(item, BlobTooLargeError):
             omitted = True
             continue
-        if raw_blob is None:
+        if item is None:
             continue
-        body = _expand_includes(
-            repo, base_commit, raw_blob.decode("utf-8", "replace").lstrip("\ufeff")
-        ).strip()
+        lines, includes = parsed[rel]
+        body = _expand_parsed_includes(lines, includes, include_blobs).strip()
         if not body:
             continue
         lead = (

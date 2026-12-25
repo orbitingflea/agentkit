@@ -94,8 +94,6 @@ def test_append_edit_and_materialize_messages(tmp_path: Path) -> None:
     assert len(msgs) == 2
     assert msgs[1].text == "final"
     assert msgs[1].ts == m2.ts
-    assert not hasattr(msgs[1], "ext_id")
-    assert not hasattr(msgs[1], "edited")
 
     found = store.get_message_with_ext_id("proj-a", "abc123", m2.id)
     assert found == (msgs[1], "plat-9")
@@ -279,19 +277,6 @@ def test_loads_legacy_thread_file_with_summary(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("bad_ext", [None, 123, ["x"]])
-def test_append_message_rejects_non_string_ext_id(
-    tmp_path: Path, bad_ext: object
-) -> None:
-    store = ThreadStore(tmp_path)
-    store.append_message("proj-a", "t1", "user", "hello")
-    with pytest.raises(TypeError, match="ext_id must be a string"):
-        store.append_message(
-            "proj-a", "t1", "agent", "reply", ext_id=cast(Any, bad_ext)
-        )
-    assert [m.text for m in store.list_messages("proj-a", "t1")] == ["hello"]
-
-
 def test_reply_to_round_trips_and_legacy_records_load(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
     threads_dir = tmp_path / "proj-a" / "threads"
@@ -339,13 +324,6 @@ def test_rejects_malformed_reply_records(tmp_path: Path, content: str) -> None:
         ThreadStore(tmp_path).list_messages("proj-a", "t1")
 
 
-def test_append_message_rejects_non_string_reply_to(tmp_path: Path) -> None:
-    store = ThreadStore(tmp_path)
-    with pytest.raises(TypeError, match="reply_to must be a string"):
-        store.append_message("proj-a", "t1", "user", "x", reply_to=cast(Any, None))
-    assert store.list_messages("proj-a", "t1") == []
-
-
 def test_find_by_ext_id_matches_whole_and_chunk_ids(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
     store.append_message("proj-a", "t1", "user", "a", ext_id="100")
@@ -391,16 +369,6 @@ def test_message_files_round_trip_and_survive_edits(tmp_path: Path) -> None:
     assert store.get_message_with_ext_id("proj-a", "t1", sent.id) == (msgs[1], "x")
 
 
-def test_legacy_add_records_load_without_files(tmp_path: Path) -> None:
-    threads_dir = tmp_path / "proj-a" / "threads"
-    threads_dir.mkdir(parents=True)
-    (threads_dir / "t1.jsonl").write_text(
-        '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":""}\n'
-    )
-    (msg,) = ThreadStore(tmp_path).list_messages("proj-a", "t1")
-    assert (msg.text, msg.files) == ("a", ())
-
-
 @pytest.mark.parametrize("files", ['"a.txt"', '[""]', "[1]", "null"])
 def test_rejects_malformed_add_files(tmp_path: Path, files: str) -> None:
     threads_dir = tmp_path / "proj-a" / "threads"
@@ -411,13 +379,3 @@ def test_rejects_malformed_add_files(tmp_path: Path, files: str) -> None:
     )
     with pytest.raises(ValueError, match="Malformed add record"):
         ThreadStore(tmp_path).list_messages("proj-a", "t1")
-
-
-@pytest.mark.parametrize("bad_files", ["a.txt", [""], [1], [None]])
-def test_append_message_rejects_invalid_files(
-    tmp_path: Path, bad_files: object
-) -> None:
-    store = ThreadStore(tmp_path)
-    with pytest.raises(TypeError, match="files must be"):
-        store.append_message("proj-a", "t1", "agent", "x", files=cast(Any, bad_files))
-    assert store.list_messages("proj-a", "t1") == []

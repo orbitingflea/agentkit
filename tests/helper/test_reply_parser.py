@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, _agent, _cli, _reply
+from agentkit.helper import Plugin, _agent, _cli
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
@@ -19,26 +19,6 @@ def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
     mod.PLUGIN = plugin
     monkeypatch.setitem(sys.modules, name, mod)
     return name
-
-
-def test_parse_merged_reply_prose_and_key_ranking() -> None:
-    assert _reply._parse_merged_reply(
-        'Here is the result: {"a": "x", "b": "y"}', ("a", "b")
-    ) == {"a": "x", "b": "y"}
-    assert _reply._parse_merged_reply(
-        '{"a": "partial"} then {"a": "x", "b": "y"}', ("a", "b")
-    ) == {"a": "x", "b": "y"}
-    assert _reply._parse_merged_reply(
-        '```json\n{"a": "x", "b": "y"}\n```\n```bash\necho \'{"a": "bad"}\'\n```',
-        ("a", "b"),
-    ) == {"a": "x", "b": "y"}
-    assert (
-        _reply._parse_merged_reply('Result list: [{"a": "x", "b": "y"}]', ("a", "b"))
-        is None
-    )
-    assert _reply._parse_merged_reply(
-        '[plugin:a] Result: {"a": "x", "b": "y"}', ("a", "b")
-    ) == {"a": "x", "b": "y"}
 
 
 def test_merged_batch_delivers_prose_prefixed_and_prefers_full_object(

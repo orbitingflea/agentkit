@@ -11,7 +11,6 @@ import os
 import stat
 import threading
 import time
-import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,11 +33,6 @@ def test_max_concurrency_validation(caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
             assert _config.max_concurrency({"max_concurrency": bad}) == 4
         assert any("invalid max_concurrency" in r.getMessage() for r in caplog.records)
-
-
-def test_config_example_toml_documents_max_concurrency() -> None:
-    conf = tomllib.loads((REPO_ROOT / "examples/helper.toml").read_text("utf-8"))
-    assert conf["max_concurrency"] == 4
 
 
 def test_acquire_unlimited_skips_dir_creation(tmp_path: Path) -> None:

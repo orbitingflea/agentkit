@@ -42,19 +42,25 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
+def _copy_file(
+    src: Path, size: int, dst: Path, scrubber: SecretScrubber, remaining: list[int]
+) -> bool:
+    if size > remaining[0]:
+        return False
+    data = src.read_bytes()
+    if len(data) > remaining[0] or scrubber.scrub_bytes(data) != data:
+        return False
+    _write_private_bytes(dst, data)
+    remaining[0] -= len(data)
+    return True
+
+
 def _copy_for_snapshot(
     src: Path, dst: Path, scrubber: SecretScrubber, remaining: list[int]
 ) -> bool:
     st = os.lstat(src)
     if stat.S_ISREG(st.st_mode):
-        if st.st_size > remaining[0]:
-            return False
-        data = src.read_bytes()
-        if len(data) > remaining[0] or scrubber.scrub_bytes(data) != data:
-            return False
-        _write_private_bytes(dst, data)
-        remaining[0] -= len(data)
-        return True
+        return _copy_file(src, st.st_size, dst, scrubber, remaining)
     if not stat.S_ISDIR(st.st_mode):
         return False
     dst.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -65,13 +71,8 @@ def _copy_for_snapshot(
         elif entry.kind == "symlink":
             os.symlink(entry.link_target, target_p)
         elif entry.kind == "file":
-            if entry.size > remaining[0]:
+            if not _copy_file(entry.path, entry.size, target_p, scrubber, remaining):
                 return False
-            data = entry.path.read_bytes()
-            if len(data) > remaining[0] or scrubber.scrub_bytes(data) != data:
-                return False
-            _write_private_bytes(target_p, data)
-            remaining[0] -= len(data)
         else:
             return False
     return True
@@ -116,7 +117,6 @@ def save_recheck_snapshot(
     verdict_id: str,
     resolved: ResolvedInputs,
     ws: FrozenWorkspace,
-    repo_slug: str | None,
     scrubber: SecretScrubber,
 ) -> None:
     """Atomically store an ephemeral owner-only recheck snapshot unless capped or containing host secrets."""
@@ -158,7 +158,6 @@ def save_recheck_snapshot(
                 "repo": str(resolved.source.repo.given),
                 "base": ws.base_commit,
                 "head": ws.head_commit,
-                "repo_slug": repo_slug,
                 "attachments": att_records,
             }
         else:
@@ -169,7 +168,6 @@ def save_recheck_snapshot(
                 return
             manifest = {
                 "loader": "files",
-                "repo_slug": repo_slug,
                 "attachments": att_records,
             }
         _write_private_bytes(
@@ -198,9 +196,6 @@ def load_recheck_snapshot(
     if not _is_owned_snapshot_dir(snap_dir):
         return None
     try:
-        if os.lstat(snap_dir).st_mtime < time.time() - _SNAPSHOT_TTL_SECONDS:
-            shutil.rmtree(snap_dir, ignore_errors=True)
-            return None
         manifest_path = snap_dir / "manifest.json"
         if not stat.S_ISREG(os.lstat(manifest_path).st_mode):
             return None

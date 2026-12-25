@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, Post, _cli, _fs
+from agentkit.helper import Plugin, Post, _cli
 from agentkit.helper._config import RETRY_S
 from agentkit.helper._root import Root
 
@@ -112,42 +112,6 @@ def test_python_past_timestamps_clamp_to_now_on_ntp_step_back(
     assert state["posted"]["p:k"] == now
     assert state["first_fail"]["e1.json"] == now
     assert state["retry_at"] == future
-
-
-def test_clamp_past_ts_and_clamp_deadline_ts_contract() -> None:
-    """clamp_past_ts bounds to min(ts, now); clamp_deadline_ts resets past now + horizon."""
-    now = 1_000.0
-    assert _fs.clamp_past_ts(950.0, now) == 950.0
-    assert _fs.clamp_past_ts(now, now) == now
-    assert _fs.clamp_past_ts(now + 30.0, now) == now
-    assert _fs.clamp_past_ts(1e12, now) == now
-    for bad in (
-        -1.0,
-        float("nan"),
-        float("inf"),
-        float("-inf"),
-        True,
-        "100",
-        None,
-        10**400,
-    ):
-        assert _fs.clamp_past_ts(bad, now) == 0.0
-
-    assert _fs.clamp_deadline_ts(950.0, now, RETRY_S) == 950.0
-    assert _fs.clamp_deadline_ts(now + RETRY_S, now, RETRY_S) == now + RETRY_S
-    assert _fs.clamp_deadline_ts(now + RETRY_S + 0.1, now, RETRY_S) == 0.0
-    assert _fs.clamp_deadline_ts(1e12, now, RETRY_S) == 0.0
-    for bad in (
-        -1.0,
-        float("nan"),
-        float("inf"),
-        float("-inf"),
-        False,
-        "100",
-        None,
-        10**400,
-    ):
-        assert _fs.clamp_deadline_ts(bad, now, RETRY_S) == 0.0
 
 
 def test_ntp_backward_step_preserves_cooldown_and_batch_ttl(

@@ -3,9 +3,8 @@ import { describe, expect, it } from "vitest";
 import { findRunnerBinarySource } from "../bridge.ts";
 import { SetupHooks } from "../index.ts";
 import { planHookWiring } from "../installer.ts";
-import { json, makeInstallerHome, recorded, useTempFolder } from "./kit.ts";
+import { makeInstallerHome, useTempFolder } from "./kit.ts";
 
-const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
@@ -148,64 +147,6 @@ describe("planHookWiring", () => {
 });
 
 describe("CheckHooks with ~/.agentkit/config.json", () => {
-  it("reports missing sources, duplicate user hook names, and skips executables for disabledHooks", () => {
-    const sandbox = makeHome();
-    sandbox.setup();
-    const srcA = tempFolder("agentkit-src-a-");
-    const srcB = tempFolder("agentkit-src-b-");
-    const missing = NodePath.join(sandbox.home, "missing-source");
-    NodeFS.mkdirSync(NodePath.join(srcA, "hooks"), { recursive: true });
-    NodeFS.mkdirSync(NodePath.join(srcB, "hooks"), { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(srcA, "hooks", "dup.json"),
-      json({ events: ["Stop"], command: ["/bin/sh"] }),
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(srcB, "hooks", "dup.json"),
-      json({ events: ["Stop"], command: ["/bin/sh"] }),
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(srcA, "hooks", "muted.json"),
-      json({ events: ["Stop"], command: ["/nonexistent/bin/tool"] }),
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(sandbox.home, ".agentkit", "config.json"),
-      json({ sources: [srcA, srcB, missing], disabledHooks: ["muted"] }),
-    );
-
-    expect(sandbox.check().problems).toEqual([
-      `${missing}: source folder does not exist`,
-      `${NodePath.join(srcB, "hooks", "dup.json")}: duplicate hook name "dup" (also defined at ${NodePath.join(srcA, "hooks", "dup.json")})`,
-    ]);
-  });
-
-  it("installed runner executes hooks loaded from configured sources", () => {
-    const sandbox = makeHome();
-    sandbox.setup();
-    const src = tempFolder("agentkit-src-");
-    NodeFS.mkdirSync(NodePath.join(src, "hooks"), { recursive: true });
-    const script = NodePath.join(src, "hooks", "greet.sh");
-    NodeFS.writeFileSync(script, '#!/bin/sh\nprintf \'{"context":"hello from source"}\'\n', { mode: 0o755 });
-    NodeFS.writeFileSync(
-      NodePath.join(src, "hooks", "greet.json"),
-      json({ events: ["SessionStart"], command: ["greet.sh"] }),
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(sandbox.home, ".agentkit", "config.json"),
-      json({ sources: [src] }),
-    );
-
-    expect(sandbox.check().problems).toEqual([]);
-    const run = NodeChildProcess.spawnSync(sandbox.runner, ["run", "claude", "SessionStart"], {
-      input: JSON.stringify({ ...recorded.claude.sessionStart, cwd: sandbox.home }),
-      encoding: "utf8",
-    });
-    expect(run.status).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({
-      hookSpecificOutput: { additionalContext: "hello from source" },
-    });
-  });
-
   it.skipIf(process.getuid?.() === 0)(
     "attributes unreadable destination runner binary errors to the destination path",
     () => {

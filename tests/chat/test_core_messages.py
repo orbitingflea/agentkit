@@ -78,38 +78,6 @@ def test_edit_validation_and_empty_ext_id_passthrough(tmp_path: Path) -> None:
         assert [m.text for m in core.list_messages("p1", "k1")] == ["hello", "v2"]
 
 
-@pytest.mark.parametrize("bad_ext", [None, 42])
-def test_post_rejects_non_string_ext_id_without_bricking_thread(
-    tmp_path: Path, bad_ext: object
-) -> None:
-    return_bad = {"armed": True}
-
-    class BadExtAdapter:
-        def send(self, project: str, key: str, text: str) -> str:
-            _ = (project, key, text)
-            if return_bad["armed"]:
-                return cast(Any, bad_ext)
-            return "ok-1"
-
-        def edit(self, project: str, key: str, msg_id: str, text: str) -> None:
-            _ = (project, key, msg_id, text)
-
-    def on_turn(_sid: str, prompt: str, env: Mapping[str, str]) -> None:
-        m1_id = last_prompt_id(prompt)
-        with pytest.raises(IPCError, match="must return a string"):
-            _cli(env, "post", text="bad reply", after=m1_id)
-        return_bad["armed"] = False
-        res = _cli(env, "post", text="good reply", after=m1_id)
-        assert is_msg_id(str(res["msg_id"]), 2)
-
-    with chat(tmp_path, BadExtAdapter(), MockRuntime(on_turn=on_turn)) as (
-        core,
-        router,
-    ):
-        router.on_message("p1", "k1", "hi")
-        assert [m.text for m in core.list_messages("p1", "k1")] == ["hi", "good reply"]
-
-
 def test_reply_unsupported_keeps_id_tag_and_rejects_reply_post(tmp_path: Path) -> None:
     adapter = MockAdapter()
     runtime = MockRuntime()

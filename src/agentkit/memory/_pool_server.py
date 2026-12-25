@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,7 +12,7 @@ from agentkit._store_access import StoreHttpError, TokenHTTPServer, TokenRequest
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._ids import validate_item_id
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
-from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
+from agentkit.memory._lint import lint_virtual_pool
 from agentkit.memory._locks import (
     atomic_write_bytes,
     ensure_real_state_dir,
@@ -26,7 +25,6 @@ from agentkit.memory._store import format_item, pool_items_dir, verify_v3_store
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _RECEIVED_DIRNAME = "received"
-_HEX_CHARS = frozenset("0123456789abcdef")
 _CARD_FIELDS: dict[str, type] = {
     "item_id": str,
     "keywords": str,
@@ -48,40 +46,27 @@ def _check_card(card: Mapping[str, Any]) -> None:
         raise ValidationError("malformed card")
 
 
-def _card_digest(card: Mapping[str, Any]) -> str:
-    return sha256(json.dumps(dict(card), sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def _read_receipt(receipt: Path) -> tuple[str, Any]:
+def _read_receipt(receipt: Path) -> dict[str, Any] | None:
+    """Return the card that a receipt holds, or None without a receipt."""
     if not receipt.exists() and not receipt.is_symlink():
-        return "absent", None
-    raw = read_regular_bytes(receipt)
-    if raw is None:
-        return "corrupt", None
+        return None
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return "corrupt", None
-    stripped = text.strip()
-    if len(stripped) == 64 and all(ch in _HEX_CHARS for ch in stripped):
-        return "legacy_hash", stripped
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return "corrupt", None
-    if not isinstance(parsed, Mapping):
-        return "corrupt", None
-    try:
-        _check_card(parsed)
-    except ValidationError:
-        return "corrupt", None
-    return "json", parsed
+        card = json.loads(read_regular_bytes(receipt) or b"")
+        if not isinstance(card, dict):
+            raise ValidationError("malformed card")
+        _check_card(card)
+    except (ValueError, ValidationError) as exc:
+        raise AgentKitMemoryError(f"corrupt receipt for {receipt.name}") from exc
+    return card
 
 
 def received_sources(state_dir: Path, item_id: str) -> frozenset[str]:
     """Return the sources that came with a card from another machine."""
-    kind, data = _read_receipt(state_dir / _RECEIVED_DIRNAME / item_id)
-    return frozenset(data["sources"]) if kind == "json" else frozenset()
+    try:
+        card = _read_receipt(state_dir / _RECEIVED_DIRNAME / item_id)
+    except AgentKitMemoryError:
+        return frozenset()
+    return frozenset(card["sources"]) if card is not None else frozenset()
 
 
 class PoolServer(TokenHTTPServer):
@@ -106,17 +91,13 @@ class PoolServer(TokenHTTPServer):
         with read_locked_pools(self.state_dir, synced=True):
             check_pool_owned(self.root)
             verify_v3_store(self.root, Pool.SYNCED)
-            files, issues = snapshot_pool_v3_files(self.root, Pool.SYNCED)
-        if issues:
-            raise AgentKitMemoryError(f"{issues[0].file}: {issues[0].message}")
-        _, lint_issues = lint_virtual_pool(
-            Pool.SYNCED, files, allow_legacy_sources=True
-        )
+            pool = PoolSnapshot.read_locked(self.root)
+        _, lint_issues = lint_virtual_pool(Pool.SYNCED, pool.files)
         if lint_issues:
             raise AgentKitMemoryError(
                 f"{lint_issues[0].file}: {lint_issues[0].message}"
             )
-        return PoolSnapshot(files)
+        return pool
 
     def add_card(self, card: Mapping[str, Any]) -> None:
         """Add a card once, however often its sender repeats it."""
@@ -136,22 +117,13 @@ class PoolServer(TokenHTTPServer):
         receipt_bytes = json.dumps(dict(card), sort_keys=True).encode("utf-8")
 
         with file_lock(real_state / "locks" / "pool-server-ingest.lock"):
-            kind, data = _read_receipt(receipt)
-            if kind == "json":
-                if data != card:
+            received = _read_receipt(receipt)
+            if received is not None:
+                if received != card:
                     raise ValidationError(
                         f"{item_id} is another card; each machine needs its own host tag"
                     )
                 return
-            if kind == "legacy_hash":
-                if data != _card_digest(card):
-                    raise ValidationError(
-                        f"{item_id} is another card; each machine needs its own host tag"
-                    )
-                atomic_write_bytes(receipt, receipt_bytes)
-                return
-            if kind == "corrupt":
-                raise AgentKitMemoryError(f"corrupt receipt for {item_id}")
 
             item_path = pool_items_dir(self.root, Pool.SYNCED) / f"{item_id}.md"
             with read_locked_pools(real_state, synced=True):

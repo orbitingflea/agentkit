@@ -24,10 +24,6 @@ from agentkit.review._config import (
     load_host_config,
     load_project_config,
 )
-from agentkit.review._config.privacy import (
-    _BUILTIN_PRIVACY_QUESTION,
-    _BUILTIN_PRIVACY_TEXT,
-)
 from agentkit.review._git import infer_github_repo_slug, parse_repo_slug
 from agentkit.review._store import (
     SCHEMA_VERSION,
@@ -57,17 +53,6 @@ def _write_host(
         },
         panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
         extra_toml=extra_toml,
-    )
-
-
-def test_builtin_privacy_prose_unchanged() -> None:
-    assert _BUILTIN_PRIVACY_QUESTION == (
-        "Does this input expose secrets, credentials, personal paths, "
-        "or private information?"
-    )
-    assert _BUILTIN_PRIVACY_TEXT == (
-        "Flag any exposed secret, credential, private personal information, "
-        "local machine path, internal hostname or URL, or confidential internal detail."
     )
 
 
