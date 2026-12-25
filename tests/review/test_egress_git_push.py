@@ -116,15 +116,17 @@ def test_parse_git_push_args_and_remote_classification() -> None:
     with pytest.raises(InputError, match="push"):
         parse_git_push_args(["status"])
 
-    assert classify_git_remote(
-        "https://github.com/Acme/App.git", gated_hosts=("github.com",)
-    ) == (True, "acme/app")
-    assert classify_git_remote(
-        "git@github.com:Acme/App.git", gated_hosts=("github.com",)
-    ) == (True, "acme/app")
-    assert classify_git_remote(
-        "ssh://git@github.com:22/Acme/App.git", gated_hosts=("github.com",)
-    ) == (True, "acme/app")
+    for url in (
+        "https://github.com/Acme/App.git",
+        "https://www.github.com/Acme/App.git",
+        "git@github.com:Acme/App.git",
+        "ssh://git@github.com:22/Acme/App.git",
+        "ssh://git@ssh.github.com:443/Acme/App.git",
+    ):
+        assert classify_git_remote(url, gated_hosts=("github.com",)) == (
+            True,
+            "acme/app",
+        )
     assert classify_git_remote(
         "/tmp/bare.git", gated_hosts=("github.com",), gate_all_remotes=False
     ) == (False, None)
@@ -362,7 +364,7 @@ def test_portable_git_wrapper_fast_path_and_end_to_end_push_gate(
 
     git_wrapper = bin_dir / "git"
     git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml, agentkit_bin=str(agentkit_shim)),
+        render_git_wrapper(host_config=host_toml),
         encoding="utf-8",
     )
     os.chmod(git_wrapper, 0o755)
@@ -408,15 +410,9 @@ def test_portable_git_wrapper_fast_path_and_end_to_end_push_gate(
     assert _git(bare, "rev-parse", "refs/heads/main") == pushed_sha
 
     # 4. Wrapper fails closed when agentkit binary is absent.
-    broken_wrapper = bin_dir / "git-broken"
-    broken_wrapper.write_text(
-        render_git_wrapper(agentkit_bin="nonexistent-agentkit-xyz"),
-        encoding="utf-8",
-    )
-    os.chmod(broken_wrapper, 0o755)
     fail_closed = subprocess.run(
-        [str(broken_wrapper), "-C", str(work), "push", "origin", "main"],
-        env=env,
+        [str(git_wrapper), "-C", str(work), "push", "origin", "main"],
+        env={**env, "PATH": f"{real_git_dir}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
