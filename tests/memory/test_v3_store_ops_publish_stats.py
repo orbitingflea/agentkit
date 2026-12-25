@@ -43,8 +43,6 @@ from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 SRC = "repo:notes.md#L1#sha:111111111111"
 
-_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
-
 
 def _make_cfg(
     tmp_path: Path,
@@ -322,22 +320,12 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         calls += 1
         assert "(page 1, more pages follow)" in req.prompt
         with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "delete_channel",
-                            "slug": "alpha",
-                            "merge_into": "global",
-                        }
-                    ]
-                },
-            )
+            op = {"op": "delete_channel", "slug": "alpha", "merge_into": "global"}
+            res = mcp.call("apply_operations", {"operations": [op]})
             assert not res.is_error, res.text
         return OrganizerResult(reply="Deleted alpha channel.")
 
-    monkeypatch.setattr(_SLICE_LIMIT, 4500)
+    monkeypatch.setattr("agentkit.memory._compactor_slice.MAX_INPUT_TOKENS", 4500)
     out = run_compactor(
         synced,
         None,
