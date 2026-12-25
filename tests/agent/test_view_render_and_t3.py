@@ -134,6 +134,16 @@ def test_render_budget_and_preserve_last_user() -> None:
     assert agentkit.agent.render_session_view(events, max_chars=0) == ""
 
 
+def test_render_keeps_the_indentation_of_a_message() -> None:
+    kinds = ("user", "agent_message", "assistant", "thinking", "notice", "control")
+    for kind in kinds:
+        event = agentkit.agent.SessionEvent(kind=kind, text="\n    if x:\n  go\n\n")
+        out = agentkit.agent.render_session_view([event])
+        assert out.partition(": ")[2] == "    if x:\n  go"
+        blank = agentkit.agent.SessionEvent(kind=kind, text=" \n")
+        assert agentkit.agent.render_session_view([blank]) == ""
+
+
 def test_read_session_view_t3_forwarding_and_base_dir_precedence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

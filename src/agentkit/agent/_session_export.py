@@ -45,7 +45,7 @@ def _select_t3_items(
 
 
 def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
-    """Return the text that a session locator names in a stored copy, if present."""
+    """Return the finished text that a session locator names in a stored copy, if present."""
     if ref.kind != "t3":
         assert ref.file_hash8 and ref.line_start and ref.line_end
         _, excerpt = _slice_matching_bytes(
@@ -57,7 +57,7 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
         items = _select_t3_items(ref, thread["items"])
     except (AttributeError, ValueError, KeyError, TypeError) as exc:
         raise SessionViewError(f"invalid stored T3 thread: {exc}") from exc
-    if not items:
+    if not items or any(item.get("finalized") is not True for item in items):
         return None
     part = json.dumps({**thread, "items": items}).encode("utf-8")
     events = decode_t3_session_view(part, view="trace").events
