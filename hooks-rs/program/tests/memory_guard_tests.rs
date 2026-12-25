@@ -176,7 +176,7 @@ fn pretool_write_guard_enforces_protected_roots() {
                 "tool_class": "shell",
                 "session_id": "s1",
                 "cwd": other_dir_str,
-                "command": format!("echo '{s_str}' \"rm {l_str}\" # {s_str}")
+                "command": format!("echo '{s_str}' \"rm {l_str}\" # > {s_str}")
             }),
         ),
         (
@@ -362,6 +362,14 @@ fn pretool_write_guard_covers_each_way_to_change_a_pool() {
     ));
     assert!(!shell(&other, "echo hi > new.md".into()));
     assert!(!shell(&items, format!("cat {item}")));
+    assert!(!shell(&other, format!("ls # don't\nrm x # keep {item}")));
+    assert!(!shell(&other, format!("cp {item} \"$DEST\"")));
+    for leave in ["cd - && ls", "cd \"$REPO\" && ls", "cd $REPO && ls", "cd"] {
+        let command = format!("cd {}; {leave}; rm x", items.display());
+        assert!(!shell(&other, command));
+    }
+    assert!(!shell(&items, "sed -i s/a/b/ /etc/x".into()));
+    assert!(!shell(&other, format!(r#"echo "say \"hi; rm {item}\"""#)));
 
     fs::remove_dir_all(&tmp).unwrap();
 }

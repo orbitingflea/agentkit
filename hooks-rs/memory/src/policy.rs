@@ -60,9 +60,10 @@ fn names_protected(path: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
         })
 }
 
-/// The commands of a shell text without heredoc bodies and quoted text. A quoted path stays, without its quotes.
+/// The commands of a shell text without heredoc bodies and comments. A quoted path stays, without its quotes;
+/// other quoted text becomes `$`, which `names_protected` reads as an unknown path.
 fn plain_commands(text: &str) -> String {
-    let mut plain = String::new();
+    let mut lines = String::new();
     let mut heredoc_end: Option<&str> = None;
     for line in text.lines() {
         if let Some(end) = heredoc_end {
@@ -70,20 +71,35 @@ fn plain_commands(text: &str) -> String {
             continue;
         }
         heredoc_end = line
-            .split_once("<<")
+            .rsplit_once("<<")
             .and_then(|(_, rest)| rest.trim_start_matches('-').split_whitespace().next())
             .map(|word| word.trim_matches(['\'', '"']));
-        plain.push_str(line);
-        plain.push('\n');
+        lines.push_str(line);
+        lines.push('\n');
     }
-    for quote in ['"', '\''] {
-        let pieces = plain.split(quote).enumerate();
-        plain = pieces
-            .filter(|(i, piece)| {
-                i % 2 == 0 || piece.starts_with(['/', '~']) && !piece.contains(char::is_whitespace)
-            })
-            .map(|(_, piece)| piece)
-            .collect();
+    let mut plain = String::new();
+    let mut chars = lines.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => plain.push(chars.next().filter(|c| *c != '\n').map_or(' ', |_| '$')),
+            '#' if plain.is_empty() || plain.ends_with(char::is_whitespace) => {
+                chars.find(|c| *c == '\n');
+                plain.push('\n');
+            }
+            '"' | '\'' => {
+                let mut quoted = String::new();
+                while let Some(inner) = chars.next().filter(|inner| *inner != c) {
+                    quoted.push(inner);
+                    if c == '"' && inner == '\\' {
+                        quoted.extend(chars.next());
+                    }
+                }
+                let is_path =
+                    quoted.starts_with(['/', '~']) && !quoted.contains(char::is_whitespace);
+                plain.push_str(if is_path { &quoted } else { "$" });
+            }
+            _ => plain.push(c),
+        }
     }
     plain
 }
@@ -107,12 +123,14 @@ fn is_protected_shell_write(text: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
             .filter_map(|target| target.split_whitespace().next())
             .collect();
         match program.unwrap_or_default() {
-            "rm" | "mv" | "tee" | "touch" | "mkdir" | "rmdir" | "truncate" | "unlink" | "shred" => {
-                changed.extend(args)
+            "rm" | "mv" | "tee" | "rmdir" | "unlink" | "shred" => changed.extend(args),
+            "cp" | "ln" | "install" | "touch" | "mkdir" | "truncate" => changed.extend(args.last()),
+            "sed" | "perl" if command.contains(" -i") => changed.extend(args.last()),
+            "cd" => {
+                let folder = args.first().filter(|folder| !folder.starts_with('$'));
+                let folder = folder.and_then(|folder| expanduser(folder));
+                cwd = cwd.join(folder.unwrap_or_else(|| "/".into()));
             }
-            "sed" | "perl" if command.contains(" -i") => changed.extend(args),
-            "cp" | "ln" | "install" => changed.extend(args.last()),
-            "cd" => cwd.extend(args.first().and_then(|folder| expanduser(folder))),
             _ => {}
         }
         changed
