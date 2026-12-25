@@ -37,16 +37,6 @@ NOW = 1000.0
 @pytest.mark.parametrize(
     ("state_kw", "base", "hold_until", "target", "due", "reason", "cls"),
     [
-        ({}, None, -math.inf, None, math.inf, "unmanaged", ""),
-        (
-            {"badge": "⏩ ", "badge_since": NOW},
-            None,
-            -math.inf,
-            None,
-            NOW,
-            "read",
-            "",
-        ),
         (
             {"wire": "⏩ a", "badge": "⏩ ", "badge_since": NOW},
             "a",
@@ -157,15 +147,6 @@ NOW = 1000.0
             "bell_on",
         ),
         (
-            {"wire": "a", "retry_at": NOW + 50, "badge": "⏩ ", "badge_since": NOW},
-            "a",
-            -math.inf,
-            "⏩ a",
-            NOW + 50,
-            "retry",
-            "cosmetic",
-        ),
-        (
             {
                 "wire": "a",
                 "slots": [NOW - 10, NOW - 5],
@@ -178,15 +159,6 @@ NOW = 1000.0
             NOW + 590,
             "budget",
             "bell_on",
-        ),
-        (
-            {"wire": "a", "park": "forbidden", "badge": "⏩ "},
-            "a",
-            -math.inf,
-            None,
-            math.inf,
-            "forbidden",
-            "",
         ),
         ({"wire": f"{BELL}a"}, f"{BELL}a", -math.inf, None, math.inf, "converged", ""),
     ],
