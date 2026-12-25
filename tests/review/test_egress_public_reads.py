@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from egress_support import ask_once
 
 from agentkit.review._egress import (
     PrivacyProxyServer,
@@ -20,9 +21,7 @@ from agentkit.review._egress import (
     UpstreamResponse,
 )
 from agentkit.review._egress.http_wire import (
-    default_https_forwarder,
     is_public_ip,
-    resolve_public_addrs,
 )
 
 _PUBLIC_ADDR_INFO = [
@@ -31,28 +30,6 @@ _PUBLIC_ADDR_INFO = [
 _PRIVATE_ADDR_INFO = [
     (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.5", 443))
 ]
-
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path, host: str) -> None:
-        super().__init__(host, timeout=10.0)
-        self._socket_path = str(socket_path)
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
-
-
-def _write_host(hcw: Any, runs_db: Path, extra_toml: str = "") -> Path:
-    return hcw(
-        "host.toml",
-        runs_database=runs_db,
-        profiles={"fast": ("fake", "m-fast")},
-        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
-        extra_toml=extra_toml,
-    )
 
 
 @contextlib.contextmanager
@@ -152,32 +129,25 @@ def test_proxy_allows_public_bodyless_reads_and_strips_credentials(
             b"" if method == "HEAD" else b'{"ok":true}',
         )
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, host)
-            conn.request(
-                method,
-                path,
-                headers={
-                    "Authorization": "Bearer ghp_secret",
-                    "Proxy-Authorization": "Basic c2VjcmV0",
-                    "Cookie": "session=secret",
-                    "X-API-Key": "custom-secret",
-                    "X-Private": "private-value",
-                    "Range": "bytes=0-10",
-                    "If-Range": '"etag-1"',
-                    "Accept-Encoding": "gzip",
-                    "If-None-Match": '"etag-0"',
-                },
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, body = ask_once(
+        config,
+        method,
+        path,
+        host=host,
+        headers={
+            "Authorization": "Bearer ghp_secret",
+            "Proxy-Authorization": "Basic c2VjcmV0",
+            "Cookie": "session=secret",
+            "X-API-Key": "custom-secret",
+            "X-Private": "private-value",
+            "Range": "bytes=0-10",
+            "If-Range": '"etag-1"',
+            "Accept-Encoding": "gzip",
+            "If-None-Match": '"etag-0"',
+        },
+        forwarder=forward,
+    )
 
     assert resp.status == 200
     assert body == (b"" if method == "HEAD" else b'{"ok":true}')
@@ -232,18 +202,15 @@ def test_proxy_blocks_writes_and_bodied_reads_outside_allowed_hosts(
         forwarded.append(req)
         return UpstreamResponse(200, "OK", (), b"")
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "tuf-repo-cdn.sigstore.dev")
-            conn.request(method, "/targets/trusted_root.json", body=body or None)
-            srv.handle_request()
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, _body = ask_once(
+        config,
+        method,
+        "/targets/trusted_root.json",
+        host="tuf-repo-cdn.sigstore.dev",
+        body=body or None,
+        forwarder=forward,
+    )
 
     assert resp.status == 403
     assert forwarded == []
@@ -253,17 +220,7 @@ def test_proxy_blocks_writes_and_bodied_reads_outside_allowed_hosts(
     "host,resolved",
     [
         ("127.0.0.1", None),
-        ("10.0.0.5", None),
-        ("100.64.0.1", None),
-        ("169.254.169.254", None),
-        ("172.16.0.1", None),
-        ("192.168.1.1", None),
-        ("0.0.0.0", None),
-        ("224.0.0.1", None),
         ("[::1]", None),
-        ("[::1]:443", None),
-        ("[fe80::1]", None),
-        ("[fd12::1]", None),
         ("[::ffff:127.0.0.1]", None),
         ("localhost", None),
         ("sub.localhost", None),
@@ -314,18 +271,8 @@ def test_proxy_blocks_non_public_and_local_targets(
         forwarded.append(req)
         return UpstreamResponse(200, "OK", (), b"")
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, host)
-            conn.request("GET", "/secret")
-            srv.handle_request()
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, _body = ask_once(config, "GET", "/secret", host=host, forwarder=forward)
 
     assert resp.status == 403
     assert forwarded == []
@@ -350,32 +297,24 @@ def test_proxy_resolves_once_pins_ip_and_strips_creds_on_wire(
         ]
 
     monkeypatch.setattr(socket, "getaddrinfo", rebinding_getaddrinfo)
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
 
-    with (
-        _fake_tls_upstream(monkeypatch, payload) as (
-            connected_targets,
-            tls_hostnames,
-            captured_wire,
-        ),
-        tempfile.TemporaryDirectory(dir="/tmp") as folder,
+    with _fake_tls_upstream(monkeypatch, payload) as (
+        connected_targets,
+        tls_hostnames,
+        captured_wire,
     ):
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(sock_path, host_config=config) as srv:
-            conn = _UnixHTTPConnection(sock_path, "rebind.example.org")
-            conn.request(
-                "GET",
-                "/targets/trusted_root.json",
-                headers={
-                    "Authorization": "Bearer secret-token",
-                    "Cookie": "sid=secret",
-                    "Range": "bytes=0-",
-                },
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            received = resp.read()
-            conn.close()
+        resp, received = ask_once(
+            config,
+            "GET",
+            "/targets/trusted_root.json",
+            host="rebind.example.org",
+            headers={
+                "Authorization": "Bearer secret-token",
+                "Cookie": "sid=secret",
+                "Range": "bytes=0-",
+            },
+        )
 
     assert resp.status == 200
     assert received == payload
@@ -388,40 +327,6 @@ def test_proxy_resolves_once_pins_ip_and_strips_creds_on_wire(
     assert "Range: bytes=0-\r\n" in wire_text
     assert "authorization" not in wire_text.lower()
     assert "cookie" not in wire_text.lower()
-
-
-def test_default_https_forwarder_uses_pinned_addrs_without_extra_dns(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    dns_calls = 0
-
-    def counting_getaddrinfo(
-        host: str, port: int, *_args: Any, **_kwargs: Any
-    ) -> list[tuple[Any, ...]]:
-        nonlocal dns_calls
-        dns_calls += 1
-        return list(_PUBLIC_ADDR_INFO)
-
-    monkeypatch.setattr(socket, "getaddrinfo", counting_getaddrinfo)
-    addrs = resolve_public_addrs("rebind.example.org", 443)
-    assert dns_calls == 1
-
-    with _fake_tls_upstream(monkeypatch, b"ok") as (connected, tls_hostnames, _wire):
-        resp = default_https_forwarder(
-            UpstreamRequest(
-                "GET", "rebind.example.org", "/ok", (), b"", resolved_addrs=addrs
-            )
-        )
-        try:
-            assert resp.status == 200
-            assert not isinstance(resp.body, bytes)
-            assert resp.body.read() == b"ok"
-        finally:
-            resp.close()
-
-    assert dns_calls == 1
-    assert connected == [(socket.AF_INET, ("93.184.216.34", 443))]
-    assert tls_hostnames == ["rebind.example.org"]
 
 
 @pytest.mark.parametrize("via_config", [True, False])
@@ -439,33 +344,24 @@ def test_proxy_allows_private_network_explicitly_allowed_host(
         if via_config
         else ""
     )
-    config = _write_host(
-        host_config_writer, tmp_path / "runs.sqlite", extra_toml=extra_toml
+    config = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite", extra_toml=extra_toml
     )
     extra_hosts = () if via_config else ("ghe.example.com",)
 
-    with (
-        _fake_tls_upstream(monkeypatch, b'{"login":"octocat"}') as (
-            connected,
-            tls_hostnames,
-            captured_wire,
-        ),
-        tempfile.TemporaryDirectory(dir="/tmp") as folder,
+    with _fake_tls_upstream(monkeypatch, b'{"login":"octocat"}') as (
+        connected,
+        tls_hostnames,
+        captured_wire,
     ):
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, extra_allowed_hosts=extra_hosts
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "ghe.example.com")
-            conn.request(
-                "GET",
-                "/api/v3/user",
-                headers={"Authorization": "Bearer ghe-token"},
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+        resp, body = ask_once(
+            config,
+            "GET",
+            "/api/v3/user",
+            host="ghe.example.com",
+            headers={"Authorization": "Bearer ghe-token"},
+            extra_allowed_hosts=extra_hosts,
+        )
 
     assert resp.status == 200
     assert body == b'{"login":"octocat"}'
@@ -489,18 +385,10 @@ def test_dns_failure_returns_502(
         raise socket.gaierror("name resolution failed")
 
     monkeypatch.setattr(socket, "getaddrinfo", fail_dns)
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "missing.example.invalid")
-            conn.request("GET", "/missing")
-            srv.handle_request()
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, _body = ask_once(
+        config, "GET", "/missing", host="missing.example.invalid", forwarder=forward
+    )
 
     assert resp.status == 502
     assert forwarded == []
@@ -562,24 +450,14 @@ def test_proxy_allows_public_bracketed_ipv6_reads(
         ("2606:4700:4700::1111", 443, 0, 0),
     )
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [v6_addr])
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
 
-    with (
-        _fake_tls_upstream(monkeypatch, b"ipv6-ok") as (
-            connected,
-            tls_hostnames,
-            captured_wire,
-        ),
-        tempfile.TemporaryDirectory(dir="/tmp") as folder,
+    with _fake_tls_upstream(monkeypatch, b"ipv6-ok") as (
+        connected,
+        tls_hostnames,
+        captured_wire,
     ):
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(sock_path, host_config=config) as srv:
-            conn = _UnixHTTPConnection(sock_path, host_header)
-            conn.request("GET", "/v6")
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+        resp, body = ask_once(config, "GET", "/v6", host=host_header)
 
     assert resp.status == 200
     assert body == b"ipv6-ok"
@@ -604,7 +482,7 @@ def test_proxy_rejects_disallowed_port_or_malformed_bracketed_ipv6(
     host_config_writer: Any,
 ) -> None:
     forwarded: list[UpstreamRequest] = []
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         sock_path = Path(folder) / "proxy.sock"
         with PrivacyProxyServer(

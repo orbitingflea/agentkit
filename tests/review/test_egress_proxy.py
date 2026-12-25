@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import base64
 import gzip
-import http.client
 import json
 import os
 import socket
 import stat
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from egress_support import INLINE_CHECK, ask, serving
 
 from agentkit.review import ConfigError, SeatRequest, SeatResult, privacy_recheck
 from agentkit.review._egress import (
@@ -27,34 +26,7 @@ from agentkit.review._egress import (
     is_graphql_mutation,
 )
 
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    """Minimal HTTP/1.1 client over Unix domain socket (mirrors gh & T3 GitHubHttpClient)."""
-
-    def __init__(self, socket_path: Path, host: str = "api.github.com") -> None:
-        super().__init__(host, timeout=10.0)
-        self._socket_path = str(socket_path)
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
-
-
-def _write_host(
-    hcw: Any,
-    *,
-    runs_db: Path,
-    extra_toml: str = "",
-) -> Path:
-    return hcw(
-        "host.toml",
-        runs_database=runs_db,
-        profiles={"fast": ("fake", "m-fast"), "strong": ("fake", "m-strong")},
-        panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
-        extra_toml=extra_toml,
-    )
+_JSON = {"Content-Type": "application/json"}
 
 
 def test_is_graphql_mutation_lexer() -> None:
@@ -183,9 +155,8 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
     sec_rules = tmp_path / "sec.md"
     sec_rules.write_text("Secrets only.\n", encoding="utf-8")
     runs_db = tmp_path / "state" / "runs.sqlite"
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml=(
             "[privacy_check]\n"
             'mode = "inline"\n'
@@ -248,11 +219,7 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
             forwarder=_forwarder,
             runner_override={"fake": _fake_runner},
         )
-        thread = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-        )
-        thread.start()
-        try:
+        with serving(server):
             assert stat.S_IMODE(os.lstat(sock_path).st_mode) == 0o600
             assert stat.S_IMODE(os.lstat(sock_path.parent).st_mode) == 0o700
 
@@ -263,40 +230,24 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
                 )
 
             # 1. GET read passes through untouched (0 classifier calls).
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "GET", "/repos/acme/app/pulls/1", headers={"Host": "api.github.com"}
-            )
-            r = conn.getresponse()
+            r, _ = ask(sock_path, "GET", "/repos/acme/app/pulls/1")
             assert r.status == 201 and r.getheader("X-Upstream") == "yes"
-            r.read()
-            conn.close()
             assert len(runner_calls) == 0
 
             # 2. SSRF attempt to disallowed host is blocked with 403 and never forwarded.
-            conn = _UnixHTTPConnection(sock_path, host="127.0.0.1")
-            conn.request("GET", "/secret", headers={"Host": "127.0.0.1"})
-            r = conn.getresponse()
+            r, _ = ask(sock_path, "GET", "/secret", host="127.0.0.1")
             assert r.status == 403
-            r.read()
-            conn.close()
             assert len(forwarded) == 1
 
             # 3. Blocked REST write returns 403 + recheck hint, never forwarded.
             bad_body = json.dumps(
                 {"title": "PR", "body": "contains PRIVATE_LEAK"}
             ).encode("utf-8")
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "POST",
-                "/repos/acme/app/pulls",
-                body=bad_body,
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
+            r, body = ask(
+                sock_path, "POST", "/repos/acme/app/pulls", body=bad_body, headers=_JSON
             )
-            r = conn.getresponse()
             assert r.status == 403
-            err_doc = json.loads(r.read().decode("utf-8"))
-            conn.close()
+            err_doc = json.loads(body.decode("utf-8"))
             assert "Blocked by privacy gate" in err_doc["message"]
             assert "agentkit review privacy-recheck " in err_doc["message"]
             assert len(forwarded) == 1
@@ -313,17 +264,10 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
             )
             assert re.status == "ok" and re.choice == "clean"
 
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "POST",
-                "/repos/acme/app/pulls",
-                body=bad_body,
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
+            r, _ = ask(
+                sock_path, "POST", "/repos/acme/app/pulls", body=bad_body, headers=_JSON
             )
-            r = conn.getresponse()
             assert r.status == 201
-            r.read()
-            conn.close()
             assert len(forwarded) == 2
 
             # 4. GraphQL read caches node ID -> mutation to acme/personal gets secrets_only policy!
@@ -332,17 +276,8 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
                     "query": 'query { repository(owner: "acme", name: "personal") { id nameWithOwner pullRequest(number: 1) { id } } }'
                 }
             ).encode("utf-8")
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "POST",
-                "/graphql",
-                body=gql_query,
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
-            )
-            r = conn.getresponse()
+            r, _ = ask(sock_path, "POST", "/graphql", body=gql_query, headers=_JSON)
             assert r.status == 200
-            r.read()
-            conn.close()
 
             gql_mut = json.dumps(
                 {
@@ -355,17 +290,8 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
                     },
                 }
             ).encode("utf-8")
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "POST",
-                "/graphql",
-                body=gql_mut,
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
-            )
-            r = conn.getresponse()
+            r, _ = ask(sock_path, "POST", "/graphql", body=gql_mut, headers=_JSON)
             assert r.status == 201
-            r.read()
-            conn.close()
 
             # 5. Blocked GraphQL mutation returns 403 with both 'message' and 'errors'.
             gql_bad = json.dumps(
@@ -373,17 +299,9 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
                     "query": 'mutation { addComment(input: {subjectId: "UNKNOWN", body: "PRIVATE_LEAK"}) { clientMutationId } }'
                 }
             ).encode("utf-8")
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "POST",
-                "/graphql",
-                body=gql_bad,
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
-            )
-            r = conn.getresponse()
+            r, body = ask(sock_path, "POST", "/graphql", body=gql_bad, headers=_JSON)
             assert r.status == 403
-            gql_err = json.loads(r.read().decode("utf-8"))
-            conn.close()
+            gql_err = json.loads(body.decode("utf-8"))
             assert (
                 "errors" in gql_err
                 and gql_err["errors"][0]["message"] == gql_err["message"]
@@ -415,20 +333,15 @@ def test_proxy_end_to_end_rest_graphql_recheck_and_ssrf(
                 resp_raw += part
             raw_sock.close()
             assert resp_raw.startswith(b"HTTP/1.1 201 Created")
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5.0)
         assert not sock_path.exists()
 
 
 def test_proxy_fails_closed_when_checker_fails(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=tmp_path / "runs.sqlite",
-        extra_toml='[privacy_check]\nmode = "inline"\nclassifier = "fast"\n',
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
+        extra_toml=INLINE_CHECK,
     )
     forwarded: list[UpstreamRequest] = []
 
@@ -445,27 +358,16 @@ def test_proxy_fails_closed_when_checker_fails(
             ),
             runner_override={"fake": _boom},
         )
-        t = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-        )
-        t.start()
-        try:
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
+        with serving(server):
+            r, _ = ask(
+                sock_path,
                 "POST",
                 "/repos/acme/app/issues",
                 body=b'{"title": "hi"}',
-                headers={"Host": "api.github.com", "Content-Type": "application/json"},
+                headers=_JSON,
             )
-            r = conn.getresponse()
             assert r.status == 503
-            r.read()
-            conn.close()
             assert forwarded == []
-        finally:
-            server.shutdown()
-            server.server_close()
-            t.join(timeout=5.0)
 
 
 def test_repo_node_cache_lru_eviction_and_gzip_observe() -> None:
@@ -486,10 +388,9 @@ def test_repo_node_cache_lru_eviction_and_gzip_observe() -> None:
 def test_proxy_head_content_length_existing_dir_mode_and_multi_content_encoding(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=tmp_path / "runs.sqlite",
-        extra_toml='[privacy_check]\nmode = "inline"\nclassifier = "fast"\n',
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
+        extra_toml=INLINE_CHECK,
     )
     forwarded: list[UpstreamRequest] = []
 
@@ -515,24 +416,15 @@ def test_proxy_head_content_length_existing_dir_mode_and_multi_content_encoding(
             forwarder=_forwarder,
             runner_override={"fake": _clean},
         )
-        t = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-        )
-        t.start()
-        try:
+        with serving(server):
             # Existing parent dir permissions are NOT mutated (I12).
             assert stat.S_IMODE(os.lstat(existing_dir).st_mode) == 0o755
 
             # HEAD response preserves upstream Content-Length instead of 0 (I01).
-            conn = _UnixHTTPConnection(sock_path)
-            conn.request(
-                "HEAD", "/repos/acme/app/releases/1", headers={"Host": "api.github.com"}
-            )
-            r = conn.getresponse()
+            r, body = ask(sock_path, "HEAD", "/repos/acme/app/releases/1")
             assert r.status == 200
             assert r.getheader("Content-Length") == "12345"
-            assert r.read() == b""
-            conn.close()
+            assert body == b""
 
             # Multiple Content-Encoding headers fail closed with 403 and are not forwarded (I20).
             gz_payload = gzip.compress(b'{"body": "PRIVATE_LEAK"}')
@@ -553,10 +445,6 @@ def test_proxy_head_content_length_existing_dir_mode_and_multi_content_encoding(
             raw_sock.close()
             assert resp_raw.startswith(b"HTTP/1.1 403 Forbidden")
             assert len(forwarded) == 1
-        finally:
-            server.shutdown()
-            server.server_close()
-            t.join(timeout=5.0)
 
 
 def test_graphql_repo_slug_ignores_unverified_variables_and_unknown_ids() -> None:

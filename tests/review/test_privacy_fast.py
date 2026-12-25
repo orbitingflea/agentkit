@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -24,52 +23,10 @@ from agentkit.review._workflow.privacy_regex import (
 )
 
 
-def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["git", "init", "-b", "main", str(path)], check=True, capture_output=True
-    )
-    for k, v in (("user.name", "Test"), ("user.email", "test@example.com")):
-        subprocess.run(["git", "-C", str(path), "config", k, v], check=True)
-
-
-def _commit(path: Path, message: str) -> str:
-    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
-    subprocess.run(
-        ["git", "-C", str(path), "commit", "-m", message],
-        check=True,
-        capture_output=True,
-    )
-    return (
-        subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"])
-        .decode()
-        .strip()
-    )
-
-
-def _write_host(
-    hcw: Any,
-    *,
-    runs_db: Path | None = None,
-    extra_toml: str = "",
-) -> Path:
-    return hcw(
-        "host.toml",
-        runs_database=runs_db,
-        profiles={
-            "fast": ("fake", "m-fast"),
-            "strong": ("fake", "m-strong"),
-        },
-        panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
-        extra_toml=extra_toml,
-    )
-
-
 def test_privacy_fast_config_parsing_and_validation(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
-    host_toml = _write_host(
-        host_config_writer,
+    host_toml = host_config_writer.privacy(
         extra_toml=(
             "[privacy_check]\n"
             'mode = "inline"\n'
@@ -98,21 +55,19 @@ def test_privacy_fast_config_parsing_and_validation(
     assert pc.regex_rules[0].secrets_only is True
     assert pc.regex_rules[1].allow_self_repo is True
 
-    bad_chunk = _write_host(
-        host_config_writer,
+    bad_chunk = host_config_writer.privacy(
         extra_toml="[privacy_check]\ninline_chunk_bytes = 64000\n",
     )
     with pytest.raises(ConfigError, match="inline_chunk_bytes"):
         load_host_config(bad_chunk)
 
-    bad_mode = _write_host(
-        host_config_writer, extra_toml='[privacy_check]\nmode = "bogus"\n'
+    bad_mode = host_config_writer.privacy(
+        extra_toml='[privacy_check]\nmode = "bogus"\n'
     )
     with pytest.raises(ConfigError, match="mode"):
         load_host_config(bad_mode)
 
-    bad_regex = _write_host(
-        host_config_writer,
+    bad_regex = host_config_writer.privacy(
         extra_toml=(
             "[privacy_check]\n"
             "[[privacy_check.regex_rules]]\n"
@@ -123,8 +78,7 @@ def test_privacy_fast_config_parsing_and_validation(
     with pytest.raises(ConfigError, match="invalid regex"):
         load_host_config(bad_regex)
 
-    dup_regex = _write_host(
-        host_config_writer,
+    dup_regex = host_config_writer.privacy(
         extra_toml=(
             "[privacy_check]\n"
             "[[privacy_check.regex_rules]]\n"
@@ -140,24 +94,22 @@ def test_privacy_fast_config_parsing_and_validation(
 
 
 def test_regex_prescan_short_circuits_and_respects_allow_self_repo_and_recheck(
-    tmp_path: Path, host_config_writer: Any, scripted_runner: Any
+    tmp_path: Path, git_repo: Any, host_config_writer: Any, scripted_runner: Any
 ) -> None:
-    repo = tmp_path / "repo"
-    _init_repo(repo)
+    repo = git_repo.path
     (repo / "app.py").write_text("x = 'old-codename-removed'\n", encoding="utf-8")
-    base = _commit(repo, "init")
+    base = git_repo.commit("init")
     # Remove old line, add a FAKE token and self-repo mention -> should NOT trip regex.
     (repo / "app.py").write_text(
         "tok = 'tok-FAKE123456789'\nname = 'acme/myrepo'\n", encoding="utf-8"
     )
-    head_clean = _commit(repo, "clean update")
+    head_clean = git_repo.commit("clean update")
 
     sec_rules = tmp_path / "sec.md"
     sec_rules.write_text("Block real secrets only.\n", encoding="utf-8")
     runs_db = tmp_path / "state" / "runs.sqlite"
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml=(
             "[privacy_check]\n"
             'mode = "inline"\n'
@@ -197,7 +149,7 @@ def test_regex_prescan_short_circuits_and_respects_allow_self_repo_and_recheck(
 
     # Now add a real non-FAKE token -> regex short-circuits with ZERO LLM calls.
     (repo / "app.py").write_text("tok = 'tok-REAL999999999'\n", encoding="utf-8")
-    head_tok = _commit(repo, "oops token")
+    head_tok = git_repo.commit("oops token")
     r_tok = privacy_check(
         GitTarget(repo=repo, base=head_clean, head=head_tok),
         host_config=host_toml,
@@ -276,7 +228,7 @@ def test_extract_added_diff_and_digest_invalidation(
     assert "old_secret" not in added
     assert "removed_line" not in added
 
-    cfg = load_host_config(_write_host(host_config_writer))
+    cfg = load_host_config(host_config_writer.privacy())
     d_sandbox = privacy_rules_digest(
         cfg.privacy_check.spec, secrets_only=False, mode="sandbox"
     )
@@ -297,7 +249,7 @@ def test_extract_added_diff_and_digest_invalidation(
 
 
 def test_hunk_tracking_keeps_plus_plus_lines_and_combined_diffs(
-    tmp_path: Path, host_config_writer: Any
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
 ) -> None:
     diff = (
         "diff --git a/c.cpp b/c.cpp\n"
@@ -321,17 +273,15 @@ def test_hunk_tracking_keeps_plus_plus_lines_and_combined_diffs(
     assert "++SECRET_MERGE" in added
     assert "old1" not in added and "old2" not in added
 
-    repo = tmp_path / "r"
-    _init_repo(repo)
+    repo = git_repo.path
     (repo / "c.cpp").write_text("int i = 0;\n", encoding="utf-8")
-    base = _commit(repo, "base")
+    base = git_repo.commit("base")
     (repo / "c.cpp").write_text(
         "int i = 0;\n++i; // tok-REAL123456789\n++ tok-REAL987654321\n",
         encoding="utf-8",
     )
-    head = _commit(repo, "add plus-plus lines")
-    host_toml = _write_host(
-        host_config_writer,
+    head = git_repo.commit("add plus-plus lines")
+    host_toml = host_config_writer.privacy(
         extra_toml=(
             "[privacy_check]\n"
             "[[privacy_check.regex_rules]]\n"
@@ -350,7 +300,7 @@ def test_hunk_tracking_keeps_plus_plus_lines_and_combined_diffs(
 
 
 def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
-    tmp_path: Path, host_config_writer: Any
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
 ) -> None:
     # Bare CR, FF, VT, FS-RS, NEL, LS, PS must not split hunk lines or drop later additions (#148).
     seps = ("\r", "\x0c", "\x0b", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
@@ -369,18 +319,16 @@ def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
         assert f"+AFTER_SEP_{idx}" in added
 
     # Real git commit with embedded bare CR, form feed, and CRLF line for $-anchored regex (#148, I06).
-    repo = tmp_path / "lf_repo"
-    _init_repo(repo)
+    repo = git_repo.path
     (repo / "data.txt").write_bytes(b"base\x0cold\n")
     (repo / "win.txt").write_bytes(b"old\r\n")
-    base = _commit(repo, "base")
+    base = git_repo.commit("base")
     (repo / "data.txt").write_bytes(
         b"head\rMID_TOK_1\nAFTER_CR_TOK\n\x0cFORM_FEED_TOK\n"
     )
     (repo / "win.txt").write_bytes(b"CRLF_END_TOK\r\n")
-    head = _commit(repo, "add control chars and crlf")
-    host_toml = _write_host(
-        host_config_writer,
+    head = git_repo.commit("add control chars and crlf")
+    host_toml = host_config_writer.privacy(
         extra_toml=(
             "[privacy_check]\n"
             "[[privacy_check.regex_rules]]\n"
