@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
+import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit.task._format import parse_task
@@ -24,6 +27,34 @@ _STATUS_RANK: dict[str, int] = {
 ErrorCallback = Callable[[Path, Exception], None]
 EventCallback = Callable[[TaskEvent], None]
 RollupCallback = Callable[[dict[str, str]], None]
+
+_StatSig = tuple[int, int, int, int, int]
+_NS_PER_SECOND = 1_000_000_000
+_RACY_SUBSEC_WINDOW_NS = 100_000_000
+_RACY_COARSE_WINDOW_NS = 2_000_000_000
+
+
+def _stat_sig(st: os.stat_result) -> _StatSig:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _is_racy_stat(st: os.stat_result, scan_start_ns: int) -> bool:
+    latest_ns = max(st.st_mtime_ns, st.st_ctime_ns)
+    window_ns = (
+        _RACY_COARSE_WINDOW_NS
+        if (
+            st.st_mtime_ns % _NS_PER_SECOND == 0 or st.st_ctime_ns % _NS_PER_SECOND == 0
+        )
+        else _RACY_SUBSEC_WINDOW_NS
+    )
+    return scan_start_ns - latest_ns <= window_ns
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedTask:
+    sig: _StatSig
+    racy: bool
+    task: Task
 
 
 def rollup_thread_statuses(tasks: Iterable[Task]) -> dict[str, str]:
@@ -65,8 +96,8 @@ class TaskWatcher:
         self._root = Path(root).expanduser()
         self._require_root = require_root
         self._on_error = on_error
-        self._event_snapshot: dict[str, tuple[str, Task]] = {}
-        self._rollup_cache: dict[str, tuple[str, Task]] = {}
+        self._stat_cache: dict[str, _CachedTask] = {}
+        self._event_snapshot: dict[str, Task] = {}
         self._last_rollup: dict[str, str] | None = None
         if not emit_initial:
             self.poll()
@@ -77,10 +108,12 @@ class TaskWatcher:
 
     def _scan(
         self,
-        cache: dict[str, tuple[str, Task]],
-    ) -> tuple[dict[str, tuple[str, Task]], list[tuple[str, Path, Exception]]]:
-        current: dict[str, tuple[str, Task]] = {}
+    ) -> tuple[dict[str, Task], list[tuple[str, Path, Exception]]]:
+        current: dict[str, Task] = {}
+        next_cache: dict[str, _CachedTask] = {}
         errors: list[tuple[str, Path, Exception]] = []
+        scan_start_ns = time.time_ns()
+        cache = self._stat_cache
         try:
             with open_root_dir(self._root, create=False) as pinned:
                 if pinned is None:
@@ -88,6 +121,7 @@ class TaskWatcher:
                         raise AgentKitTaskError(
                             f"task root does not exist: {self._root}"
                         )
+                    self._stat_cache = {}
                     return {}, []
                 if self._require_root:
                     try:
@@ -104,21 +138,37 @@ class TaskWatcher:
                     names = pinned.scan_task_names()
                 for name in names:
                     task_id = name[:-3]
-                    path = self._root / name
                     try:
-                        raw = pinned.read_regular_text(name)
+                        st = pinned.ensure_regular_entry(name)
+                        sig = _stat_sig(st)
                         previous = cache.get(task_id)
-                        if previous is not None and previous[0] == raw:
-                            current[task_id] = previous
-                        else:
-                            current[task_id] = (
-                                raw,
-                                parse_task(raw, expected_id=task_id),
-                            )
+                        if (
+                            previous is not None
+                            and not previous.racy
+                            and previous.sig == sig
+                        ):
+                            next_cache[task_id] = previous
+                            current[task_id] = previous.task
+                            continue
+                        raw, fst = pinned.read_regular_text_with_stat(
+                            name, ensure_entry=False
+                        )
+                        parsed = parse_task(raw, expected_id=task_id)
+                        task = (
+                            previous.task
+                            if previous is not None and parsed == previous.task
+                            else parsed
+                        )
+                        next_cache[task_id] = _CachedTask(
+                            sig=_stat_sig(fst),
+                            racy=_is_racy_stat(fst, scan_start_ns),
+                            task=task,
+                        )
+                        current[task_id] = task
                     except FileNotFoundError:
                         continue
                     except (AgentKitTaskError, OSError) as exc:
-                        errors.append((task_id, path, exc))
+                        errors.append((task_id, self._root / name, exc))
                 if self._require_root:
                     pinned.verify_root_identity()
         except OSError as exc:
@@ -127,33 +177,34 @@ class TaskWatcher:
                     f"cannot read task root {self._root}: {exc}"
                 ) from exc
             raise
+        self._stat_cache = next_cache
         errors.sort(key=lambda item: task_number(item[0]))
         return current, errors
 
     def poll(self) -> list[TaskEvent]:
-        current, errors = self._scan(self._event_snapshot)
+        current, errors = self._scan()
         failed: set[str] = set()
         for task_id, path, exc in errors:
             failed.add(task_id)
             if self._on_error is not None:
                 self._on_error(path, exc)
         events: list[TaskEvent] = []
-        next_snapshot: dict[str, tuple[str, Task]] = dict(current)
+        next_snapshot: dict[str, Task] = dict(current)
 
-        for task_id, entry in self._event_snapshot.items():
+        for task_id, old_task in self._event_snapshot.items():
             if task_id in failed:
-                next_snapshot[task_id] = entry
+                next_snapshot[task_id] = old_task
             elif task_id not in current:
                 events.append(
                     TaskEvent(
                         task_id=task_id,
-                        old=entry[1],
+                        old=old_task,
                         new=None,
                         notify=False,
                     )
                 )
 
-        for task_id, (_, new_task) in current.items():
+        for task_id, new_task in current.items():
             previous = self._event_snapshot.get(task_id)
             if previous is None:
                 events.append(
@@ -164,13 +215,13 @@ class TaskWatcher:
                         notify=should_notify(None, new_task),
                     )
                 )
-            elif previous[1] != new_task:
+            elif previous is not new_task and previous != new_task:
                 events.append(
                     TaskEvent(
                         task_id=task_id,
-                        old=previous[1],
+                        old=previous,
                         new=new_task,
-                        notify=should_notify(previous[1], new_task),
+                        notify=should_notify(previous, new_task),
                     )
                 )
 
@@ -179,7 +230,7 @@ class TaskWatcher:
         return events
 
     def poll_thread_rollup(self) -> dict[str, str] | None:
-        current, errors = self._scan(self._rollup_cache)
+        current, errors = self._scan()
         if errors:
             if self._last_rollup is None and self._require_root:
                 _, path, exc = errors[0]
@@ -188,8 +239,7 @@ class TaskWatcher:
                 if self._on_error is not None:
                     self._on_error(path, exc)
             return None
-        self._rollup_cache = current
-        rollup = rollup_thread_statuses(task for _, task in current.values())
+        rollup = rollup_thread_statuses(current.values())
         if self._last_rollup is None or rollup != self._last_rollup:
             self._last_rollup = rollup
             return dict(rollup)
