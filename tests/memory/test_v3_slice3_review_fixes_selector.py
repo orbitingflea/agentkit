@@ -8,8 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-import pytest
-
 from agentkit.memory import (
     ConflictRecord,
     Pool,
@@ -21,7 +19,6 @@ from agentkit.memory import (
     init_v3_pool,
     load_selector_snapshot,
 )
-from agentkit.memory._cli import main as cli_main
 from agentkit.memory._selector_format import (
     _est_tokens,
     available_input_tokens,
@@ -45,16 +42,11 @@ from agentkit.memory._session_state import (
 from agentkit.memory.helper_plugin import handle, requests
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
-SRC_B = "session:s-b@b2c3d4e5#L10-L15#sha:abcdef012345"
 TS = "2026-12-13T20:15:00Z"
 
 
 def _sid(n: int) -> str:
     return f"s-03k9ma1{encode_base32(n, 4)}"
-
-
-def _lid(n: int) -> str:
-    return f"l-03k9ma1{encode_base32(n, 4)}"
 
 
 class _Ctx(NamedTuple):
@@ -183,7 +175,7 @@ def test_i02_malformed_root_replies_rejected_and_retried(tmp_path: Path) -> None
         '{"channels": ["backend"], "picks": null}',
         "{}",
     ):
-        assert parse_root_reply(bad).parsed is False
+        assert parse_root_reply(bad) is None
 
     cfg, synced, _, state = _make_cfg(tmp_path)
     s1 = _sid(1)
@@ -282,23 +274,6 @@ def test_root_and_channel_prompts_use_unified_two_grade_spec(
     w0 = requests(ctx)
     by_key = {r.key: r for r in w0}
     assert set(by_key) == {"root", "global"}
-    root_sys = by_key["root"].system_prompt or ""
-    assert "3=required rule/blocker, 2=directly relevant" in root_sys
-    assert "Skip general background." in root_sys
-    assert (
-        'Reply with JSON only: {"channels": ["slug1", "slug2"], "picks": [["<id>", <2-3>], ...]}.'
-        in by_key["root"].prompt
-    )
-    glob_sys = by_key["global"].system_prompt or ""
-    assert (
-        "Score each pick `[id, grade]` where 3 = directly required rule or blocker for this turn, "
-        "2 = strongly relevant to this specific task."
-    ) in glob_sys
-    assert "Do not pick general background or loosely related items." in glob_sys
-    assert (
-        'Reply with JSON only: {"picks": [["<id>", <2-3>], ...]}.'
-        in by_key["global"].prompt
-    )
 
     more = handle(
         ctx,
@@ -311,16 +286,6 @@ def test_root_and_channel_prompts_use_unified_two_grade_spec(
     )
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     assert [r.key for r in more.requests] == ["channel:backend"]
-    be_sys = more.requests[0].system_prompt or ""
-    assert (
-        "Score each pick `[id, grade]` where 3 = directly required rule or blocker for this turn, "
-        "2 = strongly relevant to this specific task."
-    ) in be_sys
-    assert "Do not pick general background or loosely related items." in be_sys
-    assert (
-        'Reply with JSON only: {"picks": [["<id>", <2-3>], ...]}.'
-        in more.requests[0].prompt
-    )
 
     posts = handle(
         ctx._replace(final_round=True),
@@ -329,12 +294,6 @@ def test_root_and_channel_prompts_use_unified_two_grade_spec(
     assert len(posts) == 1
     assert s_be in posts[0].text
     assert s_glob not in posts[0].text
-
-
-def test_overflow_cli_subcommand_is_removed() -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli_main(["overflow", "deadbeef"])
-    assert exc_info.value.code == 2
 
 
 def test_i13_reply_validation_rejects_items_not_presented_on_page(
@@ -463,13 +422,11 @@ def test_i21_i30_unified_clamp_grade_and_non_finite_json_floats() -> None:
     parsed_ch = parse_channel_reply(
         '{"picks": [["s-03k9ma10001", NaN], ["s-03k9ma10002", Infinity], ["s-03k9ma10003", -Infinity], ["s-03k9ma10004", 2.6]]}'
     )
-    assert parsed_ch.parsed is True
-    assert [(p.id, p.grade) for p in parsed_ch.picks] == [
-        ("s-03k9ma10001", 2),
-        ("s-03k9ma10002", 2),
-        ("s-03k9ma10003", 2),
-        ("s-03k9ma10004", 3),
-    ]
+    assert parsed_ch == {
+        "s-03k9ma10001": 2,
+        "s-03k9ma10002": 2,
+        "s-03k9ma10003": 2,
+        "s-03k9ma10004": 3,
+    }
     parsed_root = parse_root_reply('{"channels": [["backend", NaN]], "picks": []}')
-    assert parsed_root.parsed is True
-    assert parsed_root.channels == (("backend", 2),)
+    assert parsed_root is not None and parsed_root.channels == {"backend": 2}

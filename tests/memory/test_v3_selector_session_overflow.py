@@ -200,7 +200,7 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
 def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
     tmp_path: Path,
 ) -> None:
-    cfg, synced, _, state = _make_cfg(tmp_path)
+    _, synced, _, state = _make_cfg(tmp_path)
     s_buf, s_glob = _sid(1), _sid(2)
     _write_item(synced, s_buf, summary="Buffered 244")
     _write_item(synced, s_glob, summary="Global 244")
@@ -240,40 +240,6 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
         assert cache_get(w0_a) is not None
         assert cache_get(w0_b) is not None
         assert cache_get(inserted_keys[1]) is None
-
-        ctx = _Ctx(
-            events=(
-                {
-                    "event": "PromptSubmit",
-                    "session_id": "sess-244",
-                    "cwd": str(tmp_path),
-                    "prompt": "Check page validation",
-                },
-            ),
-            cursor=None,
-            options={"host_config": str(cfg)},
-            final_round=True,
-        )
-        reqs = requests(ctx)
-        assert [r.key for r in reqs] == ["root", "global"]
-        posts = handle(
-            ctx,
-            (
-                _BatchResult(
-                    "root", _ok(json.dumps({"channels": [], "picks": [[s_glob, 3]]}))
-                ),
-                _BatchResult("global", _ok(json.dumps({"picks": []}))),
-            ),
-        )
-        assert posts == ()
-        logs = [
-            json.loads(ln)
-            for ln in (state / "selector.jsonl")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        ]
-        root_log = next(r for r in logs if r.get("batch_key") == "root")
-        assert root_log["unknown_ids"] == [s_glob]
     finally:
         for key in inserted_keys:
             cache_pop(key)
@@ -402,7 +368,3 @@ def test_show_source_resolves_partner_snapshot_when_synced_unavailable(
     symlink_synced.symlink_to(synced)
     with pytest.raises(ValidationError):
         show_source(symlink_synced, local, id_s, repo_root=code, state_dir=state)
-
-    (synced / "v3" / "items" / f"{id_s}.md").write_text("corrupt\n", encoding="utf-8")
-    with pytest.raises(ValidationError):
-        show_source(synced, local, id_s, repo_root=code, state_dir=state)

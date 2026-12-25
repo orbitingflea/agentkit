@@ -285,7 +285,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     run.picks.extend(parsed.picks)
     run.ok_rows.extend(parsed.ok_rows)
 
-    if run.wave_index == 0 and parsed.saw_root and not ctx.final_round:
+    if run.wave_index == 0 and parsed.root_nominations and not ctx.final_round:
         valid_matched = {
             slug
             for slug, ch in run.snapshot.routing.channels.items()
