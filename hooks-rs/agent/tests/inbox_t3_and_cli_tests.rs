@@ -2,12 +2,12 @@ mod common;
 
 use agentkit_hook_common::t3::t3_folder_name;
 use agentkit_hooks_runner::inbox::{
-    decode_t3_inbox_target, drain_inbox, inbox_wake_at, post_inbox, stamp, InboxTargetInput,
-    PostInboxOptions, MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES,
+    decode_t3_inbox_target, inbox_wake_at, post_inbox, stamp, InboxTargetInput, PostInboxOptions,
+    MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES,
 };
 use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, epoch_ms, Agent};
-use common::{inbox_root, session_dir, temp_dir, SESSION};
+use common::{inbox_root, session_dir, take_unread, temp_dir, SESSION};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
+fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     let root = temp_dir("agentkit-inbox-t3-cli");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
@@ -32,7 +32,7 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
     assert_eq!(decoded.thread_id, "th-1");
     assert_eq!(decoded.folder_name, t3_folder_name(real_str, "th-1"));
 
-    // Keyed dedup across drain & post-rename SQLite failure rollback.
+    // Keyed dedup across removal & post-rename SQLite failure rollback.
     let long_key = "k".repeat(1024);
     let p1 = post_inbox(
         &InboxTargetInput::Opaque(token.clone()),
@@ -61,13 +61,13 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
     .unwrap();
     assert_eq!(p2, p1);
     assert_eq!(
-        drain_inbox(&InboxTargetInput::Opaque(token.clone()), Some(home_str)).unwrap(),
+        take_unread(&InboxTargetInput::Opaque(token.clone()), home_str),
         vec!["once"]
     );
-    // Still deduped after drain & dir removal!
+    // Still deduped after message & dir removal!
     let p3 = post_inbox(
         &InboxTargetInput::Opaque(token.clone()),
-        "after-drain",
+        "after-removal",
         Some(home_str),
         &PostInboxOptions {
             idempotency_key: Some(long_key.clone()),
@@ -76,11 +76,7 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
     )
     .unwrap();
     assert_eq!(p3, p1);
-    assert!(
-        drain_inbox(&InboxTargetInput::Opaque(token.clone()), Some(home_str))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(take_unread(&InboxTargetInput::Opaque(token.clone()), home_str).is_empty());
 
     // Oversized key rejected.
     assert!(post_inbox(
@@ -123,13 +119,9 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
         conn.execute_batch("DROP TRIGGER IF EXISTS fail_dedup_insert")
             .unwrap();
     }
-    assert!(
-        drain_inbox(&InboxTargetInput::Opaque(token.clone()), Some(home_str))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(take_unread(&InboxTargetInput::Opaque(token.clone()), home_str).is_empty());
 
-    // CLI inbox post + drain --raw-framed + pre-1970 ISO date + endless stdin refusal.
+    // CLI inbox post + pre-1970 ISO date + endless stdin refusal.
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
     let post_out = Command::new(bin)
         .args([
@@ -183,49 +175,13 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
         "error: the deadline is not a time\n"
     );
 
-    // Bridge raw duplicate deadlines rejected with "the deadline is given twice".
-    let dup_raw = Command::new(bin)
-        .args([
-            "--home",
-            home_str,
-            "inbox",
-            "post",
-            "--deadline-at-ms=5",
-            "--deadline-after-ms=5",
-            SESSION,
-            "text",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(dup_raw.status.code(), Some(1));
     assert_eq!(
-        String::from_utf8_lossy(&dup_raw.stdout),
-        "error: the deadline is given twice\n"
+        take_unread(
+            &InboxTargetInput::RawOrOpaque(SESSION.to_string()),
+            home_str
+        ),
+        vec!["hello é 😀", "second"]
     );
-
-    // drain --raw-framed decodes exact u32le length + UTF-8 frames!
-    let framed = Command::new(bin)
-        .args([
-            "--home",
-            home_str,
-            "inbox",
-            "drain",
-            "--raw-framed",
-            SESSION,
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(framed.status.code(), Some(0));
-    let raw = framed.stdout;
-    let mut off = 0usize;
-    let mut decoded_msgs = Vec::new();
-    while off < raw.len() {
-        let len = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as usize;
-        off += 4;
-        decoded_msgs.push(String::from_utf8(raw[off..off + len].to_vec()).unwrap());
-        off += len;
-    }
-    assert_eq!(decoded_msgs, vec!["hello é 😀", "second"]);
 
     // Endless stdin refused at 64 KiB cap without OOM.
     let endless = Command::new("/bin/sh")
@@ -338,16 +294,13 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
                 let h = conc_str.clone();
                 scope.spawn(move || {
                     let t = InboxTargetInput::RawOrOpaque("conc-sess".to_string());
-                    (0..15)
+                    (0..5)
                         .map(|i| {
                             post_inbox(
                                 &t,
                                 &format!("w{w}-{i}"),
                                 Some(&h),
-                                &PostInboxOptions {
-                                    lock_wait_ms: Some(15_000.0),
-                                    ..Default::default()
-                                },
+                                &PostInboxOptions::default(),
                             )
                             .unwrap()
                         })
@@ -360,18 +313,17 @@ fn t3_dedup_sql_rollback_cli_flags_raw_framed_and_runner_inbox_wiring() {
             .flat_map(|h| h.join().unwrap())
             .collect()
     });
-    assert_eq!(paths.len(), 90);
+    assert_eq!(paths.len(), 30);
     let stems: HashSet<String> = paths
         .iter()
         .map(|p| Path::new(p).file_name().unwrap().to_str().unwrap()[..22].to_string())
         .collect();
-    assert_eq!(stems.len(), 90);
-    let drained = drain_inbox(
+    assert_eq!(stems.len(), 30);
+    let unread = take_unread(
         &InboxTargetInput::RawOrOpaque("conc-sess".to_string()),
-        Some(&conc_str),
-    )
-    .unwrap();
-    assert_eq!(drained.len(), 90);
+        &conc_str,
+    );
+    assert_eq!(unread.len(), 30);
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&real_base);

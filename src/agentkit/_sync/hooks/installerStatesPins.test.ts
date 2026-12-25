@@ -57,7 +57,6 @@ const makeHome = (agents: ReadonlyArray<"claude" | "codex" | "agy"> = ["claude",
     home,
     runnerDir: NodePath.join(home, ".agentkit", "hooks-runner"),
     runnerBin: NodePath.join(home, ".agentkit", "hooks-runner", "agentkit-hooks-runner"),
-    legacyCli: NodePath.join(home, ".agentkit", "hooks-runner", "cli.mjs"),
     files: {
       claude: NodePath.join(claude, "settings.json"),
       codexHooks: NodePath.join(codex, "hooks.json"),
@@ -133,7 +132,6 @@ describe("installer JSON formatting and foreign entry preservation", () => {
             Stop: [
               { hooks: [{ type: "command", command: `${h.runnerBin} run claude Stop`, timeout: 600 }] },
               { hooks: [{ type: "command", command: `${h.runnerBin} run claude Stop`, timeout: 99 }] },
-              { hooks: [{ type: "command", command: `${h.legacyCli} run claude Stop`, timeout: 600 }] },
             ],
           },
         },

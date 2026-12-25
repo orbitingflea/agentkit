@@ -165,7 +165,7 @@ describe("SetupHooks (runner binary and guards)", () => {
     expect(commands(JSON.parse(NodeFS.readFileSync(real, "utf8")))).toHaveLength(9);
   });
 
-  it("refuses a runner binary that is a link, and leaves non-file .mjs entries untouched", () => {
+  it("refuses a runner binary that is a link", () => {
     const sandbox = makeHome();
     sandbox.setup();
     const target = NodePath.join(sandbox.home, "elsewhere-bin");
@@ -177,22 +177,6 @@ describe("SetupHooks (runner binary and guards)", () => {
     expect(sandbox.setup()).toEqual({ refusedBecause: `${sandbox.runner} is a link` });
     expect(sandbox.tree()).toEqual(start);
     expect(sandbox.check().problems).toContain(`${sandbox.runner} is a link`);
-
-    // Restore the binary; a symlink or directory ending in .mjs is not a regular module file and stays.
-    NodeFS.rmSync(sandbox.runner);
-    expect(sandbox.setup()).toMatchObject({ wiredAgents: ALL_AGENTS });
-    const linkTarget = NodePath.join(sandbox.home, "elsewhere.mjs");
-    const linkMjs = NodePath.join(sandbox.runnerDir, "custom.mjs");
-    const dirMjs = NodePath.join(sandbox.runnerDir, "archive.mjs");
-    NodeFS.writeFileSync(linkTarget, "export {};\n");
-    NodeFS.symlinkSync(linkTarget, linkMjs);
-    NodeFS.mkdirSync(dirMjs);
-    NodeFS.writeFileSync(NodePath.join(dirMjs, "notes"), "mine\n");
-    const withExtras = sandbox.tree();
-
-    expect(sandbox.check().problems).toEqual([]);
-    expect(sandbox.setup()).toEqual({ changedFiles: [], wiredAgents: ALL_AGENTS });
-    expect(sandbox.tree()).toEqual(withExtras);
   });
 
   it("writes a runner that answers a hook call as its own process, for its own home", () => {
@@ -220,97 +204,20 @@ describe("SetupHooks (runner binary and guards)", () => {
     expect(NodeFS.readdirSync(otherHome)).toEqual([]);
   });
 
-  it("repairs a runner that lost its exact 0755 mode or holds stale .mjs modules", () => {
+  it("repairs a runner that lost its exact 0755 mode", () => {
     const sandbox = makeHome();
     sandbox.setup();
     const setUp = sandbox.tree();
-    const stale = NodePath.join(sandbox.runnerDir, "fileEdits.mjs");
-    NodeFS.writeFileSync(sandbox.cli, "export {};\n");
-    NodeFS.writeFileSync(stale, "export {};\n");
     NodeFS.chmodSync(sandbox.runner, 0o700);
 
     expect(sandbox.check().problems).toEqual([
       `not set up: ${sandbox.runner} (write the hook runner binary)`,
-      `not set up: ${sandbox.cli} (remove a runner module that is no longer used)`,
-      `not set up: ${stale} (remove a runner module that is no longer used)`,
     ]);
-    expect(sandbox.setup()).toMatchObject({
-      changedFiles: [sandbox.runner, sandbox.cli, stale],
-    });
+    expect(sandbox.setup()).toMatchObject({ changedFiles: [sandbox.runner] });
 
     expect(sandbox.tree()).toEqual(setUp);
     expect(setUp[".agentkit/hooks-runner/agentkit-hooks-runner"]).toMatch(/^755 sha256:/);
     expect(NodeFS.readdirSync(sandbox.runnerDir)).toEqual(["agentkit-hooks-runner"]);
-  });
-
-  it("upgrades legacy cli.mjs wiring and Codex trust to agentkit-hooks-runner, removing stale .mjs last", () => {
-    const sandbox = makeHome();
-    const legacy = sandbox.cli;
-    NodeFS.mkdirSync(sandbox.runnerDir, { recursive: true });
-    NodeFS.writeFileSync(legacy, "export {};\n");
-    const staleShapes = NodePath.join(sandbox.runnerDir, "shapes.mjs");
-    NodeFS.writeFileSync(staleShapes, "export {};\n");
-    // Wire Claude, Codex (hooks + trust), and Agy using legacy cli.mjs entries plus a custom cli.mjs check hook.
-    const claude = sandbox.readJson(sandbox.files.claude);
-    claude.hooks.Stop = [
-      { hooks: [{ type: "command", command: `${legacy} run claude Stop`, timeout: 600 }] },
-      { hooks: [{ type: "command", command: `${legacy} check`, timeout: 10 }] },
-    ];
-    NodeFS.writeFileSync(sandbox.files.claude, json(claude));
-
-    const codex = sandbox.readJson(sandbox.files.codexHooks);
-    codex.hooks.Stop.push({
-      hooks: [{ type: "command", command: `${legacy} run codex Stop`, timeout: 600 }],
-    });
-    NodeFS.writeFileSync(sandbox.files.codexHooks, json(codex));
-
-    const agy = sandbox.readJson(sandbox.files.agy);
-    agy.agentkit_hooks = {
-      Stop: [{ type: "command", command: `${legacy} run agy Stop`, timeout: 600 }],
-    };
-    NodeFS.writeFileSync(sandbox.files.agy, json(agy));
-
-    expect(sandbox.setup()).toEqual({
-      changedFiles: [
-        sandbox.runner,
-        sandbox.files.claude,
-        sandbox.files.codexHooks,
-        sandbox.files.codexConfig,
-        sandbox.files.agy,
-        legacy,
-        staleShapes,
-      ],
-      wiredAgents: ALL_AGENTS,
-    });
-    expect(sandbox.check().problems).toEqual([]);
-    expect(NodeFS.readdirSync(sandbox.runnerDir)).toEqual(["agentkit-hooks-runner"]);
-
-    // Exactly one runner entry per event; custom `cli.mjs check` stays untouched.
-    const claudeStop = sandbox.readJson(sandbox.files.claude).hooks.Stop;
-    expect(claudeStop.flatMap((g: { hooks: Array<{ command: string }> }) => g.hooks.map((h) => h.command))).toEqual([
-      `${legacy} check`,
-      `${sandbox.runner} run claude Stop`,
-    ]);
-    const codexStop = sandbox.readJson(sandbox.files.codexHooks).hooks.Stop;
-    expect(codexStop.flatMap((g: { hooks: Array<{ command: string }> }) => g.hooks.map((h) => h.command))).toEqual([
-      "/opt/guards/short_reply.py",
-      `${sandbox.runner} run codex Stop`,
-    ]);
-    expect(sandbox.readJson(sandbox.files.agy).agentkit_hooks.Stop).toEqual([
-      { type: "command", command: `${sandbox.runner} run agy Stop`, timeout: 600 },
-    ]);
-    expect(sandbox.readJson(sandbox.files.agy).agentkit_hooks.PreInvocation).toEqual([
-      { type: "command", command: `${sandbox.runner} run agy PreInvocation`, timeout: 1200 },
-    ]);
-    expect(sandbox.setup()).toMatchObject({ changedFiles: [] });
-
-    // Teardown still removes both native and legacy entries even after the binary is deleted.
-    NodeFS.unlinkSync(sandbox.runner);
-    expect(sandbox.teardown()).not.toHaveProperty("refusedBecause");
-    expect(NodeFS.existsSync(sandbox.runnerDir)).toBe(false);
-    expect(sandbox.readJson(sandbox.files.claude).hooks.Stop).toEqual([
-      { hooks: [{ type: "command", command: `${legacy} check`, timeout: 10 }] },
-    ]);
   });
 
   it("refuses a destination agentkit-hooks-runner FIFO without hanging", () => {

@@ -206,41 +206,6 @@ describe("CheckHooks with ~/.agentkit/config.json", () => {
     });
   });
 
-  it("upgrades and tears down single-quoted legacy cli.mjs entries", () => {
-    const sandbox = makeHome();
-    const claude = sandbox.readJson(sandbox.files.claude);
-    claude.hooks.PreToolUse.push({
-      matcher: "*",
-      hooks: [{ type: "command", command: `'${sandbox.cli}' run claude PreToolUse`, timeout: 600 }],
-    });
-    NodeFS.writeFileSync(sandbox.files.claude, json(claude));
-
-    const setupRes = sandbox.setup();
-    expect("wiredAgents" in setupRes).toBe(true);
-    const afterSetup = sandbox.readJson(sandbox.files.claude).hooks.PreToolUse;
-    const cmdsAfterSetup = afterSetup.flatMap((g: { hooks: Array<{ command: string }> }) =>
-      g.hooks.map((h) => h.command),
-    );
-    expect(cmdsAfterSetup).not.toContain(`'${sandbox.cli}' run claude PreToolUse`);
-    expect(cmdsAfterSetup).toContain(`${sandbox.runner} run claude PreToolUse`);
-
-    // Put a single-quoted legacy entry back and verify teardown removes it cleanly.
-    const claudeLegacy = sandbox.readJson(sandbox.files.claude);
-    claudeLegacy.hooks.PreToolUse.push({
-      matcher: "*",
-      hooks: [{ type: "command", command: `'${sandbox.cli}' run claude PreToolUse`, timeout: 600 }],
-    });
-    NodeFS.writeFileSync(sandbox.files.claude, json(claudeLegacy));
-
-    const teardownRes = sandbox.teardown();
-    expect("changedFiles" in teardownRes).toBe(true);
-    const cmdsAfterTeardown = sandbox
-      .readJson(sandbox.files.claude)
-      .hooks.PreToolUse.flatMap((g: { hooks: Array<{ command: string }> }) => g.hooks.map((h) => h.command));
-    expect(cmdsAfterTeardown).not.toContain(`'${sandbox.cli}' run claude PreToolUse`);
-    expect(cmdsAfterTeardown).not.toContain(`${sandbox.runner} run claude PreToolUse`);
-  });
-
   it.skipIf(process.getuid?.() === 0)(
     "attributes unreadable destination runner binary errors to the destination path",
     () => {

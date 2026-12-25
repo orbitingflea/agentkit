@@ -1,5 +1,5 @@
 use super::lock::InboxLock;
-use super::names::{parse_delivered_name, parse_draining_file, parse_message_name};
+use super::names::{parse_delivered_name, parse_message_name};
 use super::{remove_quietly, write_json_atomic, FLIGHT, LEDGER};
 use crate::shapes::{
     parse_json_lenient_surrogates, path_join, read_state_file, read_state_file_typed, Agent,
@@ -191,13 +191,7 @@ pub fn write_ledger(
     ledger: &Ledger,
     present: &[String],
 ) -> Result<Ledger, String> {
-    let mut present_set: HashSet<&str> = HashSet::with_capacity(present.len());
-    for entry in present {
-        present_set.insert(entry.as_str());
-        if let Some(orig) = parse_draining_file(entry) {
-            present_set.insert(orig);
-        }
-    }
+    let present_set: HashSet<&str> = present.iter().map(String::as_str).collect();
     let mut failures = BTreeMap::new();
     for (name, &count) in &ledger.failures {
         if present_set.contains(name.as_str()) && count > 0 {

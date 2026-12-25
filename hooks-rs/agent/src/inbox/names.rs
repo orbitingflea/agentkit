@@ -79,66 +79,6 @@ pub fn parse_delivered_name(name: &str) -> Option<i64> {
     ts.parse::<i64>().ok()
 }
 
-/// Matches `^\.claiming\.(\d{15})-(\d{15}-\d{6}-[0-9a-f]{12}\.msg)\.`.
-pub(super) fn parse_legacy_claim(name: &str) -> Option<(i64, &str)> {
-    let rest = name.strip_prefix(".claiming.")?;
-    if rest.len() < 16 || rest.as_bytes()[15] != b'-' {
-        return None;
-    }
-    let claim_ts_str = &rest[..15];
-    if !is_ascii_digits(claim_ts_str, 15) {
-        return None;
-    }
-    let claim_ms = claim_ts_str.parse::<i64>().ok()?;
-    let after = &rest[16..];
-    // 15 + 1 + 6 + 1 + 12 + 4 = 39 bytes for `<15>-<6>-<12>.msg` followed by `.`
-    if after.len() < 40 || after.as_bytes()[39] != b'.' {
-        return None;
-    }
-    let msg_name = &after[..39];
-    let stem = msg_name.strip_suffix(".msg")?;
-    let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() != 3
-        || !is_ascii_digits(parts[0], 15)
-        || !is_ascii_digits(parts[1], 6)
-        || !is_lower_hex(parts[2], 12)
-    {
-        return None;
-    }
-    Some((claim_ms, msg_name))
-}
-
-/// Matches `^\.lock\.(\d+)\.(\d+)\.[0-9a-f]{12}$`.
-pub(super) fn parse_legacy_lock(name: &str) -> Option<(i32, u64)> {
-    let rest = name.strip_prefix(".lock.")?;
-    let parts: Vec<&str> = rest.split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    if parts[0].is_empty()
-        || !parts[0].bytes().all(|b| b.is_ascii_digit())
-        || parts[1].is_empty()
-        || !parts[1].bytes().all(|b| b.is_ascii_digit())
-        || !is_lower_hex(parts[2], 12)
-    {
-        return None;
-    }
-    let pid = parts[0].parse::<i32>().ok()?;
-    let start = parts[1].parse::<u64>().ok()?;
-    Some((pid, start))
-}
-
-/// Matches `^\.draining\.(.+\.msg)\.(\d+)$` where the middle capture is a valid message name.
-pub(super) fn parse_draining_file(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix(".draining.")?;
-    let (msg_name, pid_str) = rest.rsplit_once('.')?;
-    if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    parse_message_name(msg_name)?;
-    Some(msg_name)
-}
-
 pub fn is_temp_file(name: &str) -> bool {
     name.starts_with(".posting.")
         || name.starts_with(".flight.")
@@ -167,12 +107,6 @@ pub fn message_expire_at(name: &str) -> Option<i64> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyKind<'a> {
-    Claim { claim_ms: i64, original: &'a str },
-    Lock { pid: i32, start: u64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry<'a> {
     Message {
         name: &'a str,
@@ -187,14 +121,6 @@ pub enum Entry<'a> {
     Wake,
     Target,
     Temp(&'a str),
-    Draining {
-        name: &'a str,
-        original: &'a str,
-    },
-    Legacy {
-        name: &'a str,
-        kind: LegacyKind<'a>,
-    },
     Stray(&'a str),
 }
 
@@ -227,21 +153,6 @@ pub fn classify_entry(name: &str) -> Entry<'_> {
     }
     if let Some(at_ms) = parse_delivered_name(name) {
         return Entry::Delivered { name, at_ms };
-    }
-    if let Some(original) = parse_draining_file(name) {
-        return Entry::Draining { name, original };
-    }
-    if let Some((claim_ms, original)) = parse_legacy_claim(name) {
-        return Entry::Legacy {
-            name,
-            kind: LegacyKind::Claim { claim_ms, original },
-        };
-    }
-    if let Some((pid, start)) = parse_legacy_lock(name) {
-        return Entry::Legacy {
-            name,
-            kind: LegacyKind::Lock { pid, start },
-        };
     }
     if is_temp_file(name) {
         return Entry::Temp(name);

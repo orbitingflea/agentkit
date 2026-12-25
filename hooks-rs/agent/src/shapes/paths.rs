@@ -184,9 +184,11 @@ pub fn default_home_dir() -> String {
 }
 
 pub fn runner_paths(home_folder: Option<&str>) -> RunnerPaths {
-    let home = try_resolve_home(home_folder).unwrap_or_else(|_| match home_folder.filter(|h| !h.is_empty()) {
-        Some(h) => resolve_single(&expand_home_prefix(h)),
-        None => resolve_single(&raw_default_home_dir()),
+    let home = try_resolve_home(home_folder).unwrap_or_else(|_| {
+        match home_folder.filter(|h| !h.is_empty()) {
+            Some(h) => resolve_single(&expand_home_prefix(h)),
+            None => resolve_single(&raw_default_home_dir()),
+        }
     });
     let custom = try_resolve_home(None).map(|d| home != d).unwrap_or(true);
     let state_dir = path_join3(&home, ".agentkit", "state");

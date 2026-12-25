@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { DrainInbox, PostInbox, RunHooks } from "../index.ts";
 import {
   HOOKS_CLI,
   type HookStub as Stub,
@@ -9,8 +8,10 @@ import {
   contextOutput as context,
   encodeT3InboxTarget,
   makeHookSandbox,
+  postInbox,
   recorded,
   sessionFolderName,
+  takeUnread,
   useTempFolder,
 } from "./kit.ts";
 
@@ -47,7 +48,7 @@ describe("session inbox", () => {
   };
   const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
     entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = { deadlineAfterMs: 0 };
+  const OVERDUE = ["--deadline-seconds", "0"] as const;
 
   it.each([
     ["claude", "UserPromptSubmit", recorded.claude.userPromptSubmit],
@@ -57,12 +58,12 @@ describe("session inbox", () => {
   ] as const)("%s %s adds unread messages after the hooks' context", async (agent, nativeEvent, payload) => {
     const event = nativeEvent === "PostToolUse" ? "PostTool" : "PromptSubmit";
     const sandbox = makeSandbox([{ events: [event], stdout: context("rule note") }]);
-    PostInbox(payload.session_id, "first", sandbox.home);
-    PostInbox(payload.session_id, "second", sandbox.home, { deadlineAtMs: null });
+    postInbox(payload.session_id, "first", sandbox.home);
+    postInbox(payload.session_id, "second", sandbox.home, "--no-deadline");
 
     const ctx = extractContext(await sandbox.call(agent, nativeEvent, payload), nativeEvent);
     expect(ctx).toMatch(/^rule note\n\n\[inbox:[0-9a-f]{12}\]\nfirst\n\nsecond$/);
-    expect(DrainInbox(payload.session_id, sandbox.home)).toEqual([]);
+    expect(takeUnread(payload.session_id, sandbox.home)).toEqual([]);
     expect(NodeFS.existsSync(inboxDir(sandbox.home, payload.session_id))).toBe(false);
     expect(sandbox.errors()).toEqual([]);
   });
@@ -74,12 +75,12 @@ describe("session inbox", () => {
     ["codex", "Stop", recorded.codex.stop],
   ] as const)("%s %s leaves messages that are not overdue unread", async (agent, nativeEvent, payload) => {
     const sandbox = makeSandbox();
-    PostInbox(payload.session_id, "later", sandbox.home);
-    PostInbox(payload.session_id, "whenever", sandbox.home, { deadlineAtMs: null });
+    postInbox(payload.session_id, "later", sandbox.home);
+    postInbox(payload.session_id, "whenever", sandbox.home, "--no-deadline");
 
     expect(await sandbox.call(agent, nativeEvent, payload)).toBe("");
 
-    expect(DrainInbox(payload.session_id, sandbox.home)).toEqual(["later", "whenever"]);
+    expect(takeUnread(payload.session_id, sandbox.home)).toEqual(["later", "whenever"]);
   });
 
   it.each([
@@ -87,8 +88,8 @@ describe("session inbox", () => {
     ["codex", recorded.codex.stop],
   ] as const)("%s Stop goes on with all messages once one is overdue", async (agent, payload) => {
     const sandbox = makeSandbox([{ events: ["Stop"] }]);
-    PostInbox(payload.session_id, "not yet due", sandbox.home);
-    PostInbox(payload.session_id, "due", sandbox.home, OVERDUE);
+    postInbox(payload.session_id, "not yet due", sandbox.home);
+    postInbox(payload.session_id, "due", sandbox.home, ...OVERDUE);
 
     const reason = extractBlock(await sandbox.call(agent, "Stop", payload));
     expect(reason).toMatch(/^\[inbox:[0-9a-f]{12}\]\nnot yet due\n\ndue$/);
@@ -99,18 +100,18 @@ describe("session inbox", () => {
   it("leaves the messages unread when a hook blocks the prompt", async () => {
     const sandbox = makeSandbox([{ events: ["PromptSubmit"], stdout: block("not now") }]);
     const payload = recorded.claude.userPromptSubmit;
-    PostInbox(payload.session_id, "later", sandbox.home);
+    postInbox(payload.session_id, "later", sandbox.home);
 
     expect(await sandbox.call("claude", "UserPromptSubmit", payload)).toBe(
       JSON.stringify({ decision: "block", reason: "not now" }),
     );
-    expect(DrainInbox(payload.session_id, sandbox.home)).toEqual(["later"]);
+    expect(takeUnread(payload.session_id, sandbox.home)).toEqual(["later"]);
   });
 
   it("leaves overdue messages unread when a hook blocks the stop, for the next event that can carry them", async () => {
     const sandbox = makeSandbox([{ events: ["Stop"], stdout: block("rewrite the reply") }]);
     const session = recorded.claude.stop.session_id;
-    const posted = PostInbox(session, "due", sandbox.home, OVERDUE);
+    const posted = postInbox(session, "due", sandbox.home, ...OVERDUE);
 
     expect(await sandbox.call("claude", "Stop", recorded.claude.stop)).toBe(block("rewrite the reply"));
     expect(entriesOf(sandbox.home, session)).toEqual([NodePath.basename(posted)]);
@@ -122,8 +123,8 @@ describe("session inbox", () => {
     const sandbox = makeSandbox();
     const payload = recorded.claude.userPromptSubmit;
     const large = "x".repeat(12_000);
-    const posted = PostInbox(payload.session_id, large, sandbox.home);
-    PostInbox(payload.session_id, "small", sandbox.home);
+    const posted = postInbox(payload.session_id, large, sandbox.home);
+    postInbox(payload.session_id, "small", sandbox.home);
 
     const ctx = extractContext(await sandbox.call("claude", "UserPromptSubmit", payload), "UserPromptSubmit");
     const [line = "", small] = stripBatchTag(ctx).split("\n\n");
@@ -143,7 +144,7 @@ describe("session inbox", () => {
   it("hands a message to a file when the hooks' context leaves too little room", async () => {
     const sandbox = makeSandbox([{ events: ["PostTool"], stdout: context("r".repeat(9_000)) }]);
     const payload = recorded.claude.postToolUseEdit;
-    PostInbox(payload.session_id, "m".repeat(2_000), sandbox.home);
+    postInbox(payload.session_id, "m".repeat(2_000), sandbox.home);
 
     const ctx = extractContext(await sandbox.call("claude", "PostToolUse", payload), "PostToolUse");
     const [rules, batchBlock = ""] = ctx.split("\n\n");
@@ -156,7 +157,7 @@ describe("session inbox", () => {
   it("leaves the messages unread when the context would be cut and the rest cannot go to a file", async () => {
     const sandbox = makeSandbox([{ events: ["PostTool"], stdout: context("r".repeat(9_000)) }]);
     const payload = recorded.claude.postToolUseEdit;
-    const posted = Array.from({ length: 6 }, () => PostInbox(payload.session_id, "m".repeat(600), sandbox.home));
+    const posted = Array.from({ length: 6 }, () => postInbox(payload.session_id, "m".repeat(600), sandbox.home));
     // A custom home keeps the handoff files in its state folder, where a file now stands in the way.
     NodeFS.writeFileSync(NodePath.join(sandbox.home, ".agentkit", "state", "context"), "");
 
@@ -174,7 +175,7 @@ describe("session inbox", () => {
     NodeFS.writeFileSync(transcript_path, "");
     const session = recorded.claude.stop.session_id;
     const posted = Array.from({ length: 120 }, (_, i) =>
-      PostInbox(session, `msg-${i} ${"x".repeat(400)}`, sandbox.home, OVERDUE),
+      postInbox(session, `msg-${i} ${"x".repeat(400)}`, sandbox.home, ...OVERDUE),
     );
 
     const raw = await sandbox.call("claude", "Stop", { ...recorded.claude.stop, transcript_path });
@@ -187,7 +188,7 @@ describe("session inbox", () => {
     // If handoff cannot be written, Stop aborts cleanly and keeps all 120 messages intact.
     const blockedBox = makeSandbox();
     const blockedPosted = Array.from({ length: 120 }, (_, i) =>
-      PostInbox(session, `msg-${i} ${"y".repeat(400)}`, blockedBox.home, OVERDUE),
+      postInbox(session, `msg-${i} ${"y".repeat(400)}`, blockedBox.home, ...OVERDUE),
     );
     NodeFS.writeFileSync(NodePath.join(blockedBox.home, ".agentkit", "state", "context"), "");
     expect(await blockedBox.call("claude", "Stop", recorded.claude.stop)).toBe("");
@@ -207,34 +208,23 @@ describe("session inbox", () => {
     ],
   ] as const)("a %s subagent leaves its parent's messages unread", async (agent, nativeEvent, payload) => {
     const sandbox = makeSandbox();
-    PostInbox(payload.session_id, "for the parent", sandbox.home);
+    postInbox(payload.session_id, "for the parent", sandbox.home);
 
     expect(await sandbox.call(agent, nativeEvent, payload)).toBe("");
-    expect(DrainInbox(payload.session_id, sandbox.home)).toEqual(["for the parent"]);
+    expect(takeUnread(payload.session_id, sandbox.home)).toEqual(["for the parent"]);
   });
 
-  describe("TS bridge safety, static import hygiene, and inbox isolation", () => {
+  describe("static import hygiene and inbox isolation", () => {
     it("never statically imports installer.ts from cli.ts", () => {
       const cliSrc = NodeFS.readFileSync(HOOKS_CLI, "utf8");
       expect(cliSrc).not.toMatch(/^\s*import\b.*["']\.\/(wake|resume|installer|sessions)\.ts["']/m);
-    });
-
-    it("returns neutralOutput without throwing on NUL bytes or --home as nativeEvent in RunHooks", async () => {
-      const sandbox = makeSandbox();
-      expect(await RunHooks("claude", "--home", "{}", sandbox.home)).toBe("");
-      expect(await RunHooks("agy", "--home", "{}", sandbox.home)).toBe("{}");
-      expect(await RunHooks("agy", "PreToolUse", "{}", `${sandbox.home}\0bad`)).toBe(
-        '{"decision":"allow"}',
-      );
-      expect(await RunHooks("claude", "PreTool\0Use", "{}", sandbox.home)).toBe("");
-      expect(await RunHooks("agy", "Stop\0", "{}", sandbox.home)).toBe("{}");
     });
 
     it("never decodes a crafted session_id containing an opaque agentkit:t3:v1 token as a T3 inbox target", async () => {
       const sandbox = makeSandbox();
       const t3Base = tempFolder("agentkit-runner-alias-");
       const victimToken = encodeT3InboxTarget(t3Base, "th-victim");
-      PostInbox({ t3ThreadId: "th-victim", t3BaseDir: t3Base }, "victim secret", sandbox.home);
+      postInbox({ t3ThreadId: "th-victim", t3BaseDir: t3Base }, "victim secret", sandbox.home);
 
       const prevBase = process.env.T3CODE_BASE_DIR;
       delete process.env.T3CODE_BASE_DIR;
@@ -244,7 +234,7 @@ describe("session inbox", () => {
           session_id: victimToken,
         });
         expect(nonT3Out).toBe("");
-        expect(DrainInbox({ t3ThreadId: "th-victim", t3BaseDir: t3Base }, sandbox.home)).toEqual([
+        expect(takeUnread({ t3ThreadId: "th-victim", t3BaseDir: t3Base }, sandbox.home)).toEqual([
           "victim secret",
         ]);
       } finally {

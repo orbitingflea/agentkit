@@ -1,7 +1,7 @@
 use agentkit_hooks_runner::launch::{
-    agent_process_with_skip, has_direct_t3_server_ancestor, is_t3_launcher_proxy,
-    is_t3_managed_argv, is_t3_server_process, parse_linux_cmdline, parse_linux_stat_ppid,
-    parse_macos_procargs2, parse_ps_output, program_name, ProcessEntry,
+    agent_process_from, has_direct_t3_server_ancestor, is_t3_launcher_proxy, is_t3_managed_argv,
+    is_t3_server_process, parse_linux_cmdline, parse_linux_stat_ppid, parse_macos_procargs2,
+    parse_ps_output, program_name, ProcessEntry,
 };
 use agentkit_hooks_runner::shapes::Agent;
 use std::collections::HashMap;
@@ -305,24 +305,9 @@ fn direct_t3_server_ancestor_verification() {
 }
 
 #[test]
-fn step0_skip_parent_preserves_all_8_hops_and_does_not_skip_cli_wrapper() {
-    // Build 1 bridge/legacy-wrapper parent (pid 10) + 7 pass-through shells (pids 9..=3)
-    // + agent at hop 8 (pid 2) + parent (pid 1).
+fn agent_walk_passes_through_shells_for_at_most_8_hops() {
+    // 7 pass-through shells (pids 9..=3) + agent at hop 8 (pid 2).
     let mut table: HashMap<i32, ProcessEntry> = HashMap::new();
-    table.insert(
-        10,
-        ProcessEntry {
-            pid: 10,
-            ppid: 9,
-            argv: vec_s(&[
-                "node",
-                "/home/user/.agentkit/hooks-runner/cli.mjs",
-                "run",
-                "claude",
-                "PreToolUse",
-            ]),
-        },
-    );
     for p in (3..=9).rev() {
         table.insert(
             p,
@@ -342,19 +327,8 @@ fn step0_skip_parent_preserves_all_8_hops_and_does_not_skip_cli_wrapper() {
         },
     );
 
-    // Without --skip-parent, a non-pass-through Node parent (including legacy cli.mjs) stops the walk.
-    assert!(
-        agent_process_with_skip(Agent::Claude, 10, false, |pid| table.get(&pid).cloned()).is_none()
-    );
-
-    // With --skip-parent, step-0 skips the direct parent without consuming any of the 8 hops.
-    let found = agent_process_with_skip(Agent::Claude, 10, true, |pid| table.get(&pid).cloned());
+    let found = agent_process_from(Agent::Claude, 9, |pid| table.get(&pid).cloned());
     assert_eq!(found.map(|(a, _)| a.pid), Some(2));
-
-    // Starting at pid 9 (7 pass-through shells + agent at hop 8) succeeds without skip_parent.
-    let found_direct =
-        agent_process_with_skip(Agent::Claude, 9, false, |pid| table.get(&pid).cloned());
-    assert_eq!(found_direct.map(|(a, _)| a.pid), Some(2));
 
     // One more pass-through shell pushes the agent to hop 9 (> MAX_ANCESTORS) and stops.
     table.insert(
@@ -365,9 +339,7 @@ fn step0_skip_parent_preserves_all_8_hops_and_does_not_skip_cli_wrapper() {
             argv: vec_s(&["/bin/sh", "-c", "exec ..."]),
         },
     );
-    assert!(
-        agent_process_with_skip(Agent::Claude, 11, false, |pid| table.get(&pid).cloned()).is_none()
-    );
+    assert!(agent_process_from(Agent::Claude, 11, |pid| table.get(&pid).cloned()).is_none());
 }
 
 #[test]

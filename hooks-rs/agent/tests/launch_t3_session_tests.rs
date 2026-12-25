@@ -157,7 +157,10 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
         });
         assert_eq!(launch.t3_main(), Some((base_str.as_str(), tid)));
         assert_eq!(launch.scheduled_fresh, Some(fresh));
-        assert_eq!(launch.t3_run_id.as_deref(), if fresh { run_id } else { None });
+        assert_eq!(
+            launch.t3_run_id.as_deref(),
+            if fresh { run_id } else { None }
+        );
     }
 
     let bad_file = sessions_dir.join(format!("codex-{}.json", sha256_hex(b"codex-bad")));

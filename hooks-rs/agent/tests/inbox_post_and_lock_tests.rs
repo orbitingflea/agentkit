@@ -1,12 +1,16 @@
 mod common;
 
 use agentkit_hooks_runner::inbox::{
-    drain_inbox, ensure_private_lock_file, inbox_deadline, post_inbox, stamp, with_inbox_lock,
-    DeadlineAt, InboxTargetInput, PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS,
+    ensure_private_lock_file, inbox_deadline, post_inbox, stamp, sync_inbox, with_inbox_lock,
+    Deadline, InboxCallTarget, InboxTargetInput, PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS,
     MAX_INBOX_SESSION_ID_BYTES, MAX_INBOX_TEXT_BYTES,
 };
 use agentkit_hooks_runner::shapes::{epoch_ms, runner_paths};
-use common::{inbox_root, mode_bits, posted_ms, session_dir, temp_dir, SESSION};
+use agentkit_hooks_runner::transcript::InboxSlot;
+use common::{
+    claim_for, default_facts, inbox_root, mode_bits, posted_ms, session_dir, take_unread, temp_dir,
+    SESSION,
+};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -15,7 +19,7 @@ use std::process::Command;
 use std::sync::mpsc;
 
 #[test]
-fn post_drain_deadlines_ordering_validation_and_symlinks() {
+fn post_deadlines_ordering_validation_and_symlinks() {
     let root = temp_dir("agentkit-inbox-core");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
@@ -43,14 +47,8 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
     assert_eq!(mode_bits(&sdir), 0o700);
     assert_eq!(mode_bits(&inbox_root(&home)), 0o700);
 
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        vec!["first", "second"]
-    );
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(take_unread(&target, home_str), vec!["first", "second"]);
+    assert_eq!(take_unread(&target, home_str), Vec::<String>::new());
     assert!(!sdir.exists());
 
     // Path traversal id stays inside hashed dir.
@@ -60,7 +58,7 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         Path::new(&sp).parent().unwrap(),
         session_dir(&home, "../../../etc/passwd")
     );
-    assert_eq!(drain_inbox(&sneaky, Some(home_str)).unwrap(), vec!["hi"]);
+    assert_eq!(take_unread(&sneaky, home_str), vec!["hi"]);
 
     // Validation rejections
     for bad in [
@@ -72,7 +70,6 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
     ] {
         let t = InboxTargetInput::RawOrOpaque(bad.to_string());
         assert!(post_inbox(&t, "hi", Some(home_str), &PostInboxOptions::default()).is_err());
-        assert!(drain_inbox(&t, Some(home_str)).is_err());
     }
     assert!(post_inbox(
         &target,
@@ -97,7 +94,7 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         "a",
         Some(home_str),
         &PostInboxOptions {
-            deadline_after_ms: Some(1500.0),
+            deadline: Some(Deadline::AfterMs(1500.0)),
             ..Default::default()
         },
     )
@@ -107,7 +104,7 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         "at",
         Some(home_str),
         &PostInboxOptions {
-            deadline_at_ms: Some(DeadlineAt::Ms(1_900_000_000_000.4)),
+            deadline: Some(Deadline::AtMs(1_900_000_000_000.4)),
             ..Default::default()
         },
     )
@@ -117,7 +114,7 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         "n",
         Some(home_str),
         &PostInboxOptions {
-            deadline_at_ms: Some(DeadlineAt::NoDeadline),
+            deadline: Some(Deadline::Never),
             ..Default::default()
         },
     )
@@ -137,33 +134,25 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
 
     for bad_opts in [
         PostInboxOptions {
-            deadline_at_ms: Some(DeadlineAt::Ms(5.0)),
-            deadline_after_ms: Some(5.0),
+            deadline: Some(Deadline::AfterMs(-1.0)),
             ..Default::default()
         },
         PostInboxOptions {
-            deadline_after_ms: Some(-1.0),
+            deadline: Some(Deadline::AfterMs(f64::NAN)),
             ..Default::default()
         },
         PostInboxOptions {
-            deadline_after_ms: Some(f64::NAN),
+            deadline: Some(Deadline::AtMs(f64::INFINITY)),
             ..Default::default()
         },
         PostInboxOptions {
-            deadline_at_ms: Some(DeadlineAt::Ms(f64::INFINITY)),
-            ..Default::default()
-        },
-        PostInboxOptions {
-            deadline_at_ms: Some(DeadlineAt::Ms(-1.0)),
+            deadline: Some(Deadline::AtMs(-1.0)),
             ..Default::default()
         },
     ] {
         assert!(post_inbox(&target, "bad", Some(home_str), &bad_opts).is_err());
     }
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        vec!["d", "a", "at", "n"]
-    );
+    assert_eq!(take_unread(&target, home_str), vec!["d", "a", "at", "n"]);
 
     // Future clock & MAX_SEQUENCE rollover
     post_inbox(
@@ -199,7 +188,7 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         .unwrap()
         .starts_with(&format!("{}-000000", stamp(ahead_ms + 1))));
     assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
+        take_unread(&target, home_str),
         vec!["first", "second", "third", "fourth"]
     );
 
@@ -217,9 +206,6 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
     )
     .unwrap_err();
     assert!(err.contains("a link"), "expected link error, got {err}");
-    assert!(drain_inbox(&target, Some(link_home.to_str().unwrap()))
-        .unwrap_err()
-        .contains("a link"));
 
     // Symlink .msg entry dropped without following.
     post_inbox(
@@ -236,7 +222,18 @@ fn post_drain_deadlines_ordering_validation_and_symlinks() {
         sdir.join(format!("{}-000000-000000000000.msg", stamp(0))),
     )
     .unwrap();
-    assert_eq!(drain_inbox(&target, Some(home_str)).unwrap(), vec!["real"]);
+    let mut delivery = sync_inbox(
+        &InboxCallTarget::Standard(target.clone()),
+        &default_facts(),
+        Some(claim_for(InboxSlot::PostTool, 10_000)),
+        Some(home_str),
+        || true,
+        |_| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert!(delivery.text.ends_with("]\nreal"));
+    delivery.settle(true).unwrap();
     assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
     assert!(!sdir.exists());
 

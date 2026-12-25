@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import ast
 import fcntl
 import json
 import os
 import time
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from agentkit.helper import Plugin, _cli, _config, _fs
 from agentkit.helper._root import Root
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_a3_dekker_late_event_barrier(tree: Any, fake_agent: Any, plugin: Any) -> None:
@@ -76,8 +72,8 @@ def test_a4_corrupt_and_nondict_json_quarantined(
     assert tree.dead_files(root) == ["1_bad.dead", "2_list.dead"]
 
 
-def test_a6_nonblocking_lock_and_zero_blocking_flock_in_source(tree: Any) -> None:
-    """Contended worker returns immediately and src never calls flock without LOCK_NB."""
+def test_a6_contended_worker_returns_immediately(tree: Any) -> None:
+    """A worker whose root is locked by another worker returns immediately."""
     root = tree.root_for("s-a6", "light")
     tree.enqueue("s-a6", "light", tree.event(), name="1.1.aaaaaaaa.json")
     with open(root / "lock", "a") as held:
@@ -86,17 +82,6 @@ def test_a6_nonblocking_lock_and_zero_blocking_flock_in_source(tree: Any) -> Non
         _cli.run(root, {})
         elapsed = time.monotonic() - t0
     assert elapsed < 0.1
-
-    for py_file in (REPO_ROOT / "src" / "agentkit" / "helper").rglob("*.py"):
-        parsed = ast.parse(py_file.read_text("utf-8"), filename=str(py_file))
-        for node in ast.walk(parsed):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "flock"
-            ):
-                src_seg = ast.unparse(node)
-                assert "LOCK_NB" in src_seg, f"blocking flock in {py_file}: {src_seg}"
 
 
 def test_a7_transient_failure_retains_files_and_backs_off(

@@ -1,7 +1,7 @@
 mod common;
 
-use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::Agent;
 use common::{recorded_payloads, temp_dir, write_rule};
 use serde_json::{json, Value};

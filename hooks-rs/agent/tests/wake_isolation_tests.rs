@@ -1,10 +1,10 @@
 mod common;
 
-use agentkit_hooks_runner::inbox::{drain_inbox, post_inbox, InboxTargetInput, PostInboxOptions};
+use agentkit_hooks_runner::inbox::{post_inbox, InboxTargetInput, PostInboxOptions};
 use agentkit_hooks_runner::resume::{ResumeResult, T3SessionRef};
 use agentkit_hooks_runner::shapes::epoch_ms;
 use agentkit_hooks_runner::wake::{scan_inbox_wakes_with, WakeScanOptions};
-use common::{make_stub_t3, read_wake, t3_dir, temp_dir};
+use common::{make_stub_t3, read_wake, t3_dir, take_unread, temp_dir};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::fs;
@@ -57,20 +57,20 @@ fn wake_scan_tampered_target_refused() {
 }
 
 #[test]
-fn wake_scan_phase_b_drain_race_and_fairness() {
+fn wake_scan_phase_b_empty_race_and_fairness() {
     let root = temp_dir("agentkit-wake-race");
     let t3_base = temp_dir("agentkit-wake-race-base");
     let base_str = t3_base.to_str().unwrap();
 
-    // Phase B drain race + earliest-due fairness with max_wakes=2.
+    // Phase B emptied-inbox race + earliest-due fairness with max_wakes=2.
     let race_home = root.join("race");
     let race_str = race_home.to_str().unwrap();
     post_inbox(
         &InboxTargetInput::T3 {
-            thread_id: "th-drain".to_string(),
+            thread_id: "th-emptied".to_string(),
             base_dir: Some(base_str.to_string()),
         },
-        "drained during wake",
+        "taken during wake",
         Some(race_str),
         &PostInboxOptions {
             wake_after_seconds: Some(0.0),
@@ -78,7 +78,7 @@ fn wake_scan_phase_b_drain_race_and_fairness() {
         },
     )
     .unwrap();
-    let drain_dir = t3_dir(&race_home, base_str, "th-drain");
+    let emptied_dir = t3_dir(&race_home, base_str, "th-emptied");
     scan_inbox_wakes_with(
         &WakeScanOptions {
             home_folder: Some(race_str.to_string()),
@@ -86,19 +86,18 @@ fn wake_scan_phase_b_drain_race_and_fairness() {
         },
         || epoch_ms() + 1000,
         |_, _, _| {
-            let got = drain_inbox(
+            let got = take_unread(
                 &InboxTargetInput::T3 {
-                    thread_id: "th-drain".to_string(),
+                    thread_id: "th-emptied".to_string(),
                     base_dir: Some(base_str.to_string()),
                 },
-                Some(race_str),
-            )
-            .unwrap();
-            assert_eq!(got, vec!["drained during wake"]);
+                race_str,
+            );
+            assert_eq!(got, vec!["taken during wake"]);
             Ok(ResumeResult::Resumed {
                 route: "t3",
                 t3: T3SessionRef {
-                    thread_id: "th-drain".to_string(),
+                    thread_id: "th-emptied".to_string(),
                     base_dir: base_str.to_string(),
                 },
                 delivery: "started".to_string(),
@@ -107,7 +106,7 @@ fn wake_scan_phase_b_drain_race_and_fairness() {
         },
     )
     .unwrap();
-    assert!(!drain_dir.exists());
+    assert!(!emptied_dir.exists());
 
     let t0 = epoch_ms();
     for (tid, delay) in [("th-c", 30.0), ("th-a", 10.0), ("th-b", 20.0)] {

@@ -25,10 +25,6 @@ export type LstatResult =
   | { readonly ok: true; readonly stat: Stats | null }
   | { readonly ok: false; readonly problem: string };
 
-export type ReadDirResult =
-  | { readonly ok: true; readonly names: ReadonlyArray<string> }
-  | { readonly ok: false; readonly problem: string };
-
 export const snapshotText = (
   snapshot: Extract<Snapshot, { readonly state: "file" }>,
 ): string =>
@@ -43,15 +39,6 @@ export const lstatEntry = (path: string): LstatResult => {
     return { ok: true, stat: NodeFS.lstatSync(path) };
   } catch (cause) {
     if (isNoEntry(cause)) return { ok: true, stat: null };
-    return { ok: false, problem: `cannot read it: ${errorText(cause)}` };
-  }
-};
-
-export const readDirEntries = (path: string): ReadDirResult => {
-  try {
-    return { ok: true, names: NodeFS.readdirSync(path).sort() };
-  } catch (cause) {
-    if (isNoEntry(cause)) return { ok: true, names: [] };
     return { ok: false, problem: `cannot read it: ${errorText(cause)}` };
   }
 };

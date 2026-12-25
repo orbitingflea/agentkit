@@ -39,16 +39,9 @@ const singleQuote = (word: string): string => `'${word.replaceAll("'", "'\\''")}
 const shellQuote = (word: string): string =>
   SHELL_SAFE_WORD.test(word) ? word : singleQuote(word);
 
-// The agents hand the command to a shell. Both the native binary and legacy cli.mjs (quoted or bare) are ours.
+// The agents hand the command to a shell, so the runner's path can be quoted or bare.
 export const runnerWords = (runner: Runner): ReadonlyArray<string> => [
-  ...new Set([
-    shellQuote(runner.entry),
-    singleQuote(runner.entry),
-    runner.entry,
-    shellQuote(runner.legacyEntry),
-    singleQuote(runner.legacyEntry),
-    runner.legacyEntry,
-  ]),
+  ...new Set([shellQuote(runner.entry), singleQuote(runner.entry), runner.entry]),
 ];
 
 export const startsRunner = (command: unknown, runner: Runner, agent?: Agent): boolean =>

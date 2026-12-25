@@ -1,4 +1,3 @@
-mod drain_cmd;
 pub mod inspect_cmd;
 mod io;
 mod post_cmd;
@@ -6,12 +5,12 @@ mod resume_cmd;
 mod scope_file_cmd;
 mod target_args;
 
-pub use io::{ignore_sigpipe, read_stdin, read_stdin_up_to, write_all_fd, write_bytes_to_stdout};
+pub use io::{ignore_sigpipe, read_stdin, read_stdin_up_to, write_bytes_to_stdout};
 
-use crate::runner::run_hooks_transaction_with_skip;
+use crate::runner::run_hooks_transaction;
 use crate::shapes::{path_basename, path_dirname, try_resolve_home, Agent};
-use agentkit_hook_common::t3::real_path;
 use crate::wake::scan_inbox_wakes;
+use agentkit_hook_common::t3::real_path;
 
 pub(super) const INBOX_WAKE_SCAN_USAGE: &str = "wake-scan [--json]";
 
@@ -22,8 +21,6 @@ Usage: agentkit-hooks-runner [--home <dir>] <command>
                                           resume a T3-managed thread (stdin without text)
   inbox post [--deadline-seconds <n> | --deadline-at <iso> | --no-deadline] [--wake-after-seconds <n>] [--key <idempotency-key>] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>) [text|-]
                                           post a message to a session or T3 inbox (stdin without text)
-  inbox drain [--json | --raw-framed] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>)
-                                          atomically claim and remove unread messages for a target
   inbox wake-scan [--json]
                                           scan T3 inboxes for due wakes and expired messages
   inspect --json [--user] [--project-of <dir>]...
@@ -132,20 +129,10 @@ where
     match command {
         Some("run") => {
             let mut print = |s: &str| print_bytes(s.as_bytes());
-            let (skip_parent, run_args) = match args.first().map(String::as_str) {
-                Some("--skip-parent") => (true, &args[1..]),
-                _ => (false, args),
-            };
-            if let Some(agent) = run_args.first().and_then(|s| Agent::parse(s)) {
-                let native_event = run_args.get(1).map(String::as_str).unwrap_or("");
+            if let Some(agent) = args.first().and_then(|s| Agent::parse(s)) {
+                let native_event = args.get(1).map(String::as_str).unwrap_or("");
                 let stdin_text = read_input(None);
-                let mut run = run_hooks_transaction_with_skip(
-                    agent,
-                    native_event,
-                    &stdin_text,
-                    home,
-                    skip_parent,
-                );
+                let mut run = run_hooks_transaction(agent, native_event, &stdin_text, home);
                 let written = print(&run.stdout);
                 run.settle(written);
             }
@@ -193,9 +180,6 @@ where
                     }
                 }
             }
-            Some("drain") => {
-                drain_cmd::run_inbox_drain(&args[1..], home, &mut read_input, &mut print_bytes)
-            }
             Some("post") => {
                 let mut print = |s: &str| print_bytes(s.as_bytes());
                 post_cmd::run_inbox_post(&args[1..], home, &mut read_input, &mut print)
@@ -227,17 +211,4 @@ where
             wrong_use(&format!("unknown command {other}"), &mut print)
         }
     }
-}
-
-pub fn run_cli<F, R>(
-    argv: &[String],
-    default_home: Option<String>,
-    mut read_input: R,
-    print: F,
-) -> i32
-where
-    R: FnMut() -> String,
-    F: FnMut(&[u8]) -> bool,
-{
-    run_cli_with_io(argv, default_home, |_| read_input(), print)
 }

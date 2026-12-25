@@ -4,7 +4,8 @@ import type { Agent, HookEventName, ToolClass } from "../../abstract/hooks.ts";
 import agyRecorded from "../fixtures/recorded/agy.json" with { type: "json" };
 import claudeRecorded from "../fixtures/recorded/claude.json" with { type: "json" };
 import codexRecorded from "../fixtures/recorded/codex.json" with { type: "json" };
-import { CheckHooks, RunHooks, SetupHooks, TeardownHooks } from "../index.ts";
+import { resolveRunnerBinary } from "../bridge.ts";
+import { CheckHooks, SetupHooks, TeardownHooks } from "../index.ts";
 
 export const recorded = {
   claude: claudeRecorded,
@@ -20,7 +21,7 @@ const NodePath = process.getBuiltinModule("node:path");
 const HOOKS_DIR = NodePath.resolve(import.meta.dirname, "..");
 
 export const HOOKS_CLI = NodePath.join(HOOKS_DIR, "cli.ts");
-export const HOOKS_MODULE = NodePath.join(HOOKS_DIR, "index.ts");
+const HOOKS_MODULE = NodePath.join(HOOKS_DIR, "index.ts");
 
 export const AGENTS: ReadonlyArray<Agent> = ["claude", "codex", "agy"];
 export const ALL_AGENT_SET: ReadonlySet<Agent> = new Set(AGENTS);
@@ -175,6 +176,97 @@ export const inHooksChildProcess = (code: string, timeout = 10_000) =>
     { encoding: "utf8", timeout, killSignal: "SIGKILL" },
   );
 
+const hookArgs = (agent: Agent, nativeEvent: string, home: string): ReadonlyArray<string> => [
+  "--home",
+  home,
+  "run",
+  agent,
+  nativeEvent,
+];
+
+/** Gives one native hook call to the runner binary and returns the answer it prints. */
+export const runHooks = (
+  agent: Agent,
+  nativeEvent: string,
+  stdinText: string,
+  home: string,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const child = NodeChildProcess.spawn(
+      resolveRunnerBinary(),
+      hookArgs(agent, nativeEvent, home),
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
+    const chunks: Array<Buffer> = [];
+    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.stdin.on("error", () => undefined);
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0
+        ? resolve(Buffer.concat(chunks).toString("utf8"))
+        : reject(new Error(`the hook runner exited ${code}`)),
+    );
+    child.stdin.end(stdinText, "utf8");
+  });
+
+/** Like `runHooks`, for a test that a call returns at all: kills the runner after 10 seconds. */
+export const runHooksWithin10Seconds = (
+  agent: Agent,
+  nativeEvent: string,
+  stdinText: string,
+  home: string,
+) => {
+  const { status, stdout } = NodeChildProcess.spawnSync(
+    resolveRunnerBinary(),
+    hookArgs(agent, nativeEvent, home),
+    { input: stdinText, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },
+  );
+  return { status, stdout };
+};
+
+export type InboxTarget = string | { readonly t3ThreadId: string; readonly t3BaseDir: string };
+
+/** Posts one message through `inbox post` and returns the path of its file. */
+export const postInbox = (
+  target: InboxTarget,
+  text: string,
+  home: string,
+  ...flags: ReadonlyArray<string>
+): string => {
+  const words =
+    typeof target === "string"
+      ? ["--", target, "-"]
+      : [`--t3-thread=${target.t3ThreadId}`, `--t3-base-dir=${target.t3BaseDir}`, "-"];
+  const run = NodeChildProcess.spawnSync(
+    resolveRunnerBinary(),
+    ["--home", home, "inbox", "post", ...flags, ...words],
+    { input: text, encoding: "utf8" },
+  );
+  if (run.status !== 0) throw new Error(run.stdout || run.stderr);
+  return run.stdout.trimEnd();
+};
+
+/** Takes the unread messages out of an inbox, oldest first. */
+export const takeUnread = (target: InboxTarget, home: string): ReadonlyArray<string> => {
+  const dir =
+    typeof target === "string"
+      ? sessionInboxDir(home, target)
+      : NodePath.join(
+          inboxRoot(home),
+          t3FolderName(canonicalizeBaseDir(target.t3BaseDir), target.t3ThreadId),
+        );
+  if (!NodeFS.existsSync(dir)) return [];
+  return NodeFS.readdirSync(dir)
+    .filter((name) => MESSAGE_RE.test(name))
+    .sort()
+    .map((name) => {
+      const path = NodePath.join(dir, name);
+      const text = NodeFS.readFileSync(path, "utf8");
+      NodeFS.rmSync(path);
+      return text;
+    });
+};
+
 export interface HookStub {
   readonly events: ReadonlyArray<HookEventName>;
   readonly toolClasses?: ReadonlyArray<ToolClass>;
@@ -269,9 +361,9 @@ export const makeHookSandbox = (
     hooksDir,
     cwd,
     call: (agent: Agent, nativeEvent: string, payload: object, at: string = cwd) =>
-      RunHooks(agent, nativeEvent, JSON.stringify({ ...payload, cwd: at }), home),
+      runHooks(agent, nativeEvent, JSON.stringify({ ...payload, cwd: at }), home),
     callText: (agent: Agent, nativeEvent: string, stdinText: string) =>
-      RunHooks(agent, nativeEvent, stdinText, home),
+      runHooks(agent, nativeEvent, stdinText, home),
     received: (index = 0) => readJsonLines(captureFile(index)),
     errors: () => readJsonLines(NodePath.join(home, ".agentkit", "state", "errors.jsonl")),
     project: (name: string, projectStubs: ReadonlyArray<HookStub>) => {
@@ -397,7 +489,6 @@ export const makeInstallerHome = (
     files,
     runnerDir,
     runner: NodePath.join(runnerDir, "agentkit-hooks-runner"),
-    cli: NodePath.join(runnerDir, "cli.mjs"),
     hooksDir,
     errorLog: NodePath.join(home, ".agentkit", "state", "errors.jsonl"),
     env: { HOME: home, PATH: process.env.PATH ?? "" },

@@ -27,7 +27,7 @@ import {
 import { createSnapshots, type Snapshots, snapshotText } from "./snapshot.ts";
 import {
   type ChangePlan,
-  type FileChange,
+  type FileWrite,
   hookFilesOf,
   type HookTarget,
   runnerOf,
@@ -47,7 +47,7 @@ export const planHookWiring = (
   files: Snapshots = createSnapshots(),
 ): ChangePlan => {
   const runner = runnerOf(home);
-  const changes: Array<FileChange> = [];
+  const changes: Array<FileWrite> = [];
   const problems: Array<WiringProblem> = [];
   const problemAt = (path: string, text: string, line = `${path}: ${text}`): void => {
     problems.push({ path, text, line });

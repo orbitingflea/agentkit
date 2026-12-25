@@ -2,14 +2,15 @@ mod common;
 
 use agentkit_hooks_runner::adapters::InboxEvent;
 use agentkit_hooks_runner::inbox::{
-    drain_inbox, post_inbox, sync_inbox, InboxCallTarget, InboxFacts, InboxTargetInput,
+    post_inbox, sync_inbox, Deadline, InboxCallTarget, InboxFacts, InboxTargetInput,
     PostInboxOptions, EXTERNAL_WRITER_MAX_MS, MAX_INBOX_RETRIES,
 };
 use agentkit_hooks_runner::runner::answer_inbox_needs_launch_detection;
 use agentkit_hooks_runner::shapes::{epoch_ms, iso_time, runner_paths, Agent, JsonObject};
 use agentkit_hooks_runner::transcript::InboxSlot;
 use common::{
-    age_flight, append_jsonl, claim_for, default_facts, session_dir, strip_batch, temp_dir, SESSION,
+    age_flight, append_jsonl, claim_for, default_facts, session_dir, strip_batch, take_unread,
+    temp_dir, SESSION,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -161,7 +162,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         "due-now",
         Some(home_str),
         &PostInboxOptions {
-            deadline_after_ms: Some(0.0),
+            deadline: Some(Deadline::AfterMs(0.0)),
             ..Default::default()
         },
     )
@@ -291,10 +292,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     .is_none());
     assert!(!Path::new(&fresh_path).exists());
     assert!(Path::new(&old_path).exists());
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        vec!["old-stuck"]
-    );
+    assert_eq!(take_unread(&target, home_str), vec!["old-stuck"]);
 
     // 5. EXTERNAL_WRITER_MAX_MS recovery (including macOS pidStart = 0).
     post_inbox(
@@ -441,7 +439,7 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
         "for self",
         Some(home_str),
         &PostInboxOptions {
-            deadline_after_ms: Some(3_600_000.0),
+            deadline: Some(Deadline::AfterMs(3_600_000.0)),
             ..Default::default()
         },
     )

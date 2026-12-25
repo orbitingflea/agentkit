@@ -72,16 +72,6 @@ pub fn run_hooks_transaction(
     stdin_text: &str,
     home_folder: Option<&str>,
 ) -> HookRun {
-    run_hooks_transaction_with_skip(agent, native_event, stdin_text, home_folder, false)
-}
-
-pub fn run_hooks_transaction_with_skip(
-    agent: Agent,
-    native_event: &str,
-    stdin_text: &str,
-    home_folder: Option<&str>,
-    skip_parent: bool,
-) -> HookRun {
     let paths = runner_paths(home_folder);
     let mut active_inbox: Option<InboxAnswer> = None;
     let result: Result<HookRun, String> = (|| {
@@ -93,7 +83,7 @@ pub fn run_hooks_transaction_with_skip(
         let parsed = parse_native_event(agent, native_event, raw, &paths)?;
         let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
 
-        let mut launch_ctx = LaunchContext::new(agent, raw, &paths, skip_parent);
+        let mut launch_ctx = LaunchContext::new(agent, raw, &paths);
 
         let is_session_start = parsed
             .events

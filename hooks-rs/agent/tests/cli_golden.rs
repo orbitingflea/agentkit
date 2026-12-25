@@ -1,8 +1,9 @@
 mod common;
 
+use agentkit_hooks_runner::inbox::InboxTargetInput;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, random_hex};
 use common::{
-    expected_usage, DRAIN_USAGE, IF_SCOPE_FILE_USAGE, POST_USAGE, RESUME_USAGE, WAKE_USAGE,
+    expected_usage, take_unread, IF_SCOPE_FILE_USAGE, POST_USAGE, RESUME_USAGE, WAKE_USAGE,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -166,14 +167,7 @@ fn help_unknown_command_and_home_argument_rules() {
     let sb = Sandbox::new("agentkit-cli-home");
     let trailing = exec_bin(
         Path::new(BIN),
-        &[
-            "run",
-            "--skip-parent",
-            "agy",
-            "PreToolUse",
-            "--home",
-            &sb.home_s,
-        ],
+        &["run", "agy", "PreToolUse", "--home", &sb.home_s],
         Some(b"{}"),
         None,
     );
@@ -218,7 +212,7 @@ fn run_command_neutral_and_blocking_outputs() {
         ("agy", "PreToolUse", b"{}", r#"{"decision":"allow"}"#),
         ("agy", "PostToolUse", b"{}", "{}"),
     ] {
-        sb.run_in(&["run", "--skip-parent", agent, ev], stdin)
+        sb.run_in(&["run", agent, ev], stdin)
             .expect_text(0, expected);
     }
 
@@ -238,10 +232,7 @@ fn run_command_neutral_and_blocking_outputs() {
         "tool_input": {"command": "echo hi"}
     })
     .to_string();
-    let claude = sb.run_in(
-        &["run", "--skip-parent", "claude", "PreToolUse"],
-        payload.as_bytes(),
-    );
+    let claude = sb.run_in(&["run", "claude", "PreToolUse"], payload.as_bytes());
     assert_eq!(claude.code, Some(0));
     assert!(claude.stderr.is_empty());
     assert_eq!(
@@ -291,15 +282,8 @@ fn inbox_post_human_json_deadlines_idempotency_and_targets() {
         dl(&["--deadline-at", "2099-01-02T03:04:05.000Z"]),
         "2099-01-02T03:04:05.000Z"
     );
-    assert_eq!(
-        dl(&["--deadline-at-ms=4070908800000"]),
-        "2099-01-01T00:00:00.000Z"
-    );
     assert!(is_utc_iso(
         dl(&["--deadline-seconds", "120"]).as_str().unwrap()
-    ));
-    assert!(is_utc_iso(
-        dl(&["--deadline-after-ms=60000"]).as_str().unwrap()
     ));
 
     // Leading-dash target/text via `--`, explicit `-` stdin, and implicit stdin.
@@ -313,16 +297,21 @@ fn inbox_post_human_json_deadlines_idempotency_and_targets() {
         Some(0)
     );
     post(&["--", "-dash", "-txt"]);
-    sb.run(&["inbox", "drain", "--", "-dash"])
-        .expect_json(0, json!(["in-1\n", "in-2", "-txt"]));
+    let unread = |target| take_unread(&target, &sb.home_s);
+    assert_eq!(
+        unread(InboxTargetInput::RawOrOpaque("-dash".to_string())),
+        ["in-1\n", "in-2", "-txt"]
+    );
 
     // --key idempotency returns identical path and stores once.
     assert_eq!(
         post(&["--key", "k1", "idem", "once"]).text(),
         post(&["--key=k1", "idem", "once"]).text()
     );
-    sb.run(&["inbox", "drain", "idem"])
-        .expect_json(0, json!(["once"]));
+    assert_eq!(
+        unread(InboxTargetInput::RawOrOpaque("idem".to_string())),
+        ["once"]
+    );
 
     // T3 target via --t3-thread/--t3-base-dir + --wake-after-seconds and --target=<token>.
     let base = sb.t3_base();
@@ -343,41 +332,13 @@ fn inbox_post_human_json_deadlines_idempotency_and_targets() {
     assert!(is_utc_iso(tv["wakeAt"].as_str().unwrap()));
 
     post(&[&tok_arg, "t3-b"]);
-    sb.run(&["inbox", "drain", "--t3-thread=th-1", &base_arg])
-        .expect_json(0, json!(["t3-a", "t3-b"]));
-}
-
-#[test]
-fn inbox_drain_json_default_and_raw_framed() {
-    let sb = Sandbox::new("agentkit-cli-drain");
-
-    for (args, expected) in [
-        (&["inbox", "drain", "empty"][..], &b"[]\n"[..]),
-        (&["inbox", "drain", "--json", "empty"][..], &b"[]\n"[..]),
-        (&["inbox", "drain", "--raw-framed", "empty"][..], &b""[..]),
-    ] {
-        assert_eq!(sb.ok(args).stdout, expected);
-    }
-
-    sb.ok(&["inbox", "post", "sj", "line1\n\"quoted\""]);
-    sb.ok(&["inbox", "post", "sj", "café 🚀"]);
-    sb.run(&["inbox", "drain", "sj"])
-        .expect_text(0, "[\"line1\\n\\\"quoted\\\"\",\"café 🚀\"]\n");
-    sb.run(&["inbox", "drain", "sj"]).expect_text(0, "[]\n");
-
-    let (r1, r2) = ("alpha", "βeta\n✨");
-    sb.ok(&["inbox", "post", "sr", r1]);
-    sb.ok(&["inbox", "post", "sr", r2]);
-    let mut expected = Vec::new();
-    for msg in [r1, r2] {
-        expected.extend_from_slice(&(msg.len() as u32).to_le_bytes());
-        expected.extend_from_slice(msg.as_bytes());
-    }
     assert_eq!(
-        sb.ok(&["inbox", "drain", "--raw-framed", "sr"]).stdout,
-        expected
+        unread(InboxTargetInput::T3 {
+            thread_id: "th-1".to_string(),
+            base_dir: Some(base),
+        }),
+        ["t3-a", "t3-b"]
     );
-    assert_eq!(sb.ok(&["inbox", "drain", "--raw-framed", "sr"]).stdout, b"");
 }
 
 #[test]
@@ -398,7 +359,7 @@ fn inbox_usage_and_runtime_errors() {
                 "inbox",
                 "post",
                 "--no-deadline",
-                "--deadline-at-ms=1",
+                "--deadline-seconds=1",
                 "s",
                 "hi",
             ],
@@ -409,21 +370,13 @@ fn inbox_usage_and_runtime_errors() {
         &[&["inbox", "post"], &["inbox", "post", "s", "hi", "extra"]],
     );
     check(
-        &format!("inbox takes {DRAIN_USAGE}"),
-        &[
-            &["inbox", "drain"],
-            &["inbox", "drain", "s", "extra"],
-            &["inbox", "drain", "--json", "--raw-framed", "s"],
-        ],
-    );
-    check(
         &format!("inbox wake-scan takes {WAKE_USAGE}"),
         &[&["inbox", "wake-scan", "--bogus"]],
     );
 
     for args in [
         &["inbox", "post", "s", ""][..],
-        &["inbox", "drain", "--target", "bad"][..],
+        &["inbox", "post", "--target", "bad", "hi"][..],
     ] {
         let out = sb.run(args);
         let s = out.text();
@@ -498,7 +451,7 @@ fn resume_all_variants_human_and_json_and_errors() {
     )
     .expect_text(0, "resumed (t3)\n");
     run_r(
-        &["resume", "--idle-only", "--silent", "--timeout-seconds=5", "--json", "--target", &tok],
+        &["resume", "--idle-only", "--silent", "--json", "--target", &tok],
         Some(b"from-stdin"),
         Some(&ok_bin),
     )

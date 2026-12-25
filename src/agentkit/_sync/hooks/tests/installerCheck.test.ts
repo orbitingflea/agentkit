@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RunHooks } from "../index.ts";
 import {
   foreignHandler,
   inHooksChildProcess as inChildProcess,
   json,
   makeInstallerHome,
   recorded,
+  runHooks,
   takeCodexContextLimitOut,
   useTempFolder,
 } from "./kit.ts";
@@ -160,12 +160,12 @@ describe("CheckHooks", () => {
     expect(sandbox.check().problems).toEqual([]);
   });
 
-  it("gives a failed run of RunHooks as a recent failure", async () => {
+  it("gives a failed hook run as a recent failure", async () => {
     const sandbox = makeHome();
     sandbox.setup();
     sandbox.rule("crash", { events: ["Stop"], command: ["/bin/sh", "-c", "exit 3"] });
 
-    await RunHooks(
+    await runHooks(
       "claude",
       "Stop",
       JSON.stringify({ ...recorded.claude.stop, cwd: sandbox.home }),

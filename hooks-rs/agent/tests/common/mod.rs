@@ -1,9 +1,12 @@
 #![allow(dead_code)]
 
-use agentkit_hooks_runner::inbox::{session_folder_name, InboxClaim, InboxFacts, InboxItem};
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::t3_folder_name;
-use agentkit_hooks_runner::shapes::{random_hex, Agent};
+use agentkit_hooks_runner::inbox::{
+    inbox_folder_for, list_folder, resolve_inbox_target, session_folder_name, unread_names,
+    InboxClaim, InboxFacts, InboxItem, InboxTargetInput,
+};
+use agentkit_hooks_runner::shapes::{random_hex, runner_paths, Agent};
 use agentkit_hooks_runner::transcript::InboxSlot;
 use agentkit_hooks_runner::wake::WakeState;
 use serde_json::{json, Value};
@@ -13,7 +16,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const POST_USAGE: &str = "post [--deadline-seconds <n> | --deadline-at <iso> | --no-deadline] [--wake-after-seconds <n>] [--key <idempotency-key>] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>) [text|-]";
-pub const DRAIN_USAGE: &str = "drain [--json | --raw-framed] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>)";
 pub const WAKE_USAGE: &str = "wake-scan [--json]";
 pub const RESUME_USAGE: &str = "resume [--idle-only] [--silent] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <inbox-target>) [text|-]";
 pub const INSPECT_USAGE: &str = "inspect --json [--user] [--project-of <dir>]...";
@@ -28,8 +30,6 @@ pub fn expected_usage() -> String {
             "{p}resume a T3-managed thread (stdin without text)\n",
             "  inbox {post}\n",
             "{p}post a message to a session or T3 inbox (stdin without text)\n",
-            "  inbox {drain}\n",
-            "{p}atomically claim and remove unread messages for a target\n",
             "  inbox {wake}\n",
             "{p}scan T3 inboxes for due wakes and expired messages\n",
             "  {inspect}\n",
@@ -40,7 +40,6 @@ pub fn expected_usage() -> String {
         p = " ".repeat(42),
         resume = RESUME_USAGE,
         post = POST_USAGE,
-        drain = DRAIN_USAGE,
         wake = WAKE_USAGE,
         inspect = INSPECT_USAGE,
         if_scope_file = IF_SCOPE_FILE_USAGE,
@@ -180,4 +179,24 @@ pub fn age_flight(dir: &Path, delta_ms: i64) {
     let cur = val["claimedAtMs"].as_i64().unwrap();
     val["claimedAtMs"] = json!(cur - delta_ms);
     fs::write(&file, val.to_string()).unwrap();
+}
+
+pub fn take_unread(target: &InboxTargetInput, home: &str) -> Vec<String> {
+    let resolved = resolve_inbox_target(target).unwrap();
+    let dir = PathBuf::from(inbox_folder_for(
+        &runner_paths(Some(home)),
+        resolved.folder_name(),
+    ));
+    let files = list_folder(dir.to_str().unwrap()).unwrap();
+    let texts = unread_names(&files.unwrap_or_default())
+        .iter()
+        .map(|name| {
+            let file = dir.join(name);
+            let text = fs::read_to_string(&file).unwrap();
+            fs::remove_file(&file).unwrap();
+            text
+        })
+        .collect();
+    let _ = fs::remove_dir(&dir);
+    texts
 }

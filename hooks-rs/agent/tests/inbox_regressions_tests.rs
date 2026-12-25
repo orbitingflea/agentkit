@@ -16,23 +16,23 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[test]
-fn pr2b_review_regressions_deadlines_bridge_flags_sqlite_surrogates_and_iso() {
+fn pr2b_review_regressions_deadlines_flag_forms_sqlite_surrogates_and_iso() {
     let root = temp_dir("agentkit-pr2b-reg");
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
     let home_str = home.to_str().unwrap();
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
 
-    // 1. Mixing CLI deadlines with raw bridge deadline flags is refused.
+    // 1. A second deadline flag is refused.
     for extra in [
-        vec!["--deadline-seconds", "10", "--deadline-after-ms=5000"],
+        vec!["--deadline-seconds", "10", "--no-deadline"],
         vec![
             "--deadline-at",
             "2030-01-01T00:00:00Z",
-            "--deadline-after-ms=5000",
+            "--deadline-seconds",
+            "10",
         ],
-        vec!["--deadline-seconds", "10", "--deadline-at-ms=1900000000000"],
-        vec!["--no-deadline", "--no-deadline", "--deadline-after-ms=5000"],
+        vec!["--no-deadline", "--no-deadline"],
     ] {
         let mut args = vec!["--home", home_str, "inbox", "post"];
         args.extend(extra);
@@ -41,12 +41,12 @@ fn pr2b_review_regressions_deadlines_bridge_flags_sqlite_surrogates_and_iso() {
         assert_eq!(out.status.code(), Some(1));
         assert!(
             String::from_utf8_lossy(&out.stdout).contains("Usage:"),
-            "expected usage error for mixed flags {args:?}, got: {}",
+            "expected usage error for repeated flags {args:?}, got: {}",
             String::from_utf8_lossy(&out.stdout)
         );
     }
 
-    // 2. Bridge `=` forms forward empty/whitespace targets and keys into domain validation / JSON refusal.
+    // 2. The `=` forms forward empty/whitespace targets and keys into domain validation / JSON refusal.
     let res_empty = Command::new(bin)
         .args([
             "--home",

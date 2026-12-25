@@ -8,11 +8,11 @@ import {
   checkpoint,
   contextOutput as context,
   deniedPreTool as denied,
-  inHooksChildProcess as inChildProcess,
   injected,
   makeAgyConversation as makeAgyConversationWithTemp,
   makeHookSandbox,
   recorded,
+  runHooksWithin10Seconds,
   reply,
   useTempFolder,
   userInput,
@@ -228,14 +228,9 @@ describe("what a hook call leaves on disk", () => {
     NodeChildProcess.execFileSync("mkfifo", [log]);
     const stdinText = JSON.stringify({ ...recorded.claude.preToolUseShell, cwd: sandbox.cwd });
 
-    const run = inChildProcess(
-      `const answer = await hooks.RunHooks("claude", "PreToolUse", ${JSON.stringify(stdinText)}, ${JSON.stringify(sandbox.home)});
-process.stdout.write(JSON.stringify(answer));`,
-    );
-
-    expect({ status: run.status, stdout: run.stdout }, "RunHooks returns within 10 s").toEqual({
+    expect(runHooksWithin10Seconds("claude", "PreToolUse", stdinText, sandbox.home)).toEqual({
       status: 0,
-      stdout: '""',
+      stdout: "",
     });
     expect(sandbox.received(), "the failing hook ran").toHaveLength(1);
     expect(NodeFS.lstatSync(log).isFIFO(), "the FIFO stays").toBe(true);

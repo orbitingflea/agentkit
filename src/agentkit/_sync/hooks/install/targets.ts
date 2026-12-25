@@ -5,25 +5,16 @@ import { AGENTS } from "../shapes.ts";
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-const ENTRY_BINARY = RUNNER_BINARY_NAME;
-const LEGACY_ENTRY_MODULE = "cli.mjs";
-
 /** The one hook runner of a home folder, which every wired agent starts. */
 export interface Runner {
   readonly dir: string;
   /** The program that the agents start for each hook call. */
   readonly entry: string;
-  /** Legacy Node entry (`cli.mjs`), recognized for upgrade and teardown. */
-  readonly legacyEntry: string;
 }
 
 export const runnerOf = (home: string): Runner => {
   const dir = NodePath.join(home, ".agentkit", "hooks-runner");
-  return {
-    dir,
-    entry: NodePath.join(dir, ENTRY_BINARY),
-    legacyEntry: NodePath.join(dir, LEGACY_ENTRY_MODULE),
-  };
+  return { dir, entry: NodePath.join(dir, RUNNER_BINARY_NAME) };
 };
 
 /** One agent config folder whose hook files start the runner. */
@@ -70,22 +61,24 @@ export const hookFilesOf = (target: HookTarget): ReadonlyArray<string> => {
   }
 };
 
-export type FileChange =
-  | {
-      readonly kind: "write";
-      readonly path: string;
-      /** The text or bytes that the plan read at path, or null when no file was there. */
-      readonly before: string | Uint8Array | null;
-      readonly content: string | Uint8Array;
-      readonly mode?: number;
-      readonly why: string;
-    }
-  | {
-      /** Takes a file out, or a folder with all that it holds. */
-      readonly kind: "remove";
-      readonly path: string;
-      readonly why: string;
-    };
+export interface FileWrite {
+  readonly kind: "write";
+  readonly path: string;
+  /** The text or bytes that the plan read at path, or null when no file was there. */
+  readonly before: string | Uint8Array | null;
+  readonly content: string | Uint8Array;
+  readonly mode?: number;
+  readonly why: string;
+}
+
+/** Takes a file out, or a folder with all that it holds. */
+export interface PathRemoval {
+  readonly kind: "remove";
+  readonly path: string;
+  readonly why: string;
+}
+
+export type FileChange = FileWrite | PathRemoval;
 
 /** One thing that stops hooks from running, at the file it is about. */
 export interface HookProblem {
@@ -99,7 +92,7 @@ export interface WiringProblem extends HookProblem {
   readonly line: string;
 }
 
-export interface ChangePlan {
-  readonly changes: ReadonlyArray<FileChange>;
+export interface ChangePlan<Change extends FileChange = FileWrite> {
+  readonly changes: ReadonlyArray<Change>;
   readonly problems: ReadonlyArray<WiringProblem>;
 }

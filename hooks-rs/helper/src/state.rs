@@ -143,13 +143,6 @@ fn finite_nonneg_ts(val: Option<&Value>) -> Option<f64> {
     Some(ts)
 }
 
-pub fn clamp_past_ts(val: Option<&Value>, now: f64) -> f64 {
-    match finite_nonneg_ts(val) {
-        Some(ts) => ts.min(now),
-        None => 0.0,
-    }
-}
-
 pub fn clamp_deadline_ts(val: Option<&Value>, now: f64, max_horizon: f64) -> f64 {
     match finite_nonneg_ts(val) {
         Some(ts) if ts <= now + max_horizon => ts,
@@ -286,19 +279,6 @@ pub fn due(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn clamp_past_ts_bounds_future_to_now_and_zeroes_invalid() {
-        let now = 1000.0;
-        assert_eq!(clamp_past_ts(Some(&json!(950.0)), now), 950.0);
-        assert_eq!(clamp_past_ts(Some(&json!(1000.0)), now), 1000.0);
-        assert_eq!(clamp_past_ts(Some(&json!(1030.0)), now), 1000.0);
-        assert_eq!(clamp_past_ts(Some(&json!(1e12)), now), 1000.0);
-        assert_eq!(clamp_past_ts(Some(&json!(-1.0)), now), 0.0);
-        assert_eq!(clamp_past_ts(Some(&json!(true)), now), 0.0);
-        assert_eq!(clamp_past_ts(Some(&json!("100")), now), 0.0);
-        assert_eq!(clamp_past_ts(None, now), 0.0);
-    }
 
     #[test]
     fn clamp_deadline_ts_resets_past_horizon_and_preserves_within_window() {

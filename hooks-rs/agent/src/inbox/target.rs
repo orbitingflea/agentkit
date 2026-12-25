@@ -1,9 +1,7 @@
-use super::{LOCK_WAIT_MS, MAX_INBOX_SESSION_ID_BYTES, MAX_WAKE_DELAY_SECONDS};
+use super::{MAX_INBOX_SESSION_ID_BYTES, MAX_WAKE_DELAY_SECONDS};
 use agentkit_hook_common::t3::{
     assert_clean_text, decode_t3_target, js_trim, sha256_hex, t3_folder_name, validate_t3_parts,
 };
-
-const MAX_LOCK_WAIT_MS: f64 = 60_000.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedT3InboxTarget {
@@ -141,17 +139,4 @@ pub fn validate_wake_delay(delay_seconds: f64) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-pub(super) fn validate_lock_wait_ms(lock_wait_ms: Option<f64>) -> Result<u64, String> {
-    let Some(val) = lock_wait_ms else {
-        return Ok(LOCK_WAIT_MS);
-    };
-    if !val.is_finite() || val < 1.0 || val > MAX_LOCK_WAIT_MS {
-        return Err(format!(
-            "lockWaitMs must be between 1 and {}",
-            MAX_LOCK_WAIT_MS as u64
-        ));
-    }
-    Ok(val.floor() as u64)
 }

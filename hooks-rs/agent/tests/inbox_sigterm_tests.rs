@@ -1,7 +1,7 @@
 mod common;
 
-use agentkit_hooks_runner::inbox::{drain_inbox, post_inbox, InboxTargetInput, PostInboxOptions};
-use common::{session_dir, temp_dir, SESSION};
+use agentkit_hooks_runner::inbox::{post_inbox, InboxTargetInput, PostInboxOptions};
+use common::{session_dir, take_unread, temp_dir, SESSION};
 use rusqlite::Connection;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -186,10 +186,7 @@ fn keyed_post_masks_sigterm_across_rename_and_dedup_commit() {
         first_msg.as_path(),
         "keyed retry after SIGTERM must reuse the committed message path without duplicating"
     );
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        vec!["hello-once"]
-    );
+    assert_eq!(take_unread(&target, home_str), vec!["hello-once"]);
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -241,10 +238,7 @@ fn keyed_post_masks_sigterm_across_rename_and_dedup_error_unlink() {
         published_msg.display()
     );
     let target = InboxTargetInput::RawOrOpaque(SESSION.to_string());
-    assert_eq!(
-        drain_inbox(&target, Some(home_str)).unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(take_unread(&target, home_str), Vec::<String>::new());
 
     let _ = fs::remove_dir_all(&root);
 }

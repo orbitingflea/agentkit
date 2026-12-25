@@ -137,34 +137,6 @@ fn resume_session_validation_and_cli_e2e_with_stub_t3() {
     ));
     assert!(matches!(
         resume_session(
-            &InboxTargetInput::T3 {
-                thread_id: "th-1".to_string(),
-                base_dir: Some(base_str.to_string()),
-            },
-            "hi",
-            &ResumeOptions {
-                timeout_seconds: Some(0.0),
-                ..Default::default()
-            },
-        ),
-        ResumeResult::Refused { .. }
-    ));
-    assert!(matches!(
-        resume_session(
-            &InboxTargetInput::T3 {
-                thread_id: "th-1".to_string(),
-                base_dir: Some(base_str.to_string()),
-            },
-            "hi",
-            &ResumeOptions {
-                timeout_seconds: Some(3601.0),
-                ..Default::default()
-            },
-        ),
-        ResumeResult::Refused { .. }
-    ));
-    assert!(matches!(
-        resume_session(
             &InboxTargetInput::RawOrOpaque("plain-session-id".to_string()),
             "hi",
             &ResumeOptions::default(),
@@ -172,7 +144,7 @@ fn resume_session_validation_and_cli_e2e_with_stub_t3() {
         ResumeResult::Refused { .. }
     ));
 
-    // CLI resume with stub t3, --idle-only, --silent, --json, leading-dash thread & text, and --timeout-seconds=0.
+    // CLI resume with stub t3, --idle-only, --silent, --json, and leading-dash thread & text.
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
     let token = encode_t3_inbox_target(base_str, "-leading-dash-thread").unwrap();
     let (ok_bin, ok_log) = make_stub_t3(
@@ -219,25 +191,6 @@ fn resume_session_validation_and_cli_e2e_with_stub_t3() {
             "stdin": "-leading-text",
         })
     );
-
-    // Bridge --timeout-seconds=0 emits structured refused JSON with exit 1 and never spawns t3.
-    let bad_to = Command::new(bin)
-        .args([
-            "resume",
-            "--json",
-            "--timeout-seconds=0",
-            "--t3-thread",
-            "th-1",
-            "--t3-base-dir",
-            base_str,
-            "hello",
-        ])
-        .env("PATH", &path_env)
-        .output()
-        .unwrap();
-    assert_eq!(bad_to.status.code(), Some(1));
-    let bad_to_json: Value = serde_json::from_slice(&bad_to.stdout).unwrap();
-    assert_eq!(bad_to_json["status"], "refused");
 
     // thread_not_found sets terminal: true.
     let (nf_bin, _) = make_stub_t3(

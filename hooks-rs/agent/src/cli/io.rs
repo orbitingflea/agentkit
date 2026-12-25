@@ -48,16 +48,12 @@ pub fn read_stdin_up_to(limit: usize) -> String {
 }
 
 pub fn write_bytes_to_stdout(data: &[u8]) -> bool {
-    write_all_fd(1, data)
-}
-
-pub fn write_all_fd(fd: libc::c_int, data: &[u8]) -> bool {
     let mut offset = 0usize;
     let mut waited_ms = 0u64;
     while offset < data.len() {
         let n = unsafe {
             libc::write(
-                fd,
+                1,
                 data[offset..].as_ptr().cast::<libc::c_void>(),
                 data.len() - offset,
             )

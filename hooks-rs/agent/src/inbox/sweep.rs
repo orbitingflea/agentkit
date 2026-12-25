@@ -1,27 +1,19 @@
 use super::flight::{read_flight, FlightRead};
 use super::lock::{with_inbox_lock, InboxLock};
-use super::names::{
-    classify_entries, message_expire_at, parsed_message_expire_at, Entry, LegacyKind,
-};
+use super::names::{classify_entries, parsed_message_expire_at, Entry};
 use super::reconcile::reconcile_inbox_folder;
 use super::{
     inbox_root, list_folder, remove_empty, remove_quietly, DELIVERED_MAX_AGE_MS, LOCK_WAIT_MS,
 };
-use crate::shapes::{epoch_ms, path_join, process_start, runner_paths, state_folder_exists};
+use crate::shapes::{epoch_ms, path_join, runner_paths, state_folder_exists};
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-
-const STALE_MS: i64 = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SweepAction<'a> {
     RemoveFile(&'a str),
     RemoveExpiredMessage(&'a str),
-    RecoverDraining { name: &'a str, original: &'a str },
-    RestoreLegacyClaim { name: &'a str, original: &'a str },
-    CheckLegacyLock { name: &'a str, pid: i32, start: u64 },
     ReconcileOrphanFlight,
     RemoveMetadata(&'static str),
     RemoveEmptyDir,
@@ -34,8 +26,6 @@ pub fn sweep_plan<'a>(entries: &[Entry<'a>], now_ms: i64) -> Vec<SweepAction<'a>
     let mut actions = Vec::new();
     let mut has_live_msg = false;
     let mut has_flight = false;
-    let mut has_draining = false;
-    let mut has_legacy_claim = false;
     let mut has_rmdir_blocker = false;
     let mut metadata: Vec<&'static str> = Vec::new();
 
@@ -56,27 +46,6 @@ pub fn sweep_plan<'a>(entries: &[Entry<'a>], now_ms: i64) -> Vec<SweepAction<'a>
                     has_rmdir_blocker = true;
                 }
             }
-            Entry::Draining { name, original } => {
-                actions.push(SweepAction::RecoverDraining { name, original });
-                has_draining = true;
-            }
-            Entry::Legacy {
-                name,
-                kind: LegacyKind::Claim { claim_ms, original },
-            } => {
-                has_legacy_claim = true;
-                if now_ms - claim_ms > STALE_MS {
-                    actions.push(SweepAction::RestoreLegacyClaim { name, original });
-                } else {
-                    has_rmdir_blocker = true;
-                }
-            }
-            Entry::Legacy {
-                name,
-                kind: LegacyKind::Lock { pid, start },
-            } => {
-                actions.push(SweepAction::CheckLegacyLock { name, pid, start });
-            }
             Entry::Temp(name) => {
                 actions.push(SweepAction::RemoveFile(name));
             }
@@ -96,7 +65,7 @@ pub fn sweep_plan<'a>(entries: &[Entry<'a>], now_ms: i64) -> Vec<SweepAction<'a>
 
     if has_flight && !has_live_msg {
         actions.push(SweepAction::ReconcileOrphanFlight);
-    } else if !has_flight && !has_live_msg && !has_draining && !has_legacy_claim {
+    } else if !has_flight && !has_live_msg {
         for meta in metadata {
             actions.push(SweepAction::RemoveMetadata(meta));
         }
@@ -108,10 +77,8 @@ pub fn sweep_plan<'a>(entries: &[Entry<'a>], now_ms: i64) -> Vec<SweepAction<'a>
     actions
 }
 
-/// Executes the file-level actions from `sweep_plan` under `inbox.lock`: restores orphaned
-/// `.draining.*` files (unless expired, non-regular, or duplicated) and cleans up orphan temp
-/// files, expired delivered files, expired unread `.msg` files (excluding active flight items),
-/// and legacy claims/locks.
+/// Executes the file-level actions from `sweep_plan` under `inbox.lock`: removes orphan temp
+/// files, expired delivered files, and expired unread `.msg` files (excluding active flight items).
 pub fn sweep_inbox_folder(lock: &InboxLock<'_>, dir: &str, now_ms: i64) {
     let in_flight: HashSet<String> = match read_flight(lock.paths(), dir) {
         Ok(FlightRead::Active(f)) => f.items.into_iter().map(|i| i.name).collect(),
@@ -131,38 +98,6 @@ pub fn sweep_inbox_folder(lock: &InboxLock<'_>, dir: &str, now_ms: i64) {
                     remove_quietly(&path_join(dir, name));
                 }
             }
-            SweepAction::RecoverDraining { name, original } => {
-                let entry = path_join(dir, name);
-                let Ok(meta) = fs::symlink_metadata(&entry) else {
-                    continue;
-                };
-                let orig_path = path_join(dir, original);
-                let expired = message_expire_at(original)
-                    .is_some_and(|expire_at| now_ms >= expire_at)
-                    && !in_flight.contains(original);
-                if expired
-                    || !meta.file_type().is_file()
-                    || fs::symlink_metadata(&orig_path).is_ok()
-                {
-                    remove_quietly(&entry);
-                } else {
-                    let _ = fs::rename(&entry, &orig_path);
-                }
-            }
-            SweepAction::RestoreLegacyClaim { name, original } => {
-                let _ = fs::rename(path_join(dir, name), path_join(dir, original));
-            }
-            SweepAction::CheckLegacyLock { name, pid, start } => {
-                let entry = path_join(dir, name);
-                let alive = process_start(pid) == Some(start);
-                let stale_mtime = fs::symlink_metadata(&entry).ok().is_some_and(|m| {
-                    let mtime_ms = m.mtime() * 1000 + m.mtime_nsec() / 1_000_000;
-                    now_ms - mtime_ms > STALE_MS
-                });
-                if !alive || stale_mtime {
-                    remove_quietly(&entry);
-                }
-            }
             SweepAction::ReconcileOrphanFlight
             | SweepAction::RemoveMetadata(_)
             | SweepAction::RemoveEmptyDir => {}
@@ -170,19 +105,16 @@ pub fn sweep_inbox_folder(lock: &InboxLock<'_>, dir: &str, now_ms: i64) {
     }
 }
 
-/// Removes metadata files and the folder itself when no unread `.msg`, orphaned `.draining.*`,
-/// or `flight.json` remains.
+/// Removes metadata files and the folder itself when no unread `.msg` or `flight.json` remains.
 pub fn cleanup_if_empty(_lock: &InboxLock<'_>, dir: &str) -> bool {
     let Ok(Some(files)) = list_folder(dir) else {
         return false;
     };
     let entries = classify_entries(&files);
-    if entries.iter().any(|e| {
-        matches!(
-            e,
-            Entry::Flight | Entry::Draining { .. } | Entry::Message { .. }
-        )
-    }) {
+    if entries
+        .iter()
+        .any(|e| matches!(e, Entry::Flight | Entry::Message { .. }))
+    {
         return false;
     }
     for entry in &entries {

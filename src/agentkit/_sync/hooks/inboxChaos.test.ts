@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "./bridge.ts";
-import { PostInbox } from "./index.ts";
+import { postInbox } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeCrypto = process.getBuiltinModule("node:crypto");
@@ -54,7 +54,7 @@ const runSession = async (seed: number, turns: number) => {
 
   const post = (overdue: boolean): void => {
     const text = `m${posted.length} <&> "q"${random() < 0.2 ? "\n" : ""}`;
-    posted.push({ text, path: PostInbox(SESSION, text, home, overdue ? { deadlineAfterMs: 0 } : {}) });
+    posted.push({ text, path: postInbox(SESSION, text, home, ...(overdue ? ["--deadline-seconds", "0"] : [])) });
   };
 
   /** One hook call. The agent has the answer only of a runner that ended well and whose pipe it kept open. */
