@@ -232,8 +232,9 @@ def resolve_allowlist_items(
     allowed_desc = ", ".join(f"{name}={p}" for name, p in allowlist) or "(none)"
     resolved: list[str] = []
     for raw in paths:
-        if isinstance(raw, str) and raw in by_name:
-            resolved.append(by_name[raw])
+        text = os.fspath(raw) if isinstance(raw, (str, Path)) else None
+        if text is not None and text in by_name:
+            resolved.append(by_name[text])
             continue
         expanded = expand_path(raw, home=home, cwd=cwd)
         real = os.path.realpath(expanded)
@@ -241,7 +242,7 @@ def resolve_allowlist_items(
             resolved.append(by_real[real])
             continue
         raise ConfigError(
-            f"cannot {action} {raw!r}: not in allowlist; allowed: {allowed_desc}"
+            f"cannot {action} {text!r}: not in allowlist; allowed: {allowed_desc}"
         )
     return resolved
 
