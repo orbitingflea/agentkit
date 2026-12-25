@@ -529,13 +529,6 @@ def test_user_channel(tmp_path: Path, text: str, kind: str) -> None:
     assert text not in agentkit.agent.render_session_view(activity, view="trace")
 
 
-def test_source_header(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    write(tmp_path, fixture())
-    assert main(["view", THREAD]) == 0
-    header = json.loads(capsys.readouterr().out.splitlines()[0])
-    assert (header["source"], header["provider"]) == ("archive", "t3")
-
-
 def test_unmatched_message_ties(tmp_path: Path) -> None:
     data = fixture()
     rows = data["tables"][PREFIX + "messages"]

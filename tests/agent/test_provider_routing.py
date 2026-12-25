@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import read_events as _read_events
 
 from agentkit.agent import (
     AllowlistTools,
@@ -118,13 +119,6 @@ else:
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(info)}}))
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}}))
 """
-
-
-def _read_events(state: Path) -> list[dict[str, Any]]:
-    log = state / "events.jsonl"
-    if not log.exists():
-        return []
-    return [json.loads(line) for line in log.read_text("utf-8").splitlines()]
 
 
 def _setup_env(
@@ -385,32 +379,16 @@ def test_ineligible_session_sysprompt_allowlist_binary_path_and_missing_agy(
     assert run("pin", config=pinned, workspace=ws, ledger_path=None).record.ok
 
     # Explicit Claude endpoint/auth env overrides stay on claude.
-    for override_cfg in (
-        LaunchConfig(
-            runner="claude",
-            model="claude-opus-5-5",
-            effort="high",
-            extra_env={"ANTHROPIC_BASE_URL": "https://example.invalid"},
-        ),
-        LaunchConfig(
-            runner="claude",
-            model="claude-opus-5-5",
-            effort="high",
-            extra_env={"ANTHROPIC_API_KEY": "sk-test-override"},
-        ),
-        LaunchConfig(
-            runner="claude",
-            model="claude-opus-5-5",
-            effort="high",
-            secret_env=("ANTHROPIC_API_KEY",),
-        ),
-        LaunchConfig(
-            runner="claude",
-            model="claude-opus-5-5",
-            effort="high",
-            extra_env={"CLAUDE_CONFIG_DIR": str(tmp_path / "custom-claude")},
-        ),
-    ):
+    override_kwargs: tuple[dict[str, Any], ...] = (
+        {"extra_env": {"ANTHROPIC_BASE_URL": "https://example.invalid"}},
+        {"extra_env": {"ANTHROPIC_API_KEY": "sk-test-override"}},
+        {"secret_env": ("ANTHROPIC_API_KEY",)},
+        {"extra_env": {"CLAUDE_CONFIG_DIR": str(tmp_path / "custom-claude")}},
+    )
+    for kw in override_kwargs:
+        override_cfg = LaunchConfig(
+            runner="claude", model="claude-opus-5-5", effort="high", **kw
+        )
         override_rec = run(
             "override", config=override_cfg, workspace=ws, ledger_path=None
         ).record

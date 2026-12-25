@@ -6,6 +6,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fakes import BAD_UUIDS as _BAD_UUIDS
+from fakes import FAKE_AGY as _FAKE_AGY
+from fakes import write_fake_claude as _write_fake_claude
 
 from agentkit.agent import (
     ConfigError,
@@ -21,50 +24,6 @@ from agentkit.agent._builtin import classify_error
 
 _TID = "019d0000-0000-7000-8000-00000000000"
 _T1 = _TID + "1"
-_BAD_UUIDS = (
-    "not-a-uuid",
-    "019d0000-00007000-8000000000000001",
-    _T1.replace("-", ""),
-    "{" + _T1 + "}",
-    "urn:uuid:" + _T1,
-)
-
-
-def _write_fake_claude(fake_cli: Callable[..., Path], directory: Path) -> Path:
-    return fake_cli(
-        directory / "claude",
-        env_fields={"claudecode": "CLAUDECODE", "custom": "CUSTOM_VAR"},
-        missing_sid="missing-id",
-        usage={
-            "input_tokens": 10,
-            "cache_read_input_tokens": 5,
-            "cache_creation_input_tokens": 2,
-            "output_tokens": 3,
-        },
-    )
-
-
-_FAKE_AGY = """#!/usr/bin/env python3
-import json, sys
-prompt = sys.stdin.read()
-args = sys.argv[1:]
-cid = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-c1"
-if cid == "missing-conv":
-    err = f'conversation "{cid}" not found'
-    print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "ERROR", "response": "", "error": err, "usage": {"input_tokens": 999, "output_tokens": 99}, "finished_reason": "error"}}))
-    print(f"error: {err}", file=sys.stderr)
-    sys.exit(1)
-if prompt.startswith("timeout:"):
-    rc = int(prompt.split(":", 1)[1])
-    print(json.dumps({"event": "init", "conversation_id": cid, "init": {}}))
-    print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "SECRET-value-1234", "usage": {"input_tokens": 20, "cache_read_tokens": 10, "output_tokens": 3}}}))
-    print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "ERROR", "response": "", "error": "", "finished_reason": "print_timeout"}}))
-    sys.exit(rc)
-print(json.dumps({"event": "init", "conversation_id": cid, "init": {}}))
-step_in, step_cache, step_out = (100, 0, 10) if "--conversation" not in args else (30, 110, 5)
-print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "SECRET-value-1234", "usage": {"input_tokens": step_in, "cache_read_tokens": step_cache, "output_tokens": step_out}}}))
-print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": f"echo:{prompt}", "usage": {"input_tokens": 9999, "cache_read_tokens": 8888, "output_tokens": 7777}}}))
-"""
 
 
 def test_host_argv_stateless_stateful_resume_and_readonly() -> None:

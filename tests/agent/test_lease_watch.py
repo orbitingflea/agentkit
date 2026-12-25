@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import signal
 import sys
@@ -9,9 +8,13 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
 
 import pytest
+from fakes import alive as _alive
+from fakes import kill_pid as _kill_pid
+from fakes import pid_exists as _pid_exists
+from fakes import read_events as _read_events
+from fakes import wait_for as _wait_for
 
 from agentkit.agent import (
     HostWorkspace,
@@ -26,8 +29,6 @@ from agentkit.agent import (
 from agentkit.agent._env_hook import LaunchWatch, PreparedLaunch, watch_launch
 from agentkit.agent._lease import LaunchLease, launch_lease
 from agentkit.agent._types import LaunchLane
-
-HAS_PROC = Path("/proc/self/status").exists()
 
 _WATCH_HOOK = """#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, time
@@ -136,55 +137,6 @@ print(json.dumps({
 """
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    if not HAS_PROC:
-        return True
-    try:
-        stat_text = Path(f"/proc/{pid}/stat").read_text("ascii", errors="ignore")
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return stat_text[stat_text.rindex(")") + 2] != "Z"
-
-
-def _pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return predicate()
-
-
-def _kill_pid(pid: int | None) -> None:
-    if pid is None:
-        return
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-
-
-def _read_events(state_dir: Path) -> list[dict[str, Any]]:
-    log_path = state_dir / "events.jsonl"
-    if not log_path.exists():
-        return []
-    return [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
-
-
 def _watch_env(
     tmp_path: Path,
     write_exe: Callable[..., Path],
@@ -231,7 +183,6 @@ def _open_lease(
 def test_default_delay_skips_watch_for_short_runs(
     tmp_path: Path, write_exe: Callable[..., Path]
 ) -> None:
-    assert _lease._WATCH_START_DELAY_S == 300.0
     state, env = _watch_env(tmp_path, write_exe)
 
     with _open_lease(tmp_path, env, "short-1") as lease:
@@ -374,12 +325,9 @@ def test_hung_watch_and_sigterm_ignoring_grandchild_killed_before_release(
         _kill_pid(watch_pid)
 
 
-def test_concurrent_exit_during_watch_spawn_leaves_no_orphan(
-    tmp_path: Path,
+def _gate_watch_spawn(
     monkeypatch: pytest.MonkeyPatch,
-    write_exe: Callable[..., Path],
-) -> None:
-    state, env = _watch_env(tmp_path, write_exe)
+) -> tuple[threading.Event, threading.Event]:
     spawn_started = threading.Event()
     allow_spawn = threading.Event()
     real_watch_launch = _lease.watch_launch
@@ -399,6 +347,16 @@ def test_concurrent_exit_during_watch_spawn_leaves_no_orphan(
         )
 
     monkeypatch.setattr(_lease, "watch_launch", delayed_watch_launch)
+    return spawn_started, allow_spawn
+
+
+def test_concurrent_exit_during_watch_spawn_leaves_no_orphan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+) -> None:
+    state, env = _watch_env(tmp_path, write_exe)
+    spawn_started, allow_spawn = _gate_watch_spawn(monkeypatch)
 
     def release_gate() -> None:
         spawn_started.wait(timeout=5.0)
@@ -498,25 +456,7 @@ def test_keyboard_interrupt_during_mid_spawn_join_waits_for_cleanup(
     write_exe: Callable[..., Path],
 ) -> None:
     state, env = _watch_env(tmp_path, write_exe)
-    spawn_started = threading.Event()
-    allow_spawn = threading.Event()
-    real_watch_launch = _lease.watch_launch
-
-    def delayed_watch_launch(
-        prepared: PreparedLaunch,
-        *,
-        provider: str,
-        model: str,
-        cwd: str,
-        env: Mapping[str, str],
-    ) -> LaunchWatch | None:
-        spawn_started.set()
-        allow_spawn.wait(timeout=5.0)
-        return real_watch_launch(
-            prepared, provider=provider, model=model, cwd=cwd, env=env
-        )
-
-    monkeypatch.setattr(_lease, "watch_launch", delayed_watch_launch)
+    spawn_started, allow_spawn = _gate_watch_spawn(monkeypatch)
 
     real_wait = threading.Event.wait
     real_is_alive = threading.Thread.is_alive

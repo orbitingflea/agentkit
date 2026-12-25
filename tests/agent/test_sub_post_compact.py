@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import time
@@ -10,31 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import sub_ev as _ev
+from fakes import t3_token as _make_t3_token
+from fakes import write_claude_transcript as _write_claude_transcript
 
 import agentkit.agent
 from agentkit.agent import _sub_restore
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._view_types import SessionEvent, SessionView
-
-
-def _make_t3_token(base_dir: str, thread_id: str) -> str:
-    raw = json.dumps({"b": base_dir, "t": thread_id}, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"agentkit:t3:v1:{encoded}"
-
-
-def _write_claude_transcript(path: Path, messages: list[tuple[str, str]]) -> None:
-    rows = []
-    for role, text in messages:
-        rows.append(
-            {
-                "type": role,
-                "message": {"role": role, "content": [{"type": "text", "text": text}]},
-            }
-        )
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
 def _write_agy_transcript(path: Path, messages: list[tuple[str, str]]) -> None:
@@ -84,15 +66,14 @@ def test_post_compact_launch_filtering_and_missing_entry(
     monkeypatch.setattr(_sub_restore, "read_session_view", fake_read_session_view)
 
     ctx_human = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "t3-thread",
-            "automated": False,
-            "session_id": "s-1",
-            "inbox_target": token,
-            "cwd": str(tmp_path),
-        },
+        _ev(
+            "claude",
+            "s-1",
+            tmp_path,
+            event="PostCompact",
+            launch="t3-thread",
+            inbox_target=token,
+        ),
         note="Check subscriptions against your current task.",
         home=home,
     )
@@ -117,15 +98,14 @@ def test_post_compact_launch_filtering_and_missing_entry(
     assert st is not None and str(gone) in st.entries
 
     ctx_delegate = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "t3-delegate",
-            "automated": False,
-            "session_id": "s-2",
-            "inbox_target": token,
-            "cwd": str(tmp_path),
-        },
+        _ev(
+            "claude",
+            "s-2",
+            tmp_path,
+            event="PostCompact",
+            launch="t3-delegate",
+            inbox_target=token,
+        ),
         home=home,
     )
     assert ctx_delegate is not None
@@ -155,15 +135,7 @@ def test_post_compact_per_message_truncation_and_no_dropped_middle_overflow(
     _write_claude_transcript(transcript, messages)
 
     codex_ctx = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "codex",
-            "launch": "interactive-cli",
-            "automated": False,
-            "session_id": "codex-1",
-            "transcript_path": str(transcript),
-            "cwd": str(tmp_path),
-        },
+        _ev("codex", "codex-1", tmp_path, transcript, event="PostCompact"),
         home=home,
     )
     assert codex_ctx is not None
@@ -182,15 +154,7 @@ def test_post_compact_per_message_truncation_and_no_dropped_middle_overflow(
     os.utime(stale, (old_ts, old_ts))
 
     claude_ctx = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "interactive-cli",
-            "automated": False,
-            "session_id": "claude-1",
-            "transcript_path": str(transcript),
-            "cwd": str(tmp_path),
-        },
+        _ev("claude", "claude-1", tmp_path, transcript, event="PostCompact"),
         home=home,
     )
     assert claude_ctx is not None
@@ -220,15 +184,13 @@ def test_default_home_overflow_and_symlinked_dot_agentkit_handoff(
     transcript = tmp_path / "big.jsonl"
     _write_claude_transcript(transcript, [("user", "A" * 4_500), ("user", "B" * 4_500)])
     ctx = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "interactive-cli",
-            "automated": False,
-            "session_id": "default-home-overflow-1",
-            "transcript_path": str(transcript),
-            "cwd": str(tmp_path),
-        }
+        _ev(
+            "claude",
+            "default-home-overflow-1",
+            tmp_path,
+            transcript,
+            event="PostCompact",
+        )
     )
     assert ctx is not None
     tmp_prefix = f"/tmp/agentkit-subscriptions-{os.getuid()}/"
@@ -254,15 +216,9 @@ def test_default_home_overflow_and_symlinked_dot_agentkit_handoff(
     link_home.mkdir()
     (link_home / ".agentkit").symlink_to(real_dot)
     link_ctx = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "interactive-cli",
-            "automated": False,
-            "session_id": "link-home-overflow-1",
-            "transcript_path": str(transcript),
-            "cwd": str(tmp_path),
-        },
+        _ev(
+            "claude", "link-home-overflow-1", tmp_path, transcript, event="PostCompact"
+        ),
         home=link_home,
     )
     assert link_ctx is not None
@@ -304,15 +260,14 @@ def test_post_compact_fail_loud_t3_fallback_agy_sibling_and_corrupt_state(
     for non_codex in ("claude", "agy"):
         assert (
             agentkit.agent.run_restoration(
-                {
-                    "event": "PromptSubmit",
-                    "agent": non_codex,
-                    "launch": "t3-thread",
-                    "automated": False,
-                    "session_id": f"{non_codex}-corrupt-sid",
-                    "inbox_target": token,
-                    "cwd": str(tmp_path),
-                },
+                _ev(
+                    non_codex,
+                    f"{non_codex}-corrupt-sid",
+                    tmp_path,
+                    event="PromptSubmit",
+                    launch="t3-thread",
+                    inbox_target=token,
+                ),
                 home=home,
             )
             is None
@@ -321,16 +276,15 @@ def test_post_compact_fail_loud_t3_fallback_agy_sibling_and_corrupt_state(
     assert not (home / ".agentkit" / "state" / "errors.jsonl").exists()
 
     ctx = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "agy",
-            "launch": "t3-thread",
-            "automated": False,
-            "session_id": "agy-1",
-            "inbox_target": token,
-            "transcript_path": str(agy_compact),
-            "cwd": str(tmp_path),
-        },
+        _ev(
+            "agy",
+            "agy-1",
+            tmp_path,
+            agy_compact,
+            event="PostCompact",
+            launch="t3-thread",
+            inbox_target=token,
+        ),
         home=home,
     )
     assert ctx is not None
@@ -342,16 +296,15 @@ def test_post_compact_fail_loud_t3_fallback_agy_sibling_and_corrupt_state(
     assert "[1] Recovered local agy message" in ctx
 
     ctx_both_fail = agentkit.agent.run_restoration(
-        {
-            "event": "PostCompact",
-            "agent": "agy",
-            "launch": "t3-thread",
-            "automated": False,
-            "session_id": "agy-1",
-            "inbox_target": token,
-            "transcript_path": str(tmp_path / "no-such-file.jsonl"),
-            "cwd": str(tmp_path),
-        },
+        _ev(
+            "agy",
+            "agy-1",
+            tmp_path,
+            tmp_path / "no-such-file.jsonl",
+            event="PostCompact",
+            launch="t3-thread",
+            inbox_target=token,
+        ),
         home=home,
     )
     assert ctx_both_fail is not None

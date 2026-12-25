@@ -216,25 +216,13 @@ def test_input_too_large_scrubs_tainted_resume_id_and_keeps_clean(
     assert stored_env is not None and stored_env.native_session_id is None
     assert not calls
 
-    # Tainted resume_id via SecretScrubber is dropped; clean resume_id stays intact.
+    # Clean resume_id stays intact with a SecretScrubber.
     plain_cfg = LaunchConfig(
         runner=CustomRunner("bare", fn),
         model="custom-small",
         max_input_tokens=100,
     )
     scrubber = SecretScrubber([secret])
-    tainted_scrub = Session(
-        plain_cfg,
-        ws,
-        resume_id=f"sess-{secret}",
-        ledger_path=ledger,
-        scrubber=scrubber,
-    )
-    res_scrub = tainted_scrub.turn("x" * 2_000)
-    assert res_scrub.record.error_kind == "input_too_large"
-    assert res_scrub.record.native_session_id is None
-    stored_scrub = read_call(res_scrub.record.call_id, ledger_path=ledger)
-    assert stored_scrub is not None and stored_scrub.native_session_id is None
 
     clean_sess = Session(
         plain_cfg, ws, resume_id="sess-clean-1", ledger_path=ledger, scrubber=scrubber

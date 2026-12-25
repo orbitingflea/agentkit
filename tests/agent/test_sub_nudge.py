@@ -12,70 +12,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import append_jsonl as _append_jsonl
+from fakes import claude_tool_result as _claude_result
+from fakes import make_large_doc as _make_large_doc
+from fakes import pending_sentinel as _pending_sentinel
+from fakes import sub_ev as _ev
 
 import agentkit.agent
 from agentkit.agent import _sub_nudge
 from agentkit.agent._cli import main
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _pending_sentinel(home: Path, token: str) -> Path:
-    scope = agentkit.agent.resolve_subscription_scope(token)
-    return home / ".agentkit" / "state" / "subscriptions" / ".pending" / scope.scope_id
-
-
-def _append_jsonl(path: Path, row: dict[str, Any], *, newline: bool = True) -> None:
-    line = json.dumps(row) + ("\n" if newline else "")
-    with open(path, "ab") as fh:
-        fh.write(line.encode("utf-8"))
-
-
-def _ev(
-    agent: str, sid: str, cwd: Path, tr: Path | None = None, **extra: Any
-) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "event": "SessionStart",
-        "agent": agent,
-        "launch": "interactive-cli",
-        "automated": False,
-        "session_id": sid,
-        "cwd": str(cwd),
-    }
-    if tr is not None:
-        out["transcript_path"] = str(tr)
-    out.update(extra)
-    return out
-
-
-def _claude_result(
-    content: str, *, is_error: bool = False, call_id: str = "tu-1"
-) -> dict[str, Any]:
-    return {
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": call_id,
-                    "is_error": is_error,
-                    "content": content,
-                }
-            ],
-        },
-    }
-
-
-def _make_large_doc(path: Path, tag: str) -> str:
-    lines = ["---", f"name: {tag}", "---", "# Heading"]
-    for i in range(1, 31):
-        lines.append(
-            f"Rule {i:02d} for {tag}: verify every requirement before editing code."
-        )
-    body = "\n".join(lines) + "\n"
-    path.write_text(body, encoding="utf-8")
-    return body
 
 
 def test_read_tool_requires_transcript_body_and_tracks_multi_file_progress(

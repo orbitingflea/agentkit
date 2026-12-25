@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fake_t3 import serve_t3
+from fakes import jsonl as _jsonl
+from fakes import outcome as _outcome
 
 import agentkit.agent
 from agentkit.agent._cli import main
-from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import (
     ARCHIVE_DIR_ENV,
     ARCHIVE_INDEX_ENV,
@@ -22,10 +22,6 @@ from agentkit.agent._view_archive_config import (
 UID_AGY = "1391afe8-5f08-4e11-88a0-c664cd843f09"
 UID_CLAUDE = "01b6a754-1501-4d8c-8882-15d200b47d2f"
 UID_CODEX = "01a233c8-d6aa-7f12-80ac-58dace33097a"
-
-
-def _jsonl(rows: list[Any]) -> bytes:
-    return ("\n".join(json.dumps(row) for row in rows) + "\n").encode("utf-8")
 
 
 def _agy(prompt: str, reply: str) -> bytes:
@@ -98,16 +94,6 @@ def _write_config(home: Path, payload: object) -> Path:
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(json.dumps(payload), encoding="utf-8")
     return cfg
-
-
-def _outcome(rc: int, stdout: str = "", stderr: str = "") -> ProcOutcome:
-    return ProcOutcome(
-        returncode=rc,
-        stdout=stdout.encode("utf-8"),
-        stderr=stderr.encode("utf-8"),
-        timed_out=False,
-        memory_exceeded=False,
-    )
 
 
 def test_archive_config_defaults_unset_and_precedence(

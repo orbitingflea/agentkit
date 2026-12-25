@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import t3_token as _make_t3_token
 
 import agentkit.agent
 from agentkit.agent._cli import main
@@ -30,14 +31,6 @@ from agentkit.agent._sub_store import (
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _make_t3_token(base_dir: str, thread_id: str) -> str:
-    raw = json.dumps({"b": base_dir, "t": thread_id}, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"agentkit:t3:v1:{encoded}"
 
 
 def test_scope_addressing_matches_hooks_rs_parity(tmp_path: Path) -> None:

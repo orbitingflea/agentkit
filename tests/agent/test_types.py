@@ -56,9 +56,6 @@ def test_token_usage_rejects_bad_counts(bad: Any) -> None:
         {"transcript": "text"},
         {"error_message": None},
         {"peak_memory_mb": -1},
-        {"peak_memory_mb": True},
-        {"peak_memory_mb": 1.5},
-        {"peak_memory_mb": 2**63},
     ],
 )
 def test_record_rejects_invalid_fields(

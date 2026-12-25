@@ -5,9 +5,9 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
+from fakes import read_events as _read_events
 
 from agentkit.agent import (
     HostWorkspace,
@@ -137,13 +137,6 @@ print(json.dumps({
 """
 
 
-def _read_events(state_dir: Path) -> list[dict[str, Any]]:
-    log_path = state_dir / "events.jsonl"
-    if not log_path.exists():
-        return []
-    return [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
-
-
 def _hook_env(
     tmp_path: Path,
     write_exe: Callable[..., Path],
@@ -167,9 +160,7 @@ def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
         {
             "LaunchWatch",
             "prepare_launch",
-            "maybe_prepare_launch",
             "release_launch",
-            "release_result",
             "watch_launch",
         }
     )
@@ -227,42 +218,6 @@ def test_session_expire_idle_reaches_every_prepare_whatever_the_lane(
     # The container belongs to the hook: agentkit adds no file of its own.
     (container,) = (state / "containers").iterdir()
     assert [p.name for p in container.iterdir()] == ["claude"]
-
-
-def test_dropped_session_releases_every_turn_without_close(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    write_exe: Callable[..., Path],
-    fake_cli: Callable[..., Path],
-) -> None:
-    work = tmp_path / "work"
-    work.mkdir()
-    state, env = _hook_env(tmp_path, write_exe)
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    cli = fake_cli(tmp_path / "bin" / "claude", claude_sid="claude-native-1")
-    cfg = LaunchConfig(runner="claude", model="opus", binary_path=cli)
-
-    sess = Session(cfg, HostWorkspace(work), ledger_path=None)
-    for i in range(3):
-        rec = sess.turn(f"turn {i + 1}").record
-        assert rec.ok, rec.error_message
-    del sess
-
-    events = _read_events(state)
-    assert [e["cmd"] for e in events] == ["prepare", "release"] * 3
-    preps = [events[i]["req"] for i in (0, 2, 4)]
-    rels = [events[i]["req"] for i in (1, 3, 5)]
-    assert len({p["session_id"] for p in preps}) == 3
-    assert all(p["lane"] == "long" and p["ephemeral"] is False for p in preps)
-    assert "resume_id" not in preps[0]
-    assert preps[1]["resume_id"] == "claude-native-1"
-    assert preps[2]["resume_id"] == "claude-native-1"
-    for idx, rel in enumerate(rels, start=1):
-        assert rel["lease_id"] == f"lease-{idx}"
-        assert rel["lease_epoch"] == idx
-        assert rel["reason"] == "completed"
-        assert rel["native_session_id"] == "claude-native-1"
 
 
 def test_cross_session_resume_works_without_closing_first_session(

@@ -332,8 +332,6 @@ def test_builtin_is_sole_process_and_lease_executor_for_host_and_sandbox() -> No
         "run_process",
         "write_bwrap_args",
         "launch_lease",
-        "maybe_prepare_launch",
-        "release_result",
     }
     for name in ("_host.py", "_sandbox.py"):
         path = REPO_ROOT / "src" / "agentkit" / "agent" / name

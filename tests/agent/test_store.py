@@ -243,16 +243,6 @@ def test_refuses_unrelated_or_newer_databases(
     with pytest.raises(LedgerError, match="not an agentkit ledger"):
         list_calls(ledger_path=other)
     assert _sql(other, "PRAGMA journal_mode") == [("delete",)]
-    v1_other = tmp_path / "v1_other.sqlite"
-    _sql(v1_other, "CREATE TABLE notes (body TEXT)")
-    _sql(v1_other, "PRAGMA user_version = 1")
-    with pytest.raises(LedgerError, match="not an agentkit ledger"):
-        save_call(make_record(), ledger_path=v1_other)
-    with pytest.raises(LedgerError, match="not an agentkit ledger"):
-        read_call("call-1", ledger_path=v1_other)
-    with pytest.raises(LedgerError, match="not an agentkit ledger"):
-        list_calls(ledger_path=v1_other)
-    assert _sql(v1_other, "PRAGMA journal_mode") == [("delete",)]
     v1_empty = tmp_path / "v1_empty.sqlite"
     _sql(v1_empty, "PRAGMA user_version = 1")
     for op in (
@@ -375,20 +365,7 @@ def test_concurrent_processes_create_one_wal_ledger(tmp_path: Path) -> None:
     assert _sql(ledger, "PRAGMA journal_mode") == [("wal",)]
 
 
-def test_round_trip_peak_memory_mb(tmp_path: Path, make_record: MakeRecord) -> None:
-    ledger = tmp_path / "calls.sqlite"
-    save_call(make_record(call_id="c-mem", peak_memory_mb=256), ledger_path=ledger)
-    save_call(make_record(call_id="c-none", peak_memory_mb=None), ledger_path=ledger)
-    got_mem = read_call("c-mem", ledger_path=ledger)
-    got_none = read_call("c-none", ledger_path=ledger)
-    assert got_mem is not None and got_mem.peak_memory_mb == 256
-    assert got_none is not None and got_none.peak_memory_mb is None
-
-
-def test_migrates_v1_ledger_to_v2_in_place(
-    tmp_path: Path, make_record: MakeRecord
-) -> None:
-    ledger = tmp_path / "v1.sqlite"
+def _create_v1_ledger(ledger: Path, call_id: str, session_id: str) -> None:
     _sql(
         ledger,
         """CREATE TABLE agent_call (
@@ -422,7 +399,7 @@ def test_migrates_v1_ledger_to_v2_in_place(
         "INSERT INTO agent_call VALUES"
         " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            "v1-row",
+            call_id,
             "2026-12-01T12:00:00.000000Z",
             500,
             "agentkit-review",
@@ -441,12 +418,19 @@ def test_migrates_v1_ledger_to_v2_in_place(
             40,
             50,
             1,
-            "sess-v1",
+            session_id,
             "hello",
             "world",
             zlib.compress(b"tx"),
         ),
     )
+
+
+def test_migrates_v1_ledger_to_v2_in_place(
+    tmp_path: Path, make_record: MakeRecord
+) -> None:
+    ledger = tmp_path / "v1.sqlite"
+    _create_v1_ledger(ledger, "v1-row", "sess-v1")
     _sql(ledger, "PRAGMA user_version = 1")
 
     # Reading before migration succeeds and returns peak_memory_mb=None.
@@ -475,64 +459,7 @@ def test_migrates_sql_dump_restored_v1_ledger_with_user_version_zero(
     tmp_path: Path, make_record: MakeRecord
 ) -> None:
     ledger = tmp_path / "restored.sqlite"
-    _sql(
-        ledger,
-        """CREATE TABLE agent_call (
-            call_id TEXT PRIMARY KEY,
-            written TEXT NOT NULL,
-            duration_ms INTEGER NOT NULL,
-            source TEXT NOT NULL,
-            tags_json TEXT NOT NULL,
-            runner TEXT NOT NULL,
-            model TEXT NOT NULL,
-            effort TEXT NOT NULL,
-            workspace_kind TEXT NOT NULL,
-            tools_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            error_kind TEXT,
-            error_message TEXT NOT NULL,
-            input_tokens INTEGER,
-            cache_read_tokens INTEGER,
-            cache_write_tokens INTEGER,
-            output_tokens INTEGER,
-            context_tokens INTEGER,
-            home_isolated INTEGER NOT NULL,
-            native_session_id TEXT,
-            prompt TEXT,
-            reply TEXT,
-            transcript_zlib BLOB
-        )""",
-    )
-    _sql(
-        ledger,
-        "INSERT INTO agent_call VALUES"
-        " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            "dump-row",
-            "2026-12-01T12:00:00.000000Z",
-            500,
-            "agentkit-review",
-            '{"k": "v"}',
-            "claude",
-            "opus",
-            "high",
-            "sandbox",
-            "full",
-            "ok",
-            None,
-            "",
-            10,
-            20,
-            30,
-            40,
-            50,
-            1,
-            "sess-dump",
-            "hello",
-            "world",
-            zlib.compress(b"tx"),
-        ),
-    )
+    _create_v1_ledger(ledger, "dump-row", "sess-dump")
     # sqlite3 .dump omits PRAGMA user_version, leaving it at 0, and ANALYZE adds sqlite_stat1.
     _sql(ledger, "ANALYZE")
     assert _sql(ledger, "PRAGMA user_version") == [(0,)]

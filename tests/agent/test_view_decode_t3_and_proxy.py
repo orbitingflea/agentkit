@@ -8,19 +8,11 @@ from typing import Any
 
 import pytest
 from fake_t3 import serve_t3
+from fakes import codex_item as _codex
+from fakes import jsonl as _jsonl
 
 import agentkit.agent
 from agentkit.agent._proc import ProcOutcome
-
-
-def _jsonl(rows: list[Any], *, trailing_newline: bool = True) -> bytes:
-    lines = [row if isinstance(row, str) else json.dumps(row) for row in rows]
-    joined = "\n".join(lines) + ("\n" if trailing_newline else "")
-    return joined.encode("utf-8")
-
-
-def _codex(payload: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "response_item", "payload": payload}
 
 
 def test_t3_user_channel_classification_and_pinned_notices() -> None:

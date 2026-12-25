@@ -7,25 +7,14 @@ from typing import Any
 import pytest
 import test_view_archive_t3 as t3
 from fake_t3 import serve_t3
+from test_view_tree_voice import FAILED, PENDING, TREE_TABLE, _tree_row
 
 import agentkit.agent
 from agentkit.agent._cli import main
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._proc import ProcOutcome
 
-PENDING = "[Voice message: transcription pending]"
-FAILED = "[Voice message: transcription failed]"
-TREE_TABLE = "fork_tree_chat_nodes"
-
-
-def _configure_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
-    (tmp_path / ".agentkit").mkdir(exist_ok=True)
-    (tmp_path / ".agentkit/config.json").write_text(
-        '{"transcriptArchive":{"index":"~/index.tsv","packDir":"~"}}'
-    )
+archive = t3.archive
 
 
 def _user_rows(
@@ -72,50 +61,30 @@ def _user_rows(
     return msg_rows, turn_rows
 
 
-def _tree_row(
-    card_id: str,
-    seq: int,
-    *,
-    role: str = "user",
-    text: str = "",
-    voice: dict[str, Any] | None = None,
-    parents: list[str] | None = None,
-    quote: str | None = None,
-    consolidated_by: str | None = None,
-    consolidated_from: list[str] | None = None,
-    thread_id: str = t3.THREAD,
-) -> dict[str, Any]:
-    return {
-        "id": card_id,
-        "thread_id": thread_id,
-        "role": role,
-        "text": text,
-        "quote": quote,
-        "parents_json": json.dumps(parents or []),
-        "seq": seq,
-        "consolidated_by_id": consolidated_by,
-        "consolidated_from_json": (
-            json.dumps(consolidated_from) if consolidated_from is not None else None
-        ),
-        "voice_json": (
-            json.dumps(voice, ensure_ascii=False) if voice is not None else None
-        ),
-    }
-
-
 def _write_native_codex(
-    tmp_path: Path, session_id: str, user_text: str = "raw provider prompt"
+    tmp_path: Path,
+    session_id: str,
+    messages: list[tuple[str, str]] | str = "raw provider prompt",
 ) -> None:
+    pairs = [("user", messages)] if isinstance(messages, str) else messages
     path = tmp_path / f"rollout-2026-12-19-{session_id}.jsonl"
-    row = {
-        "type": "response_item",
-        "payload": {
-            "type": "message",
-            "role": "user",
-            "content": [{"type": "input_text", "text": user_text}],
-        },
-    }
-    path.write_text(json.dumps(row) + "\n")
+    rows = [
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [
+                    {
+                        "type": "output_text" if role == "assistant" else "input_text",
+                        "text": text,
+                    }
+                ],
+            },
+        }
+        for role, text in pairs
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     with (tmp_path / "index.tsv").open("a") as fh:
         fh.write(f"{path}\tcodex\t{session_id}\towner\tverified\t\n")
 
@@ -125,7 +94,6 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
     monkeypatch: pytest.MonkeyPatch,
     capsysbinary: pytest.CaptureFixture[bytes],
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     markdown_voice = (
         "🎵 示例：\n"
         "- item\n"
@@ -203,7 +171,6 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
 def test_archived_voice_messages_bypass_control_and_notice_classification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     samples = [
         "/compact 请解释这个命令。",
         "<task-notification> 这个标签做什么用？",
@@ -245,10 +212,13 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
 def test_archived_design_tree_renders_text_and_consolidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][TREE_TABLE] = [
-        _tree_row("c1", 1, text="root text"),
+        {
+            k: v
+            for k, v in _tree_row("c1", 1, text="root text").items()
+            if k != "voice_attachment_json"
+        },
         _tree_row(
             "c2",
             2,
@@ -320,7 +290,6 @@ def test_archived_design_tree_renders_text_and_consolidation(
 def test_tree_decode_is_lazy_and_validates_tree_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][TREE_TABLE] = [_tree_row("c1", 1, text="x")]
     fixture["tables"][TREE_TABLE][0]["parents_json"] = "{}"
@@ -337,7 +306,6 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     msg_rows, turn_rows = _user_rows(
         [
@@ -402,49 +370,16 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
     ]
     assert offline.design_tree_markdown == "## Design Tree\n\n### User `t1`\n\n树语音"
 
-    native_path = tmp_path / f"rollout-2026-12-19-{t3.NATIVE}.jsonl"
-    native_rows = [
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_text",
-                        "text": "[Voice](t3-context://v1/file/file_audio)",
-                    }
-                ],
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": "收到"}],
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": "Follow up"}],
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": "Answer after snapshot"}],
-            },
-        },
-    ]
-    native_path.write_text("".join(json.dumps(r) + "\n" for r in native_rows))
-    with (tmp_path / "index.tsv").open("a") as fh:
-        fh.write(f"{native_path}\tcodex\t{t3.NATIVE}\towner\tverified\t\n")
+    _write_native_codex(
+        tmp_path,
+        t3.NATIVE,
+        [
+            ("user", "[Voice](t3-context://v1/file/file_audio)"),
+            ("assistant", "收到"),
+            ("user", "Follow up"),
+            ("assistant", "Answer after snapshot"),
+        ],
+    )
     t3.public_view(
         monkeypatch,
         t3.THREAD,
@@ -480,7 +415,6 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
 def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][t3.PREFIX + "messages"] = []
     fixture["tables"][t3.PREFIX + "turn_items"] = []
@@ -504,7 +438,6 @@ def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
 def test_unreadable_t3_pack_still_uses_surviving_native_on_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     t3.write(tmp_path, t3.fixture())
     for pack in tmp_path.glob("*.gz"):
         pack.unlink()
@@ -526,7 +459,6 @@ def test_unreadable_t3_pack_still_uses_surviving_native_on_messages(
 def test_live_t3_messages_pass_through_voice_text_and_design_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     response = {
         "thread": {"threadId": t3.THREAD},
         "items": [

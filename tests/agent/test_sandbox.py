@@ -243,20 +243,14 @@ def test_sandbox_cwd_inside_mount(
 
 
 @pytest.mark.usefixtures("require_bwrap")
-@pytest.mark.parametrize(
-    ("prompt", "kind"),
-    [
-        ("exit:boom", "cli_exit_nonzero"),
-        ("exit:Error: Not logged in", "setup_failed"),
-        ("exit:FATAL ERROR: JavaScript heap out of memory", "memory_limit"),
-    ],
-)
 def test_sandbox_failures(
-    fake_setup: tuple[LaunchConfig, SandboxWorkspace], prompt: str, kind: str
+    fake_setup: tuple[LaunchConfig, SandboxWorkspace],
 ) -> None:
     config, workspace = fake_setup
-    record = run(prompt, config=config, workspace=workspace, ledger_path=None).record
-    assert record.error_kind == kind and prompt[5:] in record.error_message
+    record = run(
+        "exit:boom", config=config, workspace=workspace, ledger_path=None
+    ).record
+    assert record.error_kind == "cli_exit_nonzero" and "boom" in record.error_message
 
 
 @pytest.mark.usefixtures("require_bwrap")

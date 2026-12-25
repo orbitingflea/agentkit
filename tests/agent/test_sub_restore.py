@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -10,30 +9,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from fakes import sub_ev as _ev
+from fakes import t3_token as _make_t3_token
+from fakes import write_claude_transcript as _write_claude_transcript
 
 import agentkit.agent
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _make_t3_token(base_dir: str, thread_id: str) -> str:
-    raw = json.dumps({"b": base_dir, "t": thread_id}, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"agentkit:t3:v1:{encoded}"
-
-
-def _write_claude_transcript(path: Path, messages: list[tuple[str, str]]) -> None:
-    rows = []
-    for role, text in messages:
-        rows.append(
-            {
-                "type": role,
-                "message": {"role": role, "content": [{"type": "text", "text": text}]},
-            }
-        )
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
 def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
@@ -48,14 +30,7 @@ def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
     token = _make_t3_token(str(t3_dir), "thread-1")
 
     for fresh_launch in ("t3-thread", "t3-delegate"):
-        fresh_ev = {
-            "event": "SessionStart",
-            "agent": "claude",
-            "launch": fresh_launch,
-            "automated": False,
-            "session_id": f"fresh-{fresh_launch}",
-            "cwd": str(tmp_path),
-        }
+        fresh_ev = _ev("claude", f"fresh-{fresh_launch}", tmp_path, launch=fresh_launch)
         fresh_ctx = agentkit.agent.run_restoration(
             fresh_ev, defaults=[(fresh_launch, "~/default.md")], home=home
         )
@@ -76,15 +51,9 @@ def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
         )
     assert not (home / ".agentkit").exists()
 
-    t3_ev = {
-        "event": "SessionStart",
-        "agent": "claude",
-        "launch": "t3-thread",
-        "automated": False,
-        "session_id": "claude-sid-1",
-        "inbox_target": token,
-        "cwd": str(tmp_path),
-    }
+    t3_ev = _ev(
+        "claude", "claude-sid-1", tmp_path, launch="t3-thread", inbox_target=token
+    )
     ctx1 = agentkit.agent.run_restoration(
         t3_ev, defaults=[("t3-thread", "~/default.md")], home=home
     )
@@ -143,14 +112,7 @@ def test_codex_t3_deferral_and_prompt_submit_fast_path(
     token = _make_t3_token(str(t3_dir), "thread-codex")
 
     monkeypatch.setenv("T3CODE_BASE_DIR", str(t3_dir))
-    start_ev = {
-        "event": "SessionStart",
-        "agent": "codex",
-        "launch": "t3-delegate",
-        "automated": False,
-        "session_id": "codex-sid-1",
-        "cwd": str(tmp_path),
-    }
+    start_ev = _ev("codex", "codex-sid-1", tmp_path, launch="t3-delegate")
     assert (
         agentkit.agent.run_restoration(
             start_ev, defaults=[("t3-delegate", "~/worker.md")], home=home
@@ -188,16 +150,15 @@ def test_codex_t3_deferral_and_prompt_submit_fast_path(
         is None
     )
 
-    prompt_ev = {
-        "event": "PromptSubmit",
-        "agent": "codex",
-        "launch": "t3-delegate",
-        "automated": False,
-        "session_id": "codex-sid-1",
-        "inbox_target": token,
-        "prompt": "do work",
-        "cwd": str(tmp_path),
-    }
+    prompt_ev = _ev(
+        "codex",
+        "codex-sid-1",
+        tmp_path,
+        event="PromptSubmit",
+        launch="t3-delegate",
+        inbox_target=token,
+        prompt="do work",
+    )
     turn1 = agentkit.agent.run_restoration(
         prompt_ev, defaults=[("t3-delegate", "~/worker.md")], home=home
     )
@@ -243,16 +204,7 @@ def test_restoration_cli_subprocess_e2e(tmp_path: Path) -> None:
     _write_claude_transcript(transcript, [("user", "Keep this constraint verbatim")])
 
     env = {**os.environ, "PYTHONPATH": str(SRC)}
-    start_ev = json.dumps(
-        {
-            "event": "SessionStart",
-            "agent": "claude",
-            "launch": "subagent",
-            "automated": False,
-            "session_id": "sub-e2e-1",
-            "cwd": str(tmp_path),
-        }
-    )
+    start_ev = json.dumps(_ev("claude", "sub-e2e-1", tmp_path, launch="subagent"))
     p1 = subprocess.run(
         [
             sys.executable,
@@ -276,15 +228,14 @@ def test_restoration_cli_subprocess_e2e(tmp_path: Path) -> None:
     assert str(doc) in reply1["context"]
 
     compact_ev = json.dumps(
-        {
-            "event": "PostCompact",
-            "agent": "claude",
-            "launch": "subagent",
-            "automated": False,
-            "session_id": "sub-e2e-1",
-            "transcript_path": str(transcript),
-            "cwd": str(tmp_path),
-        }
+        _ev(
+            "claude",
+            "sub-e2e-1",
+            tmp_path,
+            transcript,
+            event="PostCompact",
+            launch="subagent",
+        )
     )
     p2 = subprocess.run(
         [
@@ -319,14 +270,7 @@ def test_post_compact_seeding_records_session_id_and_avoids_spurious_handoff(
     doc = home / "guide.md"
     doc.write_text("Always verify every invariant before shipping.\n", encoding="utf-8")
 
-    compact_ev = {
-        "event": "PostCompact",
-        "agent": "claude",
-        "launch": "interactive-cli",
-        "automated": False,
-        "session_id": "sid-pc-seed",
-        "cwd": str(tmp_path),
-    }
+    compact_ev = _ev("claude", "sid-pc-seed", tmp_path, event="PostCompact")
     ctx_pc = agentkit.agent.run_restoration(
         compact_ev, defaults=[("interactive-cli", "~/guide.md")], home=home
     )
@@ -362,39 +306,30 @@ def test_early_returns_bypass_scope_resolution_on_bad_target_or_sid(
     home.mkdir()
     monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
 
-    deferred_codex = {
-        "event": "SessionStart",
-        "agent": "codex",
-        "launch": "t3-thread",
-        "automated": False,
-        "session_id": "bad:colon:sid",
-        "cwd": str(tmp_path),
-    }
+    deferred_codex = _ev("codex", "bad:colon:sid", tmp_path, launch="t3-thread")
     assert agentkit.agent.run_restoration(deferred_codex, home=home) is None
 
-    prompt_claude = {
-        "event": "PromptSubmit",
-        "agent": "claude",
-        "launch": "t3-thread",
-        "automated": False,
-        "session_id": "bad:colon:sid",
-        "inbox_target": "not-a-valid-t3-token",
-        "cwd": str(tmp_path),
-    }
+    prompt_claude = _ev(
+        "claude",
+        "bad:colon:sid",
+        tmp_path,
+        event="PromptSubmit",
+        launch="t3-thread",
+        inbox_target="not-a-valid-t3-token",
+    )
     assert agentkit.agent.run_restoration(prompt_claude, home=home) is None
 
     from agentkit.agent._sub_store import mark_announced
 
     mark_announced("announced:sid", home=home)
-    prompt_codex_announced = {
-        "event": "PromptSubmit",
-        "agent": "codex",
-        "launch": "t3-thread",
-        "automated": False,
-        "session_id": "announced:sid",
-        "inbox_target": "not-a-valid-t3-token",
-        "cwd": str(tmp_path),
-    }
+    prompt_codex_announced = _ev(
+        "codex",
+        "announced:sid",
+        tmp_path,
+        event="PromptSubmit",
+        launch="t3-thread",
+        inbox_target="not-a-valid-t3-token",
+    )
     assert agentkit.agent.run_restoration(prompt_codex_announced, home=home) is None
 
 

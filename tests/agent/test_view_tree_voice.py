@@ -15,16 +15,7 @@ from agentkit.agent._errors import SessionViewError
 PENDING = "[Voice message: transcription pending]"
 FAILED = "[Voice message: transcription failed]"
 TREE_TABLE = "fork_tree_chat_nodes"
-
-
-def _configure_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
-    (tmp_path / ".agentkit").mkdir(exist_ok=True)
-    (tmp_path / ".agentkit/config.json").write_text(
-        '{"transcriptArchive":{"index":"~/index.tsv","packDir":"~"}}'
-    )
+archive = t3.archive
 
 
 def _tree_row(
@@ -33,6 +24,8 @@ def _tree_row(
     *,
     role: str = "user",
     text: str = "",
+    quote: str | None = None,
+    voice: dict[str, Any] | None = None,
     voice_attachment: dict[str, Any] | None = None,
     parents: list[str] | None = None,
     consolidated_by: str | None = None,
@@ -44,12 +37,15 @@ def _tree_row(
         "thread_id": thread_id,
         "role": role,
         "text": text,
-        "quote": None,
+        "quote": quote,
         "parents_json": json.dumps(parents or []),
         "seq": seq,
         "consolidated_by_id": consolidated_by,
         "consolidated_from_json": (
             json.dumps(consolidated_from) if consolidated_from is not None else None
+        ),
+        "voice_json": (
+            json.dumps(voice, ensure_ascii=False) if voice is not None else None
         ),
         "voice_attachment_json": (
             json.dumps(voice_attachment, ensure_ascii=False)
@@ -118,7 +114,6 @@ def _voice_meta(attachment_id: str) -> dict[str, Any]:
 def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     msg_rows: list[dict[str, Any]] = [
         {
@@ -264,7 +259,6 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
 def test_malformed_tree_voice_attachment_json_fails_on_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_voice: str
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     row = _tree_row("c1", 1, text="")
     row["voice_attachment_json"] = raw_voice
@@ -279,7 +273,6 @@ def test_malformed_tree_voice_attachment_json_fails_on_messages(
 def test_turn_only_silent_tree_trigger_is_hidden_and_hydrates_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][t3.PREFIX + "messages"] = []
     fixture["tables"][t3.PREFIX + "turn_items"] = [
@@ -328,7 +321,6 @@ def test_raw_bytes_do_not_depend_on_the_design_tree(
     monkeypatch: pytest.MonkeyPatch,
     capsysbinary: pytest.CaptureFixture[bytes],
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][TREE_TABLE] = [{**_tree_row("c1", 1), "parents_json": "{"}]
     raw = t3.write(tmp_path, fixture)
@@ -341,7 +333,6 @@ def test_raw_bytes_do_not_depend_on_the_design_tree(
 def test_a_source_in_a_damaged_thread_is_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     fixture = t3.fixture()
     fixture["tables"][t3.PREFIX + "turn_items"][0]["payload_json"] = "{"
     t3.write(tmp_path, fixture)
@@ -357,7 +348,6 @@ def test_a_source_in_a_damaged_thread_is_not_found(
 def test_a_finished_recording_wins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message_id: str, stored: Any
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     message, turn = _silent_voice_rows(
         "card", "v", {"status": "completed", "transcript": "Spoken"}, ordinal=1
     )
@@ -383,7 +373,6 @@ def test_a_finished_recording_wins(
 def test_a_silent_message_of_the_system_is_a_control_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_archive(tmp_path, monkeypatch)
     message, turn = _silent_voice_rows("card", "v", {}, ordinal=1)
     payload = {**json.loads(message["payload_json"]), "createdBy": "system"}
     message["payload_json"] = json.dumps(payload)

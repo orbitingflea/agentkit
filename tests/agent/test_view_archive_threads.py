@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_view_archive_packs as packs
 import test_view_archive_t3 as t3
 from fake_t3 import serve_t3
 
@@ -21,20 +22,14 @@ WORKER = "thread:delegated-task:sample"
 MAIN = "22222222-2222-4222-8222-222222222222"
 EARLIER = "33333333-3333-4333-8333-333333333333"
 ABSENT = ProcOutcome(1, b"", b"unavailable", False, False)
-CLAUDE = (
-    '{"type":"user","message":{"role":"user","content":"ask"}}\n'
-    '{"type":"assistant","message":{"role":"assistant","content":"reply"}}\n'
-)
+CLAUDE = packs.CLAUDE
 CODEX = (
     '{"type":"response_item","payload":{"type":"message","role":"user",'
     '"content":[{"type":"input_text","text":"ask"}]}}\n'
     '{"type":"response_item","payload":{"type":"message","role":"assistant",'
     '"content":[{"type":"output_text","text":"reply"}]}}\n'
 )
-AGY = (
-    '{"step_index":0,"type":"USER_INPUT","content":"ask"}\n'
-    '{"step_index":1,"type":"PLANNER_RESPONSE","content":"reply"}\n'
-)
+AGY = packs.AGY
 
 
 @pytest.fixture(autouse=True)

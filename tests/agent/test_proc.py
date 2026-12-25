@@ -9,30 +9,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fakes import HAS_PROC
+from fakes import wait_dead as _wait_dead
 
 from agentkit.agent import _proc
 from agentkit.agent._proc import ProcError, run_process
 
 PY = sys.executable
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-HAS_PROC = Path("/proc/self/status").exists()
-
-
-def _alive(pid: int) -> bool:
-    # A zombie still accepts signal 0, so /proc state "Z" counts as dead when readable.
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    if not HAS_PROC:
-        return True
-    try:
-        stat_text = Path(f"/proc/{pid}/stat").read_text("ascii", errors="ignore")
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return stat_text[stat_text.rindex(")") + 2] != "Z"
 
 
 def test_run_process_feeds_stdin_and_captures_output() -> None:
@@ -89,11 +73,7 @@ def test_timeout_kills_whole_group_including_descendants(
     assert out.timed_out and out.returncode != 0
     assert time.monotonic() - started < 0.5 + _proc.KILL_GRACE_SECONDS + 5
     child = int(pid_file.read_text())
-    for _ in range(100):
-        if not _alive(child):
-            break
-        time.sleep(0.05)
-    assert not _alive(child)
+    assert _wait_dead(child)
 
 
 def test_lingering_descendant_is_killed_after_leader_exits(
@@ -110,11 +90,7 @@ def test_lingering_descendant_is_killed_after_leader_exits(
     out = run_process([PY, "-c", code], stdin=b"", env=ENV, timeout_seconds=30)
     assert out.returncode == 0 and not out.timed_out
     child = int(pid_file.read_text())
-    for _ in range(100):
-        if not _alive(child):
-            break
-        time.sleep(0.05)
-    assert not _alive(child)
+    assert _wait_dead(child)
 
 
 @pytest.mark.skipif(not HAS_PROC, reason="needs Linux /proc")
@@ -134,11 +110,7 @@ def test_run_process_teardown_kills_child_in_separate_pgid() -> None:
     leader_pgid, child_pid, child_pgid, child_sid = (int(x) for x in out.stdout.split())
     assert child_pgid == child_pid != leader_pgid
     assert child_sid == leader_pgid
-    for _ in range(100):
-        if not _alive(child_pid):
-            break
-        time.sleep(0.05)
-    assert not _alive(child_pid)
+    assert _wait_dead(child_pid)
 
 
 def test_memrun_normal_exit_stats_and_pass_fd(
@@ -267,11 +239,7 @@ def test_memrun_timeout_tears_down_cleanly(
     )
     assert out.timed_out and not out.memory_exceeded and out.peak_memory_mb == 25
     child_pid = int(pid_file.read_text())
-    for _ in range(100):
-        if not _alive(child_pid):
-            break
-        time.sleep(0.05)
-    assert not _alive(child_pid)
+    assert _wait_dead(child_pid)
 
 
 def test_memory_limit_fails_closed_without_memrun(

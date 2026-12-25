@@ -1,16 +1,52 @@
 from __future__ import annotations
 
+import base64
+import json
+import os
+import signal
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import agentkit.agent
 from agentkit.agent import _proc
 
 CODEX_TID = "019d0000-0000-7000-8000-000000000001"
 NOOP_SH = "#!/bin/sh\nexit 0\n"
 _EMPTY_MAP: Mapping[str, str] = {}
+HAS_PROC = Path("/proc/self/status").exists()
+BAD_UUIDS = (
+    "not-a-uuid",
+    "019d0000-00007000-8000000000000001",
+    CODEX_TID.replace("-", ""),
+    "{" + CODEX_TID + "}",
+    "urn:uuid:" + CODEX_TID,
+)
+
+FAKE_AGY = """#!/usr/bin/env python3
+import json, sys
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+cid = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-c1"
+if cid == "missing-conv":
+    err = f'conversation "{cid}" not found'
+    print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "ERROR", "response": "", "error": err, "usage": {"input_tokens": 999, "output_tokens": 99}, "finished_reason": "error"}}))
+    print(f"error: {err}", file=sys.stderr)
+    sys.exit(1)
+if prompt.startswith("timeout:"):
+    rc = int(prompt.split(":", 1)[1])
+    print(json.dumps({"event": "init", "conversation_id": cid, "init": {}}))
+    print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "SECRET-value-1234", "usage": {"input_tokens": 20, "cache_read_tokens": 10, "output_tokens": 3}}}))
+    print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "ERROR", "response": "", "error": "", "finished_reason": "print_timeout"}}))
+    sys.exit(rc)
+print(json.dumps({"event": "init", "conversation_id": cid, "init": {}}))
+step_in, step_cache, step_out = (100, 0, 10) if "--conversation" not in args else (30, 110, 5)
+print(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "SECRET-value-1234", "usage": {"input_tokens": step_in, "cache_read_tokens": step_cache, "output_tokens": step_out}}}))
+print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": f"echo:{prompt}", "usage": {"input_tokens": 9999, "cache_read_tokens": 8888, "output_tokens": 7777}}}))
+"""
 
 _FAKE_MEMRUN_BODY = """#!/usr/bin/env python3
 import argparse, json, os, signal, subprocess, sys
@@ -166,6 +202,179 @@ def write_exe(path: Path, body: str = NOOP_SH) -> Path:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    if not HAS_PROC:
+        return True
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text("ascii", errors="ignore")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat_text[stat_text.rindex(")") + 2] != "Z"
+
+
+def pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def wait_dead(pid: int, timeout: float = 5.0) -> bool:
+    return wait_for(lambda: not alive(pid), timeout=timeout)
+
+
+def kill_pid(pid: int | None) -> None:
+    if pid is None:
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def read_events(state_dir: Path) -> list[dict[str, Any]]:
+    log_path = state_dir / "events.jsonl"
+    if not log_path.exists():
+        return []
+    return [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
+
+
+def t3_token(base_dir: str | Path, thread_id: str) -> str:
+    raw = json.dumps(
+        {"b": str(base_dir), "t": thread_id}, separators=(",", ":")
+    ).encode("utf-8")
+    enc = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"agentkit:t3:v1:{enc}"
+
+
+def write_fake_claude(fake_cli: Callable[..., Path], directory: Path) -> Path:
+    return fake_cli(
+        directory / "claude",
+        env_fields={"claudecode": "CLAUDECODE", "custom": "CUSTOM_VAR"},
+        missing_sid="missing-id",
+        usage={
+            "input_tokens": 10,
+            "cache_read_input_tokens": 5,
+            "cache_creation_input_tokens": 2,
+            "output_tokens": 3,
+        },
+    )
+
+
+def jsonl(rows: list[Any], *, trailing_newline: bool = True) -> bytes:
+    lines = [r if isinstance(r, str) else json.dumps(r) for r in rows]
+    return ("\n".join(lines) + ("\n" if trailing_newline else "")).encode("utf-8")
+
+
+def outcome(
+    rc: int, stdout: str = "", stderr: str = "", *, timed_out: bool = False
+) -> _proc.ProcOutcome:
+    return _proc.ProcOutcome(
+        returncode=rc,
+        stdout=stdout.encode("utf-8"),
+        stderr=stderr.encode("utf-8"),
+        timed_out=timed_out,
+        memory_exceeded=False,
+    )
+
+
+def claude_user(content: Any, **extra: Any) -> dict[str, Any]:
+    return {"type": "user", **extra, "message": {"role": "user", "content": content}}
+
+
+def claude_assistant(content: Any) -> dict[str, Any]:
+    return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+
+
+def codex_item(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "response_item", "payload": payload}
+
+
+def pending_sentinel(home: Path, token: str) -> Path:
+    scope = agentkit.agent.resolve_subscription_scope(token)
+    return home / ".agentkit" / "state" / "subscriptions" / ".pending" / scope.scope_id
+
+
+def append_jsonl(path: Path, row: dict[str, Any], *, newline: bool = True) -> None:
+    line = json.dumps(row) + ("\n" if newline else "")
+    with open(path, "ab") as fh:
+        fh.write(line.encode("utf-8"))
+
+
+def sub_ev(
+    agent: str, sid: str, cwd: Path, tr: Path | None = None, **extra: Any
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "event": "SessionStart",
+        "agent": agent,
+        "launch": "interactive-cli",
+        "automated": False,
+        "session_id": sid,
+        "cwd": str(cwd),
+    }
+    if tr is not None:
+        out["transcript_path"] = str(tr)
+    out.update(extra)
+    return out
+
+
+def claude_tool_result(
+    content: str, *, is_error: bool = False, call_id: str = "tu-1"
+) -> dict[str, Any]:
+    return {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": call_id,
+                    "is_error": is_error,
+                    "content": content,
+                }
+            ],
+        },
+    }
+
+
+def make_large_doc(path: Path, tag: str) -> str:
+    lines = ["---", f"name: {tag}", "---", "# Heading"]
+    for i in range(1, 31):
+        lines.append(
+            f"Rule {i:02d} for {tag}: verify every requirement before editing code."
+        )
+    body = "\n".join(lines) + "\n"
+    path.write_text(body, encoding="utf-8")
+    return body
+
+
+def write_claude_transcript(path: Path, messages: list[tuple[str, str]]) -> None:
+    rows = [
+        {
+            "type": role,
+            "message": {"role": role, "content": [{"type": "text", "text": text}]},
+        }
+        for role, text in messages
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
 def write_fake_memrun(path: Path, *, default_peak_bytes: int | None = None) -> Path:
