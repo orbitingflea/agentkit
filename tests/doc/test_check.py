@@ -119,6 +119,30 @@ def test_check_reports_frontmatter_footnote_and_link_errors(tmp_path: Path) -> N
     assert all(i.file != "ignored/bad.md" for i in result.issues)
 
 
+def test_check_scopes_to_subdir_and_skips_ignored_and_variable_links(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "app"
+    _init_repo(repo)
+    _write(repo, "README.md", "No frontmatter.\n")
+    _write(repo, "src/app.py", "")
+    _write(repo, "docs/drafts/a.md", "No frontmatter.\n")
+    _write(
+        repo,
+        "docs/index.md",
+        "[code](../src/app.py) [root](/src/app.py) [other]($repo/page.md)\n"
+        "[missing](../src/gone.py)\n",
+    )
+
+    result = check_repo(
+        RepoConfig(name="app", path=repo, subdir="docs", ignore=("docs/drafts/**",))
+    )
+    assert result.checked_files == 1
+    assert [(i.file, i.message) for i in result.issues] == [
+        ("docs/index.md", "broken internal link: ../src/gone.py")
+    ]
+
+
 def test_check_cli_exit_codes_and_json(tmp_path: Path) -> None:
     repo = tmp_path / "docs"
     _init_repo(repo)

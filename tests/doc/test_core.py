@@ -16,6 +16,7 @@ from agentkit.doc import (
     DocError,
     RepoConfig,
     RepoState,
+    collect_unconfirmed_diff,
     default_config_path,
     default_state_dir,
     discover_folders,
@@ -27,7 +28,7 @@ from agentkit.doc import (
     select_oldest_unvisited,
     set_checkpoint,
 )
-from agentkit.doc._git import head_sha
+from agentkit.doc._git import head_sha, resolve_repo_folder
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -89,18 +90,25 @@ def test_config_env_overrides_and_validation(
     cfg_file = tmp_path / "cfg/config.toml"
     cfg_file.parent.mkdir()
     cfg_file.write_text(
-        '[patrol]\nrunner = "claude"\nmodel = "m"\n[repos.docs]\npath = "../docs"\ncode_roots = ["../src"]\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\n[repos.docs]\npath = "../docs"\nsubdir = "wiki"\nignore = ["wiki/drafts/**"]\ncode_roots = ["../src"]\n',
         encoding="utf-8",
     )
     cfg = load_config(cfg_file)
     assert cfg.repos["docs"].path == (tmp_path / "docs").resolve()
+    assert cfg.repos["docs"].subdir == "wiki"
+    assert cfg.repos["docs"].ignore == ("wiki/drafts/**",)
     assert cfg.repos["docs"].code_roots == ((tmp_path / "src").resolve(),)
     assert cfg.patrol is not None and cfg.patrol.model == "m"
 
     bad = tmp_path / "bad.toml"
-    bad.write_text('[patrol]\nrunner = "bogus"\nmodel = "m"\n', encoding="utf-8")
-    with pytest.raises(ConfigError):
-        load_config(bad)
+    for text in (
+        '[patrol]\nrunner = "bogus"\nmodel = "m"\n',
+        '[repos.docs]\npath = "docs"\nsubdir = ""\n',
+        '[repos.docs]\npath = "docs"\nignore = "drafts/**"\n',
+    ):
+        bad.write_text(text, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(bad)
 
 
 def test_state_and_folder_normalization(tmp_path: Path) -> None:
@@ -152,12 +160,82 @@ def test_git_isolation_checkpoint_and_folder_selection(
     (repo_dir / ".gitignore").write_text("ignored/\n", encoding="utf-8")
     (repo_dir / "ignored/README.md").parent.mkdir()
     (repo_dir / "ignored/README.md").write_text("# Ignored\n", encoding="utf-8")
-    folders = discover_folders(repo_dir)
+    folders = discover_folders(repo)
     assert folders == (".", "guides")
     assert select_oldest_unvisited(folders, {".": "2026-12-24T00:00:00Z"}) == (
         "guides",
         None,
     )
+
+
+def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    c1 = _commit(repo_dir, "docs/index.md", "# Docs\n", "init")
+    repo = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("docs/drafts/**",)
+    )
+
+    outside = _commit(repo_dir, "src/README.md", "# Source\n", "code only")
+    _commit(repo_dir, "docs/drafts/a.md", "# Draft\n", "draft only")
+    (repo_dir / "src/new.md").write_text("new\n", encoding="utf-8")
+    (repo_dir / "docs/drafts/b.md").write_text("new\n", encoding="utf-8")
+    idle = inspect_repo_status(repo, RepoState(checkpoint=c1))
+    assert idle.has_unconfirmed is False
+    assert idle.folders == ("docs",)
+    before_amend = head_sha(repo_dir)
+    _git(repo_dir, "commit", "-q", "--amend", "-m", "draft only, amended")
+    amended = inspect_repo_status(repo, RepoState(checkpoint=before_amend))
+    assert amended.checkpoint_diverged is True
+    assert amended.has_unconfirmed is False
+
+    changed = _commit(repo_dir, "docs/guides/a.md", "# A\n", "add guide")
+    (repo_dir / "docs/index.md").write_text("# Edited\n", encoding="utf-8")
+    st = inspect_repo_status(repo, RepoState(checkpoint=c1))
+    assert [c.sha for c in st.unconfirmed_commits] == [changed]
+    assert st.dirty_files == (" M docs/index.md",)
+    assert st.folders == ("docs", "docs/guides")
+    diff = collect_unconfirmed_diff(repo, st)
+    assert "docs/guides/a.md" in diff and "+# Edited" in diff
+    assert "src/" not in diff and "docs/drafts" not in diff
+
+    assert resolve_repo_folder(repo, "docs/guides") == "docs/guides"
+    with pytest.raises(DocError, match="outside subdir"):
+        resolve_repo_folder(repo, "src")
+    with pytest.raises(DocError, match="does not exist"):
+        inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
+
+    (repo_dir / "wiki").symlink_to("docs")
+    linked = RepoConfig("app", repo_dir, subdir="wiki", ignore=("docs/drafts/**",))
+    assert discover_folders(linked) == ("docs", "docs/guides")
+    assert resolve_repo_folder(linked, "wiki/guides") == "docs/guides"
+
+    whole = inspect_repo_status(
+        RepoConfig(name="app", path=repo_dir), RepoState(checkpoint=outside)
+    )
+    assert whole.unconfirmed_commit_count == 2
+
+
+def test_scoped_status_reports_merge_that_reverts_checkpointed_docs(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "# Old\n", "init")
+    _git(repo_dir, "branch", "side")
+    checkpoint = _commit(repo_dir, "docs/index.md", "# New\n", "update docs")
+    trunk = _git(repo_dir, "branch", "--show-current")
+    _git(repo_dir, "checkout", "-q", "side")
+    _commit(repo_dir, "src/a.txt", "a\n", "code only")
+    _git(repo_dir, "checkout", "-q", trunk)
+    _git(repo_dir, "merge", "-q", "--no-commit", "side")
+    _git(repo_dir, "checkout", "side", "--", "docs")
+    _git(repo_dir, "commit", "-q", "-m", "merge side")
+
+    repo = RepoConfig(name="app", path=repo_dir, subdir="docs")
+    st = inspect_repo_status(repo, RepoState(checkpoint=checkpoint))
+    assert st.unconfirmed_commit_count == 0
+    assert st.has_unconfirmed is True
 
 
 def test_cli_status_checkpoint_and_mark_visited(tmp_path: Path) -> None:

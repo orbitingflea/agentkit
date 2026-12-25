@@ -279,7 +279,7 @@ def _extract_links(lines: list[str]) -> list[str]:
 
 def _check_link(repo_root: Path, page_path: Path, raw_target: str) -> str | None:
     target = raw_target.strip()
-    if not target or target.startswith(("#", "//")) or _SCHEME_RE.match(target):
+    if not target or target.startswith(("#", "//", "$")) or _SCHEME_RE.match(target):
         return None
     path_part = target.split("#", 1)[0].split("?", 1)[0]
     if not path_part:
@@ -381,9 +381,9 @@ def check_page(repo_root: Path, rel_path: str) -> list[CheckIssue]:
 
 
 def check_repo(repo: RepoConfig) -> RepoCheckResult:
-    """Run deterministic OKF v0.2 checks across all non-ignored pages in one repo."""
+    """Run deterministic OKF v0.2 checks across the documentation tree of one repo."""
     root = ensure_git_repo(repo.path)
-    files = list_markdown_files(root)
+    files = list_markdown_files(repo)
     issues: list[CheckIssue] = []
     for rel in files:
         issues.extend(check_page(root, rel))
