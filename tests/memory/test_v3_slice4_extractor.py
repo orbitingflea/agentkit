@@ -21,7 +21,6 @@ from agentkit.memory import (
     SeatProfile,
     StoreLayout,
     WriteLintConfig,
-    append_item,
     extract_session,
     init_v3_pool,
     load_item,
@@ -36,7 +35,7 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._cli import main as cli_main
-from tests.memory._support import host_config, write_transcript
+from tests.memory._support import append_nocommit, host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -283,17 +282,15 @@ def test_hard_validation_800_char_split_revises_and_mixed_batch_review_needed(
     code = tmp_path / "code"
     code.mkdir()
     (code / "a.txt").write_text("old rule\n", encoding="utf-8")
-    old_id, _ = append_item(
+    old_id, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="retry",
         summary="Old retry rule.",
         sources=[mint_repo_source("a.txt", 1, 1, "old rule")],
         body="Use linear retry.",
         as_of="2026-12-01",
-        auto_commit=False,
     )
     record_injected(state, "sess-mix", [old_id])
 

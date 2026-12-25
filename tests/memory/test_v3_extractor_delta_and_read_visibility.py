@@ -19,7 +19,6 @@ from agentkit.memory import (
     ValidationError,
     WriteLintConfig,
     _extract_io,
-    append_item,
     extract_session,
     init_v3_pool,
     load_pool_items,
@@ -31,7 +30,7 @@ from agentkit.memory import (
 from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
 )
-from tests.memory._support import host_config, write_transcript
+from tests.memory._support import append_nocommit, host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -58,17 +57,15 @@ def _append_seed(
     body: str = "Existing standing rule body.",
     src_file: str = "rule.txt",
 ) -> str:
-    item_id, _ = append_item(
+    item_id, _ = append_nocommit(
         root,
         pool,
         state_dir=state,
-        host_tag="a1",
         keywords=keywords,
         summary=summary,
         sources=[mint_repo_source(src_file, 1, 1, "seed evidence line")],
         body=body,
         as_of="2026-12-01",
-        auto_commit=False,
     )
     return item_id
 

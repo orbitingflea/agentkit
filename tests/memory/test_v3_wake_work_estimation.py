@@ -35,6 +35,7 @@ from agentkit.memory._bookmarks import (
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._transcript_window import estimate_tokens
 from tests.memory._support import host_config
+from tests.memory._support import write_transcript as _write_jsonl
 
 
 def _cfg(
@@ -53,14 +54,6 @@ def _cfg(
             "max_concurrency": 0,
         },
     )
-
-
-def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> Path:
-    path.write_text(
-        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def _claude_rows(

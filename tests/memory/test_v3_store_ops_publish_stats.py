@@ -18,13 +18,11 @@ from agentkit.memory import (
     Pool,
     PublishRequest,
     ValidationError,
-    append_item,
     compute_stats,
     format_channel,
     init_v3_pool,
     load_routing,
     publish,
-    run_compactor,
 )
 from agentkit.memory._compactor_context import (
     RunAccumulator,
@@ -45,7 +43,7 @@ from agentkit.memory._stats_signals import (
     find_delivered_session_items,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config
+from tests.memory._support import SMALL_DRAWERS, append_nocommit, compact, host_config
 
 SRC = "repo:notes.md#L1#sha:111111111111"
 
@@ -78,16 +76,14 @@ def test_i003_append_item_without_revises_skips_conflicts_cas(
         return real_publish(req, **kwargs)
 
     monkeypatch.setattr(ops_mod, "publish", _racing_publish)
-    first_id, res = append_item(
+    first_id, res = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="First item.",
         sources=(SRC,),
         body="First body.",
-        auto_commit=False,
     )
     assert res.status == "applied"
     assert "v3/conflicts.json" not in seen_deps[-1]
@@ -99,17 +95,15 @@ def test_i003_append_item_without_revises_skips_conflicts_cas(
 
     monkeypatch.setattr(ops_mod, "publish", _mutating_publish)
     with pytest.raises(ConflictError, match="conflicts.json"):
-        append_item(
+        append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords="k2",
             summary="Revising item.",
             sources=(SRC,),
             body="Revises first.",
             revises=(first_id,),
-            auto_commit=False,
         )
     assert "v3/conflicts.json" in seen_deps[-1]
 
@@ -117,16 +111,14 @@ def test_i003_append_item_without_revises_skips_conflicts_cas(
 def test_i009_create_and_update_channel_track_member_read_deps(tmp_path: Path) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    iid, _ = append_item(
+    iid, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Tracked item.",
         sources=(SRC,),
         body="Tracked body.",
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "misc.md").write_text(
         format_channel(
@@ -217,27 +209,23 @@ def test_i047_load_routing_non_utf8_conflicts_and_redirects_raise_validation_err
 def test_i093_merge_and_update_item_reject_non_string_fields(tmp_path: Path) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    id1, _ = append_item(
+    id1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="First summary.",
         sources=(SRC,),
         body="First body.",
-        auto_commit=False,
     )
-    id2, _ = append_item(
+    id2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Second summary.",
         sources=(SRC,),
         body="Second body.",
-        auto_commit=False,
     )
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
 
@@ -273,16 +261,14 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
     cfg = _make_cfg(tmp_path, synced=synced)
     ids: list[str] = []
     for idx in range(6):
-        iid, _ = append_item(
+        iid, _ = append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=cfg.paths.state_dir,
-            host_tag="a1",
             keywords=f"topic-{idx}, rule-{idx}",
             summary=f"Summary for item {idx}.",
             sources=(SRC,),
             body=f"Rule {idx}: " + ("word " * 120),
-            auto_commit=False,
         )
         ids.append(iid)
     (synced / "v3" / "channels" / "alpha.md").write_text(
@@ -315,12 +301,9 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         return OrganizerResult(reply="Deleted alpha channel.")
 
     monkeypatch.setattr("agentkit.memory._compactor_slice.MAX_INPUT_TOKENS", 4500)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="alpha",
         runner_override={"fake": _delete_on_first_page},
@@ -344,16 +327,14 @@ def test_406_i097_apply_operations_rejects_bad_types_and_recovers(
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    iid, _ = append_item(
+    iid, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Buffered card.",
         sources=(SRC,),
         body="Buffered body.",
-        auto_commit=False,
     )
 
     def _runner(req: Any) -> OrganizerResult:
@@ -372,13 +353,9 @@ def test_406_i097_apply_operations_rejects_bad_types_and_recovers(
             assert not ok.is_error, ok.text
         return OrganizerResult(reply="Recovered and filed.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
@@ -399,17 +376,15 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
         return dt.isoformat().replace("+00:00", "Z")
 
     def _add(kw: str, src: str, age_s: float) -> str:
-        return append_item(
+        return append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords=kw,
             summary=f"Summary {kw}.",
             sources=(src,),
             body=f"Body {kw}.",
             recorded_at=_iso(age_s),
-            auto_commit=False,
         )[0]
 
     targets = [_add(f"t{i}", SRC, 30 * 86400) for i in range(3)]
@@ -498,17 +473,15 @@ def test_multi_day_session_deliveries_past_cutoff_are_not_miscounted(
         dt = datetime.datetime.fromtimestamp(now - age_s, tz=datetime.UTC)
         return dt.isoformat().replace("+00:00", "Z")
 
-    item_id, _ = append_item(
+    item_id, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Long-lived session card.",
         sources=(SRC,),
         body="Body.",
         recorded_at=_iso(30 * 86400),
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "global.md").write_text(
         format_channel(

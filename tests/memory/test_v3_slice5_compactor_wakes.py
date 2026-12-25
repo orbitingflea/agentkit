@@ -12,20 +12,19 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    append_item,
     init_v3_pool,
     lint_store,
     load_item,
     load_routing,
-    run_compactor,
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from tests.memory._compactor_mcp_client import (
     CompactorMcpClient,
     noop_compactor_runner,
+    ops_runner,
 )
-from tests.memory._support import SMALL_DRAWERS, host_config
+from tests.memory._support import SMALL_DRAWERS, append_a1, compact, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -43,11 +42,10 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_config(tmp_path, synced=synced)
 
-    base_id, _ = append_item(
+    base_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="sqlite, lock",
         summary="Isolate sqlite paths per worker",
         sources=("session:s-orig@11111111#L1-L1#sha:0123456789ab",),
@@ -55,42 +53,26 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
         as_of="2026-12-01",
     )
 
-    def _file_base(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {"operations": [{"op": "file", "id": base_id, "channels": ["global"]}]},
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed base card.")
+    _file_base = ops_runner([{"op": "file", "id": base_id, "channels": ["global"]}])
 
-    run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _file_base},
-        enforce_min_gap=False,
+    compact(
+        synced, config=cfg, runner_override={"fake": _file_base}, enforce_min_gap=False
     )
 
-    dup_id, _ = append_item(
+    dup_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="pytest-xdist, database locked",
         summary="Parallel pytest workers hit sqlite lock on shared db",
         sources=("session:s-new@22222222#L5-L6#sha:abcdef012345",),
         body="Separate sqlite files per pytest-xdist worker.",
         as_of="2026-12-12",
     )
-    junk_id, _ = append_item(
+    junk_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="pr status",
         summary="Merged PR #99",
         sources=("session:s-new@22222222#L9-L9#sha:abcdef012346",),
@@ -132,13 +114,9 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
             assert not res2.is_error, res2.text
         return OrganizerResult(reply="Merged rediscovery and discarded progress log.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _agentic_flush},
         enforce_min_gap=False,
     )
@@ -173,11 +151,10 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
     cfg = _make_config(tmp_path, synced=synced)
     ids: list[str] = []
     for i in range(6):
-        iid, _ = append_item(
+        iid, _ = append_a1(
             synced,
             Pool.SYNCED,
             state_dir=cfg.paths.state_dir,
-            host_tag="a1",
             keywords=f"kw-{i}, " + ("alpha " * 10),
             summary=f"Summary {i} " + ("beta " * 10),
             sources=(f"repo:f{i}.md#L1#sha:0123456789a{i}",),
@@ -186,28 +163,12 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         )
         ids.append(iid)
 
-    def _file_all(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {"op": "file", "id": iid, "channels": ["global"]} for iid in ids
-                    ]
-                },
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed all items.")
+    _file_all = ops_runner(
+        [{"op": "file", "id": iid, "channels": ["global"]} for iid in ids]
+    )
 
-    run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _file_all},
-        enforce_min_gap=False,
+    compact(
+        synced, config=cfg, runner_override={"fake": _file_all}, enforce_min_gap=False
     )
 
     calls = 0
@@ -222,12 +183,9 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         )
 
     monkeypatch.setattr(_SLICE_LIMIT, 3600)
-    out1 = run_compactor(
+    out1 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _fail_page_2},
@@ -249,12 +207,9 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
     )
 
     monkeypatch.setattr(_SLICE_LIMIT, 3600)
-    out2 = run_compactor(
+    out2 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": noop_compactor_runner},
@@ -280,12 +235,9 @@ def test_quota_outage_trips_breaker_without_penalizing_channel(tmp_path: Path) -
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_config(tmp_path, synced=synced)
     now = 1_700_000_000.0
-    out1 = run_compactor(
+    out1 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={
@@ -300,12 +252,9 @@ def test_quota_outage_trips_breaker_without_penalizing_channel(tmp_path: Path) -
     st = load_compactor_state(cfg.paths.state_dir, Pool.SYNCED)
     assert "global" not in st.channels or st.channels["global"].failures == 0
 
-    out2 = run_compactor(
+    out2 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={

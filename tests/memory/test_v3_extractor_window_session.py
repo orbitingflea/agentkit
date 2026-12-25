@@ -20,14 +20,13 @@ from agentkit.memory import (
     Pool,
     SeatProfile,
     WriteLintConfig,
-    append_item,
     extract_session,
     init_v3_pool,
     load_routing,
     mint_repo_source,
     show_source,
 )
-from tests.memory._support import host_config, write_transcript
+from tests.memory._support import append_nocommit, host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -182,17 +181,15 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    old_id, _ = append_item(
+    old_id, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="retry",
         summary="Old retry policy",
         sources=[mint_repo_source("a.txt", 1, 1, "old retry")],
         body="Use linear retry.",
         as_of="2026-12-01",
-        auto_commit=False,
     )
     record_injected(state, "sess-reuse", [old_id])
 

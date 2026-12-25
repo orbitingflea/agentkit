@@ -14,7 +14,6 @@ from agentkit.memory import (
     PublishRequest,
     RedirectEntry,
     ValidationError,
-    append_item,
     drain_all,
     format_channel,
     format_item,
@@ -27,7 +26,7 @@ from agentkit.memory import (
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._ops import _plan_routing_repairs_with_deps
 from agentkit.memory._source import load_receipts
-from tests.memory._support import git, make_src
+from tests.memory._support import append_a1, append_nocommit, git, make_src, put
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -46,15 +45,7 @@ def test_230_234_publish_bare_dirs_and_init_bad_version(
     # #230: Reject bare v3/items and v3/channels targets in publish.
     for bad in ("v3/items", "v3/channels"):
         with pytest.raises(ValidationError, match="cannot target directory"):
-            publish(
-                PublishRequest(
-                    pool=Pool.SYNCED,
-                    pool_root=synced,
-                    state_dir=state,
-                    ops=(FileOp(rel_path=bad, content=b"x"),),
-                    auto_commit=False,
-                )
-            )
+            put(Pool.SYNCED, synced, state, FileOp(rel_path=bad, content=b"x"))
 
     # #234: Fail init on existing pool with invalid/unsupported store version.
     (synced / "v3" / "store.toml").write_text("version = 2\n", encoding="utf-8")
@@ -75,26 +66,23 @@ def test_231_239_show_source_missing_only_fallback_and_multi_rev_snapshots(
     src_v2 = make_src(code, "v2.txt", "Evidence v2\n")
     src_l = make_src(code, "l.txt", "Local evidence\n")
 
-    id_s, _ = append_item(
+    id_s, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s",
         summary="V1.",
         sources=[src_v1],
         body="Body v1.",
         as_of="2026-12-10",
-        auto_commit=False,
     )
     rev1 = load_item(
         synced / "v3" / "items" / f"{id_s}.md", pool=Pool.SYNCED
     ).revision.sha256
-    append_item(
+    append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l1",
         summary="L1.",
         sources=[src_l],
@@ -102,7 +90,6 @@ def test_231_239_show_source_missing_only_fallback_and_multi_rev_snapshots(
         as_of="2026-12-11",
         revises=[id_s],
         synced_root=synced,
-        auto_commit=False,
     )
     # Mutate id_s to v2 and create second local conflict capturing rev2 partner_snapshot.
     (synced / "v3" / "items" / f"{id_s}.md").write_text(
@@ -115,11 +102,10 @@ def test_231_239_show_source_missing_only_fallback_and_multi_rev_snapshots(
         synced / "v3" / "items" / f"{id_s}.md", pool=Pool.SYNCED
     ).revision.sha256
     assert rev1 != rev2
-    append_item(
+    append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l2",
         summary="L2.",
         sources=[src_l],
@@ -127,7 +113,6 @@ def test_231_239_show_source_missing_only_fallback_and_multi_rev_snapshots(
         as_of="2026-12-12",
         revises=[id_s],
         synced_root=synced,
-        auto_commit=False,
     )
 
     # #231: Corrupt live item MUST raise ValidationError, NOT silently fall back to snapshot!
@@ -181,107 +166,80 @@ def test_232_240_241_242_redirects_h5_blocking_and_split_conflict_gate(
         encoding="utf-8",
     )
     with pytest.raises(GateError, match="H5 forbidden"):
-        append_item(
+        append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords="clean",
             summary="Clean.",
             sources=[src1],
             body="Clean body.",
             as_of="2026-12-13",
-            auto_commit=False,
         )
     (synced / "v3" / "items" / f"{S9}.md").unlink()
 
     # #241: Corrupt untouched redirects.tsv does not block unrelated publish, and can be replaced!
     (synced / "v3" / "redirects.tsv").write_bytes(b"\xff\xfe corrupt\n")
-    id_s1, _ = append_item(
+    id_s1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s1",
         summary="S1.",
         sources=[src1],
         body="S1 body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(FileOp(rel_path="v3/redirects.tsv", content=b""),),
-            auto_commit=False,
-        )
-    )
+    put(Pool.SYNCED, synced, state, FileOp(rel_path="v3/redirects.tsv", content=b""))
 
     # #232: Strict prefix append-only order rejects reordering existing redirects.tsv rows!
-    id_s2, _ = append_item(
+    id_s2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s2",
         summary="S2.",
         sources=[src2],
         body="S2 body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id_s3, _ = append_item(
+    id_s3, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s3",
         summary="S3.",
         sources=[src3],
         body="S3 body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     r1 = RedirectEntry(old_id=S1, new_ids=(id_s2,), date="2026-12-13")
     r2 = RedirectEntry(old_id=S2, new_ids=(id_s3,), date="2026-12-13")
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(
-                FileOp(
-                    rel_path="v3/redirects.tsv",
-                    content=format_redirects([r1, r2]).encode("utf-8"),
-                ),
-            ),
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=format_redirects([r1, r2]).encode("utf-8"),
+        ),
     )
     with pytest.raises(GateError, match="append-only"):
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(
-                    FileOp(
-                        rel_path="v3/redirects.tsv",
-                        content=format_redirects([r2, r1]).encode("utf-8"),
-                    ),
-                ),
-                auto_commit=False,
-            )
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(
+                rel_path="v3/redirects.tsv",
+                content=format_redirects([r2, r1]).encode("utf-8"),
+            ),
         )
 
     # #242: Split redirect id_s1 -> (id_s2, id_s3) requires receipts for BOTH targets & attributes target IDs!
-    id_l1, _ = append_item(
+    id_l1, _ = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l1",
         summary="L1.",
         sources=[src_l],
@@ -289,23 +247,17 @@ def test_232_240_241_242_redirects_h5_blocking_and_split_conflict_gate(
         as_of="2026-12-13",
         revises=[id_s1],
         synced_root=synced,
-        auto_commit=False,
     )
     r_split = RedirectEntry(old_id=id_s1, new_ids=(id_s2, id_s3), date="2026-12-13")
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(
-                FileOp(rel_path=f"v3/items/{id_s1}.md", content=None),
-                FileOp(
-                    rel_path="v3/redirects.tsv",
-                    content=format_redirects([r1, r2, r_split]).encode("utf-8"),
-                ),
-            ),
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{id_s1}.md", content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=format_redirects([r1, r2, r_split]).encode("utf-8"),
+        ),
     )
     show_source(
         synced, local, id_l1, repo_root=code, receipt_log=receipt_log, state_dir=state
@@ -315,31 +267,25 @@ def test_232_240_241_242_redirects_h5_blocking_and_split_conflict_gate(
     )
     # Missing receipt for id_s3 MUST block!
     with pytest.raises(GateError, match=id_s3):
-        publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=state,
-                synced_root=synced,
-                receipt_log=receipt_log,
-                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-                auto_commit=False,
-            )
+        put(
+            Pool.LOCAL,
+            local,
+            state,
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            synced_root=synced,
+            receipt_log=receipt_log,
         )
     # Adding receipt for id_s3 succeeds and attributes trailers to (id_l1, id_s2) and (id_l1, id_s3)!
     show_source(
         synced, local, id_s3, repo_root=code, receipt_log=receipt_log, state_dir=state
     )
-    res_ok = publish(
-        PublishRequest(
-            pool=Pool.LOCAL,
-            pool_root=local,
-            state_dir=state,
-            synced_root=synced,
-            receipt_log=receipt_log,
-            ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-            auto_commit=False,
-        )
+    res_ok = put(
+        Pool.LOCAL,
+        local,
+        state,
+        FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+        synced_root=synced,
+        receipt_log=receipt_log,
     )
     assert res_ok.status == "applied"
 
@@ -393,22 +339,20 @@ def test_233_235_238_repair_deps_reverted_resolution_trailer_and_drain_warnings(
     )
 
     # #235: Re-resolving a conflict after a git revert does NOT drop the pending resolution trailer!
-    id1, _ = append_item(
+    id1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="One.",
         sources=[src1],
         body="One.",
         as_of="2026-12-13",
     )
-    id2, _ = append_item(
+    id2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Two.",
         sources=[src2],

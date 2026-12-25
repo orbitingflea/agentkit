@@ -12,7 +12,6 @@ import yaml
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     Pool,
-    append_item,
     init_v3_pool,
     load_pool_items,
     mint_repo_source,
@@ -23,6 +22,7 @@ from agentkit.memory._compactor_tool_state import fold_telemetry_events
 from agentkit.memory._locks import iter_jsonl
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._stats_signals import _iter_jsonl_since
+from tests.memory._support import append_nocommit
 
 SEPARATORS = pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\x85", "\x0c"])
 
@@ -56,17 +56,15 @@ def test_sources_that_count_separators_stay_valid(tmp_path: Path, mark: str) -> 
 def test_a_card_with_a_separator_can_be_written(tmp_path: Path, mark: str) -> None:
     init_v3_pool(tmp_path / "local", Pool.LOCAL)
     source = mint_repo_source("notes.md", 1, 1, "text")
-    append_item(
+    append_nocommit(
         tmp_path / "local",
         Pool.LOCAL,
         state_dir=tmp_path / "state",
-        host_tag="a1",
         keywords=f"note: a{mark}b",
         summary=f"one{mark}two 😀",
         sources=[source],
         body="Body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     (item,) = load_pool_items(tmp_path / "local", Pool.LOCAL)
     assert (item.keywords, item.summary) == (f"note: a{mark}b", f"one{mark}two 😀")

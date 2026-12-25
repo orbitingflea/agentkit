@@ -26,7 +26,13 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
-from tests.memory._support import git, host_config, init_pair, write_stub_host
+from tests.memory._support import (
+    append_a1,
+    git,
+    host_config,
+    init_pair,
+    write_stub_host,
+)
 
 
 def test_multihost_sync_structural_merge_and_remote_trailer_gate(
@@ -37,11 +43,10 @@ def test_multihost_sync_structural_merge_and_remote_trailer_gate(
     state_b = tmp_path / "state-b"
 
     # Both hosts concurrently add distinct host-namespaced items and diverge
-    id_a, _ = append_item(
+    id_a, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="alpha",
         summary="Fact from host A",
         sources=("repo:a.md#L1#sha:0123456789ab",),
@@ -84,11 +89,10 @@ def test_multihost_same_item_conflict_forks_losslessly_and_push_hook_fails_loud(
     bare, host_a, host_b = init_pair(tmp_path)
     cfg_b = host_config(tmp_path / "state-b2", synced=host_b, tag="b2")
 
-    shared_id, _ = append_item(
+    shared_id, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=tmp_path / "state-a",
-        host_tag="a1",
         keywords="cache",
         summary="Initial cache rule",
         sources=("repo:base.md#L1#sha:0123456789ab",),
@@ -172,22 +176,20 @@ def test_stats_metrics_and_cli_compact_drain_stats(
         (now_dt - datetime.timedelta(minutes=30)).isoformat().replace("+00:00", "Z")
     )
 
-    id1, _ = append_item(
+    id1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Short item",
         sources=("repo:x.md#L1#sha:0123456789ab",),
         body="A" * 200,
         recorded_at=ts_mid,
     )
-    id2, _ = append_item(
+    id2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Medium item",
         sources=("repo:y.md#L1#sha:abcdef012345",),

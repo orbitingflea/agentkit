@@ -12,15 +12,13 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    append_item,
     format_channel,
     init_v3_pool,
     lint_store,
     read_item_detail,
-    run_compactor,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import host_config
+from tests.memory._support import append_nocommit, compact, host_config
 
 _SRC_A = "repo:a.md#L1#sha:0123456789aa"
 _SRC_B = "repo:b.md#L1#sha:0123456789ab"
@@ -42,17 +40,15 @@ def test_compactor_cross_channel_merge_split_delete_allows_prose_citations(
     cfg = _make_cfg(tmp_path, synced, local)
 
     def _add(pool: Pool, root: Path, kw: str, body: str, src: str) -> str:
-        iid, _ = append_item(
+        iid, _ = append_nocommit(
             root,
             pool,
             state_dir=state,
-            host_tag="a1",
             keywords=kw,
             summary=kw,
             sources=(src,),
             body=body,
             as_of="2026-12-14",
-            auto_commit=False,
         )
         return iid
 
@@ -159,10 +155,9 @@ def test_compactor_cross_channel_merge_split_delete_allows_prose_citations(
             assert not res.is_error, res.text
         return OrganizerResult(reply="Consolidated alpha channel.")
 
-    out = run_compactor(
+    out = compact(
         synced,
         local,
-        pool=Pool.SYNCED,
         config=cfg,
         state_dir=state,
         mode="patrol",

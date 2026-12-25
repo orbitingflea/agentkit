@@ -16,7 +16,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._git_commit import _sanitized_git_env
 from agentkit.memory._sync_git import read_git_v3_snapshot
-from tests.memory._support import git
+from tests.memory._support import append_a1, git
 
 
 def _init_repo(repo: Path) -> None:
@@ -182,11 +182,10 @@ def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
     git(repo_a, "config", "user.email", "a@localhost")
     init_v3_pool(repo_a, Pool.SYNCED)
     for idx in range(10):
-        append_item(
+        append_a1(
             repo_a,
             Pool.SYNCED,
             state_dir=state_a,
-            host_tag="a1",
             keywords=f"k{idx}",
             summary=f"Base item {idx}",
             sources=(f"repo:f{idx}.py#L1#sha:0123456789ab",),
@@ -199,11 +198,10 @@ def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
     git(repo_b, "config", "user.name", "B")
     git(repo_b, "config", "user.email", "b@localhost")
 
-    append_item(
+    append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="rem",
         summary="Remote item",
         sources=("repo:r.py#L1#sha:0123456789ab",),

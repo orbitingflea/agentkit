@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Self
@@ -195,3 +195,27 @@ def noop_compactor_runner(req: OrganizerRequest) -> OrganizerResult:
         res = mcp.call("apply_operations", {"operations": []})
         assert not res.is_error, res.text
     return OrganizerResult(reply="No changes needed.")
+
+
+def ops_runner(
+    operations: Sequence[Mapping[str, Any]],
+    *,
+    notes: str | None = None,
+    expect_error: str | None = None,
+    reply: str = "Done.",
+) -> Callable[[OrganizerRequest], OrganizerResult]:
+    """Return a Compactor runner that submits `operations` via MCP `apply_operations`."""
+
+    def _run(req: OrganizerRequest) -> OrganizerResult:
+        args: dict[str, Any] = {"operations": list(operations)}
+        if notes is not None:
+            args["notes"] = notes
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            res = mcp.call("apply_operations", args)
+            if expect_error is None:
+                assert not res.is_error, res.text
+            else:
+                assert res.is_error and expect_error in res.text, res.text
+        return OrganizerResult(reply=reply)
+
+    return _run

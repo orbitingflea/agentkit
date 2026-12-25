@@ -8,11 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.memory import Pool, init_v3_pool, run_compactor
+from agentkit.memory import Pool, init_v3_pool
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._config import default_host_config_path
 from agentkit.memory._drain import drain_all
 from tests.memory._compactor_mcp_client import noop_compactor_runner
+from tests.memory._support import compact
 from tests.memory.test_v3_agentic_compactor_cas import _make_cfg
 
 
@@ -66,12 +67,9 @@ def test_a_failed_checked_date_is_a_logged_compactor_failure(
         raise OSError("disk full")
 
     monkeypatch.setattr("agentkit.memory._compactor_wake.publish", fail)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=config,
-        state_dir=config.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": noop_compactor_runner},

@@ -15,16 +15,14 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     SourcesConfig,
-    append_item,
     format_channel,
     format_item,
     init_v3_pool,
     load_routing,
     mint_repo_source,
-    run_compactor,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
-from tests.memory._support import host_config
+from tests.memory._support import append_nocommit, compact, host_config, seed_alpha_pool
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -58,12 +56,9 @@ def test_i04_mark_channel_checked_gate_error_returns_failure_outcome(
         raise GateError("simulated delta lint gate failure")
 
     monkeypatch.setattr("agentkit.memory._compactor_wake.publish", _boom_publish)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": noop_compactor_runner},
@@ -76,37 +71,8 @@ def test_i04_mark_channel_checked_gate_error_returns_failure_outcome(
 
 
 def test_i05_channel_cas_detects_concurrent_membership_change(tmp_path: Path) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    i1, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k1",
-        summary="Item 1",
-        sources=("repo:a.md#L1#sha:0123456789ab",),
-        body="Body 1.",
-        auto_commit=False,
-    )
-    i2, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k2",
-        summary="Item 2",
-        sources=("repo:b.md#L1#sha:abcdef012345",),
-        body="Body 2.",
-        auto_commit=False,
-    )
-    (synced / "v3" / "channels" / "alpha.md").write_text(
-        format_channel(
-            "alpha", "Alpha", "matched", "2026-12-01", (i1,), pool=Pool.SYNCED
-        ),
-        encoding="utf-8",
-    )
+    cfg = _make_cfg(tmp_path, synced=tmp_path / "synced")
+    synced, i1, i2 = seed_alpha_pool(tmp_path, cfg, checked_date="2026-12-01")
 
     def _runner(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
@@ -156,13 +122,9 @@ def test_i05_channel_cas_detects_concurrent_membership_change(tmp_path: Path) ->
             assert not ok.is_error, ok.text
         return OrganizerResult(reply="Preserved concurrent channel member.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
@@ -186,39 +148,33 @@ def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resol
     (repo / "r.md").write_text(f"{line1}\n{line2}\n", encoding="utf-8")
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced, repo_root=repo)
-    c1, _ = append_item(
+    c1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="conflict-a",
         summary="Conflicting card 1",
         sources=(mint_repo_source("r.md", 1, 1, line1),),
         body="Conflict card 1. " + ("payload_c1 " * 40),
-        auto_commit=False,
     )
-    c2, _ = append_item(
+    c2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="conflict-b",
         summary="Conflicting card 2",
         sources=(mint_repo_source("r.md", 2, 2, line2),),
         body="Conflict card 2. " + ("payload_c2 " * 40),
         revises=(c1,),
-        auto_commit=False,
     )
-    extra_id, _ = append_item(
+    extra_id, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="buf-extra",
         summary="Later page card",
         sources=("repo:b2.md#L1#sha:000000000002",),
         body="Original body extra. " + ("payload_extra " * 55),
-        auto_commit=False,
     )
     all_ids = [c1, c2, extra_id]
     page_idx = 0
@@ -285,13 +241,9 @@ def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resol
             return OrganizerResult(reply="Filed page-1 card after conflict CAS retry.")
 
     monkeypatch.setattr(_SLICE_LIMIT, 3600)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
@@ -322,12 +274,9 @@ def test_i07_verify_source_rejects_direct_source_locators(tmp_path: Path) -> Non
             assert not done.is_error
         return OrganizerResult(reply="Checked locator rejection.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _runner},
@@ -343,16 +292,14 @@ def test_i08_later_unrecovered_apply_error_fails_slice_even_after_earlier_apply(
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    iid, _ = append_item(
+    iid, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Fact",
         sources=("repo:a.md#L1#sha:0123456789ab",),
         body="Body.",
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "global.md").write_text(
         format_channel(
@@ -376,12 +323,9 @@ def test_i08_later_unrecovered_apply_error_fails_slice_even_after_earlier_apply(
             assert bad.is_error
         return OrganizerResult(reply="Stopped after second apply failed.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _runner},
@@ -412,12 +356,9 @@ def test_toolless_or_legacy_reply_fails_without_advancing_checked(
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": lambda _: OrganizerResult(reply=reply)},
@@ -453,12 +394,9 @@ def test_a_store_error_after_a_good_apply_fails_the_run(tmp_path: Path) -> None:
         assert [reply.is_error for reply in replies] == [False, True], replies
         return OrganizerResult(reply="Done.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _runner},

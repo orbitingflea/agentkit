@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from agentkit.memory import (
     ConflictRecord,
@@ -37,26 +36,8 @@ from tests.memory.conftest import record_injected
 TS = "2026-12-13T20:15:00Z"
 
 
-def _ok(reply: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        status="ok",
-        reply=reply,
-        error_kind=None,
-        error_message="",
-        duration_ms=100,
-        usage=SimpleNamespace(input_tokens=50, output_tokens=20),
-    )
-
-
-def _err(kind: str = "timed_out", msg: str = "timeout") -> SimpleNamespace:
-    return SimpleNamespace(
-        status="error",
-        reply=None,
-        error_kind=kind,
-        error_message=msg,
-        duration_ms=100,
-        usage=SimpleNamespace(),
-    )
+from tests.memory._support import err_record as _err
+from tests.memory._support import ok_record as _ok
 
 
 def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliation(

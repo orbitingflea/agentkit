@@ -21,7 +21,7 @@ from agentkit.memory import (
     parse_redirects_text,
     sync_synced_pool,
 )
-from tests.memory._support import git, host_config, init_pair
+from tests.memory._support import append_a1, git, host_config, init_pair
 
 
 def test_divergent_card_edit_forks_local_losslessly_with_conflict_and_two_parents(
@@ -31,11 +31,10 @@ def test_divergent_card_edit_forks_local_losslessly_with_conflict_and_two_parent
     cfg_a = host_config(tmp_path / "state-a1", synced=host_a, tag="a1")
     cfg_b = host_config(tmp_path / "state-b2", synced=host_b, tag="b2")
 
-    card_id, _ = append_item(
+    card_id, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=cfg_a.paths.state_dir,
-        host_tag="a1",
         keywords="deploy, port",
         summary="Base summary",
         sources=("repo:cfg.toml#L1#sha:0123456789ab",),
@@ -329,11 +328,10 @@ def test_sync_git_validates_ff_merge_respects_gitignore_and_preserves_outside_v3
     )
 
     (host_a / "README.txt").write_text("remote readme\n", encoding="utf-8")
-    append_item(
+    append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=cfg_a.paths.state_dir,
-        host_tag="a1",
         keywords="a",
         summary="Item A",
         sources=("repo:a.py#L1#sha:0123456789ab",),
@@ -418,11 +416,10 @@ def test_i09_divergent_merge_protects_dirty_non_v3_without_partial_v3_apply(
     (host_a / "README.txt").write_text("base\n", encoding="utf-8")
     git(host_a, "add", "README.txt")
     git(host_a, "commit", "-qm", "base readme")
-    shared_id, _ = append_item(
+    shared_id, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=cfg_a.paths.state_dir,
-        host_tag="a1",
         keywords="shared",
         summary="Base",
         sources=("repo:s.md#L1#sha:0123456789ab",),

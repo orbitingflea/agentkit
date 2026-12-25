@@ -19,13 +19,20 @@ from agentkit.memory import (
     drain_all,
     format_channel,
     init_v3_pool,
-    run_compactor,
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._locks import _LOCKS_DIRNAME, _trylock_run, _unlock_and_unlink
 from tests.memory._compactor_mcp_client import noop_compactor_runner
-from tests.memory._support import git, host_config, init_pair, write_stub_host
+from tests.memory._support import (
+    append_a1,
+    append_nocommit,
+    compact,
+    git,
+    host_config,
+    init_pair,
+    write_stub_host,
+)
 
 
 def test_i02_compact_channel_targets_only_matching_pool(
@@ -64,11 +71,10 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
 
     # Host A pushes a new item to upstream; Host B has a previously committed local item
-    id_a, _ = append_item(
+    id_a, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="upstream",
         summary="Upstream item",
         sources=("repo:u.md#L1#sha:aaaaaaaaaaaa",),
@@ -106,13 +112,10 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
         seen_prompt = req.prompt
         return noop_compactor_runner(req)
 
-    out = run_compactor(
+    out = compact(
         host_b,
-        None,
-        pool=Pool.SYNCED,
         config=cfg_b,
         state_dir=state_b,
-        mode="flush",
         runner_override={"fake": _noop_runner},
         enforce_min_gap=False,
         auto_push=True,
@@ -125,21 +128,18 @@ def test_i17_i27_supervisor_note1_presync_noop_push_and_fail_loud(
 
     # Auto-mode compactor with auto_push pulls new remote commits & pushes
     assert sync_synced_pool(host_a, state_dir=state_a).status == "fast_forwarded"
-    id_a2, _ = append_item(
+    id_a2, _ = append_a1(
         host_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="upstream2",
         summary="Upstream item 2",
         sources=("repo:u2.md#L1#sha:cccccccccccc",),
         body="Upstream body 2.",
     )
     git(host_a, "push", "-q")
-    due_res = run_compactor(
+    due_res = compact(
         host_b,
-        None,
-        pool=Pool.SYNCED,
         config=cfg_b,
         state_dir=state_b,
         mode="auto",
@@ -178,11 +178,10 @@ def test_i38_drain_all_spawns_detached_compactor_and_respects_busy_lock(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    append_item(
+    append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="buf",
         summary="Buffered",
         sources=("repo:b.md#L1#sha:111111111111",),
@@ -234,22 +233,20 @@ def test_i21_i32_i33_i36_stats_pool_filter_errors_and_default_host_state_dir(
 
     now_dt = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
     ts = (now_dt - datetime.timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
-    s_id, _ = append_item(
+    s_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s",
         summary="Synced",
         sources=("repo:s.md#L1#sha:111111111111",),
         body="Synced body.",
         recorded_at=ts,
     )
-    l_id, _ = append_item(
+    l_id, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l",
         summary="Local",
         sources=("repo:l.md#L1#sha:222222222222",),
@@ -314,17 +311,15 @@ def test_cli_stats_honors_host_compactor_drawer_soft_limits(
     state = tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     ids = [
-        append_item(
+        append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords=f"k{i}",
             summary=f"s{i}",
             sources=[f"repo:a.py#L{i}#sha:{i:012x}"],
             body=f"body {i}",
             allow_legacy_sources=True,
-            auto_commit=False,
         )[0]
         for i in range(1, 4)
     ]

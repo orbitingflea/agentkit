@@ -16,16 +16,12 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    PublishRequest,
     SourcesConfig,
-    append_item,
     format_channel,
     format_item,
     init_v3_pool,
     load_routing,
     mint_repo_source,
-    publish,
-    run_compactor,
     show_source,
 )
 from agentkit.memory._compactor_context import (
@@ -36,8 +32,8 @@ from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._stats_signals import compute_channel_signals
-from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config
+from tests.memory._compactor_mcp_client import CompactorMcpClient, ops_runner
+from tests.memory._support import SMALL_DRAWERS, append_a1, compact, host_config, put
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -217,22 +213,20 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     src_s2 = _make_repo_src(code, "synced_replacement.txt", "Synced replacement fact\n")
     remote_unreachable = "session:remote-host@deadbeef#L1-L1#sha:0123456789ab"
 
-    id_s1, _ = append_item(
+    id_s1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Remote synced rule",
         sources=(remote_unreachable,),
         body="Remote synced claim.",
         as_of="2026-12-10",
     )
-    id_l1, _ = append_item(
+    id_l1, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Local override",
         sources=(src_l1,),
@@ -251,30 +245,23 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     # Delete synced partner WITHOUT redirect -> orphaned_synced_partner.
     (synced / "v3" / "items" / f"{id_s1}.md").unlink()
 
-    def _no_local_verify(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_l1,
-                            "id_b": id_s1,
-                            "action": "dismiss",
-                        }
-                    ]
-                },
-            )
-            assert res.is_error and "H7 conflict gate blocked" in res.text
-        return OrganizerResult(reply="Blocked without local receipt.")
+    _no_local_verify = ops_runner(
+        [
+            {
+                "op": "resolve_conflict",
+                "id_a": id_l1,
+                "id_b": id_s1,
+                "action": "dismiss",
+            }
+        ],
+        expect_error="H7 conflict gate blocked",
+    )
 
-    out_no_local = run_compactor(
+    out_no_local = compact(
         synced,
         local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _no_local_verify},
@@ -310,12 +297,11 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
             assert not a_res.is_error, a_res.text
         return OrganizerResult(reply="Closed orphaned conflict.")
 
-    out_ok = run_compactor(
+    out_ok = compact(
         synced,
         local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _close_orphan},
@@ -327,22 +313,20 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     assert load_routing(synced, local, state_dir=cfg.paths.state_dir).conflicts == ()
 
     # Redirected synced partner still demands double-source verification.
-    id_s_old, _ = append_item(
+    id_s_old, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k2",
         summary="Old synced",
         sources=(remote_unreachable,),
         body="Old synced.",
         as_of="2026-12-10",
     )
-    id_l2, _ = append_item(
+    id_l2, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k2",
         summary="Local 2",
         sources=(src_l1,),
@@ -351,39 +335,33 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
         revises=(id_s_old,),
         synced_root=synced,
     )
-    id_s_new, _ = append_item(
+    id_s_new, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k2",
         summary="Replacement synced",
         sources=(src_s2,),
         body="Replacement synced.",
         as_of="2026-12-14",
     )
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=cfg.paths.state_dir,
-            ops=(
-                FileOp(rel_path=f"v3/items/{id_s_old}.md", content=None),
-                FileOp(
-                    rel_path="v3/redirects.tsv",
-                    content=format_redirects(
-                        [
-                            RedirectEntry(
-                                old_id=id_s_old,
-                                new_ids=(id_s_new,),
-                                date="2026-12-14",
-                            )
-                        ]
-                    ).encode("utf-8"),
-                ),
-            ),
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        cfg.paths.state_dir,
+        FileOp(rel_path=f"v3/items/{id_s_old}.md", content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=format_redirects(
+                [
+                    RedirectEntry(
+                        old_id=id_s_old,
+                        new_ids=(id_s_new,),
+                        date="2026-12-14",
+                    )
+                ]
+            ).encode("utf-8"),
+        ),
     )
     (local / "v3" / "channels" / "global.md").write_text(
         format_channel(
@@ -416,12 +394,11 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
             assert res.is_error and "H7 conflict gate blocked" in res.text
         return OrganizerResult(reply="Blocked on missing redirect target receipt.")
 
-    out_redir_blocked = run_compactor(
+    out_redir_blocked = compact(
         synced,
         local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _only_local_on_redirect},
@@ -444,16 +421,13 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     )
 
     def clear_conflicts(synced_root: Path | None) -> PublishResult:
-        return publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=cfg.paths.state_dir,
-                synced_root=synced_root,
-                receipt_log=rlog,
-                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-                auto_commit=False,
-            )
+        return put(
+            Pool.LOCAL,
+            local,
+            cfg.paths.state_dir,
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            synced_root=synced_root,
+            receipt_log=rlog,
         )
 
     with pytest.raises(GateError, match="H7 conflict gate blocked"):
@@ -480,22 +454,20 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     assert res_i09.status == "applied"
 
     # Orphaned legacy local card cannot be rewritten without a receipt, but dismiss/delete works.
-    id_s_gone, _ = append_item(
+    id_s_gone, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k3",
         summary="Synced to delete",
         sources=(src_s2,),
         body="Synced claim.",
         as_of="2026-12-14",
     )
-    id_l_leg, _ = append_item(
+    id_l_leg, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k3",
         summary="Legacy local",
         sources=("legacy:session:orphan-l",),
@@ -513,29 +485,21 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
         .encode("utf-8")
     )
     with pytest.raises(GateError, match="H7 conflict gate blocked"):
-        publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=cfg.paths.state_dir,
-                synced_root=synced,
-                ops=(
-                    FileOp(rel_path=f"v3/items/{id_l_leg}.md", content=rewritten_leg),
-                    FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
-                ),
-                allow_legacy_sources=True,
-                auto_commit=False,
-            )
-        )
-    res_i01 = publish(
-        PublishRequest(
-            pool=Pool.LOCAL,
-            pool_root=local,
-            state_dir=cfg.paths.state_dir,
+        put(
+            Pool.LOCAL,
+            local,
+            cfg.paths.state_dir,
+            FileOp(rel_path=f"v3/items/{id_l_leg}.md", content=rewritten_leg),
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
             synced_root=synced,
-            ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
             allow_legacy_sources=True,
-            auto_commit=False,
         )
+    res_i01 = put(
+        Pool.LOCAL,
+        local,
+        cfg.paths.state_dir,
+        FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+        synced_root=synced,
+        allow_legacy_sources=True,
     )
     assert res_i01.status == "applied"

@@ -11,16 +11,20 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     SourcesConfig,
-    append_item,
     init_v3_pool,
     lint_store,
     load_routing,
-    run_compactor,
     show_source,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
-from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config, init_git_repo
+from tests.memory._compactor_mcp_client import CompactorMcpClient, ops_runner
+from tests.memory._support import (
+    SMALL_DRAWERS,
+    append_a1,
+    compact,
+    host_config,
+    init_git_repo,
+)
 
 
 def _make_config(
@@ -75,22 +79,20 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
     )
     cfg = _make_config(tmp_path, synced=synced, local=None, transcript_roots=(tr_dir,))
 
-    id_old, _ = append_item(
+    id_old, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="dev server, port",
         summary="Dev server listens on port 8080",
         sources=(src1,),
         body="Run the local dev server on port 8080.",
         as_of="2026-12-01",
     )
-    id_new, _ = append_item(
+    id_new, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="dev server, port",
         summary="Dev server listens on port 9090",
         sources=(src2,),
@@ -114,43 +116,27 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
             assert not res.is_error, res.text
         return OrganizerResult(reply="Filed both cards.")
 
-    out_a = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _file_only},
-        enforce_min_gap=False,
+    out_a = compact(
+        synced, config=cfg, runner_override={"fake": _file_only}, enforce_min_gap=False
     )
     assert out_a.status == "applied"
     assert len(load_routing(synced, None, state_dir=cfg.paths.state_dir).conflicts) == 1
 
-    def _cheat_resolve(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_old,
-                            "id_b": id_new,
-                            "action": "keep_b",
-                        }
-                    ]
-                },
-            )
-            assert res.is_error and "verify_source" in res.text
-        return OrganizerResult(reply="Blocked by conflict gate.")
+    _cheat_resolve = ops_runner(
+        [
+            {
+                "op": "resolve_conflict",
+                "id_a": id_old,
+                "id_b": id_new,
+                "action": "keep_b",
+            }
+        ],
+        expect_error="verify_source",
+    )
 
-    out_blocked = run_compactor(
+    out_blocked = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _cheat_resolve},
@@ -181,12 +167,9 @@ def test_h7_unbypassable_source_receipt_enforcement_and_resolution_trailer(
             assert not a_res.is_error, a_res.text
         return OrganizerResult(reply="Resolved conflict after verifying both sources.")
 
-    out_ok = run_compactor(
+    out_ok = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _verified_resolve},
@@ -203,22 +186,20 @@ def test_unverifiable_source_preserves_conflict_and_logs_event(tmp_path: Path) -
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_config(tmp_path, synced=synced, local=None)
-    id_a, _ = append_item(
+    id_a, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Legacy rule",
         sources=("legacy:session:2025-01-01#1",),
         body="Legacy assertion A.",
         allow_legacy_sources=True,
     )
-    id_b, _ = append_item(
+    id_b, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Unreachable rule",
         sources=("session:missing@deadbeef#L1-L1#sha:0123456789ab",),
@@ -235,12 +216,9 @@ def test_unverifiable_source_preserves_conflict_and_logs_event(tmp_path: Path) -
             assert not done.is_error
         return OrganizerResult(reply="Preserved unverifiable conflict.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _runner},
@@ -262,21 +240,19 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
     init_v3_pool(local, Pool.LOCAL)
     cfg = _make_config(tmp_path, synced=synced, local=local)
 
-    s_id, _ = append_item(
+    s_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="deploy, shared",
         summary="Shared deploy rule",
         sources=("repo:README.md#L1#sha:0123456789ab",),
         body="Use standard deploy flow.",
     )
-    l_id, _ = append_item(
+    l_id, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="host-secret-marker",
         summary="Local workstation path",
         sources=("repo:local.md#L1#sha:0123456789ab",),
@@ -296,37 +272,24 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
             assert not res.is_error, res.text
         return OrganizerResult(reply="Filed synced item.")
 
-    out_s = run_compactor(
+    out_s = compact(
         synced,
         local,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _check_synced},
         enforce_min_gap=False,
     )
     assert out_s.status == "applied"
 
-    def _bad_local(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {"op": "delete_item", "id": s_id, "reason": "obsolete"}
-                    ]
-                },
-            )
-            assert res.is_error and "H5" in res.text
-        return OrganizerResult(reply="Rejected H5 mutation.")
+    _bad_local = ops_runner(
+        [{"op": "delete_item", "id": s_id, "reason": "obsolete"}], expect_error="H5"
+    )
 
-    out_bad = run_compactor(
+    out_bad = compact(
         synced,
         local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _bad_local},
@@ -355,13 +318,11 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
             assert not res.is_error, res.text
         return OrganizerResult(reply="Recorded cross-pool conflict.")
 
-    out_l = run_compactor(
+    out_l = compact(
         synced,
         local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _record_cross},
         enforce_min_gap=False,
     )

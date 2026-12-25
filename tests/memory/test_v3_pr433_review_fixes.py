@@ -34,7 +34,6 @@ from agentkit.memory import (
     format_item,
     init_v3_pool,
     load_routing,
-    run_compactor,
     sync_synced_pool,
 )
 from agentkit.memory._quota import load_profile_quota_not_before
@@ -44,7 +43,7 @@ from agentkit.memory._sync_git import read_git_v3_snapshot
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 from agentkit.memory.helper_plugin import handle, requests
-from tests.memory._support import git, host_config
+from tests.memory._support import append_a1, append_nocommit, compact, git, host_config
 
 
 def _make_cfg(
@@ -203,11 +202,10 @@ def test_i06_push_timeout_returns_push_failed(
 ) -> None:
     _, (repo,) = _init_bare_and_clone(tmp_path, "pool")
     state = tmp_path / "state"
-    append_item(
+    append_a1(
         repo,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k",
         summary="Local change",
         sources=("repo:a.py#L1#sha:0123456789ab",),
@@ -352,16 +350,14 @@ def test_i14_compactor_outage_retry_deadline_uses_failure_time(tmp_path: Path) -
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-01")
     cfg = _make_cfg(tmp_path, synced=synced)
-    append_item(
+    append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k",
         summary="Item",
         sources=("repo:a.py#L1#sha:0123456789ab",),
         body="Body.",
-        auto_commit=False,
     )
     clock = {"now": 1_700_000_000.0}
 
@@ -373,13 +369,9 @@ def test_i14_compactor_outage_retry_deadline_uses_failure_time(tmp_path: Path) -
             retry_after_s=60.0,
         )
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"mock": _slow_outage_runner},
         auto_commit=False,
         now_fn=lambda: clock["now"],
@@ -400,11 +392,10 @@ def test_i15_git_blob_read_failure_fails_loud(
 ) -> None:
     _, (repo_a, repo_b) = _init_bare_and_clone(tmp_path, "a", "b")
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
-    append_item(
+    append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="a",
         summary="Remote",
         sources=("repo:a.py#L1#sha:0123456789ab",),
