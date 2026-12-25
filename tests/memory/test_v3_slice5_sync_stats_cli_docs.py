@@ -319,6 +319,10 @@ def test_stats_metrics_and_cli_compact_drain_stats(
         encoding="utf-8",
     )
 
+    (state / "review_needed.jsonl").write_text(
+        f'{{"ts": "2020-01-01T00:00:00Z"}}\n{{"ts": "{ts_late}"}}\n', encoding="utf-8"
+    )
+
     stats = compute_stats(synced, None, state_dir=state, days=7, now=now_dt.timestamp())
     assert stats["recall"]["undelivered_read_miss_rate"] == 0.5
     assert stats["recall"]["rediscovery_rate"] == 0.25
@@ -334,6 +338,7 @@ def test_stats_metrics_and_cli_compact_drain_stats(
     assert stats["fidelity"]["flush_discard_rate"] == 0.25
     assert stats["maintenance"]["retired_count"] == 2
     assert stats["maintenance"]["buffer_count"] == 2
+    assert stats["maintenance"]["review_needed_count"] == 1
 
     # CLI `stats --json`
     rc = cli_main(

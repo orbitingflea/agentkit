@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime
+import json
 from pathlib import Path
 
 import pytest
@@ -18,8 +20,9 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_context import RunAccumulator
 from agentkit.memory._compactor_tool_state import fold_telemetry_events
+from agentkit.memory._locks import iter_jsonl
 from agentkit.memory._session_state import _append_jsonl
-from agentkit.memory._stats_signals import _iter_jsonl
+from agentkit.memory._stats_signals import _iter_jsonl_since
 
 SEPARATORS = pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\x85", "\x0c"])
 
@@ -80,5 +83,43 @@ def test_log_rows_with_a_separator_stay_whole(tmp_path: Path, mark: str) -> None
         "patrol_channel_rev": None,
     }
     _append_jsonl(tmp_path, "log.jsonl", row)
-    assert list(_iter_jsonl(tmp_path / "log.jsonl")) == [row]
+    assert list(iter_jsonl(tmp_path / "log.jsonl")) == [row]
     assert fold_telemetry_events(tmp_path / "log.jsonl", RunAccumulator()).is_applied
+
+
+def test_iter_jsonl_streaming_reverse_and_since(tmp_path: Path) -> None:
+    log = tmp_path / "events.jsonl"
+    rows = [
+        {"ts": "2026-01-01T00:00:00Z", "n": 1, "text": f"a\u2028b{'é' * 40000}"},
+        {"ts": "2026-01-10T00:00:00Z", "n": 2, "text": "c\u2029d"},
+        {"ts": "2026-01-20T00:00:00Z", "n": 3, "text": "e"},
+    ]
+    raw_lines = [
+        json.dumps(rows[0]),
+        "not-json",
+        "[1, 2]",
+        json.dumps(rows[1]),
+        "",
+        json.dumps(rows[2]),
+    ]
+    log.write_text("\n".join(raw_lines), encoding="utf-8")
+    assert list(iter_jsonl(log)) == rows
+    assert list(iter_jsonl(log, reverse=True)) == list(reversed(rows))
+    cutoff = datetime.datetime(2026, 1, 10, tzinfo=datetime.UTC).timestamp()
+    assert [r["n"] for _, r in _iter_jsonl_since(log, cutoff)] == [3, 2]
+    ooo_log = tmp_path / "ooo.jsonl"
+    ooo_rows = [
+        {"ts": "2026-01-09T23:55:00Z", "n": 0},
+        {"ts": "2026-01-10T00:00:05Z", "n": 1},
+        {"ts": "2026-01-09T23:59:55Z", "n": 2},
+        {"ts": "2026-01-10T00:00:20Z", "n": 3},
+    ]
+    ooo_log.write_text(
+        "".join(json.dumps(r) + "\n" for r in ooo_rows), encoding="utf-8"
+    )
+    assert [r["n"] for _, r in _iter_jsonl_since(ooo_log, cutoff)] == [3, 1]
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(log)
+    assert list(iter_jsonl(link)) == []
+    assert list(iter_jsonl(tmp_path / "missing.jsonl", reverse=True)) == []
+    assert list(iter_jsonl(tmp_path, reverse=True)) == []

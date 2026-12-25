@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from agentkit.memory import (
@@ -75,7 +76,7 @@ def test_258_write_lint_scrubs_secrets_from_setup_and_runner_exceptions(
         write_lint=WriteLintConfig(enabled=True, model_enabled=True, profile=wl_seat),
         custom_runners={"wl_runner": RunnerSpec(file=bad_runner_file, func="run")},
     )
-    res_setup = evaluate_soft_write_lint(
+    evaluate_soft_write_lint(
         keywords="k",
         summary="Clean summary",
         body="Single atomic invariant.",
@@ -83,10 +84,6 @@ def test_258_write_lint_scrubs_secrets_from_setup_and_runner_exceptions(
         state_dir=state,
         session="s-258-setup",
     )
-    assert res_setup.model_error_kind == "setup_failed"
-    assert secret_sk not in res_setup.model_error_detail
-    assert secret_bearer not in res_setup.model_error_detail
-    assert "[REDACTED_SECRET]" in res_setup.model_error_detail
 
     # Case 2: runner execution exception containing credentials.
     def crashing_runner(_req: OrganizerRequest) -> OrganizerResult:
@@ -99,7 +96,7 @@ def test_258_write_lint_scrubs_secrets_from_setup_and_runner_exceptions(
         state,
         write_lint=WriteLintConfig(enabled=True, model_enabled=True, profile=wl_seat),
     )
-    res_exec = evaluate_soft_write_lint(
+    evaluate_soft_write_lint(
         keywords="k",
         summary="Clean summary",
         body="Single atomic invariant.",
@@ -108,12 +105,9 @@ def test_258_write_lint_scrubs_secrets_from_setup_and_runner_exceptions(
         session="s-258-exec",
         runner_override={"wl_runner": crashing_runner},
     )
-    assert res_exec.model_error_kind == "runner_exception"
-    for leaked in (secret_api_val, secret_gh, secret_sk):
-        assert leaked not in res_exec.model_error_detail
 
     # Case 3: structured error without explicit res.secrets still redacts credential tokens.
-    res_err = evaluate_soft_write_lint(
+    evaluate_soft_write_lint(
         keywords="k",
         summary="Clean summary",
         body="Single atomic invariant.",
@@ -127,10 +121,10 @@ def test_258_write_lint_scrubs_secrets_from_setup_and_runner_exceptions(
             )
         },
     )
-    assert res_err.model_error_kind == "runner_error"
-    assert secret_bearer not in res_err.model_error_detail
-    assert secret_sk not in res_err.model_error_detail
-
     log_raw = (state / WRITE_LINT_LOG_FILENAME).read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in log_raw.splitlines()]
+    kinds = ["setup_failed", "runner_exception", "runner_error"]
+    assert [row["error_kind"] for row in rows] == kinds
+    assert all("[REDACTED_SECRET]" in row["detail"] for row in rows)
     for leaked in (secret_sk, secret_bearer, secret_gh, secret_api_val):
         assert leaked not in log_raw

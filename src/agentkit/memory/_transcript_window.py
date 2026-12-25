@@ -54,21 +54,7 @@ def slice_head_by_tokens(text: str, token_budget: int) -> str:
 
 def slice_tail_by_tokens(text: str, token_budget: int) -> str:
     """Return the longest suffix of `text` fitting within `token_budget` tokens."""
-    if not text or token_budget <= 0:
-        return ""
-    if estimate_tokens(text) <= token_budget:
-        return text
-    lo = max(0, len(text) - token_budget * 4)
-    if estimate_tokens(text[lo:]) <= token_budget:
-        return text[lo:]
-    hi = len(text) - 1
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if estimate_tokens(text[mid:]) <= token_budget:
-            hi = mid
-        else:
-            lo = mid + 1
-    return text[hi:]
+    return slice_head_by_tokens(text[::-1], token_budget)[::-1]
 
 
 def visible_text_parts(text: str, token_budget: int) -> tuple[str, ...]:

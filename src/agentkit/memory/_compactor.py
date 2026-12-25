@@ -118,7 +118,7 @@ def select_unit(
         if not batch:
             return None
         return CompactorUnit("buffer", pool, "explicit flush", buffer_ids=batch)
-    signals = compute_channel_signals(state_dir, routing, days=14, now=now)
+    signals = compute_channel_signals(state_dir, routing, now=now)
     miss_counts = {slug: sig.miss_count_14d for slug, sig in signals.items()}
     if mode == "auto":
         return next_unit(
