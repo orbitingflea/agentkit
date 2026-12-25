@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from agentkit.doc import RepoConfig, check_repo
+
+
+def _init_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", str(path), "init", "-q"], env=env, check=True)
+
+
+def _write(repo: Path, rel: str, text: str) -> None:
+    target = repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+def test_check_valid_okf_page_reserved_and_multiline(tmp_path: Path) -> None:
+    repo = tmp_path / "docs"
+    _init_repo(repo)
+    _write(repo, "index.md", "# Docs\n\n- [Guide](guides/intro.md)\n")
+    _write(repo, "log.md", "# Log\n\n## 2026-12-25\n- Init\n")
+    _write(repo, "assets/diagram.png", "png")
+    _write(
+        repo,
+        "guides/intro.md",
+        (
+            "---\n"
+            "type: Reference\n"
+            "description: >\n"
+            "  Don't break on apostrophes or multi-line values.\n"
+            "sources:\n"
+            '  - id: "src-1" # inline comment\n'
+            "    resource: https://example.com/a\n"
+            "  - { id: src-2, resource: https://example.com/b }\n"
+            "---\n\n"
+            "Claim one.[^src-1]\n\n"
+            "[^src-1]: See also [^src-2]\n"
+            "[^src-2]: Secondary source\n\n"
+            "[![Diagram](/assets/diagram.png)](../index.md#docs)\n"
+            "See [External](https://example.com) and `[^ignored]`.\n\n"
+            "  ```markdown\n"
+            "  [^fenced] [broken](missing.md)\n"
+            "  ```\n"
+        ),
+    )
+
+    result = check_repo(RepoConfig(name="docs", path=repo))
+    assert result.ok is True
+    assert result.checked_files == 3
+
+
+def test_check_reports_frontmatter_footnote_and_link_errors(tmp_path: Path) -> None:
+    repo = tmp_path / "docs"
+    _init_repo(repo)
+    _write(repo, "plain.md", "No frontmatter here.\n")
+    _write(repo, "unclosed.md", "---\ntype: Guide\n")
+    _write(
+        repo,
+        "broken.md",
+        (
+            "---\n"
+            "type: Guide\n"
+            "sources:\n"
+            "  - id: dup\n"
+            "    resource: https://example.com/1\n"
+            "  - id: dup\n"
+            "    resource: https://example.com/2\n"
+            "  - id: unused\n"
+            "    resource: https://example.com/3\n"
+            "---\n\n"
+            "Fact.[^dup] Missing.[^ghost]\n"
+            "[![img](nope.png)](../escape.md)\n"
+            "[bad](%00.md)\n"
+        ),
+    )
+    _write(repo, ".gitignore", "ignored/\n")
+    _write(repo, "ignored/bad.md", "Ignored invalid file.\n")
+
+    result = check_repo(RepoConfig(name="docs", path=repo))
+    assert result.ok is False
+    by_file = {(i.file, i.code) for i in result.issues}
+    assert ("plain.md", "missing_frontmatter") in by_file
+    assert ("unclosed.md", "unclosed_frontmatter") in by_file
+    assert ("broken.md", "missing_description") in by_file
+    assert ("broken.md", "duplicate_source_id") in by_file
+    assert ("broken.md", "unused_source") in by_file
+    assert ("broken.md", "undefined_footnote") in by_file
+    broken_links = [
+        i.message
+        for i in result.issues
+        if i.file == "broken.md" and i.code == "broken_link"
+    ]
+    assert len(broken_links) == 3
+    assert all(i.file != "ignored/bad.md" for i in result.issues)
+
+
+def test_check_cli_exit_codes_and_json(tmp_path: Path) -> None:
+    repo = tmp_path / "docs"
+    _init_repo(repo)
+    _write(repo, "bad.md", "# Missing frontmatter\n")
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[repos.docs]\npath = "{repo}"\n', encoding="utf-8")
+    env = {**os.environ, "HOME": str(tmp_path)}
+
+    fail = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentkit",
+            "doc",
+            "check",
+            "--config",
+            str(cfg),
+            "--json",
+        ],
+        stdin=subprocess.DEVNULL,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail.returncode == 1
+    payload = json.loads(fail.stdout)
+    assert payload["ok"] is False
+    assert payload["repos"][0]["issues"][0]["code"] == "missing_frontmatter"
+
+    _write(repo, "bad.md", "---\ntype: Note\ndescription: Valid page.\n---\n\nBody.\n")
+    ok = subprocess.run(
+        [sys.executable, "-m", "agentkit", "doc", "check", "--config", str(cfg)],
+        stdin=subprocess.DEVNULL,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0
+    assert "docs: ok (1 files)" in ok.stdout

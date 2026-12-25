@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit.doc._check import check_repo
 from agentkit.doc._config import (
     DocError,
     default_state_dir,
@@ -44,6 +45,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_common_args(parser, suppress=False)
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    check_p = sub.add_parser("check", help="Run deterministic OKF v0.2 lint checks.")
+    _add_common_args(check_p, suppress=True)
+    check_p.add_argument("--repo", help="Check only the named repository.")
+    check_p.add_argument("--json", dest="as_json", action="store_true")
 
     status_p = sub.add_parser("status", help="Show checkpoint and folder-visit status.")
     _add_common_args(status_p, suppress=True)
@@ -101,6 +107,39 @@ def _status_dict(st: RepoStatus) -> dict[str, Any]:
         "oldest_unvisited_folder": st.oldest_unvisited_folder,
         "oldest_unvisited_at": st.oldest_unvisited_at,
     }
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    cfg_path, _ = _resolve_paths(args)
+    config = load_config(cfg_path)
+    results = [check_repo(r) for r in select_repos(config, args.repo)]
+    all_ok = all(r.ok for r in results)
+    if args.as_json:
+        payload = {
+            "ok": all_ok,
+            "repos": [
+                {
+                    "repo": r.repo,
+                    "path": str(r.path),
+                    "checked_files": r.checked_files,
+                    "ok": r.ok,
+                    "issues": [
+                        {"file": i.file, "code": i.code, "message": i.message}
+                        for i in r.issues
+                    ],
+                }
+                for r in results
+            ],
+        }
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if all_ok else 1
+    for r in results:
+        if r.ok:
+            print(f"{r.repo}: ok ({r.checked_files} files)")
+        else:
+            for issue in r.issues:
+                print(f"{r.repo}:{issue.file}: [{issue.code}] {issue.message}")
+    return 0 if all_ok else 1
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -200,6 +239,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for agentkit doc."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     try:
+        if args.cmd == "check":
+            return _cmd_check(args)
         if args.cmd == "status":
             return _cmd_status(args)
         if args.cmd == "checkpoint":
