@@ -59,14 +59,14 @@ def test_a_card_with_a_separator_can_be_written(tmp_path: Path, mark: str) -> No
         state_dir=tmp_path / "state",
         host_tag="a1",
         keywords=f"note: a{mark}b",
-        summary=f"one{mark}two",
+        summary=f"one{mark}two 😀",
         sources=[source],
         body="Body.",
         as_of="2026-12-13",
         auto_commit=False,
     )
     (item,) = load_pool_items(tmp_path / "local", Pool.LOCAL)
-    assert (item.keywords, item.summary) == (f"note: a{mark}b", f"one{mark}two")
+    assert (item.keywords, item.summary) == (f"note: a{mark}b", f"one{mark}two 😀")
     header = item.path.read_text("utf-8").split("---\n")[1]
     assert yaml.safe_load(header)["summary"] == item.summary
 
