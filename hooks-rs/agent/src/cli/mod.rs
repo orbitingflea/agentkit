@@ -5,7 +5,7 @@ mod resume_cmd;
 mod scope_file_cmd;
 mod target_args;
 
-pub use io::{ignore_sigpipe, read_stdin, read_stdin_up_to, write_bytes_to_stdout};
+pub use io::{ignore_sigpipe, read_stdin, write_bytes_to_stdout};
 
 use crate::runner::run_hooks_transaction;
 use crate::shapes::{path_basename, path_dirname, try_resolve_home, Agent};
@@ -104,8 +104,8 @@ where
     R: FnMut(Option<usize>) -> String,
     W: FnMut(&[u8]) -> bool,
 {
+    let mut print = |s: &str| print_bytes(s.as_bytes());
     let Some(invocation) = parse_arguments(argv, default_home) else {
-        let mut print = |s: &str| print_bytes(s.as_bytes());
         return wrong_use("--home needs a folder", &mut print);
     };
     let command = invocation.words.first().map(String::as_str);
@@ -114,13 +114,13 @@ where
         Ok(h) => h,
         Err(err) => {
             if matches!(command, None | Some("help") | Some("--help") | Some("-h")) {
-                print_bytes(USAGE.as_bytes());
+                print(USAGE);
                 return 0;
             }
             if command == Some("run") {
                 return 0;
             }
-            print_bytes(format!("error: {err}\n").as_bytes());
+            print(&format!("error: {err}\n"));
             return 1;
         }
     };
@@ -128,7 +128,6 @@ where
 
     match command {
         Some("run") => {
-            let mut print = |s: &str| print_bytes(s.as_bytes());
             if let Some(agent) = args.first().and_then(|s| Agent::parse(s)) {
                 let native_event = args.get(1).map(String::as_str).unwrap_or("");
                 let stdin_text = read_input(None);
@@ -138,13 +137,9 @@ where
             }
             0
         }
-        Some("resume") => {
-            let mut print = |s: &str| print_bytes(s.as_bytes());
-            resume_cmd::run_resume(args, home, &mut read_input, &mut print)
-        }
+        Some("resume") => resume_cmd::run_resume(args, &mut read_input, &mut print),
         Some("inbox") => match args.first().map(String::as_str) {
             Some("wake-scan") => {
-                let mut print = |s: &str| print_bytes(s.as_bytes());
                 let rest = &args[1..];
                 let json_flag = rest.len() == 1 && rest[0] == "--json";
                 if !rest.is_empty() && !json_flag {
@@ -180,35 +175,23 @@ where
                     }
                 }
             }
-            Some("post") => {
-                let mut print = |s: &str| print_bytes(s.as_bytes());
-                post_cmd::run_inbox_post(&args[1..], home, &mut read_input, &mut print)
-            }
-            _ => {
-                let mut print = |s: &str| print_bytes(s.as_bytes());
-                wrong_use(
-                    &format!(
-                        "inbox takes {} | {INBOX_WAKE_SCAN_USAGE}",
-                        post_cmd::INBOX_POST_USAGE
-                    ),
-                    &mut print,
-                )
-            }
+            Some("post") => post_cmd::run_inbox_post(&args[1..], home, &mut read_input, &mut print),
+            _ => wrong_use(
+                &format!(
+                    "inbox takes {} | {INBOX_WAKE_SCAN_USAGE}",
+                    post_cmd::INBOX_POST_USAGE
+                ),
+                &mut print,
+            ),
         },
-        Some("inspect") => {
-            let mut print = |s: &str| print_bytes(s.as_bytes());
-            inspect_cmd::run_inspect_cli(args, home, USAGE, &mut print)
-        }
+        Some("inspect") => inspect_cmd::run_inspect_cli(args, home, USAGE, &mut print),
         Some("if-scope-file") => {
-            scope_file_cmd::run_if_scope_file(args, home, &mut read_input, &mut print_bytes)
+            scope_file_cmd::run_if_scope_file(args, home, &mut read_input, &mut print)
         }
         None | Some("help") | Some("--help") | Some("-h") => {
-            print_bytes(USAGE.as_bytes());
+            print(USAGE);
             0
         }
-        Some(other) => {
-            let mut print = |s: &str| print_bytes(s.as_bytes());
-            wrong_use(&format!("unknown command {other}"), &mut print)
-        }
+        Some(other) => wrong_use(&format!("unknown command {other}"), &mut print),
     }
 }

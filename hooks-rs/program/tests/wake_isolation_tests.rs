@@ -93,7 +93,7 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
                 race_str,
             );
             assert_eq!(got, vec!["taken during wake"]);
-            Ok(ResumeResult::Resumed {
+            ResumeResult::Resumed {
                 route: "t3",
                 t3: T3SessionRef {
                     thread_id: "th-emptied".to_string(),
@@ -101,7 +101,7 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
                 },
                 delivery: "started".to_string(),
                 run_id: "r-ok".to_string(),
-            })
+            }
         },
     )
     .unwrap();
@@ -129,7 +129,6 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
             &WakeScanOptions {
                 home_folder: Some(race_str.to_string()),
                 max_wakes: Some(2),
-                ..Default::default()
             },
             || at,
             |target, _, _| {
@@ -138,14 +137,14 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
                     _ => String::new(),
                 };
                 order.push(id.clone());
-                Ok(ResumeResult::Skipped {
+                ResumeResult::Skipped {
                     route: "t3",
                     t3: T3SessionRef {
                         thread_id: id,
                         base_dir: base_str.to_string(),
                     },
                     reason: "live_run".to_string(),
-                })
+                }
             },
         )
         .unwrap();
@@ -214,7 +213,15 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
                 _ => String::new(),
             };
             if id == "th-broken" {
-                return Err("boom in Phase B".to_string());
+                return ResumeResult::Failed {
+                    route: "t3",
+                    t3: T3SessionRef {
+                        thread_id: id,
+                        base_dir: base_str.to_string(),
+                    },
+                    reason: "boom in Phase B".to_string(),
+                    terminal: None,
+                };
             }
             let overlapping = scan_inbox_wakes_with(
                 &WakeScanOptions {
@@ -227,7 +234,7 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
             .unwrap();
             assert!(overlapping.skipped_overlap);
             woken.push(id.clone());
-            Ok(ResumeResult::Resumed {
+            ResumeResult::Resumed {
                 route: "t3",
                 t3: T3SessionRef {
                     thread_id: id,
@@ -235,7 +242,7 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
                 },
                 delivery: "started".to_string(),
                 run_id: "r-healthy".to_string(),
-            })
+            }
         },
     )
     .unwrap();

@@ -4,7 +4,7 @@ use crate::shapes::{parse_json_lenient_surrogates, path_join, runner_paths};
 use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 
@@ -62,14 +62,11 @@ fn scope_file_exists(state_dir: &str, rel_dir: &str, scope_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn forward_command<W>(prog: &str, cmd_args: &[String], stdin_text: &str, print_bytes: &mut W) -> i32
-where
-    W: FnMut(&[u8]) -> bool,
-{
+fn forward_command(prog: &str, cmd_args: &[String], stdin_text: &str) -> i32 {
     let mut cmd = Command::new(prog);
     cmd.args(cmd_args)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     unsafe {
         cmd.pre_exec(|| {
@@ -85,7 +82,6 @@ where
         }
     };
     let child_stdin = child.stdin.take();
-    let child_stdout = child.stdout.take();
     let payload = stdin_text.as_bytes();
     let status = std::thread::scope(|scope| {
         if let Some(mut stdin_pipe) = child_stdin {
@@ -93,33 +89,12 @@ where
                 let _ = stdin_pipe.write_all(payload);
             });
         }
-        if let Some(mut stdout_pipe) = child_stdout {
-            let mut buf = [0u8; 8192];
-            loop {
-                match stdout_pipe.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if !print_bytes(&buf[..n]) {
-                            break;
-                        }
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        }
         child.wait()
     });
     match status {
-        Ok(st) => {
-            if let Some(code) = st.code() {
-                code
-            } else if let Some(sig) = st.signal() {
-                128 + sig
-            } else {
-                1
-            }
-        }
+        Ok(st) => st
+            .code()
+            .unwrap_or_else(|| 128 + st.signal().unwrap_or_default()),
         Err(err) => {
             let _ = writeln!(io::stderr(), "error: wait {prog} failed: {err}");
             1
@@ -131,18 +106,14 @@ pub(super) fn run_if_scope_file<R, W>(
     args: &[String],
     home: Option<&str>,
     read_input: &mut R,
-    print_bytes: &mut W,
+    print: &mut W,
 ) -> i32
 where
     R: FnMut(Option<usize>) -> String,
-    W: FnMut(&[u8]) -> bool,
+    W: FnMut(&str) -> bool,
 {
     let Some((rel_dir, prog, cmd_args)) = parse_if_scope_file(args) else {
-        let mut print = |s: &str| print_bytes(s.as_bytes());
-        return wrong_use(
-            &format!("if-scope-file takes {IF_SCOPE_FILE_USAGE}"),
-            &mut print,
-        );
+        return wrong_use(&format!("if-scope-file takes {IF_SCOPE_FILE_USAGE}"), print);
     };
     let stdin_text = read_input(None);
     let Some(scope_id) = scope_id_from_event_json(&stdin_text) else {
@@ -152,5 +123,5 @@ where
     if !scope_file_exists(&paths.state_dir, rel_dir, &scope_id) {
         return 0;
     }
-    forward_command(prog, cmd_args, &stdin_text, print_bytes)
+    forward_command(prog, cmd_args, &stdin_text)
 }

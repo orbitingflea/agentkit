@@ -1,9 +1,9 @@
 use crate::shapes::{or_logged, parse_json_lenient_surrogates, string_or, JsonObject, RunnerPaths};
-use agentkit_hook_common::is_missing_file;
+use crate::transcript::open_transcript;
 use serde_json::Value;
-use std::ffi::CString;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 
 const AGY_STOP_CONTINUED_MARK: &str = "Stop hook blocked termination";
 const TRANSCRIPT_CHUNK_BYTES: usize = 64 * 1024;
@@ -18,7 +18,7 @@ pub(super) struct AgyStep {
 }
 
 struct LinesFromEnd {
-    fd: OwnedFd,
+    file: File,
     position: u64,
     rest: Vec<u8>,
     buffered: Vec<String>,
@@ -26,9 +26,9 @@ struct LinesFromEnd {
 }
 
 impl LinesFromEnd {
-    fn new(fd: OwnedFd, size: u64) -> Self {
+    fn new(file: File, size: u64) -> Self {
         Self {
-            fd,
+            file,
             position: size,
             rest: Vec::new(),
             buffered: Vec::new(),
@@ -48,31 +48,8 @@ impl LinesFromEnd {
         }
         let size = (TRANSCRIPT_CHUNK_BYTES as u64).min(self.position) as usize;
         self.position -= size as u64;
-        let mut chunk = vec![0u8; size];
-        let mut read_total = 0usize;
-        while read_total < size {
-            let n = unsafe {
-                libc::pread(
-                    self.fd.as_raw_fd(),
-                    chunk[read_total..].as_mut_ptr().cast::<libc::c_void>(),
-                    size - read_total,
-                    (self.position + read_total as u64) as libc::off_t,
-                )
-            };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                return Err(err);
-            }
-            if n == 0 {
-                chunk.truncate(read_total);
-                break;
-            }
-            read_total += n as usize;
-        }
-        let mut data = chunk;
+        let mut data = vec![0u8; size];
+        self.file.read_exact_at(&mut data, self.position)?;
         data.extend_from_slice(&self.rest);
         let mut line_end = data.len();
         let mut lines = Vec::new();
@@ -167,27 +144,11 @@ where
     let Some(path) = transcript_path else {
         return Ok(None);
     };
-    let c_path = CString::new(path.as_bytes()).map_err(|e| e.to_string())?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
-    if fd < 0 {
-        let err = io::Error::last_os_error();
-        if is_missing_file(&err) {
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(owned.as_raw_fd(), st.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error().to_string());
-    }
-    let st = unsafe { st.assume_init() };
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+    let Some((file, size)) = open_transcript(path).map_err(|e| e.to_string())? else {
         return Ok(None);
-    }
-    let size = st.st_size.max(0) as u64;
+    };
     let mut iter = AgyStepsFromEnd {
-        lines: LinesFromEnd::new(owned, size),
+        lines: LinesFromEnd::new(file, size),
         error: None,
     };
     let result = read(&mut iter);

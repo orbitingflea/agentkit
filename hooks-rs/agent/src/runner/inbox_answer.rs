@@ -6,7 +6,7 @@ use crate::inbox::{
 };
 use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext, T3Identity};
 use crate::shapes::{
-    log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
+    log_error, log_record, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
 };
 use crate::transcript::InboxSlot;
@@ -113,20 +113,11 @@ pub(super) fn answer_inbox(
         _ => InboxSlot::PostTool,
     });
 
-    let mut record = JsonObject::new();
-    record.insert(
-        "agent".to_string(),
-        Value::String(agent.as_str().to_string()),
-    );
-    if let Some(s) = slot {
-        record.insert(
-            "event".to_string(),
-            Value::String(s.event.as_str().to_string()),
-        );
-    }
-    record.insert(
-        "session_id".to_string(),
-        Value::String(inbox.session_id.clone()),
+    let record = log_record(
+        [("agent", agent.as_str())]
+            .into_iter()
+            .chain(slot.map(|s| ("event", s.event.as_str())))
+            .chain([("session_id", inbox.session_id.as_str())]),
     );
 
     // I4: Bounded idle-path I/O & fail-safe inbox pre-check before get_launch() even with T3CODE_BASE_DIR.
@@ -280,18 +271,16 @@ pub(super) fn answer_inbox(
     let (Some(delivery), Some(slot_ev)) = (delivery, slot) else {
         return None;
     };
-    let decision = if slot_ev.event == HookEventName::Stop {
-        Decision {
-            event: slot_ev.event,
-            block_reason: Some(delivery.text.clone()),
-            context: None,
-        }
+    let text = Some(delivery.text.clone());
+    let (block_reason, context) = if slot_ev.event == HookEventName::Stop {
+        (text, None)
     } else {
-        Decision {
-            event: slot_ev.event,
-            block_reason: None,
-            context: Some(delivery.text.clone()),
-        }
+        (None, text)
+    };
+    let decision = Decision {
+        event: slot_ev.event,
+        block_reason,
+        context,
     };
     Some(InboxAnswer {
         event: slot_ev.clone(),

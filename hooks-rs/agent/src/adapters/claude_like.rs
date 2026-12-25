@@ -1,8 +1,6 @@
 use super::tools::{resolved_path, tool_call};
 use super::{EventKind, EventWithoutLaunch, InboxEvent, Parsed, SessionEvent};
-use crate::shapes::{
-    string_opt, string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths,
-};
+use crate::shapes::{string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths};
 use agentkit_hook_common::t3::try_current_dir_string;
 use serde_json::{json, Value};
 
@@ -38,17 +36,19 @@ pub(super) fn parse_claude_like(
     paths: &RunnerPaths,
 ) -> Result<Parsed, String> {
     let session_id = string_or(raw.get("session_id"), "").to_string();
-    let cwd = match string_opt(raw.get("cwd")) {
+    let cwd = match raw.get("cwd").and_then(Value::as_str) {
         Some(c) => c.to_string(),
         None => try_current_dir_string().map_err(|e| e.to_string())?,
     };
     let transcript_path = resolved_path(raw.get("transcript_path"), &cwd)?;
-    let turn_key = string_opt(raw.get(if agent == Agent::Claude {
-        "prompt_id"
-    } else {
-        "turn_id"
-    }))
-    .map(ToString::to_string);
+    let turn_key = raw
+        .get(if agent == Agent::Claude {
+            "prompt_id"
+        } else {
+            "turn_id"
+        })
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
 
     let make_inbox =
         |slot: Option<HookEventName>, session_start: bool, starts_turn: bool| InboxEvent {

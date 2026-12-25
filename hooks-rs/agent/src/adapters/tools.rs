@@ -1,7 +1,7 @@
 use crate::shapes::{
     is_directory, is_file, normalize_js_json_object, or_logged,
-    parse_json_unbounded_allow_overflow_null, path_dirname, path_join, path_join3, string_opt,
-    string_or, try_resolve_from, Agent, FileEdit, JsonObject, RunnerPaths, ToolCall,
+    parse_json_unbounded_allow_overflow_null, path_dirname, path_join, path_join3, string_or,
+    try_resolve_from, Agent, FileEdit, JsonObject, RunnerPaths, ToolCall,
 };
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::js_trim;
@@ -191,7 +191,7 @@ fn agy_mcp_call(args: &JsonObject) -> ToolCall {
 
 fn agy_mcp_dir(raw: &JsonObject, paths: &RunnerPaths) -> Option<String> {
     let mut candidates = Vec::new();
-    if let Some(artifact_dir) = string_opt(raw.get("artifactDirectoryPath")) {
+    if let Some(artifact_dir) = raw.get("artifactDirectoryPath").and_then(Value::as_str) {
         candidates.push(path_join(&path_dirname(&path_dirname(artifact_dir)), "mcp"));
     }
     candidates.push(path_join3(&paths.home, ".gemini", "antigravity-cli/mcp"));
@@ -244,7 +244,7 @@ fn agy_eager_mcp_call(
     let mut without_summary = args.clone();
     without_summary.shift_remove("toolSummary");
 
-    let mut matches: Vec<(String, String)> = Vec::new();
+    let mut matches: Vec<(String, String, String)> = Vec::new();
     if let Some(dir) = mcp_dir {
         if let Some(servers) = read_agy_mcp_servers(dir, paths) {
             for server in servers {
@@ -253,7 +253,7 @@ fn agy_eager_mcp_call(
                         if !tool.is_empty() {
                             let tf = path_join3(dir, &server, &format!("{tool}.json"));
                             if is_file(&tf) {
-                                matches.push((server, tool.to_string()));
+                                matches.push((server, tool.to_string(), tf));
                             }
                         }
                     }
@@ -264,8 +264,7 @@ fn agy_eager_mcp_call(
     if matches.len() > 1 {
         return unknown_tool(name);
     }
-    if let Some((server, tool)) = matches.into_iter().next() {
-        let tf = path_join3(mcp_dir.unwrap_or(""), &server, &format!("{tool}.json"));
+    if let Some((server, tool, tf)) = matches.into_iter().next() {
         let raw_input = if defines_tool_summary(&tf) {
             args
         } else {
@@ -298,44 +297,29 @@ fn unwrap_t3_tool_call_proxy(call: ToolCall) -> ToolCall {
         server,
         tool,
         tool_input,
-    } = call
+    } = &call
     else {
         return call;
     };
-    if !is_t3_code_server(&server) || tool != T3_PROXY_TOOL {
-        return ToolCall::Mcp {
-            server,
-            tool,
-            tool_input,
-        };
+    if !is_t3_code_server(server) || tool != T3_PROXY_TOOL {
+        return call;
     }
-    let Some(target) = tool_input
+    let target = tool_input
         .get("name")
         .and_then(Value::as_str)
         .map(js_trim)
-        .filter(|name| !name.is_empty() && *name != T3_PROXY_TOOL && *name != T3_SEARCH_TOOL)
-    else {
-        return ToolCall::Mcp {
-            server,
-            tool,
-            tool_input,
-        };
-    };
+        .filter(|name| !name.is_empty() && *name != T3_PROXY_TOOL && *name != T3_SEARCH_TOOL);
     let inner_input = match tool_input.get("arguments") {
-        None => JsonObject::new(),
-        Some(Value::Object(obj)) => obj.clone(),
-        Some(_) => {
-            return ToolCall::Mcp {
-                server,
-                tool,
-                tool_input,
-            };
-        }
+        None => Some(JsonObject::new()),
+        Some(arguments) => arguments.as_object().cloned(),
     };
-    ToolCall::Mcp {
-        server,
-        tool: target.to_string(),
-        tool_input: inner_input,
+    match (target, inner_input) {
+        (Some(target), Some(tool_input)) => ToolCall::Mcp {
+            server: server.clone(),
+            tool: target.to_string(),
+            tool_input,
+        },
+        _ => call,
     }
 }
 

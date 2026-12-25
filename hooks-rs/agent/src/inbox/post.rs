@@ -9,12 +9,10 @@ use super::{
     inbox_folder_for, remove_quietly, write_json_atomic, DEDUP_TTL_MS, DEFAULT_INBOX_DEADLINE_MS,
     MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
 };
-use crate::shapes::{epoch_ms, path_join, random_hex, runner_paths};
+use crate::shapes::{epoch_ms, path_join, random_hex, runner_paths, write_new_file};
 use agentkit_hook_common::t3::{assert_clean_text, js_trim, sha256_hex};
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 
 const MAX_SEQUENCE: u32 = 999_999;
 
@@ -180,21 +178,7 @@ pub fn post_inbox(
     let temporary = path_join(&dir, &format!(".posting.{name}.{}", std::process::id()));
     let final_path = path_join(&dir, &name);
 
-    let write_temp = (|| -> io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temporary)?;
-        f.write_all(text.as_bytes())
-    })();
-    if let Err(err) = write_temp {
-        if err.raw_os_error() != Some(libc::EEXIST) {
-            remove_quietly(&temporary);
-        }
-        return Err(err.to_string());
-    }
+    write_new_file(&temporary, text.as_bytes(), 0o600).map_err(|e| e.to_string())?;
 
     // A key is stored after its message, so a crash can repeat a message but not lose one.
     // SIGTERM waits until both are stored or neither is.

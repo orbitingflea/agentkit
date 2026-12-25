@@ -45,7 +45,6 @@ pub struct T3SessionRef {
 pub struct ResumeOptions {
     pub idle_only: bool,
     pub silent: bool,
-    pub home_folder: Option<String>,
     pub timeout_seconds: Option<f64>,
 }
 
@@ -148,7 +147,7 @@ pub fn decode_t3_send_result(
     }
 
     let delivery = obj.get("delivery").and_then(Value::as_str);
-    if let (Some(del), Some(_msg_id), Some(run_id), Some(status)) = (
+    if let (Some(del), Some(_msg_id), Some(run_id), Some(_status)) = (
         delivery.filter(|d| RUN_DELIVERIES.contains(d)),
         non_empty_str(obj.get("messageId")),
         non_empty_str(obj.get("runId")),
@@ -156,7 +155,6 @@ pub fn decode_t3_send_result(
             .and_then(Value::as_str)
             .filter(|s| RUN_STATUSES.contains(s)),
     ) {
-        let _ = status;
         return ResumeResult::Resumed {
             route: "t3",
             t3,
@@ -244,33 +242,25 @@ pub fn resume_session(
         Some(format!("could not start t3: {err}"))
     } else if outcome.timed_out {
         Some(format!("t3 timed out after {timeout_seconds}s"))
-    } else if outcome.code.is_none() {
-        let sig = outcome.signal.unwrap_or_else(|| "null".to_string());
-        Some(format!("t3 ended by signal {sig}"))
     } else {
-        None
+        match outcome.code {
+            Some(0) => None,
+            Some(code) => {
+                let detail = [&outcome.stderr, &outcome.stdout]
+                    .map(|text| js_trim(text))
+                    .into_iter()
+                    .find(|text| !text.is_empty())
+                    .map(|text| format!(": {}", slice_utf16_safe(text, 500)));
+                Some(format!("t3 exited {code}{}", detail.unwrap_or_default()))
+            }
+            None => {
+                let signal = outcome.signal.unwrap_or_default();
+                Some(format!("t3 ended by signal {signal}"))
+            }
+        }
     };
 
-    if problem.is_some() || outcome.code != Some(0) {
-        let reason = if let Some(p) = problem {
-            p
-        } else {
-            let code_str = outcome
-                .code
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "null".to_string());
-            let stderr_t = js_trim(&outcome.stderr);
-            let detail = if !stderr_t.is_empty() {
-                stderr_t
-            } else {
-                js_trim(&outcome.stdout)
-            };
-            if detail.is_empty() {
-                format!("t3 exited {code_str}")
-            } else {
-                format!("t3 exited {code_str}: {}", slice_utf16_safe(detail, 500))
-            }
-        };
+    if let Some(reason) = problem {
         let combined = format!("{}\n{}", outcome.stderr, outcome.stdout);
         let terminal = is_thread_not_found(&combined).then_some(true);
         return ResumeResult::Failed {

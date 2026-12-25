@@ -60,11 +60,11 @@ fn a_busy_inbox_does_not_delay_another_inbox() {
     let home = home.to_str().unwrap();
     post("busy", "first", home, None).unwrap();
 
-    let mut delivery = claim("busy", home, |_| {
+    let delivery = claim("busy", home, |_| {
         let started = Instant::now();
         post("other", "plain", home, None).unwrap();
         post("other", "keyed", home, Some("k")).unwrap();
-        let mut taken = claim("other", home, |texts| {
+        let taken = claim("other", home, |texts| {
             assert_eq!(texts, ["plain", "keyed"]);
         })
         .unwrap()
@@ -87,7 +87,7 @@ fn a_post_waits_for_a_claim_of_the_same_inbox() {
     post("one", "first", &home, None).unwrap();
 
     let (posted, was_posted) = mpsc::channel();
-    let mut delivery = claim("one", &home, |texts| {
+    let delivery = claim("one", &home, |texts| {
         assert_eq!(texts, ["first"]);
         let (posted, home) = (posted.clone(), home.clone());
         std::thread::spawn(move || posted.send(post("one", "second", &home, None)).unwrap());
@@ -101,7 +101,7 @@ fn a_post_waits_for_a_claim_of_the_same_inbox() {
         .unwrap();
     delivery.settle(true).unwrap();
 
-    let mut second = claim("one", &home, |texts| assert_eq!(texts, ["second"]))
+    let second = claim("one", &home, |texts| assert_eq!(texts, ["second"]))
         .unwrap()
         .unwrap();
     second.settle(true).unwrap();
@@ -137,7 +137,7 @@ fn posts_racing_with_removal_of_the_empty_inbox_are_each_taken_once() {
             let all_posted = finished.load(Ordering::SeqCst) == POSTERS;
             let delivery = claim("race", home, |texts| taken.extend_from_slice(texts)).unwrap();
             match delivery {
-                Some(mut delivery) => delivery.settle(true).unwrap(),
+                Some(delivery) => delivery.settle(true).unwrap(),
                 None if all_posted => break,
                 None => {}
             }

@@ -18,10 +18,6 @@ pub(super) fn is_gone(folder: &str) -> bool {
     }
 }
 
-pub(super) fn remove_empty_folder(folder: &str) {
-    let _ = fs::remove_dir(folder);
-}
-
 pub(super) fn make_empty_folder() -> io::Result<String> {
     // Not TMPDIR, which can name a folder inside a repository.
     let mut template = b"/tmp/agentkit-empty-XXXXXX\0".to_vec();
@@ -32,7 +28,7 @@ pub(super) fn make_empty_folder() -> io::Result<String> {
     template.pop(); // remove NUL
     let folder = String::from_utf8_lossy(&template).into_owned();
     if let Err(err) = fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)) {
-        remove_empty_folder(&folder);
+        let _ = fs::remove_dir(&folder);
         return Err(err);
     }
     Ok(folder)
@@ -118,6 +114,7 @@ fn drain_pipe(
     }
 }
 
+#[derive(Default)]
 pub struct ChildOutcome {
     pub code: Option<i32>,
     pub signal: Option<String>,
@@ -157,13 +154,8 @@ pub fn run_child_with_timeout(
         Ok(c) => c,
         Err(err) => {
             return ChildOutcome {
-                code: None,
-                signal: None,
-                stdout: String::new(),
-                stdout_total: 0,
-                stderr: String::new(),
                 spawn_error: Some(err.to_string()),
-                timed_out: false,
+                ..Default::default()
             };
         }
     };
@@ -237,104 +229,65 @@ pub fn run_child_with_timeout(
             remaining_ms
         };
 
-        let mut pollfds: [libc::pollfd; 3] = unsafe { std::mem::zeroed() };
-        let mut nfds = 0usize;
-        let mut idx_in: Option<usize> = None;
-        let mut idx_out: Option<usize> = None;
-        let mut idx_err: Option<usize> = None;
+        // `poll` skips an entry with a negative descriptor.
+        let mut pollfds = [
+            (&stdin_fd, libc::POLLOUT),
+            (&stdout_fd, libc::POLLIN),
+            (&stderr_fd, libc::POLLIN),
+        ]
+        .map(|(fd, events)| libc::pollfd {
+            fd: fd.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events,
+            revents: 0,
+        });
 
-        if let Some(fd) = &stdin_fd {
-            idx_in = Some(nfds);
-            pollfds[nfds] = libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            nfds += 1;
-        }
-        if let Some(fd) = &stdout_fd {
-            idx_out = Some(nfds);
-            pollfds[nfds] = libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            nfds += 1;
-        }
-        if let Some(fd) = &stderr_fd {
-            idx_err = Some(nfds);
-            pollfds[nfds] = libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            nfds += 1;
-        }
-
-        if nfds > 0 {
-            let rc =
-                unsafe { libc::poll(pollfds.as_mut_ptr(), nfds as libc::nfds_t, poll_timeout) };
+        if pollfds.iter().any(|pollfd| pollfd.fd >= 0) {
+            let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), 3, poll_timeout) };
             if rc > 0 {
-                if let Some(i) = idx_in {
-                    let rev = pollfds[i].revents;
-                    if (rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
-                        stdin_fd = None;
-                    } else if (rev & libc::POLLOUT) != 0 {
-                        if let Some(fd) = &stdin_fd {
-                            let raw = fd.as_raw_fd();
-                            let mut written = 0usize;
-                            while written < MAX_PIPE_BYTES_PER_POLL {
+                let [rev_in, rev_out, rev_err] = pollfds.map(|pollfd| pollfd.revents);
+                if (rev_in & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                    stdin_fd = None;
+                } else if (rev_in & libc::POLLOUT) != 0 {
+                    if let Some(fd) = &stdin_fd {
+                        let raw = fd.as_raw_fd();
+                        let mut written = 0usize;
+                        while written < MAX_PIPE_BYTES_PER_POLL {
+                            let rem = MAX_PIPE_BYTES_PER_POLL - written;
+                            let slice = &stdin_bytes[stdin_off..];
+                            let slice = &slice[..slice.len().min(rem)];
+                            let n = unsafe {
+                                libc::write(raw, slice.as_ptr().cast::<libc::c_void>(), slice.len())
+                            };
+                            if n > 0 {
+                                let n = n as usize;
+                                stdin_off += n;
+                                written += n;
                                 if stdin_off >= stdin_bytes.len() {
                                     stdin_fd = None;
                                     break;
                                 }
-                                let rem = MAX_PIPE_BYTES_PER_POLL - written;
-                                let slice = &stdin_bytes[stdin_off..];
-                                let slice = &slice[..slice.len().min(rem)];
-                                let n = unsafe {
-                                    libc::write(
-                                        raw,
-                                        slice.as_ptr().cast::<libc::c_void>(),
-                                        slice.len(),
-                                    )
-                                };
-                                if n > 0 {
-                                    let n = n as usize;
-                                    stdin_off += n;
-                                    written += n;
-                                    if stdin_off >= stdin_bytes.len() {
-                                        stdin_fd = None;
-                                        break;
-                                    }
-                                } else if n == 0 {
-                                    stdin_fd = None;
-                                    break;
-                                } else {
-                                    let err = io::Error::last_os_error();
-                                    if err.raw_os_error() == Some(libc::EINTR) {
-                                        continue;
-                                    }
-                                    if err.kind() == io::ErrorKind::WouldBlock {
-                                        break;
-                                    }
-                                    stdin_fd = None;
+                            } else if n == 0 {
+                                stdin_fd = None;
+                                break;
+                            } else {
+                                let err = io::Error::last_os_error();
+                                if err.raw_os_error() == Some(libc::EINTR) {
+                                    continue;
+                                }
+                                if err.kind() == io::ErrorKind::WouldBlock {
                                     break;
                                 }
+                                stdin_fd = None;
+                                break;
                             }
                         }
                     }
                 }
-                if let Some(i) = idx_out {
-                    let rev = pollfds[i].revents;
-                    if rev != 0 {
-                        drain_pipe(&mut stdout_fd, &mut stdout_buf, &mut stdout_total, rev);
-                    }
+                if rev_out != 0 {
+                    drain_pipe(&mut stdout_fd, &mut stdout_buf, &mut stdout_total, rev_out);
                 }
-                if let Some(i) = idx_err {
-                    let rev = pollfds[i].revents;
-                    if rev != 0 {
-                        drain_pipe(&mut stderr_fd, &mut stderr_buf, &mut stderr_total, rev);
-                    }
+                if rev_err != 0 {
+                    drain_pipe(&mut stderr_fd, &mut stderr_buf, &mut stderr_total, rev_err);
                 }
             }
         } else if reaped.is_none() && poll_timeout > 0 {

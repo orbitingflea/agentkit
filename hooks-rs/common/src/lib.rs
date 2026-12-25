@@ -1,3 +1,4 @@
+pub mod files;
 pub mod home;
 pub mod json;
 pub mod modules;

@@ -161,14 +161,14 @@ fn wake_scan_out_of_order_due_messages() {
         || base_ms + 20_000,
         |_, _, _| {
             calls += 1;
-            Ok(ResumeResult::Skipped {
+            ResumeResult::Skipped {
                 route: "t3",
                 t3: T3SessionRef {
                     thread_id: "th-ooo".to_string(),
                     base_dir: base_str.to_string(),
                 },
                 reason: "deleted".to_string(),
-            })
+            }
         },
     )
     .unwrap();
@@ -197,7 +197,7 @@ fn wake_scan_out_of_order_due_messages() {
         || base_ms + 3_610_000,
         |_, _, _| {
             calls += 1;
-            Ok(ResumeResult::Resumed {
+            ResumeResult::Resumed {
                 route: "t3",
                 t3: T3SessionRef {
                     thread_id: "th-ooo".to_string(),
@@ -205,7 +205,7 @@ fn wake_scan_out_of_order_due_messages() {
                 },
                 delivery: "started".to_string(),
                 run_id: "r-m1".to_string(),
-            })
+            }
         },
     )
     .unwrap();
@@ -257,14 +257,14 @@ fn wake_scan_settled_backoff_schedule() {
             || clock,
             |_, _, _| {
                 set_calls += 1;
-                Ok(ResumeResult::Skipped {
+                ResumeResult::Skipped {
                     route: "t3",
                     t3: T3SessionRef {
                         thread_id: "th-set".to_string(),
                         base_dir: base_str.to_string(),
                     },
                     reason: "settled".to_string(),
-                })
+                }
             },
         )
         .unwrap();
@@ -349,7 +349,7 @@ fn wake_scan_transient_and_terminal_attempt_limits() {
                 };
                 *counts.entry(id.clone()).or_insert(0) += 1;
                 if id == "th-gone" {
-                    Ok(ResumeResult::Failed {
+                    ResumeResult::Failed {
                         route: "t3",
                         t3: T3SessionRef {
                             thread_id: id,
@@ -357,16 +357,16 @@ fn wake_scan_transient_and_terminal_attempt_limits() {
                         },
                         reason: "thread_not_found".to_string(),
                         terminal: Some(true),
-                    })
+                    }
                 } else {
-                    Ok(ResumeResult::Skipped {
+                    ResumeResult::Skipped {
                         route: "t3",
                         t3: T3SessionRef {
                             thread_id: id,
                             base_dir: base_str.to_string(),
                         },
                         reason: "live_run".to_string(),
-                    })
+                    }
                 }
             },
         )

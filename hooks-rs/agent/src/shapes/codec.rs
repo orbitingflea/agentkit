@@ -1,12 +1,11 @@
 use super::model::JsonObject;
-use super::time::epoch_ms;
 use agentkit_hook_common::t3::{
     assert_clean_text, canonicalize_base_dir, js_trim, MAX_T3_BASE_DIR_BYTES,
     MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
 };
 use serde_json::Value;
-use std::fs::File;
-use std::io::Read;
+
+pub use agentkit_hook_common::files::random_hex;
 
 pub fn base64url_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -33,29 +32,6 @@ pub fn base64url_encode(bytes: &[u8]) -> String {
             out.push(TABLE[((n >> 6) & 63) as usize] as char);
         }
         _ => {}
-    }
-    out
-}
-
-pub fn random_hex(num_bytes: usize) -> String {
-    let mut buf = vec![0u8; num_bytes];
-    let ok = File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .is_ok();
-    if !ok {
-        let mut seed = (epoch_ms() as u64)
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(std::process::id() as u64);
-        for b in &mut buf {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            *b = (seed >> 33) as u8;
-        }
-    }
-    let mut out = String::with_capacity(num_bytes * 2);
-    for b in buf {
-        out.push_str(&format!("{b:02x}"));
     }
     out
 }

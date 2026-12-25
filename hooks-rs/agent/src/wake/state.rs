@@ -1,15 +1,15 @@
 use crate::inbox::{keys_file, TARGET_FILE, WAKE_FILE};
 use crate::resume::ResumeResult;
 use crate::shapes::{
-    parse_json_lenient_surrogates, path_join, read_state_file, JsonObject, RunnerPaths,
+    log_record, parse_json_lenient_surrogates, path_join, read_state_file, JsonObject, RunnerPaths,
 };
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::{t3_folder_name, validate_t3_parts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::ffi::CString;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub const MAINTENANCE_INTERVAL_MS: i64 = 15 * 60 * 1000;
 
@@ -37,39 +37,7 @@ pub struct WakeState {
 
 pub(super) fn read_wake_state(paths: &RunnerPaths, folder: &str) -> Option<WakeState> {
     let raw = read_state_file(paths, &path_join(folder, WAKE_FILE)).ok()??;
-    let Value::Object(obj) = parse_json_lenient_surrogates(&raw).ok()? else {
-        return None;
-    };
-    let covered_arr = obj.get("coveredDue")?.as_array()?;
-    let mut covered_due = Vec::with_capacity(covered_arr.len());
-    for entry in covered_arr {
-        covered_due.push(entry.as_str()?.to_string());
-    }
-    let attempts_val = obj.get("attempts")?.as_number()?;
-    let attempts_u64 = attempts_val.as_u64().or_else(|| {
-        attempts_val
-            .as_f64()
-            .filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0)
-            .map(|f| f as u64)
-    })?;
-    let attempts = usize::try_from(attempts_u64).ok()?;
-    let next_attempt_at_ms = match obj.get("nextAttemptAtMs")? {
-        Value::Null => None,
-        Value::Number(n) => {
-            let v = n
-                .as_i64()
-                .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))?;
-            Some(v)
-        }
-        _ => return None,
-    };
-    let last_reason = obj.get("lastReason")?.as_str()?.to_string();
-    Some(WakeState {
-        covered_due,
-        attempts,
-        next_attempt_at_ms,
-        last_reason,
-    })
+    serde_json::from_value(parse_json_lenient_surrogates(&raw).ok()?).ok()
 }
 
 pub(super) fn is_maintenance_due(paths: &RunnerPaths, now_ms: i64) -> bool {
@@ -153,23 +121,12 @@ pub(super) fn next_wake_backoff(
     }
 }
 
-pub(super) fn wake_error_record(folder_name: &str, problem: String) -> JsonObject {
-    let mut rec = JsonObject::new();
-    rec.insert("wake".to_string(), Value::String(folder_name.to_string()));
-    rec.insert("problem".to_string(), Value::String(problem));
-    rec
+pub(super) fn wake_error_record(folder_name: &str, problem: &str) -> JsonObject {
+    log_record([("wake", folder_name), ("problem", problem)])
 }
 
+/// Sets the change time of a file. Best effort: a failure only makes the next maintenance run early.
 pub(super) fn set_file_mtime_ms(path: &str, ms: i64) {
-    let Ok(c_path) = CString::new(path.as_bytes()) else {
-        return;
-    };
-    let tv = libc::timeval {
-        tv_sec: ms.div_euclid(1000) as libc::time_t,
-        tv_usec: (ms.rem_euclid(1000) * 1000) as libc::suseconds_t,
-    };
-    let times = [tv, tv];
-    unsafe {
-        libc::utimes(c_path.as_ptr(), times.as_ptr());
-    }
+    let time = UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64);
+    let _ = File::open(path).and_then(|file| file.set_modified(time));
 }

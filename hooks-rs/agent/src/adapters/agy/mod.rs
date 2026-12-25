@@ -9,7 +9,7 @@ use self::transcript::{agy_steps_after, agy_turn_end, from_agy_transcript};
 use super::tools::{resolved_path, tool_call};
 use super::{EventKind, EventWithoutLaunch, InboxEvent, Parsed, SessionEvent, AGY_NEUTRAL_PRETOOL};
 use crate::shapes::{
-    or_logged, string_opt, string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths,
+    or_logged, string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths,
 };
 use agentkit_hook_common::t3::{js_is_whitespace, js_trim, try_current_dir_string};
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ pub(super) fn parse_agy(
         .and_then(|a| a.first())
         .and_then(Value::as_str);
     let conversation_id = string_or(raw.get("conversationId"), "").to_string();
-    let cwd = match string_opt(raw.get("cwd")).or(workspace) {
+    let cwd = match raw.get("cwd").and_then(Value::as_str).or(workspace) {
         Some(c) => c.to_string(),
         None => try_current_dir_string().map_err(|e| e.to_string())?,
     };
@@ -177,7 +177,7 @@ pub(super) fn parse_agy(
             })
         }
         "Stop" => {
-            if string_opt(raw.get("terminationReason")) != Some("NO_TOOL_CALL") {
+            if raw.get("terminationReason").and_then(Value::as_str) != Some("NO_TOOL_CALL") {
                 return Ok(Parsed {
                     events: Vec::new(),
                     agy_cursor: None,

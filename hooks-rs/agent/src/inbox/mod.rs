@@ -8,7 +8,7 @@ mod reconcile;
 mod sweep;
 mod target;
 
-use crate::shapes::{is_no_entry, path_join, write_atomic, RunnerPaths, MAX_SESSION_ID_BYTES};
+use crate::shapes::{is_no_entry, path_join, write_atomic, RunnerPaths};
 use serde::Serialize;
 use std::fs;
 use std::io;
@@ -38,7 +38,6 @@ pub use target::{
 };
 
 pub const MAX_INBOX_TEXT_BYTES: usize = 64 * 1024;
-pub const MAX_INBOX_SESSION_ID_BYTES: usize = MAX_SESSION_ID_BYTES;
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 4096;
 pub const DEFAULT_INBOX_DEADLINE_MS: i64 = 60_000;
 pub const MAX_INBOX_RETRIES: u64 = 3;
@@ -78,10 +77,6 @@ pub(super) fn remove_path_recursive(path: &str) -> io::Result<()> {
         Err(err) if is_no_entry(&err) => Ok(()),
         Err(err) => Err(err),
     }
-}
-
-pub(super) fn remove_empty(dir: &str) {
-    let _ = fs::remove_dir(dir);
 }
 
 pub fn inbox_root(paths: &RunnerPaths) -> String {

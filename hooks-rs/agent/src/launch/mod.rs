@@ -2,16 +2,17 @@ mod argv;
 mod process;
 
 use crate::shapes::{
-    encode_t3_inbox_target, open_regular_state_file, or_logged, path_basename, path_join3,
-    string_or, Agent, AgentLaunch, JsonObject, RunnerPaths,
+    encode_t3_inbox_target, log_record, or_logged, path_basename, path_join3, string_or, Agent,
+    AgentLaunch, JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::files::open_regular;
 use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::{canonicalize_base_dir, js_trim, sha256_hex};
 use argv::{is_acp, is_headless};
 use process::agent_process;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::OpenOptions;
 
 pub use argv::{
     is_agent_process, is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name,
@@ -127,17 +128,12 @@ impl<'a> LaunchContext<'a> {
         if launch.scheduled_fresh != Some(false) {
             return InboxRoute::Session;
         }
-        let mut rec = JsonObject::new();
-        rec.insert(
-            "agent".to_string(),
-            Value::String(self.agent.as_str().to_string()),
+        let session = Some(session_id).filter(|id| !id.is_empty());
+        let rec = log_record(
+            [("agent", self.agent.as_str())]
+                .into_iter()
+                .chain(session.map(|id| ("session_id", id))),
         );
-        if !session_id.is_empty() {
-            rec.insert(
-                "session_id".to_string(),
-                Value::String(session_id.to_string()),
-            );
-        }
         let token = or_logged(
             self.paths,
             rec,
@@ -262,8 +258,8 @@ fn read_public_t3_session(
             sha256_hex(session_id.as_bytes())
         ),
     );
-    let (fd, _) = open_regular_state_file(&file, libc::O_RDONLY)?;
-    std::io::read_to_string(File::from(fd))
+    let (file, _) = open_regular(&file, OpenOptions::new().read(true))?;
+    std::io::read_to_string(file)
 }
 
 fn parse_t3_session(value: Value, session_id: &str) -> Option<T3Session> {
@@ -328,24 +324,14 @@ fn t3_identity(
 pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
     let subagent = is_native_subagent(facts.agent, facts.raw, facts.session_id);
     let automated = facts.env.get("AGENTKIT_AUTOMATED").map(String::as_str) == Some("1");
-    let raw_base_dir = facts
-        .env
-        .get("T3CODE_BASE_DIR")
-        .map(|s| js_trim(s))
-        .filter(|s| !s.is_empty());
-    let eligible_t3 = !automated
-        && raw_base_dir.is_some()
+    let is_t3_child = !automated
+        && facts.t3_server_verified
         && facts
             .agent_argv
             .as_deref()
-            .is_some_and(|argv| is_t3_managed_argv(facts.agent, argv))
-        && facts.t3_server_verified;
+            .is_some_and(|argv| is_t3_managed_argv(facts.agent, argv));
 
-    if eligible_t3 {
-        let base_dir = facts
-            .canonical_base_dir
-            .clone()
-            .unwrap_or_else(|| canonicalize_base_dir(raw_base_dir.unwrap_or("")));
+    if let Some(base_dir) = facts.canonical_base_dir.clone().filter(|_| is_t3_child) {
         if let Some((tid, scheduled_fresh, t3_run_id)) = t3_identity(facts, &base_dir) {
             let launch = if subagent {
                 AgentLaunch::Subagent

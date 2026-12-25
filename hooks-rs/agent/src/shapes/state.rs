@@ -2,14 +2,13 @@ use super::codec::random_hex;
 use super::model::{JsonObject, RunnerPaths};
 use super::paths::{getuid, is_no_entry, path_basename, path_dirname, path_join, path_relative};
 use super::time::{epoch_ms, iso_time};
+use agentkit_hook_common::files::open_regular;
 use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
-use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 pub const MAX_ERROR_LOG_BYTES: u64 = 1024 * 1024;
@@ -68,20 +67,33 @@ fn require_folder(at: &str, meta: &fs::Metadata) -> Result<(), String> {
     Err(format!("{at} is {kind}"))
 }
 
+/// Makes a folder that only its owner can use, or keeps the entry that is there.
+pub fn make_private_folder(path: &str) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(path) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Makes a new file with this content. A failed write leaves no file.
+pub fn write_new_file(path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    file.write_all(bytes).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
 pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String> {
     let chain = state_folder_chain(paths, folder)?;
     let parent = path_dirname(&paths.state_dir);
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let uid = getuid();
     for at in chain {
-        let c_at = CString::new(at.as_bytes()).map_err(|e| e.to_string())?;
-        let rc = unsafe { libc::mkdir(c_at.as_ptr(), 0o700) };
-        if rc != 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EEXIST) {
-                return Err(err.to_string());
-            }
-        }
+        make_private_folder(&at).map_err(|e| e.to_string())?;
         let meta = fs::symlink_metadata(&at).map_err(|e| e.to_string())?;
         require_folder(&at, &meta)?;
         if meta.uid() == uid && (meta.mode() & 0o077) != 0 {
@@ -116,57 +128,15 @@ pub fn write_atomic(
         &dir,
         &format!(".{base}.{}.{}.tmp", std::process::id(), random_hex(6)),
     );
-    let res = (|| -> io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temporary)?;
-        f.write_all(bytes)?;
-        drop(f);
-        fs::rename(&temporary, file)
-    })();
-    if let Err(err) = res {
-        if err.raw_os_error() != Some(libc::EEXIST) {
-            let _ = fs::remove_file(&temporary);
-        }
-        return Err(err.to_string());
-    }
-    Ok(())
+    write_new_file(&temporary, bytes, mode).map_err(|e| e.to_string())?;
+    fs::rename(&temporary, file).map_err(|err| {
+        let _ = fs::remove_file(&temporary);
+        err.to_string()
+    })
 }
 
 pub fn write_state_file(paths: &RunnerPaths, file: &str, content: &str) -> Result<(), String> {
     write_atomic(paths, file, content.as_bytes(), 0o600)
-}
-
-pub fn open_regular_state_file(
-    file: &str,
-    flags: libc::c_int,
-) -> Result<(OwnedFd, libc::stat), io::Error> {
-    let c_path = CString::new(file.as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-    let fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-            0o600 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    let rc = unsafe { libc::fstat(owned.as_raw_fd(), st.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let st = unsafe { st.assume_init() };
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-        return Err(io::Error::other(format!("{file} is not a regular file")));
-    }
-    Ok((owned, st))
 }
 
 #[derive(Debug)]
@@ -201,7 +171,7 @@ pub fn read_state_file_typed(
     if !state_folder_exists(paths, &path_dirname(file)).map_err(StateReadError::Other)? {
         return Ok(None);
     }
-    let (fd, _) = match open_regular_state_file(file, libc::O_RDONLY) {
+    let (mut f, _) = match open_regular(file, OpenOptions::new().read(true)) {
         Ok(opened) => opened,
         Err(err) if is_missing_file(&err) => return Ok(None),
         Err(err)
@@ -212,7 +182,6 @@ pub fn read_state_file_typed(
         }
         Err(err) => return Err(StateReadError::Other(err.to_string())),
     };
-    let mut f = File::from(fd);
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)
         .map_err(|e| StateReadError::Other(e.to_string()))?;
@@ -238,6 +207,14 @@ pub fn error_log_lines(paths: &RunnerPaths) -> Vec<String> {
     }
 }
 
+/// A log record with these fields, in this order.
+pub fn log_record<'a>(fields: impl IntoIterator<Item = (&'a str, &'a str)>) -> JsonObject {
+    fields
+        .into_iter()
+        .map(|(key, text)| (key.to_string(), Value::from(text)))
+        .collect()
+}
+
 pub fn log_error(paths: &RunnerPaths, record: JsonObject) {
     let _ = (|| -> Result<(), String> {
         let file = error_log_path(paths);
@@ -252,14 +229,12 @@ pub fn log_error(paths: &RunnerPaths, record: JsonObject) {
                 fs::rename(&file, format!("{file}.1")).map_err(|e| e.to_string())?;
             }
         }
-        let (fd, st) =
-            open_regular_state_file(&file, libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT)
+        let mut append = OpenOptions::new();
+        append.append(true).create(true).mode(0o600);
+        let (mut f, meta) = open_regular(&file, &mut append).map_err(|e| e.to_string())?;
+        if meta.uid() == uid && (meta.mode() & 0o077) != 0 {
+            f.set_permissions(fs::Permissions::from_mode(0o600))
                 .map_err(|e| e.to_string())?;
-        if st.st_uid == uid && (st.st_mode & 0o077) != 0 {
-            let rc = unsafe { libc::fchmod(fd.as_raw_fd(), 0o600) };
-            if rc != 0 {
-                return Err(io::Error::last_os_error().to_string());
-            }
         }
         let mut full = JsonObject::new();
         full.insert("time".to_string(), Value::String(iso_time(epoch_ms())));
@@ -268,7 +243,6 @@ pub fn log_error(paths: &RunnerPaths, record: JsonObject) {
         }
         let mut line = serde_json::to_string(&Value::Object(full)).map_err(|e| e.to_string())?;
         line.push('\n');
-        let mut f = File::from(fd);
         f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
         Ok(())
     })();

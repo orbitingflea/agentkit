@@ -62,36 +62,26 @@ impl TargetArgs {
         words: &[String],
         positional_is_opaque: bool,
     ) -> Option<(InboxTargetInput, Option<&str>)> {
-        if let Some(tid) = self.t3_thread_id {
-            if words.len() > 1 {
-                return None;
-            }
-            Some((
+        let (target, text) = if let Some(thread_id) = self.t3_thread_id {
+            let base_dir = self.t3_base_dir;
+            (
                 InboxTargetInput::T3 {
-                    thread_id: tid,
-                    base_dir: self.t3_base_dir,
+                    thread_id,
+                    base_dir,
                 },
-                words.first().map(String::as_str),
-            ))
-        } else if let Some(tok) = self.opaque_target {
-            if words.len() > 1 {
-                return None;
-            }
-            Some((
-                InboxTargetInput::Opaque(tok),
-                words.first().map(String::as_str),
-            ))
+                words,
+            )
+        } else if let Some(token) = self.opaque_target {
+            (InboxTargetInput::Opaque(token), words)
         } else {
-            let first = words.first()?;
-            if words.len() > 2 {
-                return None;
-            }
+            let (first, text) = words.split_first()?;
             let target = if positional_is_opaque {
                 InboxTargetInput::Opaque(first.clone())
             } else {
                 InboxTargetInput::RawOrOpaque(first.clone())
             };
-            Some((target, words.get(1).map(String::as_str)))
-        }
+            (target, text)
+        };
+        (text.len() <= 1).then(|| (target, text.first().map(String::as_str)))
     }
 }

@@ -206,15 +206,13 @@ pub fn program_name(argv: &[String]) -> &str {
     }
 }
 
+/// Where the words after the program, or after the script of an interpreter, start.
 fn own_words_start(argv: &[String]) -> usize {
     let first = path_basename(argv.first().map(String::as_str).unwrap_or(""));
     if !INTERPRETERS.contains(&first) {
         return 1;
     }
-    match interpreter_script_index(argv) {
-        None => 0,
-        Some(idx) => idx + 1,
-    }
+    interpreter_script_index(argv).map_or(argv.len(), |index| index + 1)
 }
 
 pub fn is_agent_process(agent: Agent, argv: &[String]) -> bool {
@@ -235,13 +233,9 @@ pub fn is_agent_process(agent: Agent, argv: &[String]) -> bool {
 }
 
 fn strip_go_dashes(opt: &str) -> &str {
-    if let Some(rest) = opt.strip_prefix("--") {
-        rest
-    } else if let Some(rest) = opt.strip_prefix('-') {
-        rest
-    } else {
-        opt
-    }
+    opt.strip_prefix("--")
+        .or_else(|| opt.strip_prefix('-'))
+        .unwrap_or(opt)
 }
 
 fn has_flag_strict(
@@ -250,11 +244,7 @@ fn has_flag_strict(
     value_options: &[&str],
     go_style: bool,
 ) -> bool {
-    let start = own_words_start(argv);
-    if start == 0 {
-        return false;
-    }
-    scan_argv(argv, start, value_options, go_style)
+    scan_argv(argv, own_words_start(argv), value_options, go_style)
         .any(|tok| matches!(tok, ArgToken::Option { opt, .. } if flags.contains(&opt)))
 }
 
@@ -263,11 +253,7 @@ fn flag_value_strict<'a>(
     flags: &[&str],
     value_options: &[&str],
 ) -> Option<&'a str> {
-    let start = own_words_start(argv);
-    if start == 0 {
-        return None;
-    }
-    for tok in scan_argv(argv, start, value_options, false) {
+    for tok in scan_argv(argv, own_words_start(argv), value_options, false) {
         if let ArgToken::Option {
             opt,
             inline_val,
@@ -287,11 +273,7 @@ fn first_positional<'a>(
     value_options: &[&str],
     go_style: bool,
 ) -> Option<&'a str> {
-    let start = own_words_start(argv);
-    if start == 0 {
-        return None;
-    }
-    scan_argv(argv, start, value_options, go_style).find_map(|tok| match tok {
+    scan_argv(argv, own_words_start(argv), value_options, go_style).find_map(|tok| match tok {
         ArgToken::Positional { word, .. } => Some(word),
         _ => None,
     })
@@ -407,19 +389,11 @@ fn is_js_eval_proxy(argv: &[String]) -> bool {
         match tok {
             ArgToken::DoubleDash { .. } | ArgToken::Positional { .. } => return false,
             ArgToken::Option {
-                opt: "-e" | "--eval",
-                inline_val: None,
+                opt: opt @ ("-e" | "--eval"),
+                inline_val,
                 next_word,
-            } => {
-                let code = next_word.unwrap_or("");
-                return code.contains("NodeChildProcessProxy")
-                    || code.contains("NodeChildProcessSpawner.layerProxyProcess");
-            }
-            ArgToken::Option {
-                opt: "--eval",
-                inline_val: Some(code),
-                ..
-            } => {
+            } if opt == "--eval" || inline_val.is_none() => {
+                let code = inline_val.or(next_word).unwrap_or("");
                 return code.contains("NodeChildProcessProxy")
                     || code.contains("NodeChildProcessSpawner.layerProxyProcess");
             }

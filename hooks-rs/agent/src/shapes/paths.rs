@@ -42,21 +42,6 @@ pub fn try_resolve_from(base: &str, target: &str) -> io::Result<String> {
     }
 }
 
-pub fn resolve_from(base: &str, target: &str) -> String {
-    try_resolve_from(base, target).unwrap_or_else(|_| {
-        let mut combined = String::new();
-        if !base.is_empty() {
-            combined.push('/');
-            combined.push_str(base);
-        }
-        if !target.is_empty() {
-            combined.push('/');
-            combined.push_str(target);
-        }
-        normalize_posix_abs(&combined)
-    })
-}
-
 pub fn path_join(base: &str, extra: &str) -> String {
     let raw = match (base.is_empty(), extra.is_empty()) {
         (true, true) => return ".".to_string(),

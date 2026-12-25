@@ -308,7 +308,3 @@ pub fn normalize_js_json_object(obj: &JsonObject) -> JsonObject {
 pub fn string_or<'a>(value: Option<&'a Value>, fallback: &'a str) -> &'a str {
     value.and_then(Value::as_str).unwrap_or(fallback)
 }
-
-pub fn string_opt(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str)
-}

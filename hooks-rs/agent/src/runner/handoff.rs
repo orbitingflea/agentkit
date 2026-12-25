@@ -1,13 +1,11 @@
 use crate::adapters::SessionEvent;
 use crate::shapes::{
-    epoch_ms, getuid, iso_time, log_error, make_state_folder, path_join, path_relative, random_hex,
-    slice_utf16_safe, utf16_len, Agent, HookEventName, JsonObject, RunnerPaths,
+    epoch_ms, getuid, iso_time, log_error, log_record, make_private_folder, make_state_folder,
+    path_join, path_relative, random_hex, slice_utf16_safe, utf16_len, write_new_file, Agent,
+    HookEventName, RunnerPaths,
 };
-use serde_json::Value;
-use std::ffi::CString;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const HANDOFF_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -41,14 +39,7 @@ fn ensure_state_handoff_dir(paths: &RunnerPaths, dir: &str) -> Result<String, St
 }
 
 fn ensure_tmp_handoff_dir(dir: &str) -> Result<String, String> {
-    let c_dir = CString::new(dir.as_bytes()).map_err(|e| e.to_string())?;
-    let rc = unsafe { libc::mkdir(c_dir.as_ptr(), 0o700) };
-    if rc != 0 {
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::EEXIST) {
-            return Err(err.to_string());
-        }
-    }
+    make_private_folder(dir).map_err(|e| e.to_string())?;
     assert_owned_private_dir(dir)?;
     Ok(dir.to_string())
 }
@@ -91,16 +82,7 @@ fn write_handoff_into(
             random_hex(6)
         ),
     );
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)
-        .map_err(|e| e.to_string())?;
-    if let Err(err) = f.write_all(content.as_bytes()) {
-        let _ = fs::remove_file(&file);
-        return Err(err.to_string());
-    }
+    write_new_file(&file, content.as_bytes(), 0o600).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
@@ -143,24 +125,16 @@ pub fn fit_whole(event: &SessionEvent, context: &str, paths: &RunnerPaths) -> Op
             Some(format!("{}{notice}", slice_utf16_safe(context, keep)))
         }
         Err(cause) => {
-            let mut record = JsonObject::new();
-            record.insert(
-                "agent".to_string(),
-                Value::String(event.agent.as_str().to_string()),
-            );
-            record.insert(
-                "event".to_string(),
-                Value::String(event.event.as_str().to_string()),
-            );
-            record.insert(
-                "session_id".to_string(),
-                Value::String(event.session_id.clone()),
-            );
-            record.insert(
-                "problem".to_string(),
-                Value::String(format!("could not write context handoff file: {cause}")),
-            );
-            log_error(paths, record);
+            let record = [
+                ("agent", event.agent.as_str()),
+                ("event", event.event.as_str()),
+                ("session_id", &event.session_id),
+                (
+                    "problem",
+                    &format!("could not write context handoff file: {cause}"),
+                ),
+            ];
+            log_error(paths, log_record(record));
             None
         }
     }

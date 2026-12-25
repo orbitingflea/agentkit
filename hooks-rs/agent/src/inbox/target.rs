@@ -1,4 +1,5 @@
-use super::{MAX_INBOX_SESSION_ID_BYTES, MAX_WAKE_DELAY_SECONDS};
+use super::MAX_WAKE_DELAY_SECONDS;
+use crate::shapes::MAX_SESSION_ID_BYTES;
 use agentkit_hook_common::t3::{
     assert_clean_text, decode_t3_target, js_trim, sha256_hex, t3_folder_name, validate_t3_parts,
 };
@@ -48,7 +49,7 @@ pub enum InboxCallTarget {
 }
 
 pub fn validate_session_id(session_id: &str) -> Result<String, String> {
-    assert_clean_text(session_id, "the session id", MAX_INBOX_SESSION_ID_BYTES)?;
+    assert_clean_text(session_id, "the session id", MAX_SESSION_ID_BYTES)?;
     if session_id.contains(':') {
         return Err("the session id cannot contain ':'".to_string());
     }
@@ -70,18 +71,20 @@ pub fn decode_t3_inbox_target(token: &str) -> Result<ResolvedT3InboxTarget, Stri
     })
 }
 
+fn session_target(session_id: &str) -> Result<ResolvedInboxTarget, String> {
+    Ok(ResolvedInboxTarget::Session(ResolvedSessionInboxTarget {
+        folder_name: session_folder_name(session_id)?,
+        session_id: session_id.to_string(),
+    }))
+}
+
 pub fn resolve_inbox_target(input: &InboxTargetInput) -> Result<ResolvedInboxTarget, String> {
     match input {
         InboxTargetInput::RawOrOpaque(raw) => {
             if raw.contains(':') {
                 Ok(ResolvedInboxTarget::T3(decode_t3_inbox_target(raw)?))
             } else {
-                let session_id = validate_session_id(raw)?;
-                let folder_name = session_folder_name(&session_id)?;
-                Ok(ResolvedInboxTarget::Session(ResolvedSessionInboxTarget {
-                    session_id,
-                    folder_name,
-                }))
+                session_target(raw)
             }
         }
         InboxTargetInput::Opaque(token) => {
@@ -119,14 +122,7 @@ pub fn resolve_inbox_target(input: &InboxTargetInput) -> Result<ResolvedInboxTar
 
 pub(super) fn resolve_call_target(input: &InboxCallTarget) -> Result<ResolvedInboxTarget, String> {
     match input {
-        InboxCallTarget::RawSessionId(id) => {
-            let session_id = validate_session_id(id)?;
-            let folder_name = session_folder_name(&session_id)?;
-            Ok(ResolvedInboxTarget::Session(ResolvedSessionInboxTarget {
-                session_id,
-                folder_name,
-            }))
-        }
+        InboxCallTarget::RawSessionId(id) => session_target(id),
         InboxCallTarget::Standard(std_input) => resolve_inbox_target(std_input),
     }
 }
