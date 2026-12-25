@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -16,8 +17,9 @@ import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from agentkit.chat._wecom_wire import MAX_DOWNLOAD_BYTES, sanitize_filename
 
@@ -27,6 +29,22 @@ _BEIJING_TZ = timezone(timedelta(hours=8))
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _MAX_PAGES = 20
 _FFMPEG_TIMEOUT = 20.0
+
+
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_RejectRedirects)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +95,18 @@ def format_history_text(
     return "\n".join(lines)
 
 
+def _is_matching_rpc_response(parsed: object, expected_id: int) -> bool:
+    if not isinstance(parsed, dict):
+        return False
+    msg_id = parsed.get("id")
+    return (
+        not isinstance(msg_id, bool)
+        and msg_id == expected_id
+        and "method" not in parsed
+        and ("result" in parsed or "error" in parsed)
+    )
+
+
 def _read_rpc_response(
     resp: http.client.HTTPResponse, *, expected_id: int, max_bytes: int
 ) -> dict[str, Any]:
@@ -98,24 +128,26 @@ def _read_rpc_response(
                 if not payload:
                     continue
                 parsed = json.loads(payload)
-                if isinstance(parsed, dict) and parsed.get("id") == expected_id:
+                if _is_matching_rpc_response(parsed, expected_id):
                     return parsed
             elif line.startswith("data:"):
                 data_lines.append(line[6:] if line.startswith("data: ") else line[5:])
         payload = "\n".join(data_lines).strip()
         if payload:
             parsed = json.loads(payload)
-            if isinstance(parsed, dict) and parsed.get("id") == expected_id:
+            if _is_matching_rpc_response(parsed, expected_id):
                 return parsed
         raise RuntimeError(
             "WeCom Message MCP event stream ended without a matching response"
         )
-    raw = resp.read(max_bytes).decode("utf-8", errors="replace")
-    parsed = json.loads(raw.strip())
+    raw_bytes = resp.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise ValueError("WeCom Message MCP response exceeded size limit")
+    parsed = json.loads(raw_bytes.decode("utf-8", errors="replace").strip())
     if not isinstance(parsed, dict):
         raise TypeError("WeCom Message MCP returned a non-object JSON-RPC payload")
-    if parsed.get("id") != expected_id:
-        raise RuntimeError("WeCom Message MCP returned mismatched JSON-RPC id")
+    if not _is_matching_rpc_response(parsed, expected_id):
+        raise RuntimeError("WeCom Message MCP returned unexpected JSON-RPC message")
     return parsed
 
 
@@ -196,6 +228,7 @@ class WeComMsgMcpClient:
         self._timeout = timeout
         self._lock = threading.Lock()
         self._session_id: str | None = None
+        self._initialized = False
         self._req_id = 0
 
     def _send_rpc(
@@ -219,7 +252,7 @@ class WeComMsgMcpClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
                 new_sid = resp.headers.get("Mcp-Session-Id") or session_id
                 if expected_id is None:
                     resp.read(max_bytes)
@@ -271,12 +304,13 @@ class WeComMsgMcpClient:
             max_bytes=4096,
         )
         self._session_id = sid
+        self._initialized = True
 
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             parsed: dict[str, Any] = {}
             for attempt in range(2):
-                if self._session_id is None:
+                if not self._initialized:
                     self._initialize_locked()
                 try:
                     parsed, sid = self._post(
@@ -288,6 +322,7 @@ class WeComMsgMcpClient:
                     break
                 except _SessionExpiredError:
                     self._session_id = None
+                    self._initialized = False
                     if attempt == 1:
                         raise
         result = parsed.get("result")
@@ -313,6 +348,8 @@ class WeComMsgMcpClient:
         self, chat_id: str, begin_ts: int, end_ts: int
     ) -> list[HistoryMessage]:
         """Fetch chronological group messages between `begin_ts` and `end_ts`."""
+        if end_ts < begin_ts:
+            raise ValueError("end_ts must be >= begin_ts")
         begin_str = _fmt_beijing(begin_ts)
         end_str = _fmt_beijing(max(end_ts, begin_ts + 1))
         collected: list[HistoryMessage] = []
@@ -330,15 +367,15 @@ class WeComMsgMcpClient:
             if isinstance(raw_msgs, list):
                 for item in raw_msgs:
                     parsed = _parse_history_item(item)
-                    if parsed is not None:
+                    if parsed is not None and begin_ts <= parsed.ts <= end_ts:
                         collected.append(parsed)
-            next_cursor = body.get("next_cursor")
-            if (
-                not body.get("has_more")
-                or not isinstance(next_cursor, str)
-                or not next_cursor
-            ):
+            if not body.get("has_more"):
                 break
+            next_cursor = body.get("next_cursor")
+            if not isinstance(next_cursor, str) or not next_cursor:
+                raise RuntimeError(
+                    "WeCom Message MCP chat_messages_list reported has_more without a valid next_cursor"
+                )
             cursor = next_cursor
         else:
             raise HistoryPageLimitError(
@@ -371,9 +408,10 @@ class WeComMsgMcpClient:
         return (name if isinstance(name, str) else ""), raw
 
 
-def _convert_amr_to_wav(source: Path) -> Path | None:
-    wav_target = source.with_suffix(".wav")
-    tmp_wav = source.with_name(f"{source.stem}.converting.wav")
+def _convert_amr_to_wav(source: Path, wav_target: Path) -> bool:
+    tmp_wav = wav_target.with_name(
+        f".{wav_target.stem}.{os.getpid()}.{threading.get_ident()}.converting.wav"
+    )
     try:
         proc = subprocess.run(
             [
@@ -391,9 +429,7 @@ def _convert_amr_to_wav(source: Path) -> Path | None:
         )
         if proc.returncode == 0 and tmp_wav.exists() and tmp_wav.stat().st_size > 0:
             os.replace(tmp_wav, wav_target)
-            if source != wav_target:
-                source.unlink(missing_ok=True)
-            return wav_target
+            return True
         tmp_wav.unlink(missing_ok=True)
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         logger.warning(
@@ -402,7 +438,18 @@ def _convert_amr_to_wav(source: Path) -> Path | None:
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
         tmp_wav.unlink(missing_ok=True)
         logger.warning("ffmpeg unavailable for WeCom voice conversion: %s", exc)
-    return None
+    return False
+
+
+def _write_atomic(target: Path, data: bytes) -> None:
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def save_history_media(
@@ -437,19 +484,36 @@ def save_history_media(
         filename = sanitize_filename(raw_name, fallback=default_name)
         safe_id = hashlib.sha256(media_id.encode("utf-8")).hexdigest()[:16]
         target = media_dir / f"hist_{safe_id}_{filename}"
+        is_amr = kind == "voice" and (
+            data.startswith(b"#!AMR") or target.suffix.lower() == ".amr"
+        )
+        if is_amr:
+            wav_target = target.with_suffix(".wav")
+            amr_target = target.with_suffix(".amr")
+            staged = media_dir / (
+                f".{amr_target.stem}.{os.getpid()}.{threading.get_ident()}.staging.amr"
+            )
+            try:
+                media_dir.mkdir(parents=True, exist_ok=True)
+                staged.write_bytes(data)
+                if _convert_amr_to_wav(staged, wav_target):
+                    staged.unlink(missing_ok=True)
+                    results.append((kind, f"saved: {wav_target}"))
+                    continue
+                os.replace(staged, amr_target)
+                results.append((kind, f"saved: {amr_target}"))
+            except OSError as exc:
+                with contextlib.suppress(OSError):
+                    staged.unlink(missing_ok=True)
+                logger.warning("Failed to save WeCom history %s: %s", kind, exc)
+                results.append((kind, f"save failed: {exc}"))
+            continue
         try:
             media_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            _write_atomic(target, data)
         except OSError as exc:
             logger.warning("Failed to save WeCom history %s: %s", kind, exc)
             results.append((kind, f"save failed: {exc}"))
             continue
-        if kind == "voice" and (
-            data.startswith(b"#!AMR") or target.suffix.lower() == ".amr"
-        ):
-            converted = _convert_amr_to_wav(target)
-            if converted is not None:
-                results.append((kind, f"saved: {converted}"))
-                continue
         results.append((kind, f"saved: {target}"))
     return results
