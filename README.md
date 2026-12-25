@@ -9,6 +9,7 @@
 - **[Review](docs/review.md)** runs multi-model code review, privacy checks, and custom classifiers on Git diffs or folders inside read-only sandboxes.
 - **[Agent runtime and sync](docs/agent.md)** runs stateless sandboxed turns, records a local call ledger, and syncs shared instructions, skills, and hooks across Claude Code, Codex, and Antigravity.
 - **[Memory](docs/memory.md)** extracts atomic Markdown facts from session transcripts into local and shared pools and shows relevant items to active sessions.
+- **[Docs](docs/doc.md)** checks standalone OKF v0.2 documentation repositories, tracks git checkpoints and folder visits, and runs incremental and folder-refresh patrols.
 - **[Helpers](docs/helper.md)** runs event-driven background workers over session transcripts using pluggable Python modules.
 - **Artifact store** archives blobs and session transcripts with [aliases](docs/store-aliases.md), [delta uploads](docs/store-uploads.md), and [cold storage](docs/store-cold-archive.md).
 

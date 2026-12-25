@@ -10,7 +10,7 @@ import agentkit
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
-MODULES = {"agent", "helper", "chat", "memory", "review", "store", "task"}
+MODULES = {"agent", "doc", "helper", "chat", "memory", "review", "store", "task"}
 
 
 def targets(source: bytes) -> set[str]:
@@ -60,6 +60,7 @@ def test_import_forms() -> None:
     assert targets(b"""import agentkit.agent as api
 from agentkit import memory
 from ..chat import x
+from agentkit.doc import d
 from agentkit.task import y
 from agentkit.store import z
 importlib.import_module("agentkit.helper")

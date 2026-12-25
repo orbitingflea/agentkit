@@ -71,9 +71,11 @@ def test_bad_switches(home: Path, values: dict[str, object]) -> None:
 
 
 def test_disabled_background_work_is_idle(home: Path) -> None:
-    switch(home, helper=False, memory=False)
+    switch(home, helper=False, memory=False, doc=False)
     assert cli("helper", "sweep") == ""
     assert cli("helper", "run", str(home / "root")) == ""
+    assert cli("doc", "patrol", "incremental") == ""
+    assert cli("doc", "patrol", "refresh") == ""
     assert cli("memory", "drain", "--all") == ""
     state = home / "state"
     assert cli("memory", "drain", "--state-dir", str(state), "--all") == ""
@@ -84,6 +86,15 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     assert cli("memory", "hook", "agentkit") == ""
     env = {**os.environ, "HOME": str(home)}
     for cmd in (
+        [
+            sys.executable,
+            "-m",
+            "agentkit.doc",
+            "patrol",
+            "incremental",
+            "--state-dir",
+            str(state),
+        ],
         [
             sys.executable,
             "-m",
@@ -109,6 +120,8 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     assert not state.exists()
     assert not (home / ".local").exists()
     assert "helper is disabled" in cli("helper", "--help", code=2)
+    assert "doc is disabled" in cli("doc", "status", code=2)
+    assert "doc is disabled" in cli("doc", "patrol", "--help", code=2)
     assert "memory is disabled" in cli("memory", "list", code=2)
     assert "memory is disabled" in cli("memory", "drain", "--help", code=2)
 
@@ -217,9 +230,9 @@ def test_settings_round_trip(home: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "agentkit-memory-lifecycle",
         "agentkit-memory-write-guard",
     } <= original
-    for module in ("task", "memory"):
+    for module in ("task", "memory", "doc"):
         assert (skills / f"agentkit-{module}/SKILL.md").is_file()
-    switch(home, task=False, memory=False, helper=False)
+    switch(home, task=False, memory=False, helper=False, doc=False)
     cli("check", "--home=~", code=1)
     assert not hook_names()
     cli("sync", "--home", "~")
