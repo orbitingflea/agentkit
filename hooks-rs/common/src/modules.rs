@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-pub const MODULES: &[&str] = &["chat", "helper", "memory", "review", "store", "task"];
+pub const MODULES: &[&str] = &["chat", "doc", "helper", "memory", "review", "store", "task"];
 
 pub fn read_config_object(file: &Path) -> Result<Option<Map<String, Value>>, String> {
     let entry = match fs::symlink_metadata(file) {
@@ -72,4 +72,21 @@ pub fn load_disabled_modules(home: &Path) -> Option<HashSet<String>> {
         Err(_) => return None,
     };
     parse_modules(obj.get("modules")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_modules_accepts_doc_switch() {
+        assert!(MODULES.contains(&"doc"));
+        let enabled = parse_modules(Some(&json!({"doc": true}))).unwrap();
+        assert!(!enabled.contains("doc"));
+        let disabled = parse_modules(Some(&json!({"doc": false}))).unwrap();
+        assert!(disabled.contains("doc"));
+        let bad = parse_modules(Some(&json!({"doc": "false"}))).unwrap_err();
+        assert_eq!(bad, vec!["invalid module switch \"doc\"".to_string()]);
+    }
 }

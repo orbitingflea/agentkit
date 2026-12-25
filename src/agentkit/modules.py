@@ -8,6 +8,7 @@ from typing import Any
 MODULES = {
     "task": "Manage tasks.",
     "memory": "Store and retrieve project memory.",
+    "doc": "Manage standalone documentation repositories.",
     "review": "Review changes.",
     "chat": "Read and send messages.",
     "helper": "Run background helpers.",
@@ -15,6 +16,7 @@ MODULES = {
 }
 
 BACKGROUND_COMMANDS = {
+    "doc": frozenset({"patrol"}),
     "helper": frozenset({"sweep", "run"}),
     "memory": frozenset({"hook", "drain", "compact"}),
 }

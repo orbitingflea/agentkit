@@ -13,7 +13,7 @@ import agentkit
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
-MODULES = {"agent", "helper", "chat", "memory", "review", "store", "task"}
+MODULES = {"agent", "doc", "helper", "chat", "memory", "review", "store", "task"}
 WITHOUT_AGENT = {"chat", "task"}
 EXTRA_FILES = {
     "agent": ("src/agentkit/_sync", "docs/agent.md"),
@@ -25,13 +25,16 @@ EXTRA_FILES = {
 }
 NAMED_ELSEWHERE = {
     "agent": {'CHAT_COMMAND = "agentkit chat"'},
+    "doc": {
+        "- When moving memory into pages, decide per fact, not per topic. If a fact belongs on a page, update the page if needed, confirm the page states it, then remove it with `agentkit memory move <id> --to <page>` (pass `--keep-body`, `--keep-summary`, and `--keep-keywords` if anything else remains). Leave other facts and workflow rules in memory."
+    },
     "memory": {
         f'agentkit_helper_control: str = "{control}"'
         for control in ("more_requests", "send_posts", "retry_batch")
     },
 }
 NAME = re.compile(
-    r"(?<![a-z0-9])agentkit[-_. ](agent|chat|helper|memory|review|task)(?![a-z0-9])",
+    r"(?<![a-z0-9])agentkit[-_. ](agent|chat|doc|helper|memory|review|task)(?![a-z0-9])",
     re.IGNORECASE,
 )
 
