@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import io
-import math
-import struct
 import wave
 
 import pytest
+from support.audio import silence, tone
 
 from agentkit.chat._voice_segmenter import (
     MultiSpeakerSegmenter,
@@ -17,22 +16,6 @@ from agentkit.chat._voice_segmenter import (
 )
 
 SAMPLE_RATE = 16_000
-
-
-def _tone(
-    duration_s: float, *, amplitude: float = 0.25, freq_hz: float = 440.0
-) -> bytes:
-    n = round(duration_s * SAMPLE_RATE)
-    scale = int(32767 * amplitude)
-    samples = [
-        int(scale * math.sin(2.0 * math.pi * freq_hz * i / SAMPLE_RATE))
-        for i in range(n)
-    ]
-    return struct.pack(f"<{n}h", *samples)
-
-
-def _silence(duration_s: float) -> bytes:
-    return b"\x00\x00" * round(duration_s * SAMPLE_RATE)
 
 
 def _wav_duration(wav_bytes: bytes) -> float:
@@ -54,9 +37,9 @@ def test_silence_commit_includes_pre_roll_and_formats_speaker() -> None:
     seg = MultiSpeakerSegmenter(config=cfg)
     seg.set_speaker_name("u1", "Alice  Smith")
 
-    assert seg.push_pcm16("u1", _silence(0.3), now=1.0) == []
-    assert seg.push_pcm16("u1", _tone(0.5), now=1.5) == []
-    clips = seg.push_pcm16("u1", _silence(0.5), now=2.0)
+    assert seg.push_pcm16("u1", silence(0.3), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(0.5), now=1.5) == []
+    clips = seg.push_pcm16("u1", silence(0.5), now=2.0)
 
     assert len(clips) == 1
     clip = clips[0]
@@ -74,8 +57,8 @@ def test_short_noise_click_is_discarded() -> None:
     )
     seg = MultiSpeakerSegmenter(config=cfg)
 
-    assert seg.push_pcm16("u1", _tone(0.1), now=1.0) == []
-    assert seg.push_pcm16("u1", _silence(0.4), now=1.4) == []
+    assert seg.push_pcm16("u1", tone(0.1), now=1.0) == []
+    assert seg.push_pcm16("u1", silence(0.4), now=1.4) == []
 
 
 def test_wall_clock_tick_commits_when_silent_frames_stop() -> None:
@@ -87,7 +70,7 @@ def test_wall_clock_tick_commits_when_silent_frames_stop() -> None:
         early_chunk_s=0.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _tone(0.4), now=10.0) == []
+    assert seg.push_pcm16("u1", tone(0.4), now=10.0) == []
     assert seg.tick(now=10.5) == []
     clips = seg.tick(now=10.85)
     assert len(clips) == 1
@@ -104,8 +87,8 @@ def test_wall_clock_gap_between_pushes_splits_utterances() -> None:
         early_chunk_s=0.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _tone(0.4), now=1.0) == []
-    clips = seg.push_pcm16("u1", _tone(0.3), now=3.0)
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    clips = seg.push_pcm16("u1", tone(0.3), now=3.0)
     assert len(clips) == 1
     assert clips[0].utterance_id == "u-1"
     flushed = seg.flush_all()
@@ -130,13 +113,13 @@ def test_turn_endpoint_commits_on_short_pause_and_holds_on_false() -> None:
         return next(decisions)
 
     seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=probe)
-    assert seg.push_pcm16("u1", _tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
     assert seg.tick(now=1.35) == []
     assert len(seen_durations) == 1
     assert seg.tick(now=1.5) == []
     assert len(seen_durations) == 1
 
-    assert seg.push_pcm16("u1", _tone(0.4), now=1.6) == []
+    assert seg.push_pcm16("u1", tone(0.4), now=1.6) == []
     clips = seg.tick(now=1.95)
     assert len(clips) == 1
     assert clips[0].kind == "final"
@@ -156,7 +139,7 @@ def test_turn_endpoint_error_falls_back_to_silence_commit() -> None:
         raise RuntimeError("boom")
 
     seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=broken)
-    assert seg.push_pcm16("u1", _tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
     assert seg.tick(now=1.35) == []
     clips = seg.tick(now=1.85)
     assert len(clips) == 1
@@ -175,17 +158,17 @@ def test_early_preliminary_chunk_emits_on_pause_resume_not_silence() -> None:
     seg = MultiSpeakerSegmenter(config=cfg)
     # Continuous speech + trailing silence reaching early_chunk_s without resuming
     # must emit a single final clip, never a misleading "still speaking" partial.
-    assert seg.push_pcm16("u1", _tone(0.9), now=0.9) == []
-    done = seg.push_pcm16("u1", _silence(0.9), now=1.8)
+    assert seg.push_pcm16("u1", tone(0.9), now=0.9) == []
+    done = seg.push_pcm16("u1", silence(0.9), now=1.8)
     assert len(done) == 1
     assert done[0].kind == "final"
     assert done[0].chunk_index == 1
 
     # Speaking >= early_chunk_s, pausing briefly (>= 0.25s), then resuming emits
     # the preliminary clip at the pause boundary and keeps the resumed speech for final.
-    assert seg.push_pcm16("u1", _tone(1.0), now=10.0) == []
-    assert seg.push_pcm16("u1", _silence(0.3), now=10.3) == []
-    prelim = seg.push_pcm16("u1", _tone(0.4), now=10.7)
+    assert seg.push_pcm16("u1", tone(1.0), now=10.0) == []
+    assert seg.push_pcm16("u1", silence(0.3), now=10.3) == []
+    prelim = seg.push_pcm16("u1", tone(0.4), now=10.7)
     assert len(prelim) == 1
     assert prelim[0].kind == "preliminary"
     assert prelim[0].chunk_index == 1
@@ -214,8 +197,8 @@ def test_multi_speaker_tracks_stay_isolated() -> None:
     seg.set_speaker_name("a", "Alice")
     seg.set_speaker_name("b", "Bob")
 
-    assert seg.push_pcm16("a", _tone(0.4), now=1.0) == []
-    assert seg.push_pcm16("b", _tone(0.4), now=1.2) == []
+    assert seg.push_pcm16("a", tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("b", tone(0.4), now=1.2) == []
     clips_a = seg.tick(now=1.55)
     assert [c.speaker_name for c in clips_a] == ["Alice"]
     clips_b = seg.tick(now=1.75)
@@ -246,7 +229,7 @@ def test_unaligned_chunks_and_max_utterance_cap() -> None:
         max_utterance_s=0.6,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    raw = _tone(0.6)
+    raw = tone(0.6)
     clips = []
     for i in range(0, len(raw), 100):
         clips.extend(seg.push_pcm16("u1", raw[i : i + 100], now=0.0))
@@ -265,9 +248,9 @@ def test_early_preliminary_chunk_works_across_dropped_silence_gap() -> None:
         max_utterance_s=5.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(1.0), now=1.0) == []
     # 0.3s dropped silence gap before speech resumes (chunk starts at 1.3, ends at 1.7).
-    prelim = seg.push_pcm16("u1", _tone(0.4), now=1.7)
+    prelim = seg.push_pcm16("u1", tone(0.4), now=1.7)
     assert len(prelim) == 1
     assert prelim[0].kind == "preliminary"
     assert _wav_duration(prelim[0].wav_bytes) == pytest.approx(1.0, abs=0.02)
@@ -289,13 +272,13 @@ def test_stale_pre_roll_and_partial_pending_do_not_bleed_across_gaps() -> None:
         early_chunk_s=0.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _silence(0.3), now=1.0) == []
-    assert seg.push_pcm16("u1", _tone(0.51), now=600.0) == []
+    assert seg.push_pcm16("u1", silence(0.3), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(0.51), now=600.0) == []
     flushed = seg.flush_all()
     assert len(flushed) == 1
     assert _wav_duration(flushed[0].wav_bytes) == pytest.approx(0.51, abs=0.005)
 
-    assert seg.push_pcm16("u1", _tone(0.4), now=610.0) == []
+    assert seg.push_pcm16("u1", tone(0.4), now=610.0) == []
     flushed2 = seg.flush_all()
     assert len(flushed2) == 1
     assert _wav_duration(flushed2[0].wav_bytes) == pytest.approx(0.4, abs=0.005)
@@ -313,17 +296,17 @@ def test_max_utterance_cap_preserves_short_and_quieter_continuation() -> None:
     seg = MultiSpeakerSegmenter(config=cfg)
     # 1.0s loud speech hits cap, followed by 0.2s quieter speech (< speech_rms_start,
     # >= speech_rms_continue, and < min_speech_s).
-    clips = seg.push_pcm16("u1", _tone(1.0, amplitude=0.25), now=1.0)
+    clips = seg.push_pcm16("u1", tone(1.0, amp=8191), now=1.0)
     assert len(clips) == 1
     assert _wav_duration(clips[0].wav_bytes) == pytest.approx(1.0, abs=0.02)
 
-    assert seg.push_pcm16("u1", _tone(0.2, amplitude=0.016), now=1.2) == []
+    assert seg.push_pcm16("u1", tone(0.2, amp=524), now=1.2) == []
     tail = seg.tick(now=2.7)
     assert len(tail) == 1
     assert _wav_duration(tail[0].wav_bytes) == pytest.approx(0.2, abs=0.02)
 
     # Stopping right at the cap emits no spurious empty continuation clip.
-    clips2 = seg.push_pcm16("u1", _tone(1.0, amplitude=0.25), now=10.0)
+    clips2 = seg.push_pcm16("u1", tone(1.0, amp=8191), now=10.0)
     assert len(clips2) == 1
     assert seg.tick(now=12.0) == []
     assert seg.flush_all() == []
@@ -338,16 +321,16 @@ def test_sparse_silent_keepalives_and_empty_chunks_accumulate_silence() -> None:
         early_chunk_s=0.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(1.0), now=1.0) == []
     # One 20ms silent keepalive at t=2.0 leaves 1.0s elapsed silence.
-    assert seg.push_pcm16("u1", _silence(0.02), now=2.0) == []
+    assert seg.push_pcm16("u1", silence(0.02), now=2.0) == []
     # Next tick at t=2.45 reaches 1.45s >= 1.4s and commits.
     clips = seg.tick(now=2.45)
     assert len(clips) == 1
     assert clips[0].kind == "final"
 
     # Empty chunks alone also advance silence to commit.
-    assert seg.push_pcm16("u1", _tone(0.5), now=10.0) == []
+    assert seg.push_pcm16("u1", tone(0.5), now=10.0) == []
     assert seg.push_pcm16("u1", b"", now=10.8) == []
     clips2 = seg.push_pcm16("u1", b"", now=11.5)
     assert len(clips2) == 1
@@ -363,14 +346,14 @@ def test_bursty_silent_packets_do_not_double_count_silence() -> None:
         early_chunk_s=0.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+    assert seg.push_pcm16("u1", tone(1.0), now=1.0) == []
 
     # Deliver 20 ms silent packets in bursts of 5 every 100 ms (real silence = t - 1.0).
     committed_at: float | None = None
     for burst in range(1, 20):
         t = 1.0 + burst * 0.1
         for _ in range(5):
-            clips = seg.push_pcm16("u1", _silence(0.02), now=t)
+            clips = seg.push_pcm16("u1", silence(0.02), now=t)
             if clips and committed_at is None:
                 committed_at = t
         if committed_at is not None:
@@ -388,10 +371,10 @@ def test_pre_roll_preserved_after_max_utterance_cap_silence() -> None:
         max_utterance_s=1.0,
     )
     seg = MultiSpeakerSegmenter(config=cfg)
-    cap_clips = seg.push_pcm16("u1", _tone(1.0), now=1.0)
+    cap_clips = seg.push_pcm16("u1", tone(1.0), now=1.0)
     assert len(cap_clips) == 1
-    assert seg.push_pcm16("u1", _silence(0.6), now=1.6) == []
-    assert seg.push_pcm16("u1", _tone(0.5), now=2.1) == []
+    assert seg.push_pcm16("u1", silence(0.6), now=1.6) == []
+    assert seg.push_pcm16("u1", tone(0.5), now=2.1) == []
     next_clips = seg.flush_all()
     assert len(next_clips) == 1
     assert _wav_duration(next_clips[0].wav_bytes) == pytest.approx(0.8, abs=0.03)

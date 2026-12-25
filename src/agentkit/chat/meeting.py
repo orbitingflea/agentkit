@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import math
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -14,11 +13,6 @@ from functools import partial
 from typing import Any
 
 from agentkit.chat._meeting_attendee import (
-    ENV_ATTENDEE_API_KEY,
-    ENV_MEETING_CONFIG,
-    ENV_MEETING_SECRET,
-    ENV_MEETING_SOCKET,
-    ENV_T3_TOKEN,
     AttendeeClient,
     AttendeeError,
     detect_meeting_platform,
@@ -39,11 +33,6 @@ from agentkit.chat._voice_segmenter import (
 )
 
 __all__ = [
-    "ENV_ATTENDEE_API_KEY",
-    "ENV_MEETING_CONFIG",
-    "ENV_MEETING_SECRET",
-    "ENV_MEETING_SOCKET",
-    "ENV_T3_TOKEN",
     "MeetingAdapter",
     "cli_entrypoint",
 ]
@@ -62,7 +51,6 @@ class _Meeting:
     segmenter: MultiSpeakerSegmenter
     chat: CallChat
     lock: threading.Lock = field(default_factory=threading.Lock)
-    ask_names_at: float = 0.0
     closed: bool = False
 
 
@@ -141,7 +129,8 @@ class MeetingAdapter:
                 ),
                 CallChat(self._max_message_chars),
             )
-            return meeting
+        threading.Thread(target=self._load_names, args=(meeting,), daemon=True).start()
+        return meeting
 
     @contextmanager
     def _live(self, bot_id: object) -> Generator[_Meeting | None]:
@@ -151,20 +140,22 @@ class MeetingAdapter:
             yield None
             return
         with meeting.lock:
-            if time.monotonic() >= meeting.ask_names_at:
-                self._load_names(meeting)
             yield None if meeting.closed else meeting
 
     def _load_names(self, meeting: _Meeting) -> None:
-        try:
-            names = self._client.participant_names(meeting.bot_id)
-        except AttendeeError:
-            logger.warning("No speaker names for %s yet", meeting.bot_id, exc_info=True)
-            meeting.ask_names_at = time.monotonic() + _NAMES_RETRY_S
+        """Ask who is in the meeting until Attendee answers, while the call goes on."""
+        while not meeting.closed:
+            try:
+                names = self._client.participant_names(meeting.bot_id)
+            except AttendeeError:
+                logger.warning(
+                    "No speaker names yet: %s", meeting.bot_id, exc_info=True
+                )
+                time.sleep(_NAMES_RETRY_S)
+                continue
+            for speaker_id, name in names.items():
+                meeting.segmenter.set_speaker_name(speaker_id, name)
             return
-        meeting.ask_names_at = math.inf
-        for speaker_id, name in names.items():
-            meeting.segmenter.set_speaker_name(speaker_id, name)
 
     def join_meeting(
         self,
@@ -238,7 +229,17 @@ class MeetingAdapter:
                     raise RuntimeError(
                         "the last messages of the previous meeting are not delivered yet"
                     )
-                router.wake(sub.thread_id, sync=True)
+                try:
+                    router.wake(sub.thread_id, sync=True)
+                except Exception:
+                    logger.warning(
+                        "The last messages of meeting %s were not delivered",
+                        found[1].key,
+                        exc_info=True,
+                    )
+                    break
+                if session_id not in router.snapshot().active_sessions:
+                    break
                 time.sleep(0.05)
             router.unsubscribe(session_id, sub.thread_id)
 
@@ -352,7 +353,7 @@ class MeetingAdapter:
             raise ValueError(f"unsupported meeting control command: {cmd!r}")
         return self.join_meeting(
             opt_str(args, "meeting_url") or "",
-            session_id=None if args.get("new_thread") else session_id or None,
+            session_id=session_id or None,
             title=opt_str(args, "title"),
             bot_name=opt_str(args, "bot_name"),
         )

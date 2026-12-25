@@ -341,12 +341,14 @@ def test_zoom_web_voice_clip_is_non_blocking_while_history_stays_passive(
     with chat(tmp_path / "data", adapter, runtime) as (core, router):
         adapter.bind(router)
         adapter.poll_once()
+        adapter.tick_audio()
         assert runtime.calls == []
 
         now[0] += 0.4
         adapter.push_audio_pcm(tone(0.3))
         now[0] += 0.5
         adapter.push_audio_pcm(silence(0.5))
+        adapter.tick_audio()
         wait_until(lambda: len(runtime.calls) == 1)
 
         dom.state = ZoomPageState(
@@ -357,10 +359,12 @@ def test_zoom_web_voice_clip_is_non_blocking_while_history_stays_passive(
             chat_input_ready=True,
         )
         adapter.poll_once()
+        adapter.tick_audio()
         now[0] += 0.4
         adapter.push_audio_pcm(tone(0.3))
         now[0] += 0.5
         adapter.push_audio_pcm(silence(0.5))
+        adapter.tick_audio()
         wait_until(lambda: len(runtime.calls) == 2)
 
         msgs = core.list_messages("zoom-web", "zoom-1")
@@ -386,6 +390,7 @@ def test_zoom_web_voice_clip_is_non_blocking_while_history_stays_passive(
             chat_input_ready=True,
         )
         adapter.poll_once()
+        adapter.tick_audio()
         wait_until(
             lambda: any(
                 "Hold on" in m.text for m in core.list_messages("zoom-web", "zoom-1")

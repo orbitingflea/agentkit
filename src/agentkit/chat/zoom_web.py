@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import nullcontext
 from functools import partial
@@ -126,6 +127,7 @@ class ZoomWebAdapter:
         self._speaker_id = "meeting"
         self._speaker_seen_at = 0.0
         self._seen_chat: BoundedDict[str, bool] = BoundedDict(4096)
+        self._waiting: deque[Callable[[], None]] = deque()
 
     def bind(self, router: Router) -> None:
         """Bind `router` to receive segmented voice clips and meeting chat messages."""
@@ -166,26 +168,32 @@ class ZoomWebAdapter:
         return key, title
 
     def poll_once(self) -> ZoomPageState:
-        """Read the Zoom page once, and store the new chat messages it shows."""
+        """Read the Zoom page once, and keep the new chat messages it shows."""
         state = self._dom.poll_state()
-        clips: list[AudioClip] = []
         with self._lock:
-            old_room, self._room = self._room, self._find_room(state)
+            old_room, room = self._room, self._find_room(state)
+            self._room = room
             has_left = self._in_meeting and not state.in_meeting
             self._in_meeting = state.in_meeting
-            if has_left or old_room[0] != self._room[0]:
-                clips = self._segmenter.flush_all()
+            if has_left or old_room[0] != room[0]:
+                self._keep_clips(self._segmenter.flush_all(), old_room)
                 self._saw_history = self._opened_chat = False
             self._shown_own_name = _plain_name(state.self_name) or self._shown_own_name
             if speaker := " ".join(state.active_speaker.split()):
                 self._speaker_id = normalize_speaker_id(speaker)
                 self._speaker_seen_at = self._clock()
                 self._segmenter.set_speaker_name(self._speaker_id, speaker)
-        self._store_clips(clips, old_room)
         if state.in_meeting and not self._opened_chat:
             self._opened_chat = state.chat_input_ready or self._try_open_chat()
         if state.in_meeting or not self._require_in_meeting:
-            self._store_chat(state.chat_messages, is_live=self._saw_history)
+            self._waiting.append(
+                partial(
+                    self._store_chat,
+                    state.chat_messages,
+                    room,
+                    is_live=self._saw_history,
+                )
+            )
             if state.chat_messages or state.chat_input_ready:
                 self._saw_history = True
         return state
@@ -198,7 +206,7 @@ class ZoomWebAdapter:
             return False
 
     def push_audio_pcm(self, pcm: bytes) -> None:
-        """Feed 16 kHz mono PCM16 into the shared segmenter and store ready clips."""
+        """Feed 16 kHz mono PCM16 into the shared segmenter and keep ready clips."""
         now = self._clock()
         with self._lock:
             if self._require_in_meeting and not self._in_meeting:
@@ -206,15 +214,20 @@ class ZoomWebAdapter:
             if now - self._speaker_seen_at >= self._speaker_hold:
                 self._speaker_id = "meeting"
             speaker_id, room = self._speaker_id, self._room
-        self._store_clips(self._segmenter.push_pcm16(speaker_id, pcm, now=now), room)
+        self._keep_clips(self._segmenter.push_pcm16(speaker_id, pcm, now=now), room)
 
     def tick_audio(self) -> None:
-        """Advance segmenter silence timers and store any finalized clips."""
-        self._store_clips(self._segmenter.tick(now=self._clock()), self._room)
+        """Advance segmenter silence timers, then store all that waits.
+
+        A store waits for a chat post that runs, so no other method stores.
+        """
+        self._keep_clips(self._segmenter.tick(now=self._clock()), self._room)
+        self._store_waiting()
 
     def flush_audio(self) -> None:
         """Store what everyone has said so far."""
-        self._store_clips(self._segmenter.flush_all(), self._room)
+        self._keep_clips(self._segmenter.flush_all(), self._room)
+        self._store_waiting()
 
     def _store(self, room: tuple[str, str], text: str, **opts: Any) -> None:
         """Save one message, and wake the agent in the background if it is live."""
@@ -227,15 +240,25 @@ class ZoomWebAdapter:
         if opts.get("addressed", True):
             self._router.wake(ingested.thread.id, sync=False)
 
-    def _store_clips(self, clips: Iterable[AudioClip], room: tuple[str, str]) -> None:
-        for clip in clips:
-            try:
-                ingest_clip(partial(self._store, room), clip)
-            except Exception:
-                logger.warning("Zoom Web voice clip was not stored", exc_info=True)
+    def _keep_clips(self, clips: Iterable[AudioClip], room: tuple[str, str]) -> None:
+        self._waiting.extend(partial(self._store_clip, clip, room) for clip in clips)
+
+    def _store_waiting(self) -> None:
+        while self._waiting:
+            self._waiting.popleft()()
+
+    def _store_clip(self, clip: AudioClip, room: tuple[str, str]) -> None:
+        try:
+            ingest_clip(partial(self._store, room), clip)
+        except Exception:
+            logger.warning("Zoom Web voice clip was not stored", exc_info=True)
 
     def _store_chat(
-        self, messages: Iterable[ZoomChatMessage], *, is_live: bool
+        self,
+        messages: Iterable[ZoomChatMessage],
+        room: tuple[str, str],
+        *,
+        is_live: bool,
     ) -> None:
         for msg in messages:
             if msg.id in self._seen_chat:
@@ -251,7 +274,7 @@ class ZoomWebAdapter:
                 continue
             try:
                 self._store(
-                    self._room,
+                    room,
                     f"[chat] {msg.sender}: {msg.text}",
                     ext_id=f"zoom-chat-in:{msg.id}",
                     addressed=is_live,
@@ -265,10 +288,7 @@ class ZoomWebAdapter:
 
     def _tick_until(self, stop: threading.Event) -> None:
         while not stop.wait(0.2):
-            try:
-                self.tick_audio()
-            except (OSError, RuntimeError, ValueError):
-                logger.warning("Zoom Web voice tick failed", exc_info=True)
+            self.tick_audio()
 
     def run(
         self, stop: threading.Event, capture: PcmAudioCapture | None = None
