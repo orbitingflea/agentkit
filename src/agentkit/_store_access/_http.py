@@ -100,6 +100,7 @@ class TokenRequestHandler(BaseHTTPRequestHandler):
 
     timeout = 60.0
     error_status: ClassVar[tuple[tuple[type[Exception], int], ...]] = ()
+    _response_started = False
 
     def authenticate(self) -> str:
         assert isinstance(self.server, TokenHTTPServer)
@@ -139,7 +140,19 @@ class TokenRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self) -> None:
+        self._response_started = True
+        super().end_headers()
+
+    def _send_error(self, status: int, message: str) -> None:
+        if self._response_started:
+            self.close_connection = True
+            return
+        self._headers_buffer = []
+        self.send_json(status, {"error": message})
+
     def dispatch(self, handler: Callable[[], None]) -> None:
+        self._response_started = False
         try:
             if "Transfer-Encoding" in self.headers:
                 raise StoreHttpError(501, "Transfer-Encoding is not supported")
@@ -147,9 +160,9 @@ class TokenRequestHandler(BaseHTTPRequestHandler):
         except TimeoutError:
             raise
         except StoreHttpError as exc:
-            self.send_json(exc.status, {"error": exc.message})
+            self._send_error(exc.status, exc.message)
         except tuple(kind for kind, _ in self.error_status) as exc:
             status = next(s for kind, s in self.error_status if isinstance(exc, kind))
-            self.send_json(status, {"error": str(exc)})
+            self._send_error(status, str(exc))
         except (OSError, StoreError, sqlite3.Error):
-            self.send_json(500, {"error": "internal server error"})
+            self._send_error(500, "internal server error")
