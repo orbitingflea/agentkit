@@ -26,11 +26,9 @@ from agentkit.review import (
 from agentkit.review._config import (
     BUILTIN_PRIVACY_COMMAND,
     BUILTIN_PRIVACY_RECHECK_COMMAND,
-    DEFAULT_HOST_CONFIG,
     PRIVACY_PASS_CHOICE,
     ClassifierSpec,
     HostConfig,
-    _expand_abs_path,
     check_boundaries,
     flatten_seat_chains,
     load_host_config,
@@ -66,15 +64,6 @@ from agentkit.review._workspace import (
 
 _T = TypeVar("_T")
 _DB_ERRORS = (OSError, RuntimeError, ValueError, sqlite3.Error)
-
-
-def _load_host(host_config: Path | None) -> HostConfig:
-    host_path = (
-        host_config
-        if host_config is not None
-        else _expand_abs_path(DEFAULT_HOST_CONFIG, "host config")
-    )
-    return load_host_config(host_path)
 
 
 def _db_op(fn: Callable[[], _T]) -> _T:
@@ -252,7 +241,7 @@ def execute_privacy_check(
 ) -> ClassifyResult:
     """Run host-owned privacy-check with decoupled seats, repo context, and verdict ledger."""
     _validate_privacy_target(target)
-    host = _load_host(host_config)
+    host = load_host_config(host_config)
     resolved = resolve_inputs(target, attachments)
     check_boundaries(host, None, resolved.input_roots)
 
@@ -393,7 +382,7 @@ def execute_privacy_recheck(
     if verdict_id is not None and (atts or repo_slug is not None):
         raise InputError("verdict_id cannot be combined with attachments or repo_slug")
 
-    host = _load_host(host_config)
+    host = load_host_config(host_config)
     if host.runs_database is None:
         raise ConfigError(
             "privacy-recheck requires runs_database to be enabled in host.toml"

@@ -5,11 +5,11 @@ from __future__ import annotations
 import keyword
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, TypeVar
 
 from agentkit.agent import default_ledger_path
 from agentkit.review import (
@@ -56,6 +56,7 @@ from agentkit.review._runner import BuiltinHarnessOptions
 DEFAULT_HOST_CONFIG = "~/.config/agentkit-review/host.toml"
 DEFAULT_RUNS_DB = "~/.local/state/agentkit-review/runs.sqlite"
 _RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,9 +177,12 @@ def _path_or_off(
     return path
 
 
-def load_host_config(path: Path) -> HostConfig:
-    """Load and validate host.toml from a host file path."""
-    raw, digest, real = _read_host_file(path, str(path))
+def load_host_config(path: Path | None = None) -> HostConfig:
+    """Load and validate host.toml from path, or DEFAULT_HOST_CONFIG when None."""
+    target = (
+        _expand_abs_path(DEFAULT_HOST_CONFIG, "host config") if path is None else path
+    )
+    raw, digest, real = _read_host_file(target, str(target))
     label = str(real)
     host_dir = real.parent
     source_paths: set[Path] = {real}
@@ -329,25 +333,10 @@ def load_host_config(path: Path) -> HostConfig:
         return profiles[pname]
 
     def _pick_list(
-        tbl: Mapping[str, Any], key: str, prefix: str, *, non_empty: bool = False
+        tbl: Mapping[str, Any], key: str, prefix: str
     ) -> tuple[SeatProfile, ...]:
-        raw = tbl[key] if non_empty else tbl.get(key, [])
-        names = _as_str_list(raw, f"{prefix}.{key}", non_empty=non_empty)
+        names = _as_str_list(tbl[key], f"{prefix}.{key}", non_empty=True)
         return tuple(_pick(n, f"{prefix}.{key}[{i}]") for i, n in enumerate(names))
-
-    def _pick_one_or_many(
-        tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
-    ) -> tuple[SeatProfile, ...]:
-        if singular in tbl and plural in tbl:
-            raise ConfigError(
-                f"{prefix}: specify either {singular} or {plural}, not both"
-            )
-        if plural in tbl:
-            return _pick_list(tbl, plural, prefix, non_empty=True)
-        if singular in tbl:
-            where = f"{prefix}.{singular}"
-            return (_pick(_as_str(tbl[singular], where), where),)
-        return ()
 
     def _pick_chain_list(
         tbl: Mapping[str, Any], key: str, prefix: str, *, non_empty: bool = False
@@ -367,19 +356,31 @@ def load_host_config(path: Path) -> HostConfig:
                 )
         return tuple(result)
 
-    def _pick_one_or_many_chains(
-        tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
-    ) -> tuple[SeatChain, ...]:
-        if singular in tbl and plural in tbl:
-            raise ConfigError(
-                f"{prefix}: specify either {singular} or {plural}, not both"
-            )
-        if plural in tbl:
-            return _pick_chain_list(tbl, plural, prefix, non_empty=True)
-        if singular in tbl:
-            where = f"{prefix}.{singular}"
-            return ((_pick(_as_str(tbl[singular], where), where),),)
-        return ()
+    def _make_one_or_many(
+        pick_plural: Callable[[Mapping[str, Any], str, str], tuple[_T, ...]],
+        wrap_single: Callable[[SeatProfile], _T],
+    ) -> Callable[[Mapping[str, Any], str, str, str], tuple[_T, ...]]:
+        def _resolve(
+            tbl: Mapping[str, Any], singular: str, plural: str, prefix: str
+        ) -> tuple[_T, ...]:
+            if singular in tbl and plural in tbl:
+                raise ConfigError(
+                    f"{prefix}: specify either {singular} or {plural}, not both"
+                )
+            if plural in tbl:
+                return pick_plural(tbl, plural, prefix)
+            if singular in tbl:
+                where = f"{prefix}.{singular}"
+                return (wrap_single(_pick(_as_str(tbl[singular], where), where)),)
+            return ()
+
+        return _resolve
+
+    _pick_one_or_many = _make_one_or_many(_pick_list, lambda seat: seat)
+    _pick_one_or_many_chains = _make_one_or_many(
+        lambda t, k, p: _pick_chain_list(t, k, p, non_empty=True),
+        lambda seat: (seat,),
+    )
 
     finders = _pick_chain_list(panel_tbl, "finders", "panel")
     dedupers = _pick_one_or_many(panel_tbl, "deduper", "dedupers", "panel")
