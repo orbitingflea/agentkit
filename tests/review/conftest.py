@@ -265,6 +265,8 @@ class HostConfigWriter:
     ) -> Path:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        if limits is None:
+            limits = {"staging_dir": "/tmp"}
         lines = [
             f"runs_database = {_toml_value(False if runs_database is None else runs_database)}",
             f"calls_database = {_toml_value(False if calls_database is None else calls_database)}",
@@ -272,7 +274,8 @@ class HostConfigWriter:
         if extra_rules:
             lines.append(f"extra_rules = {_toml_value([str(i) for i in extra_rules])}")
         if limits:
-            _write_table(lines, "limits", limits)
+            entries = ", ".join(f"{k} = {_toml_value(v)}" for k, v in limits.items())
+            lines.append(f"limits = {{{entries}}}")
         if retries is not None:
             _write_table(lines, "retries", {"waits_seconds": list(retries)})
 

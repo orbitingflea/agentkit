@@ -151,7 +151,9 @@ def test_calls_database_defaults_to_agentkit_shared_ledger(
     monkeypatch.setenv("HOME", str(fake_home))
 
     default_host = tmp_path / "default.toml"
-    default_host.write_text("runs_database = false\n", encoding="utf-8")
+    default_host.write_text(
+        'runs_database = false\n[limits]\nstaging_dir = "/tmp"\n', encoding="utf-8"
+    )
     assert load_host_config(default_host).calls_database == default_ledger_path()
     assert _load(host_config_writer, "off.toml").calls_database is None
     custom = tmp_path / "custom.sqlite"
@@ -274,19 +276,37 @@ def test_host_reminder_config_loading_and_validation(host_config_writer: Any) ->
 def test_host_limits_memory_limit_default_and_override(
     host_config_writer: Any,
 ) -> None:
-    assert HostLimits().memory_limit_mb == 1024
+    assert HostLimits(staging_dir=Path("/tmp")).memory_limit_mb == 1024
     assert _load(host_config_writer).limits.memory_limit_mb == 1024
-    empty = _load(host_config_writer, "e.toml", extra_toml="[limits]\n")
-    assert empty.limits.memory_limit_mb == 1024
-    over = _load(host_config_writer, "o.toml", limits={"memory_limit_mb": 2048})
+    over = _load(
+        host_config_writer,
+        "o.toml",
+        limits={"memory_limit_mb": 2048, "staging_dir": "/tmp"},
+    )
     assert over.limits.memory_limit_mb == 2048
+
+
+@pytest.mark.parametrize(
+    "extra_toml", ["", "[limits]\n", '[limits]\nscratch_dir = "/tmp"\n']
+)
+def test_host_limits_require_staging_dir_but_not_scratch_dir(
+    host_config_writer: Any, extra_toml: str
+) -> None:
+    with pytest.raises(ConfigError, match=r"limits\.staging_dir"):
+        _load(host_config_writer, limits={}, extra_toml=extra_toml)
+    limits = _load(host_config_writer, limits={"staging_dir": "/srv/stage"}).limits
+    assert limits.staging_dir == Path("/srv/stage")
+    assert limits.scratch_dir == Path("/tmp")
 
 
 @pytest.mark.parametrize(
     ("extra_toml", "match"),
     [
         *(
-            (f"[limits]\ntime_limit_seconds = {v}\n", r"limits\.time_limit_seconds")
+            (
+                f"time_limit_seconds = {v}\n",
+                r"limits\.time_limit_seconds",
+            )
             for v in ("0", "-1", "true", '"10"', *_NON_FINITE)
         ),
         *(
@@ -299,7 +319,11 @@ def test_host_numeric_fields_reject_non_finite_and_invalid_values(
     host_config_writer: Any, extra_toml: str, match: str
 ) -> None:
     with pytest.raises(ConfigError, match=match):
-        _load(host_config_writer, extra_toml=extra_toml)
+        _load(
+            host_config_writer,
+            limits={},
+            extra_toml=f'[limits]\nstaging_dir = "/tmp"\n{extra_toml}',
+        )
 
 
 def test_host_numeric_fields_accept_valid_finite_values(
@@ -307,7 +331,8 @@ def test_host_numeric_fields_accept_valid_finite_values(
 ) -> None:
     host = _load(
         host_config_writer,
-        extra_toml="[limits]\ntime_limit_seconds = 0.5\n[retries]\nwaits_seconds = [0, 1.5]\n",
+        limits={"time_limit_seconds": 0.5, "staging_dir": "/tmp"},
+        extra_toml="[retries]\nwaits_seconds = [0, 1.5]\n",
     )
     assert host.limits.time_limit_seconds == 0.5 and host.retry_waits_seconds == (
         0.0,

@@ -252,8 +252,10 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
     up_tip = _git(work, "rev-parse", "HEAD")
     _git(work, "push", "origin", "upstream-main")
 
+    staging = tmp_path / "new" / "staging"
     host_toml = host_config_writer(
         "host.toml",
+        limits={"staging_dir": staging},
         runs_database=tmp_path / "runs.sqlite",
         profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
         panel={"finders": ["fast"], "voters": ["fast"], "classifier": "judge"},
@@ -276,6 +278,7 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
         diffs: list[str] = []
 
         def _runner(req: SeatRequest) -> SeatResult:
+            assert len(list(staging.glob("agentkit-review-push-gate-*"))) == 1
             if req.seat.name == "fast":
                 prompts.append(req.prompt)
                 if "SECRET_LEAK" in req.prompt:
@@ -294,6 +297,7 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
             runner_override={"fake": _runner},
             stderr=err,
         )
+        assert list(staging.iterdir()) == []
         return rc, err.getvalue(), prompts, diffs
 
     merge_env = {

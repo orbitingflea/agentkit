@@ -21,7 +21,7 @@ def _host(tmp_path: Path, panel_lines: str, runner_src: str = "") -> Path:
     host = tmp_path / "host.toml"
     host.write_text(
         'runs_database = false\ncalls_database = false\npass_reminder = "host pass"\n'
-        'fail_reminder = "host fail"\n[retries]\nwaits_seconds = []\n'
+        'fail_reminder = "host fail"\n[limits]\nstaging_dir = "/tmp"\n[retries]\nwaits_seconds = []\n'
         f'[runners.p]\nfile = "{plug}"\nfunc = "call"\n'
         + "".join(f'[profiles.{n}]\nrunner = "p"\nmodel = "m"\n' for n in "abc")
         + "[panel]\n"

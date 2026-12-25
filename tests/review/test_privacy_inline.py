@@ -412,6 +412,8 @@ def test_inline_window_checks_primary_seat_not_unused_smaller_fallback(
     host_toml.write_text(
         "runs_database = false\n"
         "calls_database = false\n"
+        "[limits]\n"
+        'staging_dir = "/tmp"\n'
         "[retries]\n"
         "waits_seconds = []\n"
         "[profiles.primary]\n"

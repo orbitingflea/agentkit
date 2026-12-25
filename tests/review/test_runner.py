@@ -326,7 +326,7 @@ def test_builtin_bwrap_setup_error_skips_retries_end_to_end(
     calls_db = tmp_path / "calls.sqlite"
     host = host_config_writer(
         calls_database=calls_db,
-        limits={"memory_limit_mb": 4096},
+        limits={"memory_limit_mb": 4096, "staging_dir": "/tmp"},
         retries=(0.0, 0.0),
         profiles={"opus": ("claude", "claude-opus-5-5")},
         panel={"classifier": "opus"},
@@ -438,7 +438,7 @@ def test_review_and_privacy_seats_pass_short_lane_to_launch_hook_and_work_withou
     monkeypatch.delenv("AGENT_LAUNCH_HOOK", raising=False)
 
     host = host_config_writer(
-        limits={"memory_limit_mb": 4096},
+        limits={"memory_limit_mb": 4096, "staging_dir": "/tmp"},
         retries=(),
         profiles={"opus": ("claude", "claude-opus-5-5")},
         panel={
