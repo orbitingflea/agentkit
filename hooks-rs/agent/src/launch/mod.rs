@@ -2,14 +2,16 @@ mod argv;
 mod process;
 
 use crate::shapes::{
-    encode_t3_inbox_target, or_logged, path_basename, path_join3, string_or, Agent, AgentLaunch,
-    JsonObject, RunnerPaths,
+    encode_t3_inbox_target, open_regular_state_file, or_logged, path_basename, path_join3,
+    string_or, Agent, AgentLaunch, JsonObject, RunnerPaths,
 };
+use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::{canonicalize_base_dir, js_trim, sha256_hex};
 use argv::{is_acp, is_headless};
 use process::agent_process;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fs::File;
 
 pub use argv::{
     is_agent_process, is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name,
@@ -240,7 +242,17 @@ pub(crate) struct T3Session {
     pub run_id: Option<Value>,
 }
 
-fn read_public_t3_session(agent: Agent, session_id: &str, base_dir: &str) -> Option<Value> {
+pub(crate) enum T3Identity {
+    Absent,
+    Invalid,
+    Session(T3Session),
+}
+
+fn read_public_t3_session(
+    agent: Agent,
+    session_id: &str,
+    base_dir: &str,
+) -> std::io::Result<String> {
     let file = path_join3(
         base_dir,
         "public/sessions",
@@ -250,23 +262,11 @@ fn read_public_t3_session(agent: Agent, session_id: &str, base_dir: &str) -> Opt
             sha256_hex(session_id.as_bytes())
         ),
     );
-    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    let (fd, _) = open_regular_state_file(&file, libc::O_RDONLY)?;
+    std::io::read_to_string(File::from(fd))
 }
 
-pub(crate) fn t3_session(
-    agent: Agent,
-    raw: &JsonObject,
-    session_id: &str,
-    encoded: Option<&str>,
-    base_dir: &str,
-) -> Option<T3Session> {
-    let value = match raw.get("t3Session") {
-        Some(payload) => payload.clone(),
-        None => match encoded {
-            Some(text) => serde_json::from_str(text).ok()?,
-            None => read_public_t3_session(agent, session_id, base_dir)?,
-        },
-    };
+fn parse_t3_session(value: Value, session_id: &str) -> Option<T3Session> {
     if !value.is_object() {
         return None;
     }
@@ -280,25 +280,49 @@ pub(crate) fn t3_session(
     .then_some(session)
 }
 
+pub(crate) fn t3_session(
+    agent: Agent,
+    raw: &JsonObject,
+    session_id: &str,
+    encoded: Option<&str>,
+    base_dir: &str,
+) -> T3Identity {
+    let value = match (raw.get("t3Session"), encoded) {
+        (Some(payload), _) => Some(payload.clone()),
+        (None, Some(text)) => serde_json::from_str(text).ok(),
+        (None, None) => match read_public_t3_session(agent, session_id, base_dir) {
+            Ok(text) => serde_json::from_str(&text).ok(),
+            Err(err) if is_missing_file(&err) => return T3Identity::Absent,
+            Err(_) => None,
+        },
+    };
+    value
+        .and_then(|value| parse_t3_session(value, session_id))
+        .map_or(T3Identity::Invalid, T3Identity::Session)
+}
+
 fn t3_identity(
     facts: &LaunchFacts<'_>,
     base_dir: &str,
 ) -> Option<(String, Option<bool>, Option<String>)> {
     let encoded = facts.env.get("T3CODE_SESSION").map(String::as_str);
-    if let Some(session) = t3_session(facts.agent, facts.raw, facts.session_id, encoded, base_dir) {
-        let run_id = session
-            .scheduled_fresh
-            .then_some(session.run_id)
-            .flatten()
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .filter(|id| !id.is_empty() && js_trim(id) == id && !id.contains('\0'));
-        return Some((session.thread_id, Some(session.scheduled_fresh), run_id));
+    match t3_session(facts.agent, facts.raw, facts.session_id, encoded, base_dir) {
+        T3Identity::Session(session) => {
+            let run_id = session
+                .scheduled_fresh
+                .then_some(session.run_id)
+                .flatten()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .filter(|id| !id.is_empty() && js_trim(id) == id && !id.contains('\0'));
+            Some((session.thread_id, Some(session.scheduled_fresh), run_id))
+        }
+        T3Identity::Invalid => None,
+        T3Identity::Absent if facts.agent == Agent::Codex => None,
+        T3Identity::Absent => {
+            let thread = js_trim(facts.env.get("T3CODE_THREAD_ID")?);
+            (!thread.is_empty()).then(|| (thread.to_owned(), None, None))
+        }
     }
-    if facts.raw.contains_key("t3Session") || encoded.is_some() || facts.agent == Agent::Codex {
-        return None;
-    }
-    let thread = js_trim(facts.env.get("T3CODE_THREAD_ID")?);
-    (!thread.is_empty()).then(|| (thread.to_owned(), None, None))
 }
 
 pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {

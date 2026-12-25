@@ -197,3 +197,40 @@ fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
     assert_eq!(fail_closed.t3_thread_id, None);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn an_unusable_public_session_record_never_falls_back_to_the_inherited_thread() {
+    let base = std::env::temp_dir().join(format!("agentkit-t3-unusable-{}", random_hex(6)));
+    let sessions = base.join("public/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let base_str = base.to_str().unwrap().to_owned();
+    let env = HashMap::from([
+        ("T3CODE_BASE_DIR".to_owned(), base_str.clone()),
+        ("T3CODE_THREAD_ID".to_owned(), "inherited".to_owned()),
+    ]);
+    let raw = JsonObject::new();
+    let thread = || {
+        classify_launch(&LaunchFacts {
+            agent: Agent::Claude,
+            raw: &raw,
+            env: &env,
+            session_id: "sid",
+            agent_argv: Some(vec!["claude".into(), "--input-format=stream-json".into()]),
+            parent_argv: None,
+            t3_server_verified: true,
+            canonical_base_dir: Some(base_str.clone()),
+        })
+        .t3_thread_id
+    };
+    let record = sessions.join(format!("claude-{}.json", sha256_hex(b"sid")));
+
+    assert_eq!(thread().as_deref(), Some("inherited"));
+    fs::write(&record, "{not json").unwrap();
+    assert_eq!(thread(), None);
+    fs::remove_file(&record).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&record).status();
+    assert!(made.unwrap().success());
+    assert_eq!(thread(), None);
+
+    fs::remove_dir_all(&base).unwrap();
+}

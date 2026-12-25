@@ -4,7 +4,7 @@ use crate::inbox::{
     inbox_root, inbox_target_has_work, sync_inbox, InboxCallTarget, InboxClaim, InboxDelivery,
     InboxFacts, InboxItem, InboxTargetInput,
 };
-use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext};
+use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext, T3Identity};
 use crate::shapes::{
     log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
@@ -150,13 +150,17 @@ pub(super) fn answer_inbox(
         .as_deref()
         .filter(|_| !launch_ctx.is_detected())
     {
-        let session = t3_session(
+        let identity = t3_session(
             agent,
             raw,
             &inbox.session_id,
             std::env::var("T3CODE_SESSION").ok().as_deref(),
             base_dir,
         );
+        let thread_id = match &identity {
+            T3Identity::Session(s) if !s.scheduled_fresh => Some(s.thread_id.as_str()),
+            _ => None,
+        };
         let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
         if !answer_inbox_needs_launch_detection(
             agent,
@@ -164,10 +168,7 @@ pub(super) fn answer_inbox(
             raw,
             slot_kind,
             Some(base_dir),
-            session
-                .as_ref()
-                .filter(|s| !s.scheduled_fresh)
-                .map(|s| s.thread_id.as_str()),
+            thread_id,
             automated,
             paths,
             &record,
