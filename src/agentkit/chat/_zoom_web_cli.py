@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import importlib.util
 import logging
 import os
 import sys
@@ -15,7 +14,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import install_signals, open_t3_stack, start_logging
+from agentkit.chat._app import (
+    CliError,
+    install_signals,
+    open_runtime,
+    open_t3_stack,
+    start_logging,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_t3code,
@@ -23,7 +28,6 @@ from agentkit.chat._app_config import (
     reject_unknown_keys,
     require_path,
 )
-from agentkit.chat._prompts import t3_reply_hint
 from agentkit.chat._validate import check_seconds, opt_bool, positive_int, segment
 from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
@@ -42,7 +46,6 @@ from agentkit.chat._zoom_web_dom import (
     derive_meeting_key,
     extract_meeting_id_key,
 )
-from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zoom_web import (
     DEFAULT_POLL_INTERVAL,
     DEFAULT_SPEAKER_HOLD_SECONDS,
@@ -221,9 +224,6 @@ def run(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if importlib.util.find_spec("websockets") is None:
-        print("agentkit chat zoom-web requires websockets>=15", file=sys.stderr)
-        return 2
     try:
         config = load_config(config_path)
         meeting_url = args.url.strip() if args.url else config.meeting_url
@@ -241,13 +241,8 @@ def run(argv: Sequence[str] | None = None) -> int:
         meeting_title = args.title.strip() if args.title else config.meeting_title
         cdp_url = validate_cdp_url(args.cdp_url) if args.cdp_url else config.cdp_url
         prompt = zoom_web_system_prompt(config.socket_path)
-        runtime = T3Runtime(
-            **config.t3code,
-            token=os.environ.get(ENV_T3_TOKEN, ""),
-            system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path, supports_edit=False),
-        )
-    except (OSError, TypeError, ValueError) as exc:
+        runtime = open_runtime(config, prompt, supports_edit=False)
+    except (CliError, OSError, TypeError, ValueError) as exc:
         print(f"agentkit chat zoom-web: {exc}", file=sys.stderr)
         return 2
 

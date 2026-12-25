@@ -5,13 +5,19 @@ from __future__ import annotations
 import configparser
 import re
 import time
-import urllib.parse
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from agentkit.chat._validate import check_seconds, positive_int, require_str, segment
+from agentkit.chat._t3_client import validate_http_url
+from agentkit.chat._validate import (
+    check_positive_int,
+    check_positive_ints,
+    check_seconds,
+    require_str,
+    segment,
+)
 
 ENV_ZULIP_CONFIG = "AGENTKIT_CHAT_ZULIP_CONFIG"
 ENV_ZULIP_RC = "AGENTKIT_CHAT_ZULIP_RC"
@@ -51,41 +57,9 @@ __all__ = [
 ]
 
 
-def check_positive_int(value: object, field: str) -> int:
-    try:
-        return positive_int(value, field)
-    except (TypeError, ValueError):
-        raise ValueError(f"{field} must be a positive integer") from None
-
-
-def check_positive_ints(
-    values: object, field: str, *, allow_empty: bool = False
-) -> frozenset[int]:
-    qual = "" if allow_empty else "non-empty "
-    if isinstance(values, (str, bytes, Mapping)) or not isinstance(values, Collection):
-        raise TypeError(f"{field} must be a {qual}collection of positive integers")
-    parsed: list[int] = []
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"{field} must be a {qual}collection of positive integers")
-        parsed.append(value)
-    if not parsed and not allow_empty:
-        raise ValueError(f"{field} must be a {qual}collection of positive integers")
-    return frozenset(parsed)
-
-
 def validate_site_url(value: object, field: str = "site") -> str:
     """Validate a Zulip `http(s)` site URL without query or fragment."""
-    cleaned = require_str(value, field, non_empty=True).strip().rstrip("/")
-    parts = urllib.parse.urlsplit(cleaned)
-    if (
-        parts.scheme not in ("http", "https")
-        or not parts.hostname
-        or parts.query
-        or parts.fragment
-    ):
-        raise ValueError(f"{field} must be an http(s) URL")
-    return cleaned
+    return validate_http_url(value, field)[0]
 
 
 @dataclass(frozen=True, slots=True)

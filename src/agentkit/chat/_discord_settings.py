@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Required, TypedDict
 
 from agentkit.chat._discord_names import Place
-from agentkit.chat._validate import check_seconds, positive_int, require_str, segment
+from agentkit.chat._validate import check_positive_int as check_snowflake
+from agentkit.chat._validate import check_positive_ints as check_snowflakes
+from agentkit.chat._validate import (
+    check_seconds,
+    require_str,
+    segment,
+)
 
 if TYPE_CHECKING:
     from agentkit.chat._taskboard import TaskboardConfig
@@ -27,27 +33,6 @@ def check_respond_mode(value: object, field: str = "respond") -> RespondMode:
     if value == "mention":
         return "mention"
     raise ValueError(f"{field} must be 'all' or 'mention'")
-
-
-def check_snowflake(value: object, field: str) -> int:
-    try:
-        return positive_int(value, field)
-    except (TypeError, ValueError):
-        raise ValueError(f"{field} must be a positive integer") from None
-
-
-def check_snowflakes(values: object, field: str) -> frozenset[int]:
-    ids = (
-        frozenset(values)
-        if isinstance(values, Collection) and not isinstance(values, str)
-        else frozenset()
-    )
-    if not ids or any(
-        isinstance(value, bool) or not isinstance(value, int) or value <= 0
-        for value in ids
-    ):
-        raise ValueError(f"{field} must be a non-empty collection of positive integers")
-    return ids
 
 
 def channel_project(project_prefix: str, guild_id: int, parent_channel_id: int) -> str:

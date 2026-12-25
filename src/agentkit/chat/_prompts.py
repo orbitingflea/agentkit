@@ -8,6 +8,7 @@ from pathlib import Path
 
 from agentkit._markdown import render
 from agentkit.chat._listing import format_messages, message_body
+from agentkit.chat._subprocess import clip_text
 from agentkit.chat._types import Message, Thread, ThreadLog
 
 _SNIPPET_CHARS = 100
@@ -142,10 +143,7 @@ def meeting_reply_hint(socket_path: str | Path) -> str:
 
 
 def snippet(text: str) -> str:
-    flat = " ".join(text.split())
-    if len(flat) <= _SNIPPET_CHARS:
-        return flat
-    return flat[: _SNIPPET_CHARS - 3].rstrip() + "..."
+    return clip_text(" ".join(text.split()), _SNIPPET_CHARS)
 
 
 def format_reply_tag(msg: Message, ref: Message | None, *, fallback: str = "") -> str:
