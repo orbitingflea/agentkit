@@ -37,6 +37,7 @@ def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, P
             and path.stem.endswith(session_id)
             or provider == "claude"
             and path.stem == session_id
+            and path.parent.parent.name == "projects"
             or provider == "antigravity"
             and path.name == "transcript_full.jsonl"
         ):

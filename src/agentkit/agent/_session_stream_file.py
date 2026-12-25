@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar, Literal
@@ -213,43 +213,33 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
+def _is_entry(path: Path, *, is_dir: bool) -> bool:
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return stat.S_ISDIR(mode) if is_dir else not stat.S_ISLNK(mode)
+
+
 def _expand_transcript_root(root: Path) -> list[Path]:
+    """Return the paths that a root names, which follow no link from the first `*` on."""
     expanded = root.expanduser()
     parts = expanded.parts
     if "*" not in parts:
         return [expanded]
-    star_idx = parts.index("*")
-    current = [Path(*parts[:star_idx])]
-    last_idx = len(parts) - 1
-    for idx in range(star_idx, len(parts)):
-        part = parts[idx]
-        need_dir = idx < last_idx
-        next_paths: list[Path] = []
-        for path in current:
-            if part == "*":
-                try:
-                    entries = sorted(os.scandir(path), key=lambda e: e.name)
-                except OSError:
-                    continue
-                for entry in entries:
-                    if entry.is_symlink():
-                        continue
-                    if need_dir and not entry.is_dir(follow_symlinks=False):
-                        continue
-                    next_paths.append(Path(entry.path))
-            else:
-                cand = path / part
-                try:
-                    st = os.lstat(cand)
-                except OSError:
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    continue
-                if need_dir and not stat.S_ISDIR(st.st_mode):
-                    continue
-                next_paths.append(cand)
-        current = next_paths
-    return current
+    first = parts.index("*")
+    found = [Path(*parts[:first])]
+    for idx in range(first, len(parts)):
+        candidates: list[Path] = []
+        for path in found:
+            if parts[idx] != "*":
+                candidates.append(path / parts[idx])
+                continue
+            with suppress(OSError):
+                candidates.extend(path / name for name in sorted(os.listdir(path)))
+        is_dir = idx < len(parts) - 1
+        found = [path for path in candidates if _is_entry(path, is_dir=is_dir)]
+    return found
 
 
 def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
@@ -260,7 +250,7 @@ def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
             except OSError:
                 continue
             if stat.S_ISREG(st.st_mode):
-                if not entry.is_symlink():
+                if not os.path.islink(entry):
                     yield entry
                 continue
             if not stat.S_ISDIR(st.st_mode):
@@ -269,7 +259,7 @@ def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
                 dirnames.sort()
                 for fname in sorted(filenames):
                     fpath = Path(dirpath) / fname
-                    if not fpath.is_symlink():
+                    if not os.path.islink(fpath):
                         yield fpath
 
 
