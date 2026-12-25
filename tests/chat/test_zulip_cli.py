@@ -25,8 +25,6 @@ from agentkit.chat.zulip import (
     cli_entrypoint,
 )
 
-_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
-
 
 def _config(tmp_path: Path, sock_dir: Path, **overrides: Any) -> dict[str, Any]:
     config: dict[str, Any] = {

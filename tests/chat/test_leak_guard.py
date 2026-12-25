@@ -29,7 +29,6 @@ class _SpyExternal(FakeExternal):
     def __init__(self) -> None:
         super().__init__("t3", "")
         self.opened: list[tuple[str, str, str]] = []
-        self.posted: list[tuple[str, str, str]] = []
 
     def open_thread(
         self,
@@ -41,18 +40,6 @@ class _SpyExternal(FakeExternal):
     ) -> Thread:
         self.opened.append((channel, title, text))
         return Thread("ext-1", "ext-1", title)
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        self.posted.append((ref, channel, text))
-        return "ext-msg-1"
 
 
 _ENV_DUMPS: list[tuple[str, str, str]] = [
@@ -413,7 +400,7 @@ def test_session_and_external_boundaries_block_leaks(tmp_path: Path) -> None:
             session.open_thread(f"Bad {secret}", "clean", channel="t3")
 
         assert isinstance(ext, _SpyExternal)
-        assert ext.posted == [] and ext.opened == []
+        assert ext.posts == [] and ext.opened == []
 
         with pytest.raises(OutboundLeakError):
             session.post(f"token {secret}", after=m1_id)
