@@ -23,7 +23,7 @@ from agentkit.chat._discord_settings import (
     check_snowflakes,
     project_place,
 )
-from agentkit.chat._discord_voice_room import ChannelFeed, VoiceRoom, has_humans
+from agentkit.chat._discord_voice_room import ChannelFeed, VoiceRoom
 from agentkit.chat._discord_wire import (
     DISCORD_MAX_FILES,
     USER_MESSAGE_TYPES,
@@ -139,7 +139,7 @@ class DiscordVoiceAdapter:
                 lambda: close_attachments(uploads),
             )
 
-    def can_edit(self, msg_id: str, text: str) -> bool:
+    def can_edit(self, msg_id: str, text: str, *, allow_append: bool = False) -> bool:
         return can_edit_chunks(msg_id, text)
 
     def edit(
@@ -209,22 +209,20 @@ class DiscordVoiceAdapter:
                 partial(self._ingest, channel, inbound.body, **inbound.fields)
             )
         if re.search(rf"<@!?{client.user.id}>", message.content or ""):
-            await self._join(channel, bare=inbound is None)
+            await self._join(channel, message.author, bare=inbound is None)
 
-    async def _join(self, channel: Any, *, bare: bool) -> None:
+    async def _join(self, channel: Any, author: Any, *, bare: bool) -> None:
         guild_id = channel.guild.id
         if (room := self._rooms.get(guild_id)) is not None:
             if room[0] != channel.id:
                 await self._notify(channel, f"I am already listening in <#{room[0]}>.")
-        elif has_humans(channel):
+        elif any(member.id == author.id for member in channel.members):
             task = asyncio.create_task(self._listen(channel))
             self._rooms[guild_id] = (channel.id, task)
         elif bare:
             await self._notify(channel, "Join this voice channel, then mention me.")
 
     async def _listen(self, channel: Any) -> None:
-        from agentkit.chat._discord_voice_audio import EncryptedVoiceClient, SpeechSink
-
         guild = channel.guild
 
         def deliver(clips: list[AudioClip]) -> None:
@@ -233,6 +231,11 @@ class DiscordVoiceAdapter:
 
         try:
             try:
+                from agentkit.chat._discord_voice_audio import (
+                    EncryptedVoiceClient,
+                    SpeechSink,
+                )
+
                 voice = await channel.connect(cls=EncryptedVoiceClient, self_mute=True)
             except Exception:
                 logger.exception("Failed to join Discord voice channel %s", channel.id)

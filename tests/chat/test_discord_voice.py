@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from support.chat import wait_until
 from support.discord_harness import FakeChannel, FakeUser
 from support.discord_voice_harness import FakeVoiceChannel, running_voice
 
+from agentkit.chat import DuplicateRepostError
 from agentkit.chat._discord_voice_audio import EncryptedVoiceClient
 
 
@@ -86,9 +88,11 @@ def test_one_voice_channel_per_server(tmp_path: Path) -> None:
         assert other.texts == [f"I am already listening in <#{h.channel.id}>."]
 
 
-def test_explains_an_empty_channel_and_a_failed_join(tmp_path: Path) -> None:
+def test_joins_only_for_someone_in_the_call_and_explains_failures(
+    tmp_path: Path,
+) -> None:
     with running_voice(tmp_path) as h:
-        h.channel.members = []
+        h.channel.members = [h.bob]
         h.fire("", mention=True)
         h.channel.members = [h.alice]
         h.channel.connect_error = TimeoutError()
@@ -98,6 +102,17 @@ def test_explains_an_empty_channel_and_a_failed_join(tmp_path: Path) -> None:
             "Join this voice channel, then mention me.",
             "I could not join this voice channel.",
         ]
+
+
+def test_recovers_after_the_voice_dependencies_fail_to_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_voice(tmp_path) as h:
+        with monkeypatch.context() as broken:
+            broken.setitem(sys.modules, "agentkit.chat._discord_voice_audio", None)
+            h.fire("", mention=True)
+            wait_until(lambda: len(h.channel.sent) == 1)
+        wait_until(lambda: h.fire("", mention=True) is None and h.in_call)
 
 
 def test_allowed_users_also_limit_speech(tmp_path: Path) -> None:
@@ -140,6 +155,19 @@ def test_agent_writes_only_in_the_voice_channel_chat(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="is not the chat of"):
             h.adapter.send(h.project, "999", "hello")
         assert not h.adapter.owns_project(f"discord-1-{h.key}")
+
+
+def test_reposting_similar_text_points_at_the_earlier_message(tmp_path: Path) -> None:
+    text = "The release is planned for Friday after the final review. " * 6
+    with running_voice(tmp_path) as h:
+        h.fire("when?", mention=True)
+        wait_until(lambda: len(h.runtime.calls) == 1)
+        agent = h.router.session(h.runtime.calls[0][0])
+        assert agent is not None
+        [question] = h.core.list_messages(h.project, h.key)
+        answer = agent.post(text, after=question.id)
+        with pytest.raises(DuplicateRepostError):
+            agent.post(text, after=answer)
 
 
 def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
