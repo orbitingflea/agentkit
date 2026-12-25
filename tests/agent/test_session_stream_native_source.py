@@ -229,6 +229,7 @@ def test_wildcard_root_follows_a_link_that_it_names(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_scan_continues_past_a_folder_without_access(tmp_path: Path) -> None:
     locked = _write(tmp_path / "a-locked" / "x.jsonl", "{}\n").parent
     found = _write(tmp_path / "b" / "x.jsonl", "{}\n")
@@ -257,6 +258,31 @@ def test_a_linked_projects_folder_can_have_another_name(tmp_path: Path) -> None:
     _write(nested, "{}\n")
     assert list(iter_native_transcripts([main])) == [("claude", UID, main)]
     assert list(iter_native_transcripts([nested])) == []
+
+
+def test_linked_claude_projects_under_unrelated_projects_or_uuid_volume(
+    tmp_path: Path,
+) -> None:
+    under_projects = tmp_path / "data" / "projects" / "claude" / "history"
+    main_under_projects = _write(under_projects / "p" / f"{UID}.jsonl", "{}\n")
+    nested_under_projects = _write(
+        under_projects / "p" / UID / "subagents" / f"{UID_SUB}.jsonl", "{}\n"
+    )
+    assert list(iter_native_transcripts([main_under_projects])) == [
+        ("claude", UID, main_under_projects)
+    ]
+    assert list(iter_native_transcripts([nested_under_projects])) == []
+
+    vol_uuid = "cccc3333-3333-4333-8333-333333333333"
+    under_uuid = tmp_path / "media" / "user" / vol_uuid / "claude" / "history"
+    main_under_uuid = _write(under_uuid / "p" / f"{UID}.jsonl", "{}\n")
+    nested_under_uuid = _write(
+        under_uuid / "p" / UID / "tool-results" / f"{UID_SUB}.jsonl", "{}\n"
+    )
+    assert list(iter_native_transcripts([main_under_uuid])) == [
+        ("claude", UID, main_under_uuid)
+    ]
+    assert list(iter_native_transcripts([nested_under_uuid])) == []
 
 
 def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(

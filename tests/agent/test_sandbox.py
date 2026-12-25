@@ -285,6 +285,26 @@ def test_sandbox_absolute_symlink_shebang(
     assert record.ok and record.reply == "ok"
 
 
+@pytest.mark.usefixtures("require_bwrap")
+def test_sandbox_shell_wrapper_mounts_exec_target(
+    tmp_path: Path, fake_cli: Callable[..., Path], write_exe: Callable[..., Path]
+) -> None:
+    real = fake_cli(tmp_path / "real-root" / "lib" / "claude", reply="wrapped-ok")
+    link = tmp_path / "link-root" / "claude"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    wrapper = write_exe(
+        tmp_path / "sys-wrap" / "claude",
+        f'#!/bin/sh\nAGY_CLI_DISABLE_AUTO_UPDATE=true exec {link} "$@"\n',
+    )
+    config = LaunchConfig(runner="claude", model="m", binary_path=wrapper)
+    record = run(
+        "hi", config=config, workspace=SandboxWorkspace({}), ledger_path=None
+    ).record
+    assert record.ok, record.error_message
+    assert record.reply == "wrapped-ok"
+
+
 def test_missing_host_home_does_not_crash(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
