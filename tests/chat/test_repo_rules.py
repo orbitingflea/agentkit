@@ -65,6 +65,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_discord_*": 5,
     "_taskboard": 5,
     "discord": 5,
+    "discord_voice": 5,
     "_web_*": 5,
     "web": 5,
     "_zulip_*": 5,
