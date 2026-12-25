@@ -79,7 +79,7 @@ def test_thread_sync_state_monotonic_updates_and_on_enqueue() -> None:
     assert st == ThreadSyncState(
         caught=2, last_activity_mono=10.0, last_archived_mono=0.0
     )
-    assert st.mark_adopted(1, 5.0) == st
+    assert st.mark_created(1, 5.0) == st
     assert st.mark_caught(1) == st
     assert st.mark_activity(5.0) == st
     assert st.mark_archived(8.0).mark_archived(4.0).last_archived_mono == 8.0
@@ -114,7 +114,6 @@ def test_catchup_after_and_multipage_scan_progression() -> None:
     after = catchup_after(100, 100, (105,), overlap=5)
     scan = st.begin_catchup(2, after, 2)
     assert scan == CatchupScan(target_epoch=2, after=100, page_size=2)
-    assert scan.eligible_ids((99, 100, 101, 102)) == (101, 102)
 
     st1, scan2 = scan.advance_page(st, (101, 102))
     assert st1.caught == 1
@@ -159,12 +158,6 @@ def test_catchup_error_classification_and_retry_bounds() -> None:
     st_ex, dec_ex = scan.on_error(st, 429, attempt)
     assert st_ex.caught == 1
     assert dec_ex.action == "exhausted"
-
-    # Head MessageEvent (max_retries=None) never exhausts and caps delay at RETRY_MAX.
-    st_msg, dec_msg = scan.on_error(st, None, 10, None)
-    assert st_msg.caught == 1
-    assert dec_msg.action == "retry"
-    assert dec_msg.delay == 60.0
 
 
 def test_archive_sync_reconcile_and_abandon_decisions() -> None:
@@ -231,29 +224,6 @@ def test_archive_sync_reconcile_and_abandon_decisions() -> None:
 @pytest.mark.parametrize(
     ("ev", "state", "epoch", "known", "expected"),
     [
-        (
-            _msg(raw_kind=None, parent_id=None),
-            ThreadSyncState(),
-            1,
-            False,
-            "fetch_channel",
-        ),
-        (
-            _msg(raw_kind=0, parent_id=None, mentioned=True),
-            ThreadSyncState(),
-            1,
-            False,
-            "starter",
-        ),
-        (
-            _msg(raw_kind=0, parent_id=None, mentioned=False),
-            ThreadSyncState(),
-            1,
-            False,
-            "ignore",
-        ),
-        (_msg(raw_kind=2, parent_id=50), ThreadSyncState(), 1, True, "ignore"),
-        (_msg(raw_kind=11, parent_id=None), ThreadSyncState(), 1, True, "ignore"),
         (_msg(raw_kind=11, mentioned=True), ThreadSyncState(), 1, False, "adopt"),
         (_msg(raw_kind=11, mentioned=False), ThreadSyncState(), 1, False, "ignore"),
         (_msg(raw_kind=11), ThreadSyncState(caught=0), 1, True, "catchup"),
@@ -269,12 +239,10 @@ def test_decide_message_all_branches(
 def test_decide_update_all_branches() -> None:
     st_old = ThreadSyncState(caught=0)
     st_ok = ThreadSyncState(caught=2)
-    assert st_old.decide_update(_update(archived=False, epoch=2), 2, False) == "ignore"
     assert (
-        st_old.decide_update(_update(archived=False, epoch=2), 2, True)
-        == "unarchive_catchup"
+        st_old.decide_update(_update(archived=False, epoch=2), 2) == "unarchive_catchup"
     )
-    assert st_ok.decide_update(_update(archived=False, epoch=2), 2, True) == "unarchive"
-    assert st_ok.decide_update(_update(archived=True, epoch=2), 2, True) == "archive"
-    assert st_ok.decide_update(_update(archived=True, epoch=1), 2, True) == "ignore"
-    assert st_ok.decide_update(_update(archived=None, epoch=2), 2, True) == "noop"
+    assert st_ok.decide_update(_update(archived=False, epoch=2), 2) == "unarchive"
+    assert st_ok.decide_update(_update(archived=True, epoch=2), 2) == "archive"
+    assert st_ok.decide_update(_update(archived=True, epoch=1), 2) == "ignore"
+    assert st_ok.decide_update(_update(archived=None, epoch=2), 2) == "noop"

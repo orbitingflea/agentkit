@@ -338,7 +338,7 @@ def test_shutdown_holds_names_lock_until_in_flight_core_adoption_finishes(
         guild_ids=[GUILD_ID],
         data_dir=tmp_path,
         client_factory=lambda: client,
-        _clock=clock,
+        clock=clock,
     )
     in_core_write, allow_core_write = threading.Event(), threading.Event()
     thread = FakeThread("Human", created_at=clock.now)

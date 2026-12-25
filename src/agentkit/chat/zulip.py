@@ -35,7 +35,6 @@ from agentkit.chat._zulip_settings import (
     DEFAULT_LOCAL_ECHO_TIMEOUT,
     DEFAULT_POLL_TIMEOUT,
     DEFAULT_SEND_TIMEOUT,
-    ENV_T3_TOKEN,
     ENV_ZULIP_CONFIG,
     ENV_ZULIP_RC,
     StreamConfig,
@@ -59,7 +58,6 @@ from agentkit.chat._zulip_wire import (
 )
 
 __all__ = [
-    "ENV_T3_TOKEN",
     "ENV_ZULIP_CONFIG",
     "ENV_ZULIP_RC",
     "ZULIP_DEFAULT_MAX_CONTENT",

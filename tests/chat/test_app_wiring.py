@@ -13,6 +13,7 @@ from typing import Self
 
 import pytest
 
+from agentkit.chat import _app, t3code
 from agentkit.chat._app import T3Stack, install_signals, open_t3_stack, start_autotitle
 from agentkit.chat._app_config import (
     load_object,
@@ -120,14 +121,17 @@ def test_parse_autotitle() -> None:
         parse_autotitle({})
 
 
-def test_open_t3_stack_shutdown_order_and_partial_rollback(tmp_path: Path) -> None:
+def test_open_t3_stack_shutdown_order_and_partial_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     events: list[str] = []
+    failing = ""
 
     class Tracked:
-        def __init__(self, label: str, *, fail: bool = False) -> None:
+        def __init__(self, label: str) -> None:
             self.label = label
             events.append(f"open:{label}")
-            if fail:
+            if label == failing:
                 raise RuntimeError(f"boom:{label}")
 
         def __enter__(self) -> Self:
@@ -136,6 +140,13 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(tmp_path: Path) -> No
         def __exit__(self, *_: object) -> None:
             events.append(f"close:{self.label}")
 
+    for owner, name in (
+        (_app, "Core"),
+        (_app, "Router"),
+        (t3code, "T3Bridge"),
+        (t3code, "T3FailureWatcher"),
+    ):
+        monkeypatch.setattr(owner, name, lambda *_, _name=name, **_kw: Tracked(_name))
     adapter = MockAdapter()
     runtime = MockRuntime()
     with open_t3_stack(
@@ -144,63 +155,56 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(tmp_path: Path) -> No
         runtime=runtime,
         socket_path=tmp_path / "b.sock",
         system_prompt="sys",
-        core_factory=lambda **kw: Tracked("core"),
-        router_factory=lambda *a, **kw: Tracked("router"),
-        bridge_factory=lambda *a, **kw: Tracked("bridge"),
-        watcher_factory=lambda *a, **kw: Tracked("watcher"),
     ) as stack_handles:
         assert isinstance(stack_handles, T3Stack)
 
     assert events == [
-        "open:core",
-        "open:router",
-        "open:bridge",
-        "open:watcher",
-        "close:watcher",
-        "close:bridge",
-        "close:router",
-        "close:core",
+        "open:Core",
+        "open:Router",
+        "open:T3Bridge",
+        "open:T3FailureWatcher",
+        "close:T3FailureWatcher",
+        "close:T3Bridge",
+        "close:Router",
+        "close:Core",
     ]
 
     # Failure in watcher unwinds bridge -> router -> core.
     events.clear()
+    failing = "T3FailureWatcher"
     with (
-        pytest.raises(RuntimeError, match="boom:watcher"),
+        pytest.raises(RuntimeError, match="boom:T3FailureWatcher"),
         open_t3_stack(
             data_dir=tmp_path,
             adapter=adapter,
             runtime=runtime,
             socket_path=tmp_path / "b.sock",
             system_prompt="sys",
-            core_factory=lambda **kw: Tracked("core"),
-            router_factory=lambda *a, **kw: Tracked("router"),
-            bridge_factory=lambda *a, **kw: Tracked("bridge"),
-            watcher_factory=lambda *a, **kw: Tracked("watcher", fail=True),
         ),
     ):
         pass
 
     assert events == [
-        "open:core",
-        "open:router",
-        "open:bridge",
-        "open:watcher",
-        "close:bridge",
-        "close:router",
-        "close:core",
+        "open:Core",
+        "open:Router",
+        "open:T3Bridge",
+        "open:T3FailureWatcher",
+        "close:T3Bridge",
+        "close:Router",
+        "close:Core",
     ]
 
 
 def test_start_autotitle_and_install_signals(tmp_path: Path) -> None:
     adapter = MockAdapter()
     stop = threading.Event()
-    prev_handler = signal.getsignal(signal.SIGUSR1)
+    prev_handler = signal.getsignal(signal.SIGTERM)
 
     with contextlib.ExitStack() as stack:
-        install_signals(stack, stop, signals=(signal.SIGUSR1,))
-        installed = signal.getsignal(signal.SIGUSR1)
+        install_signals(stack, stop.set)
+        installed = signal.getsignal(signal.SIGTERM)
         assert callable(installed)
-        installed(signal.SIGUSR1, None)
+        installed(signal.SIGTERM, None)
         assert stop.is_set()
 
         core = stack.enter_context(Core(data_dir=tmp_path, adapter=adapter))
@@ -217,7 +221,7 @@ def test_start_autotitle_and_install_signals(tmp_path: Path) -> None:
         )
         assert watcher.poll_once() == 0
 
-    assert signal.getsignal(signal.SIGUSR1) == prev_handler
+    assert signal.getsignal(signal.SIGTERM) == prev_handler
 
 
 def test_app_imports_keep_optional_dependencies_lazy() -> None:

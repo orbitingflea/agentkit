@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 from support.t3_server import FakeT3
 
-from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN, ENV_T3_TOKEN
+from agentkit.chat._app import ENV_T3_TOKEN
+from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN
 from agentkit.chat._discord_voice_cli import load_config
 from agentkit.chat.discord_voice import (
     ENV_DISCORD_VOICE_CONFIG,

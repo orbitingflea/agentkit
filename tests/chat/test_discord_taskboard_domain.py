@@ -371,7 +371,7 @@ def test_command_task_provider_timeout_kills_process_group(tmp_path: Path) -> No
         ("omit", None),
         (None, None),
         (False, None),
-        ({"command": ["tb-cli", "list"]}, {"command": ["tb-cli", "list"]}),
+        ({"command": ["tb", "list"]}, TaskboardConfig(command=("tb", "list"))),
         (
             {
                 "command": ["tb-cli", "--json"],
@@ -379,12 +379,12 @@ def test_command_task_provider_timeout_kills_process_group(tmp_path: Path) -> No
                 "timeout": 5.5,
                 "page_size": 4,
             },
-            {
-                "command": ["tb-cli", "--json"],
-                "command_name": "tasks_2",
-                "timeout": 5.5,
-                "page_size": 4,
-            },
+            TaskboardConfig(
+                command=("tb-cli", "--json"),
+                command_name="tasks_2",
+                timeout=5.5,
+                page_size=4,
+            ),
         ),
     ],
 )

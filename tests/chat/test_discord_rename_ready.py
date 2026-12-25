@@ -345,7 +345,7 @@ def test_ready_missing_configured_guild_does_not_park_other_guild_threads(
         token="t",
         guild_ids=[GUILD_ID, 99],
         client_factory=lambda: client,
-        _clock=clock,
+        clock=clock,
         data_dir=tmp_path,
     )
     with chat(tmp_path, adapter, MockRuntime()) as (_core, router):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import stat
 import sys
 import threading
 from collections.abc import AsyncGenerator, Iterable, Sequence
@@ -68,8 +67,7 @@ def dup_attachments(attachments: _Files) -> list[Attachment]:
 
 def close_attachments(attachments: _Files) -> None:
     for _, fp in attachments:
-        if not fp.closed:
-            fp.close()
+        fp.close()
 
 
 def _uploads(c: Any, gid: int, files: _Files, stack: ExitStack) -> list[Any]:
@@ -79,8 +77,6 @@ def _uploads(c: Any, gid: int, files: _Files, stack: ExitStack) -> list[Any]:
     total_limit, total = max(limit, DEFAULT_MAX_TOTAL_BYTES), 0
     for name, fp in files:
         st = os.fstat(fp.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Cannot attach {name!r}: not a regular file")
         if st.st_size > limit:
             msg = f"Cannot attach {name!r}: {st.st_size} bytes exceeds the Discord limit of {limit} bytes"
             raise ValueError(msg)
@@ -110,9 +106,7 @@ async def _delete_seq(
         try:
             await ch.get_partial_message(mid).delete()
         except Exception as exc:
-            dsc = sys.modules.get("discord")
-            is_404 = getattr(exc, "status", None) == 404
-            if not is_404 and not (dsc and isinstance(exc, dsc.NotFound)):
+            if getattr(exc, "status", None) != 404:
                 if err := _wrap(exc, surv, mut, orig):
                     raise err from (orig or exc)
                 raise

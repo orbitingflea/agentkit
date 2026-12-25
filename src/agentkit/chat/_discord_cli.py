@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import logging
 import os
-import sys
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import agentkit.chat.discord as discord_mod
-from agentkit.chat._app import open_t3_stack, start_autotitle
+from agentkit.chat._app import (
+    CliError,
+    chat_command,
+    cli_errors,
+    open_runtime,
+    run_bridge,
+    start_autotitle,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
     parse_status_feed,
     parse_t3code,
-    parse_taskboard,
     reject_unknown_keys,
     require_path,
 )
@@ -28,16 +30,15 @@ from agentkit.chat._discord_settings import (
     DEFAULT_TITLE_HOLD,
     ENV_DISCORD_CONFIG,
     ENV_DISCORD_TOKEN,
-    ENV_T3_TOKEN,
     RespondMode,
     check_respond_mode,
     check_snowflake,
     check_snowflakes,
 )
-from agentkit.chat._prompts import discord_system_prompt, t3_reply_hint
-from agentkit.chat._router import Router
+from agentkit.chat._prompts import discord_system_prompt
+from agentkit.chat._taskboard import TaskboardConfig
 from agentkit.chat._validate import check_seconds
-from agentkit.chat.t3code import T3Bridge, T3Runtime
+from agentkit.chat._validate import command as validate_command
 
 _CONFIG_KEYS = frozenset(
     {
@@ -70,7 +71,20 @@ class DiscordConfig:
     status_feed: dict[str, Any] | None = None
     status_unblock_delay: float = 60.0
     autotitle: dict[str, Any] | None = None
-    taskboard: dict[str, Any] | None = None
+    taskboard: TaskboardConfig | None = None
+
+
+def parse_taskboard(value: object) -> TaskboardConfig | None:
+    """Read the optional `taskboard` config section; `None` or `False` disables it."""
+    where = "config.taskboard"
+    if value is None or value is False:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError(f"{where} must be an object")
+    reject_unknown_keys(value, TaskboardConfig.__dataclass_fields__, where)
+    options: dict[str, Any] = dict(value)
+    options["command"] = validate_command(value.get("command"), f"{where}.command")
+    return TaskboardConfig(**options)
 
 
 def load_config(path: str | Path) -> DiscordConfig:
@@ -110,51 +124,20 @@ def load_config(path: str | Path) -> DiscordConfig:
     )
 
 
-def run(argv: Sequence[str] | None = None) -> int:
+@chat_command(
+    "agentkit chat discord",
+    "Run the agentkit chat Discord-to-T3-Code bridge.",
+    ENV_DISCORD_CONFIG,
+)
+def run(config_path: str) -> None:
     """Run the `agentkit chat discord` bridge connecting Discord threads to T3 Code."""
-    parser = argparse.ArgumentParser(
-        prog="agentkit chat discord",
-        description="Run the agentkit chat Discord-to-T3-Code bridge.",
-    )
-    parser.add_argument(
-        "--config",
-        help=f"Path to the JSON config file (defaults to {ENV_DISCORD_CONFIG}).",
-    )
-    args = parser.parse_args(argv)
-    config_path = args.config or os.environ.get(ENV_DISCORD_CONFIG, "")
-    token = os.environ.get(ENV_DISCORD_TOKEN, "")
-    if not config_path:
-        print(
-            f"agentkit chat discord: pass --config or set {ENV_DISCORD_CONFIG}",
-            file=sys.stderr,
-        )
-        return 2
+    token = os.environ.get(ENV_DISCORD_TOKEN, "").strip()
     if not token:
-        print(
-            f"agentkit chat discord: {ENV_DISCORD_TOKEN} must be set", file=sys.stderr
-        )
-        return 2
-    try:
+        raise CliError(f"{ENV_DISCORD_TOKEN} must be set")
+    with cli_errors():
         config = load_config(config_path)
         prompt = discord_system_prompt(config.socket_path)
-        # Chat users drive this agent, so tool approval stays on unless configured off.
-        t3_kwargs: dict[str, Any] = {
-            "runtime_mode": "approval-required",
-            **config.t3code,
-        }
-        t3_token = os.environ.get(ENV_T3_TOKEN, "")
-        runtime = T3Runtime(
-            **t3_kwargs,
-            token=t3_token,
-            system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path),
-        )
-        taskboard_cfg: Any = None
-        if config.taskboard is not None:
-            # Imported only when enabled so plain bridges never load it.
-            from agentkit.chat._taskboard import TaskboardConfig
-
-            taskboard_cfg = TaskboardConfig.from_mapping(config.taskboard)
+        runtime = open_runtime(config, prompt)
         adapter = discord_mod.DiscordAdapter(
             token=token,
             guild_ids=config.guild_ids,
@@ -170,61 +153,25 @@ def run(argv: Sequence[str] | None = None) -> int:
                 else config.autotitle.get("title_hold", DEFAULT_TITLE_HOLD)
             ),
             data_dir=config.data_dir,
-            taskboard=taskboard_cfg,
+            taskboard=config.taskboard,
         )
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit chat discord: {exc}", file=sys.stderr)
-        return 2
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    with contextlib.ExitStack() as stack:
-        t3 = stack.enter_context(
-            open_t3_stack(
-                data_dir=config.data_dir,
-                adapter=adapter,
-                runtime=runtime,
-                socket_path=config.socket_path,
-                system_prompt=prompt,
-                resolve_open_project=adapter.resolve_channel_project,
-                validate_bind_session=runtime.validate_session,
-                core_factory=Core,
-                router_factory=Router,
-                bridge_factory=T3Bridge,
-                watcher_factory=discord_mod.T3FailureWatcher,
-            )
-        )
-        adapter.bind(t3.router)
-        if config.status_feed is not None:
-            try:
-                # Imported only when enabled so plain bridges never load it.
-                from agentkit.chat._status_feed import StatusFeedWatcher
 
-                feed = stack.enter_context(
-                    StatusFeedWatcher(t3.core, **config.status_feed)
-                )
-                # Load the first valid snapshot before `on_ready` reconciles prefixes.
-                feed.start()
-            except (OSError, RuntimeError, TypeError, ValueError) as exc:
-                print(f"agentkit chat discord: {exc}", file=sys.stderr)
-                return 2
+    def start(stack: contextlib.ExitStack, core: Core) -> None:
+        if config.status_feed is not None:
+            from agentkit.chat._status_feed import StatusFeedWatcher
+
+            feed = stack.enter_context(StatusFeedWatcher(core, **config.status_feed))
+            feed.start()
         if config.autotitle is not None:
-            try:
-                start_autotitle(
-                    stack,
-                    t3.core,
-                    config.autotitle,
-                    project_filter=adapter.owns_project,
-                )
-            except (OSError, TypeError, ValueError) as exc:
-                print(f"agentkit chat discord: {exc}", file=sys.stderr)
-                return 2
-        # asyncio.run turns Ctrl-C into a clean client close, then re-raises.
-        try:
-            with contextlib.suppress(KeyboardInterrupt):
-                adapter.run()
-        except RuntimeError as exc:
-            print(f"agentkit chat discord: {exc}", file=sys.stderr)
-            return 2
-    return 0
+            start_autotitle(
+                stack, core, config.autotitle, project_filter=adapter.owns_project
+            )
+
+    run_bridge(
+        config,
+        adapter,
+        runtime,
+        prompt,
+        start=start,
+        resolve_open_project=adapter.resolve_channel_project,
+    )

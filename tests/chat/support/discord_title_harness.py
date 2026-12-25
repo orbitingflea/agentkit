@@ -259,7 +259,7 @@ def running_title(
 ) -> Generator[TitleHarness]:
     clock = Clock()
     client = TitleClient()
-    opts: dict[str, Any] = {"_clock": clock, "data_dir": tmp_path, **kwargs}
+    opts: dict[str, Any] = {"clock": clock, "data_dir": tmp_path, **kwargs}
     adapter = DiscordAdapter(
         token="t",
         guild_ids=[GUILD_ID],

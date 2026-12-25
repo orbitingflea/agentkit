@@ -97,7 +97,6 @@ async def run_catchup(
     *,
     channel: Any = None,
     name: str | None = None,
-    max_retries: int | None = cu.MAX_SYNC_RETRIES,
 ) -> None:
     """Page Discord history for `tid` until EOF, permanent 4xx, exhaustion, or abandon."""
     core, client = ingest.index.core, ingest.client
@@ -200,7 +199,6 @@ async def run_catchup(
                     ingest.sync_state(tid),
                     getattr(exc, "status", None),
                     attempt,
-                    max_retries,
                 )
                 ingest.set_sync(tid, ns)
                 if dec.action == "permanent_done":

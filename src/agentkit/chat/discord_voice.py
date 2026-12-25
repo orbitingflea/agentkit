@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._discord_chunks import ChunkIO, close_attachments, dup_attachments
-from agentkit.chat._discord_loop import LoopBridge, wrap_http_timeout
+from agentkit.chat._discord_loop import LoopBridge, create_client, wrap_http_timeout
 from agentkit.chat._discord_names import type_value
 from agentkit.chat._discord_settings import (
     channel_project,
@@ -157,11 +157,6 @@ class DiscordVoiceAdapter:
         _, tid = self._target(project, key)
         mids = parse_message_ids(msg_id)
         chunks = split_message(require_text(text))
-        if len(chunks) > len(mids):
-            raise ValueError(
-                f"Discord edit text needs {len(chunks)} messages, "
-                f"exceeding the original {len(mids)}"
-            )
         visible: list[str | None] = [msg_id]
         return self._submit(
             lambda c, exp: self._chunks.edit(
@@ -313,17 +308,7 @@ class DiscordVoiceAdapter:
             logger.exception("Failed to write in Discord channel %s", channel.id)
 
     def _create_client(self) -> Any:
-        import discord
-
-        intents = discord.Intents.default()
-        intents.message_content = True
-        return discord.Client(
-            intents=intents,
-            allowed_mentions=discord.AllowedMentions(
-                everyone=False, roles=False, users=True
-            ),
-            max_ratelimit_timeout=max(self._send_timeout, 30.0),
-        )
+        return create_client(self._send_timeout)
 
     def run(self) -> None:
         asyncio.run(self._run_async())

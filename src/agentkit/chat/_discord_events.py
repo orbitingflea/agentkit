@@ -53,7 +53,7 @@ class ReconcileInactiveEvent(NamedTuple):
 ThreadEvent = MessageEvent | ThreadUpdateEvent | SyncEvent | ReconcileInactiveEvent
 
 
-def _opt_int(v: object) -> int | None:
+def opt_int(v: object) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
@@ -82,18 +82,15 @@ def parse_message_event(
     if kind == "ignore" or (kind == "parent" and not p.mentioned):
         return None
     qid = msg.id if kind == "parent" else ch.id
-    pid, rk = _opt_int(getattr(ch, "parent_id", None)), _opt_int(type_value(rt))
+    pid, rk = opt_int(getattr(ch, "parent_id", None)), opt_int(type_value(rt))
     return MessageEvent(epoch, mono, qid, msg.id, ch.id, pid, rk, p, ch, msg)
 
 
 def parse_thread_update_event(
     payload: Any, guild_ids: frozenset[int], epoch: int, mono: float
 ) -> ThreadUpdateEvent | None:
-    gid, pid, tid = (
-        _opt_int(getattr(payload, k, None))
-        for k in ("guild_id", "parent_id", "thread_id")
-    )
-    if gid is None or pid is None or tid is None or gid not in guild_ids:
+    gid, pid, tid = payload.guild_id, payload.parent_id, payload.thread_id
+    if gid not in guild_ids:
         return None
     if classify_channel_kind(getattr(payload, "thread_type", None)) != "thread":
         return None

@@ -10,7 +10,7 @@ import discord
 import pytest
 from support.discord_harness import FakeUser, Harness, running, tagged
 
-from agentkit.chat._discord_settings import DiscordSettings, check_respond_mode
+from agentkit.chat._discord_settings import check_respond_mode
 from agentkit.chat._discord_wire import is_agent_ext_id, parse_inbound
 from agentkit.chat._types import Message
 from agentkit.chat.discord import DiscordAdapter
@@ -62,11 +62,6 @@ def _raw_msg(
 def test_respond_mode_validation() -> None:
     assert check_respond_mode("all") == "all"
     assert check_respond_mode("mention") == "mention"
-    assert DiscordSettings.from_kwargs(token="t", guild_ids=[1]).respond == "all"
-    assert (
-        DiscordSettings.from_kwargs(token="t", guild_ids=[1], respond="mention").respond
-        == "mention"
-    )
     for bad in ("", "reply", "ALL", None, 1, True):
         with pytest.raises(ValueError, match="respond must be 'all' or 'mention'"):
             check_respond_mode(bad)

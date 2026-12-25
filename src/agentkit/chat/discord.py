@@ -6,9 +6,7 @@ import asyncio
 import contextlib
 import signal
 import threading
-import time
-from collections.abc import Callable, Collection, Coroutine, Generator, Sequence
-from pathlib import Path
+from collections.abc import Callable, Coroutine, Generator, Sequence
 from typing import Any, TypeVar
 
 from agentkit.chat._attachments import FileInput, resolve_attachments
@@ -16,19 +14,20 @@ from agentkit.chat._discord_chunks import ChunkIO, close_attachments, dup_attach
 from agentkit.chat._discord_create import ThreadCreator
 from agentkit.chat._discord_directory import ThreadIndex
 from agentkit.chat._discord_ingest import ThreadIngest
-from agentkit.chat._discord_loop import LoopBridge, TypingLoops, wrap_http_timeout
+from agentkit.chat._discord_loop import (
+    LoopBridge,
+    TypingLoops,
+    create_client,
+    wrap_http_timeout,
+)
 from agentkit.chat._discord_names import DiscordCodec, DiscordPort, status_prefix
 from agentkit.chat._discord_ready import ReadySync
 from agentkit.chat._discord_settings import (
-    ENV_DISCORD_CONFIG,
-    ENV_DISCORD_TOKEN,
-    ENV_T3_TOKEN,
     DiscordSettings,
     RespondMode,
     check_snowflake,
 )
 from agentkit.chat._discord_wire import (
-    DISCORD_MAX_CONTENT,
     DISCORD_MAX_FILES,
     can_edit_chunks,
     parse_message_ids,
@@ -41,18 +40,12 @@ from agentkit.chat._names import EntryView, Limits, NameSync
 from agentkit.chat._router import Router
 from agentkit.chat._types import Channel
 from agentkit.chat._validate import require_str
-from agentkit.chat.t3code import T3FailureWatcher
 
 __all__ = [
-    "DISCORD_MAX_CONTENT",
     "DISCORD_MAX_FILES",
-    "ENV_DISCORD_CONFIG",
-    "ENV_DISCORD_TOKEN",
-    "ENV_T3_TOKEN",
     "DiscordAdapter",
     "DiscordPort",
     "RespondMode",
-    "T3FailureWatcher",
     "cli_entrypoint",
 ]
 
@@ -80,46 +73,9 @@ class DiscordAdapter:
     supports_files = True
     supports_edit_append = True
 
-    def __init__(
-        self,
-        *,
-        token: str,
-        guild_ids: Collection[int],
-        allowed_user_ids: Collection[int] | None = None,
-        respond: RespondMode = "all",
-        project: str = "discord",
-        default_channel_id: int | None = None,
-        send_timeout: float = 30.0,
-        reconcile_status: bool = False,
-        status_delay: float = 30.0,
-        status_unblock_delay: float = 60.0,
-        status_cooldown_window: float = 600.0,
-        status_max_renames: int = 2,
-        title_hold: float = 0.0,
-        data_dir: str | Path | None = None,
-        taskboard: Any = None,
-        client_factory: Callable[[], Any] | None = None,
-        _clock: Callable[[], float] = time.time,
-    ) -> None:
-        s = DiscordSettings.from_kwargs(
-            token=token,
-            guild_ids=guild_ids,
-            allowed_user_ids=allowed_user_ids,
-            respond=respond,
-            project=project,
-            default_channel_id=default_channel_id,
-            send_timeout=send_timeout,
-            reconcile_status=reconcile_status,
-            status_delay=status_delay,
-            status_unblock_delay=status_unblock_delay,
-            status_cooldown_window=status_cooldown_window,
-            status_max_renames=status_max_renames,
-            title_hold=title_hold,
-            data_dir=data_dir,
-            taskboard=taskboard,
-            client_factory=client_factory,
-            clock=_clock,
-        )
+    def __init__(self, **options: Any) -> None:
+        """Take the fields of `DiscordSettings` as keyword arguments."""
+        s = DiscordSettings(**options)
         self._settings = s
         self._codec = DiscordCodec(strip=s.reconcile_status)
         self._index = ThreadIndex(
@@ -276,8 +232,6 @@ class DiscordAdapter:
     def set_busy(self, project: str, key: str, busy: bool) -> None:
         self._index.check_project_guild(project)
         tid = parse_snowflake(key, "thread key")
-        if not isinstance(busy, bool):
-            raise TypeError("busy must be a bool")
         self._typing.set_busy(tid, busy)
 
     def set_status(self, project: str, key: str, status: str | None) -> None:
@@ -369,17 +323,7 @@ class DiscordAdapter:
         if self._settings.client_factory is not None:
             client = self._settings.client_factory()
         else:
-            import discord
-
-            intents = discord.Intents.default()
-            intents.message_content = True
-            client = discord.Client(
-                intents=intents,
-                allowed_mentions=discord.AllowedMentions(
-                    everyone=False, roles=False, users=True
-                ),
-                max_ratelimit_timeout=max(self._settings.send_timeout, 30.0),
-            )
+            client = create_client(self._settings.send_timeout)
         wrap_http_timeout(client, self._settings.send_timeout)
         return client
 
@@ -440,7 +384,6 @@ class DiscordAdapter:
                 try:
                     await self._ingest.aclose(
                         typing=self._typing,
-                        names=self._names,
                         taskboard=taskboard,
                         ready_sync=self._ready,
                     )

@@ -137,16 +137,12 @@ def test_parse_thread_update_event_validates_payload_and_metadata() -> None:
     assert ev2.archived is None
     assert ev2.archive_ts is None
 
-    # Disallowed guild, non-thread type, or bool ID rejected.
+    # Disallowed guild, or non-thread type, rejected.
     bad_guild = SimpleNamespace(
         guild_id=99, parent_id=50, thread_id=300, thread_type=11, data={}
     )
     bad_type = SimpleNamespace(
         guild_id=10, parent_id=50, thread_id=300, thread_type=12, data={}
     )
-    bad_bool = SimpleNamespace(
-        guild_id=10, parent_id=True, thread_id=300, thread_type=11, data={}
-    )
     assert parse_thread_update_event(bad_guild, guilds, 1, 1.0) is None
     assert parse_thread_update_event(bad_type, guilds, 1, 1.0) is None
-    assert parse_thread_update_event(bad_bool, guilds, 1, 1.0) is None

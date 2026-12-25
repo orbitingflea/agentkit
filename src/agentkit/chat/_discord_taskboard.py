@@ -17,22 +17,17 @@ from agentkit._markdown import render
 from agentkit.chat._discord_names import type_value
 from agentkit.chat._discord_wire import is_snowflake
 from agentkit.chat._taskboard import (
-    CUSTOM_ID_MAX_LEN,
     CUSTOM_ID_PREFIX,
     FILTER_CODE,
     FILTERS,
     ICONS,
     MAX_CONTENT_LEN,
-    BoardAction,
-    BoardCounts,
     BoardFilter,
-    BoardPage,
     BoardState,
     CommandTaskProvider,
     TaskboardConfig,
     TaskboardError,
     TaskItem,
-    TaskState,
     clip_text,
     decode_action,
     encode_action,
@@ -40,7 +35,6 @@ from agentkit.chat._taskboard import (
     format_details,
     format_header,
     opt_str,
-    parse_tasks,
     prepare_board,
     safe_title,
 )
@@ -48,53 +42,10 @@ from agentkit.chat._taskboard import (
 if TYPE_CHECKING:
     from agentkit.chat._core import Core
 
-__all__ = [
-    "AUTOCOMPLETE_CACHE_TTL",
-    "AUTOCOMPLETE_TIMEOUT",
-    "CUSTOM_ID_MAX_LEN",
-    "CUSTOM_ID_PREFIX",
-    "BoardAction",
-    "BoardCounts",
-    "BoardFilter",
-    "BoardPage",
-    "BoardState",
-    "CommandTaskProvider",
-    "TaskItem",
-    "TaskState",
-    "TaskboardConfig",
-    "TaskboardController",
-    "TaskboardError",
-    "build_board_view",
-    "clip_text",
-    "decode_action",
-    "encode_action",
-    "filter_projects",
-    "parse_tasks",
-    "prepare_board",
-    "register_taskboard_command",
-]
-
 AUTOCOMPLETE_CACHE_TTL = 15.0
 AUTOCOMPLETE_TIMEOUT = 2.0
 
-_COMPONENTS_V2_ATTRS = (
-    "LayoutView",
-    "Section",
-    "Container",
-    "TextDisplay",
-    "Separator",
-)
-
 logger = logging.getLogger("agentkit.chat.discord")
-
-
-def _require_components_v2() -> None:
-    missing = [name for name in _COMPONENTS_V2_ATTRS if not hasattr(discord.ui, name)]
-    if missing:
-        raise RuntimeError(
-            "discord.py >= 2.6 with Components V2 "
-            f"({', '.join(missing)}) is required for /taskboard"
-        )
 
 
 def build_board_view(
@@ -106,7 +57,6 @@ def build_board_view(
     now: datetime | None = None,
 ) -> Any:
     """Build a stateless Components V2 `LayoutView` for the given tasks and state."""
-    _require_components_v2()
 
     class _BoardView(discord.ui.LayoutView):
         def is_dispatchable(self) -> bool:
@@ -216,7 +166,6 @@ def register_taskboard_command(
     on_autocomplete: Callable[[Any, str], Awaitable[list[str]]],
 ) -> Any:
     """Register `/<command_name>` with state choices and project autocomplete on `tree`."""
-    _require_components_v2()
     guilds = [discord.Object(id=gid) for gid in sorted(guild_ids)]
     choices = [app_commands.Choice(name=lbl, value=k) for k, _, lbl in FILTERS]
 
@@ -252,8 +201,6 @@ class TaskboardController:
         "_ac_cache",
         "_ac_fetch",
         "_allowed_user_ids",
-        "_autocomplete_timeout",
-        "_cache_ttl",
         "_cfg",
         "_get_core",
         "_guild_ids",
@@ -270,8 +217,6 @@ class TaskboardController:
         get_core: Callable[[], Core | None] = lambda: None,
         provider: Any | None = None,
         is_stopping: Callable[[], bool] = lambda: False,
-        cache_ttl: float | None = None,
-        autocomplete_timeout: float | None = None,
     ) -> None:
         self._cfg = cfg
         self._guild_ids = guild_ids
@@ -283,14 +228,8 @@ class TaskboardController:
             else CommandTaskProvider(cfg.command, timeout=cfg.timeout)
         )
         self._is_stopping = is_stopping
-        self._cache_ttl = cache_ttl
-        self._autocomplete_timeout = autocomplete_timeout
         self._ac_cache: tuple[float, tuple[str, ...]] | None = None
         self._ac_fetch: asyncio.Task[tuple[str, ...] | None] | None = None
-
-    @property
-    def config(self) -> TaskboardConfig:
-        return self._cfg
 
     def register(self, tree: Any) -> Any:
         """Register the configured slash command on `tree`."""
@@ -327,14 +266,12 @@ class TaskboardController:
     async def _render_safe(
         self, interaction: Any, state: BoardState, verb: str
     ) -> Any | None:
-        provider = self._provider
         try:
-            tasks = await provider.fetch_tasks()
-            if self._provider is provider:
-                self._ac_cache = (
-                    time.monotonic(),
-                    tuple(sorted({p for t in tasks for p in t.projects if p})),
-                )
+            tasks = await self._provider.fetch_tasks()
+            self._ac_cache = (
+                time.monotonic(),
+                tuple(sorted({p for t in tasks for p in t.projects if p})),
+            )
             page = prepare_board(tasks, state, page_size=self._cfg.page_size)
             exp_key, mention = None, None
             core = self._get_core()
@@ -355,15 +292,13 @@ class TaskboardController:
                 ),
             )
         except TaskboardError as exc:
-            if self._provider is provider:
-                self._ac_cache = None
+            self._ac_cache = None
             await interaction.followup.send(
                 f"任务看板{verb}失败：{clip_text(str(exc), 200)}", ephemeral=True
             )
             return None
         except Exception:
-            if self._provider is provider:
-                self._ac_cache = None
+            self._ac_cache = None
             logger.exception("Failed to render Discord taskboard")
             await interaction.followup.send(
                 f"任务看板{verb}失败，请稍后重试。", ephemeral=True
@@ -384,20 +319,16 @@ class TaskboardController:
         if view is not None:
             await interaction.followup.send(view=view, ephemeral=True)
 
-    async def _fetch_projects(self, provider: Any) -> tuple[str, ...] | None:
+    async def _fetch_projects(self) -> tuple[str, ...] | None:
         try:
             try:
-                tasks = await provider.fetch_tasks()
-            except asyncio.CancelledError:
-                raise
+                tasks = await self._provider.fetch_tasks()
             except Exception:
                 logger.warning("Taskboard autocomplete failed", exc_info=True)
-                if self._provider is provider:
-                    self._ac_cache = None
+                self._ac_cache = None
                 return None
             projects = tuple(sorted({p for t in tasks for p in t.projects if p}))
-            if self._provider is provider:
-                self._ac_cache = (time.monotonic(), projects)
+            self._ac_cache = (time.monotonic(), projects)
             return projects
         finally:
             if self._ac_fetch is asyncio.current_task():
@@ -407,24 +338,20 @@ class TaskboardController:
         """Handle project-name autocomplete with bounded wait and coalesced fetches."""
         if self._is_stopping() or not self.is_authorized(interaction):
             return []
-        provider = self._provider
-        ttl = AUTOCOMPLETE_CACHE_TTL if self._cache_ttl is None else self._cache_ttl
         cached = self._ac_cache
-        if cached is not None and (time.monotonic() - cached[0]) < ttl:
+        if (
+            cached is not None
+            and (time.monotonic() - cached[0]) < AUTOCOMPLETE_CACHE_TTL
+        ):
             return filter_projects(cached[1], current)
 
         loop = asyncio.get_running_loop()
         task = self._ac_fetch
         if task is None or task.done() or task.get_loop() is not loop:
-            task = loop.create_task(self._fetch_projects(provider))
+            task = loop.create_task(self._fetch_projects())
             self._ac_fetch = task
 
-        ac_timeout = (
-            AUTOCOMPLETE_TIMEOUT
-            if self._autocomplete_timeout is None
-            else self._autocomplete_timeout
-        )
-        deadline = min(float(self._cfg.timeout), ac_timeout)
+        deadline = min(self._cfg.timeout, AUTOCOMPLETE_TIMEOUT)
         try:
             projects = await asyncio.wait_for(asyncio.shield(task), timeout=deadline)
         except TimeoutError:

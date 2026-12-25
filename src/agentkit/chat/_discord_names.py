@@ -43,10 +43,6 @@ def has_status_prefix(name: str) -> bool:
     return strip_status_prefix(name) != name
 
 
-def format_status_title(name: str, prefix: str) -> str:
-    return f"{prefix}{strip_status_prefix(name)}"[:DISCORD_MAX_THREAD_NAME].rstrip()
-
-
 def is_thread_in(channel: Any, place: Place) -> bool:
     ok_t = type_value(getattr(channel, "type", None)) in THREAD_CHANNEL_TYPES
     gid = getattr(getattr(channel, "guild", None), "id", None)

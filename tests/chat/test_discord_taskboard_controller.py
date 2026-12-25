@@ -284,7 +284,10 @@ def test_controller_command_button_autocomplete_auth_and_thread_links(
         asyncio.run(scenario())
 
 
-def test_autocomplete_caches_and_coalesces_concurrent_keystrokes() -> None:
+def test_autocomplete_caches_and_coalesces_concurrent_keystrokes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tb_mod, "AUTOCOMPLETE_CACHE_TTL", 0.08)
     assert AUTOCOMPLETE_CACHE_TTL > 0
     calls = 0
     batches = [
@@ -316,7 +319,6 @@ def test_autocomplete_caches_and_coalesces_concurrent_keystrokes() -> None:
         guild_ids=frozenset({1}),
         allowed_user_ids=frozenset({7}),
         provider=provider,
-        cache_ttl=0.08,
     )
     ix = _FakeInteraction(guild_id=1, user_id=7)
 
@@ -353,8 +355,12 @@ def test_autocomplete_caches_and_coalesces_concurrent_keystrokes() -> None:
     asyncio.run(scenario())
 
 
-def test_autocomplete_bounds_slow_provider_and_serves_stale_on_timeout() -> None:
+def test_autocomplete_bounds_slow_provider_and_serves_stale_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assert 0 < AUTOCOMPLETE_TIMEOUT < 3.0
+    monkeypatch.setattr(tb_mod, "AUTOCOMPLETE_CACHE_TTL", 0.08)
+    monkeypatch.setattr(tb_mod, "AUTOCOMPLETE_TIMEOUT", 0.05)
     calls = 0
     batches = [
         [make_task("t-1", projects=("agentkit-chat", "ops"))],
@@ -383,8 +389,6 @@ def test_autocomplete_bounds_slow_provider_and_serves_stale_on_timeout() -> None
         guild_ids=frozenset({1}),
         allowed_user_ids=frozenset({7}),
         provider=provider,
-        cache_ttl=0.08,
-        autocomplete_timeout=0.05,
     )
     ix = _FakeInteraction(guild_id=1, user_id=7)
 

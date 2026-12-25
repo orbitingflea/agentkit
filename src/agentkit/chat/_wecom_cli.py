@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import importlib.util
-import logging
 import os
-import signal
-import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import FrameType
 from typing import Any
 
-from agentkit.chat._app import open_t3_stack, start_autotitle
+from agentkit.chat._app import (
+    ENV_T3_TOKEN,
+    CliError,
+    chat_command,
+    cli_errors,
+    open_runtime,
+    run_bridge,
+    start_autotitle,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
@@ -23,14 +25,14 @@ from agentkit.chat._app_config import (
     reject_unknown_keys,
     require_path,
 )
-from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
+from agentkit.chat._core import Core
+from agentkit.chat._prompts import wecom_system_prompt
 from agentkit.chat._validate import check_seconds, segment
 from agentkit.chat._wecom_wire import (
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_HISTORY_LOOKBACK_DAYS,
     DEFAULT_SEND_TIMEOUT,
     DEFAULT_WS_URL,
-    ENV_T3_TOKEN,
     ENV_WECOM_BOT_ID,
     ENV_WECOM_CONFIG,
     ENV_WECOM_MSG_MCP_URL,
@@ -45,7 +47,6 @@ _SECRET_HINT = (
     f"put credentials in {ENV_WECOM_BOT_ID}, {ENV_WECOM_SECRET}, "
     f"{ENV_WECOM_MSG_MCP_URL}, or {ENV_T3_TOKEN}"
 )
-_SECRET_KEY_PARTS = ("token", "key", "secret", "password", "bot_id", "mcp_url")
 _CONFIG_KEYS = frozenset(
     {
         "data_dir",
@@ -88,13 +89,6 @@ class WeComConfig:
     history_poll: WeComHistoryPollConfig = field(default_factory=WeComHistoryPollConfig)
 
 
-def _check_keys(data: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
-    unknown = sorted(set(data) - allowed)
-    if any(any(part in key.lower() for part in _SECRET_KEY_PARTS) for key in unknown):
-        raise ValueError(f"{where} must not hold secrets; {_SECRET_HINT}")
-    reject_unknown_keys(data, allowed, where, secret_hint=_SECRET_HINT)
-
-
 def _parse_user_ids(value: object) -> frozenset[str] | None:
     if value is None:
         return None
@@ -110,7 +104,9 @@ def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
         return WeComHistoryPollConfig()
     if not isinstance(value, Mapping):
         raise TypeError("config.history_poll must be a JSON object")
-    _check_keys(value, _HISTORY_POLL_KEYS, "config.history_poll")
+    reject_unknown_keys(
+        value, _HISTORY_POLL_KEYS, "config.history_poll", secret_hint=_SECRET_HINT
+    )
     days = value.get("lookback_days", DEFAULT_HISTORY_LOOKBACK_DAYS)
     if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 7):
         raise ValueError("config.history_poll.lookback_days must be an integer 1..7")
@@ -129,7 +125,7 @@ def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
 def load_config(path: str | Path) -> WeComConfig:
     """Load and validate an `agentkit chat wecom` JSON config file."""
     data = load_object(path)
-    _check_keys(data, _CONFIG_KEYS, "config")
+    reject_unknown_keys(data, _CONFIG_KEYS, "config", secret_hint=_SECRET_HINT)
     t3code = parse_t3code(
         data.get("t3code"), attach_only=False, secret_hint=_SECRET_HINT
     )
@@ -168,62 +164,21 @@ def load_config(path: str | Path) -> WeComConfig:
     )
 
 
-def _install_stop_signals(stack: contextlib.ExitStack, stop_fn: Any) -> None:
-    def handle(_signum: int, _frame: FrameType | None) -> None:
-        stop_fn()
-
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        previous = signal.signal(signum, handle)
-        stack.callback(signal.signal, signum, previous)
-
-
-def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
+@chat_command(
+    "agentkit chat wecom",
+    "Run the agentkit chat WeCom AI Bot bridge for T3 Code.",
+    ENV_WECOM_CONFIG,
+)
+def cli_entrypoint(config_path: str) -> None:
     """Run the `agentkit chat wecom` bridge connecting WeCom chats to T3 Code."""
-    parser = argparse.ArgumentParser(
-        prog="agentkit chat wecom",
-        description="Run the agentkit chat WeCom AI Bot bridge for T3 Code.",
-    )
-    parser.add_argument(
-        "--config",
-        help=f"Path to the JSON config file (defaults to {ENV_WECOM_CONFIG}).",
-    )
-    args = parser.parse_args(argv)
-    config_path = args.config or os.environ.get(ENV_WECOM_CONFIG, "")
     bot_id = os.environ.get(ENV_WECOM_BOT_ID, "").strip()
     secret = os.environ.get(ENV_WECOM_SECRET, "").strip()
-    if not config_path:
-        print(
-            f"agentkit chat wecom: pass --config or set {ENV_WECOM_CONFIG}",
-            file=sys.stderr,
-        )
-        return 2
     if not bot_id or not secret:
-        print(
-            f"agentkit chat wecom: {ENV_WECOM_BOT_ID} and {ENV_WECOM_SECRET} must be set",
-            file=sys.stderr,
-        )
-        return 2
-    if importlib.util.find_spec("websockets") is None:
-        print(
-            "agentkit chat wecom requires agentkit[t3code] (websockets>=15)",
-            file=sys.stderr,
-        )
-        return 2
-    try:
+        raise CliError(f"{ENV_WECOM_BOT_ID} and {ENV_WECOM_SECRET} must be set")
+    with cli_errors():
         config = load_config(config_path)
-        from agentkit.chat.t3code import T3Runtime
-
         prompt = wecom_system_prompt(config.socket_path)
-        t3_kwargs: dict[str, Any] = {
-            "runtime_mode": "approval-required",
-            **config.t3code,
-        }
-        runtime = T3Runtime(
-            **t3_kwargs,
-            token=os.environ.get(ENV_T3_TOKEN, ""),
-            system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path, supports_edit=False),
-        )
+        runtime = open_runtime(config, prompt, supports_edit=False)
         adapter = WeComAdapter(
             bot_id=bot_id,
             secret=secret,
@@ -236,32 +191,9 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             msg_mcp_url=os.environ.get(ENV_WECOM_MSG_MCP_URL, "").strip(),
             history_poll=config.history_poll,
         )
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit chat wecom: {exc}", file=sys.stderr)
-        return 2
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    with contextlib.ExitStack() as stack:
-        _install_stop_signals(stack, adapter.stop)
-        t3 = stack.enter_context(
-            open_t3_stack(
-                data_dir=config.data_dir,
-                adapter=adapter,
-                runtime=runtime,
-                socket_path=config.socket_path,
-                system_prompt=prompt,
-                validate_bind_session=runtime.validate_session,
-            )
-        )
+    def start(stack: contextlib.ExitStack, core: Core) -> None:
         if config.autotitle is not None:
-            start_autotitle(stack, t3.core, config.autotitle)
-        adapter.bind(t3.router)
-        try:
-            adapter.run()
-        except RuntimeError as exc:
-            print(f"agentkit chat wecom: {exc}", file=sys.stderr)
-            return 2
-    return 0
+            start_autotitle(stack, core, config.autotitle)
+
+    run_bridge(config, adapter, runtime, prompt, start=start, handle_signals=True)
