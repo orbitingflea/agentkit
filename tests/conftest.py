@@ -21,3 +21,9 @@ def _isolate_default_t3_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
         return orig(base_dir)
 
     monkeypatch.setattr(_view, "t3_server_dir", _isolated)
+
+
+@pytest.fixture(autouse=True)
+def _clear_runner_binaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    for runner in ("CLAUDE", "CODEX", "AGY"):
+        monkeypatch.delenv(f"AGENTKIT_{runner}_BIN", raising=False)

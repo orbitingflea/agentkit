@@ -179,7 +179,8 @@ def resolve_binary(
         found = (
             str(binary_path.expanduser())
             if binary_path is not None
-            else shutil.which(runner, path=path)
+            else os.environ.get(f"AGENTKIT_{runner.upper()}_BIN")
+            or shutil.which(runner, path=path)
         )
     except RuntimeError as exc:
         raise ConfigError(str(exc)) from exc
