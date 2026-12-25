@@ -244,23 +244,20 @@ class _StateWriteVisitor(ast.NodeVisitor):
         elif name in _RAW_WRITE_CALLS and _expr_references_state(
             node, self._current_state_vars()
         ):
-            is_read_open = (
-                name == "open"
-                and (
-                    len(node.args) < 2
-                    or (
-                        isinstance(node.args[1], ast.Constant)
-                        and isinstance(node.args[1].value, str)
-                        and "r" in node.args[1].value
-                        and "+" not in node.args[1].value
-                    )
-                )
-                and not any(
-                    kw.arg == "mode"
-                    and isinstance(kw.value, ast.Constant)
-                    and isinstance(kw.value.value, str)
-                    and any(ch in kw.value.value for ch in ("w", "a", "x", "+"))
-                    for kw in node.keywords
+            mode_arg = (
+                node.args[0]
+                if isinstance(node.func, ast.Attribute) and node.args
+                else (node.args[1] if len(node.args) >= 2 else None)
+            )
+            kw_mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), None)
+            mode_val = kw_mode if kw_mode is not None else mode_arg
+            is_read_open = name == "open" and (
+                mode_val is None
+                or (
+                    isinstance(mode_val, ast.Constant)
+                    and isinstance(mode_val.value, str)
+                    and "r" in mode_val.value
+                    and not any(ch in mode_val.value for ch in ("w", "a", "x", "+"))
                 )
             )
             if not is_read_open:
@@ -303,9 +300,15 @@ def test_s2_single_state_writer_guard(tmp_path: Path) -> None:
         "    atomic_write_json(root.state_path, state)\n"
         "def aliased(root):\n"
         "    p = root.state_path\n"
-        "    p.write_text('{}')\n",
+        "    p.write_text('{}')\n"
+        "def opened(root):\n"
+        "    root.state_path.open('w')\n",
         encoding="utf-8",
     )
     found = find_s2_violations(tmp_path)
-    assert len(found) == 2
-    assert any("bad" in v for v in found) and any("aliased" in v for v in found)
+    assert len(found) == 3
+    assert (
+        any("bad" in v for v in found)
+        and any("aliased" in v for v in found)
+        and any("opened" in v for v in found)
+    )

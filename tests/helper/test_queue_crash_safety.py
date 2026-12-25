@@ -255,10 +255,10 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
     assert kills >= 6, f"expected at least 6 kill points, got {kills}"
 
 
-def test_a2_concurrent_50_hooks_and_thread_collision_safety(
+def test_a2_concurrent_50_hooks_never_drop_or_collide(
     tree: Any, clock: Any, spawner: Any
 ) -> None:
-    """50 concurrent hook processes + concurrent in-process threads never drop or collide."""
+    """50 concurrent hook processes never drop or collide."""
     pkg_dir = tree.tmp / "pkgs"
     pkg_dir.mkdir()
     _write_fake_agentkit(pkg_dir)

@@ -305,7 +305,14 @@ class Root:
             except FileNotFoundError:
                 return
             except OSError as exc:
-                logger.warning("dead-letter %s failed (%s): %s", path, reason, exc)
+                logger.warning(
+                    "dead-letter %s rename failed (%s): %s; unlinking",
+                    path,
+                    reason,
+                    exc,
+                )
+                path.unlink(missing_ok=True)
+                quarantined = True
                 return
             logger.warning("dead-letter %s: reason=%s", path, reason)
             quarantined = True

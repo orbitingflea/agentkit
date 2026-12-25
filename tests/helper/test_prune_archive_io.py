@@ -170,7 +170,7 @@ def test_prune_aborts_cleanly_on_enotempty_race_and_sweep_skips_archive_and_slot
     assert (slots_sub / "queue" / "1.json").is_file()
 
 
-def test_lock_post_flock_inode_verification_and_enqueue_enoent_retry(
+def test_lock_post_flock_inode_verification(
     tree: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tree.state_root / "sess_ino" / "light"
