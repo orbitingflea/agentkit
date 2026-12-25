@@ -299,6 +299,12 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     dest_chain = _init_bare(tmp_path / "dest_chain" / ".git")
     assert copy_history(discover_repo(leaf), head_sha, dest_chain) is True
 
+    stale_tmp = base_repo.path / ".git" / "objects" / "pack" / "tmp_pack_leftover"
+    stale_tmp.write_bytes(b"junk")
+    dest_garbage = _init_bare(tmp_path / "dest_garbage" / ".git")
+    assert copy_history(discover_repo(leaf), head_sha, dest_garbage) is True
+    stale_tmp.unlink()
+
     cyc_a = _init_bare(tmp_path / "cyc_a.git")
     cyc_b = _init_bare(tmp_path / "cyc_b.git")
     (cyc_a / "objects" / "info" / "alternates").write_text(
@@ -453,3 +459,29 @@ def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
         if "pack-objects" in c
     ]
     assert len(mixed_pack_calls) == 1 and "--incremental" in mixed_pack_calls[0]
+
+
+def test_copy_history_copies_non_pack_prefix_packs_such_as_loose_packs(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    git_repo.commit("c1", files={"a.txt": "one\n"})
+    git_repo.git("repack", "-adq")
+    pack_dir = git_repo.path / ".git" / "objects" / "pack"
+    first_packs = set(pack_dir.glob("pack-*.pack"))
+    sha2 = git_repo.commit("c2", files={"b.txt": "two\n"})
+    git_repo.git("repack", "-dq")
+
+    new_packs = [p for p in pack_dir.glob("pack-*.pack") if p not in first_packs]
+    assert len(new_packs) == 1
+    second = new_packs[0]
+    stem = second.stem.removeprefix("pack-")
+    for suf in (".pack", ".idx", ".rev"):
+        src = second.with_suffix(suf)
+        if src.exists():
+            src.rename(src.with_name(f"loose-{stem}{suf}"))
+
+    dest = _init_bare(tmp_path / "dest_loose_pack" / ".git")
+    copy_history(discover_repo(git_repo.path), sha2, dest)
+    run_git(dest, "fsck", "--full", "--strict")
+    assert run_git(dest, "cat-file", "-t", sha2).stdout.strip() == b"commit"
+    assert run_git(dest, "cat-file", "-p", f"{sha2}:b.txt").stdout == b"two\n"

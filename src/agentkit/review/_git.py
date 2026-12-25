@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -59,18 +60,6 @@ _SAFE_CONFIG: tuple[str, ...] = tuple(
     )
     for arg in ("-c", kv)
 )
-_MAX_ALTERNATE_DEPTH = 5
-_C_UNQUOTE_ESCAPES: dict[int, int] = {
-    ord("a"): 0x07,
-    ord("b"): 0x08,
-    ord("f"): 0x0C,
-    ord("n"): 0x0A,
-    ord("r"): 0x0D,
-    ord("t"): 0x09,
-    ord("v"): 0x0B,
-    ord("\\"): ord("\\"),
-    ord('"'): ord('"'),
-}
 COMMIT_HEX = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _REPO_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -339,87 +328,44 @@ def discover_repo(path: Path) -> RepoInfo:
     )
 
 
-def _unquote_c_path(raw: bytes) -> bytes | None:
-    if len(raw) < 2 or raw[0] != ord('"') or raw[-1] != ord('"'):
+def _object_dirs(repo: RepoInfo) -> list[Path] | None:
+    root = Path(os.path.realpath(repo.common_dir / "objects"))
+    if not root.is_dir():
         return None
-    out = bytearray()
-    i = 1
-    end = len(raw) - 1
-    while i < end:
-        byte = raw[i]
-        if byte != ord("\\"):
-            if byte == ord('"'):
-                return None
-            out.append(byte)
-            i += 1
-            continue
-        i += 1
-        if i >= end:
-            return None
-        esc = raw[i]
-        if esc in _C_UNQUOTE_ESCAPES:
-            out.append(_C_UNQUOTE_ESCAPES[esc])
-            i += 1
-        elif ord("0") <= esc <= ord("7") and i + 2 < end:
-            oct_digits = raw[i : i + 3]
-            if not all(ord("0") <= d <= ord("7") for d in oct_digits):
-                return None
-            val = int(oct_digits, 8)
-            if val > 255:
-                return None
-            out.append(val)
-            i += 3
-        else:
-            return None
-    return bytes(out)
-
-
-def _object_dirs(common_dir: Path) -> list[Path] | None:
-    root = Path(os.path.realpath(common_dir / "objects"))
-    try:
-        root_st = root.stat()
-    except OSError:
+    if not (root / "info" / "alternates").is_file():
+        return [root]
+    proc = run_git(
+        repo.git_dir,
+        "-c",
+        "core.quotePath=false",
+        "count-objects",
+        "-v",
+        check=False,
+    )
+    if proc.returncode != 0 or any(
+        line.startswith((b"error:", b"fatal:")) for line in proc.stderr.splitlines()
+    ):
         return None
-    if not os.path.isdir(root):
-        return None
-    seen: set[tuple[int, int]] = {(root_st.st_dev, root_st.st_ino)}
     dirs: list[Path] = [root]
-    queue: list[tuple[Path, int]] = [(root, 0)]
-    while queue:
-        obj_dir, depth = queue.pop(0)
-        alt_file = obj_dir / "info" / "alternates"
-        if not alt_file.is_file():
+    seen: set[Path] = {root}
+    for line in proc.stdout.decode("utf-8", "surrogateescape").splitlines():
+        if not line.startswith("alternate: "):
             continue
-        try:
-            raw_lines = alt_file.read_bytes().splitlines()
-        except OSError:
-            return None
-        for raw in raw_lines:
-            if not raw or raw.startswith(b"#"):
-                continue
-            if depth > _MAX_ALTERNATE_DEPTH:
-                return None
-            if raw.startswith(b'"'):
-                unquoted = _unquote_c_path(raw)
-                if unquoted is None:
-                    return None
-                entry = Path(os.fsdecode(unquoted))
-            else:
-                entry = Path(os.fsdecode(raw))
-            if not entry.is_absolute():
-                entry = obj_dir / entry
-            resolved = Path(os.path.realpath(entry))
+        raw = line.removeprefix("alternate: ")
+        if raw.startswith('"'):
             try:
-                st = resolved.stat()
-            except OSError:
+                parsed = json.loads(raw)
+            except ValueError:
                 return None
-            if not os.path.isdir(resolved):
+            if not isinstance(parsed, str):
                 return None
-            key = (st.st_dev, st.st_ino)
-            if key not in seen:
-                seen.add(key)
-                dirs.append(resolved)
-                queue.append((resolved, depth + 1))
+            raw = parsed
+        alt = Path(os.path.realpath(raw))
+        if not alt.is_dir():
+            return None
+        if alt not in seen:
+            seen.add(alt)
+            dirs.append(alt)
     return dirs
 
 
@@ -427,8 +373,8 @@ def _own_packs(pack_dir: Path) -> list[Path]:
     if not pack_dir.is_dir():
         return []
     by_stem: dict[str, list[Path]] = {}
-    for p in sorted(pack_dir.glob("pack-*")):
-        if p.suffix in (".pack", ".idx", ".rev"):
+    for p in sorted(pack_dir.iterdir()):
+        if p.suffix in (".pack", ".idx", ".rev") and p.is_file():
             by_stem.setdefault(p.stem, []).append(p)
     packs: list[Path] = []
     for group in by_stem.values():
@@ -504,7 +450,7 @@ def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
     dst_packs.mkdir(parents=True, exist_ok=True)
     reflink_used = False
     packs_copied = False
-    obj_dirs = _object_dirs(repo.common_dir)
+    obj_dirs = _object_dirs(repo)
     if obj_dirs is not None:
         snapshots = [(d / "pack", _own_packs(d / "pack")) for d in obj_dirs]
         seen_names: set[str] = set()
@@ -528,7 +474,7 @@ def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
                 except InputError:
                     copied_ok = False
                 else:
-                    copied_ok = _object_dirs(repo.common_dir) == obj_dirs and all(
+                    copied_ok = _object_dirs(repo) == obj_dirs and all(
                         _own_packs(pack_dir) == dir_packs
                         for pack_dir, dir_packs in snapshots
                     )
