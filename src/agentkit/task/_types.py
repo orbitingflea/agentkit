@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -176,6 +176,8 @@ def validate_optional_inline(value: str | None, field: str) -> str | None:
 def validate_projects(projects: Sequence[str] | None) -> tuple[str, ...]:
     if projects is None:
         return ()
+    if isinstance(projects, (str, bytes, bytearray, memoryview, Mapping)):
+        raise ValidationError("projects must be a sequence of strings")
     result: list[str] = []
     seen: set[str] = set()
     for raw in projects:

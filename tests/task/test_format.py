@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from agentkit.task import ValidationError
@@ -280,6 +282,19 @@ def test_rejects_trailing_bare_cr_on_eof_closing_delimiter() -> None:
     )
     with pytest.raises(ValidationError, match="bare carriage return"):
         parse_task(raw, expected_id="t-1")
+
+
+@pytest.mark.parametrize("bad_projects", ["alpha", b"alpha", {"alpha": 1}])
+def test_rejects_string_or_mapping_projects(bad_projects: Any) -> None:
+    with pytest.raises(ValidationError, match="sequence of strings"):
+        make_task(
+            task_id="t-1",
+            title="ok",
+            state="todo",
+            projects=bad_projects,
+            created_at="2026-11-28T22:00:00Z",
+            updated_at="2026-11-28T22:00:00Z",
+        )
 
 
 def test_overview_written_after_title_and_round_trips() -> None:
