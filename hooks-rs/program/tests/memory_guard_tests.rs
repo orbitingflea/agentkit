@@ -356,19 +356,18 @@ fn pretool_write_guard_covers_each_way_to_change_a_pool() {
     assert!(shell(&items, "echo hi > new.md".into()));
     assert!(shell(&items, "rm s-03k9ma10001.md".into()));
     assert!(shell(&other, format!("sed -i 's/a/b/' \"{item}\"")));
-    assert!(shell(
-        &other,
-        format!("cd {} && rm -f *.md", items.display())
-    ));
     assert!(!shell(&other, "echo hi > new.md".into()));
     assert!(shell(&other, format!("sed -i '/a|b/d' {item}")));
     assert!(!shell(&items, format!("cat {item}")));
     assert!(!shell(&other, format!("grep '/>' {item}")));
     assert!(!shell(&other, format!("ls # don't\nrm x # keep {item}")));
     assert!(!shell(&other, format!("cp {item} \"$DEST\"")));
-    for leave in ["cd - && ls", "cd \"$REPO\" && ls", "cd $REPO && ls", "cd"] {
-        let command = format!("cd {}; {leave}; rm x", items.display());
-        assert!(!shell(&other, command));
+    for cmd in [
+        format!("(\n cd {}\n ls\n)\nrm x", items.display()),
+        format!("cd {} && cp a.md /tmp/a-$(date +%F).md", items.display()),
+        format!("cat <<'EOF' > {}/o\n  EOF\nrm {item}\nEOF", other.display()),
+    ] {
+        assert!(!shell(&other, cmd));
     }
     assert!(!shell(&items, "sed -i s/a/b/ /etc/x".into()));
     assert!(!shell(&other, format!(r#"echo "say \"hi; rm {item}\"""#)));

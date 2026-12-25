@@ -67,7 +67,7 @@ fn plain_commands(text: &str) -> String {
     let mut heredoc_end: Option<&str> = None;
     for line in text.lines() {
         if let Some(end) = heredoc_end {
-            heredoc_end = (line.trim() != end).then_some(end);
+            heredoc_end = (line.trim_start_matches('\t') != end).then_some(end);
             continue;
         }
         heredoc_end = line
@@ -112,7 +112,6 @@ fn is_protected_shell_write(text: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
         .fold(plain_commands(text), |text, (from, to)| {
             text.replace(from, to)
         });
-    let mut cwd = cwd.to_path_buf();
     plain.split(['\n', ';', '|', '&']).any(|command| {
         let mut redirects = command.split('>');
         let words = redirects.next().and_then(|part| part.split('<').next());
@@ -126,16 +125,9 @@ fn is_protected_shell_write(text: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
             "rm" | "mv" | "tee" | "rmdir" | "unlink" | "shred" => changed.extend(args),
             "cp" | "ln" | "install" | "touch" | "mkdir" | "truncate" => changed.extend(args.last()),
             "sed" | "perl" if command.contains(" -i") => changed.extend(args.last()),
-            "cd" => {
-                let folder = args.first().filter(|folder| !folder.starts_with('$'));
-                let folder = folder.and_then(|folder| expanduser(folder));
-                cwd = cwd.join(folder.unwrap_or_else(|| "/".into()));
-            }
             _ => {}
         }
-        changed
-            .iter()
-            .any(|path| names_protected(path, &cwd, roots))
+        changed.iter().any(|path| names_protected(path, cwd, roots))
     })
 }
 

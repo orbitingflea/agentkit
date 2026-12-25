@@ -53,7 +53,7 @@ agentkit has two kinds of protection. Both can refuse an action, but they promis
 
 ## Examples of mistake guards
 
-- **Memory write guard.** It blocks a shell command such as `rm`, `sed -i` or `>` when a path inside the memory pool stands in it, also after a plain `cd` in the same command. It does not parse the shell: a path in a variable, or a write behind `sudo` or inside a script, goes through.[^memory-guard]
+- **Memory write guard.** It blocks a shell command such as `rm`, `sed -i` or `>` when a path inside the memory pool stands in it. It does not parse the shell: a path in a variable, or a write behind `sudo` or inside a script, goes through.[^memory-guard]
 - **Chat text check.** It refuses an outgoing message that looks like a dump of environment variables or contains a known token format.[^leak-guard]
 - **Secret masking.** It replaces the literal secret and its JSON-escaped form in outputs and logs. Any other encoding of the secret stays readable.[^scrub]
 - **Push privacy check.** It runs only when the agent starts the `git` wrapper,[^git-wrapper] and it decides from the address of the remote whether to check the push.[^push-args]
