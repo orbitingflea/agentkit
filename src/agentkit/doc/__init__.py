@@ -1,5 +1,6 @@
 """Manage standalone OKF v0.2 documentation repositories."""
 
+from agentkit.doc._check import CheckIssue, RepoCheckResult, check_page, check_repo
 from agentkit.doc._config import (
     ENV_CONFIG,
     ENV_STATE_DIR,
@@ -17,6 +18,7 @@ from agentkit.doc._git import (
     RepoStatus,
     discover_folders,
     inspect_repo_status,
+    list_markdown_files,
     select_oldest_unvisited,
 )
 from agentkit.doc._state import (
@@ -32,19 +34,24 @@ from agentkit.doc._state import (
 __all__ = [
     "ENV_CONFIG",
     "ENV_STATE_DIR",
+    "CheckIssue",
     "CommitSummary",
     "ConfigError",
     "DocConfig",
     "DocError",
     "DocState",
     "PatrolConfig",
+    "RepoCheckResult",
     "RepoConfig",
     "RepoState",
     "RepoStatus",
+    "check_page",
+    "check_repo",
     "default_config_path",
     "default_state_dir",
     "discover_folders",
     "inspect_repo_status",
+    "list_markdown_files",
     "load_config",
     "load_state",
     "normalize_folder",

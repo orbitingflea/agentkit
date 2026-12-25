@@ -110,22 +110,29 @@ def resolve_commit(repo_path: Path, ref: str) -> str:
     return proc.stdout.strip()
 
 
-def discover_folders(repo_path: Path) -> tuple[str, ...]:
-    """Return sorted relative folder names containing non-ignored Markdown files."""
+def list_markdown_files(repo_path: Path) -> tuple[str, ...]:
+    """Return sorted relative paths of existing, non-ignored, non-hidden Markdown files."""
     root = repo_path.resolve()
     proc = _run_git(
         root,
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"],
     )
-    folders: set[str] = set()
+    paths: set[str] = set()
     for rel in proc.stdout.split("\0"):
         if not rel:
             continue
         parts = PurePosixPath(rel).parts
         if any(part.startswith(".") for part in parts):
             continue
-        if not (root / rel).is_file():
-            continue
+        if (root / rel).is_file():
+            paths.add(rel)
+    return tuple(sorted(paths))
+
+
+def discover_folders(repo_path: Path) -> tuple[str, ...]:
+    """Return sorted relative folder names containing non-ignored Markdown files."""
+    folders: set[str] = set()
+    for rel in list_markdown_files(repo_path):
         parent = PurePosixPath(rel).parent.as_posix()
         folders.add("." if parent in ("", ".") else parent)
     return tuple(sorted(folders))
