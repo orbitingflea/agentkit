@@ -13,7 +13,10 @@ from agentkit.review import ConfigError, GitTarget, PathTarget, privacy_check
 from agentkit.review._config import load_host_config
 from agentkit.review._gitleaks import scan_gitleaks
 from agentkit.review._workflow.privacy import _policy_for_slug
-from agentkit.review._workflow.privacy_regex import workspace_texts
+from agentkit.review._workflow.privacy_regex import (
+    extract_added_diff,
+    workspace_texts,
+)
 from agentkit.review._workspace import freeze_workspace
 
 STUB = """\
@@ -127,13 +130,12 @@ def test_patch_files_are_scanned_by_changed_file_inside_the_scan_folder(
     payload.mkdir()
     outside = tmp_path / "outside"
     names = ("go.sum", "../../../../outside", str(outside), "x" * 300)
-    (payload / "diff.patch").write_text(
-        "".join(
-            f"diff --git a/{n} b/{n}\n+++ b/{n}\n@@ -0,0 +1 @@\n+added {i}\n"
-            for i, n in enumerate(names)
-        ),
-        encoding="utf-8",
+    raw_patch = "".join(
+        f"diff --git a/{n} b/{n}\nnew file mode 100644\n--- /dev/null\n+++ b/{n}\n"
+        f"@@ -0,0 +1 @@\n+added {i}\n"
+        for i, n in enumerate(names)
     )
+    (payload / "diff.patch").write_text(extract_added_diff(raw_patch), encoding="utf-8")
     with freeze_workspace(PathTarget(payload), staging_dir=tmp_path / "stage") as ws:
         texts = workspace_texts(ws, whole_patches=False)
     assert [(t.path, t.text) for t in texts if t.scope == "file"] == [

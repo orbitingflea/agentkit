@@ -172,7 +172,7 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
             cur_file_hdr = [line]
             file_emitted = False
         elif line.startswith("+++ "):
-            cur_file_hdr.append(line)
+            (out if file_emitted else cur_file_hdr).append(line)
             cur_path = line[4:].rstrip("\t").strip('"').removeprefix("b/")
         elif (parsed_hunk := _parse_hunk_header(line)) is not None:
             _flush_hunk()
