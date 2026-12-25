@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
@@ -11,8 +12,9 @@ from typing import Any, NamedTuple
 from agentkit.memory import AgentKitMemoryError, ConfigError, HostPaths, ValidationError
 from agentkit.memory._config import load_host_paths
 from agentkit.memory._delivery_state import (
-    commit_delivery,
-    reconcile_delivered_receipts,
+    confirm_posts,
+    load_delivery,
+    open_delivery,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
 from agentkit.memory._selector_format import format_turn_context
@@ -25,12 +27,11 @@ from agentkit.memory._selector_runtime import (
     cache_get,
     cache_pop,
     cache_put,
-    chunk_tokens,
     extract_turn_text,
-    finalize_delivery,
     is_int,
     make_common_log,
     parse_wave_batch,
+    plan_batch,
     resolve_repo_name,
     safe_log_selector,
     target_from_ctx,
@@ -39,6 +40,7 @@ from agentkit.memory._selector_snapshot import (
     extend_selector_snapshot,
     load_selector_snapshot,
 )
+from agentkit.memory._session_state import SessionDelivery
 
 __all__ = ["PLUGIN", "handle", "requests"]
 
@@ -97,18 +99,25 @@ def _max_input_tokens_from_ctx(ctx: Any) -> int | None:
     return val if is_int(val) and val > 0 else None
 
 
-def _reconcile_ctx_receipts(
-    ctx: Any, state_dir: Path, session_id: str, batch_token: str
-) -> bool:
+def _confirm_ctx_receipts(ctx: Any, state_dir: Path, session_id: str) -> None:
     raw = getattr(ctx, "delivered_receipts", ()) or ()
-    receipts = tuple(r for r in raw if isinstance(r, str) and r)
-    if not receipts:
-        return False
-    try:
-        reconcile_delivered_receipts(state_dir, session_id, receipts)
-    except (AgentKitMemoryError, OSError):
-        pass
-    return batch_token in receipts
+    receipts = frozenset(r for r in raw if isinstance(r, str) and r)
+    if receipts:
+        with contextlib.suppress(AgentKitMemoryError, OSError):
+            confirm_posts(state_dir, session_id, receipts)
+
+
+def _pending_posts(
+    state_dir: Path, session_id: str, delivery: SessionDelivery
+) -> tuple[_Post, ...]:
+    def _on_delivered(key: str) -> None:
+        with contextlib.suppress(AgentKitMemoryError, OSError):
+            confirm_posts(state_dir, session_id, (key,))
+
+    return tuple(
+        _Post(post.text, post.key, on_delivered=partial(_on_delivered, post.key))
+        for post in delivery.posts
+    )
 
 
 def _log_partial_scan(
@@ -169,7 +178,7 @@ def _skip_shared_turn(_ctx: Any) -> None:
 
 
 def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
-    """Reconcile delivered receipts and build paginated Wave 0 (`root` + `global`) requests."""
+    """Confirm delivered receipts and build paginated Wave 0 (`root` + `global`) requests."""
     resolved = _session_from_ctx(ctx)
     if resolved is None:
         return ()
@@ -177,7 +186,9 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
     cursor = getattr(ctx, "cursor", None)
     batch_token, _ = batch_fingerprint(session_id, events, cursor)
 
-    if _reconcile_ctx_receipts(ctx, host_paths.state_dir, session_id, batch_token):
+    _confirm_ctx_receipts(ctx, host_paths.state_dir, session_id)
+    delivery = load_delivery(host_paths.state_dir, session_id, batch_token)
+    if delivery is not None and not delivery.posts:
         return ()
 
     turn = extract_turn_text(events, cursor, last_ev)
@@ -214,19 +225,19 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
 
 
 def handle(ctx: Any, results: Sequence[Any]) -> Any:
-    """Handle Wave 0/1 selector replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
+    """Resume a saved plan, or handle Wave 0/1 replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
     resolved = _session_from_ctx(ctx)
     if resolved is None:
         return ()
     host_paths, events, last_ev, session_id = resolved
-    host_config = _host_config_from_ctx(ctx)
     cursor = getattr(ctx, "cursor", None)
     batch_token, turn_digest = batch_fingerprint(session_id, events, cursor)
     cache_key = (str(host_paths.state_dir), session_id, batch_token)
 
-    if _reconcile_ctx_receipts(ctx, host_paths.state_dir, session_id, batch_token):
+    delivery = load_delivery(host_paths.state_dir, session_id, batch_token)
+    if delivery is not None:
         cache_pop(cache_key)
-        return ()
+        return _pending_posts(host_paths.state_dir, session_id, delivery)
 
     if not results:
         cache_pop(cache_key)
@@ -309,53 +320,29 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 )
 
     cache_pop(cache_key)
-    plan, final_rows = finalize_delivery(
-        run,
-        host_paths=host_paths,
-        session_id=session_id,
-        batch_token=batch_token,
-        turn_digest=turn_digest,
-        session_target=target_from_ctx(events, cursor),
-        host_config=host_config,
-    )
-    if not plan.chunks:
-        return ()
-
-    tokens = chunk_tokens(batch_token, len(plan.chunks))
-    committed_ids: set[str] = set()
-    last_idx = len(plan.chunks) - 1
-
-    def _on_chunk_delivered(
-        tok: str, fallback_ids: tuple[str, ...], emit_logs: bool
-    ) -> None:
-        recorded = set(fallback_ids)
-        try:
-            committed = commit_delivery(host_paths.state_dir, session_id, tok)
-            if committed:
-                recorded = set(committed)
-        except (AgentKitMemoryError, OSError):
-            pass
-        committed_ids.update(recorded)
-        if emit_logs:
-            for row in final_rows:
-                logged_new = [i for i in row["newly_injected"] if i in committed_ids]
-                safe_log_selector(
-                    host_paths.state_dir, {**row, "newly_injected": logged_new}
-                )
-
-    return tuple(
-        _Post(
-            text=chunk.text,
-            key=tok,
-            on_delivered=partial(
-                _on_chunk_delivered,
-                tok,
-                tuple(m.id for m in chunk.delivered_items),
-                idx == last_idx,
-            ),
+    try:
+        delivery = plan_batch(
+            run,
+            host_paths=host_paths,
+            session_id=session_id,
+            batch_token=batch_token,
+            turn_digest=turn_digest,
+            common_log=common_log,
+            host_config=_host_config_from_ctx(ctx),
         )
-        for idx, (tok, chunk) in enumerate(zip(tokens, plan.chunks, strict=True))
-    )
+        open_delivery(
+            host_paths.state_dir,
+            session_id,
+            delivery,
+            target=target_from_ctx(events, cursor),
+        )
+    except (AgentKitMemoryError, OSError) as exc:
+        return _RetryBatch(reason=f"cannot save the delivery plan: {exc}")
+    for row in run.ok_rows:
+        if run.matched_channels:
+            row = {**row, "matched_channels": list(run.matched_channels)}
+        safe_log_selector(host_paths.state_dir, row)
+    return _pending_posts(host_paths.state_dir, session_id, delivery)
 
 
 PLUGIN = _Plugin(_empty_preamble, _skip_shared_turn, handle, (), requests)

@@ -1,108 +1,68 @@
-"""Receipt-reconciled delivery state mutations for session snapshots."""
+"""Ledger of the posts that one selector batch still has to deliver to a session.
+
+A batch plan is saved before its first post is sent and never recomputed, so a retry
+sends exactly the posts that have no receipt.
+"""
 
 from __future__ import annotations
 
-import datetime
-from collections.abc import Mapping, Sequence
+import contextlib
+from collections.abc import Collection
 from pathlib import Path
-from typing import Any
 
 from agentkit.agent import SessionTarget
-from agentkit.memory._locks import nonneg_int
-from agentkit.memory._session_state import _locked_session, _validate_session_id
+from agentkit.memory import AgentKitMemoryError
+from agentkit.memory._session_state import (
+    _SELECTOR_LOG_FILENAME,
+    SessionDelivery,
+    _append_jsonl,
+    _load_session_state,
+    _locked_session,
+    _session_path,
+    _validate_session_id,
+)
 
-_MAX_PENDING_DELIVERIES = 32
 
-
-def reconcile_delivered_receipts(
-    state_dir: Path,
-    session: str,
-    delivered_receipts: Sequence[str],
-) -> tuple[str, ...]:
-    """Reconcile any `pending_deliveries` matching `delivered_receipts` into session state."""
+def load_delivery(state_dir: Path, session: str, batch: str) -> SessionDelivery | None:
+    """Return the saved plan of `batch`, or None if the session has no such plan."""
     _validate_session_id(session)
-    receipt_set = {r for r in delivered_receipts if isinstance(r, str) and r}
-    if not receipt_set:
-        return ()
-    reconciled: list[str] = []
-    with _locked_session(state_dir, session) as state:
-        matched = sorted(
-            (tok for tok in state.pending_deliveries if tok in receipt_set),
-            key=lambda tok: (
-                nonneg_int(state.pending_deliveries[tok].get("round", 0)),
-                str(state.pending_deliveries[tok].get("created_at", "")),
-                tok,
-            ),
-        )
-        for tok in matched:
-            rec = state.pending_deliveries.pop(tok)
-            state.apply_delivery(rec)
-            reconciled.append(tok)
-    return tuple(reconciled)
+    delivery = _load_session_state(_session_path(state_dir, session)).delivery
+    return delivery if delivery is not None and delivery.batch == batch else None
 
 
-def record_pending_delivery(
+def open_delivery(
     state_dir: Path,
     session: str,
-    batch_token: str,
+    delivery: SessionDelivery,
     *,
-    target_round: int,
-    items: Sequence[Mapping[str, Any]],
-    seen_conflicts: Mapping[str, str],
     target: SessionTarget | None = None,
 ) -> None:
-    """Persist an unconfirmed delivery batch before returning `Post`."""
-    _validate_session_id(session)
-    resolved_target = target.to_dict() if target is not None else None
-    with _locked_session(state_dir, session) as state:
-        if resolved_target is not None:
-            state.target = resolved_target
-        state.pending_deliveries[batch_token] = {
-            "round": target_round,
-            "items": [dict(it) for it in items],
-            "seen_conflicts": dict(seen_conflicts),
-            "created_at": datetime.datetime.now(datetime.UTC).isoformat(
-                timespec="microseconds"
-            ),
-        }
-        while len(state.pending_deliveries) > _MAX_PENDING_DELIVERIES:
-            oldest = min(
-                state.pending_deliveries,
-                key=lambda tok: (
-                    str(state.pending_deliveries[tok].get("created_at", "")),
-                    nonneg_int(state.pending_deliveries[tok].get("round", 0)),
-                    tok,
-                ),
-            )
-            del state.pending_deliveries[oldest]
-
-
-def commit_delivery(
-    state_dir: Path,
-    session: str,
-    batch_token: str,
-) -> tuple[str, ...]:
-    """Commit a pending delivery on `on_delivered`; idempotent if already reconciled."""
+    """Save the plan of a new batch, replacing the plan of any earlier batch."""
     _validate_session_id(session)
     with _locked_session(state_dir, session) as state:
-        rec = state.pending_deliveries.pop(batch_token, None)
-        if rec is None:
-            return ()
-        return tuple(state.apply_delivery(rec))
+        if target is not None:
+            state.target = target.to_dict()
+        state.delivery = delivery
+        if not delivery.posts:
+            state.round = delivery.round
 
 
-def advance_selector_round(
-    state_dir: Path,
-    session: str,
-    target_round: int,
-    *,
-    target: SessionTarget | None = None,
-) -> int:
-    """Advance `state.round` once for a completed zero-delivery selector run."""
+def confirm_posts(state_dir: Path, session: str, receipts: Collection[str]) -> None:
+    """Record and log each pending post in `receipts`; the last one completes the round."""
     _validate_session_id(session)
-    resolved_target = target.to_dict() if target is not None else None
     with _locked_session(state_dir, session) as state:
-        if resolved_target is not None:
-            state.target = resolved_target
-        state.round = max(state.round, target_round)
-        return state.round
+        delivery = state.delivery
+        if delivery is None:
+            return
+        for post in [p for p in delivery.posts if p.key in receipts]:
+            state.apply_post(post, delivery.round)
+            delivery.posts.remove(post)
+            row = {
+                **delivery.log,
+                "status": "ok",
+                "newly_injected": [item["id"] for item in post.items],
+            }
+            with contextlib.suppress(AgentKitMemoryError, OSError):
+                _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, row)
+        if not delivery.posts:
+            state.round = delivery.round

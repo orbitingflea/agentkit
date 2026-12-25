@@ -25,7 +25,13 @@ from agentkit.memory import (
     read_item,
     replay_session,
 )
-from agentkit.memory._session_state import _load_session_state, _session_path
+from agentkit.memory._delivery_state import open_delivery
+from agentkit.memory._session_state import (
+    PendingPost,
+    SessionDelivery,
+    _load_session_state,
+    _session_path,
+)
 from agentkit.memory.helper_plugin import handle, requests
 from tests.memory.conftest import record_injected
 
@@ -191,14 +197,14 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     posts = handle(ctx_w1, wave1_res)
     assert len(posts) == 1
     post = posts[0]
-    assert post.key and len(post.key) == 8
     for item_id in (s_glob, s_be, s_buf):
         assert item_id in post.text
     assert s_fe not in post.text
     assert s_ops not in post.text
 
     st_pre = _load_session_state(_session_path(state, "sess-2w"))
-    assert post.key in st_pre.pending_deliveries
+    assert st_pre.delivery is not None
+    assert [p.key for p in st_pre.delivery.posts] == [post.key]
     assert st_pre.injected == {}
 
     ctx_retry = ctx_w0._replace(delivered_receipts=(post.key,))
@@ -206,7 +212,7 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     st_post = _load_session_state(_session_path(state, "sess-2w"))
     assert st_post.round == 1
     assert set(st_post.injected) == {s_glob, s_be, s_buf}
-    assert post.key not in st_post.pending_deliveries
+    assert st_post.delivery is not None and st_post.delivery.posts == []
 
 
 def test_pagination_partial_scan_retry_and_final_round_delivery(
@@ -339,16 +345,10 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
     read_item(synced, None, r_old, session=session, state_dir=state)
     read_item(synced, None, r_new, session=session, state_dir=state)
 
-    from agentkit.memory._delivery_state import record_pending_delivery
-
-    record_pending_delivery(
-        state,
-        session,
-        "feedface",
-        target_round=2,
-        items=[{"id": u_hi, "line_hash": "", "grade": 3}],
-        seen_conflicts={},
+    pending = PendingPost(
+        "plan-1", "unsent", [{"id": u_hi, "line_hash": "", "grade": 3}], {}
     )
+    open_delivery(state, session, SessionDelivery("feedface", 2, {}, [pending]))
 
     plan = replay_session(synced, None, session=session, state_dir=state)
     assert "[CONFLICT" in plan.text
@@ -358,7 +358,6 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
 
     st_after = _load_session_state(_session_path(state, session))
     assert st_after.read == {}
-    assert st_after.pending_deliveries == {}
     assert set(st_after.injected) == {c1, c2, r_new, r_old, u_hi, u_lo}
 
 

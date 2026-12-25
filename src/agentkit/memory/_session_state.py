@@ -12,7 +12,7 @@ import os
 import shlex
 import stat
 from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -228,6 +228,26 @@ def _log_organizer_run_safe(
         _append_jsonl(state_dir, _ORGANIZER_LOG_FILENAME, record)
 
 
+@dataclass(frozen=True, slots=True)
+class PendingPost:
+    """One planned inbox message that has no confirmed receipt yet."""
+
+    key: str
+    text: str
+    items: list[dict[str, Any]]
+    seen_conflicts: dict[str, str]
+
+
+@dataclass(slots=True)
+class SessionDelivery:
+    """The saved plan of the latest selector batch; no posts left means it is complete."""
+
+    batch: str
+    round: int
+    log: dict[str, Any]
+    posts: list[PendingPost]
+
+
 @dataclass(slots=True)
 class _SessionState:
     injected: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -235,53 +255,26 @@ class _SessionState:
     read_seq: int = 0
     round: int = 0
     seen_conflicts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    pending_deliveries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    delivery: SessionDelivery | None = None
     target: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
-    def apply_delivery(self, rec: Mapping[str, Any]) -> list[str]:
-        """Apply one reconciled/committed delivery record onto session state."""
-        target_round = nonneg_int(rec.get("round", 0))
-        self.round = max(self.round, target_round)
-        newly_added: list[str] = []
-        for item in rec.get("items", ()):
-            if not isinstance(item, Mapping):
-                continue
-            item_id = item.get("id")
-            if not isinstance(item_id, str) or not ITEM_ID_RE.match(item_id):
-                continue
-            existing_meta = self.injected.get(item_id)
-            if existing_meta is None:
-                newly_added.append(item_id)
-            if existing_meta is None or target_round >= nonneg_int(
-                existing_meta.get("round", 0)
-            ):
-                lh = item.get("line_hash")
-                seq = (
-                    nonneg_int(existing_meta.get("seq", 0))
-                    if existing_meta is not None
-                    else 0
-                ) or _next_injected_seq(self.injected)
-                self.injected[item_id] = {
-                    "round": target_round,
-                    "line_hash": lh if isinstance(lh, str) else "",
-                    "grade": _clamp_grade(item.get("grade")),
-                    "seq": seq,
-                }
-        seen_c = rec.get("seen_conflicts", {})
-        if isinstance(seen_c, Mapping):
-            for group_key, state_hash in seen_c.items():
-                if not (isinstance(group_key, str) and isinstance(state_hash, str)):
-                    continue
-                existing_c = self.seen_conflicts.get(group_key)
-                if existing_c is None or target_round >= nonneg_int(
-                    existing_c.get("round", 0)
-                ):
-                    self.seen_conflicts[group_key] = {
-                        "state_hash": state_hash,
-                        "round": target_round,
-                    }
-        return newly_added
+    def apply_post(self, post: PendingPost, target_round: int) -> None:
+        """Mark the items and conflict groups of one confirmed post as injected."""
+        for item in post.items:
+            item_id = item["id"]
+            known = self.injected.get(item_id)
+            self.injected[item_id] = {
+                "round": target_round,
+                "line_hash": item["line_hash"],
+                "grade": item["grade"],
+                "seq": known["seq"] if known else _next_injected_seq(self.injected),
+            }
+        for group_key, state_hash in post.seen_conflicts.items():
+            self.seen_conflicts[group_key] = {
+                "state_hash": state_hash,
+                "round": target_round,
+            }
 
     def reset_after_replay(
         self,
@@ -290,7 +283,6 @@ class _SessionState:
     ) -> None:
         """Reset transient session state after `PostCompact` replay."""
         self.read.clear()
-        self.pending_deliveries.clear()
         self.injected = {
             m.id: {
                 "round": self.round,
@@ -320,25 +312,16 @@ def _clamp_grade(value: object) -> int:
     return 2
 
 
-def _parse_pending_items(raw: object) -> list[dict[str, Any]]:
-    if not isinstance(raw, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for it in raw:
-        if (
-            isinstance(it, dict)
-            and isinstance(it.get("id"), str)
-            and ITEM_ID_RE.match(it["id"])
-        ):
-            lh = it.get("line_hash")
-            out.append(
-                {
-                    "id": it["id"],
-                    "grade": _clamp_grade(it.get("grade")),
-                    "line_hash": lh if isinstance(lh, str) else "",
-                }
-            )
-    return out
+def _parse_delivery(raw: Any) -> SessionDelivery | None:
+    try:
+        return SessionDelivery(
+            batch=raw["batch"],
+            round=raw["round"],
+            log=raw["log"],
+            posts=[PendingPost(**post) for post in raw["posts"]],
+        )
+    except (KeyError, TypeError):
+        return None
 
 
 def _ordered_seq_ids(
@@ -403,27 +386,7 @@ def _load_session_state(state_path: Path) -> _SessionState:
                     "round": nonneg_int(v.get("round", 0)),
                 }
 
-    raw_pd = data.get("pending_deliveries")
-    if isinstance(raw_pd, dict):
-        for tok, entry in raw_pd.items():
-            if not isinstance(tok, str) or not tok or not isinstance(entry, dict):
-                continue
-            sc_map = (
-                {
-                    ck: ch
-                    for ck, ch in (entry.get("seen_conflicts") or {}).items()
-                    if isinstance(ck, str) and ck and isinstance(ch, str) and ch
-                }
-                if isinstance(entry.get("seen_conflicts"), dict)
-                else {}
-            )
-            created = entry.get("created_at")
-            state.pending_deliveries[tok] = {
-                "round": nonneg_int(entry.get("round", 0)),
-                "items": _parse_pending_items(entry.get("items")),
-                "seen_conflicts": sc_map,
-                "created_at": created if isinstance(created, str) else "",
-            }
+    state.delivery = _parse_delivery(data.get("delivery"))
 
     raw_target = data.get("target")
     if isinstance(raw_target, dict):
@@ -475,8 +438,8 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
         }
         if state.seen_conflicts:
             payload["seen_conflicts"] = state.seen_conflicts
-        if state.pending_deliveries:
-            payload["pending_deliveries"] = state.pending_deliveries
+        if state.delivery is not None:
+            payload["delivery"] = asdict(state.delivery)
         if state.target is not None:
             payload["target"] = state.target
         atomic_write_json(state_path, payload)

@@ -11,11 +11,13 @@ import pytest
 
 from agentkit.memory import (
     Pool,
+    encode_base32,
     format_item,
     init_v3_pool,
     load_session_context,
     replay_session,
 )
+from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 
 S1 = "s-03k9ma10001"
@@ -176,8 +178,9 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
     posts1[0].on_delivered()
     assert load_session_context("sess-rot", state_dir=state_dir).injected == (S1,)
 
+    ctx2 = ctx1._replace(events=({**ctx1.events[0], "prompt": "Check facts"},))
     posts2 = _handle_root(
-        ctx1, _ok_record(f'```json\n{{"picks": ["{S1}", "{L1}"]}}\n```')
+        ctx2, _ok_record(f'```json\n{{"picks": ["{S1}", "{L1}"]}}\n```')
     )
     assert len(posts2) == 1
     assert S1 not in posts2[0].text
@@ -189,10 +192,8 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
     assert {m.id for m in replayed.replayed_items} == {S1, L1}
 
     logs = _read_selector_log(state_dir)
-    assert len(logs) == 2
-    assert logs[0]["unknown_ids"] == [S999]
-    assert logs[0]["newly_injected"] == [S1]
-    assert logs[1]["newly_injected"] == [L1]
+    assert [r.get("unknown_ids") for r in logs] == [[S999], None, [], None]
+    assert [r.get("newly_injected") for r in logs] == [None, [S1], None, [L1]]
 
 
 def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
@@ -227,30 +228,22 @@ def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
     ]
 
 
-def test_large_delivery_chunks_for_transport_and_reconciles_partial_crash(
-    tmp_path: Path,
-) -> None:
+def _large_batch(tmp_path: Path, count: int) -> tuple[_Ctx, Any, list[str], Path]:
+    """Return a context, a reply that picks `count` items, their IDs, and the state folder."""
     cfg, synced, _, state_dir = _make_host_config(tmp_path)
-    from agentkit.memory import encode_base32
-
-    all_ids: list[str] = []
-    for idx in range(1, 51):
-        item_id = f"s-03k9ma1{encode_base32(idx, 4)}"
-        all_ids.append(item_id)
+    ids = [f"s-03k9ma1{encode_base32(idx, 4)}" for idx in range(1, count + 1)]
+    for item_id in ids:
         _write_item(
             synced,
             item_id,
             keywords=("kw-" + item_id + ", ") * 8 + "end",
             summary="Summary text " + ("y" * 120),
         )
-
-    g3_id = all_ids[-1]
-    picks = [[iid, 2] for iid in all_ids[:-1]] + [[g3_id, 3]]
     ctx = _Ctx(
         events=(
             {
                 "event": "PromptSubmit",
-                "session_id": "sess-nocap",
+                "session_id": "sess-large",
                 "launch": "t3-delegate",
                 "cwd": str(tmp_path),
                 "prompt": "Big task",
@@ -259,32 +252,76 @@ def test_large_delivery_chunks_for_transport_and_reconciles_partial_crash(
         cursor=None,
         options={"host_config": str(cfg)},
     )
-    posts = _handle_root(ctx, _ok_record(json.dumps({"picks": picks})))
-    assert len(posts) >= 2
-    combined = "\n".join(p.text for p in posts)
-    assert len(combined) > 8500
-    assert "[overflow:" not in combined
-    assert g3_id in posts[0].text
-    assert posts[0].key.endswith("#1")
-    assert "#" not in posts[-1].key
+    picks = [[item_id, 2] for item_id in ids]
+    return ctx, _ok_record(json.dumps({"picks": picks})), ids, state_dir
+
+
+def _delivered_ids(state_dir: Path) -> list[str]:
+    return [
+        i for r in _read_selector_log(state_dir) for i in r.get("newly_injected", ())
+    ]
+
+
+@pytest.mark.parametrize("receipt_saved", [True, False])
+def test_retry_after_partial_delivery_sends_exactly_the_remaining_posts(
+    tmp_path: Path, receipt_saved: bool
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    posts = _handle_root(ctx, reply)
+    assert len(posts) >= 3
     for post in posts:
         assert len(post.text.encode("utf-16-le")) // 2 <= 8500
         assert len(post.text.encode("utf-8")) <= 60_000
-    for item_id in all_ids:
-        assert item_id in combined
+    if receipt_saved:
+        posts[0].on_delivered()
 
-    ctx_retry = ctx._replace(delivered_receipts=(posts[0].key,))
-    retry_posts = _handle_root(ctx_retry, _ok_record(json.dumps({"picks": picks})))
-    assert len(retry_posts) == len(posts) - 1
-    assert g3_id not in "\n".join(p.text for p in retry_posts)
+    # The rerun models choose other items, but the saved plan still decides the posts.
+    retry_ctx = ctx._replace(delivered_receipts=(posts[0].key,))
+    other_reply = _ok_record(json.dumps({"picks": [[ids[0], 3]]}))
+    retry_posts = _handle_root(retry_ctx, other_reply)
+    assert [(p.key, p.text) for p in retry_posts] == [
+        (p.key, p.text) for p in posts[1:]
+    ]
     for post in retry_posts:
         post.on_delivered()
 
-    injected = load_session_context("sess-nocap", state_dir=state_dir).injected
-    assert set(injected) == set(all_ids)
-    logs = _read_selector_log(state_dir)
-    assert "overflow_ids" not in logs[0]
-    assert set(logs[0]["newly_injected"]) == set(all_ids) - {
-        iid for iid in all_ids if iid in posts[0].text
-    }
-    assert not (state_dir / "overflow").exists()
+    combined = "\n".join(p.text for p in posts)
+    assert all(item_id in combined for item_id in ids)
+    injected = load_session_context("sess-large", state_dir=state_dir).injected
+    assert sorted(injected) == sorted(_delivered_ids(state_dir)) == sorted(ids)
+    state = _load_session_state(_session_path(state_dir, "sess-large"))
+    assert state.round == 1
+    assert requests(retry_ctx) == ()
+
+
+def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 900)
+    posts = handle(ctx, [_BatchResult(r.key, reply) for r in requests(ctx)])
+    assert len(posts) > 32
+    for post in posts:
+        post.on_delivered()
+    injected = load_session_context("sess-large", state_dir=state_dir).injected
+    assert sorted(injected) == sorted(_delivered_ids(state_dir)) == sorted(ids)
+
+
+def test_compaction_between_posts_keeps_the_remaining_posts(tmp_path: Path) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    posts = _handle_root(ctx, reply)
+    posts[0].on_delivered()
+    replayed = replay_session(
+        tmp_path / "synced", None, session="sess-large", state_dir=state_dir
+    )
+    assert {m.id for m in replayed.replayed_items} == set(ids)
+    assert [p.key for p in _handle_root(ctx, reply)] == [p.key for p in posts[1:]]
+    for post in posts[1:]:
+        post.on_delivered()
+    assert sorted(_delivered_ids(state_dir)) == sorted(ids)
+
+
+def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:
+    ctx, reply, _, state_dir = _large_batch(tmp_path, 1)
+    assert [r.key for r in requests(ctx)] == ["root"]
+    (state_dir / "sessions").write_text("not a folder", encoding="utf-8")
+    retry = handle(ctx, (_BatchResult("root", reply),))
+    assert retry.agentkit_helper_control == "retry_batch"
+    assert "cannot save the delivery plan" in retry.reason
