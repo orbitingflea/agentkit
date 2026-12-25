@@ -6,7 +6,7 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from agentkit.doc._config import DocError, RepoConfig
 from agentkit.doc._state import RepoState, normalize_folder, parse_iso_epoch
@@ -111,14 +111,23 @@ def resolve_commit(repo_path: Path, ref: str) -> str:
 
 
 def discover_folders(repo_path: Path) -> tuple[str, ...]:
-    """Return sorted relative folder names containing at least one Markdown file."""
+    """Return sorted relative folder names containing non-ignored Markdown files."""
     root = repo_path.resolve()
+    proc = _run_git(
+        root,
+        ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"],
+    )
     folders: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        if any(not f.startswith(".") and f.endswith(".md") for f in filenames):
-            rel = Path(dirpath).relative_to(root).as_posix()
-            folders.add("." if rel in ("", ".") else rel)
+    for rel in proc.stdout.split("\0"):
+        if not rel:
+            continue
+        parts = PurePosixPath(rel).parts
+        if any(part.startswith(".") for part in parts):
+            continue
+        if not (root / rel).is_file():
+            continue
+        parent = PurePosixPath(rel).parent.as_posix()
+        folders.add("." if parent in ("", ".") else parent)
     return tuple(sorted(folders))
 
 
@@ -150,13 +159,12 @@ def select_oldest_unvisited(
     return best, stamp if parse_iso_epoch(stamp) is not None else None
 
 
-def _status_entries(repo_path: Path) -> tuple[list[str], list[str]]:
+def _status_entries(repo_path: Path) -> list[str]:
     proc = _run_git(
         repo_path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
     )
     tokens = proc.stdout.split("\0")
     dirty: list[str] = []
-    untracked: list[str] = []
     idx = 0
     while idx < len(tokens):
         entry = tokens[idx]
@@ -169,9 +177,7 @@ def _status_entries(repo_path: Path) -> tuple[list[str], list[str]]:
             idx += 1
         else:
             dirty.append(f"{code} {path}")
-            if code == "??":
-                untracked.append(path)
-    return dirty, untracked
+    return dirty
 
 
 def _read_commits(
@@ -179,12 +185,13 @@ def _read_commits(
 ) -> tuple[tuple[CommitSummary, ...], int]:
     total = int(_run_git(repo_path, ["rev-list", "--count", rev_range]).stdout.strip())
     proc = _run_git(
-        repo_path, ["log", f"-n{_MAX_COMMIT_LIST}", "--format=%H%x00%s", rev_range]
+        repo_path,
+        ["log", f"-n{_MAX_COMMIT_LIST}", "-z", "--format=%H%x1f%s", rev_range],
     )
     commits = tuple(
-        CommitSummary(sha=line.partition("\0")[0], subject=line.partition("\0")[2])
-        for line in proc.stdout.splitlines()
-        if line
+        CommitSummary(sha=item.partition("\x1f")[0], subject=item.partition("\x1f")[2])
+        for item in proc.stdout.split("\0")
+        if item
     )
     return commits, total
 
@@ -195,7 +202,7 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
     head = head_sha(resolved)
     checkpoint = repo_state.checkpoint if repo_state is not None else None
     visits = repo_state.folder_visits if repo_state is not None else {}
-    dirty_files, _ = _status_entries(resolved)
+    dirty_files = _status_entries(resolved)
     commits: tuple[CommitSummary, ...] = ()
     commit_count = 0
     missing = False

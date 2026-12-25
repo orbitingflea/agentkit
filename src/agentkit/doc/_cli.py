@@ -24,7 +24,7 @@ from agentkit.doc._git import (
     resolve_commit,
     resolve_repo_folder,
 )
-from agentkit.doc._state import load_state, record_folder_visit, set_checkpoint
+from agentkit.doc._state import load_state, record_folder_visit, set_checkpoints
 
 
 def _add_common_args(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -136,6 +136,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
             flags.append("checkpoint missing")
         elif st.checkpoint_diverged:
             flags.append("checkpoint diverged")
+        elif st.has_unconfirmed and not flags:
+            flags.append("unconfirmed")
         print(
             f"{st.repo}  checkpoint={ckpt}  head={head}  {', '.join(flags) or 'clean'}  oldest_folder={oldest}"
         )
@@ -152,7 +154,7 @@ def _cmd_checkpoint(args: argparse.Namespace) -> int:
     )
     if not repos:
         raise DocError("no repositories configured")
-    updated: list[dict[str, str]] = []
+    resolved_updates: dict[str, str] = {}
     for repo in repos:
         resolved = ensure_git_repo(repo.path)
         sha = (
@@ -162,8 +164,11 @@ def _cmd_checkpoint(args: argparse.Namespace) -> int:
         )
         if sha is None:
             raise DocError(f"repository {repo.name!r} has no commits yet")
-        set_checkpoint(state_dir, repo.name, sha)
-        updated.append({"repo": repo.name, "checkpoint": sha})
+        resolved_updates[repo.name] = sha
+    set_checkpoints(state_dir, resolved_updates)
+    updated = [
+        {"repo": name, "checkpoint": sha} for name, sha in resolved_updates.items()
+    ]
     if args.as_json:
         print(json.dumps({"updated": updated}, indent=2, sort_keys=True))
     else:

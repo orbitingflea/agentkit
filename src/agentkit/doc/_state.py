@@ -149,11 +149,12 @@ def _mutate(state_dir: Path, fn: Callable[[dict[str, dict[str, Any]]], _T]) -> _
                 )
                 + "\n"
             )
-            fd, tmp = tempfile.mkstemp(
-                prefix=".state-", suffix=".tmp", dir=str(state_dir)
-            )
-            tmp_path = Path(tmp)
+            tmp_path: Path | None = None
             try:
+                fd, tmp = tempfile.mkstemp(
+                    prefix=".state-", suffix=".tmp", dir=str(state_dir)
+                )
+                tmp_path = Path(tmp)
                 os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(payload)
@@ -161,25 +162,37 @@ def _mutate(state_dir: Path, fn: Callable[[dict[str, dict[str, Any]]], _T]) -> _
                     os.fsync(handle.fileno())
                 os.replace(tmp_path, state_path)
             except OSError as exc:
-                tmp_path.unlink(missing_ok=True)
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
                 raise DocError(f"cannot write state file {state_path}: {exc}") from exc
             return result
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def set_checkpoint(state_dir: Path, repo_name: str, commit_sha: str) -> str:
-    """Record a git checkpoint SHA for one repository."""
-    sha = commit_sha.strip()
-    if not sha:
-        raise DocError("checkpoint commit SHA must not be empty")
+def set_checkpoints(state_dir: Path, updates: Mapping[str, str]) -> dict[str, str]:
+    """Record git checkpoint SHAs for one or more repositories atomically."""
+    cleaned: dict[str, str] = {}
+    for repo_name, commit_sha in updates.items():
+        sha = commit_sha.strip()
+        if not sha:
+            raise DocError("checkpoint commit SHA must not be empty")
+        cleaned[repo_name] = sha
 
-    def _update(repos: dict[str, dict[str, Any]]) -> str:
-        entry = repos.setdefault(repo_name, {"checkpoint": None, "folder_visits": {}})
-        entry["checkpoint"] = sha
-        return sha
+    def _update(repos: dict[str, dict[str, Any]]) -> dict[str, str]:
+        for repo_name, sha in cleaned.items():
+            entry = repos.setdefault(
+                repo_name, {"checkpoint": None, "folder_visits": {}}
+            )
+            entry["checkpoint"] = sha
+        return cleaned
 
     return _mutate(state_dir, _update)
+
+
+def set_checkpoint(state_dir: Path, repo_name: str, commit_sha: str) -> str:
+    """Record a git checkpoint SHA for one repository."""
+    return set_checkpoints(state_dir, {repo_name: commit_sha})[repo_name]
 
 
 def record_folder_visit(

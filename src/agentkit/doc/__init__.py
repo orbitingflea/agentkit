@@ -3,7 +3,6 @@
 from agentkit.doc._config import (
     ENV_CONFIG,
     ENV_STATE_DIR,
-    ORGANIZER_ENV_VAR,
     ConfigError,
     DocConfig,
     DocError,
@@ -27,12 +26,12 @@ from agentkit.doc._state import (
     normalize_folder,
     record_folder_visit,
     set_checkpoint,
+    set_checkpoints,
 )
 
 __all__ = [
     "ENV_CONFIG",
     "ENV_STATE_DIR",
-    "ORGANIZER_ENV_VAR",
     "CommitSummary",
     "ConfigError",
     "DocConfig",
@@ -52,4 +51,5 @@ __all__ = [
     "record_folder_visit",
     "select_oldest_unvisited",
     "set_checkpoint",
+    "set_checkpoints",
 ]

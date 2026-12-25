@@ -6,7 +6,6 @@ import subprocess
 import sys
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -150,6 +149,9 @@ def test_git_isolation_checkpoint_and_folder_selection(
     assert [c.sha for c in st.unconfirmed_commits] == [c2]
     assert st.dirty_files == ("?? guides/draft.md",)
 
+    (repo_dir / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (repo_dir / "ignored/README.md").parent.mkdir()
+    (repo_dir / "ignored/README.md").write_text("# Ignored\n", encoding="utf-8")
     folders = discover_folders(repo_dir)
     assert folders == (".", "guides")
     assert select_oldest_unvisited(folders, {".": "2026-12-24T00:00:00Z"}) == (
@@ -166,22 +168,42 @@ def test_cli_status_checkpoint_and_mark_visited(tmp_path: Path) -> None:
     cfg.write_text(f'[repos.wiki]\npath = "{repo}"\n', encoding="utf-8")
     state = tmp_path / "state"
     common = ["--config", str(cfg), "--state-dir", str(state)]
+    env = {**os.environ, "HOME": str(tmp_path)}
 
-    def run_cli(*args: str) -> dict[str, Any]:
-        proc = subprocess.run(
+    def run_cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [sys.executable, "-m", "agentkit", "doc", *args],
             stdin=subprocess.DEVNULL,
+            env=env,
             capture_output=True,
             text=True,
-            check=True,
+            check=check,
         )
-        return json.loads(proc.stdout)
 
-    before = run_cli("status", *common, "--json")
+    before = json.loads(run_cli("status", *common, "--json").stdout)
     assert before["repos"][0]["has_unconfirmed"] is True
-    ckpt = run_cli("checkpoint", *common, "--repo", "wiki", "--json")
+    ckpt = json.loads(run_cli("checkpoint", *common, "--repo", "wiki", "--json").stdout)
     assert ckpt["updated"] == [{"repo": "wiki", "checkpoint": head}]
-    after = run_cli("status", *common, "--json")
+    after = json.loads(run_cli("status", *common, "--json").stdout)
     assert after["repos"][0]["has_unconfirmed"] is False
-    visit = run_cli("mark-visited", ".", *common, "--repo", "wiki", "--json")
+    visit = json.loads(
+        run_cli("mark-visited", ".", *common, "--repo", "wiki", "--json").stdout
+    )
     assert visit["folder"] == "."
+
+    bad_cfg = tmp_path / "multi.toml"
+    bad_cfg.write_text(
+        f'[repos.a]\npath = "{repo}"\n[repos.b]\npath = "{tmp_path / "missing"}"\n',
+        encoding="utf-8",
+    )
+    bad_state = tmp_path / "bad-state"
+    failed = run_cli(
+        "checkpoint",
+        "--config",
+        str(bad_cfg),
+        "--state-dir",
+        str(bad_state),
+        check=False,
+    )
+    assert failed.returncode == 2
+    assert load_state(bad_state).repos == {}
