@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from workspace_support import freeze_workspace
 
 from agentkit.review import CODE_MOUNT, ConfigError, GitTarget, PathTarget
-from agentkit.review._workspace import freeze_workspace
 from agentkit.review._workspace import stage as stage_mod
 
 _P = "agentkit-review-run-"
@@ -157,9 +157,11 @@ def test_reaps_abandoned_stage_after_sigkill_preserving_active_and_other_dirs(
     other = _make_stage(staging, "other", files={"keep.txt": "other\n"})
     child_code = (
         "import sys; from pathlib import Path\n"
-        "from agentkit.review import PathTarget; from agentkit.review._workspace import freeze_workspace\n"
+        "from agentkit.review import PathTarget\n"
+        "from agentkit.review._workspace import freeze_workspace, resolve_inputs\n"
         "src, cfg, stg = map(Path, sys.argv[1:4])\n"
-        "with freeze_workspace(PathTarget(src, cfg), {}, staging_dir=stg) as ws:\n"
+        "target = resolve_inputs(PathTarget(src, cfg), {})\n"
+        "with freeze_workspace(target, staging_dir=stg) as ws:\n"
         "    print(ws.root, flush=True); sys.stdin.read()\n"
     )
     with _spawn_stage_child(child_code, target.path, target.project_file, staging) as (

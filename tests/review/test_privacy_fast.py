@@ -241,7 +241,7 @@ def test_extract_added_diff_and_digest_invalidation(
     # Ensure build_inline_privacy_prompt works cleanly on empty files dir.
     empty = tmp_path / "empty"
     empty.mkdir()
-    from agentkit.review._workspace import freeze_workspace
+    from workspace_support import freeze_workspace
 
     with freeze_workspace(PathTarget(empty), staging_dir=tmp_path / "stage") as ws:
         prompt = build_inline_privacy_prompt(ws, cfg.privacy_check.spec)
@@ -290,7 +290,7 @@ def test_hunk_tracking_keeps_plus_plus_lines_and_combined_diffs(
         ),
     )
     cfg = load_host_config(host_toml)
-    from agentkit.review._workspace import freeze_workspace
+    from workspace_support import freeze_workspace
 
     with freeze_workspace(
         GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "stage"
@@ -349,7 +349,7 @@ def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
         ),
     )
     cfg = load_host_config(host_toml)
-    from agentkit.review._workspace import freeze_workspace
+    from workspace_support import freeze_workspace
 
     with freeze_workspace(
         GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "stage"

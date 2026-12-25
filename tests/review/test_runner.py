@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
+from workspace_support import freeze_workspace
 
 from agentkit.agent import SecretScrubber, TokenUsage, read_call, save_call
 from agentkit.review import (
@@ -29,7 +30,6 @@ from agentkit.review._runner import (
     initial_scrubber,
     run_attempt,
 )
-from agentkit.review._workspace import freeze_workspace
 
 
 def _write_fake_memrun(fake_bin: Path) -> Path:

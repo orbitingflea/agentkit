@@ -157,9 +157,6 @@ def read_published_commits(
         }
     )
     tips = set(remote_tips)
-    if repo.shallow is not None:
-        # A remote refuses a push from a shallow clone unless it has the commits at the cut.
-        tips.update(repo.shallow.read_text(encoding="ascii").split())
     for slug in _other_github_slugs(git, cwd, remote_url):
         url = f"https://github.com/{slug}.git"
         public_git = [real_git, "-C", str(scratch)]
@@ -175,10 +172,17 @@ def _unpublished_commits(
     options = ("--reverse", "--date-order", "--boundary", "--stdin")
     out = run_git(published.repo, "rev-list", *options, stdin=revs.encode()).stdout
     listed = out.decode("ascii").split()
-    return (
-        [oid for oid in listed if not oid.startswith("-")],
-        [oid[1:] for oid in listed if oid.startswith("-")],
-    )
+    commits = [oid for oid in listed if not oid.startswith("-")]
+    shallow = published.repo / "shallow"
+    if shallow.exists() and not set(
+        shallow.read_text(encoding="ascii").split()
+    ).isdisjoint(commits):
+        raise InputError(
+            "this shallow clone hides which commits are already published;"
+            " run `git fetch --unshallow` (with the remote's name if the clone"
+            " has more than one), then push again"
+        )
+    return commits, [oid[1:] for oid in listed if oid.startswith("-")]
 
 
 def _branch_target(
