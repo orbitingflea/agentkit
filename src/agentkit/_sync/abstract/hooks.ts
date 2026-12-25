@@ -149,7 +149,6 @@ export type SetupHooks = (
 /*
  * Wires the three agents so their hook events call the hook runner.
  *
- * Requires: Node 22.18 or newer on PATH when an agent runs hooks.
  * Side-effect input: Reads .claude/settings.json, .codex/hooks.json, .codex/config.toml and
  * .gemini/config/hooks.json under homeFolder.
  * Side-effect outputs: When returning HookRefusal, changes nothing. Otherwise writes the hook

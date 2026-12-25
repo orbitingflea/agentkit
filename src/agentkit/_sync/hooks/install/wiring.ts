@@ -91,6 +91,7 @@ export const planHookWiring = (
         throw new Error('"hooks" is not an object');
       }
       const events = withShimGroups(current.hooks ?? {}, runner, agent, remove);
+      if (sameJson(events, current.hooks ?? {})) return current;
       if (Object.keys(events).length > 0) return { ...current, hooks: events };
       const { hooks: _hooks, ...rest } = current;
       return rest;

@@ -130,7 +130,7 @@ export const withShimGroups = (
       }
     }
     if (wanted !== null && !present) kept.push(wanted);
-    if (kept.length > 0) next[name] = kept;
+    if (kept.length > 0 || groups?.length === 0) next[name] = kept;
   }
   return next;
 };

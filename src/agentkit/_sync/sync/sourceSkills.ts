@@ -244,11 +244,10 @@ export const planSourceSkills = (
     }
     const managed = managedLinkOf(name);
     if (managed !== null) {
-      if (managed.end === targetPhysical) {
+      if (managed.end === targetPhysical || !match.valid) {
         nextLinks.set(name, managed.linkText);
         continue;
       }
-      if (!match.valid) continue;
       planned.push({
         ...findingAt("fix", at(linkPath), `relink to ${match.path}`),
         op: { op: "relink", path: linkPath, before: managed.linkText, text: match.path },
