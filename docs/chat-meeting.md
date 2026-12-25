@@ -10,6 +10,9 @@ sources:
   - id: cli
     resource: "../src/agentkit/chat/_meeting_cli.py"
     title: "Meeting settings and join command"
+  - id: zoom-oauth
+    resource: "../src/agentkit/chat/_meeting_zoom_oauth.py"
+    title: "Zoom OAuth callback and deauthorization webhook"
   - id: attendee
     resource: "https://github.com/attendee-labs/attendee"
     title: "Attendee"
@@ -42,6 +45,7 @@ status: stable
 export AGENTKIT_CHAT_ATTENDEE_API_KEY="<attendee-api-key>"
 export AGENTKIT_CHAT_MEETING_SECRET="<fixed-webhook-and-ws-secret>"
 export AGENTKIT_CHAT_T3_TOKEN="<t3-token>"
+export AGENTKIT_CHAT_ZOOM_SECRET_TOKEN="<optional-zoom-webhook-secret-token>"
 agentkit chat meeting --config /path/to/meeting.json
 ```
 
@@ -52,15 +56,18 @@ agentkit chat meeting --config /path/to/meeting.json
 | `attendee_url`, `webhook_url`, `websocket_url` | Attendee base URL and the callback URLs Attendee calls back into. |
 | `webhook_listen`, `websocket_listen` | Local bind host and port for the webhook HTTP and audio WebSocket listeners. |
 | `zoom_oauth_connection_user_id` | Optional Attendee Zoom OAuth connection user ID for Zoom on-behalf-of (OBF) tokens; omitted for Google Meet guest joins. |
+| `zoom_oauth_redirect_uri` | Optional public Zoom OAuth redirect URL; serves `GET` at its path on `webhook_listen` and exchanges authorization codes with Attendee. |
 | `use_t3_turn_endpoint` | Optional (default `false`). Enable only against a T3 Code fork exposing `/api/fork/voice/turn-endpoint`. |
 | `t3code`, `autotitle` | Same settings as for the [Discord text bridge](chat-discord.md), except that `autotitle` does not accept `title_hold`. |
 
 ## Notes
 
 - Set a fixed `AGENTKIT_CHAT_MEETING_SECRET` so active bots stay authenticated across bridge restarts; omitting it generates a random per-process token.[^cli]
+- Set `AGENTKIT_CHAT_ZOOM_SECRET_TOKEN` to serve Zoom's signed `endpoint.url_validation` and `app_deauthorized` webhooks on `POST /zoom/deauthorize` (and readiness `GET /zoom/deauthorize`) on `webhook_listen`, deleting matching Zoom OAuth connections in Attendee.[^zoom-oauth]
 - Invite a bot with `agentkit chat meeting join <url>`. Without `--socket` or `AGENTKIT_CHAT_MEETING_SOCKET`, it checks `AGENTKIT_CHAT_MEETING_CONFIG`, `~/.config/agentkit-chat-meeting/config.json`, and `~/.local/share/agentkit-chat-meeting/meeting.sock` (respecting `XDG_CONFIG_HOME` and `XDG_DATA_HOME`).[^cli]
 - Clips are recordings of participants. Inform participants that the bot is listening and follow applicable recording rules.
 
 [^attendee]: Attendee
 [^adapter]: Meeting adapter
 [^cli]: Meeting settings and join command
+[^zoom-oauth]: Zoom OAuth callback and deauthorization webhook

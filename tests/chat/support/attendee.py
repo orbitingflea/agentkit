@@ -59,6 +59,10 @@ class FakeAttendee:
         self.left: list[str] = []
         self.names: list[tuple[str, str]] = []
         self.names_fail = False
+        self.zoom_connections: list[dict[str, Any]] = []
+        self.created_zoom_connections: list[dict[str, Any]] = []
+        self.deleted_zoom_connections: list[str] = []
+        self.zoom_fail_status: int | None = None
         self.lock = threading.Lock()
         self._seq = 0
         self._http = http.server.ThreadingHTTPServer(
@@ -99,6 +103,25 @@ class FakeAttendee:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 url = urllib.parse.urlsplit(self.path)
+                if url.path == "/api/v1/zoom_oauth_connections":
+                    if self.headers.get("Authorization") != f"Token {stub.api_key}":
+                        self._json(401, {"detail": "unauthorized"})
+                        return
+                    if stub.zoom_fail_status is not None:
+                        self._json(stub.zoom_fail_status, {"detail": "zoom error"})
+                        return
+                    query = urllib.parse.parse_qs(url.query)
+                    start = int(query.get("cursor", ["0"])[0])
+                    with stub.lock:
+                        snapshot = list(stub.zoom_connections)
+                    chunk = snapshot[start : start + 1]
+                    following = (
+                        f"{stub.base_url}{url.path}?cursor={start + 1}"
+                        if start + 1 < len(snapshot)
+                        else None
+                    )
+                    self._json(200, {"results": chunk, "next": following})
+                    return
                 assert url.path.endswith("/participants")
                 if stub.names_fail:
                     self._cut_off(502)
@@ -117,12 +140,54 @@ class FakeAttendee:
                     },
                 )
 
+            def do_DELETE(self) -> None:
+                if self.headers.get("Authorization") != f"Token {stub.api_key}":
+                    self._json(401, {"detail": "unauthorized"})
+                    return
+                if stub.zoom_fail_status is not None:
+                    self._json(stub.zoom_fail_status, {"detail": "zoom error"})
+                    return
+                prefix = "/api/v1/zoom_oauth_connections/"
+                if not self.path.startswith(prefix):
+                    self._json(404, {"detail": "not found"})
+                    return
+                conn_id = urllib.parse.unquote(self.path[len(prefix) :])
+                with stub.lock:
+                    before = len(stub.zoom_connections)
+                    stub.zoom_connections = [
+                        c for c in stub.zoom_connections if c.get("id") != conn_id
+                    ]
+                    removed = len(stub.zoom_connections) < before
+                    if removed:
+                        stub.deleted_zoom_connections.append(conn_id)
+                if not removed:
+                    self._json(404, {"error": "not found"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def do_POST(self) -> None:
                 if self.headers.get("Authorization") != f"Token {stub.api_key}":
                     self._json(401, {"detail": "unauthorized"})
                     return
                 length = int(self.headers.get("Content-Length") or "0")
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if self.path == "/api/v1/zoom_oauth_connections":
+                    if stub.zoom_fail_status is not None:
+                        self._json(stub.zoom_fail_status, {"detail": "bad code"})
+                        return
+                    with stub.lock:
+                        stub.created_zoom_connections.append(body)
+                        idx = len(stub.created_zoom_connections)
+                        conn = {
+                            "id": f"zoc_{idx}",
+                            "user_id": f"zoom_user_{idx}",
+                            "account_id": "zoom_acct_1",
+                        }
+                        stub.zoom_connections.append(conn)
+                    self._json(201, conn)
+                    return
                 if self.path == "/api/v1/bots":
                     bot_id = stub.record_bot(body)
                     self._json(201, {"id": bot_id, "state": "ready"})

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 from agentkit.chat._meeting_attendee import ListenAddress
+from agentkit.chat._meeting_zoom_oauth import ZoomOAuthCallbacks
 from agentkit.chat._rpc import UnixRpcServer
 
 if TYPE_CHECKING:
@@ -67,12 +68,14 @@ class MeetingReceiverServer:
         on_audio_frame: Callable[[Mapping[str, Any]], None],
         on_tick: Callable[[], None],
         on_control: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+        zoom_oauth: ZoomOAuthCallbacks | None = None,
         tick_interval: float = 0.1,
     ) -> None:
         self._secret = secret_token
         self._on_webhook = on_webhook
         self._on_audio_frame = on_audio_frame
         self._on_tick = on_tick
+        self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
         with contextlib.ExitStack() as stack:
@@ -132,35 +135,63 @@ class MeetingReceiverServer:
     def _make_http_handler(self) -> type[http.server.BaseHTTPRequestHandler]:
         secret = self._secret
         on_webhook = self._on_webhook
+        zoom_oauth = self._zoom_oauth
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                if urllib.parse.urlsplit(self.path).path == "/healthz":
-                    self._send(200, b"ok", "text/plain")
-                else:
-                    self._send(404, b'{"error":"not_found"}', "application/json")
-
-            def do_POST(self) -> None:
-                parts = urllib.parse.urlsplit(self.path)
-                if not _token_matches(parts.query, secret):
-                    logger.warning("Rejected meeting webhook with invalid token")
-                    self._send(403, b'{"error":"forbidden"}', "application/json")
-                    return
+            def _read_body(self) -> bytes | None:
                 raw_len = self.headers.get("Content-Length") or "0"
                 try:
                     length = int(raw_len)
                 except ValueError:
                     self._send(400, b'{"error":"bad_length"}', "application/json")
-                    return
+                    return None
                 if length < 0 or length > _MAX_WEBHOOK_BYTES:
                     self._send(
                         413, b'{"error":"payload_too_large"}', "application/json"
                     )
+                    return None
+                return self.rfile.read(length) if length else b""
+
+            def do_GET(self) -> None:
+                parts = urllib.parse.urlsplit(self.path)
+                if parts.path == "/healthz":
+                    self._send(200, b"ok", "text/plain")
                     return
-                raw = self.rfile.read(length) if length else b"{}"
+                if zoom_oauth is not None and zoom_oauth.oauth_path == parts.path:
+                    code, body, content_type = zoom_oauth.handle_oauth_callback(
+                        parts.query
+                    )
+                    self._send(code, body, content_type)
+                    return
+                if zoom_oauth is not None and zoom_oauth.deauthorize_path == parts.path:
+                    code, body, content_type = zoom_oauth.handle_deauthorize_get()
+                    self._send(code, body, content_type)
+                    return
+                self._send(404, b'{"error":"not_found"}', "application/json")
+
+            def do_POST(self) -> None:
+                parts = urllib.parse.urlsplit(self.path)
+                if zoom_oauth is not None and zoom_oauth.deauthorize_path == parts.path:
+                    raw = self._read_body()
+                    if raw is None:
+                        return
+                    code, body, content_type = zoom_oauth.handle_deauthorize_post(
+                        raw,
+                        timestamp=self.headers.get("x-zm-request-timestamp") or "",
+                        signature=self.headers.get("x-zm-signature") or "",
+                    )
+                    self._send(code, body, content_type)
+                    return
+                if not _token_matches(parts.query, secret):
+                    logger.warning("Rejected meeting webhook with invalid token")
+                    self._send(403, b'{"error":"forbidden"}', "application/json")
+                    return
+                raw = self._read_body()
+                if raw is None:
+                    return
                 try:
-                    payload = json.loads(raw.decode("utf-8"))
-                except ValueError:
+                    payload = json.loads((raw or b"{}").decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
                     self._send(400, b'{"error":"invalid_json"}', "application/json")
                     return
                 if not isinstance(payload, dict):
