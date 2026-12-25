@@ -85,7 +85,7 @@ The runner starts at the agent's working folder and goes up, folder by folder, t
 
 - **No trust step.** Project rules run as soon as an agent works in the project. A repository that you cloned can so make the agent run its commands. Read a project's `.agentkit/hooks` folder before you start an agent in it.
 - **Order.** Your hooks and the project's hooks of one event run at the same time. The answers are merged with your rules first, then the project's. A project rule with the name of one of your rules is a second hook; both run.
-- **Programs.** The program of a project rule is found as for your own rules, with the project's hooks folder as the rule's folder. So a relative path with a folder part comes from that folder, and a bare name comes from that folder when the file is there and from `PATH` otherwise.
+- **Programs.** The program of a project rule is found as for your own rules, with the project's hooks folder as the rule's folder. So a relative path with a folder part comes from that folder, and a bare name comes from that folder when the file is there and from `PATH` otherwise. The names that `inspect --json` lists under `builtInPrograms` run inside the runner, so they are not looked up on `PATH`.
 - **Names.** In the error log a project hook is `project:<name>`, and the line has the project folder.
 
 ## T3 thread resume
