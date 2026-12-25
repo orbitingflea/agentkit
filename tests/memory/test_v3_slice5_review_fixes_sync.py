@@ -328,14 +328,30 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
     assert res_conf.merged_files[f"v3/items/{id_a}.md"] == base_a
     assert res_conf.forked_items == ((id_a, "s-00001b20010"),)
     conf_pairs = {
-        (r.id_a, r.id_b): (r.rev_a, r.rev_b)
+        (r.id_a, r.id_b): (r.rev_a, r.rev_b, r.noted_at)
         for r in parse_conflicts_json(
             res_conf.merged_files["v3/conflicts.json"].decode("utf-8"), pool=Pool.SYNCED
         )
     }
-    assert conf_pairs[(id_a, id_c)] == (rev_a, rev_c)
+    assert conf_pairs[(id_a, id_c)] == (rev_a, rev_c, "2026-12-15T01:00:00Z")
     assert (id_a, id_b) not in conf_pairs
-    assert (id_b, "s-00001b20010") in conf_pairs
+    moved = conf_pairs[(id_b, "s-00001b20010")]
+    assert moved[0] == hashlib.sha256(base_b).hexdigest()
+    assert moved[2] == "2026-12-15T01:05:00Z"
+
+    # A local link between untouched cards keeps its whole record.
+    kept = ConflictRecord(
+        id_a=id_a,
+        id_b=id_b,
+        rev_a="1" * 64,
+        rev_b="2" * 64,
+        noted_at="2026-12-15T01:05:00Z",
+        recheck_after="2026-12-20T00:00:00Z",
+    )
+    kept_json = format_conflicts_json([kept]).encode("utf-8")
+    ours_link = {**base, "v3/conflicts.json": kept_json}
+    res_kept = merge_v3_snapshots(base, ours_link, base, mint_id=lambda _used: "")
+    assert res_kept.merged_files["v3/conflicts.json"] == kept_json
     assert (id_a, "s-00001b20010") in conf_pairs
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit.memory import (
@@ -120,19 +120,30 @@ def merge_v3_snapshots(
         targets = resolve_redirect(item_id, theirs_redirects) or (item_id,)
         return [t for t in targets if item_rel_path(t) in merged]
 
-    links = list(forked.items())
-    for id_a, id_b in _parse_conflicts(ours_files).keys() - _parse_conflicts(
-        base_files
-    ):
-        links.append((forked.get(id_a, id_a), forked.get(id_b, id_b)))
-    for id_x, id_y in itertools.chain.from_iterable(
-        itertools.product(_live(x), _live(y)) for x, y in links
-    ):
-        if id_x == id_y or (pair := canonical_conflict_pair(id_x, id_y)) in conflicts:
-            continue
-        revs = [sha256_bytes(merged[item_rel_path(iid)]) or "" for iid in pair]
-        conflicts[pair] = ConflictRecord(*pair, *revs, noted_at=utc_now_rfc3339())
-        merged[_CONFLICTS_REL] = format_conflicts_json([*conflicts.values()]).encode()
+    links = [
+        (old, new, ConflictRecord(old, new, "", "", noted_at=utc_now_rfc3339()))
+        for old, new in forked.items()
+    ]
+    base_conflicts = _parse_conflicts(base_files)
+    for pair, rec in _parse_conflicts(ours_files).items():
+        if pair not in base_conflicts:
+            id_x, id_y = (forked.get(iid, iid) for iid in pair)
+            links.append((id_x, id_y, rec))
+    for id_x, id_y, rec in links:
+        noted = {rec.id_a: rec.rev_a, rec.id_b: rec.rev_b}
+        for x, y in itertools.product(_live(id_x), _live(id_y)):
+            if x == y or (pair := canonical_conflict_pair(x, y)) in conflicts:
+                continue
+            rev_a, rev_b = (
+                noted.get(iid) or sha256_bytes(merged[item_rel_path(iid)]) or ""
+                for iid in pair
+            )
+            conflicts[pair] = replace(
+                rec, id_a=pair[0], id_b=pair[1], rev_a=rev_a, rev_b=rev_b
+            )
+            merged[_CONFLICTS_REL] = format_conflicts_json(
+                [*conflicts.values()]
+            ).encode()
     return StructuralMergeResult(
         merged_files=merged, forked_items=tuple(forked.items())
     )
