@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
@@ -32,7 +33,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript
-from agentkit.memory._slots import acquire_slot_blocking
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_DIR = _REPO_ROOT / "src" / "agentkit" / "memory"
@@ -151,7 +151,7 @@ def test_sigkill_of_slot_holder_releases_slot_via_kernel(tmp_path: Path) -> None
     slots_dir = tmp_path / "slots"
     code = (
         f"import sys, time; sys.path.insert(0, {str(_SRC_DIR.parents[1])!r}); "
-        f"from pathlib import Path; from agentkit.memory._slots import acquire_slot_blocking; "
+        f"from pathlib import Path; from agentkit._slots import acquire_slot_blocking; "
         f"lease = acquire_slot_blocking(Path({str(slots_dir)!r}), cap=1, poll_interval=0.01); "
         f"print('HELD', flush=True); time.sleep(60)"
     )

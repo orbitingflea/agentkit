@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-import agentkit.memory._slots as slots_mod
+import agentkit._slots as slots_mod
 from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.agent import _session_stream_file as stream
 from agentkit.memory import (
