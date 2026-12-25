@@ -134,9 +134,11 @@ def scan_transcript_for_reads(
 
     unmatched: dict[str, set[str]] = {}
     confirmed: set[str] = set()
+    skipped = False
     for p in pending:
         anchors = file_anchors(p)
         if anchors is None:
+            skipped = True
             continue
         if not anchors:
             confirmed.add(p)
@@ -185,25 +187,44 @@ def scan_transcript_for_reads(
     except OSError:
         return confirmed, current_path, offset
 
+    chunk_start = read_start
     if read_start > offset:
         first_nl = chunk.find(b"\n")
         if first_nl < 0:
             return confirmed, current_path, offset
         chunk = chunk[first_nl + 1 :]
+        chunk_start += first_nl + 1
     last_nl = chunk.rfind(b"\n")
     if last_nl < 0:
-        return confirmed, current_path, offset
+        return confirmed, current_path, (offset if skipped else chunk_start)
+    scanned_end = chunk_start + last_nl + 1
 
-    for outputs in decode_tool_outputs(chunk[: last_nl + 1].splitlines()):
+    raw_lines = chunk[: last_nl + 1].split(b"\n")[:-1]
+    first_partial: dict[str, int] = {}
+    line_offset = chunk_start
+    for raw_line, outputs in zip(
+        raw_lines, decode_tool_outputs(raw_lines), strict=True
+    ):
         for out in outputs:
             for path, needed in list(unmatched.items()):
-                needed.difference_update([a for a in needed if a in out])
+                matched = [a for a in needed if a in out]
+                if not matched:
+                    continue
+                needed.difference_update(matched)
                 if not needed:
                     confirmed.add(path)
                     del unmatched[path]
+                    first_partial.pop(path, None)
+                elif path not in first_partial:
+                    first_partial[path] = line_offset
             if not unmatched:
-                return confirmed, current_path, offset
-    return confirmed, current_path, offset
+                return confirmed, current_path, (offset if skipped else scanned_end)
+        line_offset += len(raw_line) + 1
+
+    if skipped:
+        return confirmed, current_path, offset
+    next_offset = min(first_partial.values()) if first_partial else scanned_end
+    return confirmed, current_path, next_offset
 
 
 def format_entry_line(path: str) -> str:
