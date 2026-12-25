@@ -417,3 +417,22 @@ def test_same_name_attachments_stay_immutable(tmp_path: Path) -> None:
             assert e.call("GET", f"{base}/{name}")[:2] == (200, data)
     finally:
         e.close()
+
+
+def test_rename_keeps_the_key_and_the_attachments(env: Env, tmp_path: Path) -> None:
+    env.router.bind_thread(P, "k1", "s1", title="Original")
+    src = tmp_path / "pic.png"
+    src.write_bytes(b"\x89PNG-keep")
+    env.core.post(P, "k1", "see attached", files=[str(src)])
+    threads = f"/v1/projects/{P}/threads"
+    for method, path, body in (
+        ("PATCH", f"{threads}/k1", {"title": "Renamed"}),
+        ("POST", threads, {"key": "k1", "title": "Renamed"}),
+    ):
+        env.core.on_rename(P, "k1", "k1", new_title="Before")
+        status, thread, _ = env.call(method, path, body)
+        assert (status, thread["key"], thread["title"]) == (200, "k1", "Renamed")
+        page = env.call("GET", f"{threads}/k1/messages")[1]
+        [stored] = page["messages"][-1]["files"]
+        got = env.call("GET", f"{threads}/k1/files/{stored}")
+        assert got[:2] == (200, b"\x89PNG-keep")

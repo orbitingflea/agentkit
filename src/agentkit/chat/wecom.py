@@ -129,7 +129,7 @@ class WeComAdapter:
             on_message=self._on_ws_frame,
         )
         self._router: Router | None = None
-        self._seen: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
+        self._stored: BoundedDict[str, str | None] = BoundedDict(_DEDUP_CAP)
         self._in_flight: dict[str, str] = {}
         self._seen_lock = threading.Lock()
         self._queue: queue.Queue[InboundMessage | None] = queue.Queue(_QUEUE_CAP)
@@ -231,7 +231,8 @@ class WeComAdapter:
         if self._allowed is not None and msg.userid not in self._allowed:
             return
         with self._seen_lock:
-            if msg.msgid in self._seen or msg.msgid in self._in_flight:
+            is_done = self._stored.peek(msg.msgid, "") is None
+            if is_done or msg.msgid in self._in_flight:
                 return
             if self._queue.full():
                 logger.error("WeCom inbound queue is full; dropped %s", msg.msgid)
@@ -245,19 +246,20 @@ class WeComAdapter:
             try:
                 if router is None:
                     raise RuntimeError("WeCom adapter has no router")
-                thread_id = self._store_inbound(router, msg)
-                self._settle(msg.msgid, stored=True)
-                if thread_id is not None:
-                    router.wake(thread_id)
+                self._deliver(router, msg)
             except Exception:
-                self._settle(msg.msgid, stored=False)
                 logger.exception("Failed to deliver WeCom message %s", msg.msgid)
+            finally:
+                with self._seen_lock:
+                    del self._in_flight[msg.msgid]
 
-    def _settle(self, msgid: str, *, stored: bool) -> None:
-        with self._seen_lock:
-            self._in_flight.pop(msgid, None)
-            if stored:
-                self._seen[msgid] = True
+    def _deliver(self, router: Router, msg: InboundMessage) -> None:
+        """Store `msg` and wake its thread; a repeat goes on where the last try failed."""
+        if msg.msgid not in self._stored:
+            self._stored[msg.msgid] = self._store_inbound(router, msg)
+        if (thread_id := self._stored[msg.msgid]) is not None:
+            router.wake(thread_id)
+            self._stored[msg.msgid] = None
 
     def _store(self, router: Router, chattype: str, chat_id: str, title: str) -> Store:
         project = self.chat_project(chattype, chat_id)
