@@ -306,6 +306,12 @@ def test_decode_render_codex_tools_agy_response_unhashable_and_budget_fallback()
             ),
             _codex(
                 {
+                    "type": "custom_tool_call_output",
+                    "output": [{"type": "input_text", "text": "NORMAL CODEX"}],
+                }
+            ),
+            _codex(
+                {
                     "type": "function_call_output",
                     "output": "Script running "
                     + json.dumps(
