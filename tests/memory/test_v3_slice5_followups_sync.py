@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from agentkit.memory import (
     Pool,
     PublishRequest,
     RedirectEntry,
+    _sync_git,
     append_item,
     commit_v3_snapshot,
     format_redirects,
@@ -370,3 +372,51 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
     res_to = sync_synced_pool(pool_b, state_dir=state_b)
     assert res_to.status == "fetch_failed"
     assert "timed out" in res_to.error_message.lower()
+
+
+@pytest.mark.parametrize("step", ["commit", "add", "merge"])
+def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
+    state_a, state_b = tmp_path / "state_a", tmp_path / "state_b"
+    _git(repo_b, "remote", "rename", "origin", "team/pool")
+    shared_id, _ = append_item(
+        repo_a,
+        Pool.SYNCED,
+        state_dir=state_a,
+        host_tag="a1",
+        keywords="shared",
+        summary="Base",
+        sources=("repo:s.md#L1#sha:0123456789ab",),
+        body="Base body.",
+        auto_commit=True,
+        auto_push=True,
+    )
+    assert sync_synced_pool(repo_b, state_dir=state_b).status == "fast_forwarded"
+    shared = f"v3/items/{shared_id}.md"
+    for repo, body in ((repo_a, "Remote body."), (repo_b, "Local body.")):
+        text = (repo / shared).read_text("utf-8")
+        (repo / shared).write_text(text.replace("Base body.", body), "utf-8")
+        _git(repo, "commit", "-qam", "edit")
+    _git(repo_a, "push", "-q")
+
+    run_git = _sync_git._git
+
+    def _stop(repo: str, args: list[str], *rest: Any, **options: Any) -> str:
+        if args[0] == step and (step == "commit" or repo == str(repo_b)):
+            raise KeyboardInterrupt
+        return run_git(repo, args, *rest, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_sync_git, "_git", _stop)
+        with pytest.raises(KeyboardInterrupt):
+            sync_synced_pool(repo_b, state_dir=state_b)
+
+    res = sync_synced_pool(repo_b, state_dir=state_b)
+    assert res.status == "merged", res.error_message
+    bodies = {p.read_text("utf-8") for p in (repo_b / "v3" / "items").glob("*.md")}
+    assert len(bodies) == 2 and "Remote body." in (repo_b / shared).read_text("utf-8")
+    assert any("Local body." in body for body in bodies)
+    assert not _git(repo_b, "status", "--porcelain")
+    assert len(json.loads((repo_b / "v3" / "conflicts.json").read_text("utf-8"))) == 1

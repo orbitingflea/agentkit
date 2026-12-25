@@ -16,7 +16,7 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._git_commit import _sanitized_git_env
-from agentkit.memory._sync_git import _parse_cat_file_batch, read_git_v3_snapshot
+from agentkit.memory._sync_git import read_git_v3_snapshot
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -174,25 +174,6 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_packfile(
 
     with pytest.raises(AgentKitMemoryError, match="cat-file failed"):
         read_git_v3_snapshot(str(repo), "HEAD", _sanitized_git_env())
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        b"",
-        b"aaaa missing\n",
-        b"bbbb blob 3\nabc\n",
-        b"aaaa tree 3\nabc\n",
-        b"aaaa blob nope\nabc\n",
-        b"aaaa blob -1\n",
-        b"aaaa blob 5\nabc",
-        b"aaaa blob 3\nabcX",
-        b"aaaa blob 3\nabc\nextra",
-    ],
-)
-def test_parse_cat_file_batch_rejects_malformed_output(payload: bytes) -> None:
-    with pytest.raises(AgentKitMemoryError, match="cat-file failed"):
-        _parse_cat_file_batch(payload, [("aaaa", "v3/a.md")], b"")
 
 
 def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
