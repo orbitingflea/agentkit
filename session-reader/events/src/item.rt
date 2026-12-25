@@ -12,7 +12,8 @@ pub fn decode(item: &Value) -> Result<Event, String> {
     let has_failed = status.as_ref().is_some_and(|status| {
         matches!(status.to_uppercase().as_str(), "FAILED" | "ERROR")
     });
-    let is_error = item.get("isError").and_then(Value::as_bool);
+    let is_error =
+        if has_failed { Some(true) } else { item.get("isError").and_then(Value::as_bool) };
     let args = item.get("args");
     Ok(Event {
         ts: filled(item.get("ts")),
@@ -20,7 +21,7 @@ pub fn decode(item: &Value) -> Result<Event, String> {
         proxy_name: filled(item.get("proxyName")),
         args: args.filter(|args| matches!(args, Value::Object(_) | Value::Text(_))).cloned(),
         call_id: filled(item.get("callId")),
-        is_error: is_error.or(if has_failed { Some(true) } else { None }),
+        is_error,
         status,
         output: item.get("output").and_then(Value::as_text).map(|text| text.to_string()),
         item_id: filled(item.get("itemId")),
@@ -32,7 +33,7 @@ pub fn decode(item: &Value) -> Result<Event, String> {
 
 #[test]
 fn reads_items() {
-    let item = "{\"kind\":\"tool_call\",\"status\":\"failed\",\"toolName\":\"Bash\",\"args\":[1],\"output\":\"\",\"runId\":\"\"}";
+    let item = "{\"kind\":\"tool_call\",\"status\":\"failed\",\"isError\":false,\"toolName\":\"Bash\",\"args\":[1],\"output\":\"\",\"runId\":\"\"}";
     let event = decode(&json::parse(item).unwrap()).unwrap();
     let expected = "{\"kind\":\"tool_call\",\"text\":\"\",\"tool_name\":\"Bash\",\"is_error\":true,\"status\":\"failed\",\"output\":\"\"}";
     assert_eq!(json::write(&event.to_json()), expected);

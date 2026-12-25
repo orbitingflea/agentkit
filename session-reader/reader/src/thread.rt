@@ -32,7 +32,7 @@ fn metadata(page: &Value) -> Result<Value, Fault> {
     }
 }
 
-/// Makes the view of whole items, which T3 has not reduced to a view.
+/// Makes the view of items that T3 has not reduced to the messages of a chat.
 fn show<'a>(
     items: impl Iterator<Item = &'a Value>,
     view: View,
@@ -83,8 +83,8 @@ pub fn snapshot(request: &Request) -> Result<Value, Fault> {
 pub fn read(request: &Request) -> Result<Value, Fault> {
     let view = request.view()?;
     let is_remote = request.text("environment_id").is_some();
-    let is_local_chat = view == View::Messages && !is_remote;
-    let latest = if is_local_chat { None } else { request.size("limit") };
+    let is_chat = view == View::Messages;
+    let latest = if is_chat && !is_remote { None } else { request.size("limit") };
     let after = if request.is_set("all_items") && latest.is_none() { Some(-1) } else { None };
     let mut pages = Pages::open(request, after, latest.map(|count| count as i64))?;
     let mut last = Value::Null;
@@ -99,10 +99,10 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         last = page;
     }
     let details = if is_remote { object(Vec::new()) } else { metadata(&last)? };
-    let events = if is_local_chat {
-        show(items.iter(), view, request)?
-    } else {
+    let events = if is_chat && is_remote {
         items.iter().map(parse).collect::<Result<Vec<Event>, Fault>>()?
+    } else {
+        show(items.iter(), view, request)?
     };
     Ok(answer(&last, &events, details, items.is_empty(), view))
 }
@@ -126,6 +126,10 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
         items.sort_by_key(position);
         last = items.last().filter(|_| is_end).map_or(Value::Null, |item| number(position(item)));
         for item in &items {
+            if window.is_full() {
+                is_end = false;
+                break 'pages;
+            }
             let position = position(item);
             let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
                 "t3 item missing required boolean 'finalized'".to_string(),
