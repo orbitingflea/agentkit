@@ -16,6 +16,7 @@ from agentkit.chat import Core, Router, _app
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._prompts import t3_reply_hint, zulip_system_prompt
 from agentkit.chat._zulip_cli import load_config
+from agentkit.chat._zulip_settings import ZulipCredentials, ZulipSettings
 from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zulip import (
     ENV_ZULIP_CONFIG,
@@ -68,81 +69,70 @@ def _cli_env(monkeypatch: pytest.MonkeyPatch, *, rc: Path | None) -> None:
     monkeypatch.setenv(ENV_T3_TOKEN, "t3-secret-token")
 
 
-def test_load_config_defaults_and_full(tmp_path: Path, sock_dir: Path) -> None:
-    loaded = load_config(_write(tmp_path, _config(tmp_path, sock_dir)))
-    assert loaded.project == "zulip"
-    assert loaded.streams == (StreamConfig(10, "all", False),)
-    assert loaded.listen_public_streams is False
-    assert loaded.listen_private_streams is False
-    assert loaded.blocked_stream_ids == frozenset()
-    assert loaded.read_public_streams is False
-    assert loaded.read_private_streams is False
-    assert loaded.read_streams == frozenset()
-    assert loaded.blocked_read_stream_ids == frozenset()
-    assert loaded.allowed_user_ids is None
-    assert loaded.allow_guests is False
-    assert loaded.adopt_history == 30
-    assert loaded.send_timeout == 30.0
-    assert loaded.operator_user_id is None
+def _load(tmp_path: Path, config: object) -> ZulipSettings:
+    options = load_config(_write(tmp_path, config)).adapter_options
+    creds = ZulipCredentials("https://z.example.com", "bot@example.com", "key")
+    return ZulipSettings.from_kwargs(credentials=creds, **options)
 
-    full = _config(
-        tmp_path,
-        sock_dir,
-        project="lab",
-        streams=[
+
+def test_load_config_defaults_and_full(tmp_path: Path, sock_dir: Path) -> None:
+    defaults: dict[str, Any] = {
+        "project": "zulip",
+        "streams": {10: StreamConfig(10, "all", False)},
+        "listen_public_streams": False,
+        "listen_private_streams": False,
+        "blocked_stream_ids": frozenset(),
+        "read_public_streams": False,
+        "read_private_streams": False,
+        "read_streams": frozenset(),
+        "blocked_read_stream_ids": frozenset(),
+        "allowed_user_ids": None,
+        "allow_guests": False,
+        "adopt_history": 30,
+        "send_timeout": 30.0,
+        "operator_user_id": None,
+    }
+    loaded = _load(tmp_path, _config(tmp_path, sock_dir))
+    assert {name: getattr(loaded, name) for name in defaults} == defaults
+
+    full: dict[str, Any] = {
+        "project": "lab",
+        "streams": [
             10,
             {"id": 15, "respond": "mention"},
             {"id": 20, "all_topics": True},
         ],
-        listen_public_streams=True,
-        listen_private_streams=True,
-        blocked_stream_ids=[30, 40],
-        read_public_streams=True,
-        read_private_streams=True,
-        read_streams=[50, 60],
-        blocked_read_stream_ids=[70],
-        allowed_user_ids=[42, 43],
-        allow_guests=True,
-        adopt_history=15,
-        send_timeout=12.5,
-        operator_user_id=99,
-    )
-    full["t3code"]["runtime_mode"] = "full-access"
-    loaded = load_config(_write(tmp_path, full))
-    assert loaded.project == "lab"
-    assert loaded.streams == (
-        StreamConfig(10, "all", False),
-        StreamConfig(15, "mention", False),
-        StreamConfig(20, "all", True),
-    )
-    assert loaded.listen_public_streams is True
-    assert loaded.listen_private_streams is True
-    assert loaded.blocked_stream_ids == frozenset({30, 40})
-    assert loaded.read_public_streams is True
-    assert loaded.read_private_streams is True
-    assert loaded.read_streams == frozenset({50, 60})
-    assert loaded.blocked_read_stream_ids == frozenset({70})
-    assert loaded.allowed_user_ids == frozenset({42, 43})
-    assert loaded.allow_guests is True
-    assert loaded.adopt_history == 15
-    assert loaded.send_timeout == 12.5
-    assert loaded.operator_user_id == 99
-    assert loaded.t3code["runtime_mode"] == "full-access"
+        "listen_public_streams": True,
+        "listen_private_streams": True,
+        "blocked_stream_ids": [30, 40],
+        "read_public_streams": True,
+        "read_private_streams": True,
+        "read_streams": [50, 60],
+        "blocked_read_stream_ids": [70],
+        "allowed_user_ids": [42, 43],
+        "allow_guests": True,
+        "adopt_history": 15,
+        "send_timeout": 12.5,
+        "operator_user_id": 99,
+    }
+    loaded = _load(tmp_path, _config(tmp_path, sock_dir, **full))
+    streams = {
+        10: StreamConfig(10, "all", False),
+        15: StreamConfig(15, "mention", False),
+        20: StreamConfig(20, "all", True),
+    }
+    expected = {
+        name: frozenset(value) if isinstance(value, list) else value
+        for name, value in (full | {"streams": streams}).items()
+    }
+    assert {name: getattr(loaded, name) for name in full} == expected
 
-    # `streams` is optional when either default switch is True, and `blocked_stream_ids=[]` is valid.
-    pub_only = {
-        k: v for k, v in _config(tmp_path, sock_dir).items() if k != "streams"
-    } | {"listen_public_streams": True, "blocked_stream_ids": []}
-    loaded_pub = load_config(_write(tmp_path, pub_only))
-    assert loaded_pub.streams == ()
-    assert loaded_pub.listen_public_streams is True
-    assert loaded_pub.listen_private_streams is False
-    assert loaded_pub.blocked_stream_ids == frozenset()
-
-    priv_only = _config(tmp_path, sock_dir, streams=[], listen_private_streams=True)
-    loaded_priv = load_config(_write(tmp_path, priv_only))
-    assert loaded_priv.streams == ()
-    assert loaded_priv.listen_private_streams is True
+    # `streams` is optional when either default switch is on.
+    public = _config(tmp_path, sock_dir, listen_public_streams=True)
+    del public["streams"]
+    assert _load(tmp_path, public).streams == {}
+    private = _config(tmp_path, sock_dir, streams=[], listen_private_streams=True)
+    assert _load(tmp_path, private).streams == {}
 
 
 @pytest.mark.parametrize(
@@ -199,7 +189,7 @@ def test_load_config_rejects_invalid(
     tmp_path: Path, sock_dir: Path, mutate: Any, message: str
 ) -> None:
     with pytest.raises((TypeError, ValueError), match=message):
-        load_config(_write(tmp_path, mutate(_config(tmp_path, sock_dir))))
+        _load(tmp_path, mutate(_config(tmp_path, sock_dir)))
 
 
 def test_cli_errors_and_no_secret_leak(
@@ -325,12 +315,12 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
     assert seen["adapter_kwargs"]["project"] == "lab"
     assert seen["adapter_kwargs"]["listen_public_streams"] is True
     assert seen["adapter_kwargs"]["listen_private_streams"] is False
-    assert seen["adapter_kwargs"]["blocked_stream_ids"] == frozenset({30})
+    assert seen["adapter_kwargs"]["blocked_stream_ids"] == [30]
     assert seen["adapter_kwargs"]["read_public_streams"] is True
     assert seen["adapter_kwargs"]["read_private_streams"] is False
-    assert seen["adapter_kwargs"]["read_streams"] == frozenset({50})
-    assert seen["adapter_kwargs"]["blocked_read_stream_ids"] == frozenset({60})
-    assert seen["adapter_kwargs"]["allowed_user_ids"] == frozenset({7})
+    assert seen["adapter_kwargs"]["read_streams"] == [50]
+    assert seen["adapter_kwargs"]["blocked_read_stream_ids"] == [60]
+    assert seen["adapter_kwargs"]["allowed_user_ids"] == [7]
     assert seen["adapter_kwargs"]["operator_user_id"] == 77
     assert seen["adapter_kwargs"]["credentials"].email == "bot@example.com"
     externals = seen["router_kwargs"]["externals"]

@@ -29,15 +29,15 @@ from agentkit.chat._discord_settings import (
     check_snowflake,
 )
 from agentkit.chat._discord_wire import (
+    DISCORD_MAX_CONTENT,
     DISCORD_MAX_FILES,
     can_edit_chunks,
     parse_message_ids,
     parse_snowflake,
-    require_text,
-    split_message,
     thread_title,
 )
 from agentkit.chat._names import EntryView, Limits, NameSync
+from agentkit.chat._outbound_text import require_text, split_message
 from agentkit.chat._router import Router
 from agentkit.chat._types import Channel
 from agentkit.chat._validate import require_str
@@ -173,9 +173,12 @@ class DiscordAdapter:
         with contextlib.ExitStack() as stack:
             atts = resolve_attachments(files, stack)
             chunks = split_message(
-                require_str(text, "text", non_empty=False)
-                if atts
-                else require_text(text)
+                (
+                    require_str(text, "text", non_empty=False)
+                    if atts
+                    else require_text(text)
+                ),
+                limit=DISCORD_MAX_CONTENT,
             )
             loop_files = dup_attachments(atts)
             visible: list[str | None] = [None]
@@ -207,7 +210,7 @@ class DiscordAdapter:
             raise TypeError("has_files must be a bool")
         if not isinstance(allow_append, bool):
             raise TypeError("allow_append must be a bool")
-        chunks = split_message(require_text(text))
+        chunks = split_message(require_text(text), limit=DISCORD_MAX_CONTENT)
         if len(chunks) > len(mids) and (not allow_append or has_files):
             raise ValueError(
                 f"Discord edit text needs {len(chunks)} messages, "

@@ -381,7 +381,7 @@ def catch_up_streams(
             if exc.status != 400:
                 raise
             logger.warning("Zulip channel %s cannot be read (%s)", sid, exc)
-    if stop.is_set():
-        return
     for msg in sorted(missed, key=lambda m: int(m["id"])):
+        if stop.is_set():
+            return
         on_message(msg, msg.get("flags"), core, router)

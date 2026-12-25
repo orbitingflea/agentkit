@@ -20,7 +20,7 @@ from support.discord_title_harness import (
     FakeThread,
     TitleClient,
     make_event,
-    rename_by_human,
+    rename_by_agent,
     running_title,
     set_event,
     title_auto_of,
@@ -112,7 +112,7 @@ def test_i3_2_cutover_on_ready_preserves_pending_auto_title_and_adopts_human(
     with running_title(tmp_path, start=False) as h:
         auto_thread = h.thread("Starter A")
         human_thread = h.thread("Starter B")
-        assert rename_by_human(
+        assert rename_by_agent(
             h, auto_thread, "Auto Title", expected_title="Starter A", auto_stage=1
         )
         human_thread.name = "Human Title"
@@ -135,7 +135,7 @@ def test_offline_human_rename_on_auto_titled_thread_without_ledger_is_adopted(
     dir_a.mkdir()
     with running_title(dir_a, start=False) as h1:
         thread = h1.thread("Starter")
-        assert rename_by_human(
+        assert rename_by_agent(
             h1, thread, "Auto Title", expected_title="Starter", auto_stage=1
         )
     thread.name = "Human Title"
@@ -153,7 +153,7 @@ def test_offline_human_rename_on_auto_titled_thread_without_ledger_is_adopted(
     dir_b.mkdir()
     with running_title(dir_b) as h1:
         t2 = h1.mention("Starter")
-        assert rename_by_human(
+        assert rename_by_agent(
             h1, t2, "Auto Title", expected_title="Starter", auto_stage=1
         )
         wait_until(lambda: t2.name == "Auto Title")
@@ -182,7 +182,7 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
     dir_m.mkdir()
     with running_title(dir_m, start=False) as h1:
         t_man = h1.thread("Starter A")
-        assert rename_by_human(h1, t_man, "Manual B")
+        assert rename_by_agent(h1, t_man, "Manual B")
     assert not (dir_m / "names.json").exists()
     with running_title(dir_m, start=False) as h2:
         h2.client.threads[t_man.id] = t_man
@@ -196,7 +196,7 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
     dir_a.mkdir()
     with running_title(dir_a, start=False) as h1:
         t_arch = h1.thread("Starter A")
-        assert rename_by_human(
+        assert rename_by_agent(
             h1, t_arch, "Pending Auto", expected_title="Starter A", auto_stage=1
         )
     t_arch.archived = True
@@ -214,7 +214,7 @@ def test_cold_ledger_preserves_pending_manual_archived_and_503_titles(
     dir_f.mkdir()
     with running_title(dir_f, start=False) as h1:
         t_fail = h1.thread("Starter")
-        assert rename_by_human(
+        assert rename_by_agent(
             h1, t_fail, "Auto Title", expected_title="Starter", auto_stage=1
         )
     with running_title(dir_f, start=False) as h2:
@@ -236,7 +236,7 @@ def test_pruned_ledger_preserves_pending_auto_title_after_31d(tmp_path: Path) ->
     with running_title(tmp_path, title_hold=600.0) as h1:
         thread = h1.mention("starter")
         h1.client.fetch_gate = h1.call(make_event())
-        assert rename_by_human(
+        assert rename_by_agent(
             h1, thread, "Auto Title", expected_title="starter", auto_stage=1
         )
         thread.archived = True
@@ -294,10 +294,10 @@ def test_keep_title_while_pending_and_hold_recovery_with_badge_diff(
     with running_title(dir_k, title_hold=600.0) as h:
         thread = h.mention("Starter A")
         h.status(thread, "blocked")
-        assert rename_by_human(
+        assert rename_by_agent(
             h, thread, "Pending auto B", expected_title="Starter A", auto_stage=1
         )
-        assert rename_by_human(
+        assert rename_by_agent(
             h,
             thread,
             None,

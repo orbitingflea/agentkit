@@ -13,38 +13,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
-from http.client import HTTPMessage
-from typing import IO, Any, Literal
+from typing import Any, Literal
 
+from agentkit.chat._t3_client import NO_REDIRECT_OPENER
 from agentkit.chat._zulip_settings import ZulipCredentials
 
 _USER_AGENT = "agentkit-chat-zulip/0.2"
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 __all__ = [
-    "NO_REDIRECT_OPENER",
     "ZulipApiError",
     "ZulipClient",
     "ZulipTransportError",
     "is_not_found_delete_error",
 ]
-
-
-class _RejectRedirects(urllib.request.HTTPRedirectHandler):
-    # Returning None makes urllib raise HTTPError instead of forwarding Basic Auth.
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        return None
-
-
-NO_REDIRECT_OPENER = urllib.request.build_opener(_RejectRedirects)
 
 
 class ZulipApiError(RuntimeError):

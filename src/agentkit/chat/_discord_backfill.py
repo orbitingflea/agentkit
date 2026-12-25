@@ -188,8 +188,6 @@ async def run_catchup(
                     attempt = 0
                     await asyncio.sleep(0)
                 return
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning(
                     "Failed to backfill Discord thread %s", tid, exc_info=True

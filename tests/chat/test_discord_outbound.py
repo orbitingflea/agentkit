@@ -23,7 +23,7 @@ from support.discord_harness import (
 import agentkit.chat._discord_chunks as discord_chunks
 import agentkit.chat._discord_loop as discord_loop
 from agentkit.chat import DeliveryUnknown, PartialDelivery
-from agentkit.chat._discord_wire import DISCORD_MAX_CONTENT, split_message
+from agentkit.chat._outbound_text import split_message
 from agentkit.chat.discord import DiscordAdapter
 
 
@@ -37,19 +37,15 @@ def _files(directory: Path, count: int, size: int = 4) -> list[str]:
 
 
 def test_split_message() -> None:
-    assert split_message("hello") == ["hello"]
-    assert split_message("") == []
-    assert split_message("a" * 4500) == ["a" * 2000, "a" * 2000, "a" * 500]
-    lines = "a" * 1500 + "\n" + "b" * 1500
-    assert split_message(lines) == ["a" * 1500 + "\n", "b" * 1500]
-    text = "".join(f"line {i}\n" for i in range(1000))
-    chunks = split_message(text)
-    assert len(chunks) > 1
-    assert all(len(chunk) <= DISCORD_MAX_CONTENT for chunk in chunks)
-    assert all(chunk.endswith("\n") for chunk in chunks)
-    assert "".join(chunks) == text
-    assert split_message("a" * 10 + "\n" + " " * 10, limit=10) == ["a" * 10]
-    assert split_message("abc\ndefgh", limit=4) == ["abc\n", "defg", "h"]
+    for text, chunks in (
+        ("", []),
+        ("abc", ["abc"]),
+        ("a\nb\nc\n", ["a\nb\n", "c\n"]),
+        ("abcdefghi", ["abcd", "efgh", "i"]),
+        ("abc\ndefgh", ["abc\n", "defg", "h"]),
+        ("abcd\n    ", ["abcd"]),
+    ):
+        assert split_message(text, limit=4) == chunks
 
 
 def test_post_and_edit_cross_into_discord(tmp_path: Path) -> None:

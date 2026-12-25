@@ -20,7 +20,7 @@ from agentkit.chat._discord_events import (
     ThreadEvent,
     ThreadUpdateEvent,
 )
-from agentkit.chat._discord_wire import DISCORD_EPOCH_MS, Inbound
+from agentkit.chat._discord_wire import Inbound
 
 _OVERLAP = 2
 
@@ -218,10 +218,6 @@ def run_ingest_bfs(
                 )
 
     return True, len(visited), "PASS"
-
-
-def _snowflake_at(ts_sec: float) -> int:
-    return int(ts_sec * 1000 - DISCORD_EPOCH_MS) << 22
 
 
 @dataclass(frozen=True, slots=True)

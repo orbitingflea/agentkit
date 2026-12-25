@@ -101,7 +101,7 @@ class FakeAttendee:
                 url = urllib.parse.urlsplit(self.path)
                 assert url.path.endswith("/participants")
                 if stub.names_fail:
-                    self._json(502, {})
+                    self._cut_off(502)
                     return
                 query = urllib.parse.parse_qs(url.query)
                 start = int(query.get("cursor", ["0"])[0])
@@ -131,7 +131,7 @@ class FakeAttendee:
                     bot_id = self.path.split("/")[4]
                     code, _msg_id = stub.record_chat(bot_id, body)
                     if code != 200:
-                        self._json(code, {"detail": "send failed"})
+                        self._cut_off(code)
                     else:
                         self.send_response(200)
                         self.send_header("Content-Length", "0")
@@ -142,6 +142,12 @@ class FakeAttendee:
                     self._json(200, {})
                     return
                 self._json(404, {"detail": "not found"})
+
+            def _cut_off(self, code: int) -> None:
+                self.send_response(code)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"5\r\ncut")
 
             def _json(self, code: int, obj: dict[str, Any]) -> None:
                 raw = json.dumps(obj).encode("utf-8")
