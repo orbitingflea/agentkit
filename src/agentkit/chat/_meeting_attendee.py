@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -113,7 +114,8 @@ class AttendeeClient:
                 with NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
                     raw = resp.read(_MAX_RESPONSE_BYTES + 1)
             except urllib.error.HTTPError as exc:
-                with exc:
+                detail = ""
+                with exc, suppress(OSError, http.client.HTTPException):
                     detail = exc.read(1024).decode("utf-8", errors="replace")
                 raise AttendeeError(
                     f"Attendee {method} {path} failed: HTTP {exc.code}: {detail}",

@@ -147,3 +147,31 @@ def test_zoom_web_dom_poll_and_send_chat() -> None:
         with pytest.raises(DeliveryUnknown):
             dom.send_chat("Stuck")
         assert cleared == 1
+
+
+def test_a_lost_tab_leaves_the_text_in_the_next_tab_alone() -> None:
+    cleared: list[str] = []
+
+    def on_eval(name: str) -> Any:
+        def evaluate(expr: str) -> Any:
+            if "chat-box__send-btn" in expr and name == "lost":
+                raise ConnectionError
+            if "HTMLTextAreaElement" in expr:
+                cleared.append(name)
+            return "focused"
+
+        return evaluate
+
+    with (
+        FakeCdpServer(on_evaluate=on_eval("lost")) as lost,
+        FakeCdpServer(on_evaluate=on_eval("next")) as other,
+    ):
+        lost.targets = [
+            {"type": "page", "url": lost.page_url, "webSocketDebuggerUrl": s.ws_url}
+            for s in (lost, other)
+        ]
+        for expected in ([], ["lost"]):
+            with CdpClient(lost.cdp_url) as client, pytest.raises(DeliveryUnknown):
+                ZoomWebDom(client).send_chat("Hi")
+            assert cleared == expected
+            lost.targets.pop()

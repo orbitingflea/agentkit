@@ -272,6 +272,12 @@ class CdpClient:
             except OSError:
                 pass
 
+    def tab(self) -> str:
+        """Connect if needed and return the address of the tab in use."""
+        with self._lock:
+            self._ensure_connected_locked()
+            return self._target_ws_url
+
     def refresh_target(self) -> bool:
         """Leave a tab that shows no meeting if another tab may show it."""
         with self._lock:

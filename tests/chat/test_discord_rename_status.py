@@ -12,7 +12,7 @@ from support.discord_title_harness import (
     TITLE_PROJECT,
     http_error,
     make_event,
-    rename_by_human,
+    rename_by_agent,
     running_title,
     set_event,
     short_port_timeout,
@@ -29,7 +29,7 @@ def test_title_during_status_read_replans_from_latest(tmp_path: Path) -> None:
         gate = h.client.fetch_gate = h.call(make_event())
         h.poke(thread, after=30)
         wait_until(lambda: h.client.fetches > 0)
-        assert rename_by_human(h, thread, "Better", expected_title="Starter")
+        assert rename_by_agent(h, thread, "Better", expected_title="Starter")
         h.client.fetch_gate = None
         h.call(set_event(gate))
         wait_until(lambda: thread.edits == ["⏩ Better"])
@@ -40,7 +40,7 @@ def test_post_patch_human_rename_is_adopted_and_ignores_stale_payload(
 ) -> None:
     with running_title(tmp_path) as h:
         thread = h.thread()
-        assert rename_by_human(h, thread, "Bot", expected_title="topic")
+        assert rename_by_agent(h, thread, "Bot", expected_title="topic")
         wait_until(lambda: thread.edits == ["Bot"])
         thread.name = "Human"
         h.poke(thread, name="Human")
@@ -71,7 +71,7 @@ def test_unclear_patch_spends_slot_and_rereads(
         thread = h.thread()
         key = str(thread.id)
         thread.gate = h.call(make_event())
-        assert rename_by_human(h, thread, "Slow", expected_title="topic")
+        assert rename_by_agent(h, thread, "Slow", expected_title="topic")
         assert thread.edit_started.wait(5)
         wait_until(
             lambda: (v := h.adapter.inspect_name(key)) is not None
@@ -114,7 +114,7 @@ def test_stop_and_restart_applies_committed_title(
         assert kicks
         stale_cb, stale_args = kicks[-1]
         h.client.fetch_gate = h.call(make_event())
-        assert rename_by_human(h, thread, "New", expected_title="topic")
+        assert rename_by_agent(h, thread, "New", expected_title="topic")
         wait_until(lambda: h.client.fetches > 0)
         h.adapter.stop()
         assert h.worker is not None
@@ -149,7 +149,7 @@ def test_first_rest_read_forwards_prior_human_rename(tmp_path: Path) -> None:
     with running_title(tmp_path) as h:
         thread = h.thread("Starter")
         thread.name = "Human"
-        assert rename_by_human(h, thread, "Bot", expected_title="Starter")
+        assert rename_by_agent(h, thread, "Bot", expected_title="Starter")
         wait_until(lambda: h.title(thread) == "Human")
         assert thread.edits == []
         h.poke(thread)
@@ -178,7 +178,7 @@ def test_archived_park_stays_quiet_until_unarchive_then_applies_title(
         view = h.adapter.inspect_name(key)
         assert view is not None and view.park == "archived"
         fetches_while_parked = h.client.fetches
-        assert rename_by_human(h, thread, "Fresh", expected_title="Starter")
+        assert rename_by_agent(h, thread, "Fresh", expected_title="Starter")
         h.wait_idle(thread)
         assert h.client.fetches == fetches_while_parked
         assert thread.edits == [] and h.title(thread) == "Fresh"
@@ -206,12 +206,12 @@ def test_first_status_preserves_overlength_title_base(tmp_path: Path) -> None:
     full = "x" * 120
     with running_title(tmp_path) as h:
         thread = h.thread("Starter")
-        assert rename_by_human(h, thread, full, expected_title="Starter")
+        assert rename_by_agent(h, thread, full, expected_title="Starter")
         wait_until(lambda: thread.edits == [full[:100]])
         h.status(thread, "done")
         h.poke(thread, after=605)
         h.clock.now += 605
-        assert rename_by_human(h, thread, "Short", expected_title=full)
+        assert rename_by_agent(h, thread, "Short", expected_title=full)
         wait_until(lambda: thread.edits[-1] == "✅ Short")
         assert h.title(thread) == "Short"
 
@@ -253,7 +253,7 @@ def test_human_rename_after_timeout_is_adopted_once_unclear_window_elapses(
         thread = h.thread("Starter")
         key = str(thread.id)
         thread.gate = h.call(make_event())
-        assert rename_by_human(h, thread, "Bot", expected_title="Starter")
+        assert rename_by_agent(h, thread, "Bot", expected_title="Starter")
         assert thread.edit_started.wait(5)
         wait_until(
             lambda: (v := h.adapter.inspect_name(key)) is not None
@@ -284,7 +284,7 @@ def test_status_only_overlength_base_accepts_full_expected_title(
         view = h.adapter.inspect_name(key)
         assert view is not None and not view.need_write
         assert thread.name == "⏩ " + "x" * 98
-        assert rename_by_human(h, thread, "Short", expected_title=full, auto_stage=1)
+        assert rename_by_agent(h, thread, "Short", expected_title=full, auto_stage=1)
         wait_until(lambda: thread.edits[-1] == "⏩ Short")
         h.wait_idle(thread)
         assert h.title(thread) == "Short"

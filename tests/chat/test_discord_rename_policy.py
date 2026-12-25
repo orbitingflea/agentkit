@@ -12,7 +12,7 @@ from support.discord_title_harness import (
     TITLE_PROJECT,
     FakeThread,
     TitleHarness,
-    rename_by_human,
+    rename_by_agent,
     running_title,
     wait_until,
 )
@@ -205,7 +205,7 @@ def test_hold_coalesces_first_title_with_status(tmp_path: Path) -> None:
         h.poke(thread, after=60)
         h.poke(thread, after=60)
         assert thread.edits == []
-        assert rename_by_human(h, thread, "Fix login", expected_title=thread.name)
+        assert rename_by_agent(h, thread, "Fix login", expected_title=thread.name)
         wait_until(lambda: thread.edits == [f"{BELL}Fix login"])
         assert h.title(thread) == "Fix login"
         h.status(thread, "done")
@@ -221,7 +221,7 @@ def test_hold_expires_then_late_title_still_applies(tmp_path: Path) -> None:
         assert thread.edits == []
         h.poke(thread, after=1)
         assert thread.edits == ["✅ starter"]
-        assert rename_by_human(h, thread, "Late", expected_title="starter")
+        assert rename_by_agent(h, thread, "Late", expected_title="starter")
         wait_until(lambda: thread.edits == ["✅ starter", "✅ Late"])
 
 
