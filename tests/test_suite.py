@@ -221,7 +221,7 @@ def test_settings_round_trip(home: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert (skills / f"agentkit-{module}/SKILL.md").is_file()
     switch(home, task=False, memory=False, helper=False)
     cli("check", "--home=~", code=1)
-    assert hook_names() == original
+    assert not hook_names()
     cli("sync", "--home", "~")
     assert not hook_names()
     assert {p.name for p in skills.iterdir()} == {"local", "unify-agent-config"}
