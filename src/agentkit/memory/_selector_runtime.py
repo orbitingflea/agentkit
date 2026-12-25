@@ -389,8 +389,11 @@ def plan_batch(
     common_log: Mapping[str, Any],
     host_config: Path | None,
 ) -> SessionDelivery:
-    """Plan the posts of one completed selector run against the current session state."""
+    """Plan the posts of one completed selector run, after the unsent posts of earlier ones."""
     s_state = _load_session_state(_session_path(host_paths.state_dir, session_id))
+    unsent = s_state.delivery.posts if s_state.delivery is not None else []
+    for post in unsent:
+        s_state.apply_post(post, s_state.round + 1)
     plan = plan_delivery(
         run.picks,
         run.snapshot,
@@ -408,7 +411,8 @@ def plan_batch(
         batch=batch_token,
         round=plan.next_round,
         log=dict(common_log),
-        posts=[
+        posts=unsent
+        + [
             PendingPost(
                 key=f"{plan_id}-{idx}",
                 text=chunk.text,

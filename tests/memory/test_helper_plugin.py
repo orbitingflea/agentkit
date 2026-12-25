@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
+from unittest.mock import Mock
 
 import pytest
 
@@ -292,6 +293,35 @@ def test_retry_after_partial_delivery_sends_exactly_the_remaining_posts(
     state = _load_session_state(_session_path(state_dir, "sess-large"))
     assert state.round == 1
     assert requests(retry_ctx) == ()
+
+
+def test_unsent_posts_go_out_before_the_posts_of_a_changed_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    late_id = "s-03k9ma1zzzz"
+    _write_item(tmp_path / "synced", late_id)
+    posts = _handle_root(ctx, reply)
+    posts[0].on_delivered()
+
+    # The session wrote more before the retry, so the batch is not the same any more.
+    grown = ctx._replace(events=(*ctx.events, {**ctx.events[0], "prompt": "More"}))
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            "agentkit.memory.helper_plugin.load_selector_snapshot",
+            Mock(side_effect=OSError("pool is not readable")),
+        )
+        assert requests(grown) == ()
+    picks = [[ids[-1], 3], [late_id, 3]]
+    retry_posts = _handle_root(grown, _ok_record(json.dumps({"picks": picks})))
+    assert [(p.key, p.text) for p in retry_posts[:-1]] == [
+        (p.key, p.text) for p in posts[1:]
+    ]
+    assert late_id in retry_posts[-1].text and ids[-1] not in retry_posts[-1].text
+    for post in retry_posts:
+        post.on_delivered()
+    assert sorted(_delivered_ids(state_dir)) == sorted([*ids, late_id])
+    assert _load_session_state(_session_path(state_dir, "sess-large")).round == 1
 
 
 def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:

@@ -1,12 +1,13 @@
-"""Ledger of the posts that one selector batch still has to deliver to a session.
+"""Ledger of the posts that the selector still has to deliver to a session.
 
-A batch plan is saved before its first post is sent and never recomputed, so a retry
-sends exactly the posts that have no receipt.
+A plan is saved before its first post is sent. A post stays in the plan with the same key
+and text until it has a receipt, also when a later batch replaces the plan.
 """
 
 from __future__ import annotations
 
 import contextlib
+import datetime
 from collections.abc import Collection
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def open_delivery(
     *,
     target: SessionTarget | None = None,
 ) -> None:
-    """Save the plan of a new batch, replacing the plan of any earlier batch."""
+    """Save the plan of a new batch, which carries the unsent posts of the earlier plan."""
     _validate_session_id(session)
     with _locked_session(state_dir, session) as state:
         if target is not None:
@@ -59,6 +60,7 @@ def confirm_posts(state_dir: Path, session: str, receipts: Collection[str]) -> N
             delivery.posts.remove(post)
             row = {
                 **delivery.log,
+                "ts": datetime.datetime.now(datetime.UTC).isoformat(),
                 "status": "ok",
                 "newly_injected": [item["id"] for item in post.items],
             }

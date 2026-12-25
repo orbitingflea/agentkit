@@ -240,7 +240,7 @@ class PendingPost:
 
 @dataclass(slots=True)
 class SessionDelivery:
-    """The saved plan of the latest selector batch; no posts left means it is complete."""
+    """The plan of the latest selector batch and all unsent posts; it is complete without posts."""
 
     batch: str
     round: int
