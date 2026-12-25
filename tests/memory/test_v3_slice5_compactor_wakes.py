@@ -35,6 +35,8 @@ from tests.memory._compactor_mcp_client import (
     noop_compactor_runner,
 )
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _make_config(tmp_path: Path, *, synced: Path) -> HostConfig:
     seat = SeatProfile(
@@ -194,6 +196,7 @@ def test_two_step_buffer_flush_rediscovery_merge_and_redirects(tmp_path: Path) -
 
 def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -248,6 +251,7 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
             error_kind="runner_error", error_message="boom on page 2"
         )
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3600)
     out1 = run_compactor(
         synced,
         None,
@@ -258,7 +262,6 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         channel="global",
         runner_override={"fake": _fail_page_2},
         enforce_min_gap=False,
-        max_input_tokens=3600,
     )
     assert out1.status == "runner_failed"
     assert out1.pages_processed >= 1
@@ -275,6 +278,7 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         != ""
     )
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3600)
     out2 = run_compactor(
         synced,
         None,
@@ -285,7 +289,6 @@ def test_paginated_patrol_resume_and_checked_updates_only_on_final_page(
         channel="global",
         runner_override={"fake": noop_compactor_runner},
         enforce_min_gap=False,
-        max_input_tokens=3600,
     )
     assert out2.status in {"applied", "noop"}
     assert (

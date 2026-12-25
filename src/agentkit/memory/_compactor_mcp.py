@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from agentkit._mcp import McpToolReply, McpToolSpec, serve_stdio_mcp
 from agentkit.memory import AgentKitMemoryError
@@ -140,12 +140,7 @@ COMPACTOR_TOOL_NAMES: tuple[str, ...] = tuple(
 _HANDLERS: dict[str, _Handler] = {spec.name: handler for spec, handler in _TOOL_ENTRIES}
 
 
-def serve_compactor_mcp(
-    tools: CompactorToolSession,
-    *,
-    stdin: BinaryIO | None = None,
-    stdout: BinaryIO | None = None,
-) -> None:
+def serve_compactor_mcp(tools: CompactorToolSession) -> None:
     """Serve pool-isolated Compactor tools over stdio JSON-RPC 2.0."""
 
     def _call(name: str, arguments: _Json) -> McpToolReply:
@@ -158,8 +153,6 @@ def serve_compactor_mcp(
         server_name=SERVER_NAME,
         tools=COMPACTOR_TOOL_SPECS,
         call_tool=_call,
-        stdin=stdin,
-        stdout=stdout,
     )
 
 
@@ -177,8 +170,8 @@ def compactor_mcp_server(context_path: Path) -> OrganizerMcpServer:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
+def main() -> int:
+    args = sys.argv[1:]
     if len(args) != 1:
         print(
             "usage: -m agentkit.memory._compactor_mcp <context.json>", file=sys.stderr

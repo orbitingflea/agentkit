@@ -46,6 +46,8 @@ from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _make_cfg(
     tmp_path: Path,
@@ -255,16 +257,17 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
 
 def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert "soft_band" in COMPACTOR_OPERATING_GUIDE
 
+    monkeypatch.setattr(_SLICE_LIMIT, 1600)
     with pytest.raises(ValidationError, match="too small"):
         next_slice(
             wake_header="Wake: patrol",
             guide_tokens=2000,
             sections={},
             cards=[("s-03k9ma10001", "card")],
-            max_input_tokens=1600,
         )
 
     bad_toml = tmp_path / "bad.toml"
@@ -395,6 +398,7 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
             assert not a_res.is_error, a_res.text
         return OrganizerResult(reply="Verified repo sources and resolved conflict.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 4000)
     out_repo = run_compactor(
         synced,
         None,
@@ -404,7 +408,6 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
         mode="flush",
         runner_override={"fake": _repo_verify_runner},
         enforce_min_gap=False,
-        max_input_tokens=4000,
     )
     assert out_repo.status == "applied"
     assert load_routing(synced, None, state_dir=cfg.paths.state_dir).conflicts == ()

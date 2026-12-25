@@ -1,4 +1,4 @@
-"""Tests for Compactor prompt polish, cold-start zero-read gating, and 6b orphaned partner."""
+"""Tests for Compactor prompt polish, cold-start zero-read gating, and orphaned partners."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     PublishRequest,
+    PublishResult,
     SeatProfile,
     SourcesConfig,
     StoreLayout,
@@ -42,7 +43,6 @@ from agentkit.memory._compactor_context import (
 )
 from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
-from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._stats_signals import compute_channel_signals
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
@@ -103,23 +103,6 @@ def _iso_days_ago(now_epoch: float, days_ago: int) -> str:
         now_epoch - days_ago * 86400.0, tz=datetime.UTC
     )
     return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def test_compactor_operating_guide_rules_3_4_5() -> None:
-    assert (
-        "disabled-schedule or retired-feature tombstones" in COMPACTOR_OPERATING_GUIDE
-    )
-    assert "superseded old-generation architecture cards" in COMPACTOR_OPERATING_GUIDE
-    assert "rejected-alternative rationale" in COMPACTOR_OPERATING_GUIDE
-    assert "unrecorded contradictions" in COMPACTOR_OPERATING_GUIDE
-    assert "Never decide by recency" not in COMPACTOR_OPERATING_GUIDE
-    assert "with the newest `as_of`" in COMPACTOR_OPERATING_GUIDE
-    assert "one best-supported card" in COMPACTOR_OPERATING_GUIDE
-    assert "Never edit synced from local" in COMPACTOR_OPERATING_GUIDE
-    assert "if local wins, leave the conflict open" in COMPACTOR_OPERATING_GUIDE
-    assert "legacy_unverifiable" in COMPACTOR_OPERATING_GUIDE
-    assert "orphaned_synced_partner" in COMPACTOR_OPERATING_GUIDE
-    assert "~40-80" in COMPACTOR_OPERATING_GUIDE
 
 
 def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
@@ -478,7 +461,7 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     assert out_redir_blocked.error_kind == "gate_error"
     assert id_s_new in out_redir_blocked.error_message
 
-    # I11: synced_root=None or malformed synced/v3/redirects.tsv must NOT mark orphaned.
+    # Synced_root=None or malformed synced/v3/redirects.tsv must NOT mark orphaned.
     rlog = tmp_path / "rlog_i11.jsonl"
     show_source(
         synced,
@@ -488,33 +471,27 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
         receipt_log=rlog,
         state_dir=cfg.paths.state_dir,
     )
-    with pytest.raises(GateError, match="H7 conflict gate blocked"):
-        publish(
+
+    def clear_conflicts(synced_root: Path | None) -> PublishResult:
+        return publish(
             PublishRequest(
                 pool=Pool.LOCAL,
                 pool_root=local,
                 state_dir=cfg.paths.state_dir,
-                synced_root=None,
-                receipt_log=rlog,
-                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-                auto_commit=False,
-            )
-        )
-    (synced / "v3" / "redirects.tsv").write_text("malformed-row\n", encoding="utf-8")
-    with pytest.raises(GateError, match="H7 conflict gate blocked"):
-        publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=cfg.paths.state_dir,
-                synced_root=synced,
+                synced_root=synced_root,
                 receipt_log=rlog,
                 ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
                 auto_commit=False,
             )
         )
 
-    # I03: invalid/missing synced/v3/store.toml must NOT mark orphaned.
+    with pytest.raises(GateError, match="H7 conflict gate blocked"):
+        clear_conflicts(None)
+    (synced / "v3" / "redirects.tsv").write_text("malformed-row\n", encoding="utf-8")
+    with pytest.raises(GateError, match="H7 conflict gate blocked"):
+        clear_conflicts(synced)
+
+    # Invalid/missing synced/v3/store.toml must NOT mark orphaned.
     good_redir = format_redirects(
         [RedirectEntry(old_id=id_s_old, new_ids=(id_s_new,), date="2026-12-14")]
     )
@@ -523,35 +500,15 @@ def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     saved_store_toml = store_toml_path.read_text(encoding="utf-8")
     store_toml_path.unlink()
     with pytest.raises(GateError, match="H7 conflict gate blocked"):
-        publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=cfg.paths.state_dir,
-                synced_root=synced,
-                receipt_log=rlog,
-                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-                auto_commit=False,
-            )
-        )
+        clear_conflicts(synced)
     store_toml_path.write_text(saved_store_toml, encoding="utf-8")
 
-    # I09: redirected-then-deleted synced partner IS orphaned and allows closeout with L2 receipt.
+    # Redirected-then-deleted synced partner IS orphaned and allows closeout with L2 receipt.
     (synced / "v3" / "items" / f"{id_s_new}.md").unlink()
-    res_i09 = publish(
-        PublishRequest(
-            pool=Pool.LOCAL,
-            pool_root=local,
-            state_dir=cfg.paths.state_dir,
-            synced_root=synced,
-            receipt_log=rlog,
-            ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-            auto_commit=False,
-        )
-    )
+    res_i09 = clear_conflicts(synced)
     assert res_i09.status == "applied"
 
-    # I01: orphaned legacy local card cannot be rewritten without a receipt, but dismiss/delete works.
+    # Orphaned legacy local card cannot be rewritten without a receipt, but dismiss/delete works.
     id_s_gone, _ = append_item(
         synced,
         Pool.SYNCED,

@@ -125,75 +125,42 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         encoding="utf-8",
     )
 
-    def _retire_v3_wrong(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
-            assert "Verified v3 uses port 9090" in v_res.text
-            a_res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_leg,
-                            "id_b": id_v3,
-                            "action": "keep_a",
-                        }
-                    ]
-                },
-            )
-            assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
-        return OrganizerResult(reply="Blocked retiring v3 card.")
+    for action in ("keep_a", "dismiss"):
 
-    out_wrong = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="patrol",
-        channel="global",
-        runner_override={"fake": _retire_v3_wrong},
-        enforce_min_gap=False,
-        repo_root=code,
-    )
-    assert out_wrong.status == "runner_failed"
-    assert out_wrong.error_kind == "gate_error"
+        def _wrong(req: OrganizerRequest, action: str = action) -> OrganizerResult:
+            with CompactorMcpClient(req.mcp_server) as mcp:
+                v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
+                assert "Verified v3 uses port 9090" in v_res.text
+                a_res = mcp.call(
+                    "apply_operations",
+                    {
+                        "operations": [
+                            {
+                                "op": "resolve_conflict",
+                                "id_a": id_leg,
+                                "id_b": id_v3,
+                                "action": action,
+                            }
+                        ]
+                    },
+                )
+                assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
+            return OrganizerResult(reply="Blocked.")
 
-    def _dismiss_wrong(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            v_res = mcp.call("verify_source", {"ids": [id_leg, id_v3]})
-            assert "Verified v3 uses port 9090" in v_res.text
-            a_res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_leg,
-                            "id_b": id_v3,
-                            "action": "dismiss",
-                        }
-                    ]
-                },
-            )
-            assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
-        return OrganizerResult(reply="Blocked dismissing without retiring legacy.")
-
-    out_dismiss = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="patrol",
-        channel="global",
-        runner_override={"fake": _dismiss_wrong},
-        enforce_min_gap=False,
-        repo_root=code,
-    )
-    assert out_dismiss.status == "runner_failed"
-    assert out_dismiss.error_kind == "gate_error"
+        out_wrong = run_compactor(
+            synced,
+            None,
+            pool=Pool.SYNCED,
+            config=cfg,
+            state_dir=cfg.paths.state_dir,
+            mode="patrol",
+            channel="global",
+            runner_override={"fake": _wrong},
+            enforce_min_gap=False,
+            repo_root=code,
+        )
+        assert out_wrong.status == "runner_failed"
+        assert out_wrong.error_kind == "gate_error"
 
     def _retire_legacy_ok(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
@@ -234,7 +201,7 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
     assert load_routing(synced, None, state_dir=cfg.paths.state_dir).conflicts == ()
     assert lint_store(synced, None, state_dir=cfg.paths.state_dir).ok
 
-    # 4b. Single-transaction publish gate blocks stripping verified sources from survivor (I07).
+    # Single-transaction publish gate blocks stripping verified sources from survivor.
     id_leg_s, _ = append_item(
         synced,
         Pool.SYNCED,
@@ -310,7 +277,7 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         )
     )
 
-    # 5. Legacy-vs-legacy conflict remains strictly blocked (with real item revisions, I06).
+    # Legacy-vs-legacy conflict remains strictly blocked, with real item revisions.
     id_leg1, _ = append_item(
         synced,
         Pool.SYNCED,

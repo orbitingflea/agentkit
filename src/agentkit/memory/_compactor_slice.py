@@ -17,7 +17,7 @@ from agentkit.memory._selector_format import (
 )
 from agentkit.memory._stats_signals import ChannelSignal
 
-DEFAULT_COMPACTOR_MAX_INPUT_TOKENS: int = 120_000
+MAX_INPUT_TOKENS: int = 120_000
 
 
 SECTIONS = ("labels", "global_lines", "conflicts", "signals")
@@ -100,15 +100,9 @@ def next_slice(
     cards: Sequence[tuple[str, str]],
     shown: AbstractSet[str] = frozenset(),
     page_number: int = 1,
-    max_input_tokens: int | None = None,
 ) -> CompactorSlice:
     """Fill one page with section lines not in `shown`, then with whole item cards."""
-    limit = (
-        DEFAULT_COMPACTOR_MAX_INPUT_TOKENS
-        if max_input_tokens is None
-        else max_input_tokens
-    )
-    available = available_input_tokens(limit)
+    available = available_input_tokens(MAX_INPUT_TOKENS)
     rest = {
         name: lines
         for name in SECTIONS
@@ -121,7 +115,7 @@ def next_slice(
     body = budget - header_tok - _FRAMING_TOKENS
     if body <= 0:
         raise ValidationError(
-            f"max_input_tokens={limit} (available={available}) is too small for "
+            f"max_input_tokens={MAX_INPUT_TOKENS} (available={available}) is too small for "
             f"the compactor guide ({guide_tokens} tokens) and page framing"
         )
     items_tok = _est_tokens("\n" + _HEADINGS["items"])

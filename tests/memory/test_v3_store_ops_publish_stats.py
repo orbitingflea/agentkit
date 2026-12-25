@@ -43,6 +43,8 @@ from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 SRC = "repo:notes.md#L1#sha:111111111111"
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _make_cfg(
     tmp_path: Path,
@@ -277,6 +279,7 @@ def test_i093_merge_and_update_item_reject_non_string_fields(tmp_path: Path) -> 
 
 def test_i094_multipage_patrol_deleting_channel_advances_patrol(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -334,6 +337,7 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
             assert not res.is_error, res.text
         return OrganizerResult(reply="Deleted alpha channel.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 4500)
     out = run_compactor(
         synced,
         None,
@@ -345,7 +349,6 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         runner_override={"fake": _delete_on_first_page},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=4500,
         now_fn=lambda: now,
     )
     assert out.status == "applied"

@@ -31,7 +31,7 @@ from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_
 from agentkit.memory._publish import FileOp
 from agentkit.memory._routing import ChannelScan, PoolRouting, format_channel
 from agentkit.memory._store import channel_rel_path, format_item, item_rel_path
-from agentkit.memory._yaml import utc_now_rfc3339, validate_as_of
+from agentkit.memory._yaml import validate_as_of
 
 
 @dataclass(slots=True)
@@ -115,11 +115,7 @@ class OpState:
         )
         self.pool = pool
         self.today = now_dt.strftime("%Y-%m-%d")
-        self.now_iso = (
-            now_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-            if now_epoch is not None
-            else utc_now_rfc3339()
-        )
+        self.now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         self.now_epoch = now_epoch
         self.host_tag = host_tag
         self.state_dir = state_dir
@@ -213,15 +209,14 @@ class OpState:
             revision=rev,
         )
 
-    def remove_item(self, iid: str, *, reason: str = "") -> None:
+    def remove_item(self, iid: str, *, reason: str) -> None:
         self.live_items.pop(iid, None)
         self.item_bytes.pop(iid, None)
         for ch in self.channels.values():
             ch.members.discard(iid)
         if iid not in self.deleted_ids:
             self.deleted_ids.append(iid)
-            if reason:
-                self.deleted_reasons.append((iid, reason))
+            self.deleted_reasons.append((iid, reason))
 
     def apply_record_conflict(self, raw_op: Mapping[str, Any]) -> None:
         id_a, id_b = canonical_conflict_pair(

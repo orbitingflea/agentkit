@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -202,6 +203,14 @@ def read_regular_bytes(path: Path) -> bytes | None:
 def sha256_bytes(data: bytes | None) -> str | None:
     """Return SHA-256 hex digest of `data`, or None when `data` is None."""
     return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def finite_nonneg_float(value: object) -> float:
+    """Return `value` when it is a finite non-negative number, else `0.0`."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    num = float(value)
+    return num if math.isfinite(num) and num >= 0.0 else 0.0
 
 
 def nonneg_int(value: object) -> int:
