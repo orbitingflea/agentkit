@@ -24,7 +24,7 @@ from agentkit.memory._conflicts import (
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._locks import read_regular_bytes
-from agentkit.memory._routing import _load_routing_unlocked, load_pool_redirect_targets
+from agentkit.memory._routing import _load_routing_unlocked, resolve_pool_redirect
 from agentkit.memory._session_state import (
     _TELEMETRY_FILENAME,
     _append_jsonl,
@@ -139,22 +139,19 @@ def read_item_detail(
         items_dir = pool_items_dir(root, pool)
         path = items_dir / f"{item_id}.md"
         if not (path.exists() or path.is_symlink()):
-            redir_entry = load_pool_redirect_targets(root, pool).get(item_id)
-            if redir_entry is not None:
-                targets, live_targets = redir_entry
-                if targets:
-                    if not live_targets:
-                        raise _ItemMissingError(
-                            f"item {item_id} redirected to deleted target(s): "
-                            f"{', '.join(targets)}"
-                        )
-                    return ReadResult(
-                        id=item_id,
-                        pool=pool,
-                        item=None,
-                        state="redirected",
-                        redirected_to=live_targets,
-                    )
+            targets, live_targets = resolve_pool_redirect(root, pool, item_id)
+            if live_targets:
+                return ReadResult(
+                    id=item_id,
+                    pool=pool,
+                    state="redirected",
+                    redirected_to=live_targets,
+                )
+            if targets:
+                raise _ItemMissingError(
+                    f"item {item_id} redirected to deleted target(s): "
+                    f"{', '.join(targets)}"
+                )
             raise _ItemMissingError(f"item not found: {item_id}")
         item = load_item(path, pool=pool)
 

@@ -374,7 +374,7 @@ def test_prompt_submit_freshness_reports_updates_and_redirects_without_truncatio
     p3.unlink()
     (synced / "v3" / "redirects.tsv").write_text(
         format_redirects(
-            [RedirectEntry(old_id=s3, new_ids=(s_target,), date="2026-12-13")]
+            [RedirectEntry(old_id=s3, new_ids=(s_target, s1), date="2026-12-13")]
         ),
         encoding="utf-8",
     )
@@ -382,9 +382,9 @@ def test_prompt_submit_freshness_reports_updates_and_redirects_without_truncatio
     f1 = check_read_freshness(synced, None, session="sess-fr", state_dir=state)
     txt1 = format_read_freshness(f1)
     assert [e.id for e in f1.updated_read] == [s1, s2]
-    assert f1.redirected_read == ((s3, (s_target,)),)
+    assert f1.redirected_read == ((s3, (s_target, s1)),)
     assert f1.deleted_read == ()
-    assert f"- {s3} -> {s_target}" in txt1
+    assert f"- {s3} -> {s_target}, {s1}" in txt1
 
     f2 = check_read_freshness(synced, None, session="sess-fr", state_dir=state)
     assert not f2.has_changes

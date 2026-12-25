@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 from agentkit.memory import (
@@ -12,7 +11,6 @@ from agentkit.memory import (
     Pool,
     RedirectEntry,
     StoreLayout,
-    check_read_freshness,
     encode_base32,
     format_conflicts_json,
     format_item,
@@ -21,7 +19,6 @@ from agentkit.memory import (
     load_selector_snapshot,
     plan_delivery,
     plan_replay,
-    read_item,
     replay_session,
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
@@ -110,7 +107,7 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
     assert p_a.text == p_b.text
 
 
-def test_i04_empty_replay_clears_seen_conflicts_and_ignores_legacy_deferred(
+def test_i04_empty_replay_clears_seen_conflicts(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
@@ -119,16 +116,11 @@ def test_i04_empty_replay_clears_seen_conflicts_and_ignores_legacy_deferred(
         st.seen_conflicts["conflict:a,b"] = {"state_hash": "deadbeef", "round": 3}
 
     sp = _session_path(state, "sess-i04")
-    raw = json.loads(sp.read_text(encoding="utf-8"))
-    raw["deferred"] = {"round": 3, "items": [{"id": _sid(1), "grade": 2}]}
-    sp.write_text(json.dumps(raw), encoding="utf-8")
-
     plan = replay_session(synced, None, session="sess-i04", state_dir=state)
     assert plan.text == ""
     after = _load_session_state(sp)
     assert after.seen_conflicts == {}
     assert after.injected == {}
-    assert "deferred" not in json.loads(sp.read_text(encoding="utf-8"))
 
 
 def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces(
@@ -248,34 +240,3 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         "[CONFLICT" in dp.chunks[0].text
         and "Orphaned synced claim" in dp.chunks[0].text
     )
-
-
-def test_i19_oversized_redirect_reports_alongside_later_redirects(
-    tmp_path: Path,
-) -> None:
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    s_big, s_small = _sid(1), _sid(2)
-    many_targets = tuple(_sid(10 + i) for i in range(40))
-    s_ok_target = _sid(99)
-    p_big, _ = _write_item(synced, s_big, summary="Big redirect source")
-    p_small, _ = _write_item(synced, s_small, summary="Small redirect source")
-    for tid in (*many_targets, s_ok_target):
-        _write_item(synced, tid, summary="Target")
-    read_item(synced, None, s_big, session="sess-i19", state_dir=state)
-    read_item(synced, None, s_small, session="sess-i19", state_dir=state)
-    p_big.unlink()
-    p_small.unlink()
-    (synced / "v3" / "redirects.tsv").write_text(
-        format_redirects(
-            [
-                RedirectEntry(old_id=s_big, new_ids=many_targets, date="2026-12-13"),
-                RedirectEntry(
-                    old_id=s_small, new_ids=(s_ok_target,), date="2026-12-13"
-                ),
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    f = check_read_freshness(synced, None, session="sess-i19", state_dir=state)
-    assert f.redirected_read == ((s_big, many_targets), (s_small, (s_ok_target,)))

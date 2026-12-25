@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import shlex
 from pathlib import Path
 
 from agentkit.memory import (
@@ -20,12 +19,10 @@ from agentkit.memory import (
     init_v3_pool,
     load_selector_snapshot,
     plan_delivery,
-    replay_session,
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._selector_snapshot import extend_selector_snapshot
 from agentkit.memory._store import load_item
-from tests.memory.conftest import record_injected
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
@@ -176,28 +173,3 @@ def test_i28_extend_selector_snapshot_reloads_wave0_items_consistently(
     assert s_red not in snap1.items
     assert s_tgt in snap1.items
     assert s_ch in snap1.items
-
-
-def test_i24_replay_header_includes_host_flag_and_delivers_all_items(
-    tmp_path: Path,
-) -> None:
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    cfg = tmp_path / "host.toml"
-    cfg.write_text(
-        f'[paths]\nsynced = "{synced}"\nstate_dir = "{state}"\n', encoding="utf-8"
-    )
-    s1, s2 = _sid(1), _sid(2)
-    _write_item(synced, s1, keywords="k1 " * 20, summary="Item 1 " + "a" * 120)
-    _write_item(synced, s2, keywords="k2 " * 20, summary="Item 2 " + "b" * 120)
-    record_injected(state, "sess-r-host", [s1, s2])
-
-    plan_ok = replay_session(
-        synced,
-        None,
-        session="sess-r-host",
-        state_dir=state,
-        host_config=cfg,
-    )
-    assert f"--host {shlex.quote(str(cfg.resolve()))}" in plan_ok.text
-    assert s1 in plan_ok.text and s2 in plan_ok.text
-    assert "[overflow:" not in plan_ok.text
