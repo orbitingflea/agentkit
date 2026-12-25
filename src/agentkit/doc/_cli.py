@@ -25,6 +25,11 @@ from agentkit.doc._git import (
     resolve_commit,
     resolve_repo_folder,
 )
+from agentkit.doc._patrol import (
+    PatrolRunResult,
+    run_patrol_incremental,
+    run_patrol_refresh,
+)
 from agentkit.doc._state import load_state, record_folder_visit, set_checkpoints
 
 
@@ -75,6 +80,33 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     visit_p.add_argument("--repo", help="Target repository name.")
     visit_p.add_argument("--json", dest="as_json", action="store_true")
+
+    patrol_p = sub.add_parser("patrol", help="Run incremental or refresh doc patrol.")
+    _add_common_args(patrol_p, suppress=True)
+    patrol_sub = patrol_p.add_subparsers(dest="patrol_cmd", required=True)
+
+    inc_p = patrol_sub.add_parser(
+        "incremental", help="Review unconfirmed edits since the last checkpoint."
+    )
+    _add_common_args(inc_p, suppress=True)
+    inc_p.add_argument("--repo", help="Patrol only the named repository.")
+    inc_p.add_argument(
+        "--dry-run", action="store_true", help="Render prompt without running an agent."
+    )
+    inc_p.add_argument("--json", dest="as_json", action="store_true")
+
+    ref_p = patrol_sub.add_parser(
+        "refresh", help="Refresh the single oldest-unvisited folder."
+    )
+    _add_common_args(ref_p, suppress=True)
+    ref_p.add_argument("--repo", help="Refresh only within the named repository.")
+    ref_p.add_argument(
+        "--folder", help="Specific folder to refresh instead of oldest-unvisited."
+    )
+    ref_p.add_argument(
+        "--dry-run", action="store_true", help="Render prompt without running an agent."
+    )
+    ref_p.add_argument("--json", dest="as_json", action="store_true")
     return parser
 
 
@@ -235,6 +267,84 @@ def _cmd_mark_visited(args: argparse.Namespace) -> int:
     return 0
 
 
+def _patrol_dict(res: PatrolRunResult) -> dict[str, Any]:
+    return {
+        "mode": res.mode,
+        "repo": res.repo,
+        "path": str(res.path),
+        "target_folder": res.target_folder,
+        "dry_run": res.dry_run,
+        "ok": res.ok,
+        "call_id": res.call_id,
+        "status": res.status,
+        "reply": res.reply,
+        "error": res.error,
+        "ledger_error": res.ledger_error,
+        "prompt": res.prompt if res.dry_run else None,
+    }
+
+
+def _emit_patrol_results(results: list[PatrolRunResult], *, as_json: bool) -> int:
+    for res in results:
+        if res.ledger_error:
+            print(
+                f"agentkit doc: warning: call ledger error for {res.repo}: {res.ledger_error}",
+                file=sys.stderr,
+            )
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": all(r.ok for r in results),
+                    "runs": [_patrol_dict(r) for r in results],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0 if all(r.ok for r in results) else 1
+    if not results:
+        return 0
+    for res in results:
+        if res.dry_run:
+            print(res.prompt)
+        elif res.ok:
+            if res.reply:
+                print(res.reply)
+        else:
+            detail = res.error or res.status or "patrol failed"
+            print(f"agentkit doc: {res.repo}: {detail}", file=sys.stderr)
+    return 0 if all(r.ok for r in results) else 1
+
+
+def _cmd_patrol(args: argparse.Namespace) -> int:
+    cfg_path, state_dir = _resolve_paths(args)
+    explicit_state = state_dir if args.state_dir else None
+    config = load_config(cfg_path)
+    if args.patrol_cmd == "incremental":
+        results = run_patrol_incremental(
+            config,
+            state_dir,
+            repo_name=args.repo,
+            dry_run=args.dry_run,
+            explicit_config_path=cfg_path,
+            explicit_state_dir=explicit_state,
+        )
+        return _emit_patrol_results(results, as_json=args.as_json)
+    result = run_patrol_refresh(
+        config,
+        state_dir,
+        repo_name=args.repo,
+        folder=args.folder,
+        dry_run=args.dry_run,
+        explicit_config_path=cfg_path,
+        explicit_state_dir=explicit_state,
+    )
+    return _emit_patrol_results(
+        [result] if result is not None else [], as_json=args.as_json
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for agentkit doc."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
@@ -247,6 +357,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_checkpoint(args)
         if args.cmd == "mark-visited":
             return _cmd_mark_visited(args)
+        if args.cmd == "patrol":
+            return _cmd_patrol(args)
     except DocError as exc:
         print(f"agentkit doc: {exc}", file=sys.stderr)
         return 2

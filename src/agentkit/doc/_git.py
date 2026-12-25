@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from agentkit.doc._config import DocError, RepoConfig
-from agentkit.doc._state import RepoState, normalize_folder, parse_iso_epoch
+from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso_epoch
 
 _MAX_COMMIT_LIST = 50
+_MAX_UNTRACKED_BYTES = 131_072
 _GIT_ENV_STRIP = frozenset(
     {
         "GIT_DIR",
@@ -136,6 +137,116 @@ def discover_folders(repo_path: Path) -> tuple[str, ...]:
         parent = PurePosixPath(rel).parent.as_posix()
         folders.add("." if parent in ("", ".") else parent)
     return tuple(sorted(folders))
+
+
+def list_folder_markdown_files(repo_path: Path, folder: str) -> tuple[str, ...]:
+    """Return sorted Markdown paths directly inside one normalized folder."""
+    normalized = normalize_folder(folder)
+    return tuple(
+        rel
+        for rel in list_markdown_files(repo_path)
+        if PurePosixPath(rel).parent.as_posix() == normalized
+    )
+
+
+def select_global_oldest_unvisited(
+    repos: Sequence[RepoConfig], state: DocState
+) -> tuple[RepoConfig, str, str | None] | None:
+    """Select the single oldest-unvisited (repo, folder, visited_at) across repos."""
+    candidates: list[
+        tuple[tuple[int, float, str, str], RepoConfig, str, str | None]
+    ] = []
+    for repo in repos:
+        root = ensure_git_repo(repo.path)
+        repo_state = state.repos.get(repo.name)
+        visits = repo_state.folder_visits if repo_state is not None else {}
+        for folder in discover_folders(root):
+            stamp = visits.get(folder)
+            epoch = parse_iso_epoch(stamp)
+            key = (
+                (0, 0.0, repo.name, folder)
+                if epoch is None
+                else (1, epoch, repo.name, folder)
+            )
+            candidates.append((key, repo, folder, stamp if epoch is not None else None))
+    if not candidates:
+        return None
+    _, best_repo, best_folder, best_stamp = min(candidates, key=lambda item: item[0])
+    return best_repo, best_folder, best_stamp
+
+
+def collect_unconfirmed_diff(
+    repo_path: Path, status: RepoStatus, *, max_chars: int = 60_000
+) -> str:
+    """Build a bounded unified diff covering commits above checkpoint and dirty files."""
+    root = ensure_git_repo(repo_path)
+    diff_base = ("-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff")
+    parts: list[str] = []
+
+    if status.head is not None:
+        if status.checkpoint is not None and not status.checkpoint_missing:
+            if status.head != status.checkpoint:
+                diff_out = _run_git(
+                    root, [*diff_base, status.checkpoint, status.head]
+                ).stdout.strip()
+                if diff_out:
+                    parts.append(diff_out)
+        else:
+            empty_tree = _run_git(
+                root, ["hash-object", "-t", "tree", "/dev/null"]
+            ).stdout.strip()
+            diff_out = _run_git(
+                root, [*diff_base, empty_tree, status.head]
+            ).stdout.strip()
+            if diff_out:
+                parts.append(diff_out)
+        dirty_diff = _run_git(root, [*diff_base, status.head]).stdout.strip()
+        if dirty_diff:
+            parts.append(dirty_diff)
+    else:
+        for args in ([*diff_base, "--cached"], [*diff_base]):
+            out = _run_git(root, args).stdout.strip()
+            if out:
+                parts.append(out)
+
+    untracked_proc = _run_git(
+        root, ["ls-files", "-z", "--others", "--exclude-standard"]
+    )
+    for rel in sorted(p for p in untracked_proc.stdout.split("\0") if p):
+        if any(part.startswith(".") for part in PurePosixPath(rel).parts):
+            continue
+        file_path = root / rel
+        if file_path.is_symlink():
+            try:
+                target = os.readlink(file_path)
+            except OSError:
+                continue
+            parts.append(f"--- /dev/null\n+++ b/{rel}\n+(symlink -> {target})")
+            continue
+        if not file_path.is_file():
+            continue
+        try:
+            raw = file_path.read_bytes()
+        except OSError:
+            continue
+        head_bytes = raw[:_MAX_UNTRACKED_BYTES]
+        if b"\0" in head_bytes:
+            parts.append(f"--- /dev/null\n+++ b/{rel}\n(binary file)")
+            continue
+        snippet = head_bytes.decode("utf-8", errors="replace")
+        body = "\n".join(f"+{line}" for line in snippet.splitlines())
+        suffix = "\n+... [file truncated]" if len(raw) > _MAX_UNTRACKED_BYTES else ""
+        parts.append(f"--- /dev/null\n+++ b/{rel}\n{body}{suffix}")
+
+    combined = "\n\n".join(parts)
+    if not combined:
+        return "(no diff)"
+    if len(combined) > max_chars:
+        return (
+            combined[:max_chars]
+            + f"\n... [truncated after {max_chars} chars of {len(combined)} total]"
+        )
+    return combined
 
 
 def resolve_repo_folder(repo_path: Path, folder: str) -> str:
