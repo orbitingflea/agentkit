@@ -371,10 +371,6 @@ class EditPlan:
     edits: tuple[tuple[int, str], ...]
     drops: tuple[int, ...]
 
-    @property
-    def kept_ids(self) -> tuple[int, ...]:
-        return tuple(mid for mid, _ in self.edits)
-
 
 def plan_edit(old_ids: Sequence[int], chunks: Sequence[str]) -> EditPlan:
     """Plan Zulip chunk edits and drops (never grows beyond `len(old_ids)`)."""

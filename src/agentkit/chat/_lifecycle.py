@@ -58,14 +58,6 @@ class Lifecycle:
         with self._cond:
             return self._active
 
-    def check_open(self) -> None:
-        """Raise `RuntimeError` if closed, unless this thread is already inside."""
-        if getattr(self._local, "depth", 0) > 0:
-            return
-        with self._cond:
-            if self._closed:
-                raise RuntimeError(f"{self._what} is closed")
-
     def enter(self) -> AbstractContextManager[None]:
         """Return a context manager guarding one action against concurrent `close()`."""
         return self._enter()

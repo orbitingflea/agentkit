@@ -146,7 +146,12 @@ def test_restarted_runtime_delivers_system_prompt_until_t3_has_messages(
 
     with host() as (core, router):
         # Spec A6 restart recovery delivers the undelivered first message with SYS.
-        wait_until(lambda: len(fake.commands("message.dispatch")) == 1)
+        wait_until(
+            lambda: (
+                len(fake.commands("message.dispatch")) == 1
+                and not router.snapshot().active_sessions
+            )
+        )
         router.on_message("p1", "k1", "hello again")
         router.on_message("p1", "k1", "more")
         msgs = core.list_messages("p1", "k1")

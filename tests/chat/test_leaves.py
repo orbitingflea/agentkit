@@ -158,7 +158,7 @@ def test_keyed_locks_mutual_exclusion_and_eviction() -> None:
     def holder() -> None:
         nonlocal active, max_active
         try:
-            with locks("shared"):
+            with locks.acquire("shared"):
                 with guard:
                     active += 1
                     max_active = max(max_active, active)
@@ -173,7 +173,7 @@ def test_keyed_locks_mutual_exclusion_and_eviction() -> None:
         nonlocal active, max_active
         try:
             assert entered.wait(timeout=2.0)
-            with locks("shared"):
+            with locks.acquire("shared"):
                 with guard:
                     active += 1
                     max_active = max(max_active, active)

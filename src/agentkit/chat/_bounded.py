@@ -135,7 +135,3 @@ class KeyedLocks(Generic[K]):
                 entry.refs -= 1
                 if entry.refs == 0 and self._entries.get(key) is entry:
                     del self._entries[key]
-
-    def __call__(self, key: K) -> Any:
-        """Shorthand for `acquire(key)`."""
-        return self.acquire(key)

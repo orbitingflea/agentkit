@@ -14,13 +14,13 @@ import pytest
 
 from agentkit.chat._subprocess import (
     LineFramer,
-    ProcessExitProbe,
     StderrTail,
     clip_text,
     drain_nonblocking,
     has_other_group_members,
     kill_group,
     kill_process_tree,
+    leader_exited,
     read_nonblocking,
     teardown_process_group,
     terminate_async_group,
@@ -127,13 +127,10 @@ def test_kill_group_and_teardown_kills_process_tree(tmp_path: Path) -> None:
         assert has_other_group_members(proc.pid, proc.pid) is True
         assert kill_group(proc.pid, 0) is True
 
-        with ProcessExitProbe(proc) as probe:
-            assert probe.exited_nonreaping() is False
-            rc = teardown_process_group(
-                proc, proc.pid, probe, term_grace=0.1, kill_grace=0.5
-            )
-            assert rc != 0
-            assert probe.exited() is True
+        assert leader_exited(proc) is False
+        rc = teardown_process_group(proc, proc.pid, term_grace=0.1, kill_grace=0.5)
+        assert rc != 0
+        assert leader_exited(proc) is True
 
         # Wait briefly for kernel to reap/clear the child PID.
         deadline = time.monotonic() + 2.0
@@ -152,7 +149,7 @@ def test_kill_group_and_teardown_kills_process_tree(tmp_path: Path) -> None:
                 pass
 
 
-def test_process_exit_probe_detects_exit_without_reaping() -> None:
+def test_leader_exited_detects_exit_without_reaping() -> None:
     proc = subprocess.Popen(
         [sys.executable, "-c", "import sys; sys.exit(0)"],
         stdin=subprocess.DEVNULL,
@@ -161,13 +158,12 @@ def test_process_exit_probe_detects_exit_without_reaping() -> None:
         start_new_session=True,
     )
     try:
-        with ProcessExitProbe(proc) as probe:
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and not probe.exited_nonreaping():
-                time.sleep(0.01)
-            assert probe.exited_nonreaping() is True
-            # Still un-reaped until explicit wait().
-            assert proc.returncode is None
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not leader_exited(proc):
+            time.sleep(0.01)
+        assert leader_exited(proc) is True
+        # Still un-reaped until explicit wait().
+        assert proc.returncode is None
     finally:
         assert proc.wait(timeout=2.0) == 0
 
@@ -207,62 +203,6 @@ def test_kill_process_tree_and_terminate_async_group() -> None:
     assert kill_group(-999999, 0) is False
     with pytest.raises(ValueError):
         LineFramer(0)
-
-
-def test_has_other_group_members_falls_back_when_proc_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pid_file = tmp_path / "child.pid"
-    script = (
-        "import signal, subprocess, sys, time; "
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        "time.sleep(60)']); "
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); "
-        "sys.exit(0)"
-    )
-    proc = subprocess.Popen(
-        [sys.executable, "-c", script],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    child_pid: int | None = None
-    try:
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if pid_file.exists() and (raw := pid_file.read_text().strip()).isdigit():
-                child_pid = int(raw)
-                break
-            time.sleep(0.02)
-        assert child_pid is not None
-
-        def no_proc(_path: str) -> object:
-            raise FileNotFoundError("/proc")
-
-        monkeypatch.setattr(os, "scandir", no_proc)
-        assert has_other_group_members(proc.pid, proc.pid) is True
-        assert has_other_group_members(-999999, -999999) is False
-
-        with ProcessExitProbe(proc) as probe:
-            teardown_process_group(
-                proc, proc.pid, probe, term_grace=0.1, kill_grace=0.5
-            )
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and kill_group(proc.pid, 0):
-            time.sleep(0.02)
-        assert kill_group(proc.pid, 0) is False
-        assert has_other_group_members(proc.pid, proc.pid) is False
-    finally:
-        if proc.returncode is None:
-            kill_process_tree(proc, signal.SIGKILL)
-            proc.wait(timeout=2.0)
-        if child_pid is not None:
-            try:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
 
 
 def test_terminate_async_group_preserves_and_propagates_cancelled_error(

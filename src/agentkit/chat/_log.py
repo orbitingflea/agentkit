@@ -65,11 +65,6 @@ def encode_delete(msg_id: str) -> dict[str, Any]:
     return {"op": "delete", "id": msg_id}
 
 
-def encode_record(record: Mapping[str, Any]) -> str:
-    """Serialize one log record to a single `\\n`-terminated JSONL line."""
-    return json.dumps(dict(record), ensure_ascii=False) + "\n"
-
-
 def append_record(path: Path, record: Mapping[str, Any]) -> None:
     """Append one JSONL record to `path`, truncating any torn EOF fragment first."""
     append_line(path, json.dumps(dict(record), ensure_ascii=False))

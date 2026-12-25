@@ -164,7 +164,6 @@ def test_split_message_plan_edit_and_ids() -> None:
     plan = plan_edit([10, 20, 30], ["new1", "new2"])
     assert plan.edits == ((10, "new1"), (20, "new2"))
     assert plan.drops == (30,)
-    assert plan.kept_ids == (10, 20)
     with pytest.raises(ValueError, match="exceeding"):
         plan_edit([10], ["a", "b"])
 

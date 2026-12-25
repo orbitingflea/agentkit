@@ -213,16 +213,10 @@ class ZulipClient:
         self,
         *,
         event_types: Sequence[str],
-        client_capabilities: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
         # Intentionally omit `empty_topic_name` so Zulip 10+ maps empty topics to
         # `realm_empty_topic_display_name` on both reads and sends.
-        caps = (
-            {"notification_settings_null": True}
-            if client_capabilities is None
-            else dict(client_capabilities)
-        )
         return self.request(
             "POST",
             "/register",
@@ -230,7 +224,7 @@ class ZulipClient:
                 "event_types": list(event_types),
                 "apply_markdown": False,
                 "slim_presence": True,
-                "client_capabilities": caps,
+                "client_capabilities": {"notification_settings_null": True},
             },
             timeout=timeout,
         )

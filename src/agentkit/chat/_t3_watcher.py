@@ -178,11 +178,10 @@ class T3FailureWatcher:
             self._emit_busy(sid, busy)
         if eff.reconcile_typing:
             self._healthy = True
-            if callable(fn := getattr(self._router, "reconcile_stale_typing", None)):
-                try:
-                    fn()
-                except Exception:
-                    logger.warning("T3 stale typing reconcile failed", exc_info=True)
+            try:
+                self._router.reconcile_stale_typing()
+            except Exception:
+                logger.warning("T3 stale typing reconcile failed", exc_info=True)
         return eff.resubscribe
 
     def _fire_due(self) -> None:
