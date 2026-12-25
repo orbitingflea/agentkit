@@ -1,5 +1,5 @@
 -- Whoever may use every requested name also owns the artifact that the names choose.
-from RattleGenerated.Prelude use List, None, Option, Some, ◌≡◌
+from RattleGenerated.Prelude use List, None, Option, Some
 from Rattle.catalog.specs use AllOwned, ChosenFrom, OwnedBy, Text
 from Rattle.catalog.types use Artifact, Exact, Name, Named, New, Target
 

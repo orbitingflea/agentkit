@@ -2,14 +2,14 @@
 from Prim.Native.Nat use suc
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
-from Rattle.core.specs.Traits.Cmp use Greater, IsSorted, nat_cmp
+from Rattle.core.specs.Traits.Cmp use IsSorted, nat_cmp
 from Rattle.core.specs.Derive.Paths use nat-greater
 from Rattle.sync.specs.Base use Chosen, In, Missing, OldestFirst, Picks, Reorders, Text, end, enough, names, size, skip, take
 from Rattle.sync.types use Content, File
 from native.List use get_elem?, length-append as lengths
 from std.List use Permᴰ
 use std.List.Permᴰ
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, sym, ◌∙◌
 
 pub in-pushed : {A : Type 0} (list : List A) (last item : A) → In item (list ++ [ last ]) → In item list ⊎ (item ≡ last)
 in-pushed [] _ _ (inl is) = inr is

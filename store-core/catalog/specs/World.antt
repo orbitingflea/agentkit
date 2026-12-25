@@ -1,5 +1,5 @@
 -- The catalog, the local files, and what each allowed change does to them.
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, ◌≡◌, ◌⊎◌
 from Rattle.catalog.specs.Base use In, Planned, Resolved, Text
 from Rattle.catalog.types use Artifact, Exact, Insert, Name, Replace, Request
 
