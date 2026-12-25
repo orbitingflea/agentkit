@@ -228,15 +228,16 @@ class ZoomWebDom:
 
     def __init__(self, client: CdpClient) -> None:
         self._client = client
-        self._send_lock = threading.Lock()
+        self._page_lock = threading.Lock()
 
     def poll_state(self) -> ZoomPageState:
         """Inspect the active Zoom Web tab for meeting presence, speaker, and chat."""
-        raw = self._client.evaluate(_POLL_STATE_JS)
-        if (
-            not isinstance(raw, Mapping) or not bool(raw.get("inMeeting", False))
-        ) and self._client.refresh_target():
+        with self._page_lock:
             raw = self._client.evaluate(_POLL_STATE_JS)
+            if (
+                not isinstance(raw, Mapping) or not bool(raw.get("inMeeting", False))
+            ) and self._client.refresh_target():
+                raw = self._client.evaluate(_POLL_STATE_JS)
         if not isinstance(raw, Mapping):
             return ZoomPageState()
         title = str(raw.get("title", "")).strip().removesuffix(" - Zoom").strip()
@@ -260,19 +261,20 @@ class ZoomWebDom:
 
     def open_chat(self) -> bool:
         """Click the in-meeting Chat toggle button if the chat panel is closed."""
-        with self._send_lock:
+        with self._page_lock:
             return bool(self._client.evaluate(_OPEN_CHAT_JS))
 
     def _clear_input_best_effort(self, tab: str) -> None:
         with suppress(CdpError):
-            if self._client.tab() == tab:
-                self._client.evaluate(_CLEAR_INPUT_JS)
+            self._client.connect(tab)
+            self._client.evaluate(_CLEAR_INPUT_JS)
 
     def send_chat(self, text: str) -> None:
         """Type and submit one in-meeting Zoom Web chat message via CDP."""
         if not text.strip():
             raise ValueError("Zoom Web chat message must be non-empty")
-        with self._send_lock:
+        with self._page_lock:
+            tab = self._client.connect()
             status = str(self._client.evaluate(_FOCUS_CHAT_JS) or "")
             if status == "missing" and bool(self._client.evaluate(_OPEN_CHAT_JS)):
                 time.sleep(0.3)
@@ -285,7 +287,6 @@ class ZoomWebDom:
                 )
             if status != "focused":
                 raise CdpError("Zoom Web chat input is not open")
-            tab = self._client.tab()
             lines = text.splitlines()
             try:
                 for idx, line in enumerate(lines):

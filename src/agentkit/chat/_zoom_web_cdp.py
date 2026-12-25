@@ -245,13 +245,13 @@ class CdpClient:
             raise CdpError("no matching Zoom Web Chrome tab found")
         return max(pages[here:] + pages[:here], key=lambda page: page[0])[1]
 
-    def _ensure_connected_locked(self) -> Any:
+    def _ensure_connected_locked(self, tab: str = "") -> Any:
         if self._ws is not None:
             return self._ws
         from websockets.exceptions import WebSocketException
         from websockets.sync.client import connect
 
-        address = self._target_ws_url = self._best_page_locked()
+        address = self._target_ws_url = tab or self._best_page_locked()
         try:
             self._ws = connect(
                 address,
@@ -272,10 +272,10 @@ class CdpClient:
             except OSError:
                 pass
 
-    def tab(self) -> str:
-        """Connect if needed and return the address of the tab in use."""
+    def connect(self, tab: str = "") -> str:
+        """Connect if needed, to `tab` if given, and return the tab in use."""
         with self._lock:
-            self._ensure_connected_locked()
+            self._ensure_connected_locked(tab)
             return self._target_ws_url
 
     def refresh_target(self) -> bool:
