@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 _HEADER_HASH_BYTES = 4096
+_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 HASH8_RE = re.compile(r"^[0-9a-f]{8}\Z")
 LINE_RANGE_RE = re.compile(r"#L([1-9]\d*)(?:-L([1-9]\d*))?\Z")
 _SHA_SUFFIX_RE = re.compile(r"#sha:([0-9a-f]{12})\Z")
@@ -181,14 +182,8 @@ def parse_source_locator(raw: str) -> SourceRef:
 
 def read_regular_file_bytes(path: Path) -> bytes | None:
     """Safely read a regular non-symlink file as bytes, returning None if unreadable."""
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, _OPEN_FLAGS)
     except OSError:
         return None
     try:
@@ -229,32 +224,13 @@ def header_hash8_bytes(data: bytes) -> str:
 
 def file_header_hash8(path: Path) -> str:
     """Compute an append-stable 8-hex SHA-256 prefix of a file's leading line."""
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    fd = os.open(path, flags)
-    try:
-        chunks: list[bytes] = []
-        remaining = _HEADER_HASH_BYTES
-        while remaining > 0:
-            data = os.read(fd, remaining)
-            if not data:
-                break
-            chunks.append(data)
-            if b"\n" in data:
-                break
-            remaining -= len(data)
-    finally:
-        os.close(fd)
-    return header_hash8_bytes(b"".join(chunks))
+    with open(path, "rb", opener=lambda p, _: os.open(p, _OPEN_FLAGS)) as fh:
+        return header_hash8_bytes(fh.read(_HEADER_HASH_BYTES))
 
 
 def normalize_excerpt(text: str) -> str:
     """Normalize line endings and whitespace runs for portable excerpt hashing."""
-    return re.sub(r"\s+", " ", text.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def full_excerpt_sha256(text: str) -> str:

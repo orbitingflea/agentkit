@@ -11,7 +11,6 @@ from typing import Any, BinaryIO
 from agentkit import __version__
 
 PROTOCOL_VERSIONS: tuple[str, ...] = ("2024-11-05", "2025-03-26", "2025-06-18")
-_BATCH_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})
 
 _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
@@ -62,12 +61,10 @@ def _dispatch(
     session: _Session,
     method: str,
     message: _Json,
-    *,
-    in_batch: bool,
 ) -> _Json:
     if method not in ("initialize", "ping", "tools/list", "tools/call"):
         raise _RpcError(_METHOD_NOT_FOUND, "Method not found")
-    if method == "initialize" and (in_batch or session.initialized_version is not None):
+    if method == "initialize" and session.initialized_version is not None:
         raise _RpcError(
             _INVALID_REQUEST, "initialize must be a single standalone request"
         )
@@ -123,7 +120,7 @@ def _error(req_id: Any, code: int, message: str) -> _Json:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-def _handle(session: _Session, message: Any, *, in_batch: bool = False) -> _Json | None:
+def _handle(session: _Session, message: Any) -> _Json | None:
     if not isinstance(message, dict):
         return _error(None, _INVALID_REQUEST, "Invalid Request")
     has_id = "id" in message
@@ -141,7 +138,7 @@ def _handle(session: _Session, message: Any, *, in_batch: bool = False) -> _Json
         return {
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": _dispatch(session, method, message, in_batch=in_batch),
+            "result": _dispatch(session, method, message),
         }
     except _RpcError as exc:
         return _error(req_id, exc.code, str(exc))
@@ -152,23 +149,7 @@ def _handle_line(session: _Session, line: bytes) -> Any:
         payload = json.loads(line.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return _error(None, _PARSE_ERROR, "Parse error")
-    if not isinstance(payload, list):
-        return _handle(session, payload, in_batch=False)
-    if session.initialized_version not in _BATCH_VERSIONS or not payload:
-        return _error(None, _INVALID_REQUEST, "Invalid Request")
-    replies = [
-        reply
-        for item in payload
-        if (reply := _handle(session, item, in_batch=True)) is not None
-    ]
-    return replies or None
-
-
-def _encode(reply: Any) -> bytes:
-    try:
-        return json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n"
-    except UnicodeEncodeError:
-        return json.dumps(reply).encode("ascii") + b"\n"
+    return _handle(session, payload)
 
 
 def serve_stdio_mcp(
@@ -188,12 +169,11 @@ def serve_stdio_mcp(
             continue
         reply = _handle_line(session, line)
         if reply is not None:
-            writer.write(_encode(reply))
+            writer.write(json.dumps(reply).encode("ascii") + b"\n")
             writer.flush()
 
 
 __all__ = [
-    "PROTOCOL_VERSIONS",
     "McpToolReply",
     "McpToolSpec",
     "serve_stdio_mcp",

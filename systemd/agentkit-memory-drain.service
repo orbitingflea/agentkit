@@ -1,11 +1,6 @@
 # User service for periodic agentkit memory extraction sweep and bookmark cleanup.
 # Covers the default state directory (~/.local/state/agentkit-memory or $XDG_STATE_HOME/agentkit-memory).
 # Custom --state-dir roots or non-systemd hosts run `agentkit memory drain --all --state-dir <dir>`.
-#
-# systemd user managers start with a minimal PATH. Configure a host drop-in
-# (~/.config/systemd/user/agentkit-memory-drain.service.d/path.conf) with Environment=PATH=...
-# (or override ExecStart) containing `agentkit` and your organizer CLIs (agy, claude,
-# codex) so lookups do not fail with setup_failed.
 
 [Unit]
 Description=Drain pending agentkit memory organizer nudges and run queue GC

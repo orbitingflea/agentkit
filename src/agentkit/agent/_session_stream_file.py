@@ -18,10 +18,10 @@ from agentkit._source_hash import (
     read_regular_file_bytes,
     slice_source_lines,
 )
-from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import ConfigError, SessionViewError
 from agentkit.agent._session_reader import decode_event, decode_events, read_answer
 from agentkit.agent._session_stream_types import (
+    DEFAULT_TAIL_MAX_ITEMS,
     FileSessionCursor,
     ResolvedSessionExcerpt,
     SessionCursor,

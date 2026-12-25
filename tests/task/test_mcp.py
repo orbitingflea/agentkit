@@ -378,7 +378,6 @@ def test_framing_and_invalid_requests(
 
 
 def test_batches(root: Path) -> None:
-    # Batches are rejected before initialize and on 2025-06-18.
     (pre_init,) = _rpc(root, [_req("ping", 1)])
     assert pre_init["error"]["code"] == -32600
 
@@ -389,32 +388,6 @@ def test_batches(root: Path) -> None:
     )
     assert init_new["result"]["protocolVersion"] == "2025-06-18"
     assert rejected_batch["error"]["code"] == -32600
-
-    # Negotiating 2025-03-26 enables batches, while batched initialize is rejected.
-    init_ok, batch = _rpc(
-        root,
-        _req("initialize", 0, params={"protocolVersion": "2025-03-26"}),
-        [
-            _req("ping", 1),
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            7,
-            _req("nope", "x"),
-            _req("initialize", 2, params={"protocolVersion": "2024-11-05"}),
-        ],
-    )
-    assert init_ok["result"]["protocolVersion"] == "2025-03-26"
-    assert batch[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
-    assert batch[1]["error"]["code"] == -32600
-    assert batch[2]["id"] == "x" and batch[2]["error"]["code"] == -32601
-    assert batch[3]["id"] == 2 and batch[3]["error"]["code"] == -32600
-
-    note = {"jsonrpc": "2.0", "method": "ping"}
-    replies = _rpc(
-        root,
-        _req("initialize", 0, params={"protocolVersion": "2024-11-05"}),
-        [note, note],
-    )
-    assert len(replies) == 1
 
 
 def test_unicode_and_surrogate_output(root: Path) -> None:

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
 
 SessionTargetStatus: TypeAlias = Literal["live", "missing", "unreadable"]
+DEFAULT_TAIL_MAX_ITEMS = 500
 
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?\Z")
 

@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
 from agentkit.agent._session_reader import decode_events, read_answer
 from agentkit.agent._session_stream_types import (
+    DEFAULT_TAIL_MAX_ITEMS,
     ResolvedSessionExcerpt,
     SessionCursor,
     SessionStreamBatch,

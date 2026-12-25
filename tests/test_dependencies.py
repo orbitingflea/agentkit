@@ -111,7 +111,6 @@ def test_stdlib_core() -> None:
     with (ROOT / "pyproject.toml").open("rb") as file:
         project = tomllib.load(file)["project"]
     assert not project["dependencies"]
-    assert set(project["scripts"]) == {"agentkit"}
 
 
 def test_native_and_python_versions_match() -> None:

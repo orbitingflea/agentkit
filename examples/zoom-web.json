@@ -3,7 +3,6 @@
   "socket_path": "/path/to/agentkit-chat-zoom-web/t3bridge.sock",
   "project": "zoom-web",
   "meeting_url": "https://app.zoom.us/wc/home",
-  "audio_capture": true,
   "poll_interval": 0.5,
   "speaker_hold_seconds": 1.5,
   "max_chat_chars": 1000,

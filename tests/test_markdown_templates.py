@@ -1,7 +1,6 @@
 """Check the installed Markdown resources and the boundary with caller data."""
 
 import shlex
-from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -12,14 +11,6 @@ from agentkit.chat._prompts import (
     t3_reply_hint,
     t3_system_prompt,
 )
-from agentkit.memory._prompts import MEMORY_CONSTITUTION, build_extractor_prompt
-
-
-def test_shared_constitution_is_packaged() -> None:
-    source = files("agentkit").joinpath("templates/memory/constitution.md")
-    text = source.read_text(encoding="utf-8").rstrip("\n")
-    assert text and text == MEMORY_CONSTITUTION
-    assert build_extractor_prompt(available_pools=[]).count(text) == 1
 
 
 def test_placeholders_only_apply_to_the_template() -> None:

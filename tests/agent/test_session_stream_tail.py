@@ -11,9 +11,6 @@ from typing import Any
 import pytest
 from fake_t3 import serve_t3
 
-from agentkit._stream_limits import (
-    DEFAULT_MAX_LINE_BYTES,
-)
 from agentkit.agent import (
     ConfigError,
     FileSessionCursor,
@@ -23,6 +20,8 @@ from agentkit.agent import (
     T3SessionTarget,
 )
 from agentkit.agent._proc import ProcOutcome
+
+DEFAULT_MAX_LINE_BYTES = 512_000
 
 
 def _jsonl(records: list[dict[str, Any]]) -> str:
