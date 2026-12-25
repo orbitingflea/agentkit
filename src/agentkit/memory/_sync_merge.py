@@ -48,9 +48,7 @@ def _fork_item_bytes(raw: bytes, *, orig_id: str, new_id: str) -> bytes:
         pool=Pool.SYNCED,
         expected_id=orig_id,
         path=Path(item_rel_path(orig_id)),
-        revision=RevisionMarker(
-            mtime_ns=0, size=len(raw), sha256=sha256_bytes(raw) or ""
-        ),
+        revision=RevisionMarker(sha256=sha256_bytes(raw) or ""),
     )
     return format_item(
         new_id,

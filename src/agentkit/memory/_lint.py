@@ -61,14 +61,6 @@ _DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def _dummy_rev(data: bytes) -> RevisionMarker:
-    return RevisionMarker(
-        mtime_ns=0,
-        size=len(data),
-        sha256=hashlib.sha256(data).hexdigest(),
-    )
-
-
 def _lint_item_content(
     item: Item,
     *,
@@ -160,7 +152,7 @@ def lint_virtual_pool(
                 pool=pool,
                 expected_id=sub[:-3],
                 path=Path(rel),
-                revision=_dummy_rev(raw),
+                revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
             )
         except (UnicodeDecodeError, ValidationError) as exc:
             issues.append(LintIssue(label, str(exc)))
@@ -212,7 +204,7 @@ def lint_virtual_pool(
                 pool=pool,
                 expected_slug=sub[:-3],
                 path=Path(rel),
-                revision=_dummy_rev(raw),
+                revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
             )
         except (UnicodeDecodeError, ValidationError) as exc:
             issues.append(LintIssue(label, str(exc)))

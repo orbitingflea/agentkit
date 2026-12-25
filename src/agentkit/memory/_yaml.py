@@ -42,19 +42,9 @@ def parse_yaml_scalar(raw: str) -> str:
         if len(text) < 2 or not text.endswith("'"):
             raise ValidationError(f"unterminated single-quoted scalar: {raw!r}")
         inner = text[1:-1]
-        idx = 0
-        out: list[str] = []
-        while idx < len(inner):
-            ch = inner[idx]
-            if ch == "'":
-                if idx + 1 >= len(inner) or inner[idx + 1] != "'":
-                    raise ValidationError(f"unescaped single quote in scalar: {raw!r}")
-                out.append("'")
-                idx += 2
-            else:
-                out.append(ch)
-                idx += 1
-        return "".join(out)
+        if "'" in inner.replace("''", ""):
+            raise ValidationError(f"unescaped single quote in scalar: {raw!r}")
+        return inner.replace("''", "'")
     if text[0] in _YAML_LEADING_CHARS or text in {"---", "..."}:
         raise ValidationError(f"scalar requires quotes in YAML: {raw!r}")
     if text in _YAML_RESERVED_LITERALS:
@@ -134,11 +124,8 @@ def parse_iso_epoch(raw: object) -> float | None:
     """Parse an ISO-8601/RFC-3339 timestamp string into UTC epoch seconds, or None."""
     if not isinstance(raw, str) or not raw.strip():
         return None
-    text = raw.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
     try:
-        dt = datetime.datetime.fromisoformat(text)
+        dt = datetime.datetime.fromisoformat(raw.strip())
     except ValueError:
         return None
     if dt.tzinfo is None:
@@ -200,19 +187,6 @@ def parse_frontmatter_fields(
                 f"line {line_no}: unparseable frontmatter line {line!r}"
             )
         key, rest = key_match.group(1), key_match.group(2).strip()
-        if key == "version":
-            raise ValidationError(
-                "frontmatter must not include agent-managed 'version'; "
-                "revision tracking stays hidden behind tooling"
-            )
-        if key == "revises":
-            raise ValidationError(
-                "frontmatter must not include 'revises'; conflicts live exclusively in conflicts.json"
-            )
-        if key == "channels":
-            raise ValidationError(
-                "frontmatter must not include 'channels'; routing lives exclusively in channels/*.md"
-            )
         if key in fields:
             raise ValidationError(f"line {line_no}: duplicate frontmatter key {key!r}")
         if key not in allowed_keys:

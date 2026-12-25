@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import stat
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
@@ -146,22 +145,21 @@ def resolve_target_pools(
     )
 
 
-def parse_store_toml_bytes(raw: bytes, *, label: str = "store.toml") -> int:
+def parse_store_toml_bytes(raw: bytes, *, label: str = "store.toml") -> None:
     """Parse `v3/store.toml` bytes and verify `version = 3`."""
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ValidationError(f"invalid {label}: {exc}") from exc
-    if not isinstance(data, dict) or set(data.keys()) != {"version"}:
+    if set(data) != {"version"}:
         raise ValidationError(
             render("memory/feedback#version", label=label, version=STORE_VERSION)
         )
-    ver = data.get("version")
-    if isinstance(ver, bool) or ver != STORE_VERSION:
+    ver = data["version"]
+    if ver != STORE_VERSION:
         raise ValidationError(
             f"unsupported store version in {label}: {ver!r} (expected {STORE_VERSION})"
         )
-    return STORE_VERSION
 
 
 def verify_v3_store(pool_root: Path, pool: Pool) -> None:
@@ -202,16 +200,10 @@ def initialized_pools(layout: StoreLayout) -> tuple[Pool, ...]:
     return tuple(out)
 
 
-def has_initialized_pool(layout: StoreLayout) -> bool:
-    """Return True when at least one configured pool has a valid v3 version fence."""
-    return bool(initialized_pools(layout))
-
-
 def init_v3_pool(
     pool_root: Path,
     pool: Pool,
     *,
-    global_label: str = DEFAULT_GLOBAL_LABEL,
     checked_date: str = "1970-01-01",
 ) -> None:
     """Initialize an empty v3 pool layout (`v3/store.toml`, `items/`, `channels/global.md`)."""
@@ -241,7 +233,7 @@ def init_v3_pool(
     global_md = pool_channels_dir(pool_root, pool) / "global.md"
     if not global_md.exists():
         global_text = format_channel_header(
-            "global", global_label, "always", checked_date
+            "global", DEFAULT_GLOBAL_LABEL, "always", checked_date
         )
         atomic_write_bytes(global_md, global_text.encode(), tmp_dir=tmp_dir, mode=0o644)
     conflicts = pool_conflicts_path(pool_root, pool)
@@ -254,7 +246,7 @@ def init_v3_pool(
         ensure_local_pool_git_repo(pool_root)
 
 
-def _validate_single_line_field(name: str, value: str, max_chars: int) -> str:
+def _validate_single_line_field(name: str, value: str, max_chars: int) -> None:
     if not value.strip():
         raise ValidationError(f"{name} cannot be empty")
     if "\n" in value or "\r" in value:
@@ -263,7 +255,32 @@ def _validate_single_line_field(name: str, value: str, max_chars: int) -> str:
         raise ValidationError(
             f"{name} length {len(value)} exceeds {max_chars}-char limit"
         )
-    return value
+
+
+def _validate_card(
+    keywords: str, summary: str, as_of: str, sources: Sequence[str], body: str
+) -> str:
+    """Check the fields of a card and return its body without outer blank space."""
+    _validate_single_line_field("keywords", keywords, MAX_KEYWORDS_CHARS)
+    _validate_single_line_field("summary", summary, MAX_SUMMARY_CHARS)
+    validate_as_of(as_of)
+    if not sources:
+        raise ValidationError(
+            "'sources' must contain at least one upstream Source reference"
+        )
+    for src in sources:
+        if not src.strip() or "\n" in src or "\r" in src:
+            raise ValidationError(
+                "each 'sources' entry must be a non-empty single line"
+            )
+    clean_body = body.strip()
+    if not clean_body:
+        raise ValidationError("item body cannot be empty")
+    if len(clean_body) > MAX_BODY_CHARS:
+        raise ValidationError(
+            f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit"
+        )
+    return clean_body
 
 
 def parse_item_text(
@@ -288,7 +305,6 @@ def parse_item_text(
 
     item_id = fields["id"]
     assert isinstance(item_id, str)
-    validate_item_id(item_id, pool=pool)
     if item_id != expected_id:
         raise ValidationError(
             f"frontmatter id {item_id!r} != filename stem {expected_id!r}"
@@ -306,27 +322,8 @@ def parse_item_text(
         and isinstance(recorded_at, str)
         and isinstance(sources_list, list)
     )
-    _validate_single_line_field("keywords", keywords, MAX_KEYWORDS_CHARS)
-    _validate_single_line_field("summary", summary, MAX_SUMMARY_CHARS)
-    validate_as_of(as_of)
     validate_recorded_at(recorded_at)
-    if not sources_list:
-        raise ValidationError(
-            "'sources' must contain at least one upstream Source reference"
-        )
-    for src in sources_list:
-        if not src.strip() or "\n" in src or "\r" in src:
-            raise ValidationError(
-                "each 'sources' entry must be a non-empty single line"
-            )
-
-    body = body_raw.strip()
-    if not body:
-        raise ValidationError("item body cannot be empty")
-    if len(body) > MAX_BODY_CHARS:
-        raise ValidationError(
-            f"body length {len(body)} exceeds {MAX_BODY_CHARS}-char limit"
-        )
+    body = _validate_card(keywords, summary, as_of, sources_list, body_raw)
 
     return Item(
         id=item_id,
@@ -348,43 +345,17 @@ def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, Revision
         raise ValidationError(f"{kind} file cannot be a symlink: {path.name}")
     if path.suffix != ".md":
         raise ValidationError(f"{kind} file must end with '.md': {path.name}")
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValidationError(f"cannot open {kind} file {path.name}: {exc}") from exc
-    try:
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise ValidationError(
-                    f"{kind} file must be a regular file: {path.name}"
-                )
-            handle = os.fdopen(fd, "rb")
-        except BaseException:
-            os.close(fd)
-            raise
-        with handle:
-            data = handle.read()
+        data = read_regular_bytes(path)
     except OSError as exc:
         raise ValidationError(f"cannot read {kind} file {path.name}: {exc}") from exc
-
+    if data is None:
+        raise ValidationError(f"{kind} file must be a regular file: {path.name}")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValidationError(f"{kind} file is not valid UTF-8: {exc}") from exc
-
-    revision = RevisionMarker(
-        mtime_ns=st.st_mtime_ns,
-        size=len(data),
-        sha256=hashlib.sha256(data).hexdigest(),
-    )
-    return text, revision
+    return text, RevisionMarker(sha256=hashlib.sha256(data).hexdigest())
 
 
 def load_item(path: Path, *, pool: Pool) -> Item:
@@ -419,21 +390,10 @@ def format_item(
 ) -> str:
     """Serialize a validated v3 atomic item to canonical Markdown + YAML frontmatter."""
     validate_item_id(item_id)
-    _validate_single_line_field("keywords", keywords, MAX_KEYWORDS_CHARS)
-    _validate_single_line_field("summary", summary, MAX_SUMMARY_CHARS)
-    validate_as_of(as_of)
+    clean_body = _validate_card(keywords, summary, as_of, sources, body)
     stamped_at = (
         utc_now_rfc3339() if recorded_at is None else validate_recorded_at(recorded_at)
     )
-    if not sources or any(not s.strip() for s in sources):
-        raise ValidationError("'sources' must contain at least one non-empty entry")
-    clean_body = body.strip()
-    if not clean_body:
-        raise ValidationError("item body cannot be empty")
-    if len(clean_body) > MAX_BODY_CHARS:
-        raise ValidationError(
-            f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit"
-        )
     sources_yaml = "\n".join(
         render("memory/documents#source", value=format_yaml_scalar(src))
         for src in sources
@@ -464,29 +424,3 @@ def format_channel_header(slug: str, label: str, scan: str, checked: str) -> str
         )
         + "\n"
     )
-
-
-__all__ = [
-    "DEFAULT_GLOBAL_LABEL",
-    "format_channel_header",
-    "format_item",
-    "has_initialized_pool",
-    "init_v3_pool",
-    "initialized_pools",
-    "load_item",
-    "load_pool_items",
-    "parse_item_text",
-    "parse_store_toml_bytes",
-    "pool_channels_dir",
-    "pool_conflicts_path",
-    "pool_items_dir",
-    "pool_redirects_path",
-    "pool_store_toml_path",
-    "pool_tmp_dir",
-    "pool_v3_dir",
-    "read_markdown_with_revision",
-    "resolve_target_pools",
-    "validate_layout",
-    "validate_pool_roots",
-    "verify_v3_store",
-]

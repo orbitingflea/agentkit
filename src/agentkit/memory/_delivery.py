@@ -63,7 +63,6 @@ class DeliveryPlan:
     """Complete output of `plan_delivery()`."""
 
     next_round: int
-    delivered_items: tuple[DeliveredItemMeta, ...]
     chunks: tuple[DeliveryChunk, ...]
 
 
@@ -355,9 +354,4 @@ def plan_delivery(
         cont_header=cont_header,
         items=snapshot.items,
     )
-    delivered_items, _ = _extract_delivered(units, snapshot.items)
-    return DeliveryPlan(
-        next_round=next_round,
-        delivered_items=delivered_items,
-        chunks=chunks,
-    )
+    return DeliveryPlan(next_round=next_round, chunks=chunks)

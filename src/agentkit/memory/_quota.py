@@ -94,10 +94,9 @@ def parse_retry_after_seconds(message: str) -> float | None:
             dt = datetime.datetime.fromisoformat(m_iso.group(1))
         except ValueError:
             return None
-        if dt.tzinfo is not None:
-            delta = dt.timestamp() - time.time()
-            if math.isfinite(delta) and delta > 0.0:
-                return min(delta, _MAX_RETRY_AFTER_SECONDS)
+        delta = dt.timestamp() - time.time()
+        if delta > 0.0:
+            return min(delta, _MAX_RETRY_AFTER_SECONDS)
     return None
 
 

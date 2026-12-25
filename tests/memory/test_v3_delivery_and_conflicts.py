@@ -107,8 +107,8 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
 
     # Even if BOTH sides were already read, a new conflict must surface immediately (R8).
     read_map = {
-        s1: {"sha256": rev1, "mtime_ns": 0, "size": 1, "read_seq": 1},
-        s2: {"sha256": rev2, "mtime_ns": 0, "size": 1, "read_seq": 2},
+        s1: {"sha256": rev1, "read_seq": 1},
+        s2: {"sha256": rev2, "read_seq": 2},
     }
     plan1 = plan_delivery(
         [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
@@ -335,7 +335,6 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         turn_key="g1",
     )
     assert plan_only_g1.chunks == ()
-    assert plan_only_g1.delivered_items == ()
     plan_mixed = plan_delivery(
         [
             CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
@@ -356,7 +355,7 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
     assert s4 in plan_mixed.chunks[0].text
     assert s3 not in plan_mixed.chunks[0].text
     assert "[overflow:" not in plan_mixed.chunks[0].text
-    assert [m.id for m in plan_mixed.delivered_items] == [s1, s2, s4]
+    assert [m.id for m in plan_mixed.chunks[0].delivered_items] == [s1, s2, s4]
 
 
 def test_12_round_resurfacing_and_read_suppression(
@@ -370,7 +369,7 @@ def test_12_round_resurfacing_and_read_suppression(
     lh1 = snap.items[s1].line_hash
 
     injected = {s1: {"round": 1, "line_hash": lh1, "grade": 2}, s2: {}}
-    read_map = {s2: {"sha256": r2, "mtime_ns": 0, "size": 1, "read_seq": 1}}
+    read_map = {s2: {"sha256": r2, "read_seq": 1}}
 
     p11 = plan_delivery(
         [
@@ -400,4 +399,4 @@ def test_12_round_resurfacing_and_read_suppression(
         seen_conflicts={},
         turn_key="r13",
     )
-    assert [m.id for m in p12.delivered_items] == [s1]
+    assert [m.id for m in p12.chunks[0].delivered_items] == [s1]

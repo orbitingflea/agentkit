@@ -193,9 +193,7 @@ class OpState:
             iid, kw, summ, srcs, body, as_of=as_of, recorded_at=self.now_iso
         ).encode("utf-8")
         self.item_bytes[iid] = raw
-        rev = RevisionMarker(
-            mtime_ns=0, size=len(raw), sha256=hashlib.sha256(raw).hexdigest()
-        )
+        rev = RevisionMarker(sha256=hashlib.sha256(raw).hexdigest())
         self.live_items[iid] = Item(
             id=iid,
             pool=self.pool,

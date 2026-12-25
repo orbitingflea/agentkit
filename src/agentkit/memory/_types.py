@@ -122,8 +122,6 @@ class StoreLayout:
 class RevisionMarker:
     """Hidden file-level freshness marker owned by tooling, never frontmatter."""
 
-    mtime_ns: int
-    size: int
     sha256: str
 
 
