@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.wecom import FakeMcpServer, FakeWeComGateway, msg_frame
+from support.wecom import (
+    FakeMcpServer,
+    FakeWeComGateway,
+    msg_frame,
+    running_bridge,
+    text_frame,
+)
 
 import agentkit.chat.wecom as wecom_mod
 from agentkit.chat import Core, Router
@@ -428,5 +434,58 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     finally:
         adapter.stop()
         runner.join(timeout=5.0)
+        mcp.stop()
+        gateway.stop()
+
+
+def test_slow_turn_of_one_group_delays_no_poll_of_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeWeComGateway()
+    mcp = FakeMcpServer()
+    gateway.start()
+    mcp.start()
+    clock = _install_manual_clock(monkeypatch)
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+        msg_mcp_url=mcp.url,
+    )
+    turns: list[str] = []
+    slow_may_end = threading.Event()
+
+    def on_turn(_sid: str, text: str, _env: Any) -> None:
+        turns.append(text)
+        if "slow follow-up" in text:
+            slow_may_end.wait(15.0)
+
+    def follow_up(group: str, text: str, ts: float) -> None:
+        mcp.messages[group] = [
+            {
+                "send_time": _fmt_beijing(ts),
+                "userid": "wo-alice",
+                "user_name": "Alice",
+                "msg_type": "text",
+                "text": {"content": text},
+            }
+        ]
+        clock.advance(15.0)
+        assert _wait_until(lambda: any(text in turn for turn in turns), timeout=10.0)
+
+    now = int(time.time())
+    try:
+        with running_bridge(adapter, tmp_path, on_turn):
+            for idx, group in enumerate(("wr-a", "wr-b")):
+                gateway.push_frame(
+                    text_frame(f"m-{idx}", "@bot hi", user="alice", group=group, ts=now)
+                )
+                assert _wait_until(lambda want=idx + 1: len(turns) >= want)
+            follow_up("wr-a", "slow follow-up", now + 1)
+            follow_up("wr-b", "quick follow-up", now + 1)
+            slow_may_end.set()
+    finally:
+        slow_may_end.set()
         mcp.stop()
         gateway.stop()

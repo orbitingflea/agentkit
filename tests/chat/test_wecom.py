@@ -13,8 +13,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.wecom import FakeWeComGateway, encrypt_wecom, msg_frame
+from support.wecom import (
+    FakeWeComGateway,
+    encrypt_wecom,
+    msg_frame,
+    running_bridge,
+    text_frame,
+)
 
+import agentkit.chat.wecom as wecom_mod
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat._prompts import wecom_system_prompt
 from agentkit.chat._wecom_ws import (
@@ -290,28 +297,23 @@ def test_wecom_retry_after_delivery_failure_and_incomplete_read(
         Core(data_dir=tmp_path / "data", adapter=adapter) as core,
         Router(core, runtime=MockRuntime(), data_dir=tmp_path / "data") as router,
     ):
-        real_on_message = router.on_message
+        real_ingest = router.ingest_message
 
-        def _flaky_on_message(
-            project: str,
-            key: str,
-            text: str,
-            *,
-            title: str | None = None,
-            ext_id: str = "",
-        ) -> None:
+        def _flaky_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
             nonlocal failed_once
+            ext_id = opts["ext_id"]
             if ext_id == "retry-1" and not failed_once:
                 failed_once = True
                 raise RuntimeError("transient router failure")
-            real_on_message(project, key, text, title=title, ext_id=ext_id)
+            ingested = real_ingest(project, key, text, **opts)
             calls[ext_id] = text
             if ext_id == "inc-1":
                 inc_done.set()
             elif ext_id == "retry-1":
                 retry_done.set()
+            return ingested
 
-        monkeypatch.setattr(router, "on_message", _flaky_on_message)
+        monkeypatch.setattr(router, "ingest_message", _flaky_ingest)
         adapter.bind(router)
         t = threading.Thread(target=adapter.run, daemon=True)
         t.start()
@@ -362,3 +364,97 @@ def test_wecom_retry_after_delivery_failure_and_incomplete_read(
             adapter.stop()
             t.join(timeout=5.0)
             gateway.stop()
+
+
+def test_slow_turn_holds_up_no_other_chat(tmp_path: Path) -> None:
+    gateway = FakeWeComGateway()
+    gateway.start()
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+    )
+    slow_began, slow_may_end, other_began = (threading.Event() for _ in range(3))
+
+    def on_turn(_sid: str, text: str, _env: Any) -> None:
+        if "slow question" in text:
+            slow_began.set()
+            slow_may_end.wait(15.0)
+        else:
+            other_began.set()
+
+    try:
+        with running_bridge(adapter, tmp_path, on_turn):
+            gateway.push_frame(text_frame("m-1", "slow question", user="alice"))
+            assert slow_began.wait(15.0)
+            gateway.push_frame(text_frame("m-2", "quick question", user="bob"))
+            assert other_began.wait(10.0)
+            slow_may_end.set()
+    finally:
+        slow_may_end.set()
+        gateway.stop()
+
+
+def test_full_queue_drops_and_accepts_the_message_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(wecom_mod, "_QUEUE_CAP", 1)
+    gateway = FakeWeComGateway()
+    gateway.start()
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+    )
+    began, may_go_on, dropped = (threading.Event() for _ in range(3))
+    stored: list[str] = []
+
+    def on_error(message: str, *_args: Any) -> None:
+        assert "queue is full" in message
+        dropped.set()
+
+    def wait_stored(count: int) -> None:
+        deadline = time.monotonic() + 15.0
+        while len(stored) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    monkeypatch.setattr(wecom_mod.logger, "error", on_error)
+    try:
+        with running_bridge(adapter, tmp_path, lambda *_: None) as (_, router):
+            real_ingest = router.ingest_message
+
+            def slow_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
+                began.set()
+                may_go_on.wait(15.0)
+                ingested = real_ingest(project, key, text, **opts)
+                stored.append(opts["ext_id"])
+                return ingested
+
+            monkeypatch.setattr(router, "ingest_message", slow_ingest)
+            gateway.push_frame(text_frame("m-1", "one", user="alice"))
+            assert began.wait(15.0)
+            gateway.push_frame(text_frame("m-2", "two", user="alice"))
+            gateway.push_frame(text_frame("m-3", "three", user="alice"))
+            assert dropped.wait(10.0)
+            may_go_on.set()
+            wait_stored(2)
+            assert stored == ["m-1", "m-2"]
+            gateway.push_frame(text_frame("m-3", "three", user="alice"))
+            wait_stored(3)
+            assert stored == ["m-1", "m-2", "m-3"]
+    finally:
+        may_go_on.set()
+        gateway.stop()
+
+
+def test_send_refuses_the_project_of_another_chat(tmp_path: Path) -> None:
+    adapter = WeComAdapter(bot_id="aib-test", secret="sec-test", data_dir=tmp_path)
+    for kind in ("group", "single"):
+        project = adapter.chat_project(kind, "wr-family")
+        assert adapter.owns_project(project)
+        with pytest.raises(ValueError, match="does not belong to this chat"):
+            adapter.send(project, "wr-work", "private", files=[("a", io.BytesIO(b"x"))])
+        with pytest.raises(RuntimeError, match="not connected"):
+            adapter.send(project, "wr-family", "hello")

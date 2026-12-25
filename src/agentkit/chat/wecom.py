@@ -51,6 +51,7 @@ __all__ = [
 
 logger = logging.getLogger("agentkit.chat.wecom")
 _DEDUP_CAP = 4096
+_QUEUE_CAP = 1024
 
 
 def _filename_from_url(url: str, fallback: str) -> str:
@@ -136,7 +137,7 @@ class WeComAdapter:
         self._seen: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
         self._in_flight: set[str] = set()
         self._seen_lock = threading.Lock()
-        self._queue: queue.Queue[InboundMessage | None] = queue.Queue()
+        self._queue: queue.Queue[InboundMessage | None] = queue.Queue(_QUEUE_CAP)
         self._worker: threading.Thread | None = None
         self._poller: threading.Thread | None = None
         self._stopped = threading.Event()
@@ -193,8 +194,8 @@ class WeComAdapter:
         files: Sequence[tuple[str, BinaryIO]] = (),
     ) -> str:
         """Send markdown text chunks and optional attachments to WeCom `chatid` `key`."""
-        if not self.owns_project(project):
-            raise ValueError(f"unknown WeCom project {project!r}")
+        if project not in {self.chat_project(kind, key) for kind in ("group", "dm")}:
+            raise ValueError(f"WeCom project {project!r} does not belong to this chat")
         chunks = split_markdown(text) if text.strip() else []
         if not chunks and not files:
             raise ValueError("WeCom send requires non-empty text or attachments")
@@ -235,6 +236,9 @@ class WeComAdapter:
             return
         with self._seen_lock:
             if msg.msgid in self._seen or msg.msgid in self._in_flight:
+                return
+            if self._queue.full():
+                logger.error("WeCom inbound queue is full; dropped %s", msg.msgid)
                 return
             self._in_flight.add(msg.msgid)
         if msg.chattype == "group" and self._history is not None:
@@ -316,7 +320,7 @@ class WeComAdapter:
                 with self._group_locks.acquire(chat_id):
                     wake_tid = self._ingest_history_locked(router, chat_id, wake=True)
                 if wake_tid is not None:
-                    router.wake(wake_tid, sync=True)
+                    router.wake(wake_tid)
             except Exception:
                 logger.exception("WeCom history poll failed for %s", chat_id)
 
@@ -344,7 +348,6 @@ class WeComAdapter:
             msg_ts = (
                 msg.create_time if msg.create_time is not None else int(time.time())
             )
-            wake_tid: str | None = None
             with self._group_locks.acquire(msg.chatid):
                 if self._history.consume_recent_history_match(
                     msg.chatid, msg.msgtype, msg.text, msg_ts
@@ -362,18 +365,16 @@ class WeComAdapter:
                     title=title,
                     ext_id=msg.msgid,
                 )
-                wake_tid = ingested.thread.id
                 self._history.touch_active(msg.chatid, wall_ts=msg_ts)
-            if wake_tid is not None:
-                router.wake(wake_tid, sync=True)
         else:
-            router.on_message(
+            ingested = router.ingest_message(
                 self.chat_project(msg.chattype, msg.chatid),
                 msg.chatid,
                 text,
                 title=title,
                 ext_id=msg.msgid,
             )
+        router.wake(ingested.thread.id)
         return True
 
     def run(self) -> None:
