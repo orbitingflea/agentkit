@@ -137,6 +137,7 @@ def test_zoom_web_dom_poll_and_send_chat() -> None:
 
         focus_results[:] = ["missing", "focused"]
         open_chat_result = True
+        assert dom.open_chat() is True
         dom.send_chat("After open")
         assert s.inserted[-1] == "After open"
 

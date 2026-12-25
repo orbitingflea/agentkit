@@ -137,8 +137,9 @@ _DOCS_JS = (
 _INPUT_SEL = (
     'textarea[placeholder*="message" i],'
     'textarea[aria-label*="chat" i],'
-    '[class*="chat-box__chat-textarea"],'
+    'textarea[class*="chat-box__chat-textarea"],'
     '[class*="chat-rtf-box__editor"][contenteditable="true"],'
+    '[class*="chat-rtf-box__editor"] [contenteditable="true"],'
     "#chat-input"
 )
 _PRE_JOIN_SEL = (
@@ -148,17 +149,24 @@ _PRE_JOIN_SEL = (
 )
 _IN_MEETING_SEL = (
     'button[class*="footer__leave-btn"],'
+    '[class*="footer__leave-btn"] button,'
+    'button[aria-label="Leave" i],'
     'button[aria-label*="end meeting" i],'
     '[class*="speaker-active-container"],'
-    "#chat-list"
+    "#chat-list,"
+    "#chat-list-content"
 )
 _MSG_SEL = (
-    '[id^="chat-message-"],[class*="new-chat-message__container"],[data-message-id]'
+    '[id^="chat-item-container-"],'
+    '[class*="chat-item-container"],'
+    '[id^="chat-message-"],'
+    '[class*="new-chat-message__container"],'
+    "[data-message-id]"
 )
 
 _POLL_STATE_JS = (
     "(()=>{" + _DOCS_JS + "let speaker='';"
-    'for(const d of docs){for(const e of d.querySelectorAll(\'[class*="active-speaker"] [class*="avatar-footer"] span,[class*="speaker-active-container"] [class*="avatar-footer"] span,[aria-label*="is talking" i]\')){'
+    'for(const d of docs){for(const e of d.querySelectorAll(\'[class*="active-speaker"] [class*="avatar-footer"] span,[class*="speaker-active-container"] [class*="avatar-footer"] span,[class*="video-frame--active"] [class*="avatar-footer"] span,[aria-label*="is talking" i]\')){'
     "const lbl=(e.getAttribute('aria-label')||'').trim();"
     "const t=(/is\\s+talking/i.test(lbl)?lbl:(e.textContent||lbl)).trim();if(t){speaker=t;break;}}if(speaker)break;}"
     "let selfName='';"
@@ -182,7 +190,7 @@ _POLL_STATE_JS = (
     "else{window.__akChatSeq=(window.__akChatSeq||0)+1;id='dom-'+window.__akChatBase+'-'+window.__akChatSeq;"
     "item.setAttribute('data-ak-id',id);item.setAttribute('data-ak-sig',sig);}}"
     "const cls=String(item.className||'').toLowerCase();"
-    "messages.push({id,sender,text,isSelfNode:cls.includes('self')||cls.includes('sender-me')});}}"
+    "messages.push({id,sender,text,isSelfNode:cls.includes('self')||cls.includes('sender-me')||Boolean(item.querySelector('[class*=\"--self\"]'))});}}"
     'const topic=q(\'[class*="meeting-info"] [class*="topic"]\');'
     "return {url:String(window.location.href||''),title:String((topic?topic.textContent:document.title)||'').trim(),"
     "inMeeting,activeSpeaker:speaker,selfName,chatInputReady,chatMessages:messages};})()"
@@ -208,7 +216,7 @@ _SUBMIT_IF_PENDING_JS = (
     "(()=>{" + _DOCS_JS + f"const e=qVis({_INPUT_SEL!r});if(!e)return 'stuck';"
     "const cur=('value' in e?e.value:e.textContent)||'';if(!cur.trim())return 'empty';"
     "const d=e.ownerDocument||document;"
-    'const b=d.querySelector(\'button[class*="chat-box__send-btn"],button[aria-label="Send" i]\');'
+    'const b=d.querySelector(\'button[class*="chat-box__send-btn"],button[class*="chat-rtf-box__send"],button[aria-label="Send" i]\');'
     "if(b&&!b.disabled){b.click();return 'clicked';}return 'stuck';})()"
 )
 
@@ -241,6 +249,10 @@ class ZoomWebDom:
         per-node `dom-*` IDs; virtualized remounts of such nodes may re-emit them.
         """
         raw = self._client.evaluate(_POLL_STATE_JS)
+        if (
+            not isinstance(raw, Mapping) or not bool(raw.get("inMeeting", False))
+        ) and self._client.refresh_target():
+            raw = self._client.evaluate(_POLL_STATE_JS)
         if not isinstance(raw, Mapping):
             return ZoomPageState()
         title = str(raw.get("title", "")).strip().removesuffix(" - Zoom").strip()
@@ -292,6 +304,11 @@ class ZoomWebDom:
             chat_messages=tuple(messages),
             chat_input_ready=bool(raw.get("chatInputReady", False)),
         )
+
+    def open_chat(self) -> bool:
+        """Click the in-meeting Chat toggle button if the chat panel is closed."""
+        with self._send_lock:
+            return bool(self._client.evaluate(_OPEN_CHAT_JS))
 
     def _clear_input_best_effort(self) -> None:
         try:
