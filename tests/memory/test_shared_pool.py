@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -153,8 +154,8 @@ def _session(number: int) -> str:
     return f"00000000-0000-4000-8000-{number:012d}"
 
 
-@pytest.fixture
-def machines(tmp_path: Path) -> Iterator[Machines]:
+@contextlib.contextmanager
+def running_machines(tmp_path: Path) -> Generator[Machines]:
     tokens = tmp_path / "tokens.json"
     token = issue_token(tokens, "remote")
     store = serve(data_dir=tmp_path / "data", tokens_path=tokens, port=0)
@@ -175,6 +176,12 @@ def machines(tmp_path: Path) -> Iterator[Machines]:
         store.server_close()
         for thread in made.threads:
             thread.join()
+
+
+@pytest.fixture
+def machines(tmp_path: Path) -> Iterator[Machines]:
+    with running_machines(tmp_path) as made:
+        yield made
 
 
 def test_shared_card_reaches_the_host_and_local_card_stays(machines: Machines) -> None:
