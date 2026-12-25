@@ -1,4 +1,4 @@
-"""Keep the text files of the agent, memory and task modules at 20 KiB or less."""
+"""Keep tracked text files at 20 KiB or less."""
 
 from __future__ import annotations
 
@@ -13,18 +13,22 @@ ROOTS = (
     "docs/memory.md",
     "docs/task.md",
     "hooks-rs/agent",
+    "hooks-rs/helper",
     "hooks-rs/memory",
     "hooks-rs/program",
     "src/agentkit/_sync",
     "src/agentkit/agent",
     "src/agentkit/assets/agent",
+    "src/agentkit/assets/helper",
     "src/agentkit/assets/memory",
     "src/agentkit/assets/task",
+    "src/agentkit/helper",
     "src/agentkit/memory",
     "src/agentkit/task",
     "systemd/agentkit-memory-drain.service",
     "systemd/agentkit-memory-drain.timer",
     "tests/agent",
+    "tests/helper",
     "tests/memory",
     "tests/task",
 )

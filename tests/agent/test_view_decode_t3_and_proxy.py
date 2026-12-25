@@ -266,3 +266,121 @@ def test_a_very_long_number_does_not_hide_the_session(tmp_path: Path) -> None:
     )
     (event,) = agentkit.agent.read_session_view(path=path).events
     assert event.args == {"n": digits, "m": 7}
+
+
+def test_decode_render_codex_tools_agy_response_unhashable_and_budget_fallback() -> (
+    None
+):
+    def _trace(data: bytes, *, max_chars: int = 6000) -> str:
+        return agentkit.agent.render_session_view(
+            agentkit.agent.decode_transcript_bytes(data),
+            view="trace",
+            max_chars=max_chars,
+            user_max_chars=800,
+            assistant_max_chars=400,
+            preserve_last_user=True,
+        )
+
+    codex_tools = _jsonl(
+        [
+            _codex(
+                {"type": "custom_tool_call", "name": "exec", "input": "ruff check src"}
+            ),
+            _codex(
+                {
+                    "type": "web_search_call",
+                    "status": "completed",
+                    "action": {"type": "search", "query": "pyrefly strict mode"},
+                }
+            ),
+            _codex(
+                {
+                    "type": "local_shell_call",
+                    "status": "completed",
+                    "action": {
+                        "type": "exec",
+                        "command": ["bash", "-lc", "pytest -q"],
+                        "working_directory": "/repo",
+                    },
+                }
+            ),
+            _codex(
+                {
+                    "type": "function_call_output",
+                    "output": "Script running "
+                    + json.dumps(
+                        {
+                            "chunk_id": "c1",
+                            "wall_time_seconds": 0.2,
+                            "exit_code": 1,
+                            "original_token_count": 12,
+                            "output": "   ",
+                        }
+                    ),
+                }
+            ),
+        ]
+    )
+    codex_lines = _trace(codex_tools).splitlines()
+    assert codex_lines[:3] == [
+        "Tool: exec(ruff check src)",
+        "Tool: web_search_call(query=pyrefly strict mode)",
+        "Tool: local_shell_call(command=bash -lc pytest -q, working_directory=/repo)",
+    ]
+    assert codex_lines[3].startswith('ToolError: {"chunk_id": "c1"')
+
+    agy_resp = _jsonl(
+        [
+            {"type": "USER_INPUT", "content": "Open README"},
+            {"type": "PLANNER_RESPONSE", "response": "Reading README now."},
+        ]
+    )
+    assert _trace(agy_resp).splitlines() == [
+        "User: Open README",
+        "Assistant: Reading README now.",
+    ]
+
+    unhashable_and_empty_cmd = _jsonl(
+        [
+            {"type": ["user"], "message": {"content": "bad list type"}},
+            {"type": {"nested": "obj"}, "role": ["assistant"], "content": "bad"},
+            {"role": {"k": "v"}, "content": "bad role dict"},
+            _codex({"type": ["function_call"]}),
+            _codex({"type": {}, "role": []}),
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": "<command-name>  </command-name><command-args>skip</command-args>",
+                },
+            },
+            {
+                "role": "user",
+                "content": (
+                    "<t3_code_instructions>rules</t3_code_instructions>\n"
+                    "<user_request>Case 1</user_request>"
+                    "<runtime_info>meta</runtime_info><t3_chat_mode>default</t3_chat_mode>"
+                ),
+            },
+            {"role": "user", "content": "<user_request>Unmatched</runtime_info>"},
+            {"role": "user", "content": "Literal tag </runtime_info>"},
+            {
+                "role": "user",
+                "content": '[T3 Code: the agent in T3 thread "p" sent this.]\n\nImplement X',
+            },
+        ]
+    )
+    assert _trace(unhashable_and_empty_cmd).splitlines() == [
+        "User: Case 1",
+        "User: <user_request>Unmatched</runtime_info>",
+        "User: Literal tag </runtime_info>",
+        'AgentMessage: [T3 Code: the agent in T3 thread "p" sent this.] Implement X',
+    ]
+
+    big_user = _jsonl(
+        [
+            {"role": "user", "content": "u" * 60},
+            {"role": "assistant", "content": "short"},
+        ]
+    )
+    assert _trace(big_user, max_chars=40) == "Assistant: short"

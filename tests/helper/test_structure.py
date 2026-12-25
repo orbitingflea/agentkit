@@ -1,14 +1,12 @@
-"""Structural guards: file-size cap, acyclic module layers, and S2 single-writer."""
+"""Structural guards: acyclic module layers and S2 single-writer."""
 
 from __future__ import annotations
 
 import ast
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MAX_FILE_BYTES = 20_480
 
 # Target acyclic layer table (strictly downward: importer layer > imported layer).
 MODULE_LAYERS: dict[str, int] = {
@@ -37,28 +35,6 @@ _S2_ALLOWED_OWNERS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-_SIZE_SCAN_DIRS = (
-    "src/agentkit/helper",
-    "tests/helper",
-    "hooks-rs/helper",
-    "src/agentkit/assets/helper",
-)
-_SIZE_SUFFIXES = frozenset(
-    {".py", ".rs", ".json", ".toml", ".md", ".service", ".timer"}
-)
-_SIZE_SKIP_FILES = frozenset({"Cargo.lock"})
-_SKIP_DIRS = frozenset(
-    {
-        "__pycache__",
-        ".git",
-        ".mypy_cache",
-        ".pyrefly",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".venv",
-        "node_modules",
-    }
-)
 _STATE_WRITE_CALLS = frozenset({"save_state", "save"})
 _RAW_WRITE_CALLS = frozenset(
     {
@@ -71,45 +47,6 @@ _RAW_WRITE_CALLS = frozenset(
     }
 )
 _STATE_FILENAMES = frozenset({"state.json", "state.tmp"})
-
-
-def _iter_checked_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for rel_dir in _SIZE_SCAN_DIRS:
-        base = root / rel_dir
-        if not base.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            cur = Path(dirpath)
-            rel_parts = cur.relative_to(root).parts
-            dirnames[:] = sorted(
-                d
-                for d in dirnames
-                if d not in _SKIP_DIRS
-                and not d.endswith(".egg-info")
-                and (*rel_parts, d) != ("hooks-rs", "target")
-            )
-            for fname in sorted(filenames):
-                if fname in _SIZE_SKIP_FILES:
-                    continue
-                path = cur / fname
-                if path.suffix.lower() in _SIZE_SUFFIXES and path.is_file():
-                    found.append(path)
-    return found
-
-
-def find_oversized_files(
-    root: Path,
-    *,
-    max_bytes: int = MAX_FILE_BYTES,
-) -> dict[str, int]:
-    violations: dict[str, int] = {}
-    for path in _iter_checked_files(root):
-        rel = path.relative_to(root).as_posix()
-        size = path.stat().st_size
-        if size > max_bytes:
-            violations[rel] = size
-    return violations
 
 
 def _internal_imports(
@@ -279,11 +216,6 @@ def find_s2_violations(pkg_dir: Path) -> list[str]:
                 continue
             violations.append(f"{mod}:{qualname}:{lineno} ({kind})")
     return violations
-
-
-def test_file_sizes_within_20k_cap() -> None:
-    violations = find_oversized_files(REPO_ROOT)
-    assert not violations, f"files exceeding {MAX_FILE_BYTES} bytes: {violations}"
 
 
 def test_module_layers_acyclic_and_downward() -> None:

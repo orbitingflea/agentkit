@@ -16,8 +16,6 @@ import pytest
 from agentkit.helper import Plugin, _agent, _cli, _config, _slots
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
 
 def _event(
     *,
@@ -56,8 +54,6 @@ def _empty_conf(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["interactive-cli"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": plugins,

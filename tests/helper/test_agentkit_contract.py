@@ -14,11 +14,9 @@ from agentkit.helper import _agent
 
 
 def test_open_session_transcript_workspace_and_mcp_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, tree: Any
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    fake_home = tree.home
 
     seen: list[Any] = []
 
@@ -113,11 +111,9 @@ def test_open_session_empty_workspace_disables_builtins(tmp_path: Path) -> None:
 
 
 def test_open_session_omits_prompt_from_ledger_and_keeps_in_memory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, tree: Any
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    fake_home = tree.home
 
     def runner_fn(_req: Any) -> Any:
         return aa.RunnerResult(reply="ok", native_session_id="sess-no-prompt")
@@ -150,11 +146,9 @@ def test_open_session_omits_prompt_from_ledger_and_keeps_in_memory(
 
 
 def test_run_once_passes_system_prompt_store_prompt_false_and_enforces_input_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, tree: Any
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    _ = tree
 
     seen: list[Any] = []
 
@@ -201,11 +195,9 @@ def test_run_once_passes_system_prompt_store_prompt_false_and_enforces_input_lim
 
 
 def test_open_session_forwards_prior_context_tokens_and_triggers_input_too_large(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, tree: Any
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    _ = tree
 
     seen: list[Any] = []
 
@@ -233,13 +225,17 @@ def test_open_session_forwards_prior_context_tokens_and_triggers_input_too_large
     assert res.record.error_kind == "input_too_large"
     assert seen == []
 
+    fresh = _agent.open_session(
+        helper, {}, work_dir, [], None, prior_context_tokens=9_900
+    )
+    assert fresh.turn("a" * 500).record.status == "ok"
+    assert len(seen) == 1
+
 
 def test_open_session_uses_short_lane_and_run_once_uses_call_lane(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: Any
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    _ = tree
 
     work_dir = tmp_path / "empty"
     work_dir.mkdir()

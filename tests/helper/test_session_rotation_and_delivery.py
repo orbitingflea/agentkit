@@ -249,7 +249,7 @@ def test_failed_delivery_repeats_the_same_turn_of_a_conversation(
     clock.advance(5.0)
     tree.append_transcript(tx, ["L2"])
     tree.enqueue("s-fail", "light", ev, name="2.json")
-    inbox.fail_next(1)
+    inbox.fail_next()
     _cli.run(root, conf)
     failed = tree.read_state(root)
     assert failed["mark"] == before["mark"] and failed["talk"] == before["talk"]
