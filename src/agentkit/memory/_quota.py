@@ -29,7 +29,7 @@ _MAX_RETRY_AFTER_SECONDS: float = 24.0 * 3600.0
 
 _RETRY_AFTER_SEC_RE = re.compile(
     r"(?:retry[_\s-]*after(?:_(?:s|sec|secs|seconds))?|try again in|wait|reset(?:s)? in)\s*[=:]?\s*(\d+(?:\.\d+)?)\s*"
-    r"(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)(?![a-z])",
+    r"(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)\b",
     re.IGNORECASE,
 )
 _RETRY_AFTER_BARE_SEC_RE = re.compile(
