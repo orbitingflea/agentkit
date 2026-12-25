@@ -231,6 +231,42 @@ def test_per_plugin_fault_isolation_preserves_siblings_and_state(
     assert tree.queue_files(root) == []
 
 
+def test_failed_delivery_repeats_the_same_turn_of_a_conversation(
+    tree: Any, fake_agent: Any, clock: Any, inbox: Any, plugin: Any
+) -> None:
+    mod = plugin.register(
+        Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: (Post(rec.reply),))
+    )
+    conf = tree.conf({"p": mod}, workspace="transcript", inbox_cmd=inbox.cmd)
+    tx = tree.write_transcript("tx-fail.jsonl", ["L1"])
+    ev = tree.event(session_id="s-fail", transcript_path=str(tx))
+    root = tree.root_for("s-fail", "light")
+    for reply in ("first", "second", "second again"):
+        fake_agent.add_turn(reply, next_sid="sid-1")
+
+    tree.enqueue("s-fail", "light", ev, name="1.json")
+    _cli.run(root, conf)
+    before = tree.read_state(root)
+
+    clock.advance(5.0)
+    tree.append_transcript(tx, ["L2"])
+    tree.enqueue("s-fail", "light", ev, name="2.json")
+    inbox.fail_next(1)
+    _cli.run(root, conf)
+    failed = tree.read_state(root)
+    assert failed["mark"] == before["mark"] and failed["talk"] == before["talk"]
+    assert "partial_turn" not in failed
+    assert tree.queue_files(root) == ["2.json"]
+
+    clock.advance(_config.RETRY_S + 1.0)
+    _cli.run(root, conf)
+    _, second, again = fake_agent.session_turns
+    assert again == second and second["resume_id"] == "sid-1"
+    assert inbox.texts() == ["first", "second again"]
+    after = tree.read_state(root)
+    assert after["mark"]["ran_at"] == clock.now and after["talk"]["turns"] == 2
+
+
 def test_deliver_wake_flag_cooldown_and_failed_inbox_retry(
     tree: Any, inbox: Any
 ) -> None:

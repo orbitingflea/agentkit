@@ -376,6 +376,9 @@ class Batch:
                 )
         except Exception as exc:
             self.log.exception("delivery failed for %s", self.root.helper)
+            if posts is not None and ran_at is not None:
+                # The retry can send saved posts without another model run.
+                self._state["mark"]["ran_at"] = ran_at
             return self.retain(
                 f"delivery error: {exc}", clear_crashes=True, drop_talk=drop_talk
             )
