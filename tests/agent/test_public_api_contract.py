@@ -215,6 +215,7 @@ def test_public_request_mount_and_scrubber_invariants(tmp_path: Path) -> None:
             {},
         ),
         (codex_cfg, host, agentkit.agent.FULL_TOOLS, {"system_prompt": "sys"}),
+        (claude_cfg, host, agentkit.agent.FULL_TOOLS, {"expire_idle": True}),
     ):
         with pytest.raises(agentkit.agent.ConfigError):
             make_req(cfg, ws, tools, **kw)

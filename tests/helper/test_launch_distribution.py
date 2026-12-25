@@ -259,6 +259,7 @@ def test_open_session_and_run_once_strip_weight_and_sample_list(
             store_prompt: bool = True,
             prior_context_tokens: int = 0,
             lane: str | None = None,
+            expire_idle: bool = False,
         ) -> None:
             pass
 

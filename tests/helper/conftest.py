@@ -295,6 +295,7 @@ class FakeAgent:
                 store_prompt: bool = True,
                 prior_context_tokens: int = 0,
                 lane: str | None = None,
+                expire_idle: bool = False,
             ) -> None:
                 self._config, self._workspace, self._tools = config, workspace, tools
                 self._source, self._store_prompt = source, store_prompt

@@ -86,6 +86,7 @@ def open_session(
         "resume_id": old,
         "source": "agentkit-helper",
         "store_prompt": False,
+        "expire_idle": True,
     }
     if launch_kw.get("lane") is None:
         kw["lane"] = "short"

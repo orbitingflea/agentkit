@@ -126,6 +126,7 @@ class _FakeSessionHarness:
                 tags: Any = None,
                 ledger_path: Any = None,
                 lane: str | None = None,
+                expire_idle: bool = False,
             ) -> None:
                 self.index = len(harness.sessions)
                 self.config = config
@@ -134,6 +135,7 @@ class _FakeSessionHarness:
                 self.source = source
                 self.tags = dict(tags or {})
                 self.lane = lane
+                self.expire_idle = expire_idle
                 self.session_id: str | None = None
                 self.turn_prompts: list[str] = []
                 harness.sessions.append(self)
@@ -297,6 +299,7 @@ def test_same_window_reuses_session_across_parse_hard_and_soft_rounds(
 
     sess = harness.sessions[0]
     assert sess.lane == "short" and sess.workspace.writable is False
+    assert sess.expire_idle is True
     assert sess.tools.allow_readonly_builtins is False
     assert sess.config.kwargs["extra_env"] == {ORGANIZER_ENV_VAR: "1"}
     assert len(harness.turns) == 5

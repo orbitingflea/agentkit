@@ -392,6 +392,7 @@ def run_builtin(
             mode=mode,
             target_home=target_home,
             ephemeral=ephemeral,
+            expire_idle=req.expire_idle,
             resume_id=req.resume_id,
             alternate_providers=alternate_providers,
             timeout_seconds=req.timeout_seconds,

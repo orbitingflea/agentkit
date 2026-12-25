@@ -293,8 +293,10 @@ def test_open_session_uses_short_lane_and_run_once_uses_call_lane(
         json.loads(line)
         for line in events_file.read_text(encoding="utf-8").splitlines()
     ]
-    prepare_lanes = [e["req"]["lane"] for e in events if e["cmd"] == "prepare"]
-    assert prepare_lanes == ["short", "call", "long"]
+    prepares = [e["req"] for e in events if e["cmd"] == "prepare"]
+    assert [p["lane"] for p in prepares] == ["short", "call", "long"]
+    # Stateful sessions may be cleaned up once idle, whatever their lane.
+    assert [p.get("expire_idle", False) for p in prepares] == [True, False, True]
 
     # With no launch hook configured, both stateful and stateless runs still succeed.
     monkeypatch.delenv("AGENTKIT_LAUNCH_HOOK", raising=False)
