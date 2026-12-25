@@ -15,6 +15,7 @@ logger = logging.getLogger("agentkit.chat.zulip")
 
 _Slot = tuple[int, str]
 _Mode = Literal["suppressed", "allowed"]
+_POST_SEND_RESUME_DELAY = 3.0
 
 __all__ = ["TypingManager"]
 
@@ -99,7 +100,10 @@ class TypingManager:
                 stop_topic = prev[0]
         if stop_topic is not None:
             self._send_typing(stream_id, stop_topic, "stop")
-        interval = max(1.0, self._state.typing_started_wait_ms / 1000.0)
+        delay = min(
+            _POST_SEND_RESUME_DELAY,
+            max(1.0, self._state.typing_started_wait_ms / 1000.0),
+        )
         with self._cond:
             if (
                 not self._closed
@@ -108,7 +112,7 @@ class TypingManager:
                 and slot not in self._active
             ):
                 self._activate_locked(
-                    slot, self._busy[slot], due_at=time.monotonic() + interval
+                    slot, self._busy[slot], due_at=time.monotonic() + delay
                 )
 
     def rename(self, stream_id: int, old_topic: str, new_topic: str) -> None:
@@ -138,6 +142,12 @@ class TypingManager:
                 )
                 self._ensure_thread_locked()
                 self._cond.notify_all()
+            elif (
+                not self._closed
+                and new_slot in self._busy
+                and self._mode.get(new_slot) != "suppressed"
+            ):
+                self._activate_locked(new_slot, new_topic)
 
     def close(self) -> None:
         with self._cond:
@@ -192,6 +202,9 @@ class TypingManager:
                         elif next_wake is None or due_at < next_wake:
                             next_wake = due_at
                     if due:
+                        interval = max(1.0, self._state.typing_started_wait_ms / 1000.0)
+                        for sid, fold, topic in due:
+                            self._active[(sid, fold)] = (topic, now + interval, True)
                         break
                     if next_wake is None:
                         self._cond.wait()
@@ -199,14 +212,5 @@ class TypingManager:
                         self._cond.wait(timeout=max(0.01, next_wake - now))
             for sid, topic in stops:
                 self._send_typing(sid, topic, "stop")
-            interval = max(1.0, self._state.typing_started_wait_ms / 1000.0)
-            for sid, fold, topic in due:
+            for sid, _, topic in due:
                 self._send_typing(sid, topic, "start")
-                with self._cond:
-                    cur = self._active.get((sid, fold))
-                    if cur is not None and not self._closed:
-                        self._active[(sid, fold)] = (
-                            cur[0],
-                            time.monotonic() + interval,
-                            True,
-                        )
