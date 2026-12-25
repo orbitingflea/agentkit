@@ -20,6 +20,8 @@ from agentkit.chat.testing import RecordingAdapter
 from support.chat import chat
 
 TICKET_PATH = "/api/auth/websocket-ticket/rpc"
+TURN_ENDPOINT_PATH = "/api/fork/voice/turn-endpoint"
+TURN_ENDPOINT_PREPARE_PATH = "/api/fork/voice/turn-endpoint/prepare"
 DISPATCH_TAG = "orchestration.dispatchCommand"
 PROJECTION_TAG = "orchestration.getThreadProjection"
 UPLOAD_URL_TAG = "attachments.createUploadUrl"
@@ -74,6 +76,9 @@ class FakeT3:
         self.upload_statuses: list[int] = []
         self.uploads: dict[str, bytes] = {}
         self.upload_delay = 0.0
+        self.turn_endpoint_prepares = 0
+        self.turn_endpoint_audios: list[bytes] = []
+        self.turn_endpoint_results: list[bool] = []
         self.ws_rejects: list[int] = []
         self.actions: dict[str, list[str]] = {}
         self.receipts: dict[str, dict[str, Any]] = {}
@@ -193,6 +198,41 @@ class FakeT3:
                     self._store_upload()
                     return
                 auth = self.headers.get("Authorization")
+                if self.path.endswith(TURN_ENDPOINT_PREPARE_PATH):
+                    with fake.cond:
+                        fake.http_requests.append((self.path, auth))
+                        fake.turn_endpoint_prepares += 1
+                        fake.cond.notify_all()
+                    if fake.token and auth != f"Bearer {fake.token}":
+                        self._json(401, {"_tag": "EnvironmentAuthorizationError"})
+                    else:
+                        self._json(200, {"ready": True, "earlyChunkSupported": True})
+                    return
+                if self.path.endswith(TURN_ENDPOINT_PATH):
+                    raw_len = int(self.headers.get("Content-Length") or "0")
+                    audio = self.rfile.read(raw_len) if raw_len else b""
+                    with fake.cond:
+                        fake.http_requests.append((self.path, auth))
+                        fake.turn_endpoint_audios.append(audio)
+                        complete = (
+                            fake.turn_endpoint_results.pop(0)
+                            if fake.turn_endpoint_results
+                            else True
+                        )
+                        fake.cond.notify_all()
+                    if fake.token and auth != f"Bearer {fake.token}":
+                        self._json(401, {"_tag": "EnvironmentAuthorizationError"})
+                    else:
+                        self._json(
+                            200,
+                            {
+                                "complete": complete,
+                                "probability": 0.9 if complete else 0.1,
+                                "threshold": 0.5,
+                                "inferenceMs": 5,
+                            },
+                        )
+                    return
                 with fake.cond:
                     fake.http_requests.append((self.path, auth))
                     status = fake.ticket_statuses.pop(0) if fake.ticket_statuses else 0

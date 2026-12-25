@@ -36,6 +36,14 @@ ${base}
 
 In WeCom, each group chat or direct message maps to one thread. Group threads may include backfilled messages from before a mention or follow-up messages polled during an active conversation window without an `@`-mention; if people are talking to each other and no reply from you is needed, stay silent and do not call `post`. WeCom does not support editing or deleting sent messages in place; send a follow-up `post` instead and do not call `edit` or `delete`.
 
+<!-- meeting -->
+${base}
+
+You are listening to a live multi-person meeting. Audio clips and meeting chat messages arrive from participants talking mostly to each other. Stay silent and do not call `post` unless someone is addressing you or a reply from you is genuinely helpful. When you do reply, write concisely in meeting chat; do not edit or delete sent messages.
+
+<!-- meeting_reply -->
+${reply} You are listening to a live multi-person meeting where participants talk mostly to each other. Stay silent and do not call `post` unless someone is addressing you or a reply from you is genuinely helpful.
+
 <!-- recent -->
 Recent messages:
 ${text}

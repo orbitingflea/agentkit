@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from websockets.sync.connection import Connection
 
 _TICKET_PATH = "/api/auth/websocket-ticket/rpc"
+_TURN_ENDPOINT_PATH = "/api/fork/voice/turn-endpoint"
+_TURN_ENDPOINT_PREPARE_PATH = "/api/fork/voice/turn-endpoint/prepare"
 _HTTP_MAX_BYTES = 64 * 1024
 _MIME_TYPES = {
     ".gif": "image/gif",
@@ -168,10 +170,14 @@ class T3Client:
                 time.sleep(delay)
         return attempt(deadline)
 
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token}"} if self._token else {}
+
     def fetch_ws_ticket(self, deadline: float) -> str:
         """Exchange the Bearer token for a single-use T3 WebSocket RPC ticket."""
-        headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
-        body = self._post("websocket ticket", _TICKET_PATH, b"", headers, deadline)
+        body = self._post(
+            "websocket ticket", _TICKET_PATH, b"", self._auth_headers(), deadline
+        )
         try:
             data = json.loads(body)
         except ValueError as exc:
@@ -180,6 +186,49 @@ class T3Client:
         if not isinstance(ticket, str) or not ticket:
             raise RuntimeError("T3 returned a malformed websocket ticket")
         return ticket
+
+    def prepare_voice_turn_endpoint(self) -> None:
+        """Warm up T3 Code's voice turn-endpoint detector."""
+        headers = self._auth_headers()
+
+        def attempt(deadline: float) -> None:
+            self._post(
+                "voice turn-endpoint prepare",
+                _TURN_ENDPOINT_PREPARE_PATH,
+                b"",
+                headers,
+                deadline,
+            )
+
+        self.with_retries(attempt)
+
+    def detect_voice_turn_endpoint(self, wav_bytes: bytes) -> bool:
+        """Return whether T3 Code judges `wav_bytes` to end a complete spoken turn."""
+        headers = {**self._auth_headers(), "Content-Type": "audio/wav"}
+
+        def attempt(deadline: float) -> bool:
+            body = self._post(
+                "voice turn-endpoint",
+                _TURN_ENDPOINT_PATH,
+                wav_bytes,
+                headers,
+                deadline,
+            )
+            try:
+                data = json.loads(body)
+            except ValueError as exc:
+                raise RuntimeError(
+                    "T3 returned a malformed voice turn-endpoint response"
+                ) from exc
+            match data:
+                case {"complete": bool() as complete}:
+                    return complete
+                case _:
+                    raise RuntimeError(
+                        "T3 returned a malformed voice turn-endpoint response"
+                    )
+
+        return self.with_retries(attempt)
 
     def upload(self, attachment: Attachment) -> dict[str, Any]:
         """Upload one open file and return its `message.dispatch` attachment record."""
