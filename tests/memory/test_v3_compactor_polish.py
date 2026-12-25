@@ -165,7 +165,7 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
 
     # 1. Empty telemetry -> span=0, zero_read gated empty, signal notes cold start.
-    _, _, _, sig_lines_0, _, _ = build_channel_context_data(
+    _, _, _, sig_lines_0, _ = build_channel_context_data(
         snap,
         slug="global",
         state=CompactorState(),
@@ -230,7 +230,7 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
         + "\n",
         encoding="utf-8",
     )
-    _, _, _, sig_lines_20, _, _ = build_channel_context_data(
+    _, _, _, sig_lines_20, _ = build_channel_context_data(
         snap,
         slug="global",
         state=CompactorState(),

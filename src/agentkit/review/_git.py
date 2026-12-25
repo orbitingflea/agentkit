@@ -55,9 +55,22 @@ _SAFE_CONFIG: tuple[str, ...] = tuple(
         "core.eol=lf",
         "core.symlinks=true",
         "gc.auto=0",
+        "pack.threads=1",
     )
     for arg in ("-c", kv)
 )
+_MAX_ALTERNATE_DEPTH = 5
+_C_UNQUOTE_ESCAPES: dict[int, int] = {
+    ord("a"): 0x07,
+    ord("b"): 0x08,
+    ord("f"): 0x0C,
+    ord("n"): 0x0A,
+    ord("r"): 0x0D,
+    ord("t"): 0x09,
+    ord("v"): 0x0B,
+    ord("\\"): ord("\\"),
+    ord('"'): ord('"'),
+}
 COMMIT_HEX = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _REPO_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -288,7 +301,6 @@ class RepoInfo:
     git_dir: Path
     common_dir: Path
     object_format: str
-    has_alternates: bool
     shallow: Path | None
 
 
@@ -316,8 +328,6 @@ def discover_repo(path: Path) -> RepoInfo:
         work_tree = Path(os.path.realpath(os.fsdecode(top.rstrip(b"\r\n"))))
     git_dir = Path(os.path.realpath(git_dir_s))
     common_dir = Path(os.path.realpath(common_s))
-    alternates = common_dir / "objects" / "info" / "alternates"
-    has_alt = alternates.is_file() and bool(alternates.read_bytes().strip())
     shallow = common_dir / "shallow"
     return RepoInfo(
         given=resolved,
@@ -325,17 +335,125 @@ def discover_repo(path: Path) -> RepoInfo:
         git_dir=git_dir,
         common_dir=common_dir,
         object_format=obj_fmt.strip() or "sha1",
-        has_alternates=has_alt,
         shallow=shallow if shallow.is_file() else None,
     )
+
+
+def _unquote_c_path(raw: bytes) -> bytes | None:
+    if len(raw) < 2 or raw[0] != ord('"') or raw[-1] != ord('"'):
+        return None
+    out = bytearray()
+    i = 1
+    end = len(raw) - 1
+    while i < end:
+        byte = raw[i]
+        if byte != ord("\\"):
+            if byte == ord('"'):
+                return None
+            out.append(byte)
+            i += 1
+            continue
+        i += 1
+        if i >= end:
+            return None
+        esc = raw[i]
+        if esc in _C_UNQUOTE_ESCAPES:
+            out.append(_C_UNQUOTE_ESCAPES[esc])
+            i += 1
+        elif ord("0") <= esc <= ord("7") and i + 2 < end:
+            oct_digits = raw[i : i + 3]
+            if not all(ord("0") <= d <= ord("7") for d in oct_digits):
+                return None
+            val = int(oct_digits, 8)
+            if val > 255:
+                return None
+            out.append(val)
+            i += 3
+        else:
+            return None
+    return bytes(out)
+
+
+def _object_dirs(common_dir: Path) -> list[Path] | None:
+    root = Path(os.path.realpath(common_dir / "objects"))
+    try:
+        root_st = root.stat()
+    except OSError:
+        return None
+    if not os.path.isdir(root):
+        return None
+    seen: set[tuple[int, int]] = {(root_st.st_dev, root_st.st_ino)}
+    dirs: list[Path] = [root]
+    queue: list[tuple[Path, int]] = [(root, 0)]
+    while queue:
+        obj_dir, depth = queue.pop(0)
+        alt_file = obj_dir / "info" / "alternates"
+        if not alt_file.is_file():
+            continue
+        try:
+            raw_lines = alt_file.read_bytes().splitlines()
+        except OSError:
+            return None
+        for raw in raw_lines:
+            if not raw or raw.startswith(b"#"):
+                continue
+            if depth > _MAX_ALTERNATE_DEPTH:
+                return None
+            if raw.startswith(b'"'):
+                unquoted = _unquote_c_path(raw)
+                if unquoted is None:
+                    return None
+                entry = Path(os.fsdecode(unquoted))
+            else:
+                entry = Path(os.fsdecode(raw))
+            if not entry.is_absolute():
+                entry = obj_dir / entry
+            resolved = Path(os.path.realpath(entry))
+            try:
+                st = resolved.stat()
+            except OSError:
+                return None
+            if not os.path.isdir(resolved):
+                return None
+            key = (st.st_dev, st.st_ino)
+            if key not in seen:
+                seen.add(key)
+                dirs.append(resolved)
+                queue.append((resolved, depth + 1))
+    return dirs
 
 
 def _own_packs(pack_dir: Path) -> list[Path]:
     if not pack_dir.is_dir():
         return []
-    return sorted(
-        p for p in pack_dir.glob("pack-*") if p.suffix in (".pack", ".idx", ".rev")
-    )
+    by_stem: dict[str, list[Path]] = {}
+    for p in sorted(pack_dir.glob("pack-*")):
+        if p.suffix in (".pack", ".idx", ".rev"):
+            by_stem.setdefault(p.stem, []).append(p)
+    packs: list[Path] = []
+    for group in by_stem.values():
+        suffixes = {p.suffix for p in group}
+        if ".pack" in suffixes and ".idx" in suffixes:
+            packs.extend(group)
+    return packs
+
+
+def _copy_pack_batch(packs: list[Path], dst_packs: Path) -> tuple[bool, bool]:
+    cp_cmd = ["cp", "--reflink=always", "--preserve=mode,timestamps"]
+    cp_cmd += ["-t", str(dst_packs), "--", *(str(p) for p in packs)]
+    try:
+        if subprocess.run(cp_cmd, capture_output=True, check=False).returncode == 0:
+            return True, True
+    except OSError:
+        pass
+    for src in packs:
+        (dst_packs / src.name).unlink(missing_ok=True)
+    for src in packs:
+        try:
+            shutil.copy2(src, dst_packs / src.name)
+        except OSError:
+            return False, False
+    return True, False
 
 
 def _pack_into(
@@ -381,23 +499,42 @@ def _pack_into(
 
 
 def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
-    """Copy base_commit history via reflink packs when possible, else full pack."""
-    src_packs = repo.common_dir / "objects" / "pack"
+    """Copy base_commit history via reflink or direct pack copy when possible, else full pack."""
     dst_packs = dest_git / "objects" / "pack"
     dst_packs.mkdir(parents=True, exist_ok=True)
     reflink_used = False
-    packs = [] if repo.has_alternates else _own_packs(src_packs)
-    if packs:
-        cp_cmd = ["cp", "--reflink=always", "--preserve=mode,timestamps"]
-        cp_cmd += ["-t", str(dst_packs), "--", *(str(p) for p in packs)]
-        if subprocess.run(cp_cmd, capture_output=True, check=False).returncode == 0:
-            try:
-                _pack_into(repo.git_dir, base_commit, dest_git, incremental=True)
-            except InputError:
-                reflink_used = False
-            else:
-                reflink_used = _own_packs(src_packs) == packs
-    if not reflink_used:
+    packs_copied = False
+    obj_dirs = _object_dirs(repo.common_dir)
+    if obj_dirs is not None:
+        snapshots = [(d / "pack", _own_packs(d / "pack")) for d in obj_dirs]
+        seen_names: set[str] = set()
+        batches: list[list[Path]] = []
+        for _, dir_packs in snapshots:
+            unique = [p for p in dir_packs if p.name not in seen_names]
+            seen_names.update(p.name for p in unique)
+            if unique:
+                batches.append(unique)
+        if batches:
+            copied_ok = True
+            for batch in batches:
+                ok, batch_reflinked = _copy_pack_batch(batch, dst_packs)
+                if not ok:
+                    copied_ok = False
+                    break
+                reflink_used = reflink_used or batch_reflinked
+            if copied_ok:
+                try:
+                    _pack_into(repo.git_dir, base_commit, dest_git, incremental=True)
+                except InputError:
+                    copied_ok = False
+                else:
+                    copied_ok = _object_dirs(repo.common_dir) == obj_dirs and all(
+                        _own_packs(pack_dir) == dir_packs
+                        for pack_dir, dir_packs in snapshots
+                    )
+            packs_copied = copied_ok
+    if not packs_copied:
+        reflink_used = False
         for leftover in dst_packs.iterdir():
             leftover.unlink()
         _pack_into(repo.git_dir, base_commit, dest_git, incremental=False)

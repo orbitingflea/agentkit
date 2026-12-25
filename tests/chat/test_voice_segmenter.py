@@ -352,3 +352,46 @@ def test_sparse_silent_keepalives_and_empty_chunks_accumulate_silence() -> None:
     clips2 = seg.push_pcm16("u1", b"", now=11.5)
     assert len(clips2) == 1
     assert clips2[0].kind == "final"
+
+
+def test_bursty_silent_packets_do_not_double_count_silence() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.25,
+        pause_check_s=0.6,
+        silence_commit_s=1.4,
+        early_chunk_s=0.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg)
+    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+
+    # Deliver 20 ms silent packets in bursts of 5 every 100 ms (real silence = t - 1.0).
+    committed_at: float | None = None
+    for burst in range(1, 20):
+        t = 1.0 + burst * 0.1
+        for _ in range(5):
+            clips = seg.push_pcm16("u1", _silence(0.02), now=t)
+            if clips and committed_at is None:
+                committed_at = t
+        if committed_at is not None:
+            break
+    assert committed_at == pytest.approx(2.4, abs=0.05)
+
+
+def test_pre_roll_preserved_after_max_utterance_cap_silence() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.3,
+        min_speech_s=0.2,
+        pause_check_s=0.6,
+        silence_commit_s=1.4,
+        early_chunk_s=0.0,
+        max_utterance_s=1.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg)
+    cap_clips = seg.push_pcm16("u1", _tone(1.0), now=1.0)
+    assert len(cap_clips) == 1
+    assert seg.push_pcm16("u1", _silence(0.6), now=1.6) == []
+    assert seg.push_pcm16("u1", _tone(0.5), now=2.1) == []
+    next_clips = seg.flush_all()
+    assert len(next_clips) == 1
+    assert _wav_duration(next_clips[0].wav_bytes) == pytest.approx(0.8, abs=0.03)
