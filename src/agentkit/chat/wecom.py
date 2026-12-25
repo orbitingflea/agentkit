@@ -131,7 +131,7 @@ class WeComAdapter:
         )
         self._router: Router | None = None
         self._seen: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
-        self._in_flight: set[str] = set()
+        self._in_flight: dict[str, str] = {}
         self._seen_lock = threading.Lock()
         self._queue: queue.Queue[InboundMessage | None] = queue.Queue(_QUEUE_CAP)
         self._worker: threading.Thread | None = None
@@ -237,7 +237,7 @@ class WeComAdapter:
             if self._queue.full():
                 logger.error("WeCom inbound queue is full; dropped %s", msg.msgid)
                 return
-            self._in_flight.add(msg.msgid)
+            self._in_flight[msg.msgid] = msg.chatid
         self._queue.put(msg)
 
     def _worker_loop(self) -> None:
@@ -252,7 +252,7 @@ class WeComAdapter:
                 logger.exception("Failed to deliver WeCom message %s", msg.msgid)
             finally:
                 with self._seen_lock:
-                    self._in_flight.discard(msg.msgid)
+                    self._in_flight.pop(msg.msgid)
                     if delivered:
                         self._seen[msg.msgid] = True
 
@@ -278,6 +278,9 @@ class WeComAdapter:
             if router is None:
                 continue
             chat_id, floor = due
+            with self._seen_lock:
+                if chat_id in self._in_flight.values():
+                    continue
             try:
                 store = self._store(router, "group", chat_id, f"group {chat_id}")
                 thread_id = history.poll(chat_id, floor, store)

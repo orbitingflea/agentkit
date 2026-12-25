@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -123,8 +123,9 @@ def _take(
 
 def reconcile(
     state: GroupState,
-    fetched: Iterable[HistoryMessage],
+    fetched: Sequence[HistoryMessage],
     *,
+    allowed: Collection[str] | None,
     floor: int | None,
     now: int,
     oldest: int,
@@ -136,7 +137,8 @@ def reconcile(
     """
     groups: dict[tuple[int, str], list[HistoryMessage]] = {}
     for msg in sorted(fetched, key=lambda item: item.ts):
-        groups.setdefault((msg.ts, msg.fingerprint()), []).append(msg)
+        if allowed is None or msg.userid in allowed:
+            groups.setdefault((msg.ts, msg.fingerprint()), []).append(msg)
     unpaired = list(state.unpaired)
     handled = dict(state.handled)
     fresh: list[Fresh] = []
@@ -155,7 +157,7 @@ def reconcile(
                 source = _ADDRESSED if addressed else _PASSIVE
                 unpaired.append(Unpaired(msg.ts, key, source))
             fresh.append(Fresh(msg, addressed, known))
-    settled = [ts for ts, _ in groups if ts <= now - _SETTLE_SECONDS]
+    settled = [msg.ts for msg in fetched if msg.ts <= now - _SETTLE_SECONDS]
     if state.cursor_ts is not None:
         settled.append(state.cursor_ts)
     cursor = max(settled, default=None)
@@ -265,12 +267,10 @@ class WeComHistoryTracker:
         now = int(self._wall())
         oldest = max(0, until - self._config.lookback_days * 86400)
         begin = oldest if state.cursor_ts is None else max(oldest, state.cursor_ts + 1)
-        fetched = [
-            msg
-            for msg in self._read(chat_id, begin, until)
-            if self._allowed is None or msg.userid in self._allowed
-        ]
-        fresh, state = reconcile(state, fetched, floor=floor, now=now, oldest=oldest)
+        fetched = self._read(chat_id, begin, until)
+        fresh, state = reconcile(
+            state, fetched, allowed=self._allowed, floor=floor, now=now, oldest=oldest
+        )
         stored: Counter[str] = Counter()
         wake: str | None = None
         for msg, addressed, known in fresh:

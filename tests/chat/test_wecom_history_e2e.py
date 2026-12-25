@@ -486,3 +486,81 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
         slow_may_end.set()
         mcp.stop()
         gateway.stop()
+
+
+def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeWeComGateway()
+    mcp = FakeMcpServer()
+    gateway.start()
+    mcp.start()
+    clock = _install_manual_clock(monkeypatch)
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+        msg_mcp_url=mcp.url,
+    )
+    turns: list[str] = []
+    began, may_go_on, polled_other = (threading.Event() for _ in range(3))
+    real_poll = WeComHistoryTracker.poll
+
+    def spy_poll(
+        self: WeComHistoryTracker, chat_id: str, floor: int, store: Any
+    ) -> str | None:
+        thread_id = real_poll(self, chat_id, floor, store)
+        if chat_id == "wr-b":
+            polled_other.set()
+        return thread_id
+
+    monkeypatch.setattr(WeComHistoryTracker, "poll", spy_poll)
+    try:
+        with running_bridge(
+            adapter, tmp_path, lambda _sid, text, _env: turns.append(text)
+        ) as (_, router):
+            now = int(time.time())
+            for idx, group in enumerate(("wr-a", "wr-b")):
+                gateway.push_frame(
+                    text_frame(f"m-{idx}", "@bot hi", user="bob", group=group, ts=now)
+                )
+                assert _wait_until(lambda want=idx + 1: len(turns) >= want)
+            real_ingest = router.ingest_message
+
+            def slow_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
+                if "slow question" in text:
+                    began.set()
+                    may_go_on.wait(15.0)
+                return real_ingest(project, key, text, **opts)
+
+            monkeypatch.setattr(router, "ingest_message", slow_ingest)
+            gateway.push_frame(text_frame("m-slow", "slow question", user="alice"))
+            assert began.wait(15.0)
+            why = text_frame("m-why", "@bot why?", user="bob", group="wr-a", ts=now + 2)
+            why["body"]["quote"] = {
+                "msgtype": "text",
+                "text": {"content": "rain today"},
+            }
+            mcp.messages["wr-a"] = [
+                {
+                    "send_time": _fmt_beijing(now + 2),
+                    "userid": "wo-bob",
+                    "user_name": "Bob",
+                    "msg_type": "text",
+                    "text": {"content": "@botwhy?"},
+                }
+            ]
+            gateway.push_frame(why)
+            assert _wait_until(lambda: not adapter._queue.empty())
+            clock.advance(15.0)
+            assert polled_other.wait(15.0)
+            may_go_on.set()
+            assert _wait_until(lambda: any("why?" in turn for turn in turns))
+            answers = [turn for turn in turns if "why?" in turn]
+            assert len(answers) == 1
+            assert 'replying to: "rain today"' in answers[0]
+    finally:
+        may_go_on.set()
+        mcp.stop()
+        gateway.stop()

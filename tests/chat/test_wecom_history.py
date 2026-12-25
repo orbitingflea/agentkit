@@ -280,6 +280,15 @@ def test_disallowed_sender_is_skipped_before_pairing(tmp_path: Path) -> None:
     assert len(bridge.log) == 1
 
 
+def test_messages_of_disallowed_senders_are_not_read_again(tmp_path: Path) -> None:
+    bridge = Bridge(tmp_path, allowed={"bob"})
+    bridge.history.show(T0 - 300, "chatter", user="mallory")
+    assert not bridge.poll()
+    assert not bridge.poll()
+    assert not bridge.log
+    assert bridge.history.queries[1][0] == T0 - 299
+
+
 def test_query_range_stays_within_the_lookback(tmp_path: Path) -> None:
     bridge = Bridge(tmp_path)
     bridge.poll()
