@@ -299,6 +299,12 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     dest_chain = _init_bare(tmp_path / "dest_chain" / ".git")
     assert copy_history(discover_repo(leaf), head_sha, dest_chain) is True
 
+    stale_tmp = base_repo.path / ".git" / "objects" / "pack" / "tmp_pack_leftover"
+    stale_tmp.write_bytes(b"junk")
+    dest_garbage = _init_bare(tmp_path / "dest_garbage" / ".git")
+    assert copy_history(discover_repo(leaf), head_sha, dest_garbage) is True
+    stale_tmp.unlink()
+
     cyc_a = _init_bare(tmp_path / "cyc_a.git")
     cyc_b = _init_bare(tmp_path / "cyc_b.git")
     (cyc_a / "objects" / "info" / "alternates").write_text(

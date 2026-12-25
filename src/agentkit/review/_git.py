@@ -342,7 +342,9 @@ def _object_dirs(repo: RepoInfo) -> list[Path] | None:
         "-v",
         check=False,
     )
-    if proc.returncode != 0 or proc.stderr:
+    if proc.returncode != 0 or any(
+        line.startswith((b"error:", b"fatal:")) for line in proc.stderr.splitlines()
+    ):
         return None
     dirs: list[Path] = [root]
     seen: set[Path] = {root}
