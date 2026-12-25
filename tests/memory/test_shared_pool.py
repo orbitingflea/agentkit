@@ -26,6 +26,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
     WriteLintConfig,
+    _extract,
     append_item,
     extract_session,
     init_v3_pool,
@@ -33,7 +34,7 @@ from agentkit.memory import (
     load_host_paths,
     show_source,
 )
-from agentkit.memory._bookmarks import REVIEW_NEEDED_FILENAME
+from agentkit.memory._bookmarks import REVIEW_NEEDED_FILENAME, iter_bookmarks
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._compactor_due import spawn_due_compactors
 from agentkit.memory._compactor_tool_state import verify_requested_sources
@@ -352,6 +353,16 @@ def test_refused_card_is_kept_for_review(
     assert (out.created_ids, out.review_needed_count) == ((), 1)
     review = machines.root / "remote" / "state" / REVIEW_NEEDED_FILENAME
     assert _SHARED in review.read_text()
+
+    # A run that stops after the refusal must not leave the card marked as saved.
+    def full_disk(*_args: object, **_options: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(_extract, "append_window_review_needed", full_disk)
+    out = machines.extract(_session(2), ("synced", _SHARED), ("nowhere", "Bad."))
+    assert out.error_kind == "store_error"
+    marks = iter_bookmarks(machines.root / "remote" / "state")
+    assert all(mark.extracted_summaries == [] for *_, mark in marks)
 
 
 def test_copy_follows_changes_and_deletions(machines: Machines) -> None:

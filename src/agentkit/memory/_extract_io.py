@@ -177,6 +177,7 @@ def _commit_window_drafts(
         review_added += len(refused)
         created_ids[:] = [i for i in created_ids if i not in refused]
         batch.summaries = [s for s in batch.summaries if s["id"] not in refused]
+        batch.publish(through_line)
     return review_added, None
 
 
