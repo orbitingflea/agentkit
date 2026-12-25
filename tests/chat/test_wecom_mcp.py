@@ -18,6 +18,7 @@ from agentkit.chat._wecom_mcp import (
     format_history_text,
     save_history_media,
 )
+from agentkit.chat._wecom_wire import parse_callback_message
 
 
 def test_mcp_client_sse_json_mixed_and_secret_redaction(tmp_path: Path) -> None:
@@ -295,3 +296,35 @@ def test_mcp_client_protocol_hardening_and_redirect_rejection() -> None:
         sink.shutdown()
         sink.server_close()
         sink_thread.join(timeout=5.0)
+
+
+def test_voice_text_is_equal_in_callback_and_history() -> None:
+    mcp = FakeMcpServer()
+    mcp.messages["wr-1"] = [
+        {
+            "send_time": _fmt_beijing(1797984000),
+            "userid": "u-bob",
+            "user_name": "Bob",
+            "msg_type": "voice",
+            "voice": {"media_id": "mid-1", "content": "rain today"},
+        }
+    ]
+    mcp.start()
+    try:
+        (copy,) = WeComMsgMcpClient(mcp.url).list_messages(
+            "wr-1", 1797984000, 1797984060
+        )
+    finally:
+        mcp.stop()
+    callback = parse_callback_message(
+        {
+            "msgid": "m1",
+            "chattype": "group",
+            "chatid": "wr-1",
+            "from": {"userid": "bob"},
+            "msgtype": "voice",
+            "voice": {"content": "rain today"},
+        }
+    )
+    assert callback is not None
+    assert (callback.msgtype, callback.text) == (copy.msg_type, copy.text)

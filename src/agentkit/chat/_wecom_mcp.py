@@ -177,7 +177,7 @@ def _parse_history_item(raw: Any) -> HistoryMessage | None:
             if msg_type == "voice":
                 transcript = payload.get("content")
                 if isinstance(transcript, str) and transcript.strip():
-                    text = transcript.strip()
+                    text = f"[voice] {transcript.strip()}"
     elif msg_type == "mixed":
         mixed = raw.get("mixed")
         items = mixed.get("msg_item") if isinstance(mixed, dict) else None

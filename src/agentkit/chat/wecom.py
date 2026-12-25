@@ -8,7 +8,6 @@ import logging
 import queue
 import re
 import threading
-import time
 import urllib.parse
 import urllib.request
 from collections.abc import Collection, Sequence
@@ -317,7 +316,7 @@ class WeComAdapter:
                 msg.chatid,
                 msg.msgtype,
                 msg.text,
-                msg.create_time if msg.create_time is not None else int(time.time()),
+                msg.create_time,
                 text=text,
                 ext_id=msg.msgid,
                 store=store,
