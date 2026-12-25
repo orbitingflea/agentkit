@@ -69,7 +69,7 @@ def load_object(path: str | Path) -> dict[str, Any]:
     return data
 
 
-_SECRET_WORDS = ("token", "secret", "api_key", "password", "bot_id", "mcp_url")
+_SECRET_WORDS = ("token", "secret", "key", "password", "bot_id", "mcp_url")
 
 
 def reject_unknown_keys(

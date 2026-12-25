@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -212,8 +212,8 @@ class TaskboardController:
         self,
         cfg: TaskboardConfig,
         *,
-        guild_ids: frozenset[int],
-        allowed_user_ids: frozenset[int] | None = None,
+        guild_ids: Collection[int],
+        allowed_user_ids: Collection[int] | None = None,
         get_core: Callable[[], Core | None] = lambda: None,
         provider: Any | None = None,
         is_stopping: Callable[[], bool] = lambda: False,

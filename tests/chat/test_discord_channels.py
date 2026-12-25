@@ -237,6 +237,7 @@ def test_ready_logs_reconcile_failure(
         ({"default_channel_id": 0}, ValueError),
         ({"default_channel_id": True}, ValueError),
         ({"default_channel_id": "5"}, ValueError),
+        ({"taskboard": {"command": ["cmd"]}}, TypeError),
     ],
 )
 def test_adapter_rejects_invalid_config(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -148,7 +148,7 @@ def _reply_target(message: Any) -> tuple[int | None, Any, Any]:
 
 
 def reply_fields(
-    message: Any, *, allowed_user_ids: frozenset[int] | None = None
+    message: Any, *, allowed_user_ids: Collection[int] | None = None
 ) -> dict[str, str]:
     fields = {"ext_id": str(message.id)}
     ref_id, resolved, author = _reply_target(message)
@@ -185,8 +185,8 @@ def parse_inbound(
     message: Any,
     bot_id: int,
     *,
-    guild_ids: frozenset[int],
-    allowed_user_ids: frozenset[int] | None,
+    guild_ids: Collection[int],
+    allowed_user_ids: Collection[int] | None,
     guild: Any = None,
 ) -> Inbound | None:
     effective_guild = message.guild if message.guild is not None else guild

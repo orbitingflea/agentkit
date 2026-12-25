@@ -7,7 +7,7 @@ import contextlib
 import signal
 import threading
 from collections.abc import Callable, Coroutine, Generator, Sequence
-from typing import Any, TypeVar
+from typing import Any, TypeVar, Unpack
 
 from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._discord_chunks import ChunkIO, close_attachments, dup_attachments
@@ -23,6 +23,7 @@ from agentkit.chat._discord_loop import (
 from agentkit.chat._discord_names import DiscordCodec, DiscordPort, status_prefix
 from agentkit.chat._discord_ready import ReadySync
 from agentkit.chat._discord_settings import (
+    DiscordOptions,
     DiscordSettings,
     RespondMode,
     check_snowflake,
@@ -73,7 +74,7 @@ class DiscordAdapter:
     supports_files = True
     supports_edit_append = True
 
-    def __init__(self, **options: Any) -> None:
+    def __init__(self, **options: Unpack[DiscordOptions]) -> None:
         """Take the fields of `DiscordSettings` as keyword arguments."""
         s = DiscordSettings(**options)
         self._settings = s

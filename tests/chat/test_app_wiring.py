@@ -47,13 +47,11 @@ def test_load_object_reject_unknown_keys_and_require_path(tmp_path: Path) -> Non
     reject_unknown_keys({"a": 1}, {"a", "b"}, "config")
     with pytest.raises(ValueError, match="unknown keys: extra"):
         reject_unknown_keys({"a": 1, "extra": 2}, {"a"}, "config")
-    with pytest.raises(ValueError, match="must not hold secrets; set ENV_TOKEN"):
-        reject_unknown_keys(
-            {"api_token": "secret"},
-            {"a"},
-            "config",
-            secret_hint="set ENV_TOKEN",
-        )
+    for name in ("api_token", "encoding_aes_key"):
+        with pytest.raises(ValueError, match="must not hold secrets; set ENV_TOKEN"):
+            reject_unknown_keys(
+                {name: "secret"}, {"a"}, "config", secret_hint="set ENV_TOKEN"
+            )
 
 
 def test_parse_t3code_attach_only_and_spawn_modes() -> None:

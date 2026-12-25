@@ -7,13 +7,11 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 from agentkit.chat._discord_names import Place
+from agentkit.chat._taskboard import TaskboardConfig
 from agentkit.chat._validate import check_seconds, positive_int, require_str, segment
-
-if TYPE_CHECKING:
-    from agentkit.chat._taskboard import TaskboardConfig
 
 ENV_DISCORD_TOKEN = "AGENTKIT_CHAT_DISCORD_TOKEN"
 ENV_DISCORD_CONFIG = "AGENTKIT_CHAT_DISCORD_CONFIG"
@@ -55,7 +53,7 @@ def channel_project(project_prefix: str, guild_id: int, parent_channel_id: int) 
 
 
 def project_place(
-    project_prefix: str, guild_ids: frozenset[int], project: str
+    project_prefix: str, guild_ids: Collection[int], project: str
 ) -> Place:
     """Return `(guild_id, parent_id)` of `project` in an allowed guild."""
     match = re.fullmatch(rf"{re.escape(project_prefix)}-([0-9]+)-([0-9]+)", project)
@@ -64,13 +62,35 @@ def project_place(
     return int(match.group(1)), int(match.group(2))
 
 
+class DiscordOptions(TypedDict, total=False):
+    """Keyword arguments of `DiscordAdapter`; `DiscordSettings` has the defaults."""
+
+    token: Required[str]
+    guild_ids: Required[Collection[int]]
+    allowed_user_ids: Collection[int] | None
+    respond: RespondMode
+    project: str
+    default_channel_id: int | None
+    send_timeout: float
+    reconcile_status: bool
+    status_delay: float
+    status_unblock_delay: float
+    status_cooldown_window: float
+    status_max_renames: int
+    title_hold: float
+    data_dir: str | Path | None
+    taskboard: TaskboardConfig | None
+    client_factory: Callable[[], Any] | None
+    clock: Callable[[], float]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DiscordSettings:
     """Checked options of `DiscordAdapter`."""
 
     token: str
-    guild_ids: frozenset[int]
-    allowed_user_ids: frozenset[int] | None = None
+    guild_ids: Collection[int]
+    allowed_user_ids: Collection[int] | None = None
     respond: RespondMode = "all"
     project: str = "discord"
     default_channel_id: int | None = None
@@ -92,6 +112,8 @@ class DiscordSettings:
         check_seconds(self.send_timeout, "send_timeout", allow_zero=False)
         check_seconds(self.title_hold, "title_hold", allow_zero=True)
         check_respond_mode(self.respond)
+        if not isinstance(self.taskboard, TaskboardConfig | None):
+            raise TypeError("taskboard must be a TaskboardConfig")
         if self.default_channel_id is not None:
             check_snowflake(self.default_channel_id, "default_channel_id")
         for name in ("guild_ids", "allowed_user_ids"):

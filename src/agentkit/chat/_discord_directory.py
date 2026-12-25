@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from typing import TYPE_CHECKING
 
 from agentkit.chat._bounded import BoundedDict
@@ -42,7 +42,7 @@ class ThreadIndex:
         self,
         *,
         project: str,
-        guild_ids: frozenset[int],
+        guild_ids: Collection[int],
         adopt_fn: Callable[[str, str, Sequence[str]], Awaitable[None]],
         max_entries: int = THREAD_INDEX_MAX,
     ) -> None:

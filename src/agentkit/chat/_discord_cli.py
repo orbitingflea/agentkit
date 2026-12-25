@@ -84,7 +84,10 @@ def parse_taskboard(value: object) -> TaskboardConfig | None:
     reject_unknown_keys(value, TaskboardConfig.__dataclass_fields__, where)
     options: dict[str, Any] = dict(value)
     options["command"] = validate_command(value.get("command"), f"{where}.command")
-    return TaskboardConfig(**options)
+    try:
+        return TaskboardConfig(**options)
+    except (TypeError, ValueError) as exc:
+        raise type(exc)(f"{where}.{exc}") from None
 
 
 def load_config(path: str | Path) -> DiscordConfig:

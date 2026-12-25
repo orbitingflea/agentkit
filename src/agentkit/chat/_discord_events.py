@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Literal, NamedTuple
 
 import agentkit.chat._discord_wire as w
@@ -69,8 +69,8 @@ def classify_channel_kind(raw_kind: object) -> ChannelKind:
 def parse_message_event(
     msg: Any,
     bot_id: int,
-    guild_ids: frozenset[int],
-    allowed: frozenset[int] | None,
+    guild_ids: Collection[int],
+    allowed: Collection[int] | None,
     epoch: int,
     mono: float,
 ) -> MessageEvent | None:
@@ -87,7 +87,7 @@ def parse_message_event(
 
 
 def parse_thread_update_event(
-    payload: Any, guild_ids: frozenset[int], epoch: int, mono: float
+    payload: Any, guild_ids: Collection[int], epoch: int, mono: float
 ) -> ThreadUpdateEvent | None:
     gid, pid, tid = payload.guild_id, payload.parent_id, payload.thread_id
     if gid not in guild_ids:
