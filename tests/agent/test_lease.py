@@ -160,6 +160,7 @@ def test_only_lease_module_imports_launch_hook_lifecycle() -> None:
     restricted = frozenset(
         {
             "LaunchWatch",
+            "mark_container_ephemeral",
             "prepare_launch",
             "maybe_prepare_launch",
             "release_launch",

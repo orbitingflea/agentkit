@@ -12,6 +12,7 @@ from agentkit.agent._env_hook import (
     HookMode,
     LaunchWatch,
     PreparedLaunch,
+    mark_container_ephemeral,
     prepare_launch,
     release_launch,
     resolve_launch_hook,
@@ -167,6 +168,8 @@ def launch_lease(
         env=env,
     )
     try:
+        if not ephemeral and lane in ("call", "short"):
+            mark_container_ephemeral(prepared.host_config_dir, env=env)
         watcher.start()
         yield lease
     finally:
@@ -189,3 +192,5 @@ def launch_lease(
                 error_kind=err,
                 env=env,
             )
+            if not ephemeral and lane in ("call", "short"):
+                mark_container_ephemeral(prepared.host_config_dir, env=env)

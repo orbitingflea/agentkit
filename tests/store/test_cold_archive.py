@@ -720,3 +720,56 @@ def test_cold_read_by_alias(tmp_path: Path, repo: _Repo) -> None:
     with handle:
         assert handle.read() == b"cold-transcript-bytes"
     assert meta == artifact
+
+
+def test_startup_and_sync_clean_stale_export_dirs(tmp_path: Path, repo: _Repo) -> None:
+    data_dir = tmp_path / "data"
+    store = LocalStore(data_dir, cold_archive=repo.archive)
+    assert not (data_dir / ".export.lock").exists()
+    _put_bytes(store, "test:stale-export", b"payload")
+    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
+    assert not (data_dir / ".export.lock").exists()
+
+    startup_stale = store.tmp_dir / ".export-crashed-startup" / "locked"
+    startup_stale.mkdir(parents=True)
+    (startup_stale / "artifact").write_bytes(b"leftover")
+    startup_stale.chmod(0o500)
+    unreadable = store.tmp_dir / ".export-crashed-startup" / "unreadable"
+    unreadable.mkdir()
+    (unreadable / "artifact").write_bytes(b"leftover")
+    unreadable.chmod(0o000)
+    LocalStore(data_dir, cold_archive=repo.archive)
+    assert list(store.tmp_dir.glob(".export-*")) == []
+
+    sync_stale = store.tmp_dir / ".export-crashed-sync" / "locked"
+    sync_stale.mkdir(parents=True)
+    (sync_stale / "artifact").write_bytes(b"leftover")
+    sync_stale.chmod(0o500)
+    (store.tmp_dir / ".export-stray-link").symlink_to(tmp_path / "missing-target")
+    store.sync_cold(max_cache_bytes=0)
+    assert list(store.tmp_dir.glob(".export-*")) == []
+
+
+def test_startup_and_sync_skip_active_export_without_blocking(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    data_dir = tmp_path / "data"
+    store = LocalStore(data_dir, cold_archive=repo.archive)
+    _put_bytes(store, "test:active-export", b"live-export-bytes")
+    artifact = store.get_artifact_by_alias("test:active-export")
+    assert artifact is not None
+
+    export_gen = store.export()
+    try:
+        batch_dir = next(export_gen)
+        exported_file = batch_dir / artifact.artifact_id
+        assert exported_file.read_bytes() == b"live-export-bytes"
+
+        other = LocalStore(data_dir, cold_archive=repo.archive)
+        assert other.sync_cold(max_cache_bytes=0).evicted_blobs == 1
+        assert exported_file.read_bytes() == b"live-export-bytes"
+        assert len(list(store.tmp_dir.glob(".export-*"))) == 1
+    finally:
+        export_gen.close()
+
+    assert list(store.tmp_dir.glob(".export-*")) == []
