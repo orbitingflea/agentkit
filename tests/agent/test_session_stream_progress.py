@@ -131,11 +131,18 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
             "payload_json": json.dumps(
                 {"id": "m-unused", "role": "user", "text": "UNLINKED_MSG"}
             ),
-        }
+        },
+        {
+            "thread_id": uid,
+            "message_id": "m4",
+            "role": "assistant",
+            "run_id": "r2",
+            "payload_json": json.dumps({"id": "m4", "text": "RUN_IN_MESSAGE"}),
+        },
     ]
 
     def _turn(
-        ordinal: int, tid: str, run: str, kind: str, msg: str, text: str
+        ordinal: int, tid: str, run: str | None, kind: str, msg: str, text: str
     ) -> dict[str, Any]:
         return {
             "thread_id": uid,
@@ -171,6 +178,7 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
         },
         _turn(4, "t2", "r1", "assistant_message", "m2", "TARGET_REPLY"),
         _turn(5, "t3", "r2", "assistant_message", "m3", "SECOND_RUN_REPLY"),
+        _turn(6, "t4", None, "assistant_message", "m4", "RUN_IN_MESSAGE"),
     ]
     t3.write(tmp_path, data)
     (tmp_path / ".agentkit").mkdir()
@@ -190,7 +198,11 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
         parse_source_locator(f"t3:{uid}@r2#pos:0-0{sha}")
     )
     assert run2.found and run2.excerpt == "Assistant: SECOND_RUN_REPLY"
-    oob = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:5-5{sha}"))
+    stored = resolve_session_source_excerpt(
+        parse_source_locator(f"t3:{uid}@r2#pos:1-1{sha}")
+    )
+    assert stored.found and stored.excerpt == "Assistant: RUN_IN_MESSAGE"
+    oob = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:6-6{sha}"))
     assert not oob.found and oob.reason == "line_range_out_of_bounds"
     from agentkit.agent import read_session_view
 

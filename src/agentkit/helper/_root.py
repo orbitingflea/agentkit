@@ -297,13 +297,8 @@ class Root:
                 return
             except OSError as exc:
                 logger.warning(
-                    "dead-letter %s rename failed (%s): %s; unlinking",
-                    path,
-                    reason,
-                    exc,
+                    "dead-letter %s rename failed (%s): %s", path, reason, exc
                 )
-                path.unlink(missing_ok=True)
-                quarantined = True
                 return
             logger.warning("dead-letter %s: reason=%s", path, reason)
             quarantined = True

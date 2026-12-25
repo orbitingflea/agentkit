@@ -41,7 +41,9 @@ def _dump_scalar(value: str) -> str:
 
 
 def _parse_scalar(raw: str, field: str) -> str:
-    trimmed = raw.strip(" ")
+    trimmed = raw.strip()
+    if trimmed != raw.strip(" "):
+        raise ValidationError(f"only spaces may surround the value of {field!r}")
     if not trimmed:
         raise ValidationError(f"empty value for {field!r}")
     if trimmed.startswith('"'):

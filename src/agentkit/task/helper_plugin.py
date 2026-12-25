@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -133,7 +134,9 @@ def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
     text = custom_nudges[code] if code in custom_nudges else _TEXT["nudges"].get(code)
     if not isinstance(text, str) or not text:
         return ()
-    cooldown_s = ctx.options.get("nudge_cooldown_s", _DEFAULT_COOLDOWN_S)
+    cooldown_s = ctx.options.get("nudge_cooldown_s")
+    if type(cooldown_s) not in (int, float) or not 0 <= cooldown_s < math.inf:
+        cooldown_s = _DEFAULT_COOLDOWN_S
     wake_after_s = ctx.options.get("wake_after_s")
     return (_Post(text, code, cooldown_s, wake_after_s),)
 

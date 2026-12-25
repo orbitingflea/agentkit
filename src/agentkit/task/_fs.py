@@ -6,12 +6,10 @@ import re
 import secrets
 import stat
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from agentkit.task._types import AgentKitTaskError, ValidationError
-
-_ROOT_LOCK_NAME = ".agentkit.task.lock"
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 _ENTRY_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -108,17 +106,13 @@ class PinnedDir:
                     dst_dir_fd=self._dir_fd,
                     follow_symlinks=False,
                 )
-                self.unlink(tmp_name)
             else:
                 os.replace(
                     tmp_name, name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd
                 )
-        except BaseException:
-            try:
+        finally:
+            with suppress(OSError):
                 self.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
         self.fsync()
 
     def unlink(self, name: str) -> None:
@@ -129,13 +123,11 @@ class PinnedDir:
 
     @contextmanager
     def lock_root(self) -> Generator[None, None, None]:
-        flags = os.O_CREAT | os.O_RDWR | _ENTRY_FLAGS
-        fd = os.open(_ROOT_LOCK_NAME, flags, 0o600, dir_fd=self._dir_fd)
+        fcntl.flock(self._dir_fd, fcntl.LOCK_EX)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            os.close(fd)
+            fcntl.flock(self._dir_fd, fcntl.LOCK_UN)
 
 
 @contextmanager

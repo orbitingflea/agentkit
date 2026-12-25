@@ -219,6 +219,8 @@ def test_rejects_unquoted_yaml_nulls_but_allows_quoted() -> None:
         "title: \u2028hello",
         "title: hello\u2029",
         "title: 'hello'\x0c",
+        'title: \u00a0"hello"',
+        "title: null\u00a0",
     ],
 )
 def test_rejects_control_and_unicode_breaks_around_scalars(bad_line: str) -> None:

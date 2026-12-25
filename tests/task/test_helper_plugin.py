@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -249,6 +250,13 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     assert overridden[0].text == "Custom missing card nudge."
     assert overridden[0].cooldown_s == 900.0
     assert overridden[0].wake_after_s == 604800.0
+
+    for bad in ("900", True, -1, math.nan, math.inf):
+        bad_ctx = _Ctx((_event(),), _Cursor(tx, 30, 90, 0), {"nudge_cooldown_s": bad})
+        (post,) = plugin.handle(
+            bad_ctx, SimpleNamespace(reply='{"nudge": "missing_card"}')
+        )
+        assert post.cooldown_s == 1800.0
 
     disabled_ctx = _Ctx(
         (_event(),),

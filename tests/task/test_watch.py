@@ -548,9 +548,14 @@ def test_watch_deduplicates_errors_and_rollup_continues_other_threads(
     watcher = TaskWatcher(
         tmp_path, emit_initial=True, on_error=lambda p, e: errors.append((p, e))
     )
+    bad = tmp_path / "t-9.md"
+    bad.write_text("corrupt", encoding="utf-8")
+    assert watcher.poll_thread_rollup() is None
+    assert [path for path, _ in errors] == [bad]
+    bad.unlink()
     assert watcher.poll_thread_rollup() == {"th-1": "in_progress"}
 
-    bad = tmp_path / "t-9.md"
+    errors.clear()
     bad.write_text("corrupt", encoding="utf-8")
     assert watcher.poll_thread_rollup() is None
     assert watcher.poll_thread_rollup() is None
