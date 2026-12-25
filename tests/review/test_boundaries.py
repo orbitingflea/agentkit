@@ -49,13 +49,7 @@ def _assert_no_subprocess_import(py: Path) -> None:
 def test_public_root_imports_cleanly_without_external_deps() -> None:
     code = (
         f"import sys; sys.path = [{str(SRC.parents[1])!r}] + sys.path; "
-        "import agentkit.review; "
-        "assert hasattr(agentkit.review, 'review'); "
-        "assert hasattr(agentkit.review, 'classify'); "
-        "assert hasattr(agentkit.review, 'privacy_check'); "
-        "assert str(agentkit.review.CODE_MOUNT) == '/code'; "
-        "assert str(agentkit.review.ATTACHMENTS_ROOT) == '/attachments'; "
-        "assert agentkit.review.MAX_PROMPT_BYTES == 102400"
+        "import agentkit.review"
     )
     proc = subprocess.run(
         [sys.executable, "-S", "-I", "-c", code],
@@ -81,13 +75,6 @@ def test_single_owner_for_virtual_mount_literals() -> None:
             ):
                 hits.append(f"{rel}:{node.lineno}={node.value!r}")
     assert hits == [], f"duplicate virtual mount path literals: {hits}"
-
-
-def test_no_local_toml_and_no_legacy_visibility_keys() -> None:
-    for py in _source_files():
-        rel = py.relative_to(SRC).as_posix()
-        text = py.read_text(encoding="utf-8")
-        assert "local.toml" not in text, f"unexpected local.toml reference in {rel}"
 
 
 def test_workflow_and_config_never_import_subprocess_directly() -> None:

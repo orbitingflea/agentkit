@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from string import Formatter
 
 from agentkit.review import ConfigError
-from agentkit.review._config.pr import parse_repo_pattern
+from agentkit.review._config.pr import _matches_pattern, parse_repo_pattern
 from agentkit.review._config.project import ClassifierSpec
 from agentkit.review._config.values import (
     _as_str,
     _as_str_list,
     _as_table,
+    _parse_indexed_set,
     _reject_unknown,
 )
 from agentkit.review._git import parse_repo_slug
@@ -31,8 +33,7 @@ class PushGateCheck:
         if repo_slug is None or not self.skip_repos:
             return False
         slug = parse_repo_slug(repo_slug)
-        owner, _, _ = slug.partition("/")
-        return slug in self.skip_repos or f"{owner}/*" in self.skip_repos
+        return _matches_pattern(self.skip_repos, slug, slug.partition("/")[0])
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,23 +93,27 @@ def _parse_push_gate(
             if raw_template is None
             else _as_str(raw_template, f"{item_where}.rebuttal_template")
         )
-        if rebuttal_template is not None and not has_runs_database:
-            raise ConfigError(f"{item_where}.rebuttal_template: requires runs_database")
-        skip_repos: set[str] = set()
-        for ridx, raw_pat in enumerate(
-            _as_str_list(item_tbl.get("skip_repos", []), f"{item_where}.skip_repos")
-        ):
+        if rebuttal_template is not None:
+            if not has_runs_database:
+                raise ConfigError(
+                    f"{item_where}.rebuttal_template: requires runs_database"
+                )
             try:
-                skip_repos.add(parse_repo_pattern(raw_pat))
+                list(Formatter().parse(rebuttal_template))
             except ValueError as exc:
-                raise ConfigError(f"{item_where}.skip_repos[{ridx}]: {exc}") from exc
+                raise ConfigError(
+                    f"{item_where}.rebuttal_template: invalid template: {exc}"
+                ) from exc
+        skip_repos = _parse_indexed_set(
+            item_tbl, "skip_repos", item_where, parse_repo_pattern
+        )
         seen_classifiers.add(classifier)
         checks.append(
             PushGateCheck(
                 classifier=classifier,
                 block_choices=frozenset(raw_block),
                 rebuttal_template=rebuttal_template,
-                skip_repos=frozenset(skip_repos),
+                skip_repos=skip_repos,
             )
         )
     return PushGateConfig(checks=tuple(checks))

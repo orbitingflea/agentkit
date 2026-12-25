@@ -249,8 +249,8 @@ def _parse_attachments(
     parser: argparse.ArgumentParser,
     files: Sequence[str],
     texts: Sequence[str],
-    inspect_files: Sequence[str] = (),
-    inspect_texts: Sequence[str] = (),
+    inspect_files: Sequence[str],
+    inspect_texts: Sequence[str],
 ) -> dict[str, AttachmentInput]:
     specs: tuple[tuple[str, Sequence[str], bool, bool], ...] = (
         ("--attachment", files, True, False),
@@ -288,12 +288,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     try:
         args = parser.parse_args(argv)
+        if args.host is not None and _is_invalid_file_path(args.host):
+            parser.error(f"--host must be a file path: {args.host!r}")
+        host_path = None if args.host is None else Path(args.host)
         if args.mode == "privacy-proxy":
-            if args.host is not None and _is_invalid_file_path(args.host):
-                parser.error(f"--host must be a file path: {args.host!r}")
             if _is_invalid_file_path(args.socket):
                 parser.error(f"--socket must be a file path: {args.socket!r}")
-            host_path = None if args.host is None else Path(args.host)
             try:
                 return serve_privacy_proxy(
                     Path(args.socket),
@@ -304,9 +304,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return EXIT_USAGE_OR_ERROR
         if args.mode == "git-push-gate":
-            if args.host is not None and _is_invalid_file_path(args.host):
-                parser.error(f"--host must be a file path: {args.host!r}")
-            host_path = None if args.host is None else Path(args.host)
             if args.print_wrapper:
                 sys.stdout.write(render_git_wrapper(host_config=host_path))
                 return EXIT_OK
@@ -325,11 +322,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo_slug = getattr(args, "repo_slug", None)
         is_pr = args.mode == "pr"
         is_recheck = args.mode == BUILTIN_PRIVACY_RECHECK_COMMAND
+        if args.repo is not None and (not args.repo or "\0" in args.repo):
+            parser.error(f"--repo must be a non-empty path: {args.repo!r}")
         if is_pr:
             if not args.pr or "\0" in args.pr:
                 parser.error(f"pr must be non-empty: {args.pr!r}")
-            if args.repo is not None and (not args.repo or "\0" in args.repo):
-                parser.error(f"--repo must be a non-empty path: {args.repo!r}")
             if args.since is not None and (not args.since or "\0" in args.since):
                 parser.error(f"--since must be a non-empty revision: {args.since!r}")
         elif is_recheck and verdict_id is not None:
@@ -350,8 +347,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (args.repo is None) == (args.path is None):
                 parser.error("specify exactly one of --repo or --path")
         if not is_pr:
-            if args.repo is not None and (not args.repo or "\0" in args.repo):
-                parser.error(f"--repo must be a non-empty path: {args.repo!r}")
             if args.path is not None and (not args.path or "\0" in args.path):
                 parser.error(f"--path must be a non-empty path: {args.path!r}")
             if args.repo is not None and (args.base is None or args.head is None):
@@ -364,12 +359,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         project_git_arg = getattr(args, "project_git", None)
         if not is_pr and args.path is not None and project_git_arg is not None:
             parser.error("--project-git requires --repo")
-        for flag, raw_file in (
-            ("--host", args.host),
-            ("--project", project_arg),
-        ):
-            if raw_file is not None and _is_invalid_file_path(raw_file):
-                parser.error(f"{flag} must be a file path: {raw_file!r}")
+        if project_arg is not None and _is_invalid_file_path(project_arg):
+            parser.error(f"--project must be a file path: {project_arg!r}")
         if project_git_arg is not None:
             _, raw_rel = project_git_arg
             if _is_invalid_file_path(raw_rel):
@@ -386,7 +377,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as stop:
         return EXIT_OK if stop.code == 0 else EXIT_USAGE_OR_ERROR
 
-    host_path = None if args.host is None else Path(args.host)
     config_file: Path | None = None
     target: GitTarget | PathTarget | None = None
     config_ref: str | None = None
@@ -405,8 +395,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config_ref=config_ref,
         )
     elif not is_pr and args.path is not None:
-        proj_path = None if project_arg is None else Path(project_arg)
-        target = PathTarget(path=Path(args.path), project_file=proj_path)
+        target = PathTarget(path=Path(args.path), project_file=config_file)
 
     try:
         if is_pr:

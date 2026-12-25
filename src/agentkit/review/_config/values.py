@@ -7,7 +7,7 @@ import math
 import os
 import stat
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -209,6 +209,18 @@ def _normalize_rel_path(raw: str, where: str) -> PurePosixPath:
             f"{where}: path must stay relative inside config dir: {raw!r}"
         )
     return rel
+
+
+def _parse_indexed_set(
+    tbl: Mapping[str, Any], key: str, where: str, parse: Callable[[str], str]
+) -> frozenset[str]:
+    out: set[str] = set()
+    for idx, raw in enumerate(_as_str_list(tbl.get(key, []), f"{where}.{key}")):
+        try:
+            out.add(parse(raw))
+        except ValueError as exc:
+            raise ConfigError(f"{where}.{key}[{idx}]: {exc}") from exc
+    return frozenset(out)
 
 
 def _has_wildcard(raw: str) -> bool:
