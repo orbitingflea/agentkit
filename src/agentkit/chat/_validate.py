@@ -128,14 +128,13 @@ def check_positive_ints(
     ok = isinstance(values, Collection) and not isinstance(
         values, (str, bytes, Mapping)
     )
-    ids = frozenset(values) if ok else None
     if (
-        ids is None
-        or (not ids and not allow_empty)
-        or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in ids)
+        not ok
+        or (not values and not allow_empty)
+        or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in values)
     ):
         raise ValueError(f"{field} must be a {qual}collection of positive integers")
-    return ids
+    return frozenset(values)
 
 
 def command(value: object, name: str = "command") -> tuple[str, ...]:
