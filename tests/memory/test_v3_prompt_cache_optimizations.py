@@ -34,7 +34,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._builtin_runner import _BuiltinPassRunner
 from agentkit.memory._compactor_context import RunAccumulator, load_pool_snapshot
-from agentkit.memory._compactor_exec import run_agentic_compactor_slice
+from agentkit.memory._compactor_scheduler import CompactorState, CompactorUnit
+from agentkit.memory._compactor_wake import Wake, WakeError
 from agentkit.memory._selector_format import (
     _est_tokens,
     available_input_tokens,
@@ -278,21 +279,20 @@ def test_extractor_custom_runner_receives_prompt_caching_false_and_compactor_kee
 
     monkeypatch.setattr(agent, "run", fake_run)
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
-    acc = RunAccumulator()
     assert cfg.compactor.profile is not None
-    run_agentic_compactor_slice(
-        pool=Pool.SYNCED,
+    wake = Wake(
+        unit=CompactorUnit("buffer", Pool.SYNCED, "test"),
         pool_root=synced,
         synced_root=None,
-        slice_text="slice",
-        snap=snap,
+        state=CompactorState(),
         config=cfg,
         seat=cfg.compactor.profile,
         runner=_BuiltinPassRunner(),
         state_dir=state,
-        commit_message="msg",
         now=1_700_000_000.0,
-        acc=acc,
+        acc=RunAccumulator(),
     )
+    with pytest.raises(WakeError, match="stop"):
+        wake.run_page(snap, "slice", "msg")
     assert len(captured_builtin) == 1
     assert captured_builtin[0].prompt_caching is True

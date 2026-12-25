@@ -37,7 +37,7 @@ from agentkit.memory import (
     show_source,
 )
 from agentkit.memory._compactor_context import (
-    build_channel_context_data,
+    channel_sections,
     load_pool_snapshot,
 )
 from agentkit.memory._compactor_scheduler import CompactorState
@@ -166,14 +166,14 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
 
     # 1. Empty telemetry -> span=0, zero_read gated empty, signal notes cold start.
-    _, _, _, sig_lines_0, _ = build_channel_context_data(
+    sig_lines_0 = channel_sections(
         snap,
-        slug="global",
+        "global",
         state=CompactorState(),
         state_dir=state,
-        config=cfg,
+        policy=cfg.compactor,
         now=now,
-    )
+    )["signals"]
     assert any("telemetry_span_days=0" in ln for ln in sig_lines_0)
     assert not any(ln.startswith("- zero_read_items") for ln in sig_lines_0)
 
@@ -231,14 +231,14 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
         + "\n",
         encoding="utf-8",
     )
-    _, _, _, sig_lines_20, _ = build_channel_context_data(
+    sig_lines_20 = channel_sections(
         snap,
-        slug="global",
+        "global",
         state=CompactorState(),
         state_dir=state,
-        config=cfg,
+        policy=cfg.compactor,
         now=now,
-    )
+    )["signals"]
     assert any(ln == "- telemetry_span_days=20" for ln in sig_lines_20)
     zero_lines = [ln for ln in sig_lines_20 if ln.startswith("- zero_read_items")]
     assert len(zero_lines) == 1

@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.memory import AgentKitMemoryError, Pool
-from agentkit.memory._compactor import select_auto_unit_for_pool
+from agentkit.memory._compactor import select_unit
+from agentkit.memory._compactor_context import load_pool_snapshot
 from agentkit.memory._compactor_scheduler import (
     compactor_lock_path,
     is_within_min_gap,
@@ -61,10 +62,12 @@ def spawn_due_compactors(
                 results[pool.value] = {"status": "noop"}
                 continue
             synced_root = cfg.paths.layout.synced if pool is Pool.LOCAL else None
-            unit = select_auto_unit_for_pool(
-                root,
-                pool,
-                synced_root=synced_root,
+            unit = select_unit(
+                load_pool_snapshot(
+                    root, pool, synced_root=synced_root, state_dir=real_state
+                ),
+                mode="auto",
+                channel=None,
                 state=state,
                 config=cfg,
                 state_dir=real_state,
