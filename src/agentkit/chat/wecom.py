@@ -246,9 +246,9 @@ class WeComAdapter:
                 if router is None:
                     raise RuntimeError("WeCom adapter has no router")
                 thread_id = self._store_inbound(router, msg)
-                self._settle(msg.msgid, stored=True)
                 if thread_id is not None:
                     router.wake(thread_id)
+                self._settle(msg.msgid, stored=True)
             except Exception:
                 self._settle(msg.msgid, stored=False)
                 logger.exception("Failed to deliver WeCom message %s", msg.msgid)

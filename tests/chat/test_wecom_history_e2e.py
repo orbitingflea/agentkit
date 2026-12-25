@@ -344,6 +344,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             assert "[Alice]" in seen_turns[0][1]
             assert ".wav" in seen_turns[0][1]
             assert seen_turns[0][1].count("check status") == 1
+            wait_until(lambda: not adapter._in_flight, timeout=15.0)
 
             mcp.messages["wr-team-dedup"].append(
                 {

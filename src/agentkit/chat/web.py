@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hmac
 import logging
-import math
 import threading
 from collections.abc import Sequence
 from http import HTTPStatus
@@ -12,7 +11,7 @@ from typing import Any, Self
 
 from agentkit.chat._router import Router
 from agentkit.chat._types import ThreadSummary
-from agentkit.chat._web_adapter import Subscriber, WebAdapter
+from agentkit.chat._web_adapter import WebAdapter
 from agentkit.chat._web_handler import make_handler
 from agentkit.chat._web_http import (
     LOOPBACK_HOSTS,
@@ -28,7 +27,6 @@ __all__ = ["WebAdapter", "WebServer", "cli_entrypoint"]
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 DEFAULT_KEEPALIVE_SECONDS = 20.0
 
 
@@ -44,34 +42,16 @@ class WebServer:
         port: int = 0,
         token: str = "",
         keepalive_seconds: float = DEFAULT_KEEPALIVE_SECONDS,
-        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     ) -> None:
         if not isinstance(token, str):
             raise TypeError("token must be a string")
         if not token and not is_loopback_host(host):
             raise ValueError("Non-loopback host requires a non-empty token")
-        if (
-            isinstance(keepalive_seconds, bool)
-            or not isinstance(keepalive_seconds, (int, float))
-            or not math.isfinite(keepalive_seconds)
-            or keepalive_seconds <= 0
-        ):
-            raise ValueError("keepalive_seconds must be a finite positive number")
-        if (
-            isinstance(max_body_bytes, bool)
-            or not isinstance(max_body_bytes, int)
-            or max_body_bytes < 1
-        ):
-            raise ValueError("max_body_bytes must be a positive integer")
         self._router = router
         self._core = router.core
         self._adapter = adapter
         self._token = token.encode("utf-8")
-        self._keepalive = float(keepalive_seconds)
-        self._max_body = max_body_bytes
-        self._lock = threading.Lock()
-        self._subs: set[Subscriber] = set()
-        self._closed = False
+        self._keepalive = keepalive_seconds
         self._hosts = LOOPBACK_HOSTS | {host.lower()}
         self._httpd = HTTPServer((host, port), make_handler(self))
         self._thread = threading.Thread(
@@ -100,30 +80,10 @@ class WebServer:
 
     def close(self) -> None:
         """Stop accepting requests and end every open SSE stream."""
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            subs = list(self._subs)
-            self._subs.clear()
-        for sub in subs:
-            sub.close()
+        self._adapter.close()
         self._httpd.shutdown()
         self._httpd.server_close()
         self._thread.join()
-
-    def _subscribe(self, project: str, key: str) -> Subscriber | None:
-        with self._lock:
-            if self._closed:
-                return None
-            sub = self._adapter.subscribe(project, key)
-            self._subs.add(sub)
-            return sub
-
-    def _unsubscribe(self, sub: Subscriber) -> None:
-        with self._lock:
-            self._subs.discard(sub)
-        self._adapter.unsubscribe(sub)
 
     def _local_request(self, host: str | None, origin: str | None) -> bool:
         """Without a token, block DNS rebinding and cross-site browser requests."""

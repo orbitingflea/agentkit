@@ -23,12 +23,12 @@ from support.wecom import (
     text_frame,
 )
 
+import agentkit.chat._wecom_ws as ws_mod
 import agentkit.chat.wecom as wecom_mod
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat._prompts import wecom_system_prompt
 from agentkit.chat._wecom_ws import (
     CMD_EVENT_CALLBACK,
-    CMD_MSG_CALLBACK,
     CMD_SEND_MSG,
     CMD_UPLOAD_INIT,
     WeComApiError,
@@ -314,99 +314,85 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
         timeout_gw.stop()
 
 
-def test_wecom_retry_after_delivery_failure_and_incomplete_read(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_each_login_starts_the_reconnect_delay_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    class DroppingGateway(FakeWeComGateway):
+        async def _handle(self, ws: Any) -> None:
+            headers = json.loads(await ws.recv())["headers"]
+            await ws.send(json.dumps({"headers": headers, "errcode": 0}))
+            await ws.close(code=1011)
+
+    monkeypatch.setattr(ws_mod, "_RECONNECT_BASE_DELAY", 0.01)
+    gateway = DroppingGateway()
+    gateway.start()
+    client = WeComWSClient(bot_id="b", secret="s", ws_url=gateway.url)
+    runner = threading.Thread(target=client.run_forever, daemon=True)
+
+    def attempts() -> list[Any]:
+        return [
+            record.args[0]
+            for record in caplog.records
+            if isinstance(record.args, tuple) and "attempt" in str(record.msg)
+        ]
+
+    try:
+        runner.start()
+        wait_until(lambda: len(attempts()) >= 3, timeout=15.0)
+        assert set(attempts()) == {1}
+    finally:
+        client.stop()
+        runner.join(timeout=5.0)
+        gateway.stop()
+
+
+@pytest.mark.parametrize("step", ["ingest_message", "wake"])
+def test_a_message_that_failed_is_taken_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
+) -> None:
+    def incomplete_read(*_args: Any, **_kwargs: Any) -> Any:
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(urllib.request, "urlopen", incomplete_read)
     gateway = FakeWeComGateway()
     gateway.start()
     adapter = WeComAdapter(
-        bot_id="aib-test",
-        secret="sec-test",
-        data_dir=tmp_path / "data",
-        ws_url=gateway.url,
-        send_timeout=5.0,
+        bot_id="aib-test", secret="sec-test", data_dir=tmp_path, ws_url=gateway.url
     )
-    calls: dict[str, str] = {}
-    inc_done = threading.Event()
-    retry_done = threading.Event()
+    failed, turns = threading.Event(), []
+    parts = [
+        {"msgtype": "text", "text": {"content": "caption"}},
+        {"msgtype": "image", "image": {"url": "http://127.0.0.1:1/img.png"}},
+    ]
+    body = {
+        "msgid": "m-1",
+        "chattype": "single",
+        "from": {"userid": "alice"},
+        "msgtype": "mixed",
+        "mixed": {"msg_item": parts},
+    }
+    try:
+        with running_bridge(
+            adapter, tmp_path, lambda _sid, text, _env: turns.append(text)
+        ) as (_, router):
+            real = getattr(router, step)
 
-    def _incomplete_read(*args: Any, **kwargs: Any) -> Any:
-        raise http.client.IncompleteRead(b"partial")
+            def flaky(*args: Any, **opts: Any) -> Any:
+                if not failed.is_set():
+                    failed.set()
+                    raise RuntimeError("transient failure")
+                return real(*args, **opts)
 
-    monkeypatch.setattr(urllib.request, "urlopen", _incomplete_read)
-
-    failed_once = False
-    with (
-        Core(data_dir=tmp_path / "data", adapter=adapter) as core,
-        Router(core, runtime=MockRuntime(), data_dir=tmp_path / "data") as router,
-    ):
-        real_ingest = router.ingest_message
-
-        def _flaky_ingest(project: str, key: str, text: str, **opts: Any) -> Any:
-            nonlocal failed_once
-            ext_id = opts["ext_id"]
-            if ext_id == "retry-1" and not failed_once:
-                failed_once = True
-                raise RuntimeError("transient router failure")
-            ingested = real_ingest(project, key, text, **opts)
-            calls[ext_id] = text
-            if ext_id == "inc-1":
-                inc_done.set()
-            elif ext_id == "retry-1":
-                retry_done.set()
-            return ingested
-
-        monkeypatch.setattr(router, "ingest_message", _flaky_ingest)
-        adapter.bind(router)
-        t = threading.Thread(target=adapter.run, daemon=True)
-        t.start()
-        try:
-            assert adapter.client.wait_ready(15.0)
-            retry_frame = {
-                "cmd": CMD_MSG_CALLBACK,
-                "headers": {"req_id": "r1"},
-                "body": {
-                    "msgid": "retry-1",
-                    "chattype": "single",
-                    "from": {"userid": "alice"},
-                    "msgtype": "text",
-                    "text": {"content": "hello retry"},
-                },
-            }
-            inc_frame = {
-                "cmd": CMD_MSG_CALLBACK,
-                "headers": {"req_id": "r2"},
-                "body": {
-                    "msgid": "inc-1",
-                    "chattype": "single",
-                    "from": {"userid": "alice"},
-                    "msgtype": "mixed",
-                    "mixed": {
-                        "msg_item": [
-                            {
-                                "msgtype": "text",
-                                "text": {"content": "caption text"},
-                            },
-                            {
-                                "msgtype": "image",
-                                "image": {"url": "http://127.0.0.1:1/img.png"},
-                            },
-                        ]
-                    },
-                },
-            }
-            gateway.push_frame(retry_frame)
-            gateway.push_frame(inc_frame)
-            assert inc_done.wait(15.0)
-            gateway.push_frame(retry_frame)
-            assert retry_done.wait(15.0)
-            assert "[alice] hello retry" in calls["retry-1"]
-            assert "caption text" in calls["inc-1"]
-            assert "download failed:" in calls["inc-1"]
-        finally:
-            adapter.stop()
-            t.join(timeout=5.0)
-            gateway.stop()
+            monkeypatch.setattr(router, step, flaky)
+            gateway.push_frame(msg_frame("r-1", body))
+            assert failed.wait(15.0)
+            wait_until(lambda: not adapter._in_flight, timeout=15.0)
+            assert turns == []
+            gateway.push_frame(msg_frame("r-1", body))
+            wait_until(lambda: bool(turns), timeout=15.0)
+    finally:
+        gateway.stop()
+    assert "caption" in turns[0] and "download failed:" in turns[0]
 
 
 def test_slow_turn_holds_up_no_other_chat(tmp_path: Path) -> None:

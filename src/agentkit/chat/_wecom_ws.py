@@ -68,14 +68,13 @@ class WeComWSClient:
         self._send_timeout = send_timeout
         self._on_message = on_message
 
-        self._state_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ws: Any = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._stop_event = threading.Event()
         self._async_stop: asyncio.Event | None = None
         self._ready_event = threading.Event()
-        self._authenticated_once = False
+        self._failures = 0
 
     def wait_ready(self, timeout: float = 15.0) -> bool:
         """Block until the first `aibot_subscribe` succeeds or `timeout` elapses."""
@@ -84,10 +83,7 @@ class WeComWSClient:
     def stop(self) -> None:
         """Request shutdown and close any live WebSocket connection."""
         self._stop_event.set()
-        with self._state_lock:
-            loop = self._loop
-            async_stop = self._async_stop
-            ws = self._ws
+        loop, async_stop, ws = self._loop, self._async_stop, self._ws
         if loop is not None and not loop.is_closed():
             if async_stop is not None:
                 loop.call_soon_threadsafe(async_stop.set)
@@ -104,13 +100,8 @@ class WeComWSClient:
         from websockets.asyncio.client import connect
         from websockets.exceptions import WebSocketException
 
-        loop = asyncio.get_running_loop()
-        async_stop = asyncio.Event()
-        with self._state_lock:
-            self._loop = loop
-            self._async_stop = async_stop
-
-        attempt = 0
+        self._async_stop = async_stop = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
         try:
             while not self._stop_event.is_set():
                 try:
@@ -121,42 +112,38 @@ class WeComWSClient:
                         ping_interval=None,
                     ) as ws:
                         await self._session(ws)
-                        attempt = 0
                 except WeComApiError:
-                    if not self._authenticated_once:
+                    if not self._ready_event.is_set():
                         raise
-                    attempt += 1
                     logger.exception("WeCom auth error after prior session; retrying")
                 except (OSError, RuntimeError, WebSocketException) as exc:
                     if self._stop_event.is_set():
                         break
-                    attempt += 1
                     logger.warning(
-                        "WeCom connection error (attempt %d): %s", attempt, exc
+                        "WeCom connection error (attempt %d): %s",
+                        self._failures + 1,
+                        exc,
                     )
                 finally:
                     self._clear_connection()
                 if self._stop_event.is_set():
                     break
                 delay = min(
-                    _RECONNECT_BASE_DELAY * (2 ** min(attempt - 1, 5)),
+                    _RECONNECT_BASE_DELAY * 2 ** min(self._failures, 5),
                     _RECONNECT_MAX_DELAY,
                 )
+                self._failures += 1
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(async_stop.wait(), timeout=delay)
         finally:
-            with self._state_lock:
-                self._loop = None
-                self._async_stop = None
+            self._loop = self._async_stop = None
 
     def _clear_connection(self) -> None:
-        with self._state_lock:
-            self._ws = None
-            pending = list(self._pending.values())
-            self._pending.clear()
-        for fut in pending:
+        self._ws = None
+        for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(ConnectionError("WeCom WebSocket disconnected"))
+        self._pending.clear()
 
     async def _session(self, ws: Any) -> None:
         reader = asyncio.create_task(self._read_frames(ws))
@@ -169,9 +156,8 @@ class WeComWSClient:
                 {"bot_id": self._bot_id, "secret": self._secret},
                 timeout=self._send_timeout,
             )
-            with self._state_lock:
-                self._ws = ws
-            self._authenticated_once = True
+            self._ws = ws
+            self._failures = 0
             self._ready_event.set()
             logger.info("WeCom long connection subscribed")
             heartbeat = asyncio.create_task(self._heartbeat_loop(ws))
@@ -292,9 +278,7 @@ class WeComWSClient:
         *,
         is_delivery: bool = False,
     ) -> dict[str, Any]:
-        with self._state_lock:
-            loop = self._loop
-            ws = self._ws
+        loop, ws = self._loop, self._ws
         if loop is None or ws is None or loop.is_closed():
             raise RuntimeError("WeCom WebSocket is not connected")
         wait = self._send_timeout

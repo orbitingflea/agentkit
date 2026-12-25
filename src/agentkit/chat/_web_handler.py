@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 _INLINE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 _FILE_CHUNK = 64 * 1024
 _SOCKET_TIMEOUT = 60.0
+MAX_BODY_BYTES = 1024 * 1024
 
 _METHOD_CHECK_ROUTES = frozenset({(0, ""), (1, ""), (2, "messages"), (2, "events")})
 
@@ -61,7 +62,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             self._send_json(exc.status, {"error": exc.message})
         except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True
+            pass
         except Exception:
             logger.exception("agentkit-chat-web request failed: %s", self.path)
             self._send_json(
@@ -144,12 +145,6 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         )
         self._send_json(HTTPStatus.OK, result)
 
-    def _handle_stream_events(self, project: str, rest: list[str], _query: str) -> None:
-        self._stream_events(project, rest[0])
-
-    def _handle_get_file(self, project: str, rest: list[str], _query: str) -> None:
-        self._send_file(project, rest[0], rest[2])
-
     def _read_json(self) -> dict[str, Any]:
         if self.headers.get("Transfer-Encoding"):
             fail(HTTPStatus.LENGTH_REQUIRED, "Content-Length required")
@@ -164,8 +159,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         if not raw_len.isascii() or not raw_len.isdigit():
             fail(HTTPStatus.LENGTH_REQUIRED, "Content-Length required")
         length = int(raw_len)
-        if length > self.web_server._max_body:
-            self.close_connection = True
+        if length > MAX_BODY_BYTES:
             fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large")
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -192,7 +186,8 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_file(self, project: str, key: str, filename: str) -> None:
+    def _handle_get_file(self, project: str, rest: list[str], _query: str) -> None:
+        key, _, filename = rest
         path = self.web_server._adapter.resolve_file(project, key, filename)
         if path is None:
             fail(HTTPStatus.NOT_FOUND, "file not found")
@@ -225,12 +220,10 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
-    def _stream_events(self, project: str, key: str) -> None:
+    def _handle_stream_events(self, project: str, rest: list[str], _query: str) -> None:
+        key = rest[0]
         server = self.web_server
-        sub = server._subscribe(project, key)
-        if sub is None:
-            fail(HTTPStatus.SERVICE_UNAVAILABLE, "server is closing")
-        self.close_connection = True
+        sub = server._adapter.subscribe(project, key)
         try:
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -251,7 +244,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             return
         finally:
-            server._unsubscribe(sub)
+            server._adapter.unsubscribe(sub)
 
     def _write_event(self, name: str, data: dict[str, Any]) -> None:
         payload = json.dumps(data, ensure_ascii=False)
