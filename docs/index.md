@@ -24,7 +24,7 @@ okf_version: "0.2"
 ## Memory, tasks, docs and review
 
 * [agentkit memory](memory.md) - Configure memory extraction, selection and compaction, and share one pool between machines.
-* [agentkit doc](doc.md) - Manage standalone OKF v0.2 documentation repositories with deterministic checks, git checkpoints and scheduled patrols.
+* [agentkit doc](doc.md) - Manage standalone OKF v0.2 documentation repositories with initialization, private remote sync, deterministic checks, git checkpoints and scheduled patrols.
 * [agentkit task](task.md) - Track work in Markdown task files, and connect a background helper to them.
 * [agentkit review](review.md) - Configure and run multi-model code review, privacy checks and custom classifiers on Git diffs or files.
 

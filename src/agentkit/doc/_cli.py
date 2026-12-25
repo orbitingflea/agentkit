@@ -25,12 +25,14 @@ from agentkit.doc._git import (
     resolve_commit,
     resolve_repo_folder,
 )
+from agentkit.doc._init import init_repo
 from agentkit.doc._patrol import (
     PatrolRunResult,
     run_patrol_incremental,
     run_patrol_refresh,
 )
 from agentkit.doc._state import load_state, record_folder_visit, set_checkpoints
+from agentkit.doc._sync import sync_repo
 
 
 def _add_common_args(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -50,6 +52,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_common_args(parser, suppress=False)
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    init_p = sub.add_parser(
+        "init", help="Create or clone configured repositories and their links."
+    )
+    _add_common_args(init_p, suppress=True)
+    init_p.add_argument("--repo", help="Initialize only the named repository.")
+    init_p.add_argument("--json", dest="as_json", action="store_true")
+
+    sync_p = sub.add_parser(
+        "sync", help="Commit, merge, and push changes to the private Git remote."
+    )
+    _add_common_args(sync_p, suppress=True)
+    sync_p.add_argument("--repo", help="Sync only the named repository.")
+    sync_p.add_argument("--json", dest="as_json", action="store_true")
 
     check_p = sub.add_parser("check", help="Run deterministic OKF v0.2 lint checks.")
     _add_common_args(check_p, suppress=True)
@@ -139,6 +155,45 @@ def _status_dict(st: RepoStatus) -> dict[str, Any]:
         "oldest_unvisited_folder": st.oldest_unvisited_folder,
         "oldest_unvisited_at": st.oldest_unvisited_at,
     }
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    cfg_path, _ = _resolve_paths(args)
+    repos = select_repos(load_config(cfg_path), args.repo)
+    rows = [
+        {"repo": r.repo, "path": str(r.path), "status": r.status}
+        for r in map(init_repo, repos)
+    ]
+    if args.as_json:
+        print(json.dumps({"repos": rows}, indent=2, sort_keys=True))
+    else:
+        for row in rows:
+            print(f"{row['repo']}: {row['status']} {row['path']}")
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    cfg_path, _ = _resolve_paths(args)
+    rows: list[dict[str, Any]] = []
+    for repo in select_repos(load_config(cfg_path), args.repo):
+        try:
+            result = sync_repo(repo)
+        except DocError as exc:
+            rows.append({"repo": repo.name, "status": "failed", "error": str(exc)})
+        else:
+            rows.append(
+                {"repo": repo.name, "status": result.status, "head": result.head}
+            )
+    ok = all(row["status"] != "failed" for row in rows)
+    if args.as_json:
+        print(json.dumps({"ok": ok, "repos": rows}, indent=2, sort_keys=True))
+        return 0 if ok else 1
+    for row in rows:
+        if row["status"] == "failed":
+            print(f"agentkit doc: {row['repo']}: {row['error']}", file=sys.stderr)
+        else:
+            print(f"{row['repo']}: {row['status']}")
+    return 0 if ok else 1
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -349,6 +404,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for agentkit doc."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     try:
+        if args.cmd == "init":
+            return _cmd_init(args)
+        if args.cmd == "sync":
+            return _cmd_sync(args)
         if args.cmd == "check":
             return _cmd_check(args)
         if args.cmd == "status":

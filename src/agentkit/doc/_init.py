@@ -1,0 +1,68 @@
+"""Create or adopt documentation repositories and the folder links that mount them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from agentkit._markdown import render
+from agentkit.doc._config import DocError, RepoConfig
+from agentkit.doc._git import (
+    _run_git,
+    ensure_git_repo,
+    head_sha,
+    resolve_repo_folder,
+)
+from agentkit.doc._sync import ensure_private_remote, fetch_branch
+
+
+@dataclass(frozen=True, slots=True)
+class InitResult:
+    """Outcome of initializing one configured documentation repository."""
+
+    repo: str
+    path: Path
+    status: Literal["created", "cloned", "existing"]
+
+
+def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
+    if repo.remote is not None:
+        ensure_private_remote(repo.remote)
+        if remote_sha := fetch_branch(root, repo.remote, repo.branch):
+            _run_git(root, ["merge", "--quiet", "--ff-only", remote_sha])
+            return "cloned"
+    index = root / repo.subdir / "index.md"
+    if not index.exists():
+        index.parent.mkdir(parents=True, exist_ok=True)
+        text = render("doc/init_index", name=repo.name)
+        index.write_text(f"{text}\n", encoding="utf-8")
+    _run_git(root, ["add", "--", str(index)])
+    _run_git(
+        root,
+        ["commit", "--quiet", "-m", "Initialize documentation", "--", str(index)],
+    )
+    return "created"
+
+
+def _link_folder(repo: RepoConfig, root: Path, link: Path, folder: str) -> None:
+    target = root / resolve_repo_folder(repo, folder)
+    if link.is_symlink() and link.resolve() == target:
+        return
+    link.symlink_to(target, target_is_directory=True)
+
+
+def init_repo(repo: RepoConfig) -> InitResult:
+    """Create or adopt the repository at its configured path and create missing links."""
+    try:
+        repo.path.mkdir(parents=True, exist_ok=True)
+        inside = _run_git(repo.path, ["rev-parse", "--git-dir"], check=False)
+        if inside.returncode != 0:
+            _run_git(repo.path, ["init", "--quiet", "-b", repo.branch])
+        root = ensure_git_repo(repo.path)
+        status = "existing" if head_sha(root) else _populate(repo, root)
+        for link, folder in repo.links:
+            _link_folder(repo, root, link, folder)
+    except OSError as exc:
+        raise DocError(f"cannot initialize {repo.name!r}: {exc}") from exc
+    return InitResult(repo.name, root, status)
