@@ -79,7 +79,7 @@ State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-
 All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
 - `agentkit doc init [--repo <name>] [--json]`: creates each configured repository, or fetches it when the remote already has the branch. When the remote does not have the branch yet, `init` ends with a sync that pushes it. It also creates missing links and their target folders. It keeps existing repositories and files, and it stops when a link path is already in use.[^doc-init]
-- `agentkit doc sync [--repo <name>] [--json]`: commits all local changes, merges the remote branch, and pushes. Run it from a timer for continuous backup. Exits `1` when any repository fails.[^doc-sync]
+- `agentkit doc sync [--repo <name>] [--json]`: commits all local changes, merges the remote branch, and pushes. It does nothing for a repository without `remote`. Run it from a timer for continuous backup. Exits `1` when any repository fails.[^doc-sync]
 - `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 and size checks on Markdown pages that neither Git nor `ignore` excludes (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets, except targets that start with `$`, such as `$repo/page.md`). Exits `0` when clean and `1` when issues are found.[^doc-check]
 - `agentkit doc status [--repo <name>] [--json]`: shows the recorded checkpoint SHA, unconfirmed commits and dirty files above the checkpoint, and the oldest-unvisited folder per repository.[^doc-cli]
 - `agentkit doc checkpoint [--repo <name>] [--commit <sha>]`: records `HEAD` (or `--commit`) as the repository checkpoint after validating every selected repository.[^doc-cli]
@@ -89,7 +89,7 @@ All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
 ## Sync safety
 
-Remote sync needs Git 2.38 or later and [`gitleaks`](https://github.com/gitleaks/gitleaks) 8.19 or later on `PATH`. It stops without pushing in each of these cases.[^doc-sync]
+Remote sync needs Git 2.38 or later and [`gitleaks`](https://github.com/gitleaks/gitleaks) 8.19.1 or later on `PATH`. It stops without pushing in each of these cases.[^doc-sync]
 
 - **Secret found.** `gitleaks` scans local changes before the commit and every outgoing commit before the push. Its output hides the secret. A repository can hold a `.gitleaks.toml` or `.gitleaksignore` file for false alarms.
 - **Remote not proven private.** Before a push, `sync` asks the remote's host for the repository over HTTPS without credentials. Only HTTP 401 counts as private. An SSH host must serve the same repository path over HTTPS. A local path always counts as private.
