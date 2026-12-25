@@ -96,6 +96,7 @@ def _policy_for_slug(
         min_recheck_classifiers=pc.min_recheck_classifiers,
         mode=pc.mode,
         regex_rules=pc.regex_rules_for_repo(repo_slug),
+        gitleaks=pc.gitleaks,
     )
     return spec, digest
 
