@@ -113,7 +113,8 @@ def _commit_changes(root: Path) -> None:
     _run_git(root, ["commit", "--quiet", "-m", "Sync documentation changes"])
 
 
-def _merge_remote(root: Path, remote_sha: str) -> None:
+def _merge_remote(root: Path, head: str, remote_sha: str) -> str:
+    """Merge a fetched commit into the checked-out branch and return the new head."""
     preview = _run_git(
         root,
         [
@@ -123,7 +124,7 @@ def _merge_remote(root: Path, remote_sha: str) -> None:
             "--write-tree",
             "--name-only",
             "--no-messages",
-            "HEAD",
+            head,
             remote_sha,
         ],
         check=False,
@@ -138,15 +139,17 @@ def _merge_remote(root: Path, remote_sha: str) -> None:
     if preview.returncode != 0:
         raise DocError(f"cannot merge remote into {root}: {preview.stderr.strip()}")
     # Git protects ignored files only in a fast-forward, so build the merge commit first.
-    head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
     base = _run_git(root, ["merge-base", head, remote_sha]).stdout.strip()
-    if base not in (head, remote_sha):
+    if base == remote_sha:
+        return head
+    if base != head:
         message = "Merge remote documentation changes"
         parents = ["-p", head, "-p", remote_sha]
         commit = _run_git(root, ["commit-tree", tree, *parents, "-m", message])
         remote_sha = commit.stdout.strip()
     options = ["--quiet", "--ff-only", "--no-autostash", "--no-overwrite-ignore"]
     _run_git(root, ["merge", *options, remote_sha])
+    return remote_sha
 
 
 def sync_repo(repo: RepoConfig) -> SyncResult:
@@ -161,12 +164,12 @@ def sync_repo(repo: RepoConfig) -> SyncResult:
         raise DocError(f"{root} has unresolved merge conflicts")
 
     _commit_changes(root)
-    if head_sha(root) is None:
+    head = head_sha(root)
+    if head is None:
         raise DocError(f"{root} has no commits; run 'agentkit doc init' first")
     remote_sha = fetch_branch(root, repo.remote, repo.branch)
     if remote_sha is not None:
-        _merge_remote(root, remote_sha)
-    head = head_sha(root)
+        head = _merge_remote(root, head, remote_sha)
     if head == remote_sha:
         return SyncResult(repo.name, "up_to_date", head)
 
