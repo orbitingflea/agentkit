@@ -482,3 +482,39 @@ def test_send_refuses_the_project_of_another_chat(tmp_path: Path) -> None:
             adapter.send(project, "wr-work", "private", files=[("a", io.BytesIO(b"x"))])
         with pytest.raises(RuntimeError, match="not connected"):
             adapter.send(project, "wr-family", "hello")
+
+
+def test_redelivery_wakes_the_agent_after_a_failed_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeWeComGateway()
+    gateway.start()
+    adapter = WeComAdapter(
+        bot_id="aib-test", secret="sec-test", data_dir=tmp_path, ws_url=gateway.url
+    )
+    failed, answered = threading.Event(), threading.Event()
+    try:
+        with running_bridge(
+            adapter, tmp_path, lambda _sid, _text, _env: answered.set()
+        ) as (core, router):
+            real_wake = router.wake
+
+            def flaky_wake(thread_id: str) -> None:
+                if not failed.is_set():
+                    failed.set()
+                    raise OSError("thread log cannot be read")
+                real_wake(thread_id)
+
+            monkeypatch.setattr(router, "wake", flaky_wake)
+            frame = text_frame("m-1", "hello", user="alice")
+            gateway.push_frame(frame)
+            assert failed.wait(15.0)
+            for _ in range(150):
+                gateway.push_frame(frame)
+                if answered.wait(0.1):
+                    break
+            assert answered.is_set()
+            project = adapter.chat_project("single", "alice")
+            assert len(core.list_messages(project, "alice")) == 1
+    finally:
+        gateway.stop()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,16 +59,16 @@ class InboundMedia:
 
 @dataclass(frozen=True, slots=True)
 class InboundMessage:
-    """Normalized inbound message parsed from `aibot_msg_callback`."""
+    """Normalized inbound message; `create_time` defaults to its arrival."""
 
     msgid: str
     chatid: str
     chattype: str
     userid: str
     text: str
+    create_time: int
     media: tuple[InboundMedia, ...] = ()
     quote_text: str = ""
-    create_time: int | None = None
     msgtype: str = ""
 
 
@@ -181,7 +182,7 @@ def parse_callback_message(body: Mapping[str, Any]) -> InboundMessage | None:
     create_time = (
         raw_create_time
         if isinstance(raw_create_time, int) and not isinstance(raw_create_time, bool)
-        else None
+        else int(time.time())
     )
     return InboundMessage(
         msgid=msgid,

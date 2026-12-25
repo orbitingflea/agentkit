@@ -40,6 +40,7 @@ from agentkit.chat.wecom import WeComAdapter, cli_entrypoint
 
 
 def test_wire_parse_and_format() -> None:
+    arrived = int(time.time())
     single = parse_callback_message(
         {
             "msgid": "m1",
@@ -52,6 +53,7 @@ def test_wire_parse_and_format() -> None:
     )
     assert single is not None
     assert single.chatid == "alice"
+    assert arrived <= single.create_time <= time.time()
     assert single.text == "[voice] hello by voice"
     assert single.quote_text == "earlier note"
     formatted = format_inbound_text(single)
