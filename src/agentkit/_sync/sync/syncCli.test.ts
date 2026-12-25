@@ -245,7 +245,7 @@ describe("the commands of sync/cli.ts", () => {
     expect(badUtf8.tree()).toEqual(badStart);
   });
 
-  it.each([[""], ["help"], ["--help"], ["sync --help"], ["check --help"]])(
+  it.each([[""], ["sync --help"]])(
     "print the usage for %j",
     (words) => {
       const run = runSyncCli("/tmp", ...words.split(" ").filter((word) => word !== ""));

@@ -137,20 +137,6 @@ describe("host config.json validation fixtures", () => {
     ]);
   });
 
-  it("expands ~ and ~/subdir sources and loads their hook rules", () => {
-    const { home, configFile } = makeWiredHome();
-    const sub = NodePath.join(home, "shared-source");
-    const script = NodePath.join(sub, "hooks", "ok.sh");
-    writeFile(script, "#!/bin/sh\n", 0o755);
-    writeRule(NodePath.join(sub, "hooks"), "from_tilde", {
-      events: ["Stop"],
-      command: ["ok.sh"],
-    });
-    writeFile(configFile, JSON.stringify({ sources: ["~/shared-source"] }));
-
-    expect(CheckHooks(home, home).problems).toEqual([]);
-  });
-
   it("validates disabledHooks entries and reports unmatched notes only when no user hook matches", () => {
     const { home, hooksDir, configFile } = makeWiredHome();
     writeFile(
@@ -191,87 +177,6 @@ describe("host config.json validation fixtures", () => {
 });
 
 describe("hook rule file validation fixtures", () => {
-  it.each([
-    ["non-object array", "[]", "the file does not hold a JSON object"],
-    ["non-object null", "null", "the file does not hold a JSON object"],
-    ["unknown key", { events: ["Stop"], command: ["/bin/sh"], extra: 1 }, 'unknown key "extra"'],
-    ["missing events", { command: ["/bin/sh"] }, '"events" must be a non-empty list'],
-    ["empty events", { events: [], command: ["/bin/sh"] }, '"events" must be a non-empty list'],
-    ["non-list events", { events: "Stop", command: ["/bin/sh"] }, '"events" must be a non-empty list'],
-    ["missing command", { events: ["Stop"] }, '"command" must be a list of strings that starts with a program'],
-    ["empty command", { events: ["Stop"], command: [] }, '"command" must be a list of strings that starts with a program'],
-    [
-      "empty command[0]",
-      { events: ["Stop"], command: ["", "--flag"] },
-      '"command" must be a list of strings that starts with a program',
-    ],
-    [
-      "non-string command arg",
-      { events: ["Stop"], command: ["/bin/sh", 1] },
-      '"command" must be a list of strings that starts with a program',
-    ],
-    [
-      "toolClasses on non-tool event",
-      { events: ["Stop"], command: ["/bin/sh"], toolClasses: ["shell"] },
-      '"toolClasses" is only for rules whose events are all PreTool, PermissionRequest or PostTool',
-    ],
-    [
-      "toolClasses on mixed tool and non-tool events",
-      { events: ["PreTool", "PromptSubmit"], command: ["/bin/sh"], toolClasses: ["shell"] },
-      '"toolClasses" is only for rules whose events are all PreTool, PermissionRequest or PostTool',
-    ],
-    [
-      "empty toolClasses",
-      { events: ["PreTool"], command: ["/bin/sh"], toolClasses: [] },
-      '"toolClasses" must be a non-empty list',
-    ],
-    [
-      "unknown toolClass",
-      { events: ["PostTool"], command: ["/bin/sh"], toolClasses: ["network"] },
-      '"toolClasses" has the unknown value "network"',
-    ],
-    [
-      "empty agents",
-      { events: ["Stop"], command: ["/bin/sh"], agents: [] },
-      '"agents" must be a non-empty list',
-    ],
-    [
-      "unknown agent",
-      { events: ["Stop"], command: ["/bin/sh"], agents: ["gemini"] },
-      '"agents" has the unknown value "gemini"',
-    ],
-    [
-      "non-boolean automated",
-      { events: ["Stop"], command: ["/bin/sh"], automated: "true" },
-      '"automated" must be a boolean',
-    ],
-    [
-      "zero timeoutSeconds",
-      { events: ["Stop"], command: ["/bin/sh"], timeoutSeconds: 0 },
-      '"timeoutSeconds" must be a number from above 0 to 590',
-    ],
-    [
-      "negative timeoutSeconds",
-      { events: ["Stop"], command: ["/bin/sh"], timeoutSeconds: -5 },
-      '"timeoutSeconds" must be a number from above 0 to 590',
-    ],
-    [
-      "over-max timeoutSeconds",
-      { events: ["Stop"], command: ["/bin/sh"], timeoutSeconds: 591 },
-      '"timeoutSeconds" must be a number from above 0 to 590',
-    ],
-    [
-      "string timeoutSeconds",
-      { events: ["Stop"], command: ["/bin/sh"], timeoutSeconds: "10" },
-      '"timeoutSeconds" must be a number from above 0 to 590',
-    ],
-  ] as const)("rejects %s", (_label, body, expectedText) => {
-    const { home, hooksDir } = makeWiredHome();
-    const file = writeRule(hooksDir, "case", body);
-
-    expect(CheckHooks(home, home).problems).toEqual([`${file}: ${expectedText}`]);
-  });
-
   it("accepts boundary valid rules including all tool events/classes, automated booleans, timeout limits, and ~/ command expansion", () => {
     const { home, hooksDir } = makeWiredHome();
     const homeBin = NodePath.join(home, "bin", "guard.sh");

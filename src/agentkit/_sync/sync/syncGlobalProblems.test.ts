@@ -152,7 +152,7 @@ describe("SyncConfig, global scope (source and config problems)", () => {
   it("refuses an agy skills.json that is not a JSON object with a list of entries", () => {
     const sandbox = makeHome(tempFolder);
     const file = NodePath.join(sandbox.gemini, "config", "skills.json");
-    for (const text of ["[]", '{"entries": {}}', '{"entries": ["/x"]}', "{ not json"]) {
+    for (const text of ["[]", '{"entries": {}}', '{"entries":null,"keep":true}', '{"entries": ["/x"]}', "{ not json"]) {
       writeFile(file, text);
       expect(levels(sandbox.check().findings, "conflict")).toEqual([conflictAt(file)]);
     }
@@ -172,14 +172,6 @@ describe("SyncConfig, global scope (source and config problems)", () => {
         text: "absent.sh is not in the hooks folder and not on PATH",
       }),
     ]);
-  });
-
-  it("refuses an agy skills.json whose entries are null", () => {
-    const sandbox = makeHome(tempFolder);
-    const file = NodePath.join(sandbox.gemini, "config", "skills.json");
-    writeFile(file, '{"entries":null,"keep":true}');
-
-    expect(levels(sandbox.check().findings, "conflict")).toEqual([conflictAt(file, '"entries" is not a list')]);
   });
 
   it.skipIf(process.getuid?.() === 0)("lists a canonical skill whose SKILL.md cannot be read as a problem", () => {
