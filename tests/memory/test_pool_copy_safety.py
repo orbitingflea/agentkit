@@ -30,32 +30,18 @@ from agentkit.memory._cli import main as cli_main
 from agentkit.memory._cli_ops import _resolve_store_args
 from agentkit.memory._journal import committed_tx_path
 from agentkit.memory._pool_sync import sync_shared_pool
-from agentkit.store import issue_token, serve, write_client_config
-from tests.memory.test_shared_pool import _SHARED, Machines, _session, _start
+from tests.memory.test_shared_pool import (
+    _SHARED,
+    Machines,
+    _session,
+    running_machines,
+)
 
 
 @pytest.fixture
 def pool_machines(tmp_path: Path) -> Iterator[Machines]:
-    tokens = tmp_path / "tokens.json"
-    token = issue_token(tokens, "remote")
-    store = serve(data_dir=tmp_path / "data", tokens_path=tokens, port=0)
-    store_url = f"http://127.0.0.1:{store.server_address[1]}"
-    write_client_config(tmp_path / "_store.json", store_url, token)
-    made = Machines(tmp_path, token, store_url)
-    _start(store, made.threads)
-    init_v3_pool(tmp_path / "host" / "shared", Pool.SYNCED)
-    init_v3_pool(tmp_path / "host" / "local", Pool.LOCAL)
-    init_v3_pool(tmp_path / "remote" / "local", Pool.LOCAL)
-    made.start()
-    assert made.sync() == []
-    try:
+    with running_machines(tmp_path) as made:
         yield made
-    finally:
-        made.stop()
-        store.shutdown()
-        store.server_close()
-        for thread in made.threads:
-            thread.join()
 
 
 def _run_git(cwd: Path, *args: str) -> str:
@@ -129,23 +115,12 @@ def test_copy_without_synced_url_refuses_extract_and_warns_on_sync(
         encoding="utf-8",
     )
 
+    calls = 0
+
     def _run(_req: Any) -> OrganizerResult:
-        return OrganizerResult(
-            reply=json.dumps(
-                [
-                    {
-                        "pool": "synced",
-                        "keywords": "fact",
-                        "summary": _SHARED,
-                        "body": _SHARED,
-                        "evidence": [
-                            {"line_start": 1, "line_end": 1, "quote": _SHARED}
-                        ],
-                        "revises": [],
-                    }
-                ]
-            )
-        )
+        nonlocal calls
+        calls += 1
+        return OrganizerResult(reply="[]")
 
     out = extract_session(
         no_url_paths.layout.synced,
@@ -158,11 +133,10 @@ def test_copy_without_synced_url_refuses_extract_and_warns_on_sync(
     )
     assert out.status == "runner_failed" and out.error_kind == "store_error"
     assert "without paths.synced_url" in out.error_message
+    assert calls == 0
+    assert pool_machines.cards("remote", "local") == []
     assert pool_machines.waiting() == []
-    ((_, _, bm),) = iter_bookmarks(no_url_paths.state_dir)
-    assert (
-        bm.cursor.to_dict().get("byte_offset", 0) == 0 and bm.extracted_summaries == []
-    )
+    assert iter_bookmarks(no_url_paths.state_dir) == []
 
 
 def test_cli_init_preserves_synced_url_when_synced_flag_matches_config(
