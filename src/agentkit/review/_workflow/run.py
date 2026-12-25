@@ -75,8 +75,10 @@ _Plan: TypeAlias = tuple[
 ]
 
 
-def _serialize_finding(item: JudgedFinding) -> dict[str, object]:
-    return {
+def _serialize_finding(
+    item: JudgedFinding, *, include_duplicate_details: bool = False
+) -> dict[str, object]:
+    out: dict[str, object] = {
         "id": item.finding.id,
         "location": item.finding.location,
         "problem": item.finding.problem,
@@ -88,9 +90,17 @@ def _serialize_finding(item: JudgedFinding) -> dict[str, object]:
             for v in item.votes
         ],
     }
+    if include_duplicate_details and item.duplicates:
+        out["duplicate_details"] = [
+            {"id": d.id, "location": d.location, "problem": d.problem}
+            for d in item.duplicates
+        ]
+    return out
 
 
-def _serialize_outcome(result: RunResult) -> dict[str, object]:
+def _serialize_outcome(
+    result: RunResult, *, include_duplicate_details: bool = False
+) -> dict[str, object]:
     out: dict[str, object] = {
         "run_id": result.run_id,
         "command": result.command,
@@ -108,8 +118,14 @@ def _serialize_outcome(result: RunResult) -> dict[str, object]:
         if result.recheck_hint is not None:
             out["recheck_hint"] = result.recheck_hint
     else:
-        out["findings"] = [_serialize_finding(f) for f in result.findings]
-        out["dropped"] = [_serialize_finding(f) for f in result.dropped]
+        out["findings"] = [
+            _serialize_finding(f, include_duplicate_details=include_duplicate_details)
+            for f in result.findings
+        ]
+        out["dropped"] = [
+            _serialize_finding(f, include_duplicate_details=include_duplicate_details)
+            for f in result.dropped
+        ]
     out["step_failures"] = [
         {"stage": s.stage, "seat": s.seat, "error": s.error}
         for s in result.step_failures
@@ -189,7 +205,15 @@ def _deserialize_finding(raw: Mapping[str, Any]) -> JudgedFinding:
         location=str(raw["location"]),
         problem=str(raw["problem"]),
     )
-    duplicates = tuple(Finding(str(did), "", "") for did in raw.get("duplicates", ()))
+    if "duplicate_details" in raw:
+        duplicates = tuple(
+            Finding(str(d["id"]), str(d["location"]), str(d["problem"]))
+            for d in raw["duplicate_details"]
+        )
+    else:
+        duplicates = tuple(
+            Finding(str(did), "", "") for did in raw.get("duplicates", ())
+        )
     votes = tuple(
         Vote(str(v["seat"]), str(v["verdict"]), str(v["reason"]))
         for v in raw.get("votes", ())
@@ -204,37 +228,20 @@ def _deserialize_finding(raw: Mapping[str, Any]) -> JudgedFinding:
 
 
 def _deserialize_cached_review(rec: RunRecord) -> ReviewResult:
-    out = rec.outcome
-    raw_findings = out.get("findings")
-    raw_dropped = out.get("dropped")
-    raw_failures = out.get("step_failures")
-    reminder = out.get("reminder")
+    out: Mapping[str, Any] = rec.outcome
     return ReviewResult(
         run_id=rec.run_id,
         command=rec.command,
         input_id=rec.input_id,
         status="ok",
-        findings=(
-            tuple(_deserialize_finding(f) for f in raw_findings)
-            if isinstance(raw_findings, list)
-            else ()
-        ),
-        dropped=(
-            tuple(_deserialize_finding(f) for f in raw_dropped)
-            if isinstance(raw_dropped, list)
-            else ()
-        ),
-        step_failures=(
-            tuple(
-                StepFailure(str(s["stage"]), str(s["seat"]), str(s["error"]))
-                for s in raw_failures
-            )
-            if isinstance(raw_failures, list)
-            else ()
+        findings=tuple(_deserialize_finding(f) for f in out["findings"]),
+        dropped=tuple(_deserialize_finding(f) for f in out["dropped"]),
+        step_failures=tuple(
+            StepFailure(s["stage"], s["seat"], s["error"]) for s in out["step_failures"]
         ),
         call_ids=(),
         archive_error=None,
-        reminder=reminder if isinstance(reminder, str) else None,
+        reminder=out.get("reminder"),
     )
 
 
@@ -271,7 +278,7 @@ def _archive_run(
             attachments=ws.attachment_digests,
             config_files=tuple(dict.fromkeys(config_files)),
             call_ids=tuple(seats.call_ids) if seats is not None else (),
-            outcome=_serialize_outcome(stored),
+            outcome=_serialize_outcome(stored, include_duplicate_details=True),
         )
         try:
             save_run(host.runs_database, run_rec, scrubber)
@@ -317,9 +324,9 @@ def _execute(
     attachments: Mapping[str, AttachmentInput],
     runner_override: Mapping[str, RunnerFn] | None,
     build_plan: Callable[[HostConfig, ProjectConfig, ResolvedInputs], _Plan[_R]],
+    has_host_default: Callable[[HostConfig], bool],
     config_file: Path | None = None,
     load_project: bool = True,
-    has_host_default: Callable[[HostConfig], bool] | None = None,
     load_cached: (
         Callable[
             [HostConfig, FrozenWorkspace, tuple[ConfigFileDigest, ...], SecretScrubber],
@@ -337,9 +344,7 @@ def _execute(
             resolved,
             config_file,
             defaults=defaults,
-            has_host_default=(
-                False if has_host_default is None else has_host_default(host)
-            ),
+            has_host_default=has_host_default(host),
         )
         if load_project
         else defaults

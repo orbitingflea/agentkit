@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
@@ -98,12 +98,9 @@ def _connect(path: Path) -> sqlite3.Connection:
         )
     if version < SCHEMA_VERSION:
         with con:
-            if version == 0:
-                con.execute(_RUNS_DDL)
-            if version < 2:
-                con.execute(_PRIVACY_VERDICT_DDL)
-            if version < 3:
-                con.execute(_PR_PUBLICATION_DDL)
+            con.execute(_RUNS_DDL)
+            con.execute(_PRIVACY_VERDICT_DDL)
+            con.execute(_PR_PUBLICATION_DDL)
             con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return con
 
@@ -223,27 +220,17 @@ def save_run(db_path: Path, record: RunRecord, scrubber: SecretScrubber) -> None
         )
 
 
-def _row_to_run(row: tuple[object, ...]) -> RunRecord:
-    cfg_raw = json.loads(str(row[13]))
-    diff_raw = row[11]
-    assert isinstance(diff_raw, (bytes, bytearray, memoryview))
+def _row_to_run(row: tuple[Any, ...]) -> RunRecord:
+    cfg_raw = json.loads(row[13])
     return RunRecord(
-        run_id=str(row[0]),
-        written=str(row[1]),
-        command=str(row[2]),
-        workflow=str(row[3]),
-        loader=str(row[4]),
-        input_id=str(row[5]),
-        base_commit=None if row[6] is None else str(row[6]),
-        diff_base=None if row[7] is None else str(row[7]),
-        head_commit=None if row[8] is None else str(row[8]),
-        commits=tuple(json.loads(str(row[9]))),
-        changed_paths=tuple(json.loads(str(row[10]))),
-        diff_bytes=zlib.decompress(bytes(diff_raw)),
-        attachments=json.loads(str(row[12])),
+        *row[:9],
+        commits=tuple(json.loads(row[9])),
+        changed_paths=tuple(json.loads(row[10])),
+        diff_bytes=zlib.decompress(bytes(row[11])),
+        attachments=json.loads(row[12]),
         config_files=tuple(ConfigFileDigest(c["path"], c["sha256"]) for c in cfg_raw),
-        call_ids=tuple(json.loads(str(row[14]))),
-        outcome=json.loads(str(row[15])),
+        call_ids=tuple(json.loads(row[14])),
+        outcome=json.loads(row[15]),
     )
 
 
@@ -278,20 +265,8 @@ def read_latest_ok_review(
     return None
 
 
-def _row_to_verdict(row: tuple[str, ...]) -> PrivacyVerdict:
-    stage: PrivacyStage = "recheck" if row[4] == "recheck" else "fast"
-    return PrivacyVerdict(
-        payload_hash=row[0],
-        rules_digest=row[1],
-        repo_slug=row[2],
-        verdict_id=row[3],
-        stage=stage,
-        choice=row[5],
-        reason=row[6],
-        run_id=row[7],
-        created_at=row[8],
-        updated_at=row[9],
-    )
+def _row_to_verdict(row: tuple[Any, ...]) -> PrivacyVerdict:
+    return PrivacyVerdict(*row)
 
 
 def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
@@ -323,45 +298,46 @@ def _connect_existing(path: Path) -> sqlite3.Connection | None:
     return con
 
 
-def read_privacy_verdict(
-    db_path: Path, payload_hash: str, rules_digest: str, repo_slug: str
-) -> PrivacyVerdict | None:
-    """Read a privacy verdict by (payload_hash, rules_digest, repo_slug), or None if absent."""
+def _query_one(
+    db_path: Path, table: str, sql: str, params: tuple[object, ...]
+) -> tuple[Any, ...] | None:
     con = _connect_existing(db_path)
     if con is None:
         return None
     with contextlib.closing(con):
-        if not _has_table(con, "privacy_verdict"):
+        if not _has_table(con, table):
             return None
-        row = con.execute(
-            """
-            SELECT payload_hash, rules_digest, repo_slug, verdict_id, stage,
-                   choice, reason, run_id, created_at, updated_at
-            FROM privacy_verdict
-            WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?
-            """,
-            (payload_hash, rules_digest, repo_slug),
-        ).fetchone()
+        return con.execute(sql, params).fetchone()
+
+
+_VERDICT_COLS = (
+    "payload_hash, rules_digest, repo_slug, verdict_id, stage, "
+    "choice, reason, run_id, created_at, updated_at"
+)
+
+
+def read_privacy_verdict(
+    db_path: Path, payload_hash: str, rules_digest: str, repo_slug: str
+) -> PrivacyVerdict | None:
+    """Read a privacy verdict by (payload_hash, rules_digest, repo_slug), or None if absent."""
+    row = _query_one(
+        db_path,
+        "privacy_verdict",
+        f"SELECT {_VERDICT_COLS} FROM privacy_verdict "
+        "WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?",
+        (payload_hash, rules_digest, repo_slug),
+    )
     return None if row is None else _row_to_verdict(row)
 
 
 def read_privacy_verdict_by_id(db_path: Path, verdict_id: str) -> PrivacyVerdict | None:
     """Read a privacy verdict by its unique verdict_id, or None if absent."""
-    con = _connect_existing(db_path)
-    if con is None:
-        return None
-    with contextlib.closing(con):
-        if not _has_table(con, "privacy_verdict"):
-            return None
-        row = con.execute(
-            """
-            SELECT payload_hash, rules_digest, repo_slug, verdict_id, stage,
-                   choice, reason, run_id, created_at, updated_at
-            FROM privacy_verdict
-            WHERE verdict_id = ?
-            """,
-            (verdict_id,),
-        ).fetchone()
+    row = _query_one(
+        db_path,
+        "privacy_verdict",
+        f"SELECT {_VERDICT_COLS} FROM privacy_verdict WHERE verdict_id = ?",
+        (verdict_id,),
+    )
     return None if row is None else _row_to_verdict(row)
 
 
@@ -385,83 +361,34 @@ def save_privacy_verdict(
     with contextlib.closing(_connect(db_path)) as con, con:
         if verdict.stage == "fast":
             con.execute(
-                """
-                INSERT OR IGNORE INTO privacy_verdict (
-                    payload_hash, rules_digest, repo_slug, verdict_id, stage,
-                    choice, reason, run_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                f"INSERT OR IGNORE INTO privacy_verdict ({_VERDICT_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params,
             )
         else:
             con.execute(
-                """
-                INSERT INTO privacy_verdict (
-                    payload_hash, rules_digest, repo_slug, verdict_id, stage,
-                    choice, reason, run_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(payload_hash, rules_digest, repo_slug) DO UPDATE SET
-                    stage = excluded.stage,
-                    choice = excluded.choice,
-                    reason = excluded.reason,
-                    run_id = excluded.run_id,
-                    updated_at = excluded.updated_at
-                WHERE privacy_verdict.stage != 'recheck'
-                """,
+                f"INSERT INTO privacy_verdict ({_VERDICT_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(payload_hash, rules_digest, repo_slug) DO UPDATE SET "
+                "stage = excluded.stage, choice = excluded.choice, "
+                "reason = excluded.reason, run_id = excluded.run_id, "
+                "updated_at = excluded.updated_at "
+                "WHERE privacy_verdict.stage != 'recheck'",
                 params,
             )
         row = con.execute(
-            """
-            SELECT payload_hash, rules_digest, repo_slug, verdict_id, stage,
-                   choice, reason, run_id, created_at, updated_at
-            FROM privacy_verdict
-            WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?
-            """,
+            f"SELECT {_VERDICT_COLS} FROM privacy_verdict "
+            "WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?",
             (verdict.payload_hash, verdict.rules_digest, verdict.repo_slug),
         ).fetchone()
     assert row is not None
     return _row_to_verdict(row)
 
 
-def _row_to_publication(row: tuple[object, ...]) -> PrPublication:
-    raw_status = str(row[3])
-    status: PublicationStatus = (
-        "published"
-        if raw_status == "published"
-        else "blocked_privacy" if raw_status == "blocked_privacy" else "failed"
-    )
-    raw_kind = str(row[4])
-    kind: PublicationKind = (
-        "review_comment"
-        if raw_kind == "review_comment"
-        else (
-            "issue_comment"
-            if raw_kind == "issue_comment"
-            else "issue" if raw_kind == "issue" else "none"
-        )
-    )
-    raw_pr_num = row[1]
-    pr_number = raw_pr_num if isinstance(raw_pr_num, int) else int(str(raw_pr_num))
-    return PrPublication(
-        repo_slug=str(row[0]),
-        pr_number=pr_number,
-        finding_key=str(row[2]),
-        status=status,
-        kind=kind,
-        verdict=str(row[5]),
-        location=str(row[6]),
-        problem=str(row[7]),
-        published_body=str(row[8]),
-        remote_id=None if row[9] is None else str(row[9]),
-        remote_url=None if row[10] is None else str(row[10]),
-        redacted=bool(row[11]),
-        privacy_reason=str(row[12]),
-        error=str(row[13]),
-        run_id=str(row[14]),
-        head_sha=str(row[15]),
-        created_at=str(row[16]),
-        updated_at=str(row[17]),
-    )
+def _row_to_publication(row: tuple[Any, ...]) -> PrPublication:
+    vals = list(row[:18])
+    vals[11] = bool(vals[11])
+    return PrPublication(*vals)
 
 
 _PUB_COLS = (
@@ -475,17 +402,13 @@ def read_pr_publication(
     db_path: Path, repo_slug: str, pr_number: int, finding_key: str
 ) -> PrPublication | None:
     """Read a recorded PR publication by (repo_slug, pr_number, finding_key), or None."""
-    con = _connect_existing(db_path)
-    if con is None:
-        return None
-    with contextlib.closing(con):
-        if not _has_table(con, "pr_publication"):
-            return None
-        row = con.execute(
-            f"SELECT {_PUB_COLS} FROM pr_publication "
-            "WHERE repo_slug = ? AND pr_number = ? AND finding_key = ?",
-            (repo_slug, pr_number, finding_key),
-        ).fetchone()
+    row = _query_one(
+        db_path,
+        "pr_publication",
+        f"SELECT {_PUB_COLS} FROM pr_publication "
+        "WHERE repo_slug = ? AND pr_number = ? AND finding_key = ?",
+        (repo_slug, pr_number, finding_key),
+    )
     return None if row is None else _row_to_publication(row)
 
 
