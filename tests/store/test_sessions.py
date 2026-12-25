@@ -126,6 +126,17 @@ def test_missing_t3_part_is_not_a_missing_session(
     assert (found.found, found.reason) == (False, "excerpt_not_in_store")
 
 
+def test_unfinished_t3_item_in_the_store_has_no_text(
+    client: StoreClient, t3_thread: list[dict[str, Any]]
+) -> None:
+    t3_thread[1] = {**t3_thread[1], "status": "inProgress", "finalized": False}
+    upload_session(T3SessionTarget(_THREAD))
+    for locator in ("#item:item-1", "#pos:0-1"):
+        found = fetch_session_excerpt(_ref(f"t3:{_THREAD}{locator}"))
+        assert (found.found, found.reason) == (False, "excerpt_not_in_store")
+    assert fetch_session_excerpt(_ref(f"t3:{_THREAD}#pos:0")).found
+
+
 def test_session_that_was_never_stored(client: StoreClient) -> None:
     for locator in ("t3:other#pos:0", "session:other@00000000#L1"):
         found = fetch_session_excerpt(_ref(locator))

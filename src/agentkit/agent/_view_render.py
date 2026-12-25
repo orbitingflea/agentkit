@@ -65,6 +65,14 @@ _BULKY_FILE_ARG_KEYS = frozenset(
         "replacementchunks",
     }
 )
+_TEXT_LABELS: Mapping[SessionEventKind, str] = {
+    "user": "User",
+    "agent_message": "AgentMessage",
+    "assistant": "Assistant",
+    "thinking": "Thinking",
+    "notice": "Notice",
+    "control": "Control",
+}
 
 
 def _format_arg_value(key: str | None, value: Any, *, is_file_tool: bool) -> str:
@@ -141,32 +149,17 @@ def _format_event_lines(
     user_max_chars: int | None,
     assistant_max_chars: int | None,
 ) -> list[tuple[SessionEventKind, str]]:
-    if event.kind == "user":
-        text = event.text.strip()
-        if not text:
+    if label := _TEXT_LABELS.get(event.kind):
+        if not event.text.strip():
             return []
-        shown = (
-            compact_text(text, user_max_chars) if user_max_chars is not None else text
-        )
-        return [("user", f"User: {shown}")]
-    if event.kind == "agent_message":
-        text = event.text.strip()
-        if not text:
-            return []
-        shown = (
-            compact_text(text, user_max_chars) if user_max_chars is not None else text
-        )
-        return [("agent_message", f"AgentMessage: {shown}")]
-    if event.kind == "assistant":
-        text = event.text.strip()
-        if not text:
-            return []
-        shown = (
-            compact_text(text, assistant_max_chars)
-            if assistant_max_chars is not None
-            else text
-        )
-        return [("assistant", f"Assistant: {shown}")]
+        text = event.text.strip("\r\n").rstrip()
+        limit = {
+            "user": user_max_chars,
+            "agent_message": user_max_chars,
+            "assistant": assistant_max_chars,
+        }.get(event.kind)
+        shown = compact_text(text, limit) if limit is not None else text
+        return [(event.kind, f"{label}: {shown}")]
     if event.kind == "tool_call":
         out: list[tuple[SessionEventKind, str]] = [
             ("tool_call", f"Tool: {_format_tool_call(event)}")
@@ -205,15 +198,6 @@ def _format_event_lines(
         if not raw_out:
             return []
         return [("tool_result", f"ToolResult: {raw_out}")]
-    if event.kind == "thinking":
-        text = event.text.strip()
-        return [("thinking", f"Thinking: {text}")] if text else []
-    if event.kind == "notice":
-        text = event.text.strip()
-        return [("notice", f"Notice: {text}")] if text else []
-    if event.kind == "control":
-        text = event.text.strip()
-        return [("control", f"Control: {text}")] if text else []
     return []
 
 
