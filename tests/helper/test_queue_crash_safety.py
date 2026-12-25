@@ -289,7 +289,7 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
         'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         '[plugin.p]\nentry = "conc_plugin"\nhelper = "light"\n'
     )
-    hook_bin = REPO_ROOT / "hooks-rs/target/release/agentkit-helper-hook"
+    hook_bin = REPO_ROOT / "hooks-rs/target/release/agentkit-hooks-runner"
     assert hook_bin.is_file(), "build hooks-rs first"
     body = "import sys\nfrom agentkit.cli import main\nsys.exit(main(sys.argv[1:]))\n"
     worker = _make_script(tree.tmp / "agentkit", body)
@@ -299,7 +299,7 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
 
     def _run_hook(eid: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [hook_bin],
+            [hook_bin, "agentkit-helper-hook"],
             input=json.dumps(_event(session_id="s-conc", event_id=eid)),
             capture_output=True,
             text=True,

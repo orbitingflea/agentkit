@@ -59,12 +59,10 @@ You need these components only if you use the modules listed under each heading.
 
 ### Settings sync and hooks
 
-Settings sync (`agentkit check` and `agentkit sync`), background helpers (`hooks-rs/helper`), and the memory write guard (`hooks-rs/memory`) require Node.js 24 and Rust with Cargo. Put Cargo's bin directory on `PATH` and run from the repository root:
+Settings sync (`agentkit check` and `agentkit sync`), background helpers, and the memory write guard require Node.js 24 and Rust with Cargo. Put Cargo's bin directory on `PATH` and run from the repository root:
 
 ```sh
-cargo install --locked --path hooks-rs/agent \
-  && cargo install --locked --path hooks-rs/helper \
-  && cargo install --locked --path hooks-rs/memory
+cargo install --locked --path hooks-rs/program
 agentkit check
 agentkit sync
 ```

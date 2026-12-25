@@ -98,6 +98,7 @@ def test_tracked_text_files_under_20_kib() -> None:
         "src/agentkit/agent/",
         "tests/agent/",
         "hooks-rs/agent/",
+        "hooks-rs/program/",
         "src/agentkit/_sync/",
         "src/agentkit/assets/agent/",
         "docs/agent.md",

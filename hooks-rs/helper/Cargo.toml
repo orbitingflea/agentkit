@@ -8,10 +8,6 @@ license.workspace = true
 name = "agentkit_helper_hook"
 path = "src/lib.rs"
 
-[[bin]]
-name = "agentkit-helper-hook"
-path = "src/main.rs"
-
 [dependencies]
 agentkit-hook-common = { path = "../common" }
 libc = "0.2"

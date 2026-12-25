@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub fn bin_path() -> &'static str {
-    env!("CARGO_BIN_EXE_agentkit-helper-hook")
+pub fn helper_hook() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentkit-hooks-runner"));
+    cmd.arg("agentkit-helper-hook");
+    cmd
 }
 
 pub fn make_temp_dir(prefix: &str) -> PathBuf {
@@ -61,7 +63,7 @@ pub fn run_hook_output(
     stdin_text: &str,
     extra_env: &[(&str, &str)],
 ) -> Output {
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = helper_hook();
     if let Some(home) = xdg_cfg.parent() {
         cmd.env("HOME", home);
     }

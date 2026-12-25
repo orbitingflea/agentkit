@@ -2,6 +2,7 @@ use super::exec::{
     is_gone, make_empty_folder, remove_empty_folder, run_child_with_timeout, MAX_HOOK_OUTPUT_BYTES,
 };
 use super::handoff::fit_context;
+use super::parts::{own_executable, part_names};
 use super::rules::{hook_label, resolve_program};
 use crate::adapters::{EventWithoutLaunch, SessionEvent};
 use crate::launch::{InboxRoute, LaunchContext};
@@ -158,7 +159,7 @@ fn run_hook(loaded: &LoadedRule, event_name: HookEventName, cwd: &str, stdin: &s
         .first()
         .map(String::as_str)
         .unwrap_or("");
-    let args: Vec<&str> = loaded
+    let mut args: Vec<&str> = loaded
         .rule
         .command
         .get(1..)
@@ -180,7 +181,11 @@ fn run_hook(loaded: &LoadedRule, event_name: HookEventName, cwd: &str, stdin: &s
     };
 
     let run_dir = empty_folder.as_deref().unwrap_or(cwd);
-    let resolved = resolve_program(program, &loaded.dir);
+    let mut resolved = resolve_program(program, &loaded.dir);
+    if part_names().contains(&resolved.as_str()) {
+        args.insert(0, program);
+        resolved = own_executable();
+    }
     let outcome = run_child_with_timeout(&resolved, &args, Some(run_dir), stdin, timeout_seconds);
 
     if let Some(dir) = &empty_folder {

@@ -4,8 +4,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn bin_path() -> &'static str {
-    env!("CARGO_BIN_EXE_agentkit-memory-write-guard")
+fn guard() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentkit-hooks-runner"));
+    cmd.arg("agentkit-memory-write-guard");
+    cmd
 }
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
@@ -26,9 +28,15 @@ fn run_rust(
     stdin_text: &str,
     extra_env: &[(&str, &str)],
 ) -> (i32, String) {
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = guard();
     if let Some(cfg) = host_cfg {
-        cmd.arg("--host-config").arg(cfg);
+        let config_home = cfg.with_extension("xdg");
+        let link = config_home.join("agentkit-memory/host.toml");
+        if !link.exists() {
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(cfg, &link).unwrap();
+        }
+        cmd.env("XDG_CONFIG_HOME", config_home);
     }
     for (k, v) in extra_env {
         cmd.env(k, v);

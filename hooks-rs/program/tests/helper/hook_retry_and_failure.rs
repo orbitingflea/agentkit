@@ -1,10 +1,8 @@
-mod common;
-
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{
+use crate::common::{
     hex_encode, make_temp_dir, run_hook, run_hook_output, wait_for_file, write_exec_script,
 };
 

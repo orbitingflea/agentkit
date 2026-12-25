@@ -47,7 +47,7 @@ status: stable
 Needs Linux or macOS, Rust (`cargo`) to build the native runner, and Node 22.18 or newer for `setup`, `check`, `teardown`, and `sync`.
 
 ```bash
-cargo install --locked --path hooks-rs/agent
+cargo install --locked --path hooks-rs/program
 agentkit hooks setup      # writes the runner and wires the agents that have a config folder
 agentkit hooks check      # lists what stops the hooks of this folder from running
 agentkit hooks teardown   # removes the runner and its entries again

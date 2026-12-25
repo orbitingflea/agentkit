@@ -26,6 +26,8 @@ export interface InspectReport {
   readonly user: InspectUserRuleSet | null;
   readonly projects: ReadonlyArray<RuleSet>;
   readonly recentFailures: ReadonlyArray<string>;
+  /** The hook programs inside the runner. A runner without such programs leaves this out. */
+  readonly builtInPrograms?: ReadonlyArray<string>;
 }
 
 export interface InspectOptions {
@@ -92,7 +94,8 @@ const isInspectReport = (
   Array.isArray(value.projects) &&
   value.projects.length === projectCount &&
   value.projects.every(isRuleSet) &&
-  isStringArray(value.recentFailures);
+  isStringArray(value.recentFailures) &&
+  (value.builtInPrograms === undefined || isStringArray(value.builtInPrograms));
 
 const extractInspectError = (
   stdout: string,

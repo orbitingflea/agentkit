@@ -1,9 +1,16 @@
+mod parts;
+
 use agentkit_hooks_runner::cli::{
     ignore_sigpipe, read_stdin, read_stdin_up_to, run_cli_with_io, runner_home_from_argv0,
     write_bytes_to_stdout,
 };
+use agentkit_hooks_runner::runner::run_part;
+use std::process::ExitCode;
 
-fn main() {
+fn main() -> ExitCode {
+    if let Some(code) = run_part(&parts::PARTS) {
+        return code;
+    }
     ignore_sigpipe();
     let mut raw_args = std::env::args_os().map(|s| s.to_string_lossy().into_owned());
     let argv0 = raw_args.next();
@@ -18,5 +25,5 @@ fn main() {
         },
         write_bytes_to_stdout,
     );
-    std::process::exit(code);
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

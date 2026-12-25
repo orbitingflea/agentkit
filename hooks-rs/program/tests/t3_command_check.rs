@@ -43,6 +43,7 @@ impl Sandbox {
             .current_dir(&self.work)
             .env("HOME", &self.home)
             .env("T3CODE_THREAD_ID", "unrelated")
+            .env_remove("XDG_CONFIG_HOME")
             .env("T3CODE_BASE_DIR", &self.root)
             .env_remove("AGENTKIT_AUTOMATED")
             .stdin(Stdio::piped())
@@ -106,6 +107,27 @@ fn t3_supplies_the_shell_event_and_does_not_execute_the_command() {
             assert!(!sb.work.join("forbidden").exists());
         }
     }
+}
+
+#[test]
+fn the_memory_guard_inside_the_program_applies_to_t3() {
+    let sb = Sandbox::new();
+    let config = sb.home.join(".config/agentkit-memory");
+    let pool = sb.root.join("pool");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&pool).unwrap();
+    fs::write(
+        config.join("host.toml"),
+        format!("[paths]\nsynced = {}\n", json!(pool)),
+    )
+    .unwrap();
+    let guard = json!({"events": ["PreTool"], "command": ["agentkit-memory-write-guard"]});
+    sb.user_rule("guard", guard);
+
+    let mut req = sb.request();
+    assert_eq!(sb.decision(&req), json!({"decision":"allow"}));
+    req["command"] = json!(format!("rm {}/item.md", pool.display()));
+    assert_eq!(sb.decision(&req)["decision"], "deny");
 }
 
 #[test]

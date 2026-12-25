@@ -61,14 +61,6 @@ pub fn resolve_worker_bin() -> OsString {
             };
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("agentkit");
-            if is_executable_file(&sibling) {
-                return absolutize(sibling);
-            }
-        }
-    }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let cand = dir.join("agentkit");

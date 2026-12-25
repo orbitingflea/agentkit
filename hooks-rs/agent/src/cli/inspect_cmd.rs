@@ -1,5 +1,5 @@
 use crate::config::{module_config, ConfigProblem};
-use crate::runner::{configured_rules, load_hook_rules, UserRuleSet};
+use crate::runner::{configured_rules, load_hook_rules, part_names, UserRuleSet};
 use crate::shapes::{
     error_log_lines, runner_paths, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,
     RuleSet, RunnerPaths, ToolClass,
@@ -171,6 +171,7 @@ pub struct InspectReport {
     pub user: Option<InspectUserRuleSet>,
     pub projects: Vec<InspectRuleSet>,
     pub recent_failures: Vec<String>,
+    pub built_in_programs: Vec<&'static str>,
 }
 
 pub fn parse_inspect_args(args: &[String]) -> Option<InspectArgs> {
@@ -247,6 +248,7 @@ pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
         user,
         projects,
         recent_failures: recent_failures(&paths),
+        built_in_programs: part_names(),
     }
 }
 

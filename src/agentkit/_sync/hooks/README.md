@@ -15,7 +15,7 @@ The module runs on Linux and macOS. Agents invoke the native `agentkit-hooks-run
 Run this from a checkout of this repository:
 
 ```bash
-cargo install --locked --path hooks-rs/agent
+cargo install --locked --path hooks-rs/program
 agentkit hooks setup
 agentkit hooks check
 ```
