@@ -123,6 +123,27 @@ def _parse_host_header(raw_host: str) -> str:
     value = raw_host.strip().lower()
     if not value or any(ch in value for ch in " \t\r\n/@"):
         raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
+    if value.startswith("["):
+        close = value.find("]")
+        if close <= 1:
+            raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
+        host_part = value[1:close]
+        rest = value[close + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
+            port_part = rest[1:]
+            if port_part not in ("80", "443"):
+                raise BadHttpRequest(
+                    403, f"disallowed upstream port in Host: {raw_host!r}"
+                )
+        try:
+            ipaddress.IPv6Address(host_part)
+        except ValueError as exc:
+            raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}") from exc
+        return host_part
+    if "]" in value:
+        raise BadHttpRequest(400, f"invalid Host header: {raw_host!r}")
     if ":" in value:
         host_part, _, port_part = value.rpartition(":")
         if port_part not in ("80", "443") or not host_part or ":" in host_part:

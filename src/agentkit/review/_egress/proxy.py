@@ -13,7 +13,7 @@ import stat
 import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from agentkit.review import AgentKitReviewError, ConfigError, PathTarget, RunnerFn
 from agentkit.review._config import (
@@ -83,8 +83,12 @@ def _redirect_request(
     locations = [v for k, v in response.headers if k.lower() == "location"]
     if len(locations) != 1:
         return None
+    raw_location = locations[0].strip()
+    if not raw_location or any(ch in raw_location for ch in "\r\n"):
+        return None
+    base_host = f"[{request.host}]" if ":" in request.host else request.host
     try:
-        url = urlsplit(locations[0].strip())
+        url = urlsplit(urljoin(f"https://{base_host}{request.target}", raw_location))
         port = url.port
     except ValueError:
         return None
@@ -187,6 +191,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     403,
                     f"Blocked by privacy gate: upstream host {host!r} is not allowed",
                     is_graphql=is_graphql,
+                    omit_body=method == "HEAD",
                 )
                 return
             self._forward_and_write(
@@ -222,6 +227,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 403,
                 f"Blocked by privacy gate: {exc}",
                 is_graphql=is_graphql,
+                omit_body=method == "HEAD",
             )
             return
 
@@ -285,6 +291,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                             502,
                             f"Upstream request to {request.host} failed: too many redirects",
                             is_graphql=is_graphql,
+                            omit_body=request.method == "HEAD",
                         )
                         return
                     stack.close()
@@ -307,6 +314,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     403,
                     f"Blocked by privacy gate: {exc}",
                     is_graphql=is_graphql,
+                    omit_body=request.method == "HEAD",
                 )
                 return
             except (
@@ -320,6 +328,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     502,
                     f"Upstream request to {request.host} failed: {type(exc).__name__}{detail}",
                     is_graphql=is_graphql,
+                    omit_body=request.method == "HEAD",
                 )
                 return
 
@@ -332,7 +341,14 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 omit_body=request.method == "HEAD",
             )
 
-    def _send_json_error(self, status: int, message: str, *, is_graphql: bool) -> None:
+    def _send_json_error(
+        self,
+        status: int,
+        message: str,
+        *,
+        is_graphql: bool,
+        omit_body: bool = False,
+    ) -> None:
         reasons = {
             400: "Bad Request",
             403: "Forbidden",
@@ -341,12 +357,19 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             502: "Bad Gateway",
             503: "Service Unavailable",
         }
+        body = format_block_response(message, is_graphql=is_graphql)
+        headers: tuple[tuple[str, str], ...] = (
+            ("Content-Type", "application/json; charset=utf-8"),
+        )
+        if omit_body:
+            headers = (*headers, ("Content-Length", str(len(body))))
         write_http_response(
             self.wfile,
             status=status,
             reason=reasons.get(status, "Error"),
-            headers=(("Content-Type", "application/json; charset=utf-8"),),
-            body=format_block_response(message, is_graphql=is_graphql),
+            headers=headers,
+            body=body,
+            omit_body=omit_body,
         )
 
 

@@ -538,3 +538,90 @@ def test_dns_failure_returns_502(
 )
 def test_is_public_ip_classification(addr: str, expected: bool) -> None:
     assert is_public_ip(addr) is expected
+
+
+@pytest.mark.parametrize(
+    "host_header",
+    [
+        "[2606:4700:4700::1111]",
+        "[2606:4700:4700::1111]:443",
+        "[2606:4700:4700::1111]:80",
+    ],
+)
+def test_proxy_allows_public_bracketed_ipv6_reads(
+    host_header: str,
+    tmp_path: Path,
+    host_config_writer: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    v6_addr = (
+        socket.AF_INET6,
+        socket.SOCK_STREAM,
+        socket.IPPROTO_TCP,
+        "",
+        ("2606:4700:4700::1111", 443, 0, 0),
+    )
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [v6_addr])
+    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+
+    with (
+        _fake_tls_upstream(monkeypatch, b"ipv6-ok") as (
+            connected,
+            tls_hostnames,
+            captured_wire,
+        ),
+        tempfile.TemporaryDirectory(dir="/tmp") as folder,
+    ):
+        sock_path = Path(folder) / "proxy.sock"
+        with PrivacyProxyServer(sock_path, host_config=config) as srv:
+            conn = _UnixHTTPConnection(sock_path, host_header)
+            conn.request("GET", "/v6")
+            srv.handle_request()
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+
+    assert resp.status == 200
+    assert body == b"ipv6-ok"
+    assert connected == [(socket.AF_INET6, ("2606:4700:4700::1111", 443, 0, 0))]
+    assert tls_hostnames == ["2606:4700:4700::1111"]
+    assert "Host: [2606:4700:4700::1111]\r\n" in captured_wire.decode("latin-1")
+
+
+@pytest.mark.parametrize(
+    "host_header,expected_status",
+    [
+        ("[2606:4700:4700::1111]:8443", 403),
+        ("[not-an-ipv6]", 400),
+        ("[2606:4700:4700::1111]extra", 400),
+        ("[]", 400),
+    ],
+)
+def test_proxy_rejects_disallowed_port_or_malformed_bracketed_ipv6(
+    host_header: str,
+    expected_status: int,
+    tmp_path: Path,
+    host_config_writer: Any,
+) -> None:
+    forwarded: list[UpstreamRequest] = []
+    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        sock_path = Path(folder) / "proxy.sock"
+        with PrivacyProxyServer(
+            sock_path,
+            host_config=config,
+            forwarder=lambda req: (
+                forwarded.append(req) or UpstreamResponse(200, "OK", (), b"")
+            ),
+        ) as srv:
+            raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            raw.connect(str(sock_path))
+            raw.sendall(
+                f"GET /v6 HTTP/1.1\r\nHost: {host_header}\r\n\r\n".encode("latin-1")
+            )
+            srv.handle_request()
+            with http.client.HTTPResponse(raw) as resp:
+                resp.begin()
+                assert resp.status == expected_status
+            raw.close()
+    assert forwarded == []
