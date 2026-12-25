@@ -36,24 +36,39 @@ def test_check_valid_okf_page_reserved_and_multiline(tmp_path: Path) -> None:
             "description: >\n"
             "  Don't break on apostrophes or multi-line values.\n"
             "sources:\n"
-            '  - id: "src-1" # inline comment\n'
-            "    resource: https://example.com/a\n"
-            "  - { id: src-2, resource: https://example.com/b }\n"
+            '- id: "src-1" # inline comment\n'
+            "  resource: https://example.com/a\n"
+            "# column-zero comment\n"
+            "- { resource: https://example.com/b,\n"
+            "    id: src-2 }\n"
             "---\n\n"
             "Claim one.[^src-1]\n\n"
             "[^src-1]: See also [^src-2]\n"
             "[^src-2]: Secondary source\n\n"
             "[![Diagram](/assets/diagram.png)](../index.md#docs)\n"
-            "See [External](https://example.com) and `[^ignored]`.\n\n"
-            "  ```markdown\n"
+            "See [External](https://example.com), ```inline``` and `multi\nline [^ignored]`.\n\n"
+            "    [indented-code](missing.md) [^indented]\n\n"
+            "- ```markdown\n"
             "  [^fenced] [broken](missing.md)\n"
             "  ```\n"
+        ),
+    )
+    _write(
+        repo,
+        "guides/flow.md",
+        (
+            "---\n"
+            "type: Guide\n"
+            "description: Flow sources list.\n"
+            "sources: [{id: flow-1, resource: https://example.com/f}]\n"
+            "---\n\n"
+            "Cited.[^flow-1]\n"
         ),
     )
 
     result = check_repo(RepoConfig(name="docs", path=repo))
     assert result.ok is True
-    assert result.checked_files == 3
+    assert result.checked_files == 4
 
 
 def test_check_reports_frontmatter_footnote_and_link_errors(tmp_path: Path) -> None:
@@ -61,6 +76,7 @@ def test_check_reports_frontmatter_footnote_and_link_errors(tmp_path: Path) -> N
     _init_repo(repo)
     _write(repo, "plain.md", "No frontmatter here.\n")
     _write(repo, "unclosed.md", "---\ntype: Guide\n")
+    _write(repo, "nulls.md", '---\ntype: null\ndescription: "unclosed\n---\n\nBody.\n')
     _write(
         repo,
         "broken.md",
@@ -88,6 +104,8 @@ def test_check_reports_frontmatter_footnote_and_link_errors(tmp_path: Path) -> N
     by_file = {(i.file, i.code) for i in result.issues}
     assert ("plain.md", "missing_frontmatter") in by_file
     assert ("unclosed.md", "unclosed_frontmatter") in by_file
+    assert ("nulls.md", "missing_type") in by_file
+    assert ("nulls.md", "missing_description") in by_file
     assert ("broken.md", "missing_description") in by_file
     assert ("broken.md", "duplicate_source_id") in by_file
     assert ("broken.md", "unused_source") in by_file

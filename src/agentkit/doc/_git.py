@@ -117,7 +117,7 @@ def list_markdown_files(repo_path: Path) -> tuple[str, ...]:
         root,
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"],
     )
-    paths: list[str] = []
+    paths: set[str] = set()
     for rel in proc.stdout.split("\0"):
         if not rel:
             continue
@@ -125,7 +125,7 @@ def list_markdown_files(repo_path: Path) -> tuple[str, ...]:
         if any(part.startswith(".") for part in parts):
             continue
         if (root / rel).is_file():
-            paths.append(rel)
+            paths.add(rel)
     return tuple(sorted(paths))
 
 

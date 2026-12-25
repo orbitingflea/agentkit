@@ -12,8 +12,9 @@ from agentkit.doc._git import ensure_git_repo, list_markdown_files
 
 RESERVED_FILENAMES = frozenset({"index.md", "log.md"})
 _BLOCK_MARKERS = frozenset({"", "|", ">", "|-", ">-", "|+", ">+"})
-_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
-_INLINE_CODE_RE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)")
+_NULL_LIKE = frozenset({"null", "~", "[]", "{}"})
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(?:>[ \t]*|[-*+][ \t]+)?(`{3,}(?=[^`]*$)|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)(?!`)(?:(?!\n\n).)+?(?<!`)\1(?!`)", re.DOTALL)
 _FOOTNOTE_DEF_RE = re.compile(r"^[ \t]*\[\^[^\]\s]+\]:")
 _FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -56,13 +57,18 @@ def _unquote(raw: str) -> str:
     text = raw.strip()
     if not text:
         return ""
-    if text[0] == '"' and (
-        match := re.match(r'^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$', text)
-    ):
-        return match.group(1).replace('\\"', '"').replace("\\\\", "\\").strip()
-    if text[0] == "'" and (match := re.match(r"^'((?:[^']|'')*)'(?:\s+#.*)?$", text)):
-        return match.group(1).replace("''", "'").strip()
-    return re.sub(r"\s+#.*$", "", text).strip()
+    if text[0] == '"':
+        if match := re.match(r'^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$', text):
+            return match.group(1).replace('\\"', '"').replace("\\\\", "\\").strip()
+        return ""
+    if text[0] == "'":
+        if match := re.match(r"^'((?:[^']|'')*)'(?:\s+#.*)?$", text):
+            return match.group(1).replace("''", "'").strip()
+        return ""
+    plain = re.sub(r"(?:^|\s+)#.*$", "", text).strip()
+    if not plain or plain.lower() in _NULL_LIKE or plain[0] in ("[", "{"):
+        return ""
+    return plain
 
 
 def _indent(line: str) -> int:
@@ -70,8 +76,14 @@ def _indent(line: str) -> int:
 
 
 def _parse_source_ids(rest: str, block: list[str]) -> tuple[str, ...]:
-    if rest.strip() == "[]":
+    head = rest.strip()
+    if head == "[]":
         return ()
+    if head.startswith("["):
+        joined = " ".join([head, *(line.strip() for line in block if line.strip())])
+        return tuple(
+            val for raw in _FLOW_ID_RE.findall(joined) if (val := _unquote(raw))
+        )
     item_lines = [
         line for line in block if line.strip() and not line.lstrip().startswith("#")
     ]
@@ -92,7 +104,8 @@ def _parse_source_ids(rest: str, block: list[str]) -> tuple[str, ...]:
     for item in items:
         first_body = item[0].lstrip()[1:].strip()
         if first_body.startswith("{"):
-            if (match := _FLOW_ID_RE.search(first_body)) and (
+            joined_item = " ".join([first_body, *(s.strip() for s in item[1:])])
+            if (match := _FLOW_ID_RE.search(joined_item)) and (
                 val := _unquote(match.group(1))
             ):
                 ids.append(val)
@@ -149,13 +162,15 @@ def _extract_frontmatter(text: str) -> tuple[_Frontmatter, str]:
         i += 1
         if not sep:
             continue
+        key = key.strip()
         block: list[str] = []
         while i < len(fm_lines) and (
-            not fm_lines[i].strip() or fm_lines[i][:1].isspace()
+            not fm_lines[i].strip()
+            or fm_lines[i][:1].isspace()
+            or (key == "sources" and fm_lines[i].startswith(("-", "#")))
         ):
             block.append(fm_lines[i])
             i += 1
-        key = key.strip()
         if key in ("type", "description"):
             head = rest.strip()
             if head in _BLOCK_MARKERS:
@@ -181,20 +196,41 @@ def _strip_code(body: str) -> list[str]:
     out: list[str] = []
     fence_char = ""
     fence_len = 0
+    prev_blank = True
+    in_indented = False
     for line in body.split("\n"):
         if fence_char:
             if re.match(
-                rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line
+                rf"^[ \t]*(?:>[ \t]*)?{re.escape(fence_char)}{{{fence_len},}}[ \t]*$",
+                line,
             ):
                 fence_char = ""
                 fence_len = 0
+            out.append("")
             continue
         if match := _FENCE_OPEN_RE.match(line):
             fence_char = match.group(1)[0]
             fence_len = len(match.group(1))
+            prev_blank = False
+            in_indented = False
+            out.append("")
             continue
-        out.append(_INLINE_CODE_RE.sub("", line))
-    return out
+        if not line.strip():
+            prev_blank = True
+            out.append("")
+            continue
+        if (prev_blank or in_indented) and line.startswith(("    ", "\t")):
+            in_indented = True
+            prev_blank = False
+            out.append("")
+            continue
+        in_indented = False
+        prev_blank = False
+        out.append(line)
+    cleaned = _INLINE_CODE_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n"), "\n".join(out)
+    )
+    return cleaned.split("\n")
 
 
 def _extract_links(lines: list[str]) -> list[str]:
