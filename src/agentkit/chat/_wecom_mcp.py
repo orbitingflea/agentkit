@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPMessage
 from pathlib import Path
@@ -58,14 +58,12 @@ class HistoryMessage:
     msg_type: str
     text: str = ""
     media_ids: tuple[str, ...] = ()
-    occurrence: int = 0
 
     def fingerprint(self) -> str:
-        """Return a stable content hash for deduplicating overlapping history queries."""
-        media_part = f"media:{len(self.media_ids)}" if self.media_ids else ""
-        raw = f"{self.send_time}\0{self.userid}\0{self.msg_type}\0{self.text}\0{media_part}"
-        base = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-        return base if self.occurrence == 0 else f"{base}#{self.occurrence}"
+        """Return a hash that is equal in every query; files count, as their ids rotate."""
+        content = f"files:{len(self.media_ids)}" if self.media_ids else self.text
+        raw = f"{self.send_time}\0{self.userid}\0{self.msg_type}\0{content}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 def _fmt_beijing(ts: float) -> str:
@@ -382,14 +380,7 @@ class WeComMsgMcpClient:
                 f"WeCom Message MCP chat_messages_list exceeded {_MAX_PAGES} pages"
             )
         collected.sort(key=lambda msg: msg.ts)
-        counts: dict[str, int] = {}
-        numbered: list[HistoryMessage] = []
-        for msg in collected:
-            base_fp = msg.fingerprint()
-            occ = counts.get(base_fp, 0)
-            counts[base_fp] = occ + 1
-            numbered.append(replace(msg, occurrence=occ) if occ else msg)
-        return numbered
+        return collected
 
     def download_file(self, media_id: str) -> tuple[str, bytes]:
         """Fetch and base64-decode a media attachment by `media_id`."""
@@ -482,8 +473,8 @@ def save_history_media(
             results.append((kind, f"download failed: {exc}"))
             continue
         filename = sanitize_filename(raw_name, fallback=default_name)
-        safe_id = hashlib.sha256(media_id.encode("utf-8")).hexdigest()[:16]
-        target = media_dir / f"hist_{safe_id}_{filename}"
+        content_id = hashlib.sha256(data).hexdigest()[:16]
+        target = media_dir / f"hist_{content_id}_{filename}"
         is_amr = kind == "voice" and (
             data.startswith(b"#!AMR") or target.suffix.lower() == ".amr"
         )

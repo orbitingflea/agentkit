@@ -175,13 +175,9 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert len(seen_turns) == 2
             assert ".wav" in seen_turns[1][1]
 
-            assert clock.tracker is not None
+            calls_after_expiry = mcp.list_call_count + 1
             clock.advance(1790.0)
-            assert _wait_until(
-                lambda: clock.tracker is not None
-                and clock.tracker.active_since_wall("wr-team") is None
-            )
-            calls_after_expiry = mcp.list_call_count
+            assert _wait_until(lambda: mcp.list_call_count == calls_after_expiry)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj - 1),
@@ -192,7 +188,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             clock.advance(60.0)
-            assert clock.tracker.active_since_wall("wr-team") is None
             assert mcp.list_call_count == calls_after_expiry
             assert len(seen_turns) == 2
 
@@ -207,7 +202,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             core.post(proj, "wr-team", "收到，马上处理")
-            assert clock.tracker.active_since_wall("wr-team") is not None
             clock.advance(15.0)
             assert _wait_turns(3)
             assert len(seen_turns) == 3
@@ -250,19 +244,22 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
 
     late_ws_matched = threading.Event()
-    orig_consume = WeComHistoryTracker.consume_recent_history_match
+    orig_receive = WeComHistoryTracker.receive
 
-    def _spy_consume(
-        self: WeComHistoryTracker, chat_id: str, msgtype: str, text: str, ts: int
-    ) -> bool:
-        matched = orig_consume(self, chat_id, msgtype, text, ts)
-        if matched and "polled first" in text:
+    def _spy_receive(
+        self: WeComHistoryTracker,
+        chat_id: str,
+        msg_type: str,
+        raw_text: str,
+        ts: int,
+        **opts: Any,
+    ) -> str | None:
+        thread_id = orig_receive(self, chat_id, msg_type, raw_text, ts, **opts)
+        if thread_id is None and "polled first" in raw_text:
             late_ws_matched.set()
-        return matched
+        return thread_id
 
-    monkeypatch.setattr(
-        WeComHistoryTracker, "consume_recent_history_match", _spy_consume
-    )
+    monkeypatch.setattr(WeComHistoryTracker, "receive", _spy_receive)
 
     now_bj = time.time()
     voice_ts = _fmt_beijing(now_bj - 8)
