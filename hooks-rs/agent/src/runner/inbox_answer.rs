@@ -120,7 +120,7 @@ pub(super) fn answer_inbox(
             .chain([("session_id", inbox.session_id.as_str())]),
     );
 
-    // I4: Bounded idle-path I/O & fail-safe inbox pre-check before get_launch() even with T3CODE_BASE_DIR.
+    // Bounded idle-path I/O & fail-safe inbox pre-check before get_launch() even with T3CODE_BASE_DIR.
     let inbox_dir_exists = or_logged(
         paths,
         record.clone(),

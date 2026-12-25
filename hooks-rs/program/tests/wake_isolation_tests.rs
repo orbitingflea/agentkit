@@ -4,7 +4,7 @@ use agentkit_hooks_runner::inbox::{post_inbox, InboxTargetInput, PostInboxOption
 use agentkit_hooks_runner::resume::{ResumeResult, T3SessionRef};
 use agentkit_hooks_runner::shapes::epoch_ms;
 use agentkit_hooks_runner::wake::{scan_inbox_wakes_with, WakeScanOptions};
-use common::{make_stub_t3, read_wake, t3_dir, take_unread, temp_dir};
+use common::{make_stub_t3, post_t3, read_wake, t3_dir, take_unread, temp_dir};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::fs;
@@ -19,19 +19,7 @@ fn wake_scan_tampered_target_refused() {
     // Tampered target.json refused -> target_mismatch.
     let tamp_home = root.join("tamper");
     let tamp_str = tamp_home.to_str().unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-real".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "hi",
-        Some(tamp_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(0.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(tamp_str, base_str, "th-real", "hi", 0.0);
     let tamp_dir = t3_dir(&tamp_home, base_str, "th-real");
     fs::write(
         tamp_dir.join("target.json"),
@@ -64,19 +52,7 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
     // Phase B emptied-inbox race + earliest-due fairness with max_wakes=2.
     let race_home = root.join("race");
     let race_str = race_home.to_str().unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-emptied".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "taken during wake",
-        Some(race_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(0.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(race_str, base_str, "th-emptied", "taken during wake", 0.0);
     let emptied_dir = t3_dir(&race_home, base_str, "th-emptied");
     scan_inbox_wakes_with(
         &WakeScanOptions {
@@ -109,19 +85,7 @@ fn wake_scan_phase_b_empty_race_and_fairness() {
 
     let t0 = epoch_ms();
     for (tid, delay) in [("th-c", 30.0), ("th-a", 10.0), ("th-b", 20.0)] {
-        post_inbox(
-            &InboxTargetInput::T3 {
-                thread_id: tid.to_string(),
-                base_dir: Some(base_str.to_string()),
-            },
-            tid,
-            Some(race_str),
-            &PostInboxOptions {
-                wake_after_seconds: Some(delay),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        post_t3(race_str, base_str, tid, tid, delay);
     }
     let mut order = Vec::new();
     for at in [t0 + 40_000, t0 + 45_000] {
@@ -179,19 +143,7 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
         },
     )
     .unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-healthy".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "healthy",
-        Some(iso_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(1.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(iso_str, base_str, "th-healthy", "healthy", 1.0);
     let lock_file = iso_home.join(".agentkit/state/inbox-keys.sqlite");
     {
         let conn = Connection::open(&lock_file).unwrap();
@@ -275,19 +227,7 @@ fn wake_scan_cli_e2e_with_stub_t3() {
     // CLI `inbox wake-scan --json` end-to-end with stub t3.
     let cli_home = root.join("cli-wake");
     let cli_str = cli_home.to_str().unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-e2e".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "wake me",
-        Some(cli_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(0.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(cli_str, base_str, "th-e2e", "wake me", 0.0);
     let (stub_bin, _) = make_stub_t3(
         &root,
         "print(json.dumps({'threadId': 'th-e2e', 'messageId': 'm-e2e', 'runId': 'r-e2e', 'status': 'starting', 'delivery': 'started'}), end='')",

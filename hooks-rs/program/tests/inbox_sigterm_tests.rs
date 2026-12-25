@@ -1,7 +1,7 @@
 mod common;
 
 use agentkit_hooks_runner::inbox::{post_inbox, InboxTargetInput, PostInboxOptions};
-use common::{session_dir, take_unread, temp_dir, SESSION};
+use common::{session_dir, take_unread, temp_dir, BIN, SESSION};
 use rusqlite::Connection;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -124,35 +124,19 @@ fn set_sigterm_mask(how: libc::c_int) {
     }
 }
 
-#[test]
-fn keyed_post_masks_sigterm_across_rename_and_dedup_commit() {
-    let root = temp_dir("agentkit-sigterm-commit");
-    let home = root.join("home");
-    let home_str = home.to_str().unwrap();
-    let lock_path = setup_dedup_trigger(&home, 250, false);
-    let sdir = session_dir(&home, SESSION);
-    let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
-
-    let mut child = Command::new(bin)
-        .args([
-            "--home",
-            home_str,
-            "inbox",
-            "post",
-            "--key",
-            "sigterm-commit-key",
-            SESSION,
-            "hello-once",
-        ])
+/// Sends SIGTERM to a keyed `inbox post` between the rename and the end of the key insert.
+fn sigterm_during_keyed_post(home: &Path, key: &str, text: &str) -> PathBuf {
+    let mut child = Command::new(BIN)
+        .args(["--home", home.to_str().unwrap(), "inbox", "post", "--key"])
+        .args([key, SESSION, text])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-
-    let first_msg = wait_for_published_msg(&sdir, Duration::from_secs(5));
+    let published = wait_for_published_msg(&session_dir(home, SESSION), Duration::from_secs(5));
     assert!(
         child.try_wait().unwrap().is_none(),
-        "child exited before SIGTERM could be sent during dedup commit"
+        "child exited before SIGTERM could be sent"
     );
     assert_eq!(
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
@@ -162,8 +146,18 @@ fn keyed_post_masks_sigterm_across_rename_and_dedup_commit() {
     assert_eq!(
         status.signal(),
         Some(libc::SIGTERM),
-        "expected SIGTERM delivery after critical section, got status {status}"
+        "expected SIGTERM delivery after the critical section, got status {status}"
     );
+    published
+}
+
+#[test]
+fn keyed_post_masks_sigterm_across_rename_and_dedup_commit() {
+    let root = temp_dir("agentkit-sigterm-commit");
+    let home = root.join("home");
+    let home_str = home.to_str().unwrap();
+    let lock_path = setup_dedup_trigger(&home, 250, false);
+    let first_msg = sigterm_during_keyed_post(&home, "sigterm-commit-key", "hello-once");
 
     let conn = Connection::open(&lock_path).unwrap();
     conn.execute_batch("DROP TRIGGER IF EXISTS _test_dedup_hook")
@@ -197,40 +191,7 @@ fn keyed_post_masks_sigterm_across_rename_and_dedup_error_unlink() {
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
     let _lock_path = setup_dedup_trigger(&home, 250, true);
-    let sdir = session_dir(&home, SESSION);
-    let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
-
-    let mut child = Command::new(bin)
-        .args([
-            "--home",
-            home_str,
-            "inbox",
-            "post",
-            "--key",
-            "sigterm-abort-key",
-            SESSION,
-            "must-rollback",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let published_msg = wait_for_published_msg(&sdir, Duration::from_secs(5));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "child exited before SIGTERM could be sent during dedup failure"
-    );
-    assert_eq!(
-        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
-        0
-    );
-    let status = child.wait().unwrap();
-    assert_eq!(
-        status.signal(),
-        Some(libc::SIGTERM),
-        "expected SIGTERM delivery after rollback unlink, got status {status}"
-    );
+    let published_msg = sigterm_during_keyed_post(&home, "sigterm-abort-key", "must-rollback");
 
     assert!(
         !published_msg.exists(),
@@ -252,59 +213,23 @@ fn post_inbox_preserves_caller_sigterm_mask_on_ok_and_error() {
         let _ = setup_dedup_trigger(&home_err, 0, true);
         let target = InboxTargetInput::RawOrOpaque(SESSION.to_string());
 
-        set_sigterm_mask(libc::SIG_UNBLOCK);
-        assert!(!sigterm_is_blocked());
-
-        post_inbox(
-            &target,
-            "ok-unblocked",
-            Some(home_ok.to_str().unwrap()),
-            &PostInboxOptions {
-                idempotency_key: Some("k-ok-1".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(!sigterm_is_blocked());
-
-        assert!(post_inbox(
-            &target,
-            "err-unblocked",
-            Some(home_err.to_str().unwrap()),
-            &PostInboxOptions {
-                idempotency_key: Some("k-err-1".to_string()),
-                ..Default::default()
-            },
-        )
-        .is_err());
-        assert!(!sigterm_is_blocked());
-
-        set_sigterm_mask(libc::SIG_BLOCK);
-        assert!(sigterm_is_blocked());
-
-        post_inbox(
-            &target,
-            "ok-blocked",
-            Some(home_ok.to_str().unwrap()),
-            &PostInboxOptions {
-                idempotency_key: Some("k-ok-2".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(sigterm_is_blocked());
-
-        assert!(post_inbox(
-            &target,
-            "err-blocked",
-            Some(home_err.to_str().unwrap()),
-            &PostInboxOptions {
-                idempotency_key: Some("k-err-2".to_string()),
-                ..Default::default()
-            },
-        )
-        .is_err());
-        assert!(sigterm_is_blocked());
+        for (how, blocked) in [(libc::SIG_UNBLOCK, false), (libc::SIG_BLOCK, true)] {
+            set_sigterm_mask(how);
+            assert_eq!(sigterm_is_blocked(), blocked);
+            for (home, ok) in [(&home_ok, true), (&home_err, false)] {
+                let posted = post_inbox(
+                    &target,
+                    "text",
+                    Some(home.to_str().unwrap()),
+                    &PostInboxOptions {
+                        idempotency_key: Some(format!("k-{blocked}")),
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(posted.is_ok(), ok, "{posted:?}");
+                assert_eq!(sigterm_is_blocked(), blocked);
+            }
+        }
 
         let _ = fs::remove_dir_all(&root);
     })

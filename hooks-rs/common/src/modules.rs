@@ -8,25 +8,19 @@ use std::path::Path;
 pub const MODULES: &[&str] = &["chat", "doc", "helper", "memory", "review", "store", "task"];
 
 pub fn read_config_object(file: &Path) -> Result<Option<Map<String, Value>>, String> {
-    let entry = match fs::symlink_metadata(file) {
-        Ok(meta) => meta,
-        Err(err) if is_missing_file(&err) => return Ok(None),
-        Err(err) => return Err(format!("cannot read it: {err}")),
-    };
-    if entry.file_type().is_symlink() && fs::canonicalize(file).is_err() {
-        return Err("a link to nothing".to_string());
-    }
     match fs::metadata(file) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err("not a file".to_string()),
-        Err(err) if is_missing_file(&err) => return Ok(None),
+        Err(err) if is_missing_file(&err) => {
+            return match fs::symlink_metadata(file) {
+                Ok(_) => Err("a link to nothing".to_string()),
+                Err(_) => Ok(None),
+            };
+        }
         Err(err) => return Err(format!("cannot read it: {err}")),
     }
-    let text = match fs::read(file) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "not valid UTF-8".to_string())?,
-        Err(err) if is_missing_file(&err) => return Ok(None),
-        Err(err) => return Err(format!("cannot read it: {err}")),
-    };
+    let bytes = fs::read(file).map_err(|err| format!("cannot read it: {err}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "not valid UTF-8".to_string())?;
     let parsed = parse_json_unbounded(&text).map_err(|err| format!("not JSON: {err}"))?;
     match parsed {
         Value::Object(obj) => Ok(Some(obj)),

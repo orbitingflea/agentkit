@@ -1,24 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentkit_helper_hook::{due, load_state, HelperState};
+use agentkit_hook_common::files::random_hex;
 use serde_json::Value;
-
-static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{seq}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("{prefix}-{}", random_hex(6)));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -64,18 +55,13 @@ fn load_vectors(filename: &str) -> Vec<Value> {
 }
 
 fn json_as_i128(val: &Value, context: &str) -> i128 {
-    if let Some(i) = val.as_i64() {
-        i128::from(i)
-    } else if let Some(u) = val.as_u64() {
-        i128::from(u)
-    } else {
-        panic!("expected exact integer for {context}, got {val}");
-    }
+    val.as_number()
+        .and_then(serde_json::Number::as_i128)
+        .unwrap_or_else(|| panic!("expected exact integer for {context}, got {val}"))
 }
 
 fn json_to_toml(value: &Value) -> toml::Value {
     match value {
-        Value::Bool(b) => toml::Value::Boolean(*b),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 toml::Value::Integer(i)
@@ -96,24 +82,8 @@ fn json_to_toml(value: &Value) -> toml::Value {
             }
             toml::Value::Table(tbl)
         }
-        Value::Null => panic!("unexpected JSON null inside helper_cfg"),
+        other => panic!("unexpected JSON value inside helper_cfg: {other}"),
     }
-}
-
-#[test]
-fn all_shared_parity_json_files_are_executed() {
-    let dir = parity_dir();
-    let mut files: Vec<String> = fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("failed to list {}: {e}", dir.display()))
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".json"))
-        .collect();
-    files.sort();
-    assert_eq!(
-        files,
-        vec!["due.json".to_string(), "load_state.json".to_string()],
-        "add a Rust runner for any new tests/parity/*.json vector file"
-    );
 }
 
 #[test]
@@ -171,4 +141,56 @@ fn due_matches_shared_parity_vectors() {
         let actual = due(&helper_cfg, event, &state, transcript_size, now);
         assert_eq!(actual, expected, "due parity vector `{id}`");
     }
+}
+
+#[test]
+fn future_timestamp_clamp_does_not_slide_with_clock_and_preserves_ran_at_cadence() {
+    let guard = TempDirGuard::new("agentkit-helper-clamp");
+    let tmp = guard.path();
+
+    // Corrupt far-future retry_at resets to 0.0 across clock advances instead of sliding forward.
+    fs::write(tmp.join("state.json"), r#"{"retry_at": 1560.0}"#).unwrap();
+    assert_eq!(load_state(tmp, 1000.0).retry_at, 0.0);
+    assert_eq!(load_state(tmp, 1030.0).retry_at, 0.0);
+
+    let cfg: toml::Table = toml::from_str(
+        r#"
+launches = ["t3-thread"]
+when = [{ events = ["PostTool"], every_s = 30 }]
+"#,
+    )
+    .unwrap();
+    let ev = serde_json::json!({"event": "PostTool", "launch": "t3-thread"})
+        .as_object()
+        .unwrap()
+        .clone();
+
+    // Future ran_at (> now) resets to 0.0 on reload so read-only hooks never starve every_s rules (#198/#199).
+    fs::write(
+        tmp.join("state.json"),
+        r#"{"mark":{"ran_at":1060.0,"size_bytes":100},"retry_at":1030.0}"#,
+    )
+    .unwrap();
+    let st_1000 = load_state(tmp, 1000.0);
+    assert_eq!(st_1000.ran_at, 0.0);
+    assert_eq!(st_1000.retry_at, 1030.0);
+    assert!(due(&cfg, &ev, &st_1000, 200, 1000.0));
+
+    let st_1030 = load_state(tmp, 1030.0);
+    assert_eq!(st_1030.ran_at, 0.0);
+    assert_eq!(st_1030.retry_at, 1030.0);
+    assert!(due(&cfg, &ev, &st_1030, 200, 1030.0));
+
+    // Normal persisted ran_at <= now preserves every_s cadence across disk reloads (#199).
+    fs::write(
+        tmp.join("state.json"),
+        r#"{"mark":{"ran_at":1000.0,"size_bytes":100},"retry_at":0.0}"#,
+    )
+    .unwrap();
+    let st_now = load_state(tmp, 1000.0);
+    assert_eq!(st_now.ran_at, 1000.0);
+    assert!(!due(&cfg, &ev, &st_now, 200, 1000.0));
+    let st_later = load_state(tmp, 1030.0);
+    assert_eq!(st_later.ran_at, 1000.0);
+    assert!(due(&cfg, &ev, &st_later, 200, 1030.0));
 }

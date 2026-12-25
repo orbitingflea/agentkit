@@ -1,13 +1,15 @@
 use std::collections::HashSet;
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agentkit_hook_common::files::open_regular;
 use agentkit_hook_common::home::current_home;
 
 const ENV_ALLOWLIST: &[&str] = &[
@@ -41,13 +43,7 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn absolutize(path: PathBuf) -> OsString {
-    if path.is_absolute() {
-        path.into_os_string()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(path).into_os_string()
-    } else {
-        path.into_os_string()
-    }
+    std::path::absolute(&path).unwrap_or(path).into_os_string()
 }
 
 pub fn resolve_worker_bin() -> OsString {
@@ -88,11 +84,10 @@ fn allowlisted_env(extra_env: &[String]) -> Vec<(String, OsString)> {
         }
     }
     for key in extra_env {
-        let k = key.as_str();
-        if k.is_empty() || k.contains('=') || k.contains('\0') || !seen.insert(k) {
+        if !seen.insert(key) {
             continue;
         }
-        if let Some(val) = std::env::var_os(k) {
+        if let Some(val) = std::env::var_os(key) {
             out.push((key.clone(), val));
         }
     }
@@ -141,10 +136,9 @@ fn start_systemd_run(
 }
 
 fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, OsString)]) {
-    let log_file = match crate::io::open_regular(
-        &root.join("worker.log"),
-        libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
-        0o600,
+    let log_file = match open_regular(
+        root.join("worker.log"),
+        OpenOptions::new().append(true).create(true).mode(0o600),
     ) {
         Ok((f, _)) => f,
         Err(_) => return,
@@ -172,7 +166,7 @@ fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, O
     let _ = cmd.spawn();
 }
 
-pub fn spawn_workers_with_env<P: AsRef<Path>>(roots: &[P], extra_env: &[String]) {
+pub fn spawn_workers(roots: &[PathBuf], extra_env: &[String]) {
     if roots.is_empty() {
         return;
     }
@@ -180,14 +174,10 @@ pub fn spawn_workers_with_env<P: AsRef<Path>>(roots: &[P], extra_env: &[String])
     let env = allowlisted_env(extra_env);
     let mut pending: Vec<(&Path, Child)> = Vec::with_capacity(roots.len());
     for root in roots {
-        let root = root.as_ref();
         match start_systemd_run(&worker_bin, root, &env) {
             Some(child) => pending.push((root, child)),
             None => spawn_detached_fallback(&worker_bin, root, &env),
         }
-    }
-    if pending.is_empty() {
-        return;
     }
 
     let deadline = Instant::now() + SYSTEMD_TIMEOUT;

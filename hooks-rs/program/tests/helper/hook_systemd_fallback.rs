@@ -1,12 +1,7 @@
 use std::fs;
-use std::io::Write;
-use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crate::common::{
-    helper_hook, hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script,
-};
+use crate::common::{queued, stop_event, wait_for_file, Home};
 
 const TWO_HELPER_CONFIG: &str = r#"
 [helper.alpha]
@@ -28,92 +23,26 @@ helper = "beta"
 
 #[test]
 fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
-    let tmp = make_temp_dir("agentkit-helper-stalled-systemd");
-    let xdg_cfg = tmp.join("cfg");
-    let xdg_state = tmp.join("state");
-    let fake_bin = tmp.join("bin");
-    fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
-    fs::create_dir_all(&xdg_state).unwrap();
-    fs::create_dir_all(&fake_bin).unwrap();
+    let home = Home::new("agentkit-helper-stalled-systemd", TWO_HELPER_CONFIG);
+    // One stall after the other would be longer than the 5 s limit of the hook.
+    home.script("systemd-run", "exec sleep 30");
+    let spawn_log = home.logging_worker();
+    let root_a = home.root("sess-stall", "alpha");
+    let root_b = home.root("sess-stall", "beta");
 
-    // Fake `systemd-run` that stalls beyond the 5s hook deadline if run serially for 2+ helpers.
-    write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexec sleep 30\n");
-
-    let spawn_log = tmp.join("spawned.txt");
-    let fake_worker = fake_bin.join("agentkit");
-    write_exec_script(
-        &fake_worker,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\n",
-            spawn_log.display()
-        ),
-    );
-    fs::write(
-        xdg_cfg.join("agentkit-helper/config.toml"),
-        TWO_HELPER_CONFIG,
-    )
-    .unwrap();
-
-    let ev_stop = serde_json::json!({
-        "event": "Stop",
-        "launch": "t3-thread",
-        "session_id": "sess-stall",
-    })
-    .to_string();
-
-    let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
     let started = Instant::now();
-    let mut child = helper_hook()
-        .env("HOME", &tmp)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env_remove("AGENTKIT_AUTOMATED")
-        .env("PATH", &path_env)
-        .env("AGENTKIT_HELPER_BIN", &fake_worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(ev_stop.as_bytes())
-        .unwrap();
-
-    let sess_dir = xdg_state
-        .join("agentkit-helper")
-        .join(hex_encode("sess-stall"));
-    let root_a = sess_dir.join("alpha");
-    let root_b = sess_dir.join("beta");
-    let has_json = |dir: &Path| {
-        fs::read_dir(dir.join("queue"))
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().ends_with(".json"))
-    };
+    let mut child = home.spawn(&stop_event("sess-stall"), &[]);
 
     // Both helpers must be queued promptly, before the 2.5s systemd-run timeout expires.
-    let mut both_queued_early = false;
-    while started.elapsed() < Duration::from_millis(1500) {
-        if has_json(&root_a) && has_json(&root_b) {
-            both_queued_early = true;
-            break;
-        }
+    let both_queued = || queued(&root_a) == 1 && queued(&root_b) == 1;
+    while !both_queued() && started.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !both_queued_early {
+    if !both_queued() {
         let _ = child.kill();
         let _ = child.wait();
+        panic!("both helpers must be queued before systemd-run stalls time out");
     }
-    assert!(
-        both_queued_early,
-        "both helpers must be queued before systemd-run stalls time out (elapsed={:?})",
-        started.elapsed()
-    );
 
     let out = child.wait_with_output().unwrap();
     let elapsed = started.elapsed();
@@ -124,100 +53,51 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
         "two stalled systemd-run launches must share timeout budget and stay under 5s hook deadline, took {elapsed:?}"
     );
 
-    let logged = wait_for_file(&spawn_log, |s| {
+    let started_both = |s: &str| {
         s.contains(&format!("helper run {}", root_a.display()))
             && s.contains(&format!("helper run {}", root_b.display()))
-    });
+    };
+    let logged = wait_for_file(&spawn_log, started_both);
     assert!(
-        logged.contains(&format!("helper run {}", root_a.display()))
-            && logged.contains(&format!("helper run {}", root_b.display())),
+        started_both(&logged),
         "both helpers must launch via detached fallback, got: {logged:?}"
     );
-
-    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn partial_systemd_run_stall_keeps_healthy_helper_on_systemd() {
-    let tmp = make_temp_dir("agentkit-helper-partial-stall");
-    let xdg_cfg = tmp.join("cfg");
-    let xdg_state = tmp.join("state");
-    let fake_bin = tmp.join("bin");
-    fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
-    fs::create_dir_all(&xdg_state).unwrap();
-    fs::create_dir_all(&fake_bin).unwrap();
-
-    let systemd_log = tmp.join("systemd.txt");
-    write_exec_script(
-        &fake_bin.join("systemd-run"),
+    let home = Home::new("agentkit-helper-partial-stall", TWO_HELPER_CONFIG);
+    let systemd_log = home.tmp.join("systemd.txt");
+    home.script(
+        "systemd-run",
         &format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *alpha*) exec sleep 30 ;;\n  *) printf '%s\\n' \"$*\" >> \"{}\" ; exit 0 ;;\nesac\n",
+            "case \"$*\" in\n  *alpha*) exec sleep 30 ;;\n  *) printf '%s\\n' \"$*\" >> \"{}\" ; exit 0 ;;\nesac",
             systemd_log.display()
         ),
     );
-
-    let fallback_log = tmp.join("fallback.txt");
-    let fake_worker = fake_bin.join("agentkit");
-    write_exec_script(
-        &fake_worker,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\n",
-            fallback_log.display()
-        ),
+    let fallback_log = home.logging_worker();
+    let run_a = format!(
+        "helper run {}",
+        home.root("sess-partial", "alpha").display()
     );
-    fs::write(
-        xdg_cfg.join("agentkit-helper/config.toml"),
-        TWO_HELPER_CONFIG,
-    )
-    .unwrap();
+    let run_b = format!("helper run {}", home.root("sess-partial", "beta").display());
 
-    let ev_stop = serde_json::json!({
-        "event": "Stop",
-        "launch": "t3-thread",
-        "session_id": "sess-partial",
-    })
-    .to_string();
-
-    let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
-    let worker_str = fake_worker.display().to_string();
     let started = Instant::now();
-    assert_eq!(
-        run_hook(
-            &xdg_cfg,
-            &xdg_state,
-            &ev_stop,
-            &[
-                ("PATH", path_env.as_str()),
-                ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-            ],
-        ),
-        0
-    );
+    home.run(&stop_event("sess-partial"), &[]);
     assert!(started.elapsed() < Duration::from_millis(4000));
-
-    let sess_dir = xdg_state
-        .join("agentkit-helper")
-        .join(hex_encode("sess-partial"));
-    let root_a = sess_dir.join("alpha");
-    let root_b = sess_dir.join("beta");
 
     let systemd_out = fs::read_to_string(&systemd_log).unwrap_or_default();
     assert!(
-        systemd_out.contains(&format!("helper run {}", root_b.display())),
+        systemd_out.contains(&run_b),
         "healthy beta helper should complete via systemd-run, got: {systemd_out:?}"
     );
-
-    let fallback_out = wait_for_file(&fallback_log, |s| {
-        s.contains(&format!("helper run {}", root_a.display()))
-    });
+    let fallback_out = wait_for_file(&fallback_log, |s| s.contains(&run_a));
     assert!(
-        fallback_out.contains(&format!("helper run {}", root_a.display())),
+        fallback_out.contains(&run_a),
         "stalled alpha helper should fall back to detached spawn, got: {fallback_out:?}"
     );
     assert!(
-        !fallback_out.contains(&format!("helper run {}", root_b.display())),
+        !fallback_out.contains(&run_b),
         "healthy beta helper must not double-spawn via fallback, got: {fallback_out:?}"
     );
-
-    let _ = fs::remove_dir_all(&tmp);
 }

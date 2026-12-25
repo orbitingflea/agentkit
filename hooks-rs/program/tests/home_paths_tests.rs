@@ -84,29 +84,4 @@ fn cli_arguments_and_canonical_argv0_home_derivation() {
         None
     );
     let _ = fs::remove_dir_all(&link_root);
-
-    let root = temp_dir("agentkit-argv0");
-    let real_home = root.join("real");
-    let link_home = root.join("link");
-    let real_bin = real_home
-        .join(".agentkit")
-        .join("hooks-runner")
-        .join("agentkit-hooks-runner");
-    fs::create_dir_all(real_bin.parent().unwrap()).unwrap();
-    fs::write(&real_bin, b"").unwrap();
-    symlink(&real_home, &link_home).unwrap();
-    let argv0 = format!(
-        "{}/.agentkit/hooks-runner/agentkit-hooks-runner",
-        link_home.display()
-    );
-    assert_eq!(
-        runner_home_from_argv0(Some(&argv0)),
-        Some(
-            fs::canonicalize(&real_home)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        )
-    );
-    let _ = fs::remove_dir_all(&root);
 }

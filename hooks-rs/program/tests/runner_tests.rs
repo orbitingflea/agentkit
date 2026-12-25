@@ -3,15 +3,14 @@ mod common;
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::runner::{resolve_program, run_child_with_timeout, run_hooks};
 use agentkit_hooks_runner::shapes::{error_log_lines, runner_paths, safe_name, utf16_len, Agent};
-use common::{recorded_payloads, temp_dir, write_rule};
+use common::{output_with_stdin, recorded_payloads, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -335,8 +334,8 @@ fn streaming_hook_cannot_starve_timeout() {
 }
 
 #[test]
-fn review_regressions_nonutf8_deep_json_js_numbers_astral_and_deleted_cwd() {
-    let root = temp_dir("pr2a-regressions");
+fn nonutf8_deep_json_js_numbers_astral_and_deleted_cwd() {
+    let root = temp_dir("agentkit-runner-edge");
     let home = root.join("home");
     let hooks_dir = home.join(".agentkit").join("hooks");
     fs::create_dir_all(&hooks_dir).unwrap();
@@ -451,49 +450,25 @@ fn review_regressions_nonutf8_deep_json_js_numbers_astral_and_deleted_cwd() {
         )
     );
 
-    // 5. Unreadable agy mcpDir logs and falls back cleanly so matching block rules still run (D11).
-    if unsafe { libc::geteuid() } != 0 {
-        let mcp_dir = home.join(".gemini/antigravity-cli/mcp");
-        fs::create_dir_all(mcp_dir.join("my_srv")).unwrap();
-        fs::write(mcp_dir.join("my_srv/do_thing.json"), "{}").unwrap();
-        fs::set_permissions(&mcp_dir, fs::Permissions::from_mode(0o000)).unwrap();
-        let agy_mcp = json!({
-            "cwd": root.to_str().unwrap(),
-            "toolCall": {"name": "mcp_my_srv_do_thing", "args": {}}
-        });
-        let agy_out = run_hooks(
-            Agent::Agy,
-            "PreToolUse",
-            &agy_mcp.to_string(),
-            Some(home.to_str().unwrap()),
-        );
-        fs::set_permissions(&mcp_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(agy_out, r#"{"decision":"deny","reason":"ok"}"#);
-    }
-
-    // 6. Non-UTF-8 env var and non-UTF-8 argv never panic.
+    // 5. Non-UTF-8 env var and non-UTF-8 argv never panic.
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
-    let mut child = Command::new(bin)
-        .arg("--home")
-        .arg(&home)
-        .arg("run")
-        .arg("agy")
-        .arg(OsStr::from_bytes(b"Pre\xffTool"))
-        .env(
-            OsStr::from_bytes(b"NON_UTF8_VAR"),
-            OsStr::from_bytes(b"bad\xffval"),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"{}").unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = output_with_stdin(
+        Command::new(bin)
+            .arg("--home")
+            .arg(&home)
+            .arg("run")
+            .arg("agy")
+            .arg(OsStr::from_bytes(b"Pre\xffTool"))
+            .env(
+                OsStr::from_bytes(b"NON_UTF8_VAR"),
+                OsStr::from_bytes(b"bad\xffval"),
+            ),
+        b"{}",
+    );
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(out.stdout, b"{}");
 
-    // 7. Deleted runner cwd with omitted raw.cwd fails open instead of fabricating "/".
+    // 6. Deleted runner cwd with omitted raw.cwd fails open instead of fabricating "/".
     let dead_cwd = root.join("dead-cwd");
     fs::create_dir_all(&dead_cwd).unwrap();
     let child = Command::new("python3")

@@ -3,8 +3,8 @@
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::t3_folder_name;
 use agentkit_hooks_runner::inbox::{
-    inbox_folder_for, list_folder, resolve_inbox_target, session_folder_name, unread_names,
-    InboxClaim, InboxFacts, InboxItem, InboxTargetInput,
+    inbox_folder_for, list_folder, post_inbox, resolve_inbox_target, session_folder_name,
+    unread_names, InboxClaim, InboxFacts, InboxItem, InboxTargetInput, PostInboxOptions,
 };
 use agentkit_hooks_runner::shapes::{random_hex, runner_paths, Agent};
 use agentkit_hooks_runner::transcript::InboxSlot;
@@ -14,7 +14,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
 
@@ -102,18 +102,51 @@ pub fn read_wake(dir: &Path) -> Option<WakeState> {
     serde_json::from_str(&raw).ok()
 }
 
+/// Writes an executable that logs its arguments and stdin, then runs `body`.
+pub fn make_stub(dir: &Path, name: &str, body: &str) -> (PathBuf, PathBuf) {
+    let bin = dir.join(name);
+    let log = dir.join(format!("{name}.log"));
+    let script = format!(
+        "#!/usr/bin/env python3\nimport json, sys\nstdin = sys.stdin.read()\nwith open({log:?}, 'a') as f:\n    f.write(json.dumps({{'argv': sys.argv[1:], 'stdin': stdin}}) + '\\n')\n{body}\n",
+        log = log.to_str().unwrap(),
+    );
+    fs::write(&bin, script).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, log)
+}
+
 pub fn make_stub_t3(root: &Path, script_body: &str) -> (PathBuf, PathBuf) {
     let bin_dir = root.join(format!("bin-{}", random_hex(4)));
     fs::create_dir_all(&bin_dir).unwrap();
-    let log_file = bin_dir.join("invocations.jsonl");
-    let t3_path = bin_dir.join("t3");
-    let script = format!(
-        "#!/usr/bin/env python3\nimport json, sys\nstdin = sys.stdin.read()\nwith open({log:?}, 'a') as f:\n    f.write(json.dumps({{'argv': sys.argv[1:], 'stdin': stdin}}) + '\\n')\n{script_body}\n",
-        log = log_file.to_str().unwrap(),
-    );
-    fs::write(&t3_path, script).unwrap();
-    fs::set_permissions(&t3_path, fs::Permissions::from_mode(0o755)).unwrap();
-    (bin_dir, log_file)
+    let (_, log) = make_stub(&bin_dir, "t3", script_body);
+    (bin_dir, log)
+}
+
+pub fn output_with_stdin(cmd: &mut Command, stdin: &[u8]) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+pub fn post_t3(home: &str, base_dir: &str, thread_id: &str, text: &str, wake_after: f64) -> String {
+    post_inbox(
+        &InboxTargetInput::T3 {
+            thread_id: thread_id.to_string(),
+            base_dir: Some(base_dir.to_string()),
+        },
+        text,
+        Some(home),
+        &PostInboxOptions {
+            wake_after_seconds: Some(wake_after),
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 pub struct Sandbox {

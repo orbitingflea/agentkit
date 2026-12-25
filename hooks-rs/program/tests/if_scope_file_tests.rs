@@ -3,48 +3,20 @@ mod common;
 use agentkit_hook_common::t3::t3_folder_name;
 use agentkit_hooks_runner::inbox::session_folder_name;
 use agentkit_hooks_runner::shapes::encode_t3_inbox_target;
-use common::{expected_usage, temp_dir, IF_SCOPE_FILE_USAGE};
+use common::{expected_usage, make_stub, output_with_stdin, temp_dir, BIN, IF_SCOPE_FILE_USAGE};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-const BIN: &str = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
+use std::process::Command;
 
 fn run_bin(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
-    let mut child = Command::new(BIN)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn hooks runner");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin)
-        .expect("write stdin");
-    let out = child.wait_with_output().expect("wait hooks runner");
+    let out = output_with_stdin(Command::new(BIN).args(args), stdin);
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
-}
-
-fn make_stub(dir: &Path, name: &str, body: &str) -> (PathBuf, PathBuf) {
-    let bin = dir.join(name);
-    let log = dir.join(format!("{name}.log"));
-    let script = format!(
-        "#!/usr/bin/env python3\nimport json, sys\nstdin = sys.stdin.read()\nwith open({log:?}, 'a') as f:\n    f.write(json.dumps({{'argv': sys.argv[1:], 'stdin': stdin}}) + '\\n')\n{body}\n",
-        log = log.to_str().unwrap(),
-    );
-    fs::write(&bin, script).unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    (bin, log)
 }
 
 fn touch_scope_file(home: &Path, rel_dir: &str, scope_id: &str) -> PathBuf {
@@ -282,8 +254,8 @@ fn end_to_end_with_python_agentkit_restoration_and_exhaustion_fast_path() {
         "cwd": root.to_str().unwrap(),
     })
     .to_string();
-    let mut init_child = Command::new(&wrapper)
-        .args([
+    let init_out = output_with_stdin(
+        Command::new(&wrapper).args([
             "restoration",
             "--default",
             "interactive-cli=~/guide.md",
@@ -291,18 +263,9 @@ fn end_to_end_with_python_agentkit_restoration_and_exhaustion_fast_path() {
             "2",
             "--home",
             home.to_str().unwrap(),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    init_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(start_ev.as_bytes())
-        .unwrap();
-    let init_out = init_child.wait_with_output().unwrap();
+        ]),
+        start_ev.as_bytes(),
+    );
     assert!(init_out.status.success());
 
     let post_ev = json!({

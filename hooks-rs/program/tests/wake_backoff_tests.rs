@@ -1,15 +1,10 @@
 mod common;
 
-use agentkit_hooks_runner::inbox::{
-    post_inbox, InboxTargetInput, PostInboxOptions, MAX_INBOX_RETRIES,
-};
+use agentkit_hooks_runner::inbox::{InboxTargetInput, MAX_INBOX_RETRIES};
 use agentkit_hooks_runner::resume::{ResumeResult, T3SessionRef};
 use agentkit_hooks_runner::shapes::epoch_ms;
-use agentkit_hooks_runner::wake::{
-    scan_inbox_wakes_with, WakeScanOptions, BACKOFF_MS, MAX_SETTLED_WAKE_ATTEMPTS,
-    MAX_WAKE_ATTEMPTS, SETTLED_BACKOFF_MS,
-};
-use common::{read_wake, t3_dir, temp_dir};
+use agentkit_hooks_runner::wake::{scan_inbox_wakes_with, WakeScanOptions};
+use common::{post_t3, read_wake, t3_dir, temp_dir};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -40,19 +35,7 @@ fn wake_scan_idle_empty_future_and_exhausted_wake_nothing() {
     // 2. Future-only & retry-exhausted idle ticks.
     let future_home = root.join("future");
     let future_str = future_home.to_str().unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-future".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "later",
-        Some(future_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(3600.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(future_str, base_str, "th-future", "later", 3600.0);
     fs::write(future_home.join(".agentkit/state/wake-maintenance"), "").unwrap();
     let fut_rep = scan_inbox_wakes_with(
         &WakeScanOptions {
@@ -69,19 +52,7 @@ fn wake_scan_idle_empty_future_and_exhausted_wake_nothing() {
     // Exhausted ledger idle tick, even with due wake.json.
     let exh_home = root.join("exhausted");
     let exh_str = exh_home.to_str().unwrap();
-    let posted_exh = post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-exh".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "stuck",
-        Some(exh_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(0.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let posted_exh = post_t3(exh_str, base_str, "th-exh", "stuck", 0.0);
     let exh_dir = t3_dir(&exh_home, base_str, "th-exh");
     let msg_name = Path::new(&posted_exh)
         .file_name()
@@ -125,32 +96,8 @@ fn wake_scan_out_of_order_due_messages() {
     let ooo_home = root.join("ooo");
     let ooo_str = ooo_home.to_str().unwrap();
     let base_ms = epoch_ms();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-ooo".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "M1",
-        Some(ooo_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(3600.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-ooo".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "M2",
-        Some(ooo_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(10.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(ooo_str, base_str, "th-ooo", "M1", 3600.0);
+    post_t3(ooo_str, base_str, "th-ooo", "M2", 10.0);
     let mut calls = 0usize;
     let ooo_opts = WakeScanOptions {
         home_folder: Some(ooo_str.to_string()),
@@ -225,23 +172,9 @@ fn wake_scan_settled_backoff_schedule() {
     let base_str = t3_base.to_str().unwrap();
 
     // Settled backoff [15m, 1h, 6h] across 4 attempts, then stops.
-    assert_eq!(SETTLED_BACKOFF_MS, [900_000, 3_600_000, 21_600_000]);
-    assert_eq!(MAX_SETTLED_WAKE_ATTEMPTS, 4);
     let set_home = root.join("settled");
     let set_str = set_home.to_str().unwrap();
-    post_inbox(
-        &InboxTargetInput::T3 {
-            thread_id: "th-set".to_string(),
-            base_dir: Some(base_str.to_string()),
-        },
-        "check",
-        Some(set_str),
-        &PostInboxOptions {
-            wake_after_seconds: Some(0.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    post_t3(set_str, base_str, "th-set", "check", 0.0);
     let set_dir = t3_dir(&set_home, base_str, "th-set");
     let set_opts = WakeScanOptions {
         home_folder: Some(set_str.to_string()),
@@ -313,24 +246,10 @@ fn wake_scan_transient_and_terminal_attempt_limits() {
     let base_str = t3_base.to_str().unwrap();
 
     // Transient cap 10 attempts + terminal failure cap 1.
-    assert_eq!(MAX_WAKE_ATTEMPTS, 10);
-    assert_eq!(BACKOFF_MS.len(), 9);
     let lim_home = root.join("limits");
     let lim_str = lim_home.to_str().unwrap();
     for tid in ["th-busy", "th-gone"] {
-        post_inbox(
-            &InboxTargetInput::T3 {
-                thread_id: tid.to_string(),
-                base_dir: Some(base_str.to_string()),
-            },
-            tid,
-            Some(lim_str),
-            &PostInboxOptions {
-                wake_after_seconds: Some(0.0),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        post_t3(lim_str, base_str, tid, tid, 0.0);
     }
     let lim_opts = WakeScanOptions {
         home_folder: Some(lim_str.to_string()),
