@@ -106,6 +106,11 @@ def discord_system_prompt(socket_path: str | Path) -> str:
     return render("chat/prompts#discord", base=base)
 
 
+def discord_voice_system_prompt(socket_path: str | Path) -> str:
+    base = t3_system_prompt(socket_path, supports_reply=True, supports_files=True)
+    return render("chat/prompts#discord_voice", base=base)
+
+
 def zulip_system_prompt(socket_path: str | Path) -> str:
     cli = _t3_cli(socket_path)
     base = t3_system_prompt(

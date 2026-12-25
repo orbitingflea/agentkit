@@ -77,6 +77,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_app": 6,
     "_app_*": 6,
     "_discord_cli": 6,
+    "_discord_voice_cli": 6,
     "_web_cli": 6,
     "_zulip_cli": 6,
     "__init__": 6,
@@ -86,6 +87,7 @@ MODULE_LAYERS: dict[str, int] = {
 LAZY_ENTRYPOINT_IMPORTS: frozenset[tuple[str, str]] = frozenset(
     {
         ("discord", "_discord_cli"),
+        ("discord_voice", "_discord_voice_cli"),
         ("web", "_web_cli"),
         ("zulip", "_zulip_cli"),
     }

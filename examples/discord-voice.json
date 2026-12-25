@@ -1,0 +1,20 @@
+{
+  "data_dir": "/path/to/agentkit-chat-discord-voice/data",
+  "socket_path": "/path/to/agentkit-chat-discord-voice/t3bridge.sock",
+  "project": "discord-voice",
+  "guild_ids": [
+    123456789012345678
+  ],
+  "t3code": {
+    "base_url": "http://127.0.0.1:3773",
+    "project_id": "your-t3-project-id",
+    "provider": "codex",
+    "model": "your-audio-capable-model",
+    "runtime_mode": "approval-required",
+    "interaction_mode": "default",
+    "title_prefix": "discord-voice",
+    "tags": [
+      "discord-voice"
+    ]
+  }
+}
