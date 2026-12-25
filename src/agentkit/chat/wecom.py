@@ -258,8 +258,6 @@ class WeComAdapter:
             self._in_flight.pop(msgid, None)
             if stored:
                 self._seen[msgid] = True
-            else:
-                self._seen.pop(msgid, None)
 
     def _store(self, router: Router, chattype: str, chat_id: str, title: str) -> Store:
         project = self.chat_project(chattype, chat_id)
