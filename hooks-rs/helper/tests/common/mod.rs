@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn bin_path() -> &'static str {
@@ -49,6 +49,18 @@ pub fn run_hook(
     stdin_text: &str,
     extra_env: &[(&str, &str)],
 ) -> i32 {
+    run_hook_output(xdg_cfg, xdg_state, stdin_text, extra_env)
+        .status
+        .code()
+        .unwrap_or(-1)
+}
+
+pub fn run_hook_output(
+    xdg_cfg: &Path,
+    xdg_state: &Path,
+    stdin_text: &str,
+    extra_env: &[(&str, &str)],
+) -> Output {
     let mut cmd = Command::new(bin_path());
     if let Some(home) = xdg_cfg.parent() {
         cmd.env("HOME", home);
@@ -68,5 +80,5 @@ pub fn run_hook(
     let _ = child.stdin.take().unwrap().write_all(stdin_text.as_bytes());
     let out = child.wait_with_output().unwrap();
     assert!(out.stdout.is_empty(), "hook must print nothing");
-    out.status.code().unwrap_or(-1)
+    out
 }
