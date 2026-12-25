@@ -200,9 +200,7 @@ def test_merge_v3_snapshots_edit_vs_delete_preserves_live_card() -> None:
             "global", "Global", "always", "2026-12-15", []
         ).encode("utf-8"),
     }
-    res = merge_v3_snapshots(
-        base, ours, theirs, pool=Pool.SYNCED, mint_id=lambda _used: "s-00001a10002"
-    )
+    res = merge_v3_snapshots(base, ours, theirs, mint_id=lambda _used: "s-00001a10002")
     assert res.merged_files[f"v3/items/{cid}.md"] == edited_item
     assert res.forked_items == ()
 
@@ -266,7 +264,7 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
         ).encode("utf-8"),
     }
     res_opp = merge_v3_snapshots(
-        base, ours, theirs, pool=Pool.SYNCED, mint_id=lambda _used: "s-00001b20009"
+        base, ours, theirs, mint_id=lambda _used: "s-00001b20009"
     )
     assert res_opp.merged_files[f"v3/items/{id_a}.md"] == theirs_a_merged
     assert f"v3/items/{id_b}.md" not in res_opp.merged_files
@@ -324,7 +322,6 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
         base,
         ours_del_c_edit_a,
         theirs_conf,
-        pool=Pool.SYNCED,
         mint_id=lambda _used: "s-00001b20010",
     )
     assert res_conf.merged_files[f"v3/items/{id_c}.md"] == base_c
@@ -338,6 +335,7 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
     }
     assert conf_pairs[(id_a, id_c)] == (rev_a, rev_c)
     assert (id_a, id_b) not in conf_pairs
+    assert (id_b, "s-00001b20010") in conf_pairs
     assert (id_a, "s-00001b20010") in conf_pairs
 
 
