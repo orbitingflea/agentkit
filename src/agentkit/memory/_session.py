@@ -51,6 +51,10 @@ from agentkit.memory._store import (
 )
 
 
+class _ItemMissingError(ValidationError):
+    """Raised when an item file is missing or redirected."""
+
+
 @dataclass(frozen=True, slots=True)
 class ReadResult:
     """Detailed outcome of `read_item_detail()`, covering live items and redirects."""
@@ -120,7 +124,9 @@ def read_item_detail(
         _validate_session_id(session)
     root = layout.pool_root(pool)
     if root is None:
-        raise ValidationError(f"{pool.value} pool is not configured for item {item_id}")
+        raise _ItemMissingError(
+            f"{pool.value} pool is not configured for item {item_id}"
+        )
 
     effective_state = state_dir if state_dir is not None else default_state_dir()
     need_synced = layout.synced is not None
@@ -133,7 +139,10 @@ def read_item_detail(
         items_dir = pool_items_dir(root, pool)
         path = items_dir / f"{item_id}.md"
         if not (path.exists() or path.is_symlink()):
-            targets, live_targets = resolve_pool_redirect(root, pool, item_id)
+            try:
+                targets, live_targets = resolve_pool_redirect(root, pool, item_id)
+            except ValidationError as exc:
+                raise _ItemMissingError(str(exc)) from exc
             if live_targets:
                 return ReadResult(
                     id=item_id,
@@ -142,11 +151,11 @@ def read_item_detail(
                     redirected_to=live_targets,
                 )
             if targets:
-                raise ValidationError(
+                raise _ItemMissingError(
                     f"item {item_id} redirected to deleted target(s): "
                     f"{', '.join(targets)}"
                 )
-            raise ValidationError(f"item not found: {item_id}")
+            raise _ItemMissingError(f"item not found: {item_id}")
         item = load_item(path, pool=pool)
 
         matched_conflicts: list[ConflictRecord] = []
@@ -222,7 +231,7 @@ def read_item(
         log_telemetry=log_telemetry,
     )
     if detail.item is None:
-        raise ValidationError(
+        raise _ItemMissingError(
             f"item {item_id} redirected to {', '.join(detail.redirected_to)}"
         )
     return detail.item
@@ -279,7 +288,7 @@ def show_source(
             synced, local, item_id, state_dir=state_dir, log_telemetry=False
         )
         cards = [(item.id, item.revision.sha256, item.sources)]
-    except ValidationError:
+    except _ItemMissingError:
         cards = _find_partner_cards(
             local, item_id, state_dir=state_dir or default_state_dir()
         )

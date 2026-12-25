@@ -137,6 +137,14 @@ def _dispatch(
                 state_dir=host_paths.state_dir,
                 target=session_target,
             )
+            for warning in freshness.warnings:
+                _log_event_safe(
+                    host_paths.state_dir,
+                    event="hook_error",
+                    status="error",
+                    session=session,
+                    detail=warning,
+                )
             rendered = format_read_freshness(freshness, host_config=host_config)
 
         if isinstance(event, str) and _stop_eligible(payload, host_paths):
