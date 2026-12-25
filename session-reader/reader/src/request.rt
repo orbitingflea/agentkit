@@ -8,6 +8,11 @@ pub struct Request {
     value: Value,
 }
 
+fn texts(list: &Value) -> Option<Vec<String>> {
+    let items = list.as_list()?.iter();
+    Some(items.filter_map(Value::as_text).map(|text| text.to_string()).collect())
+}
+
 impl Request {
     pub fn new(value: Value) -> Request {
         Request { value }
@@ -23,6 +28,10 @@ impl Request {
 
     pub fn size(&self, name: &str) -> Option<usize> {
         self.number(name).map(|value| value.max(0) as usize)
+    }
+
+    pub fn texts(&self, name: &str) -> Option<Vec<String>> {
+        self.value.get(name).and_then(texts)
     }
 
     /// Keeps the last events, as many as the caller wants.
@@ -51,12 +60,8 @@ impl Request {
     /// Returns the texts that the caller puts around messages, which the messages view removes.
     pub fn templates(&self) -> Templates {
         let texts = |name: &str| {
-            let list = self.value.get("templates").and_then(|value| value.get(name)?.as_list());
-            let mut out = Vec::new();
-            for item in list.unwrap_or(&Vec::new()) {
-                out.extend(item.as_text().map(|text| text.to_string()));
-            }
-            out
+            let list = self.value.get("templates").and_then(|value| texts(value.get(name)?));
+            list.unwrap_or_default()
         };
         Templates { thread_lists: texts("thread_lists"), preambles: texts("preambles") }
     }

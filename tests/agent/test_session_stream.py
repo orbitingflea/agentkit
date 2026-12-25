@@ -74,12 +74,10 @@ def test_file_session_stream_incremental_reanchor_pending_and_snapshot_excerpt(
     assert not b2.has_unread
     assert b2.through_seq == 1
     assert b2.end_cursor == b1.end_cursor
-    assert tgt.unread_work(b1.end_cursor) == 0
 
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(' finished"}\n')
-    unread = tgt.unread_work(b1.end_cursor)
-    assert unread is not None and unread > 0
+    assert tgt.read(cursor=b1.end_cursor, min_work=1000) is None
     b3 = tgt.read(cursor=b1.end_cursor)
     assert b3 is not None
     assert b3.has_pending is False
@@ -207,8 +205,7 @@ def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
         "status": "completed",
         "finalized": True,
     }
-    unread_t3 = tgt.unread_work(b1.end_cursor)
-    assert unread_t3 is not None and unread_t3 > 0
+    assert tgt.read(cursor=b1.end_cursor, min_work=1000) is None
     b2 = tgt.read(cursor=b1.end_cursor)
     assert b2.has_pending is False
     assert b2.through_seq == 1

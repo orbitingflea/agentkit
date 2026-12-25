@@ -6,7 +6,7 @@ import os
 import stat
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar, Literal
 
@@ -125,21 +125,20 @@ class FileSessionTarget:
                 "byte_offset": place.byte_offset,
                 "prefix_sha256": place.prefix_sha256,
                 "inode": place.inode,
+                "open_calls": place.open_calls,
                 **options,
             }
         )
-
-    def unread_work(
-        self,
-        cursor: SessionCursor,
-    ) -> int | None:
-        return self._ask("unread_work", cursor)
 
     def read(
         self,
         *,
         cursor: SessionCursor | None = None,
+        min_work: int = 0,
     ) -> SessionStreamBatch | None:
+        """Return None when the file has changed, or has some new work below `min_work`."""
+        if min_work > 1 and 0 < (self._ask("unread_work", cursor) or 0) < min_work:
+            return None
         answer = self._ask("read", cursor)
         if answer is None:
             return None
@@ -193,12 +192,15 @@ class FileSessionTarget:
             max_items=max_items,
         )
         _, inode, size, modified_ns, _ = answer["stamp"]
-        end_cursor = _make_cursor(answer["end"], inode)
+        end_cursor = replace(
+            _make_cursor(answer["end"], inode), open_calls=tuple(answer["open_calls"])
+        )
         return SessionStreamTail(
             target=self,
             events=decode_events(answer),
             end_cursor=end_cursor,
             continued=answer["continued"],
+            start_seq=answer["start"],
             end_seq=answer["lines"],
             file_size=size if work_limit is None else end_cursor.byte_offset,
             modified_at=modified_ns / 1e9,

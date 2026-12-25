@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 
 /// Decodes the records of one session in order.
 pub struct Decoder {
-    open_calls: VecDeque<String>,
+    /// The calls that wait for a result. It is all that a decoder keeps of the records before.
+    pub open_calls: VecDeque<String>,
     is_compact: bool,
 }
 

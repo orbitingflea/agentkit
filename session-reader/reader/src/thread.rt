@@ -153,6 +153,7 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
         ("work", number(reading.work as i64)),
         ("omitted", number(reading.omitted.len() as i64)),
         ("has_pending", Value::Bool(reading.has_pending)),
-        ("has_more", Value::Bool(reading.has_more)),
+        // What comes after an unfinished item cannot be read before that item is finished.
+        ("has_more", Value::Bool(reading.has_more && !reading.has_pending)),
     ]))
 }

@@ -1,7 +1,7 @@
-from Prim.Native.Nat use suc
+from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, Some, [], false, inl, inr, length, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from Rattle.bookmark.specs use Accounted, Blocked, In, Received, Session
+    Bool, List, None, Some, [], false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.bookmark.specs use Accounted, Blocked, In, Later, Received, Session, Waiting
 from Rattle.bookmark.types use Entry
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
 from native.Decide use dec_lt
@@ -13,6 +13,12 @@ in-front p front back (i, at) = (i, at_front front back i (at_bound front i at) 
 
 pub in-end : (p : ℕ) (front : List ℕ) → In p (front ++ [ p ])
 in-end p front = (length front, at_end front p)
+
+in-back : (p : ℕ) (front back : List ℕ) → In p back → In p (front ++ back)
+in-back p [] back found = found
+in-back p (x ∷ front) back found =
+  let (i, at) = in-back p front back found in
+  (suc i, at)
 
 -- How the entry is told to the caller.
 abbrev pub Told : Entry → List ℕ → List ℕ → List ℕ → Type 0
@@ -172,3 +178,105 @@ rows-step start seen next now row after-row entry delivered omitted after is_ful
       ]
     go (inr (inr (inr (_, _, _, same, new, _, inr (rows, _))))) =
       old (omega only (below, rows)) (omega only (same, near, order, new))
+
+-- While the reading has not moved, it is full, it is blocked, or an entry after the bookmark is still to come.
+abbrev pub Ahead : ℕ → ℕ → Bool → Bool → List Entry → Type 0
+Ahead start next is_full has_pending rest =
+  (start < next) ⊎ ((is_full ≡ true) ⊎ ((has_pending ≡ true) ⊎ Later start rest))
+
+pub ahead-step
+  : (start next now row after-row : ℕ) (entry : Entry) (rest : List Entry) (delivered omitted after : List ℕ)
+    (is_full was_full has_pending was_pending : Bool)
+    → Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending
+    → Ahead start next was_full was_pending (entry ∷ rest)
+    → Ahead start now is_full has_pending rest
+ahead-step start next now row after-row entry rest delivered omitted after is_full was_full has_pending was_pending step before =
+  go step
+  where
+    skip : now ≡ next → was_full ≡ false → was_pending ≡ false → entry.position < start
+      → Ahead start next was_full was_pending (entry ∷ rest) → Ahead start now is_full has_pending rest
+    skip same free clear old (inl moved) = inl (omega only (moved, same))
+    skip same free clear old (inr (inl full)) = absurd (grind only (free, full))
+    skip same free clear old (inr (inr (inl pending))) = absurd (grind only (clear, pending))
+    skip same free clear old (inr (inr (inr (zero, found, at, new)))) = absurd (grind only (old, at, new))
+    skip same free clear old (inr (inr (inr (suc i, found, at, new)))) = inr (inr (inr (i, found, at, new)))
+    go
+      : Step start next now row after-row entry delivered omitted after is_full was_full has_pending was_pending
+        → Ahead start now is_full has_pending rest
+    go (inl (_, _, _, _, inl full)) = inr (inl full)
+    go (inl (_, _, _, _, inr pending)) = inr (inr (inl pending))
+    go (inr (inl (_, _, _, _, _, pending, _, _))) = inr (inr (inl pending))
+    go (inr (inr (inl (free, clear, _, same, _, old, _)))) = skip same free clear old before
+    go (inr (inr (inr (_, _, _, same, new, _, _)))) = inl (omega only (same, new))
+
+pub not-both : (session : Session) (at : ℕ) {A : Type 0} → Waiting session at → Blocked session at → A
+not-both session at (p, s, near, here, gap) (q, t, close, there, before) =
+  elim (dec_lt p q) [
+    | yes early ↦ absurd (grind only (before p near early, here))
+    | no late ↦
+      elim (dec_lt q p) [
+        | yes below ↦ absurd (grind only (gap q close below, there))
+        | no above ↦ let same : p ≡ q = omega only (late, above) in absurd (grind only (same, here, there))
+      ]
+  ]
+
+-- Two readings, the second from the bookmark of the first, tell about each entry as one reading does.
+pub read-in-parts
+  : (session : Session) (start middle next : ℕ) (delivered delivered-then omitted omitted-then : List ℕ)
+    → Accounted session start middle delivered omitted
+    → Accounted session middle next delivered-then omitted-then
+    → Accounted session start next (delivered ++ delivered-then) (omitted ++ omitted-then)
+read-in-parts session start middle next delivered delivered-then omitted omitted-then first then p finalized is_silent from-start below at =
+  elim (dec_lt p middle) [
+    | yes early ↦ left (first p finalized is_silent from-start early at)
+    | no late ↦ right (then p finalized is_silent (omega only late) below at)
+  ]
+  where
+    left
+      : (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered ⊎ In p omitted))
+        → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p (delivered ++ delivered-then) ⊎ In p (omitted ++ omitted-then)))
+    left (f, inl s) = (f, inl s)
+    left (f, inr (inl d)) = (f, inr (inl (in-front p delivered delivered-then d)))
+    left (f, inr (inr o)) = (f, inr (inr (in-front p omitted omitted-then o)))
+    right
+      : (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p delivered-then ⊎ In p omitted-then))
+        → (finalized ≡ true) × ((is_silent ≡ true) ⊎ (In p (delivered ++ delivered-then) ⊎ In p (omitted ++ omitted-then)))
+    right (f, inl s) = (f, inl s)
+    right (f, inr (inl d)) = (f, inr (inl (in-back p delivered delivered-then d)))
+    right (f, inr (inr o)) = (f, inr (inr (in-back p omitted omitted-then o)))
+
+pub moves
+  : (session : Session) (start seen next : ℕ) (entries : List Entry) (is_end is_full has_pending : Bool)
+    → start ≤ next
+    → (is_full ≡ false → has_pending ≡ false → seen ≤ next)
+    → (is_full ≡ true → start < next)
+    → (Later start entries → Ahead start next is_full has_pending [])
+    → (is_end ≡ true → (p : ℕ) → seen ≤ p → session p ≡ None)
+    → (has_pending ≡ true → Blocked session next)
+    → (is_end ≡ true) ⊎ Later start entries
+    → Waiting session start
+    → start < next
+moves session start seen next entries is_end is_full has_pending low reached full later rest stuck given waits =
+  elim (dec_lt start next) [
+    | yes up ↦ up
+    | no still ↦ go (omega only (still, low)) is_full has_pending refl refl
+  ]
+  where
+    ends : next ≡ start → is_full ≡ false → has_pending ≡ false → is_end ≡ true → start < next
+    ends same free clear end =
+      let (p, _, near, here, _) = waits in
+      absurd (grind only (rest end p (omega only (reached free clear, same, near)), here))
+    none : is_full ≡ false → has_pending ≡ false → Ahead start next is_full has_pending [] → start < next
+    none free clear (inl moved) = moved
+    none free clear (inr (inl filled)) = full filled
+    none free clear (inr (inr (inl pending))) = absurd (grind only (clear, pending))
+    none free clear (inr (inr (inr (_, _, at, _)))) = absurd (grind only at)
+    go : next ≡ start → (f p : Bool) → is_full ≡ f → has_pending ≡ p → start < next
+    go same true _ filled _ = full filled
+    go same false true _ pending =
+      not-both session start waits (subst (Blocked session) same (stuck pending))
+    go same false false free clear = pick given
+      where
+        pick : (is_end ≡ true) ⊎ Later start entries → start < next
+        pick (inl end) = ends same free clear end
+        pick (inr found) = none free clear (later found)

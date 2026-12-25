@@ -26,6 +26,7 @@ struct Scan {
     decoder: Decoder,
     digest: Sha256,
     offset: u64,
+    seen: u64,
     lines: i64,
     window: Window,
 }
@@ -37,6 +38,7 @@ impl Scan {
             decoder: decoder(path),
             digest: Sha256::new(),
             offset: 0,
+            seen: 0,
             lines: 0,
             window,
         }
@@ -85,12 +87,32 @@ impl Scan {
         }
     }
 
+    fn pass(&mut self, line: Line) {
+        self.offset += line.size;
+        self.seen = self.offset;
+        self.digest = line.digest;
+        self.lines += 1;
+    }
+
+    /// Passes the lines before this one without decoding them.
+    fn skip(&mut self, path: &str, end: u64, lines: i64) -> Result<(), Fault> {
+        while self.offset < end && self.lines < lines {
+            let line = self.next_line(end).map_err(|error| unread(path, error))?;
+            if line.size == 0 {
+                break;
+            }
+            self.pass(line);
+        }
+        Ok(())
+    }
+
     fn run(&mut self, path: &str, end: u64, context: i64) -> Result<(), Fault> {
         while self.offset < end && !self.window.is_full() {
             let line = self.next_line(end).map_err(|error| unread(path, error))?;
             if line.size == 0 {
                 break;
             }
+            self.seen = self.offset + line.size;
             let events = if line.is_complete {
                 self.read(&line).map_err(Fault::View)?
             } else {
@@ -109,15 +131,13 @@ impl Scan {
             if !self.window.push(position, line.is_complete, work, is_silent, shown, line.size) {
                 break;
             }
-            self.offset += line.size;
-            self.digest = line.digest;
-            self.lines += 1;
+            self.pass(line);
         }
         Ok(())
     }
 }
 
-/// Reads the lines after a bookmark, and moves the bookmark behind them.
+/// Reads the lines after a bookmark, and moves the bookmark behind them. If the bookmark has the calls that were open there, only the lines that the caller asks for are decoded, and the bytes before them are only compared by their digest.
 pub fn read(request: &Request) -> Result<Value, Fault> {
     let path = request.text("path").unwrap_or_default();
     let failed = |error| unread(&path, error);
@@ -126,24 +146,31 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     let bookmark = request.size("byte_offset").unwrap_or(0) as u64;
     let known = request.text("prefix_sha256").unwrap_or_default();
     let inode = request.number("inode").unwrap_or(0);
-    let window = |bookmark| Window::new(0, bookmark, limit, max_items);
-    let mut scan = Scan::new(open(&path, false)?, &path, window(Some(bookmark)));
+    let calls = request.texts("open_calls");
+    let window = |first, bookmark| Window::new(first, bookmark, limit, max_items);
+    let mut scan = Scan::new(open(&path, false)?, &path, window(0, None));
     let before = stamp(scan.input.get_mut()).map_err(failed)?;
     let size = before[2] as u64;
     let is_same_file = inode == 0 || inode == before[1];
     let mut continued = false;
     if bookmark > 0 && is_same_file && !known.is_empty() && size >= bookmark {
-        scan.run(&path, bookmark, request.number("context_after").unwrap_or(i64::MAX))?;
+        let context = request.number("context_after").unwrap_or(i64::MAX);
+        scan.skip(&path, bookmark, if calls.is_some() { context } else { 0 })?;
+        scan.window = window(scan.offset, Some(bookmark));
+        scan.run(&path, bookmark, context)?;
         continued = scan.offset == bookmark && hex(&scan.digest) == known;
     }
     if !continued {
         let mut file = scan.input.into_inner();
         file.seek(SeekFrom::Start(0)).map_err(failed)?;
-        scan = Scan::new(file, &path, window(None));
+        scan = Scan::new(file, &path, window(0, None));
+    } else if let Some(calls) = calls {
+        scan.decoder.open_calls = calls.into();
     }
+    let start = scan.lines;
     scan.run(&path, size, 0)?;
     let is_unchanged = stamp(scan.input.get_mut()).map_err(failed)? == before;
-    let (reading, events) = scan.window.close(is_unchanged && scan.offset == size)?;
+    let (reading, events) = scan.window.close(is_unchanged && scan.seen == size)?;
     if reading.next != scan.offset {
         return Err(Fault::View(format!("cannot follow transcript {path}")));
     }
@@ -151,7 +178,9 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     Ok(object(vec![
         ("events", list(&events)),
         ("end", Value::List(vec![number(scan.offset as i64), text(&digest)])),
+        ("open_calls", Value::List(scan.decoder.open_calls.iter().map(|call| text(call)).collect())),
         ("continued", Value::Bool(continued)),
+        ("start", number(start)),
         ("lines", number(scan.lines)),
         ("stamp", numbers(&before)),
         ("is_quiet", Value::Bool(!reading.has_pending && !reading.has_more)),

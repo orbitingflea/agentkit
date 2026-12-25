@@ -6,7 +6,7 @@ import datetime
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeAlias
 
 from agentkit._source_hash import (
@@ -90,15 +90,20 @@ class FileSessionCursor:
     byte_offset: int = 0
     prefix_sha256: str = ""
     inode: int = 0
+    open_calls: tuple[str, ...] | None = field(default=None, compare=False)
+    """The calls that wait for a result here, or None if they are not known."""
     kind: ClassVar[Literal["file"]] = "file"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "kind": "file",
             "byte_offset": self.byte_offset,
             "prefix_sha256": self.prefix_sha256,
             "inode": self.inode,
         }
+        if self.open_calls is not None:
+            out["open_calls"] = list(self.open_calls)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +125,13 @@ def parse_session_cursor(raw: Mapping[str, Any]) -> SessionCursor | None:
     kind = raw.get("kind")
     if kind == "file":
         sha = raw.get("prefix_sha256")
+        calls = raw.get("open_calls")
+        is_known = isinstance(calls, list) and all(isinstance(c, str) for c in calls)
         return FileSessionCursor(
             byte_offset=_nonneg_int(raw.get("byte_offset"), 0),
             prefix_sha256=sha if isinstance(sha, str) else "",
             inode=_nonneg_int(raw.get("inode")),
+            open_calls=tuple(calls) if is_known else None,
         )
     if kind == "t3":
         pos_raw = raw.get("position")
@@ -243,6 +251,7 @@ class SessionStreamTail:
     omitted: int
     work_tokens: int
     quiet_stamp: tuple[int, ...]
+    start_seq: int = 0
     end_seq: int = 0
     file_size: int = 0
     modified_at: float = 0.0

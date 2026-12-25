@@ -343,7 +343,8 @@ def test_t3_command_batch_stops_at_earliest_pending_position(
     assert batch.has_pending
     assert batch.end_cursor == T3SessionCursor(position=0)
     assert [event.seq for event in batch.events] == [1]
-    assert target.unread_work(batch.end_cursor) == 0
+    same = target.read(cursor=batch.end_cursor, min_work=1000)
+    assert same.unread_work_tokens == 0 and same.has_pending
 
     items[1] = _t3_item(2, "user", "transcribed")
     resumed = target.read(cursor=batch.end_cursor)
