@@ -465,3 +465,11 @@ def watching(
         ) as watcher:
             fake.wait_for(lambda: len(fake.shell_payloads) == 1)
             yield core, active, watcher
+
+
+def notices_of(adapter: RecordingAdapter, count: int) -> list[tuple[str, str]]:
+    return [(key, text) for _, key, text in adapter.wait_notices(count)]
+
+
+def busy_of(adapter: RecordingAdapter, count: int) -> list[tuple[str, bool]]:
+    return [(key, state) for _, key, state in adapter.wait_busy(count)]

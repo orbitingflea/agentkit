@@ -18,6 +18,7 @@ from support.discord_harness import (
     FakeUser,
     Harness,
     ParentChannel,
+    gate_active,
     running,
     sf,
     tagged,
@@ -287,14 +288,7 @@ def test_reconcile_inactive_uses_enqueue_time_and_epoch(tmp_path: Path) -> None:
         h.deliver(h.message("queued before snap", mention=True))
         t_after, t_before = h.client.created
 
-        entered, gate = threading.Event(), asyncio.Event()
-
-        async def slow_active() -> list[FakeChannel]:
-            entered.set()
-            await gate.wait()
-            return []
-
-        h.guild.active_threads = slow_active
+        entered, gate = gate_active(h)
         ready_fut = h.fire("ready")
         assert entered.wait(timeout=5)
         h.deliver(h.message("still active", channel=t_after))
@@ -373,15 +367,7 @@ def test_stale_ready_snapshot_does_not_reopen_or_unpark_recent_archive(
         h.core.on_close(h.project(), str(thread.id))
         thread.messages = [h.message("before archive", channel=thread)]
         h.guild.active = [thread]
-        entered, gate = threading.Event(), asyncio.Event()
-
-        async def slow_active() -> list[FakeChannel]:
-            snap = list(h.guild.active)
-            entered.set()
-            await gate.wait()
-            return snap
-
-        h.guild.active_threads = slow_active
+        entered, gate = gate_active(h, snapshot=True)
         h.fire("connect").result(timeout=5)
         ready = h.fire("ready")
         assert entered.wait(timeout=5)

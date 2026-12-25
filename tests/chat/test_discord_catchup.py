@@ -202,6 +202,7 @@ def test_archive_sync_reconcile_and_abandon_decisions() -> None:
         is True
     )
     assert should_apply_archive(_update(archived=False, epoch=2), 2) is False
+    assert should_apply_archive(_update(archived=True, epoch=1), 2) is False
 
     # Backoff abandonment matrix.
     arch_ok = _update(archived=True, epoch=2)

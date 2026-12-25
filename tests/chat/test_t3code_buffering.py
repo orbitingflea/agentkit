@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import logging
-import shutil
-import tempfile
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -18,6 +16,7 @@ from support.cli import run_t3_cli
 from support.t3_server import (
     SYNCED,
     FakeT3,
+    busy_of,
     make_t3_runtime,
     shell_snapshot,
     shell_thread,
@@ -27,26 +26,6 @@ from support.t3_server import (
 from agentkit.chat import Adapter, Core, MockAdapter, Router
 from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    try:
-        yield server
-    finally:
-        server.close()
-
-
-@pytest.fixture
-def sock() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="act3b-"))
-    yield path / "bridge.sock"
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _busy(adapter: RecordingAdapter, count: int) -> list[tuple[str, bool]]:
-    return [(key, state) for _, key, state in adapter.wait_busy(count)]
 
 
 def _seed(fake: FakeT3, thread_id: str) -> None:
@@ -97,7 +76,7 @@ def test_active_turn_shows_typing_and_steers_immediately(
     with _wired(fake, tmp_path, adapter=adapter) as (core, router, _):
         router.bind_thread("p1", "k1", "t3-act")
         fake.shell_send(shell_updated(shell_thread("t3-act", status=status), 2))
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
 
         started = time.monotonic()
         router.on_message("p1", "k1", "steer now")
@@ -116,7 +95,7 @@ def test_active_turn_shows_typing_and_steers_immediately(
                 3,
             )
         )
-        assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+        assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
 
 
 @pytest.mark.parametrize(
@@ -148,7 +127,7 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
     with _wired(fake, tmp_path, adapter=adapter) as (core, router, _):
         router.bind_thread("p1", "k1", "t3-bg")
         fake.shell_send(shell_updated(shell_thread("t3-bg", **state), 2))
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
 
         started = time.monotonic()
         router.on_message("p1", "k1", "human message")
@@ -159,7 +138,7 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
         ]
 
         fake.shell_send(shell_updated(shell_thread("t3-bg", status="completed"), 3))
-        assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+        assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
 
         fake.shell_send(
             shell_updated(
@@ -170,7 +149,7 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
             )
         )
         fake.shell_send(shell_updated(shell_thread("t3-bg", **state), 5))
-        assert _busy(adapter, 3) == [("k1", True), ("k1", False), ("k1", True)]
+        assert busy_of(adapter, 3) == [("k1", True), ("k1", False), ("k1", True)]
         fake.shell_send(
             shell_updated(
                 shell_thread(
@@ -179,56 +158,18 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
                 6,
             )
         )
-        assert _busy(adapter, 4) == [
+        assert busy_of(adapter, 4) == [
             ("k1", True),
             ("k1", False),
             ("k1", True),
             ("k1", False),
         ]
-
-
-def test_burst_dispatches_immediately_even_with_live_watcher(
-    fake: FakeT3, tmp_path: Path
-) -> None:
-    with _wired(fake, tmp_path) as (core, router, _):
-        started = time.monotonic()
-        router.on_message("p1", "k1", "first")
-        router.on_message("p1", "k1", "second")
-        router.on_message("p1", "k1", "third")
-        assert time.monotonic() - started < 2.0
-        msgs = core.list_messages("p1", "k1")
-        dispatches = fake.commands("message.dispatch")
-        assert len(dispatches) == 3
-        assert dispatches[0]["text"].endswith(f"\n\n[{msgs[0].id}] first")
-        assert [item["text"] for item in dispatches[1:]] == [
-            f"[{msgs[1].id}] second",
-            f"[{msgs[2].id}] third",
-        ]
-
-
-def test_unwatched_t3_runtime_dispatches_immediately(
-    fake: FakeT3, tmp_path: Path
-) -> None:
-    rt = make_t3_runtime(fake)
-    with chat(tmp_path, MockAdapter(), rt) as (
-        core,
-        router,
-    ):
-        started = time.monotonic()
-        router.on_message("p1", "k1", "one")
-        router.on_message("p1", "k1", "two")
-        assert time.monotonic() - started < 2.0
-        msgs = core.list_messages("p1", "k1")
-        dispatches = fake.commands("message.dispatch")
-        assert len(dispatches) == 2
-        assert dispatches[0]["text"].endswith(f"\n\n[{msgs[0].id}] one")
-        assert dispatches[1]["text"] == f"[{msgs[1].id}] two"
 
 
 def test_typing_failure_does_not_block_immediate_dispatch(
     fake: FakeT3, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail_busy(_project: str, _key: str, _busy: bool) -> None:
+    def fail_busy(_project: str, _key: str, busy_of: bool) -> None:
         raise RuntimeError("typing failed")
 
     adapter = RecordingAdapter(on_set_busy=fail_busy)
@@ -239,7 +180,7 @@ def test_typing_failure_does_not_block_immediate_dispatch(
         router.on_message("p1", "k1", "first")
         sid = fake.commands("thread.create")[0]["threadId"]
         fake.shell_send(shell_updated(shell_thread(sid, status="running"), 2))
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
         assert f"T3 busy update for thread {sid} failed" in caplog.text
 
         router.on_message("p1", "k1", "while-running")
@@ -250,7 +191,7 @@ def test_typing_failure_does_not_block_immediate_dispatch(
         )
 
         fake.shell_send(shell_updated(shell_thread(sid, status="completed"), 3))
-        assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+        assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
 
 
 def test_watcher_crash_in_run_finally_clears_typing(
@@ -270,7 +211,7 @@ def test_watcher_crash_in_run_finally_clears_typing(
         router.on_message("p1", "k1", "first")
         sid = fake.commands("thread.create")[0]["threadId"]
         fake.shell_send(shell_updated(shell_thread(sid, status="running"), 2))
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
 
         crashed: list[BaseException | None] = []
         monkeypatch.setattr(
@@ -285,7 +226,7 @@ def test_watcher_crash_in_run_finally_clears_typing(
         watcher_thread.join(5)
         assert not watcher_thread.is_alive()
         assert len(crashed) == 1 and isinstance(crashed[0], KeyError)
-        assert _busy(adapter, 2) == [("k1", True), ("k1", False)]
+        assert busy_of(adapter, 2) == [("k1", True), ("k1", False)]
 
 
 @pytest.mark.parametrize(
@@ -317,10 +258,10 @@ def test_partial_typing_failure_clears_healthy_sibling_threads_on_idle(
         core.ensure_thread("p1", "k2")
         router.subscribe("t3-part", "k2")
         fake.shell_send(shell_updated(shell_thread("t3-part", **busy_state), 2))
-        assert set(_busy(adapter, 2)) == {("k1", True), ("k2", True)}
+        assert set(busy_of(adapter, 2)) == {("k1", True), ("k2", True)}
 
         fake.shell_send(shell_updated(shell_thread("t3-part", status="completed"), 3))
-        events = _busy(adapter, 4)
+        events = busy_of(adapter, 4)
         assert ("k1", False) in events
         assert ("k2", False) in events
         snap = router.snapshot()
@@ -342,10 +283,10 @@ def test_partial_typing_idle_failure_still_clears_remaining_threads(
         core.ensure_thread("p1", "k2")
         router.subscribe("t3-idle", "k2")
         fake.shell_send(shell_updated(shell_thread("t3-idle", status="running"), 2))
-        assert set(_busy(adapter, 2)) == {("k1", True), ("k2", True)}
+        assert set(busy_of(adapter, 2)) == {("k1", True), ("k2", True)}
 
         fake.shell_send(shell_updated(shell_thread("t3-idle", status="completed"), 3))
-        events = _busy(adapter, 4)
+        events = busy_of(adapter, 4)
         assert ("k1", False) in events
         assert ("k2", False) in events
         snap = router.snapshot()
@@ -372,7 +313,7 @@ def test_immediate_steer_and_t3_bridge_post_conflict_end_to_end(
     ):
         router.bind_thread("p1", "k1", "t3-ui")
         fake.shell_send(shell_updated(shell_thread("t3-ui", status="running"), 2))
-        assert _busy(adapter, 1) == [("k1", True)]
+        assert busy_of(adapter, 1) == [("k1", True)]
 
         # Human message steers immediately while active turn is running.
         router.on_message("p1", "k1", "stop and change plan")

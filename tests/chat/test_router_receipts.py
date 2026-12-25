@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any, Self
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import (
+    chat,
+    join_thread,
+    start_thread,
+    subscription_of,
+    thread_id_for,
+    wait_until,
+)
 from support.t3_server import FakeT3, make_t3_runtime
 
 from agentkit.chat import (
@@ -19,7 +26,6 @@ from agentkit.chat import (
     MockRuntime,
     PostConflict,
     Router,
-    Subscription,
     _web_cli,
 )
 from agentkit.chat._listing import format_messages
@@ -27,35 +33,9 @@ from agentkit.chat.t3code import T3Runtime, t3_reply_hint
 from agentkit.chat.testing import RecordingAdapter
 
 
-def _tid(core: Core, key: str, project: str = "p1") -> str:
-    thread = core.find_thread_by_key(project, key)
-    assert thread is not None
-    return thread.id
-
-
-def _sub(router: Router, core: Core, key: str, sid: str) -> Subscription:
-    matches = [
-        sub for sub in router.subscribers_of(_tid(core, key)) if sub.session_id == sid
-    ]
-    assert len(matches) == 1
-    return matches[0]
-
-
-def _start(fn: Callable[..., object], *args: object, **kw: object) -> threading.Thread:
-    worker = threading.Thread(target=fn, args=args, kwargs=kw)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread, *, timeout: float = 30.0) -> None:
-    worker.join(timeout)
-    assert not worker.is_alive()
-
-
 def test_web_cli_passes_reply_hint_to_t3_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Issue #192: agentkit chat web configures T3Runtime with reply_hint=t3_reply_hint(...).
     fake = FakeT3(token="")
     try:
         sock = tmp_path / "bridge.sock"
@@ -206,13 +186,12 @@ def test_core_check_unread_is_cli_agnostic_while_router_names_after(
 def test_multi_subscription_missing_after_and_post_conflict_include_thread_flag(
     tmp_path: Path,
 ) -> None:
-    # Issue #196: multi-subscription hints include --thread <thread_id>; single does not.
     with chat(tmp_path, MockAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "k1", "a")
         router.on_message("p1", "k2", "b")
         router.unsubscribe("sess-2", "k2")
         router.subscribe("sess-1", "k2")
-        k1_id = _tid(core, "k1")
+        k1_id = thread_id_for(core, "k1")
         session = router.session("sess-1")
         assert session is not None
 
@@ -264,22 +243,22 @@ def test_cursorless_subscribed_thread_delivers_all_more_than_50_buffered_message
         router.bind_thread("p1", "k-hold", "ext")
         core.ensure_thread("p1", "k-many")
         router.subscribe("ext", "k-many")
-        k_many_id = _tid(core, "k-many")
-        sub0 = _sub(router, core, "k-many", "ext")
+        k_many_id = thread_id_for(core, "k-many")
+        sub0 = subscription_of(router, core, "k-many", "ext")
         assert (sub0.thread_id, sub0.session_id, sub0.cursor_msg_id) == (
             k_many_id,
             "ext",
             None,
         )
         assert sub0.sub_gen >= 1
-        worker = _start(router.on_message, "p1", "k-hold", "hold")
+        worker = start_thread(router.on_message, "p1", "k-hold", "hold")
         try:
             assert entered.wait(30)
             for idx in range(55):
                 router.on_message("p1", "k-many", f"msg-{idx}")
         finally:
             release.set()
-            _join(worker)
+            join_thread(worker)
         assert turn_errors == []
         k_many_turns = [
             p for sid, p, _ in runtime.calls if sid == "ext" and k_many_id in p
@@ -288,7 +267,7 @@ def test_cursorless_subscribed_thread_delivers_all_more_than_50_buffered_message
         assert "msg-0" in k_many_turns[0]
         assert "msg-54" in k_many_turns[0]
         msgs = core.list_messages("p1", "k-many")
-        sub1 = _sub(router, core, "k-many", "ext")
+        sub1 = subscription_of(router, core, "k-many", "ext")
         assert (sub1.thread_id, sub1.session_id, sub1.cursor_msg_id) == (
             k_many_id,
             "ext",
@@ -313,7 +292,7 @@ def test_v2_integer_cursor_advances_monotonically_without_corrupt_id_repair(
         m1_id = session.post("own post", after="none")
         router.wake(thread.id, sync=True)
         assert runtime.calls == []
-        sub = _sub(router, core, "k1", "s1")
+        sub = subscription_of(router, core, "k1", "s1")
         assert (sub.thread_id, sub.session_id, sub.cursor_msg_id) == (
             thread.id,
             "s1",
@@ -391,11 +370,11 @@ def test_replacement_session_on_user_only_thread_caps_history_at_50_messages(
             router.on_message("p1", "k1", f"msg-{idx:02d}")
         router.unsubscribe("sess-1", "k1")
 
-        w = _start(router.on_message, "p1", "k1", "fresh-60")
+        w = start_thread(router.on_message, "p1", "k1", "fresh-60")
         assert entered.wait(5)
         router.subscribe("winner", "k1")
         release.set()
-        _join(w)
+        join_thread(w)
         wait_until(lambda: any(sid == "winner" for sid, _, _ in rt_race.calls))
 
         msgs = core.list_messages("p1", "k1")

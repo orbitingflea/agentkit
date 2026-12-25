@@ -7,10 +7,16 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import (
+    chat,
+    cursor_of,
+    join_thread,
+    start_thread,
+    thread_id_for,
+    wait_until,
+)
 
 from agentkit.chat import (
-    Core,
     MockAdapter,
     MockRuntime,
     PostConflict,
@@ -47,31 +53,6 @@ class _PausedStart(MockRuntime):
         return super().start(system_prompt)
 
 
-def _tid(core: Core, key: str) -> str:
-    thread = core.find_thread_by_key("p1", key)
-    assert thread is not None
-    return thread.id
-
-
-def _cursor(router: Router, core: Core, key: str, sid: str) -> str | None:
-    matches = [
-        sub for sub in router.subscribers_of(_tid(core, key)) if sub.session_id == sid
-    ]
-    assert len(matches) == 1
-    return matches[0].cursor_msg_id
-
-
-def _start(fn: Callable[..., object], *args: object, **kw: object) -> threading.Thread:
-    worker = threading.Thread(target=fn, args=args, kwargs=kw)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread) -> None:
-    worker.join(5)
-    assert not worker.is_alive()
-
-
 def test_coalesced_force_wake_after_post_skips_seen_msg(tmp_path: Path) -> None:
     ext_hit, release_ext = threading.Event(), threading.Event()
     spawn_hit, release_spawn = threading.Event(), threading.Event()
@@ -101,24 +82,27 @@ def test_coalesced_force_wake_after_post_skips_seen_msg(tmp_path: Path) -> None:
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
         holder.append(router)
         router.bind_thread("p1", "k2", "ext")
-        busy_t = _start(router.on_message, "p1", "k2", "busy on k2")
+        busy_t = start_thread(router.on_message, "p1", "k2", "busy on k2")
         assert ext_hit.wait(5)
-        spawn_t = _start(router.on_message, "p1", "k1", "first")
+        spawn_t = start_thread(router.on_message, "p1", "k1", "first")
         assert spawn_hit.wait(5)
         k1_m1.append(core.list_messages("p1", "k1")[0].id)
         router.subscribe("ext", "k1")
         release_spawn.set()
-        _join(spawn_t)
+        join_thread(spawn_t)
         router.on_message("p1", "k1", "second")
         release_ext.set()
-        _join(busy_t)
+        join_thread(busy_t)
         k1_turns = [
-            p for sid, p, _ in runtime.calls if sid == "ext" and _tid(core, "k1") in p
+            p
+            for sid, p, _ in runtime.calls
+            if sid == "ext" and thread_id_for(core, "k1") in p
         ]
         # `ext` already posted causally at/after `m1`, so `force_from_id` skips redelivery.
         assert k1_turns == []
         assert (
-            _cursor(router, core, "k1", "ext") == core.list_messages("p1", "k1")[-1].id
+            cursor_of(router, core, "k1", "ext")
+            == core.list_messages("p1", "k1")[-1].id
         )
 
 
@@ -146,21 +130,23 @@ def test_open_thread_racing_subscribe_buffers_when_winner_is_busy(
 
     with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
         router.bind_thread("p1", "k0", "ext")
-        busy_t = _start(router.on_message, "p1", "k0", "busy")
+        busy_t = start_thread(router.on_message, "p1", "k0", "busy")
         assert ext_hit.wait(5)
-        open_t = _start(run_open)
+        open_t = start_thread(run_open)
         assert start_hit.wait(5)
         router.subscribe("ext", "t-1")
         release_start.set()
-        _join(open_t)
+        join_thread(open_t)
         assert len(errors) == 1
         assert len(runtime.calls) == 1
         router.on_message("p1", "t-1", "extra")
         release_ext.set()
-        _join(busy_t)
+        join_thread(busy_t)
         assert len(runtime.calls) == 2
         prompt2 = runtime.calls[1][1]
-        assert f"[thread {_tid(core, 't-1')}]" in prompt2 and "extra" in prompt2
+        assert (
+            f"[thread {thread_id_for(core, 't-1')}]" in prompt2 and "extra" in prompt2
+        )
 
 
 def test_non_blocking_spawn_persists_concurrent_messages_and_retries_on_spawn_failure(
@@ -173,13 +159,13 @@ def test_non_blocking_spawn_persists_concurrent_messages_and_retries_on_spawn_fa
     # 1. Success path: M2 persists while M1 spawns and both deliver in turn 1.
     rt1 = _PausedStart(start_entered, release_start, once=True)
     with chat(tmp_path / "ok", MockAdapter(), rt1) as (core, router):
-        w1 = _start(router.on_message, "p1", "k1", "M1")
+        w1 = start_thread(router.on_message, "p1", "k1", "M1")
         assert start_entered.wait(5)
         ingested = router.ingest_message("p1", "k1", "M2")
         router.dispatch_ingested(ingested)
         assert [m.text for m in core.list_messages("p1", "k1")] == ["M1", "M2"]
         release_start.set()
-        _join(w1)
+        join_thread(w1)
         msgs = core.list_messages("p1", "k1")
         assert len(rt1.calls) == 1
         assert rt1.calls[0][1] == f"[{msgs[0].id}] M1\n\n[{msgs[1].id}] M2"
@@ -205,11 +191,11 @@ def test_non_blocking_spawn_persists_concurrent_messages_and_retries_on_spawn_fa
             except RuntimeError as exc:
                 errs.append(exc)
 
-        w1 = _start(run_m1)
+        w1 = start_thread(run_m1)
         assert start_entered.wait(5)
         router.on_message("p1", "k1", "M2")
         release_start.set()
-        _join(w1)
+        join_thread(w1)
         assert len(errs) == 1 and "transient start failure" in str(errs[0])
         assert len(rt2.calls) == 1
         assert "M1" in rt2.calls[0][1] and "M2" in rt2.calls[0][1]
@@ -224,12 +210,12 @@ def test_spawn_race_force_from_id_delivers_full_batch_without_causal_post(
     start_entered, release_start = threading.Event(), threading.Event()
     rt = _PausedStart(start_entered, release_start)
     with chat(tmp_path, MockAdapter(), rt) as (core, router):
-        w1 = _start(router.on_message, "p1", "k1", "M1")
+        w1 = start_thread(router.on_message, "p1", "k1", "M1")
         assert start_entered.wait(5)
         router.on_message("p1", "k1", "M2")
         router.subscribe("ext", "k1")
         release_start.set()
-        _join(w1)
+        join_thread(w1)
         wait_until(lambda: len(rt.calls) == 1)
         msgs = core.list_messages("p1", "k1")
         assert len(rt.calls) == 1
@@ -261,11 +247,11 @@ def test_eager_prompt_lost_race_builds_earlier_and_supports_cold_rebuild(
             errors.append(exc)
 
     with chat(tmp_path, RecordingAdapter(), rt) as (_core, router):
-        w = _start(run_open)
+        w = start_thread(run_open)
         assert start_entered.wait(5)
         router.bind_thread("p1", "t-1", "expired-ext")
         release_start.set()
-        _join(w)
+        join_thread(w)
         assert len(errors) == 1
         router.on_message("p1", "t-1", "follow up")
         assert rt.calls[0][0] == "expired-ext"
@@ -291,12 +277,12 @@ def test_spawn_retry_wakes_racing_subscriber_for_queued_message(tmp_path: Path) 
             except RuntimeError as exc:
                 errors.append(exc)
 
-        w = _start(first)
+        w = start_thread(first)
         assert entered.wait(5)
         router.on_message("p1", "k1", "queued message")
         router.subscribe("winner", "k1")
         release.set()
-        _join(w)
+        join_thread(w)
         assert len(errors) == 1
         wait_until(
             lambda: any(
@@ -322,13 +308,13 @@ def test_eager_open_racing_subscribers_all_get_queued_reply_and_abort_hands_off(
             open_errs.append(exc)
 
     with chat(tmp_path / "fanout", RecordingAdapter(), rt) as (_, router):
-        w = _start(run_open1)
+        w = start_thread(run_open1)
         assert entered.wait(5)
         router.subscribe("alice", "t-1")
         router.subscribe("bob", "t-1")
         router.on_message("p1", "t-1", "Human reply")
         release.set()
-        _join(w)
+        join_thread(w)
         assert len(open_errs) == 1
         woken = {sid for sid, p, _ in rt.calls if "Human reply" in p}
         assert woken == {"alice", "bob"}
@@ -352,11 +338,11 @@ def test_eager_open_racing_subscribers_all_get_queued_reply_and_abort_hands_off(
             except _Abort as exc:
                 errors.append(exc)
 
-        w = _start(run_open)
+        w = start_thread(run_open)
         assert entered2.wait(5)
         router.on_message("p1", "t-1", "Human reply")
         release2.set()
-        _join(w)
+        join_thread(w)
         assert len(errors) == 1 and isinstance(errors[0], _Abort)
         wait_until(lambda: any("Human reply" in p for _, p, _ in rt2.calls))
 
@@ -387,7 +373,7 @@ def test_spawn_baseline_cursor_prevents_overtaking_late_subscribe_and_reverse_di
     rt = _PausedStart(entered, release, on_turn=on_turn)
     with chat(tmp_path / "second", MockAdapter(), rt) as (core, router):
         holder.append(router)
-        w = _start(router.on_message, "p1", "k1", "Promised first")
+        w = start_thread(router.on_message, "p1", "k1", "Promised first")
         assert entered.wait(5)
         router.on_message("p1", "k1", "Promised second")
         router.subscribe("alice", "k1")
@@ -396,7 +382,7 @@ def test_spawn_baseline_cursor_prevents_overtaking_late_subscribe_and_reverse_di
         assert alice_in.wait(5)
         router.on_message("p1", "k1", "Fresh message")
         alice_go.set()
-        _join(w)
+        join_thread(w)
         wait_until(
             lambda: any(m.text == "Bob answer" for m in core.list_messages("p1", "k1"))
         )
@@ -415,13 +401,13 @@ def test_spawn_baseline_cursor_prevents_overtaking_late_subscribe_and_reverse_di
             errs2.append(exc)
 
     with chat(tmp_path / "eager_late", RecordingAdapter(), rt2) as (_, router):
-        w = _start(run_open2)
+        w = start_thread(run_open2)
         assert entered2.wait(5)
         router.on_message("p1", "t-1", "Queued reply")
         router.subscribe("alice", "t-1")
         router.subscribe("bob", "t-1")
         release2.set()
-        _join(w)
+        join_thread(w)
         assert len(errs2) == 1
         wait_until(
             lambda: any(
@@ -435,12 +421,12 @@ def test_spawn_baseline_cursor_prevents_overtaking_late_subscribe_and_reverse_di
     with chat(tmp_path / "reverse", MockAdapter(), rt3) as (_, router):
         first = router.ingest_message("p1", "k1", "First by persistence")
         second = router.ingest_message("p1", "k1", "Second by persistence")
-        w = _start(router.dispatch_ingested, second)
+        w = start_thread(router.dispatch_ingested, second)
         assert entered3.wait(5)
         router.dispatch_ingested(first)
         router.subscribe("winner", "k1")
         release3.set()
-        _join(w)
+        join_thread(w)
         wait_until(lambda: any(sid == "winner" for sid, _, _ in rt3.calls))
         prompts = [p for sid, p, _ in rt3.calls if sid == "winner"]
         assert prompts == [

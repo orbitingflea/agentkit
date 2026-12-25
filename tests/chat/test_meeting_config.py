@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import shutil
 import socket
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,20 +19,6 @@ from agentkit.chat._meeting_cli import load_config
 from agentkit.chat._meeting_server import MeetingReceiverServer
 from agentkit.chat._voice_connector import split_chat_text
 from agentkit.chat._voice_segmenter import encode_wav_pcm16
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="acm-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
-@pytest.fixture
-def fake_t3() -> Iterator[FakeT3]:
-    srv = FakeT3()
-    yield srv
-    srv.close()
 
 
 def test_detect_meeting_platform_and_message_splitting() -> None:
@@ -89,15 +72,15 @@ def test_load_config_validates_voice_ws_and_rejects_secrets(tmp_path: Path) -> N
         load_config(cfg_path)
 
 
-def test_t3_client_voice_turn_endpoint_roundtrip(fake_t3: FakeT3) -> None:
-    runtime = make_t3_runtime(fake_t3)
-    fake_t3.turn_endpoint_results.extend([False, True])
+def test_t3_client_voice_turn_endpoint_roundtrip(fake: FakeT3) -> None:
+    runtime = make_t3_runtime(fake)
+    fake.turn_endpoint_results.extend([False, True])
     runtime.client.prepare_voice_turn_endpoint()
     wav = encode_wav_pcm16(tone(0.2))
     assert runtime.client.detect_voice_turn_endpoint(wav) is False
     assert runtime.client.detect_voice_turn_endpoint(wav) is True
-    assert fake_t3.turn_endpoint_prepares == 1
-    assert fake_t3.turn_endpoint_audios == [wav, wav]
+    assert fake.turn_endpoint_prepares == 1
+    assert fake.turn_endpoint_audios == [wav, wav]
 
 
 def test_meeting_receiver_ws_port_conflict_surfaces_clean_error(sock_dir: Path) -> None:

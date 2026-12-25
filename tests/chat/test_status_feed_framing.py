@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from support.chat import chat, wait_until
-from support.status_feed import write_script
+from support.status_feed import copy_new_text, write_script
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import _MAX_LINE_BYTES, StatusFeedWatcher
@@ -163,17 +163,7 @@ def test_initial_fail_fast_vs_steady_state_isolation_and_unowned_projects(
             f"""
 import json, sys, time
 print(json.dumps({{{s1.thread_id!r}: "in_progress", {s3.thread_id!r}: "blocked"}}), flush=True)
-path = {str(control)!r}
-offset = 0
-while True:
-    with open(path, encoding="utf-8") as fh:
-        fh.seek(offset)
-        chunk = fh.read()
-        offset = fh.tell()
-    if chunk:
-        sys.stdout.write(chunk)
-        sys.stdout.flush()
-    time.sleep(0.02)
+{copy_new_text(control)}
 """,
         )
         with StatusFeedWatcher(core, stream_cmd, startup_timeout=5.0) as watcher:
@@ -211,17 +201,7 @@ def test_late_bound_thread_picked_up_on_identical_snapshot(tmp_path: Path) -> No
             f"""
 import sys, time
 print('{{"late-1": "blocked"}}', flush=True)
-path = {str(control)!r}
-offset = 0
-while True:
-    with open(path, encoding="utf-8") as fh:
-        fh.seek(offset)
-        chunk = fh.read()
-        offset = fh.tell()
-    if chunk:
-        sys.stdout.write(chunk)
-        sys.stdout.flush()
-    time.sleep(0.02)
+{copy_new_text(control)}
 """,
         )
         with StatusFeedWatcher(core, cmd, startup_timeout=5.0) as watcher:

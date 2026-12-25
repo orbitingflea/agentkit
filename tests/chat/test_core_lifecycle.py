@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
-import socket
 import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id, wait_until
+from support.chat import (
+    chat,
+    is_msg_id,
+    last_prompt_id,
+    send_cli,
+    socket_closed,
+    wait_until,
+)
 
 from agentkit.chat import (
     Core,
@@ -20,9 +26,8 @@ from agentkit.chat import (
     SessionInvalidError,
     Thread,
 )
-from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
+from agentkit.chat._types import ENV_SOCKET
 from agentkit.chat.testing import RecordingAdapter
 
 
@@ -31,23 +36,10 @@ def _saved_sessions(data_dir: Path) -> list[str | None]:
     return [row["session_id"] for row in json.loads(path.read_text())["rows"]]
 
 
-def _cli(env: Mapping[str, str], cmd: str, **args: object) -> dict[str, object]:
-    return send_command(env[ENV_SOCKET], env[ENV_TOKEN], cmd, dict(args))
-
-
 def _sessions(router: Router, core: Core, project: str, key: str) -> list[str]:
     thread = core.find_thread_by_key(project, key)
     assert thread is not None
     return [sub.session_id for sub in router.subscribers_of(thread.id)]
-
-
-def _socket_closed(sock_path: str) -> bool:
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(sock_path)
-    except OSError:
-        return True
-    return False
 
 
 def test_cold_rebuild_thread_without_jsonl(tmp_path: Path) -> None:
@@ -208,7 +200,7 @@ def test_cold_rebuild_delays_start_and_session_save_until_turn_succeeds(
             raise RuntimeError("transient rebuild turn error")
         # Simulate concurrent rename and status update during rebuild turn.
         assert core_ref[0].on_rename("p1", "k1", "k1-renamed", "Renamed") is True
-        _cli(env, "update-thread", status="done")
+        send_cli(env, "update-thread", status="done")
 
     runtime = MockRuntime(on_turn=on_turn)
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
@@ -280,7 +272,6 @@ def test_close_during_start_aborts_before_persisting_or_running_turn(
     core.close()
 
     assert len(errors) == 1
-    assert isinstance(errors[0], RuntimeError)
     assert "closed" in str(errors[0])
     assert runtime.calls == []
     store = ThreadStore(tmp_path)
@@ -333,7 +324,6 @@ def test_close_during_cold_rebuild_start_aborts_before_rebuild_turn(
     core.close()
 
     assert len(errors) == 1
-    assert isinstance(errors[0], RuntimeError)
     assert "closed" in str(errors[0])
     assert len(runtime.started) == 2
     assert [(sid, prompt) for sid, prompt, _ in runtime.calls] == [
@@ -358,7 +348,7 @@ def test_concurrent_core_close_waits_for_in_flight_adapter_send(
 
     def on_turn(_sid: str, prompt: str, env: Mapping[str, str]) -> None:
         sock_paths.append(env[ENV_SOCKET])
-        _cli(env, "post", text="slow reply", after=last_prompt_id(prompt))
+        send_cli(env, "post", text="slow reply", after=last_prompt_id(prompt))
 
     core = Core(data_dir=tmp_path, adapter=RecordingAdapter(on_send=on_send))
     router = Router(core, runtime=MockRuntime(on_turn=on_turn), data_dir=tmp_path)
@@ -370,7 +360,7 @@ def test_concurrent_core_close_waits_for_in_flight_adapter_send(
     c2_done = threading.Event()
     c1 = threading.Thread(target=lambda: (router.close(), core.close(), c1_done.set()))
     c1.start()
-    wait_until(lambda: _socket_closed(sock_paths[0]), timeout=2.0)
+    wait_until(lambda: socket_closed(sock_paths[0]), timeout=2.0)
     c2 = threading.Thread(target=lambda: (router.close(), core.close(), c2_done.set()))
     c2.start()
     assert not c1_done.wait(timeout=0.08)

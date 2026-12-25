@@ -186,20 +186,6 @@ def test_status_change_during_edit_reschedules(tmp_path: Path) -> None:
         assert thread.edits == ["⏩ topic", f"{BELL}topic"]
 
 
-def test_shutdown_waits_for_in_flight_edit_and_cancels_idle(tmp_path: Path) -> None:
-    with running_title(tmp_path) as h:
-        thread = h.thread()
-        gate = thread.gate = h.call(make_event())
-        h.status(thread, "done")
-        h.poke(thread, after=60)
-        assert thread.edit_started.wait(5)
-        other = h.thread("other")
-        h.status(other, "done")
-        h.call(set_event(gate))
-        wait_until(lambda: thread.edits == ["✅ topic"])
-        assert other.edits == []
-
-
 @pytest.mark.parametrize("reconcile", [True, False])
 def test_inbound_titles_drop_status_prefix_only_with_status(
     tmp_path: Path, reconcile: bool

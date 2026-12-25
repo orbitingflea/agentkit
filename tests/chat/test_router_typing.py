@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import chat, join_thread, start_thread, thread_id_for, wait_until
 from support.t3_server import (
     SYNCED,
     FakeT3,
@@ -18,26 +17,9 @@ from support.t3_server import (
     shell_updated,
 )
 
-from agentkit.chat import Core, MockRuntime
+from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _tid(core: Core, key: str, project: str = "p1") -> str:
-    thread = core.find_thread_by_key(project, key)
-    assert thread is not None
-    return thread.id
-
-
-def _start(fn: Callable[..., object], *args: object, **kw: object) -> threading.Thread:
-    worker = threading.Thread(target=fn, args=args, kwargs=kw)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread) -> None:
-    worker.join(5)
-    assert not worker.is_alive()
 
 
 def test_public_set_session_busy_does_not_gate_wakes(tmp_path: Path) -> None:
@@ -54,33 +36,6 @@ def test_public_set_session_busy_does_not_gate_wakes(tmp_path: Path) -> None:
         assert [c[:2] for c in runtime.calls] == [
             ("sess-1", f"[{msgs[0].id}] hi"),
             ("sess-1", f"[{msgs[1].id}] still wakes"),
-        ]
-
-
-def test_active_turn_buffering_is_decoupled_from_typing_indicator(
-    tmp_path: Path,
-) -> None:
-    entered, release = threading.Event(), threading.Event()
-
-    def on_turn(_sid: str, prompt: str, _env: Mapping[str, str]) -> None:
-        if prompt.endswith("hi"):
-            entered.set()
-            assert release.wait(5)
-
-    adapter, runtime = RecordingAdapter(), MockRuntime(on_turn)
-    with chat(tmp_path, adapter, runtime) as (core, router):
-        worker = _start(router.on_message, "p1", "k1", "hi")
-        assert entered.wait(5)
-        router.on_message("p1", "k1", "buffered")
-        assert adapter.busy == []
-        assert len(runtime.calls) == 1
-        release.set()
-        _join(worker)
-        msgs = core.list_messages("p1", "k1")
-        assert adapter.busy == []
-        assert [c[:2] for c in runtime.calls] == [
-            ("sess-1", f"[{msgs[0].id}] hi"),
-            ("sess-1", f"[{msgs[1].id}] buffered"),
         ]
 
 
@@ -149,7 +104,6 @@ def test_open_thread_with_busy_session_id_emits_typing(tmp_path: Path) -> None:
 def test_typing_no_rollback_on_failed_true_and_serialized_convergence(
     tmp_path: Path,
 ) -> None:
-    # Issue #127 + per-thread serialized reconciler + BaseException cleanup.
     class _AbortError(BaseException):
         pass
 
@@ -168,7 +122,7 @@ def test_typing_no_rollback_on_failed_true_and_serialized_convergence(
     adapter = RecordingAdapter(on_set_busy=hook)
     with chat(tmp_path, adapter, MockRuntime()) as (core, router):
         router.bind_thread("p1", "k1", "s1")
-        tid = _tid(core, "k1")
+        tid = thread_id_for(core, "k1")
 
         # 1. Failed True marks thread uncertain (`?`), so reconcile retries while
         # still busy and a later False still clears typing.
@@ -203,13 +157,13 @@ def test_typing_no_rollback_on_failed_true_and_serialized_convergence(
         # 2. Concurrent busy/idle flips serialize and converge in order.
         adapter.busy.clear()
         fail_mode["mode"] = "block-true"
-        t1 = _start(router.set_session_busy, "s1", True)
+        t1 = start_thread(router.set_session_busy, "s1", True)
         assert in_true.wait(5)
         # While True is in flight, flip to False — returns at once without overlapping I/O.
         router.set_session_busy("s1", False)
         assert adapter.busy == [("p1", "k1", True)]
         release_true.set()
-        _join(t1)
+        join_thread(t1)
         assert adapter.busy == [("p1", "k1", True), ("p1", "k1", False)]
         assert not router.snapshot().typing_in_flight_threads
 
@@ -236,16 +190,16 @@ def test_close_waits_for_open_thread_typing_and_interrupted_typing_marks_uncerta
         MockRuntime(),
     ) as (_, router):
         router.set_session_busy("existing", True)
-        opening = _start(
+        opening = start_thread(
             router.open_thread, "p1", "Title", "Opener", session_id="existing"
         )
         assert entered.wait(5)
-        closing = _start(router.close)
+        closing = start_thread(router.close)
         closing.join(0.15)
         assert closing.is_alive()
         release.set()
-        _join(opening)
-        _join(closing)
+        join_thread(opening)
+        join_thread(closing)
 
     # 2. BaseException inside adapter.set_busy marks thread uncertain so False clears it.
     class _Abort(BaseException):
@@ -277,11 +231,11 @@ def test_close_waits_for_open_thread_typing_and_interrupted_typing_marks_uncerta
         MockRuntime(),
     ) as (_, router):
         router.bind_thread("p1", "k1", "s1")
-        busy_t = _start(router.set_session_busy, "s1", True)
+        busy_t = start_thread(router.set_session_busy, "s1", True)
         assert entered2.wait(5)
-        closing = _start(router.close)
+        closing = start_thread(router.close)
         closing.join(0.15)
         assert closing.is_alive()
         release2.set()
-        _join(busy_t)
-        _join(closing)
+        join_thread(busy_t)
+        join_thread(closing)

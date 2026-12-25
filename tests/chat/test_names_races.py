@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.names_fakes import FakeClock, FakePlatformPort, FakeSource, settle_names
+from support.names_fakes import (
+    FakeClock,
+    FakePlatformPort,
+    FakeSource,
+    running_sync,
+    settle_names,
+)
 
 from agentkit.chat._discord_names import STATUS_PREFIXES, DiscordCodec
 from agentkit.chat._names import Limits, NameSync
@@ -24,36 +29,6 @@ def _view(sync: NameSync, key: str = "1") -> Any:
     return v
 
 
-@asynccontextmanager
-async def _running_sync(
-    source: FakeSource,
-    port: Any,
-    clock: FakeClock,
-    *,
-    data_dir: Path | None = None,
-    cap: int = 2,
-) -> AsyncGenerator[NameSync]:
-    sync = NameSync(
-        DiscordCodec(),
-        source,
-        limits=Limits(
-            delay=30.0,
-            unblock_delay=60.0,
-            window=600.0,
-            cap=cap,
-            pacer_burst=100,
-            pacer_rate=1000.0,
-        ),
-        data_dir=data_dir,
-        clock=clock,
-    )
-    sync.start(port)
-    try:
-        yield sync
-    finally:
-        await sync.stop()
-
-
 def test_post_write_human_rename_and_revert_are_adopted_via_rest(
     tmp_path: Path,
 ) -> None:
@@ -62,7 +37,7 @@ def test_post_write_human_rename_and_revert_are_adopted_via_rest(
         port = FakePlatformPort(clock, cap=5, window=600.0)
         port.wire["1"] = "A"
         source = FakeSource({"1": "A"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
             sync.created("1", "A")
             source.set_desired("1", "B")
             sync.title_changed("1")
@@ -152,7 +127,7 @@ def test_crash_restart_sweep_idempotent_and_budget_safe(
 
         monkeypatch.setattr(port, "read", orig_read)
         monkeypatch.setattr(port, "write", orig_write)
-        async with _running_sync(source, port, clock, data_dir=data_dir) as sync2:
+        async with running_sync(source, port, clock, data_dir=data_dir) as sync2:
             sync2.desire("1", BELL)
             clock.now += 65.0
             sync2.wake("1")
@@ -183,7 +158,7 @@ def test_hint_wake_bell_ignores_stale_payload_and_discards_stale_get(
         port = FakePlatformPort(clock, cap=5, window=600.0)
         port.wire["1"] = "before"
         source = FakeSource({"1": "before"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
             sync.on_active("1")
             await settle_names(sync)
 
@@ -240,7 +215,7 @@ def test_unclear_write_waits_u_window_then_settles(tmp_path: Path, mode: str) ->
         port = FakePlatformPort(clock, cap=2, window=600.0)
         port.wire["1"] = "Starter"
         source = FakeSource({"1": "Starter"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.created("1", "Starter")
             port.next_write_result.append(mode)
             source.set_desired("1", "Auto")
@@ -271,8 +246,8 @@ def test_archived_rest_read_adopts_and_respects_ready_ts(tmp_path: Path) -> None
         clock = FakeClock(10_000.0)
         port = FakePlatformPort(clock, cap=2, window=600.0)
         port.wire["2"] = "Topic"
-        source = FakeSource({"2": "Topic"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        source = FakeSource({"2": "Topic"}, autos={"2": 0})
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.created("2", "Topic")
             reads_before = len(port.reads)
             port.wire["2"] = "Archived Human"
@@ -280,6 +255,7 @@ def test_archived_rest_read_adopts_and_respects_ready_ts(tmp_path: Path) -> None
             sync.thread_update("2")
             await settle_names(sync)
             assert source.titles["2"] == "Archived Human"
+            assert source.autos["2"] is None
             assert len(port.reads) == reads_before + 1
             assert _view(sync, "2").park == "archived"
             sync.on_active("2", at=clock.now - 1.0)
@@ -338,7 +314,7 @@ def test_unclear_write_confirmed_by_get_allows_later_human_revert(
         source = FakeSource({"1": "Starter"})
         port = FakePlatformPort(clock, cap=5, window=600.0)
         port.wire["1"] = "Starter"
-        async with _running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path, cap=5) as sync:
             sync.created("1", "Starter")
             port.next_write_result.append("unclear_landed")
             source.set_desired("1", "BotTitle")

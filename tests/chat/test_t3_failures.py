@@ -156,6 +156,16 @@ def test_failure_tracker_usage_limit_sub_gen_partial_retry_and_reconnect() -> No
     assert "s1" not in tracker.pending
     assert ("s1", "t1", 1) in tracker.ul_suppressed
 
+    # Reconnect that shows a newer failed run drops the suppression and notifies again.
+    newer = FailureTracker(settle_delay=0.0, history_cutoff=cutoff)
+    newer.apply_snapshot({}, 0.0, lookup)
+    newer.ul_suppressed[("s1", "t1", 1)] = "u2"
+    newer.apply_snapshot(
+        {"s1": _thread("s1", run_id="u3", error_class="usage_limit")}, 2.5, lookup
+    )
+    assert "s1" in newer.pending
+    assert ("s1", "t1", 1) not in newer.ul_suppressed
+
     # Re-subscribing with a new sub_gen=2 unsuppresses t1 immediately; t2 joins too.
     subs["s1"] = frozenset({("t1", 2), ("t2", 1)})
     tracker.reconcile(

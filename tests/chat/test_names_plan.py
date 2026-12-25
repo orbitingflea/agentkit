@@ -5,13 +5,18 @@ from __future__ import annotations
 import ast
 import asyncio
 import random
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.names_fakes import FakeClock, FakePlatformPort, FakeSource, settle_names
+from support.names_fakes import (
+    FakeClock,
+    FakePlatformPort,
+    FakeSource,
+    running_sync,
+    settle_names,
+)
 
 from agentkit.chat._discord_names import STATUS_PREFIXES, DiscordCodec
 from agentkit.chat._names import Limits, NameSync
@@ -29,35 +34,6 @@ BELL = STATUS_PREFIXES["blocked"]
 RUN = STATUS_PREFIXES["in_progress"]
 DONE = STATUS_PREFIXES["done"]
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-@asynccontextmanager
-async def _running_sync(
-    source: FakeSource,
-    port: Any,
-    clock: FakeClock,
-    *,
-    data_dir: Path | None = None,
-    codec: DiscordCodec | None = None,
-    limits: Limits | None = None,
-    sleep: Any = asyncio.sleep,
-) -> AsyncGenerator[NameSync]:
-    sync = NameSync(
-        codec or DiscordCodec(),
-        source,
-        limits=limits
-        or Limits(
-            delay=30.0, unblock_delay=60.0, window=600.0, cap=2, pacer_rate=100.0
-        ),
-        data_dir=data_dir,
-        clock=clock,
-        sleep=sleep,
-    )
-    sync.start(port)
-    try:
-        yield sync
-    finally:
-        await sync.stop()
 
 
 def test_limits_validates_reserve_type_and_negative_values() -> None:
@@ -79,7 +55,6 @@ def test_limits_validates_reserve_type_and_negative_values() -> None:
         "src/agentkit/chat/_names.py",
         "src/agentkit/chat/_names_ledger.py",
         "src/agentkit/chat/_names_model.py",
-        "src/agentkit/chat/_names_thread.py",
     ],
 )
 def test_names_modules_import_nothing_from_discord(rel: str) -> None:
@@ -138,7 +113,7 @@ def test_pacer_charges_both_read_and_write_calls() -> None:
 
         source = FakeSource(dict(wire))
         lim = Limits(pacer_rate=1.0, pacer_burst=5)
-        async with _running_sync(
+        async with running_sync(
             source, _Port(), clock, limits=lim, sleep=never_wake
         ) as sync:
             for key in wire:
@@ -166,7 +141,7 @@ def test_completion_time_plus_2s_prevents_early_429(tmp_path: Path) -> None:
         port.wire["1"] = "topic"
         port.rtt = 8.0
         source = FakeSource({"1": "topic"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.desire("1", BELL)
             await settle_names(sync)
             clock.now = 1030.0
@@ -206,7 +181,7 @@ def test_anti_jitter_policy(tmp_path: Path) -> None:
         port = FakePlatformPort(clock, cap=2, window=600.0)
         port.wire["1"] = f"{BELL}topic"
         source = FakeSource({"1": "topic"})
-        async with _running_sync(source, port, clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, port, clock, data_dir=tmp_path) as sync:
             sync.on_active("1")
             sync.desire("1", RUN)
             await settle_names(sync)
@@ -260,7 +235,7 @@ def test_j1_replay_title_uses_reserved_slot_with_zero_refusals(tmp_path: Path) -
         lim = Limits(
             delay=30.0, unblock_delay=10.0, window=600.0, cap=2, pacer_rate=1000.0
         )
-        async with _running_sync(
+        async with running_sync(
             source, port, clock, data_dir=tmp_path, limits=lim
         ) as sync:
             sync.created("1", "starter")
@@ -404,7 +379,7 @@ def test_restart_parked_zero_calls_pacer_and_budget_carried_over(
             port.wire[k] = active[k] = f"live-{i}"
             source.titles[k] = f"old-{i}"
 
-        async with _running_sync(
+        async with running_sync(
             source, port, clock, data_dir=tmp_path, limits=lim, sleep=fake_sleep
         ) as sync:
             for i in range(50):
@@ -446,7 +421,7 @@ def test_desire_keeps_archived_and_gone_threads_parked(tmp_path: Path) -> None:
                 raise AssertionError("parked thread must not write")
 
         source = FakeSource({"arch": "task", "gone": "deleted"})
-        async with _running_sync(source, _Port(), clock, data_dir=tmp_path) as sync:
+        async with running_sync(source, _Port(), clock, data_dir=tmp_path) as sync:
             sync.park("arch", "archived")
             sync.desire("arch", "")
             sync.desire("gone", BELL)

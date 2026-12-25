@@ -2,26 +2,14 @@
 
 from __future__ import annotations
 
-import shutil
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
-import pytest
 from support.chat import chat
 from support.cli import run_t3_cli
 
 from agentkit.chat import Channel, MockRuntime
 from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def sock() -> Iterator[Path]:
-    # Short path under TMPDIR keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="act3-"))
-    yield path / "bridge.sock"
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def test_bound_and_external_callers_list_and_read(tmp_path: Path, sock: Path) -> None:

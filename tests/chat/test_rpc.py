@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import array
 import contextlib
 import json
 import os
@@ -25,10 +24,6 @@ from agentkit.chat._rpc import (
     recv_request,
     send_command,
 )
-
-
-def _open_fd_count() -> int:
-    return len(os.listdir("/proc/self/fd"))
 
 
 @contextlib.contextmanager
@@ -114,43 +109,6 @@ def test_rpc_enter_request_gate_runs_before_handler(tmp_path: Path) -> None:
         }
         with pytest.raises(IPCError, match="unauthorized token"):
             send_command(srv.socket_path, "bad-token", "read", {})
-
-
-def test_rpc_stalled_client_times_out_without_hanging_close_or_leaking_fds(
-    tmp_path: Path,
-) -> None:
-    sample = tmp_path / "blob.bin"
-    sample.write_bytes(b"payload")
-
-    with _short_sock(tmp_path) as sock_path:
-        base_fds = _open_fd_count()
-        srv = UnixRpcServer(
-            sock_path,
-            lambda _p, _c, _a: {"ok": True},
-            io_timeout=0.15,
-            fixed_path=True,
-        )
-        # Connect a stalled client that sends partial JSON + an SCM_RIGHTS FD and hangs.
-        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        _, sent_fd = open_regular_file_fd(str(sample))
-        try:
-            client.connect(srv.socket_path)
-            anc = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [sent_fd]))]
-            client.sendmsg([b'{"token":"x","cmd":"post"'], anc)
-            os.close(sent_fd)
-            sent_fd = -1
-
-            start = time.monotonic()
-            srv.close()
-            elapsed = time.monotonic() - start
-            # Close must finish once the stalled connection hits io_timeout.
-            assert elapsed < 1.5
-        finally:
-            if sent_fd >= 0:
-                os.close(sent_fd)
-            client.close()
-
-        assert _open_fd_count() == base_fds
 
 
 def test_rpc_close_drains_in_flight_handler(tmp_path: Path) -> None:

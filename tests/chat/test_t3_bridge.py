@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import shutil
 import socket
 import stat
-import tempfile
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -19,21 +16,6 @@ from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat.t3code import T3Bridge, t3_system_prompt
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    # Short path under TMPDIR keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="act3-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def test_bridge_posts_follow_renames_and_skip_reused_key(

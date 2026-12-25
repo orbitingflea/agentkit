@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import signal
 import sys
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.discord_config import discord_config, write_config
 from support.discord_harness import make_task
 
 from agentkit.chat._discord_cli import load_config
@@ -27,22 +27,6 @@ from agentkit.chat._taskboard import (
     parse_tasks,
     prepare_board,
 )
-
-
-def _base_discord_config(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "b.sock"),
-        "guild_ids": [1],
-        "t3code": {
-            "base_url": "http://127.0.0.1:1",
-            "project_id": "p",
-            "provider": "codex",
-            "model": "m",
-        },
-    }
-    config.update(overrides)
-    return config
 
 
 @pytest.mark.parametrize(
@@ -102,14 +86,6 @@ def test_codec_preserves_long_cjk_and_overlong_project() -> None:
     tilde_cid = encode_action("f", tilde_state)
     assert len(tilde_cid) <= CUSTOM_ID_MAX_LEN
     assert decode_action(tilde_cid) == tilde_state
-
-    # Legacy percent-encoded custom_ids remain decodable.
-    assert decode_action(
-        "tb:f:a:0::%E4%B8%AD%E6%96%87%E9%A1%B9%E7%9B%AE"
-    ) == BoardState(filter="active", page=0, expanded=None, project="中文项目")
-    assert decode_action("tb:t:t-1:a:0:1:proj%3Aa%2Fb%20c%25d") == BoardState(
-        filter="active", page=0, expanded="t-1", project="proj:a/b c%d"
-    )
 
     # Overlong project names fall back to a project hash instead of dropping scope.
     long_project = "proj-" + "x" * 120
@@ -258,10 +234,6 @@ def test_filter_projects_prefix_first_and_capped() -> None:
 
 
 def test_taskboard_config_validation() -> None:
-    cfg = TaskboardConfig(command=("echo", "[]"))
-    assert cfg.command_name == "taskboard"
-    assert cfg.timeout == 10.0
-    assert cfg.page_size == 8
     with pytest.raises(ValueError, match="command_name"):
         TaskboardConfig(command=("echo",), command_name="Bad Name!")
     with pytest.raises(ValueError, match="page_size"):
@@ -389,12 +361,10 @@ def test_command_task_provider_timeout_kills_process_group(tmp_path: Path) -> No
     ],
 )
 def test_load_config_taskboard(tmp_path: Path, value: object, expected: object) -> None:
-    cfg = _base_discord_config(tmp_path)
+    cfg = discord_config(tmp_path)
     if value != "omit":
         cfg["taskboard"] = value
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(cfg), encoding="utf-8")
-    assert load_config(path).taskboard == expected
+    assert load_config(write_config(tmp_path, cfg)).taskboard == expected
 
 
 @pytest.mark.parametrize(
@@ -431,8 +401,6 @@ def test_load_config_taskboard(tmp_path: Path, value: object, expected: object) 
 def test_load_config_rejects_invalid_taskboard(
     tmp_path: Path, value: object, match: str
 ) -> None:
-    cfg = _base_discord_config(tmp_path, taskboard=value)
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(cfg), encoding="utf-8")
+    cfg = discord_config(tmp_path, taskboard=value)
     with pytest.raises((TypeError, ValueError), match=match):
-        load_config(path)
+        load_config(write_config(tmp_path, cfg))

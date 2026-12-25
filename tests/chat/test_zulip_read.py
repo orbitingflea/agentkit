@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -21,13 +18,6 @@ from agentkit.chat._zulip_settings import (
     resolve_read_stream_policy,
 )
 from agentkit.chat.t3code import T3Bridge
-
-
-@pytest.fixture
-def sock() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="aczro-"))
-    yield path / "bridge.sock"
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def test_resolve_read_stream_policy_and_settings_validation() -> None:

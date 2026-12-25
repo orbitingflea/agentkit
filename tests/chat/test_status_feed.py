@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 from support.chat import chat, wait_until
-from support.status_feed import write_script
+from support.status_feed import copy_new_text, write_script
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import StatusFeedWatcher
@@ -119,17 +119,7 @@ print("not-json", flush=True)
 print("[1, 2, 3]", flush=True)
 print('{{"a": 123}}', flush=True)
 print('{{"{t1.thread_id}": "in_progress"}}', flush=True)
-path = {str(control)!r}
-offset = 0
-while True:
-    with open(path, encoding="utf-8") as fh:
-        fh.seek(offset)
-        chunk = fh.read()
-        offset = fh.tell()
-    if chunk:
-        sys.stdout.write(chunk)
-        sys.stdout.flush()
-    time.sleep(0.02)
+{copy_new_text(control)}
 """,
         )
 

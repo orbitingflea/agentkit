@@ -3,52 +3,26 @@
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id
+from support.chat import (
+    chat,
+    cursor_of,
+    is_msg_id,
+    join_thread,
+    last_prompt_id,
+    start_thread,
+    thread_id_for,
+)
 from support.cli import run_cli, run_t3_cli
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, PostConflict, Router
 from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def sock() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="acbuf-"))
-    yield path / "bridge.sock"
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _tid(core: Core, key: str) -> str:
-    thread = core.find_thread_by_key("p1", key)
-    assert thread is not None
-    return thread.id
-
-
-def _cursor(router: Router, core: Core, key: str, sid: str) -> str | None:
-    matches = [
-        sub for sub in router.subscribers_of(_tid(core, key)) if sub.session_id == sid
-    ]
-    assert len(matches) == 1
-    return matches[0].cursor_msg_id
-
-
-def _start(fn: Callable[..., object], *args: object, **kw: object) -> threading.Thread:
-    worker = threading.Thread(target=fn, args=args, kwargs=kw)
-    worker.start()
-    return worker
-
-
-def _join(worker: threading.Thread) -> None:
-    worker.join(5)
-    assert not worker.is_alive()
 
 
 def test_busy_turn_buffers_coalesces_and_flushes_on_idle(tmp_path: Path) -> None:
@@ -68,7 +42,7 @@ def test_busy_turn_buffers_coalesces_and_flushes_on_idle(tmp_path: Path) -> None
 
     runtime = MockRuntime(on_turn)
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
-        worker = _start(router.on_message, "p1", "k1", "first")
+        worker = start_thread(router.on_message, "p1", "k1", "first")
         assert entered.wait(5)
         router.on_message("p1", "k1", "second")
         router.on_message("p1", "k1", "third")
@@ -76,13 +50,13 @@ def test_busy_turn_buffers_coalesces_and_flushes_on_idle(tmp_path: Path) -> None
         assert [m.text for m in msgs] == ["first", "second", "third"]
         assert len(runtime.calls) == 1
         release.set()
-        _join(worker)
+        join_thread(worker)
         assert overlaps == []
         assert [c[:2] for c in runtime.calls] == [
             ("sess-1", f"[{msgs[0].id}] first"),
             ("sess-1", f"[{msgs[1].id}] second\n\n[{msgs[2].id}] third"),
         ]
-        assert _cursor(router, core, "k1", "sess-1") == msgs[2].id
+        assert cursor_of(router, core, "k1", "sess-1") == msgs[2].id
 
 
 def test_coalescing_preserves_is_first_on_prebound_thread(tmp_path: Path) -> None:
@@ -99,16 +73,16 @@ def test_coalescing_preserves_is_first_on_prebound_thread(tmp_path: Path) -> Non
         router.on_message("p1", "k-busy", "init")
         router.bind_thread("p1", "k-new", "ext")
         router.subscribe("ext", "k-busy")
-        worker = _start(router.on_message, "p1", "k-busy", "busy")
+        worker = start_thread(router.on_message, "p1", "k-busy", "busy")
         assert entered.wait(5)
         router.on_message("p1", "k-new", "m1")
         router.on_message("p1", "k-new", "m2")
         release.set()
-        _join(worker)
+        join_thread(worker)
         k_new = [
             p
             for sid, p, _ in runtime.calls
-            if sid == "ext" and _tid(core, "k-new") in p
+            if sid == "ext" and thread_id_for(core, "k-new") in p
         ]
         k_new_msgs = core.list_messages("p1", "k-new")
         assert len(k_new) == 1
@@ -141,11 +115,11 @@ def test_mid_turn_post_conflict_and_retry_with_new_after_prevents_duplicate_wake
     adapter, runtime = MockAdapter(), MockRuntime(on_turn)
     with chat(tmp_path, adapter, runtime) as (core, router):
         holder.append(router)
-        worker = _start(router.on_message, "p1", "k1", "hello")
+        worker = start_thread(router.on_message, "p1", "k1", "hello")
         assert entered.wait(5)
         router.on_message("p1", "k1", "actually wait")
         arrived.set()
-        _join(worker)
+        join_thread(worker)
         msgs = core.list_messages("p1", "k1")
         assert [m.text for m in conflicts[0].unread] == ["actually wait"]
         assert str(conflicts[0]) == (
@@ -159,7 +133,7 @@ def test_mid_turn_post_conflict_and_retry_with_new_after_prevents_duplicate_wake
         assert [m.text for m in adapter.messages] == ["revised reply"]
         assert (
             len(runtime.calls) == 1
-            and _cursor(router, core, "k1", "sess-1") == msgs[2].id
+            and cursor_of(router, core, "k1", "sess-1") == msgs[2].id
         )
 
 
@@ -180,17 +154,17 @@ def test_message_after_post_flushes_without_redelivering(tmp_path: Path) -> None
     runtime = MockRuntime(on_turn)
     with chat(tmp_path, MockAdapter(), runtime) as (core, router):
         holder.append(router)
-        worker = _start(router.on_message, "p1", "k1", "first")
+        worker = start_thread(router.on_message, "p1", "k1", "first")
         assert posted.wait(5)
         router.on_message("p1", "k1", "follow up")
         arrived.set()
-        _join(worker)
+        join_thread(worker)
         msgs = core.list_messages("p1", "k1")
         assert [c[:2] for c in runtime.calls] == [
             ("sess-1", f"[{msgs[0].id}] first"),
             ("sess-1", f"[{msgs[2].id}] follow up"),
         ]
-        assert _cursor(router, core, "k1", "sess-1") == msgs[2].id
+        assert cursor_of(router, core, "k1", "sess-1") == msgs[2].id
 
 
 def test_multi_subscriber_idle_wakes_while_busy_buffers_and_conflicts_on_peer(
@@ -223,7 +197,7 @@ def test_multi_subscriber_idle_wakes_while_busy_buffers_and_conflicts_on_peer(
         router.subscribe("sess-1", "k2")
         router.subscribe("ext", "k1")
 
-        worker = _start(router.on_message, "p1", "k2", "hold")
+        worker = start_thread(router.on_message, "p1", "k2", "hold")
         assert entered.wait(5)
         router.on_message("p1", "k1", "question")
         msgs = core.list_messages("p1", "k1")
@@ -232,13 +206,13 @@ def test_multi_subscriber_idle_wakes_while_busy_buffers_and_conflicts_on_peer(
             for sid, p, _ in runtime.calls
         )
         release.set()
-        _join(worker)
+        join_thread(worker)
         assert [(m.id, m.text) for m in conflicts[0].unread] == [
             (msgs[1].id, "question"),
             (msgs[2].id, "ext says"),
         ]
         # PostConflict does not advance cursor, so buffered k1 wake still delivers.
-        k1_id = _tid(core, "k1")
+        k1_id = thread_id_for(core, "k1")
         assert any(sid == "sess-1" and k1_id in p for sid, p, _ in runtime.calls[2:])
 
 
@@ -265,7 +239,7 @@ def test_multi_thread_fifo_flush_and_unsubscribe_drops_pending(tmp_path: Path) -
             core.ensure_thread("p1", key)
             router.subscribe("sess-1", key)
 
-        worker = _start(router.on_message, "p1", "k1", "start")
+        worker = start_thread(router.on_message, "p1", "k1", "start")
         assert entered.wait(5)
         for key, text in (
             ("k2", "two"),
@@ -275,16 +249,16 @@ def test_multi_thread_fifo_flush_and_unsubscribe_drops_pending(tmp_path: Path) -
         ):
             router.on_message("p1", key, text)
         queued.set()
-        _join(worker)
+        join_thread(worker)
 
         drained = [p for sid, p, _ in runtime.calls[2:] if sid == "sess-1"]
         assert len(drained) == 2
-        assert drained[0].startswith(f"[thread {_tid(core, 'k2')}]") and drained[
-            0
-        ].endswith("two")
-        assert drained[1].startswith(f"[thread {_tid(core, 'k3')}]") and drained[
-            1
-        ].endswith("three")
+        assert drained[0].startswith(
+            f"[thread {thread_id_for(core, 'k2')}]"
+        ) and drained[0].endswith("two")
+        assert drained[1].startswith(
+            f"[thread {thread_id_for(core, 'k3')}]"
+        ) and drained[1].endswith("three")
 
 
 def test_empty_thread_catches_first_message_on_post(tmp_path: Path) -> None:
@@ -328,7 +302,7 @@ def test_cli_and_t3_bridge_post_conflict_format_files_and_after_flag(
         chat(tmp_path / "data", adapter, MockRuntime(on_turn)) as (core, router),
         T3Bridge(router, socket_path=sock),
     ):
-        worker = _start(router.on_message, "p1", "k1", "start", ext_id="u1")
+        worker = start_thread(router.on_message, "p1", "k1", "start", ext_id="u1")
         assert entered.wait(5)
         router.on_message("p1", "k1", "line 1\nline 2", reply_to_ext_id="u1")
         core.post("p1", "k1", "", files=[str(attachment)], author_id="peer")
@@ -337,7 +311,7 @@ def test_cli_and_t3_bridge_post_conflict_format_files_and_after_flag(
 
         fds_before = len(os.listdir("/proc/self/fd"))
         arrived.set()
-        _join(worker)
+        join_thread(worker)
         msgs = core.list_messages("p1", "k1")
         m1_id, m2_id, m3_id, m4_id = [m.id for m in msgs]
         rejected, bad_flag, ok = results
@@ -411,15 +385,15 @@ def test_router_close_waits_for_active_turn_and_drops_queued_wakes(
     runtime = MockRuntime(on_turn)
     with Core(data_dir=tmp_path / "run", adapter=MockAdapter()) as core:
         router = Router(core, runtime=runtime, data_dir=tmp_path / "run")
-        worker = _start(router.on_message, "p1", "k1", "first")
+        worker = start_thread(router.on_message, "p1", "k1", "first")
         assert turn_hit.wait(5)
         router.on_message("p1", "k1", "queued-dropped-on-close")
         closed = threading.Event()
-        closer = _start(lambda: (router.close(), closed.set()))
+        closer = start_thread(lambda: (router.close(), closed.set()))
         assert not closed.wait(0.1)
         release_turn.set()
-        _join(worker)
-        _join(closer)
+        join_thread(worker)
+        join_thread(closer)
         assert closed.is_set() and turn_done.is_set()
         assert not router.snapshot().active_sessions
         # Queued wake was cleared on close and never started a second turn.

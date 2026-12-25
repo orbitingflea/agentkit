@@ -11,27 +11,30 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any
 
 import discord
+import pytest
 
 from agentkit.chat import Core, MockRuntime, Router
+from agentkit.chat import discord as discord_mod
 from agentkit.chat._discord_names import strip_status_prefix
+from agentkit.chat._discord_wire import DISCORD_EPOCH_MS
+from agentkit.chat._store import ThreadStore
 from agentkit.chat.discord import DiscordAdapter
 from support.chat import chat, wait_until
-from support.discord_harness import http_error
+from support.discord_harness import ClientLifecycle, http_error
 
 GUILD_ID = 1
 PARENT_ID = 2
 TITLE_PROJECT = f"discord-{GUILD_ID}-{PARENT_ID}"
-_DISCORD_EPOCH_MS = 1420070400000
 _CLOCK_START = 1_700_000_000.0
 _ids = itertools.count(10_000)
 BELL = "\U0001f514 "
 
 
 def snowflake_at(ts: float) -> int:
-    ms = max(1, round(ts * 1000.0) - _DISCORD_EPOCH_MS)
+    ms = max(1, round(ts * 1000.0) - DISCORD_EPOCH_MS)
     return (ms << 22) | (next(_ids) & ((1 << 22) - 1))
 
 
@@ -83,12 +86,13 @@ class TitleGuild:
         return list(self.active)
 
 
-class TitleClient:
+class TitleClient(ClientLifecycle):
     on_message: Any
     on_raw_thread_update: Any
     on_ready: Any
 
     def __init__(self) -> None:
+        super().__init__()
         self.user = SimpleNamespace(id=next(_ids))
         self.guild = TitleGuild()
         self.guilds = [self.guild]
@@ -96,29 +100,6 @@ class TitleClient:
         self.cached = True
         self.fetches = 0
         self.fetch_gate: asyncio.Event | None = None
-        self.loop: asyncio.AbstractEventLoop | None = None
-        self.started = threading.Event()
-        self._closed: asyncio.Event | None = None
-
-    async def __aenter__(self) -> Self:
-        self._closed = asyncio.Event()
-        return self
-
-    async def __aexit__(self, *_: object) -> None:
-        await self.close()
-
-    async def start(self, token: str) -> None:
-        assert self._closed is not None
-        self.loop = asyncio.get_running_loop()
-        self.started.set()
-        await self._closed.wait()
-
-    async def close(self) -> None:
-        if self._closed is not None:
-            self._closed.set()
-
-    async def wait_until_ready(self) -> None:
-        pass
 
     def get_channel(self, channel_id: int) -> FakeThread | None:
         return self.threads.get(channel_id) if self.cached else None
@@ -153,7 +134,7 @@ class TitleHarness:
     def start(self) -> None:
         self.worker = threading.Thread(target=self.adapter.run, daemon=True)
         self.worker.start()
-        assert self.client.started.wait(timeout=5)
+        assert self.client.started.wait(timeout=30)
 
     def call(self, coro: Any) -> Any:
         assert self.client.loop is not None
@@ -277,7 +258,7 @@ def running_title(
             began = time.monotonic()
             adapter.stop()
             if h.worker is not None:
-                h.worker.join(timeout=5)
+                h.worker.join(timeout=30)
                 assert not h.worker.is_alive()
             assert time.monotonic() - began < 2
 
@@ -307,3 +288,32 @@ __all__ = [
     "snowflake_at",
     "wait_until",
 ]
+
+
+def rename_by_human(
+    h: TitleHarness, thread: FakeThread, title: str | None, **kw: Any
+) -> bool:
+    found = h.core.find_thread_by_key(TITLE_PROJECT, str(thread.id))
+    assert found is not None
+    return h.core.set_title(found.id, title, **kw)
+
+
+def title_auto_of(tmp_path: Path, thread: FakeThread) -> int | None:
+    found = ThreadStore(tmp_path).find_by_key(TITLE_PROJECT, str(thread.id))
+    assert found is not None
+    return found.title_auto
+
+
+def name_view(h: TitleHarness, thread: FakeThread) -> Any:
+    return h.adapter.inspect_name(str(thread.id))
+
+
+def short_port_timeout(monkeypatch: pytest.MonkeyPatch, timeout: float = 0.05) -> None:
+    real = discord_mod.DiscordPort
+    monkeypatch.setattr(
+        discord_mod,
+        "DiscordPort",
+        lambda client, place_of, *, io_timeout=timeout: real(
+            client, place_of, io_timeout=timeout
+        ),
+    )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +19,6 @@ from support.discord_harness import (
     FakeGuild,
     HTTPError,
     running,
-    wait_until,
 )
 
 import agentkit.chat._discord_loop as discord_loop
@@ -178,53 +177,38 @@ def test_chunkio_send_edit_delete_partial_vs_delivery_unknown(
     asyncio.run(run())
 
 
-def test_chunkio_serializes_per_thread_and_caller_expired_skips_rpc(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    file_path = tmp_path / "payload.txt"
-    file_path.write_bytes(b"hello")
-    with running(tmp_path / "data", send_timeout=0.1) as h:
-        h.deliver(h.message("topic", mention=True))
-        (thread,) = h.client.created
-        project, key = h.project(), str(thread.id)
+def test_chunkio_serializes_per_thread_and_caller_expired_skips_rpc() -> None:
+    client = FakeClient()
+    thread = _make_thread(client, channel_id=77)
+    expired = threading.Event()
 
-        first_entered = threading.Event()
-        release_first = asyncio.Event()
+    async def run() -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
         orig_send = thread.send
-        active = 0
-        max_overlap = 0
 
-        async def tracked_send(content: str | None = None, **kwargs: Any) -> Any:
-            nonlocal active, max_overlap
-            active += 1
-            max_overlap = max(max_overlap, active)
-            try:
-                if content == "first":
-                    first_entered.set()
-                    await release_first.wait()
-                return await orig_send(content, **kwargs)
-            finally:
-                active -= 1
+        async def held_send(content: str | None = None, **kwargs: Any) -> Any:
+            if content == "first":
+                entered.set()
+                await release.wait()
+            return await orig_send(content, **kwargs)
 
-        monkeypatch.setattr(thread, "send", tracked_send)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f1 = pool.submit(h.adapter.send, project, key, "first")
-            assert first_entered.wait(5.0)
-            # Second write queues behind _thread_io_lock[tid], times out before starting,
-            # and must issue ZERO RPCs once lock releases.
-            with pytest.raises(DeliveryUnknown) as exp_err:
-                h.adapter.send(project, key, "expired-second", files=[str(file_path)])
-            assert isinstance(exp_err.value.cause, TimeoutError)
-            assert exp_err.value.visible_ext_id is None
-            h.loop.call_soon_threadsafe(release_first.set)
-            with pytest.raises(DeliveryUnknown):
-                f1.result(timeout=5.0)
+        thread.send = held_send
+        io = ChunkIO()
+        first = asyncio.create_task(io.send(client, 77, ["first"], 1))
+        await entered.wait()
+        rest = [
+            asyncio.create_task(io.send(client, 77, ["late"], 1, expired=expired)),
+            asyncio.create_task(io.send(client, 77, ["next"], 1)),
+        ]
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert thread.texts == []
+        expired.set()
+        release.set()
+        await asyncio.gather(first, *rest)
 
-        wait_until(lambda: thread.texts == ["first"])
-        h.drain()
-        h.drain()
-        assert thread.texts == ["first"]
-        assert max_overlap == 1
+    asyncio.run(run())
+    assert thread.texts == ["first", "next"]
 
 
 def test_three_path_fd_cleanup_preschedule_prestep_cancel_and_finally(

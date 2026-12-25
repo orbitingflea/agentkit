@@ -8,7 +8,6 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -23,13 +22,6 @@ from support.t3_server import (
 
 import agentkit.chat._t3_client as t3_client_mod
 from agentkit.chat import SessionInvalidError
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
 
 
 def _inject(fake: FakeT3, failures: tuple[str, ...]) -> None:

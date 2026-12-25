@@ -17,6 +17,7 @@ from support.discord_title_harness import (
     TitleHarness,
     http_error,
     make_event,
+    name_view,
     running_title,
     set_event,
     wait_until,
@@ -58,10 +59,6 @@ def _set(h: TitleHarness, thread: FakeThread, title: str, **kw: Any) -> bool:
     found = h.core.find_thread_by_key(TITLE_PROJECT, str(thread.id))
     assert found is not None
     return h.core.set_title(found.id, title, **kw)
-
-
-def _view(h: TitleHarness, thread: FakeThread) -> Any:
-    return h.adapter.inspect_name(str(thread.id))
 
 
 def test_core_without_adapter_hook_persists_normalized_title(tmp_path: Path) -> None:
@@ -244,7 +241,7 @@ def test_discord_parks_threads_it_must_not_rename(
         setattr(thread, attr, value)
         assert _set(h, thread, "New")
         wait_until(
-            lambda: (v := _view(h, thread)) is not None
+            lambda: (v := name_view(h, thread)) is not None
             and v.park in ("archived", "moved")
         )
         assert thread.edits == []
@@ -266,7 +263,8 @@ def test_discord_applies_committed_title_after_start_and_retries_after_forbidden
         with caplog.at_level(logging.WARNING):
             assert _set(h, thread, "New")
             wait_until(
-                lambda: (v := _view(h, thread)) is not None and v.park == "forbidden"
+                lambda: (v := name_view(h, thread)) is not None
+                and v.park == "forbidden"
             )
         assert "Cannot rename" in caplog.text
         h.clock.now += 5
@@ -275,7 +273,7 @@ def test_discord_applies_committed_title_after_start_and_retries_after_forbidden
         with caplog.at_level(logging.WARNING):
             assert _set(h, thread, "Retry")
             wait_until(
-                lambda: (v := _view(h, thread)) is not None and v.park == "archived"
+                lambda: (v := name_view(h, thread)) is not None and v.park == "archived"
             )
         assert "rename" not in caplog.text and len(thread.errors) == 0
 
@@ -392,7 +390,7 @@ def test_discord_queued_sync_skips_fetch_after_title_settles(tmp_path: Path) -> 
         h.wake(thread)
         h.call(set_event(thread.gate))
         wait_until(lambda: thread.edits == ["✅ Short"])
-        wait_until(lambda: (v := _view(h, thread)) is not None and not v.has_task)
+        wait_until(lambda: (v := name_view(h, thread)) is not None and not v.has_task)
         assert h.client.fetches == before_fetches + 2
         assert thread.edits == ["✅ Short"]
 

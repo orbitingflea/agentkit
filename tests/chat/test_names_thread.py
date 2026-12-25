@@ -354,12 +354,7 @@ def test_rate_limit_cap_invariant_across_ok_unclear_and_restart() -> None:
     assert len([t for t in commits if t > now - lim.window]) == lim.cap
 
 
-def check_names_c1_c2_r3_prod(
-    *,
-    ablate_follow_plan: bool = False,
-    ablate_park_wgen_guard: bool = False,
-    ablate_wait_wgen_guard: bool = False,
-) -> tuple[bool, int, str]:
+def test_names_c1_c2_r3() -> None:
     """Verify C-1 (deferred badge follow-up), C-2 (park wgen), and C-R4 (wait wgen)."""
     lim = Limits(
         delay=30.0, unblock_delay=60.0, hold=0.0, window=600.0, cap=3, reserve=1
@@ -374,33 +369,17 @@ def check_names_c1_c2_r3_prod(
     ns1, inf1 = auto.plan_write(ns1, f"{BELL}Old", ns1, ts1, (), 30.0)
     assert inf1 is not None and inf1.target == f"{BELL}New"
     ns1_after, _ = auto.on_write(ns1, inf1, WriteOk(), (inf1.slot,), 30.0)
-    need_write = (
-        ns1.write_gen != inf1.state.write_gen
-        if ablate_follow_plan
-        else ns1_after.need_write
-    )
-    if not need_write or (not ablate_follow_plan and ns1_after.sleep_until != 60.0):
-        return (
-            False,
-            3,
-            "I-C3 PATCH OK cleared need_write while badge was still settling",
-        )
+    assert ns1_after.need_write and ns1_after.sleep_until == 60.0
 
     ns2 = NameState(need_read=False, need_write=True, write_gen=1)
     ts2 = TitleSnapshot(title="T1", title_auto=1, title_shown=("T0",))
     ns2, inf2 = auto.plan_write(ns2, "T0", ns2, ts2, (), 100.0)
     assert inf2 is not None
     ns2, _ = ns2.on_title(now=101.0)
-    inf2_eff = (
-        replace(inf2, state=replace(inf2.state, write_gen=ns2.write_gen))
-        if ablate_park_wgen_guard
-        else inf2
-    )
     ns2_after, _ = auto.on_write(
-        ns2, inf2_eff, WriteRefused("forbidden"), (inf2.slot,), 101.0
+        ns2, inf2, WriteRefused("forbidden"), (inf2.slot,), 101.0
     )
-    if ns2_after.park is not None:
-        return False, 3, "I-C3 stale 403 parked over concurrent set_title"
+    assert ns2_after.park is None
 
     ns3 = NameState(
         badge=RUN, badge_since=0.0, need_read=False, need_write=True, write_gen=1
@@ -408,22 +387,9 @@ def check_names_c1_c2_r3_prod(
     ts3 = TitleSnapshot(title="Old", title_auto=1, title_shown=("Old",))
     ss3 = ns3
     ns3, _ = ns3.on_title(now=30.0)
-    ss3_eff = replace(ss3, write_gen=ns3.write_gen) if ablate_wait_wgen_guard else ss3
-    ns3_after, inf3 = auto.plan_write(ns3, f"{BELL}Old", ss3_eff, ts3, (), 30.0)
+    ns3_after, inf3 = auto.plan_write(ns3, f"{BELL}Old", ss3, ts3, (), 30.0)
     assert inf3 is None
-    if ns3_after.sleep_until != 0.0:
-        return (
-            False,
-            3,
-            "I-C3 stale Wait(until) overwrote wake after concurrent set_title",
-        )
-
-    return True, 3, "PASS"
-
-
-def test_names_c1_c2_r3_full_passes() -> None:
-    ok, _states, msg = check_names_c1_c2_r3_prod()
-    assert ok, msg
+    assert ns3_after.sleep_until == 0.0
 
 
 def test_status_write_ok_resets_stale_title_since_unless_concurrent_title() -> None:

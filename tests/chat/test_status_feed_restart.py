@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from support.chat import chat, wait_until
@@ -20,30 +21,6 @@ from agentkit.chat._status_feed import StatusFeedWatcher
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
 from agentkit.chat.testing import RecordingAdapter
-
-
-def _holder_restart_script(
-    tmp_path: Path, name: str, runs: Path, pid_file: Path, thread_id: str
-) -> list[str]:
-    return write_script(
-        tmp_path,
-        name,
-        f"""
-import json, pathlib, subprocess, sys, time
-p = pathlib.Path({str(runs)!r})
-run = len(p.read_text().splitlines()) + 1 if p.exists() else 1
-with p.open("a") as fh:
-    fh.write(f"{{run}}\\n")
-if run == 1:
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))
-    print(json.dumps({{{thread_id!r}: "blocked"}}), flush=True)
-    time.sleep(0.05)
-    sys.exit(5)
-print(json.dumps({{{thread_id!r}: "done"}}), flush=True)
-time.sleep(60)
-""",
-    )
 
 
 def _stubborn_restart_script(
@@ -82,28 +59,6 @@ print(json.dumps({{{thread_id!r}: "done"}}), flush=True)
 time.sleep(60)
 """,
     )
-
-
-def test_descendant_holding_stdout_is_torn_down_and_restarted(tmp_path: Path) -> None:
-    adapter = RecordingAdapter()
-    runs = tmp_path / "runs.txt"
-    child_pid_file = tmp_path / "grandchild.pid"
-
-    with chat(tmp_path / "data", adapter, MockRuntime()) as (core, router):
-        router.on_message("p1", "k1", "one")
-        t1 = router.session("sess-1")
-        assert t1 is not None
-        cmd = _holder_restart_script(
-            tmp_path, "holder.py", runs, child_pid_file, t1.thread_id
-        )
-        with StatusFeedWatcher(
-            core, cmd, startup_timeout=5.0, restart_delay=0.05, max_restart_delay=0.2
-        ) as watcher:
-            watcher.start()
-            wait_until(lambda: adapter.live_statuses.get(("p1", "k1")) == "done")
-            gpid = int(child_pid_file.read_text())
-            with pytest.raises(ProcessLookupError):
-                os.kill(gpid, 0)
 
 
 def test_child_closing_stdout_while_alive_is_torn_down_and_restarted(
@@ -146,12 +101,34 @@ time.sleep(60)
                 os.kill(first_pid, 0)
 
 
-def test_backoff_grows_across_snapshot_crash_loop_and_resets_after_healthy_uptime(
-    tmp_path: Path,
-) -> None:
-    adapter = RecordingAdapter()
-    events = tmp_path / "events.txt"
+def _restart_delays(caplog: pytest.LogCaptureFixture) -> list[float]:
+    return [
+        rec.args[1]
+        for rec in caplog.records
+        if isinstance(rec.args, tuple)
+        and "restarting in" in rec.msg
+        and isinstance(rec.args[1], float)
+    ]
 
+
+def test_backoff_grows_across_snapshot_crash_loop_and_resets_after_healthy_uptime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The feed's clock moves only while run 3 is alive, so only run 3 is healthy."""
+    adapter = RecordingAdapter()
+    runs, may_exit = tmp_path / "runs.txt", tmp_path / "may-exit"
+    ticks = 0
+
+    def status() -> str | None:
+        return adapter.live_statuses.get(("p1", "k1"))
+
+    def monotonic() -> float:
+        nonlocal ticks
+        ticks += status() == "in_progress"
+        return float(ticks)
+
+    monkeypatch.setattr(status_feed_mod, "time", SimpleNamespace(monotonic=monotonic))
+    caplog.set_level(logging.WARNING, logger=status_feed_mod.__name__)
     with chat(tmp_path / "data", adapter, MockRuntime()) as (core, router):
         router.on_message("p1", "k1", "one")
         t1 = router.session("sess-1")
@@ -161,43 +138,27 @@ def test_backoff_grows_across_snapshot_crash_loop_and_resets_after_healthy_uptim
             "crash_loop.py",
             f"""
 import json, pathlib, sys, time
-p = pathlib.Path({str(events)!r})
-lines = p.read_text().splitlines() if p.exists() else []
-run = sum(1 for line in lines if line.startswith("start ")) + 1
-with p.open("a") as fh:
-    fh.write(f"start {{run}} {{time.monotonic():.6f}}\\n")
-if run in (1, 2):
-    print(json.dumps({{{t1.thread_id!r}: "blocked"}}), flush=True)
-    with p.open("a") as fh:
-        fh.write(f"exit {{run}} {{time.monotonic():.6f}}\\n")
+with open({str(runs)!r}, "a+") as fh:
+    fh.write("x")
+    fh.seek(0)
+    run = len(fh.read())
+status = {{1: "blocked", 2: "blocked", 3: "in_progress"}}.get(run, "done")
+print(json.dumps({{{t1.thread_id!r}: status}}), flush=True)
+while run == 3 and not pathlib.Path({str(may_exit)!r}).exists():
+    time.sleep(0.01)
+if run <= 3:
     sys.exit(2)
-if run == 3:
-    print(json.dumps({{{t1.thread_id!r}: "in_progress"}}), flush=True)
-    time.sleep(0.45)
-    with p.open("a") as fh:
-        fh.write(f"exit {{run}} {{time.monotonic():.6f}}\\n")
-    sys.exit(2)
-print(json.dumps({{{t1.thread_id!r}: "done"}}), flush=True)
 time.sleep(60)
 """,
         )
         with StatusFeedWatcher(
-            core, cmd, startup_timeout=5.0, restart_delay=0.1, max_restart_delay=0.35
+            core, cmd, startup_timeout=30.0, restart_delay=0.1, max_restart_delay=0.35
         ) as watcher:
             watcher.start()
-            wait_until(lambda: adapter.live_statuses.get(("p1", "k1")) == "done")
-
-        marks: dict[tuple[str, int], float] = {}
-        for line in events.read_text().splitlines():
-            kind, run_s, ts_s = line.split()
-            marks[(kind, int(run_s))] = float(ts_s)
-
-        # Run 2 emitted a snapshot then crashed immediately -> backoff doubled (~0.2s).
-        gap_after_run2 = marks[("start", 3)] - marks[("exit", 2)]
-        assert gap_after_run2 >= 0.16
-        # Run 3 stayed healthy >= max_restart_delay (0.35s) -> backoff reset (~0.1s).
-        gap_after_run3 = marks[("start", 4)] - marks[("exit", 3)]
-        assert gap_after_run3 < 0.25
+            wait_until(lambda: ticks >= 3, timeout=30.0)
+            may_exit.touch()
+            wait_until(lambda: status() == "done", timeout=30.0)
+    assert _restart_delays(caplog) == [0.1, 0.2, 0.1]
 
 
 def test_slow_snapshot_apply_after_feed_exit_does_not_reset_backoff(
@@ -242,58 +203,8 @@ def test_slow_snapshot_apply_after_feed_exit_does_not_reset_backoff(
         ) as watcher,
     ):
         watcher.start()
-        delays: list[float] = []
-
-        def _have_three() -> bool:
-            delays[:] = [
-                float(rec.args[1])
-                for rec in caplog.records
-                if isinstance(rec.args, tuple)
-                and len(rec.args) >= 2
-                and isinstance(rec.args[1], (int, float))
-                and "restarting in" in rec.msg
-            ]
-            return len(delays) >= 3
-
-        wait_until(_have_three, timeout=6.0)
-    assert delays[:3] == [0.1, 0.2, 0.35]
-
-
-def test_killpg_never_called_after_proc_reaped_on_exit_and_close(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    audit = KillpgAudit(monkeypatch)
-    adapter = RecordingAdapter()
-    runs = tmp_path / "runs.txt"
-
-    with chat(tmp_path / "data", adapter, MockRuntime()) as (core, router):
-        router.on_message("p1", "k1", "one")
-        t1 = router.session("sess-1")
-        assert t1 is not None
-        cmd = write_script(
-            tmp_path,
-            "exit_then_stay.py",
-            f"""
-import json, os, pathlib, time
-p = pathlib.Path({str(runs)!r})
-run = len(p.read_text().splitlines()) + 1 if p.exists() else 1
-with p.open("a") as fh:
-    fh.write(f"{{run}}\\n")
-if run == 1:
-    print(json.dumps({{{t1.thread_id!r}: "blocked"}}), flush=True)
-    os._exit(7)
-print(json.dumps({{{t1.thread_id!r}: "done"}}), flush=True)
-time.sleep(60)
-""",
-        )
-        with StatusFeedWatcher(
-            core, cmd, startup_timeout=5.0, restart_delay=0.05, max_restart_delay=0.2
-        ) as watcher:
-            watcher.start()
-            wait_until(lambda: adapter.live_statuses.get(("p1", "k1")) == "done")
-
-    assert audit.calls
-    assert audit.violations == []
+        wait_until(lambda: len(_restart_delays(caplog)) >= 3, timeout=30.0)
+    assert _restart_delays(caplog)[:3] == [0.1, 0.2, 0.35]
 
 
 def _assert_stubborn_restart_sigkilled(

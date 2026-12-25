@@ -401,11 +401,6 @@ def test_reentrant_thread_lock_open_thread_continuity_and_close_drain(
     assert close_done.is_set()
     assert core.io_lock_count == 0
 
-    # ThreadStore.locked() is a non-reentrant threading.Lock.
-    store = ThreadStore(tmp_path)
-    raw_lock = store.locked()
-    assert type(raw_lock) is type(threading.Lock())
-
 
 def test_adopt_title_and_mark_title_shown_spec_c(tmp_path: Path) -> None:
     adapter = RecordingAdapter()

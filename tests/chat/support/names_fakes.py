@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from agentkit.chat import Core, Message, MockAdapter, Thread
-from agentkit.chat._names import NameSync
+from agentkit.chat._discord_names import DiscordCodec
+from agentkit.chat._names import Limits, NameSync
 from agentkit.chat._names_model import (
     Archived,
     Live,
@@ -255,3 +257,34 @@ class AutoTitleEnv:
 
     def close(self) -> None:
         self.core.close()
+
+
+@asynccontextmanager
+async def running_sync(
+    source: FakeSource,
+    port: Any,
+    clock: FakeClock,
+    *,
+    data_dir: Path | None = None,
+    codec: DiscordCodec | None = None,
+    limits: Limits | None = None,
+    cap: int = 2,
+    sleep: Any = asyncio.sleep,
+) -> AsyncGenerator[NameSync]:
+    """Run a `NameSync` on `port` and stop it at the end."""
+    sync = NameSync(
+        codec or DiscordCodec(),
+        source,
+        limits=limits
+        or Limits(
+            delay=30.0, unblock_delay=60.0, cap=cap, pacer_burst=100, pacer_rate=1000.0
+        ),
+        data_dir=data_dir,
+        clock=clock,
+        sleep=sleep,
+    )
+    sync.start(port)
+    try:
+        yield sync
+    finally:
+        await sync.stop()

@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
 
@@ -30,13 +27,6 @@ from agentkit.chat.zulip import (
 )
 
 _SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
-
-
-@pytest.fixture
-def sock_dir() -> Iterator[Path]:
-    path = Path(tempfile.mkdtemp(prefix="aczu-"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def _config(tmp_path: Path, sock_dir: Path, **overrides: Any) -> dict[str, Any]:

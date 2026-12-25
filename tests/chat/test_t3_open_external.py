@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +9,8 @@ import pytest
 from support.chat import chat, is_msg_id
 from support.cli import run_t3_cli
 from support.t3_server import (
-    FAILED_NOTICE,
-    SYNCED,
     FakeT3,
     make_t3_runtime,
-    shell_snapshot,
-    shell_thread,
-    shell_updated,
-    watching,
 )
 
 import agentkit.chat._t3_client as t3_client_mod
@@ -27,21 +18,6 @@ from agentkit.chat import MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-@pytest.fixture
-def sock() -> Iterator[Path]:
-    # Short path under TMPDIR keeps AF_UNIX socket paths below the OS limit.
-    path = Path(tempfile.mkdtemp(prefix="act3-"))
-    yield path / "bridge.sock"
-    shutil.rmtree(path, ignore_errors=True)
 
 
 class _Hooks:
@@ -96,11 +72,6 @@ def test_unset_thread_id_opens_threads_in_default_and_explicit_channel(
         assert core.read("p42", "t-2") == f"[{t2_m1}] agent: body\n  [attachment] a.txt"
         assert len(runtime.started) == 1
         assert runtime.calls[-1][1].endswith("\n\ngo")
-        # Other commands still need a bound T3 thread.
-        post = run_t3_cli([*cli, "post", "x"], thread_id=None)
-        assert post.returncode == 2 and "T3CODE_THREAD_ID must be set" in post.stderr
-        unknown = run_t3_cli([*cli, "post", "x"], thread_id="t3-free")
-        assert unknown.returncode == 1 and "unknown T3 thread" in unknown.stderr
     assert hooks.validated == []
 
 
@@ -301,18 +272,3 @@ def test_reply_hint_reaches_prepopulated_bound_thread_once(
         f"\n\n[{f_msgs[0].id}] hello"
     )
     assert hint not in texts[2] and texts[3] == f"[{f_msgs[1].id}] again"
-
-
-def test_watcher_covers_bound_threads_in_other_t3_projects(
-    fake: FakeT3, tmp_path: Path
-) -> None:
-    adapter = RecordingAdapter()
-    with watching(fake, tmp_path, settle_delay=0.0, adapter=adapter):
-        stale = shell_thread("sess-1", run="old", project="proj-9")
-        fake.shell_send(shell_snapshot(1, stale), SYNCED)
-        running = shell_thread("sess-2", status="running", project="proj-9")
-        fake.shell_send(shell_updated(running, 2))
-        assert adapter.wait_busy(1) == [("p1", "k2", True)]
-        fake.shell_send(shell_updated(shell_thread("sess-2", project="proj-9"), 3))
-        assert adapter.wait_notices(1) == [("p1", "k2", FAILED_NOTICE)]
-        assert adapter.busy == [("p1", "k2", True), ("p1", "k2", False)]

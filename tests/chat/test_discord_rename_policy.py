@@ -12,6 +12,7 @@ from support.discord_title_harness import (
     TITLE_PROJECT,
     FakeThread,
     TitleHarness,
+    rename_by_human,
     running_title,
     wait_until,
 )
@@ -176,14 +177,6 @@ def test_plan_table(
     assert (p.target, p.due, p.reason, p.cls) == (target, due, reason, cls)
 
 
-def _rename(
-    h: TitleHarness, tmp_path: Path, thread: FakeThread, title: str, **kw: Any
-) -> bool:
-    found = ThreadStore(tmp_path).find_by_key(TITLE_PROJECT, str(thread.id))
-    assert found is not None
-    return h.core.set_title(found.id, title, **kw)
-
-
 def _watcher(
     h: TitleHarness, tmp_path: Path, gen: Any, *, clock: Any | None = None
 ) -> AutoTitleWatcher:
@@ -212,7 +205,7 @@ def test_hold_coalesces_first_title_with_status(tmp_path: Path) -> None:
         h.poke(thread, after=60)
         h.poke(thread, after=60)
         assert thread.edits == []
-        assert _rename(h, tmp_path, thread, "Fix login", expected_title=thread.name)
+        assert rename_by_human(h, thread, "Fix login", expected_title=thread.name)
         wait_until(lambda: thread.edits == [f"{BELL}Fix login"])
         assert h.title(thread) == "Fix login"
         h.status(thread, "done")
@@ -228,7 +221,7 @@ def test_hold_expires_then_late_title_still_applies(tmp_path: Path) -> None:
         assert thread.edits == []
         h.poke(thread, after=1)
         assert thread.edits == ["✅ starter"]
-        assert _rename(h, tmp_path, thread, "Late", expected_title="starter")
+        assert rename_by_human(h, thread, "Late", expected_title="starter")
         wait_until(lambda: thread.edits == ["✅ starter", "✅ Late"])
 
 

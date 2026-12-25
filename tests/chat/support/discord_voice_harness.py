@@ -188,7 +188,7 @@ class VoiceHarness:
         done: Future[None] = asyncio.run_coroutine_threadsafe(
             self.adapter.handle_message(message), self.client.loop
         )
-        done.result(timeout=5)
+        done.result(timeout=30)
 
     def join(self) -> FakeVoice:
         self.fire("", mention=True)

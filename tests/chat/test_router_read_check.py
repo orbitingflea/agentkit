@@ -7,8 +7,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id
+from support.chat import chat, cursor_of, is_msg_id, last_prompt_id
 from support.cli import run_cli
+from support.external import FakeExternal
 
 from agentkit.chat import (
     Core,
@@ -18,74 +19,7 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
-from agentkit.chat._external import ExternalBackend
-from agentkit.chat._listing import ListStatus
-from agentkit.chat._types import Channel, Thread, ThreadPage
 from agentkit.chat.testing import RecordingAdapter
-
-
-class _StubExternal:
-    prefix = "t3"
-
-    def __init__(self) -> None:
-        self.posts: list[tuple[str, str, str]] = []
-
-    def list_channels(self) -> list[Channel]:
-        return [Channel("t3")]
-
-    def list_threads(
-        self,
-        channel: str | None = None,
-        *,
-        status: ListStatus = "open",
-        limit: int | None = None,
-    ) -> ThreadPage:
-        _ = (channel, status, limit)
-        return ThreadPage((), complete=True)
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        _ = (ref, channel, limit)
-        return ""
-
-    def open_thread(
-        self,
-        channel: str,
-        *,
-        title: str,
-        text: str = "",
-        request_id: str | None = None,
-    ) -> Thread:
-        _ = (channel, title, text, request_id)
-        return Thread("ext-1", "ext-1", "Ext")
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        _ = (author, request_id)
-        self.posts.append((ref, channel, text))
-        return "ext-msg-1"
-
-
-def _tid(core: Core, key: str) -> str:
-    thread = core.find_thread_by_key("p1", key)
-    assert thread is not None
-    return thread.id
-
-
-def _cursor(router: Router, core: Core, key: str, sid: str) -> str | None:
-    matches = [
-        sub for sub in router.subscribers_of(_tid(core, key)) if sub.session_id == sid
-    ]
-    assert len(matches) == 1
-    return matches[0].cursor_msg_id
 
 
 def test_missing_empty_whitespace_and_unknown_after_never_leak_tip_id(
@@ -140,11 +74,11 @@ def test_parallel_stale_posts_fail_statelessly_and_multi_post_is_idempotent(
             True,
             True,
         )
-        assert _cursor(router, core, "k1", "sess-1") == m4_id
+        assert cursor_of(router, core, "k1", "sess-1") == m4_id
 
         # New message arrives while cursor is not yet advanced (e.g. direct core receive).
         _, m5, _, _ = core.receive("p1", "k1", "actually stop")
-        assert _cursor(router, core, "k1", "sess-1") == m4_id
+        assert cursor_of(router, core, "k1", "sess-1") == m4_id
 
         # Two parallel/repeated stale posts BOTH conflict and NEVER advance cursor.
         for attempt in ("stale 1", "stale 2"):
@@ -154,14 +88,14 @@ def test_parallel_stale_posts_fail_statelessly_and_multi_post_is_idempotent(
                 (m5.id, "actually stop")
             ]
             assert f"--after {m5.id}" in str(exc.value)
-            assert _cursor(router, core, "k1", "sess-1") == m4_id
+            assert cursor_of(router, core, "k1", "sess-1") == m4_id
 
         assert [m.text for m in adapter.messages] == ["reply 1", "reply 2", "reply 3"]
 
         # Presenting m5 succeeds and advances cursor.
         m6_id = session.post("revised", after=m5.id)
         assert is_msg_id(m6_id, 6)
-        assert _cursor(router, core, "k1", "sess-1") == m6_id
+        assert cursor_of(router, core, "k1", "sess-1") == m6_id
 
 
 def test_after_none_allows_empty_or_self_only_thread_and_rejects_non_self(
@@ -243,7 +177,7 @@ def test_post_conflict_inline_budget_count_and_byte_caps(tmp_path: Path) -> None
 def test_external_post_rejects_after_including_empty_string_and_allows_omission(
     tmp_path: Path,
 ) -> None:
-    ext: ExternalBackend = _StubExternal()
+    ext = FakeExternal("t3", "T3")
     with chat(tmp_path, MockAdapter(), MockRuntime(), externals=(ext,)) as (_, router):
         for bad_after in ("m-1-abcdef", "none", ""):
             with pytest.raises(
@@ -264,37 +198,8 @@ def test_external_post_rejects_after_including_empty_string_and_allows_omission(
             "post",
             {"channel": "t3", "thread": "t3-1", "text": "hello ext"},
         )
-        assert res == {"msg_id": "ext-msg-1"}
-        assert isinstance(ext, _StubExternal) and ext.posts == [
-            ("t3-1", "t3", "hello ext")
-        ]
-
-
-def test_legacy_m_seq_id_on_disk_works_as_after_anchor(tmp_path: Path) -> None:
-    adapter = MockAdapter()
-    with chat(tmp_path, adapter, MockRuntime()) as (core, router):
-        thread, _ = core.ensure_thread("p1", "k1")
-        jsonl = tmp_path / "p1" / "threads" / f"{thread.id}.jsonl"
-        jsonl.write_text(
-            json.dumps(
-                {
-                    "op": "add",
-                    "id": "m-1",
-                    "role": "user",
-                    "text": "legacy msg",
-                    "ts": "2026-01-01T00:00:00Z",
-                    "ext_id": "",
-                }
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        router.bind_thread("p1", "k1", "s1")
-        session = router.session("s1")
-        assert session is not None
-        m2_id = session.post("new reply", after="m-1")
-        assert is_msg_id(m2_id, 2)
-        assert [m.text for m in adapter.messages] == ["new reply"]
+        assert res == {"msg_id": "m-1"}
+        assert ext.posts == [("t3-1", "t3", "hello ext")]
 
 
 def test_cold_rebuild_zero_state_cursor_advance_sync_async_and_failed(
@@ -330,12 +235,12 @@ def test_cold_rebuild_zero_state_cursor_advance_sync_async_and_failed(
         router.on_message("p1", "k1", "expire")
         k1_msgs = core.list_messages("p1", "k1")
         k2_msgs = core.list_messages("p1", "k2")
-        assert _cursor(router, core, "k1", "sess-3") == k1_msgs[-1].id
+        assert cursor_of(router, core, "k1", "sess-3") == k1_msgs[-1].id
         # Spec A4: durable author_id (`as_id`) stays "sess-1" across rebuilds.
         assert k2_msgs[1].author_id == "sess-1"
         assert k2_msgs[2].text == "after-post human"
         # k2 had an unread message after post, so drain delivered it too.
-        assert _cursor(router, core, "k2", "sess-3") == k2_msgs[-1].id
+        assert cursor_of(router, core, "k2", "sess-3") == k2_msgs[-1].id
 
     # 2. Failed rebuild turn keeps the replacement session (I-A5); any published
     # post uses durable `as_id` and advances its cursor via A4.
@@ -359,7 +264,7 @@ def test_cold_rebuild_zero_state_cursor_advance_sync_async_and_failed(
         with pytest.raises(RuntimeError, match="rebuild crashed"):
             router.on_message("p1", "k1", "expire")
         msgs = core.list_messages("p1", "k1")
-        assert _cursor(router, core, "k1", "sess-2") == msgs[-1].id
+        assert cursor_of(router, core, "k1", "sess-2") == msgs[-1].id
         assert (
             msgs[-1].text == "partial before crash" and msgs[-1].author_id == "sess-1"
         )
@@ -379,7 +284,7 @@ def test_cold_rebuild_zero_state_cursor_advance_sync_async_and_failed(
         router.on_message("p1", "k1", "hi")
         router.on_message("p1", "k1", "expire")
         msgs = core.list_messages("p1", "k1")
-        assert _cursor(router, core, "k1", "sess-2") == msgs[-1].id
+        assert cursor_of(router, core, "k1", "sess-2") == msgs[-1].id
 
 
 def test_cli_empty_after_flag_rejected_not_treated_as_none(tmp_path: Path) -> None:

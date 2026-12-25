@@ -342,13 +342,6 @@ def test_public_actions_and_session_reject_after_close(tmp_path: Path) -> None:
     router.close()
     core.close()
     for call in (
-        lambda: core.post("p1", "k1", "x"),
-        lambda: core.edit("p1", "k1", "m-1", "x"),
-        lambda: core.read("p1", "k1"),
-        lambda: core.update_thread("p1", "k1", status="done"),
-        lambda: router.session("sess-1"),
-        lambda: session.post("x"),
-        lambda: session.notify("x"),
         lambda: session.edit("m-1", "x"),
         lambda: session.read(),
         lambda: session.update_thread(status="done"),

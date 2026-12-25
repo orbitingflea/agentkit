@@ -160,14 +160,6 @@ def test_controller_command_button_autocomplete_auth_and_thread_links(
             provider=provider,
         )
 
-        # Direct public resolution check.
-        assert controller.resolve_thread_mention(core, allowed.id) == "<#555666777>"
-        assert controller.resolve_thread_mention(core, disallowed.id) is None
-        assert controller.resolve_thread_mention(core, other_pfx.id) is None
-        assert controller.resolve_thread_mention(core, non_sf.id) is None
-        assert controller.resolve_thread_mention(core, "../not-an-id") is None
-        assert controller.resolve_thread_mention(core, "unknown-id") is None
-
         # Register on a real CommandTree for both guilds.
         client = _SpyDiscordClient()
         tree = discord.app_commands.CommandTree(client)

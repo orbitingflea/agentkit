@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -18,6 +17,7 @@ from support.t3_server import (
     USAGE_NOTICE,
     FakeT3,
     make_t3_runtime,
+    notices_of,
     shell_snapshot,
     shell_thread,
     shell_updated,
@@ -27,17 +27,6 @@ from support.t3_server import (
 from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
 from agentkit.chat.testing import RecordingAdapter
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeT3]:
-    server = FakeT3()
-    yield server
-    server.close()
-
-
-def _notices(adapter: RecordingAdapter, count: int) -> list[tuple[str, str]]:
-    return [(key, text) for _, key, text in adapter.wait_notices(count)]
 
 
 def test_watcher_seeds_old_failures_and_notifies_new_run_once(
@@ -52,7 +41,7 @@ def test_watcher_seeds_old_failures_and_notifies_new_run_once(
         started = time.monotonic()
         failed = shell_thread("sess-2", lastError="/private/path: internal secret")
         fake.shell_send(shell_updated(failed, 6))
-        assert _notices(adapter, 1) == [("k2", FAILED_NOTICE)]
+        assert notices_of(adapter, 1) == [("k2", FAILED_NOTICE)]
         assert time.monotonic() - started >= 0.2
         assert [m.text for m in core.list_messages("p1", "k2")] == ["hi"]
 
@@ -64,7 +53,7 @@ def test_watcher_seeds_old_failures_and_notifies_new_run_once(
                 8,
             )
         )
-        assert _notices(adapter, 2) == [
+        assert notices_of(adapter, 2) == [
             ("k2", FAILED_NOTICE),
             ("k2", AUTH_NOTICE),
         ]
@@ -83,7 +72,7 @@ def test_watcher_cancels_notice_when_t3_retries_before_settle(
         )
         fake.shell_send(shell_updated(shell_thread("sess-2", lastError="last"), 6))
         # A surviving notice would fire before the later sess-2 one.
-        assert _notices(adapter, 1) == [("k2", FAILED_NOTICE)]
+        assert notices_of(adapter, 1) == [("k2", FAILED_NOTICE)]
 
 
 def test_watcher_ignores_stopped_foreign_and_unknown_threads(
@@ -99,7 +88,7 @@ def test_watcher_ignores_stopped_foreign_and_unknown_threads(
         )
         usage = shell_thread("sess-2", lastErrorClass="usage_limit", lastError="429")
         fake.shell_send(shell_updated(usage, 6))
-        assert _notices(adapter, 1) == [("k2", USAGE_NOTICE)]
+        assert notices_of(adapter, 1) == [("k2", USAGE_NOTICE)]
 
 
 @pytest.mark.parametrize(
@@ -150,7 +139,7 @@ def test_watcher_retries_failed_notify_and_follows_moved_project(
                 shell_updated(shell_thread("sess-2", project="proj-2"), 3),
                 shell_updated(shell_thread("sess-1"), 4),
             )
-            assert sorted(_notices(adapter, 2)) == [
+            assert sorted(notices_of(adapter, 2)) == [
                 ("k1", FAILED_NOTICE),
                 ("k2", FAILED_NOTICE),
             ]
@@ -172,9 +161,9 @@ def test_attach_only_watcher_notifies_bound_threads_across_projects(
             fake.shell_send(shell_snapshot(1), SYNCED)
             fake.shell_send(shell_updated(shell_thread("t3-only", project="proj-3"), 2))
             fake.shell_send(shell_updated(shell_thread("t3-a", project="proj-1"), 3))
-            assert _notices(adapter, 1) == [("k1", FAILED_NOTICE)]
+            assert notices_of(adapter, 1) == [("k1", FAILED_NOTICE)]
             fake.shell_send(shell_updated(shell_thread("t3-b", project="proj-2"), 4))
-            assert _notices(adapter, 2) == [
+            assert notices_of(adapter, 2) == [
                 ("k1", FAILED_NOTICE),
                 ("k2", FAILED_NOTICE),
             ]
@@ -254,7 +243,7 @@ def test_watcher_suppresses_pre_startup_failures_and_fails_open_on_invalid_times
                     8,
                 ),
             )
-            assert _notices(adapter, 4) == [
+            assert notices_of(adapter, 4) == [
                 ("k3", FAILED_NOTICE),
                 ("k1", FAILED_NOTICE),
                 ("k2", FAILED_NOTICE),
@@ -279,7 +268,7 @@ def test_watcher_suppresses_pre_startup_failures_and_fails_open_on_invalid_times
                     11,
                 ),
             )
-            assert _notices(adapter, 7)[4:] == [
+            assert notices_of(adapter, 7)[4:] == [
                 ("k1", FAILED_NOTICE),
                 ("k2", FAILED_NOTICE),
                 ("k-late", FAILED_NOTICE),
