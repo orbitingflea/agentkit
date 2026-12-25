@@ -305,7 +305,6 @@ def sync_synced_pool(
                     read_git_v3_snapshot(repo, base_sha, env),
                     read_git_v3_snapshot(repo, local_sha, env),
                     read_git_v3_snapshot(repo, remote_sha, env),
-                    pool=Pool.SYNCED,
                     mint_id=_mint_for_sync,
                 )
                 _check_files(merged.merged_files)

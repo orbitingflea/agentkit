@@ -200,9 +200,7 @@ def test_merge_v3_snapshots_edit_vs_delete_preserves_live_card() -> None:
             "global", "Global", "always", "2026-12-15", []
         ).encode("utf-8"),
     }
-    res = merge_v3_snapshots(
-        base, ours, theirs, pool=Pool.SYNCED, mint_id=lambda _used: "s-00001a10002"
-    )
+    res = merge_v3_snapshots(base, ours, theirs, mint_id=lambda _used: "s-00001a10002")
     assert res.merged_files[f"v3/items/{cid}.md"] == edited_item
     assert res.forked_items == ()
 
@@ -266,7 +264,7 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
         ).encode("utf-8"),
     }
     res_opp = merge_v3_snapshots(
-        base, ours, theirs, pool=Pool.SYNCED, mint_id=lambda _used: "s-00001b20009"
+        base, ours, theirs, mint_id=lambda _used: "s-00001b20009"
     )
     assert res_opp.merged_files[f"v3/items/{id_a}.md"] == theirs_a_merged
     assert f"v3/items/{id_b}.md" not in res_opp.merged_files
@@ -324,20 +322,36 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
         base,
         ours_del_c_edit_a,
         theirs_conf,
-        pool=Pool.SYNCED,
         mint_id=lambda _used: "s-00001b20010",
     )
     assert res_conf.merged_files[f"v3/items/{id_c}.md"] == base_c
     assert res_conf.merged_files[f"v3/items/{id_a}.md"] == base_a
     assert res_conf.forked_items == ((id_a, "s-00001b20010"),)
     conf_pairs = {
-        (r.id_a, r.id_b): (r.rev_a, r.rev_b)
+        (r.id_a, r.id_b): (r.rev_a, r.rev_b, r.noted_at)
         for r in parse_conflicts_json(
             res_conf.merged_files["v3/conflicts.json"].decode("utf-8"), pool=Pool.SYNCED
         )
     }
-    assert conf_pairs[(id_a, id_c)] == (rev_a, rev_c)
+    assert conf_pairs[(id_a, id_c)] == (rev_a, rev_c, "2026-12-15T01:00:00Z")
     assert (id_a, id_b) not in conf_pairs
+    moved = conf_pairs[(id_b, "s-00001b20010")]
+    assert moved[0] == hashlib.sha256(base_b).hexdigest()
+    assert moved[2] == "2026-12-15T01:05:00Z"
+
+    # A local link between untouched cards keeps its whole record.
+    kept = ConflictRecord(
+        id_a=id_a,
+        id_b=id_b,
+        rev_a="1" * 64,
+        rev_b="2" * 64,
+        noted_at="2026-12-15T01:05:00Z",
+        recheck_after="2026-12-20T00:00:00Z",
+    )
+    kept_json = format_conflicts_json([kept]).encode("utf-8")
+    ours_link = {**base, "v3/conflicts.json": kept_json}
+    res_kept = merge_v3_snapshots(base, ours_link, base, mint_id=lambda _used: "")
+    assert res_kept.merged_files["v3/conflicts.json"] == kept_json
     assert (id_a, "s-00001b20010") in conf_pairs
 
 
