@@ -55,6 +55,7 @@ _SAFE_CONFIG: tuple[str, ...] = tuple(
         "core.fsmonitor=false",
         "core.autocrlf=false",
         "core.eol=lf",
+        "core.quotePath=false",
         "core.symlinks=true",
         "gc.auto=0",
         "pack.threads=1",
@@ -447,14 +448,7 @@ def _object_dirs(repo: RepoInfo) -> list[Path] | None:
         return None
     if not (root / "info" / "alternates").is_file():
         return [root]
-    proc = run_git(
-        repo.git_dir,
-        "-c",
-        "core.quotePath=false",
-        "count-objects",
-        "-v",
-        check=False,
-    )
+    proc = run_git(repo.git_dir, "count-objects", "-v", check=False)
     if proc.returncode != 0 or any(
         line.startswith((b"error:", b"fatal:")) for line in proc.stderr.splitlines()
     ):

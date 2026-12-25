@@ -64,6 +64,7 @@ def test_gitleaks_runs_beside_regex_and_before_the_classifier(
     (repo / "app.py").write_text("new = 1\n", encoding="utf-8")
     clean = git_repo.commit("clean")
     (repo / "app.py").write_text("new = 'LEAKED'\n", encoding="utf-8")
+    (repo / f"{'文' * 60}.md").write_text("LEAKED\n", encoding="utf-8")
     leaky = git_repo.commit("add value")
     host_toml = host_config_writer.privacy(extra_toml=CONFIG)
     runner = scripted_runner(by_seat={"fast": {"choice": "clean", "reason": "ok"}})
