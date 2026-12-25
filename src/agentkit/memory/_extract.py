@@ -328,6 +328,8 @@ def extract_batches(
                         )
                         review_needed_count += added_reviews
                         if store_err is not None:
+                            # The next run reads this window again. Tell it what is saved.
+                            batch.publish(through_line, new_summaries)
                             return _fail("store_error", store_err)
                         for raw_bad, err_msg in (*failed_hard, *failed_soft):
                             append_window_review_needed(

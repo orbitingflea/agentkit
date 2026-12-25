@@ -328,7 +328,12 @@ class TranscriptBatch:
         self.path = path
         self.request = bm
         self.stream = stream
-        self.summaries = list(bm.extracted_summaries) if stream.through_seq > 0 else []
+        start = stream.target.initial_cursor()
+        self.cursor = bm.cursor if stream.through_seq else start
+        # A session that starts again from line one is a new text.
+        self.summaries = (
+            list(bm.extracted_summaries) if self.cursor == bm.cursor else []
+        )
 
     def publish(
         self,
@@ -344,7 +349,7 @@ class TranscriptBatch:
             new_cursor = self.stream.end_cursor
         else:
             passed = [ev for ev in self.stream.events if ev.seq <= through_line]
-            new_cursor = passed[-1].cursor_after if passed else self.request.cursor
+            new_cursor = passed[-1].cursor_after if passed else self.cursor
 
         with file_lock(self.path.with_suffix(".lock")):
             current = load_bookmark(self.path) or self.request
