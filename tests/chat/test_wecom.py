@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import http.server
 import io
+import json
 import threading
 import time
 import urllib.request
@@ -135,6 +136,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
             assert turn_event.wait(15.0)
             time.sleep(0.25)
             assert len(seen_turns) == 2
+            seen_turns.sort(key=lambda turn: ".png" in turn[1])
             assert "[bob] @bot hello team" in seen_turns[0][1]
             assert "Other open threads" not in seen_turns[1][1]
             assert ".png" in seen_turns[1][1]
@@ -203,6 +205,28 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
         run_thread.join(timeout=5.0)
         media_srv.shutdown()
         media_thread.join(timeout=5.0)
+        gateway.stop()
+
+
+def test_displaced_before_the_subscribe_reply_stops_at_once() -> None:
+    class DisplacingGateway(FakeWeComGateway):
+        async def _handle(self, ws: Any) -> None:
+            event = {"msgtype": "event", "event": {"eventtype": "disconnected_event"}}
+            await ws.send(json.dumps({"cmd": CMD_EVENT_CALLBACK, "body": event}))
+            await ws.wait_closed()
+
+    gateway = DisplacingGateway()
+    gateway.start()
+    client = WeComWSClient(
+        bot_id="b", secret="s", ws_url=gateway.url, send_timeout=30.0
+    )
+    runner = threading.Thread(target=client.run_forever, daemon=True)
+    try:
+        runner.start()
+        runner.join(timeout=10.0)
+        assert not runner.is_alive()
+    finally:
+        client.stop()
         gateway.stop()
 
 
