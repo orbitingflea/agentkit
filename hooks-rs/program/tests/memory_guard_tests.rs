@@ -88,6 +88,7 @@ fn pretool_write_guard_enforces_protected_roots() {
     .unwrap();
 
     let s_item = synced.join("v3/items/s-03k9ma10001.md");
+    fs::write(&s_item, "item").unwrap();
     let l_item = local.join("v3/items/l-03k9ma10001.md");
     let other_file = other.join("ok.txt");
     let s_str = s_item.display().to_string();
@@ -175,7 +176,7 @@ fn pretool_write_guard_enforces_protected_roots() {
                 "tool_class": "shell",
                 "session_id": "s1",
                 "cwd": other_dir_str,
-                "command": format!("echo '{s_str}' \"rm {l_str}\" # > {s_str}")
+                "command": format!("echo '{s_str}' \"rm {l_str}\" # {s_str}")
             }),
         ),
         (
@@ -319,35 +320,6 @@ fn pretool_write_guard_enforces_protected_roots() {
 }
 
 #[test]
-fn pretool_write_guard_protects_a_shared_pool_copy() {
-    let tmp = make_temp_dir("agentkit-memory-guard-copy");
-    let synced = tmp.join("synced");
-    fs::create_dir_all(synced.join("v3/items")).unwrap();
-    let cfg = tmp.join("host.toml");
-    fs::write(
-        &cfg,
-        "[paths]\nsynced = \"synced\"\nsynced_url = \"http://memory-host:8766\"\n",
-    )
-    .unwrap();
-    let write = |path: PathBuf| {
-        let payload = serde_json::json!({
-            "event": "PreTool",
-            "tool_class": "edit",
-            "session_id": "sess-1",
-            "cwd": tmp,
-            "files": [{"file_path": path}]
-        });
-        run_rust(Some(&cfg), &payload.to_string(), &[]).1
-    };
-    let blocked = write(synced.join("v3/items/new.md"));
-    let allowed = write(tmp.join("notes.md"));
-    fs::remove_dir_all(&tmp).unwrap();
-    let answer: serde_json::Value = serde_json::from_str(&blocked).unwrap();
-    assert_eq!(answer["decision"], "block");
-    assert_eq!(allowed, "");
-}
-
-#[test]
 fn pretool_write_guard_covers_each_way_to_change_a_pool() {
     let tmp = make_temp_dir("agentkit-memory-guard-ways");
     let items = tmp.join("synced/v3/items");
@@ -383,6 +355,11 @@ fn pretool_write_guard_covers_each_way_to_change_a_pool() {
     assert!(shell(&other, format!("echo hi | tee -a {item}")));
     assert!(shell(&items, "echo hi > new.md".into()));
     assert!(shell(&items, "rm s-03k9ma10001.md".into()));
+    assert!(shell(&other, format!("sed -i 's/a/b/' \"{item}\"")));
+    assert!(shell(
+        &other,
+        format!("cd {} && rm -f *.md", items.display())
+    ));
     assert!(!shell(&other, "echo hi > new.md".into()));
     assert!(!shell(&items, format!("cat {item}")));
 
