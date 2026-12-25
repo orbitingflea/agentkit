@@ -24,11 +24,10 @@ from agentkit.memory._session_state import (
 )
 
 
-def load_delivery(state_dir: Path, session: str, batch: str) -> SessionDelivery | None:
-    """Return the saved plan of `batch`, or None if the session has no such plan."""
+def load_delivery(state_dir: Path, session: str) -> SessionDelivery | None:
+    """Return the saved plan of the latest batch of `session`, if any."""
     _validate_session_id(session)
-    delivery = _load_session_state(_session_path(state_dir, session)).delivery
-    return delivery if delivery is not None and delivery.batch == batch else None
+    return _load_session_state(_session_path(state_dir, session)).delivery
 
 
 def open_delivery(

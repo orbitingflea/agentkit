@@ -21,6 +21,7 @@ from agentkit.helper import (
     _agent,
     _cli,
     _config,
+    _deliver,
     _launch,
 )
 from agentkit.helper._root import Root
@@ -67,6 +68,11 @@ def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
 class _MoreRequests(NamedTuple):
     requests: tuple[Any, ...]
     agentkit_helper_control: str = "more_requests"
+
+
+class _SendPosts(NamedTuple):
+    posts: tuple[Any, ...]
+    agentkit_helper_control: str = "send_posts"
 
 
 class _RetryBatch(NamedTuple):
@@ -357,3 +363,65 @@ def test_retry_batch_control_in_batch_and_single_reply(
     with caplog.at_level(logging.WARNING):
         assert _cli.batch(ru, conf_u) is False
     assert any("unsupported control" in r.getMessage() for r in caplog.records)
+
+
+def test_requests_can_send_saved_posts_without_a_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("no model call is needed to send saved posts")
+
+    monkeypatch.setattr(_agent, "run_once", _no_run)
+    seen_receipts: list[tuple[str, ...]] = []
+    confirmed: list[str] = []
+
+    def _requests(ctx: Ctx) -> Any:
+        seen_receipts.append(ctx.delivered_receipts)
+        left = [k for k in ("a", "b") if k not in ctx.delivered_receipts]
+        return _SendPosts(
+            tuple(
+                Post(f"post {k}", key=k, on_delivered=lambda k=k: confirmed.append(k))
+                for k in left
+            )
+        )
+
+    mod = _reg(
+        monkeypatch,
+        "mr_send_posts",
+        Plugin(lambda c: "", lambda c: None, lambda c, r: (), requests=_requests),
+    )
+    log, inbox = _make_inbox(tmp_path)
+    root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
+    _queue(root, "1.json", _ev("s-sp"))
+    conf: dict[str, Any] = {
+        "inbox_cmd": inbox,
+        "helper": {
+            "batch": {
+                "workspace": "empty",
+                "stateless": True,
+                "launch": {"model": "m"},
+                "launches": ["t3-thread"],
+                "when": [{"events": ["Stop"]}],
+            }
+        },
+        "plugin": {"p": {"entry": mod, "helper": "batch"}},
+    }
+
+    real_send = _deliver.send
+
+    def _fail_on_b(post: Post, *args: Any, **kwargs: Any) -> Any:
+        if post.key == "b":
+            raise OSError("inbox is down")
+        return real_send(post, *args, **kwargs)
+
+    monkeypatch.setattr(_config, "RETRY_S", 0.0)
+    with monkeypatch.context() as broken:
+        broken.setattr(_deliver, "send", _fail_on_b)
+        assert _cli.batch(root, conf) is False
+    assert confirmed == ["a"] and Root(root).queued()
+
+    assert _cli.batch(root, conf) is True
+    assert confirmed == ["a", "b"] and not Root(root).queued()
+    assert seen_receipts == [(), ("a",)]
+    sent = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+    assert ["post a" in sent[0], "post b" in sent[1], len(sent)] == [True, True, 2]

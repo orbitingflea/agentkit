@@ -64,6 +64,11 @@ class _MoreRequests(NamedTuple):
     agentkit_helper_control: str = "more_requests"
 
 
+class _SendPosts(NamedTuple):
+    posts: tuple[_Post, ...]
+    agentkit_helper_control: str = "send_posts"
+
+
 class _RetryBatch(NamedTuple):
     reason: str
     agentkit_helper_control: str = "retry_batch"
@@ -177,8 +182,11 @@ def _skip_shared_turn(_ctx: Any) -> None:
     )
 
 
-def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
-    """Confirm delivered receipts and build paginated Wave 0 (`root` + `global`) requests."""
+def requests(ctx: Any) -> Sequence[Any]:
+    """Confirm delivered receipts and build paginated Wave 0 (`root` + `global`) requests.
+
+    A batch that has a saved plan, or that needs no model, only sends the unsent posts.
+    """
     resolved = _session_from_ctx(ctx)
     if resolved is None:
         return ()
@@ -187,27 +195,32 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
     batch_token, _ = batch_fingerprint(session_id, events, cursor)
 
     _confirm_ctx_receipts(ctx, host_paths.state_dir, session_id)
-    delivery = load_delivery(host_paths.state_dir, session_id, batch_token)
-    if delivery is not None and not delivery.posts:
-        return ()
+    delivery = load_delivery(host_paths.state_dir, session_id)
+    unsent = (
+        _SendPosts(_pending_posts(host_paths.state_dir, session_id, delivery))
+        if delivery is not None and delivery.posts
+        else ()
+    )
+    if delivery is not None and delivery.batch == batch_token:
+        return unsent
 
     turn = extract_turn_text(events, cursor, last_ev)
     if turn is None or not host_paths.layout.is_configured:
-        return ()
+        return unsent
     cwd, repo, prompts_text, delta_text = turn
     try:
         snapshot = load_selector_snapshot(
             host_paths.layout, state_dir=host_paths.state_dir
         )
     except (ValidationError, OSError):
-        return ()
+        return unsent
 
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
     specs = build_wave0_specs(
         snapshot, turn_ctx, max_input_tokens=_max_input_tokens_from_ctx(ctx)
     )
     if not specs:
-        return ()
+        return unsent
 
     cache_key = (str(host_paths.state_dir), session_id, batch_token)
     cache_put(
@@ -225,7 +238,7 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
 
 
 def handle(ctx: Any, results: Sequence[Any]) -> Any:
-    """Resume a saved plan, or handle Wave 0/1 replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
+    """Handle Wave 0/1 replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
     resolved = _session_from_ctx(ctx)
     if resolved is None:
         return ()
@@ -233,11 +246,6 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     cursor = getattr(ctx, "cursor", None)
     batch_token, turn_digest = batch_fingerprint(session_id, events, cursor)
     cache_key = (str(host_paths.state_dir), session_id, batch_token)
-
-    delivery = load_delivery(host_paths.state_dir, session_id, batch_token)
-    if delivery is not None:
-        cache_pop(cache_key)
-        return _pending_posts(host_paths.state_dir, session_id, delivery)
 
     if not results:
         cache_pop(cache_key)
