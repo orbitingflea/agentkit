@@ -11,6 +11,7 @@ from typing import Any
 from agentkit._markdown import render
 from agentkit._mcp import McpToolReply
 from agentkit.memory import (
+    AgentKitMemoryError,
     CompactorConfig,
     ConflictError,
     GateError,
@@ -301,37 +302,47 @@ class CompactorToolSession:
 
     def apply_operations(self, args: Mapping[str, Any]) -> McpToolReply:
         try:
-            _check_keys(
-                "apply_operations", args, {"operations", "resolved_pairs", "notes"}
+            return self._apply(args)
+        except GateError as exc:
+            return self._apply_error(
+                "gate_error", render("memory/wake#gate", error=exc)
             )
-            raw_ops = args.get("operations")
-            if not isinstance(raw_ops, list):
-                raise ValidationError(
-                    "apply_operations: 'operations' must be a JSON array"
-                )
-            raw_resolved = args.get("resolved_pairs", [])
-            if not isinstance(raw_resolved, list):
-                raise ValidationError(
-                    "apply_operations: 'resolved_pairs' must be a JSON array"
-                )
-            raw_notes = args.get("notes", "")
-            if raw_notes is not None and not isinstance(raw_notes, str):
-                raise ValidationError("apply_operations: 'notes' must be a string")
-            snap = self._snapshot()
-            plan = compile_compactor_operations(
-                pool=self.pool,
-                routing=snap.routing,
-                items=snap.items,
-                before_files=snap.before_files,
-                operations=raw_ops,
-                declared_resolved_pairs=raw_resolved,
-                synced_items=snap.synced_items,
-                host_tag=self.host_tag,
-                state_dir=self.state_dir,
-                now_epoch=self.now_epoch,
+        except ConflictError as exc:
+            return self._apply_error(
+                "conflict",
+                f"{exc}. Re-read changed item(s) or channel(s) with read_item / read_channel before retrying.",
             )
         except ValidationError as exc:
             return self._apply_error("validation_error", str(exc))
+        except (AgentKitMemoryError, OSError) as exc:
+            return self._apply_error("store_error", str(exc))
+
+    def _apply(self, args: Mapping[str, Any]) -> McpToolReply:
+        _check_keys("apply_operations", args, {"operations", "resolved_pairs", "notes"})
+        raw_ops = args.get("operations")
+        if not isinstance(raw_ops, list):
+            raise ValidationError("apply_operations: 'operations' must be a JSON array")
+        raw_resolved = args.get("resolved_pairs", [])
+        if not isinstance(raw_resolved, list):
+            raise ValidationError(
+                "apply_operations: 'resolved_pairs' must be a JSON array"
+            )
+        raw_notes = args.get("notes", "")
+        if raw_notes is not None and not isinstance(raw_notes, str):
+            raise ValidationError("apply_operations: 'notes' must be a string")
+        snap = self._snapshot()
+        plan = compile_compactor_operations(
+            pool=self.pool,
+            routing=snap.routing,
+            items=snap.items,
+            before_files=snap.before_files,
+            operations=raw_ops,
+            declared_resolved_pairs=raw_resolved,
+            synced_items=snap.synced_items,
+            host_tag=self.host_tag,
+            state_dir=self.state_dir,
+            now_epoch=self.now_epoch,
+        )
 
         step = RunAccumulator()
         record_compactor_notes(step, raw_notes)
@@ -346,33 +357,23 @@ class CompactorToolSession:
             rel: self.seen_synced_revs.get(rel, sha)
             for rel, sha in plan.synced_read_deps.items()
         }
-        try:
-            pub = publish(
-                PublishRequest(
-                    pool=self.pool,
-                    pool_root=self.pool_root,
-                    state_dir=self.state_dir,
-                    ops=plan.ops,
-                    read_deps=read_deps,
-                    synced_read_deps=synced_read_deps,
-                    synced_root=self.synced_root,
-                    receipt_log=self.receipt_log,
-                    resolved_pairs=plan.resolved_pairs,
-                    commit_message=self.commit_message,
-                    allow_legacy_sources=True,
-                    auto_commit=False,
-                    auto_push=False,
-                )
+        pub = publish(
+            PublishRequest(
+                pool=self.pool,
+                pool_root=self.pool_root,
+                state_dir=self.state_dir,
+                ops=plan.ops,
+                read_deps=read_deps,
+                synced_read_deps=synced_read_deps,
+                synced_root=self.synced_root,
+                receipt_log=self.receipt_log,
+                resolved_pairs=plan.resolved_pairs,
+                commit_message=self.commit_message,
+                allow_legacy_sources=True,
+                auto_commit=False,
+                auto_push=False,
             )
-        except GateError as exc:
-            return self._apply_error(
-                "gate_error", render("memory/wake#gate", error=exc)
-            )
-        except ConflictError as exc:
-            return self._apply_error(
-                "conflict",
-                f"{exc}. Re-read changed item(s) or channel(s) with read_item / read_channel before retrying.",
-            )
+        )
 
         for op in plan.ops:
             if op.content is None:
