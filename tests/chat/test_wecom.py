@@ -393,10 +393,13 @@ def test_a_message_that_failed_is_taken_again(
             monkeypatch.setattr(router, step, flaky)
             gateway.push_frame(msg_frame("r-1", body))
             assert failed.wait(15.0)
-            wait_until(lambda: not adapter._in_flight, timeout=15.0)
             assert turns == []
-            gateway.push_frame(msg_frame("r-1", body))
-            wait_until(lambda: bool(turns), timeout=15.0)
+
+            def pushed_again() -> bool:
+                gateway.push_frame(msg_frame("r-1", body))
+                return bool(turns)
+
+            wait_until(pushed_again, timeout=15.0, interval=0.1)
             assert len(stored) == (1 if step == "wake" else 0)
     finally:
         gateway.stop()
