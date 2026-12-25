@@ -227,7 +227,7 @@ def test_h7_state_diff_conflict_gate_path_a_path_b_and_r2_newly_discovered(
     # A write to the local pool cannot resolve a pair of synced cards.
     local = tmp_path / "local"
     init_v3_pool(local, Pool.LOCAL)
-    with pytest.raises(GateError, match="missing in pre-op state"):
+    with pytest.raises(GateError, match="is not in the local pool"):
         publish(
             PublishRequest(
                 pool=Pool.LOCAL,

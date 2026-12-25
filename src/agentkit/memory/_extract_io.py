@@ -162,13 +162,14 @@ def _commit_window_drafts(
             continue
         new_id, pub_res = published
         created_ids.append(new_id)
+        if pub_res is not None:
+            changed_files.extend(
+                f"{draft.pool.value}/{p}" for p in pub_res.changed_paths
+            )
+            modified_pools.add(draft.pool)
+            warnings.extend(pub_res.warnings)
         # If this run stops here, the next one reads the window again and knows the card.
         batch.publish(through_line, [{"id": new_id, "summary": draft.summary}])
-        if pub_res is None:
-            continue
-        changed_files.extend(f"{draft.pool.value}/{p}" for p in pub_res.changed_paths)
-        modified_pools.add(draft.pool)
-        warnings.extend(pub_res.warnings)
     if has_queued:
         synced = sync_shared_pool(config.paths, state_dir)
         warnings.extend(synced.warnings)

@@ -370,3 +370,37 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
     assert errors[-3:] == ["store_error", None, None]
     items = load_pool_items(synced, Pool.SYNCED)
     assert [item.summary for item in items] == list(rules)
+
+
+def test_card_is_recorded_when_its_bookmark_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    transcript = tmp_path / "chat.jsonl"
+    _write_transcript(transcript, [{"role": "user", "content": "Use port 8080."}])
+    draft = {
+        "pool": "synced",
+        "keywords": "ops, rule",
+        "summary": "Use port 8080.",
+        "body": "The user said: Use port 8080.",
+        "evidence": [{"line_start": 1, "line_end": 1, "quote": "Use port 8080."}],
+    }
+
+    def _full_disk(*args: Any, **kwargs: Any) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(_extract_io.TranscriptBatch, "publish", _full_disk)
+    run = extract_session(
+        synced,
+        None,
+        targets=[FileSessionTarget.from_input(transcript)],
+        config=_make_cfg(synced, None, state),
+        state_dir=state,
+        runner_override={"fake": lambda _: OrganizerResult(json.dumps([draft]))},
+        auto_commit=False,
+    )
+    (item,) = load_pool_items(synced, Pool.SYNCED)
+    assert run.error_kind == "store_error"
+    assert run.created_ids == (item.id,)
+    assert f"synced/v3/items/{item.id}.md" in run.changed_files

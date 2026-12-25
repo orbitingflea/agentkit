@@ -274,9 +274,11 @@ def evaluate_conflict_gate(
     for pair in dict.fromkeys(canonical_conflict_pair(x, y) for x, y in resolved_pairs):
         if pair in checked:
             continue
+        if pool_for_item_id(pair[0]) is not pool:
+            raise GateError(f"H7 resolved pair {pair} is not in the {pool.value} pool")
         card, partner = side(pair[0]), side(pair[1])
         for s in (card, partner):
-            if s.before is None or pool_for_item_id(pair[0]) is not pool:
+            if s.before is None:
                 raise GateError(
                     f"H7 resolved_pairs item {s.item_id} missing in pre-op state"
                 )
