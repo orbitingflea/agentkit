@@ -65,3 +65,12 @@ ${rows}
 
 <!-- listing -->
 - ${text}
+
+<!-- voice_preliminary -->
+[voice] ${speaker} (${duration}s, utterance ${utterance_id}, partial ${chunk_index}, still speaking)
+
+<!-- voice_final_part -->
+[voice] ${speaker} (${duration}s, utterance ${utterance_id}, final ${chunk_index})
+
+<!-- voice_final -->
+[voice] ${speaker} (${duration}s)

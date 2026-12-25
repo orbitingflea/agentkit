@@ -37,6 +37,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_listing": 1,
     "_prompts": 1,
     "_repost_guard": 1,
+    "_voice_segmenter": 1,
     "testing": 1,
     # 2: storage & adapter port
     "_log": 2,
