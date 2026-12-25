@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import os
 import shutil
 import socket
 import ssl
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +33,44 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 
 
 ResolvedAddress = tuple[int, int, int, tuple[Any, ...]]
+_StatSig = tuple[int, int, int, int, int]
+_DEFAULT_SSL_CONTEXT_FACTORY = ssl.create_default_context
+_SSL_CONTEXT_LOCK = threading.Lock()
+_SSL_CONTEXT_CACHE: (
+    tuple[tuple[str | None, str | None, _StatSig | None], ssl.SSLContext] | None
+) = None
+
+
+def _path_stat_sig(path: str) -> _StatSig | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _ssl_context_key() -> tuple[str | None, str | None, _StatSig | None]:
+    cert_file = os.environ.get("SSL_CERT_FILE")
+    cert_dir = os.environ.get("SSL_CERT_DIR")
+    return (cert_file, cert_dir, _path_stat_sig(cert_file) if cert_file else None)
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    global _SSL_CONTEXT_CACHE
+    if ssl.create_default_context is not _DEFAULT_SSL_CONTEXT_FACTORY:
+        return ssl.create_default_context()
+    key = _ssl_context_key()
+    cached = _SSL_CONTEXT_CACHE
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    with _SSL_CONTEXT_LOCK:
+        key = _ssl_context_key()
+        cached = _SSL_CONTEXT_CACHE
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        context = _DEFAULT_SSL_CONTEXT_FACTORY()
+        _SSL_CONTEXT_CACHE = (key, context)
+        return context
 
 
 class BlockedHostError(ValueError):
@@ -333,7 +373,7 @@ def default_https_forwarder(
     timeout: float = _DEFAULT_UPSTREAM_TIMEOUT,
 ) -> UpstreamResponse:
     """Forward one validated request upstream over HTTPS (port 443)."""
-    context = ssl.create_default_context()
+    context = _default_ssl_context()
     conn: http.client.HTTPConnection = (
         _PinnedHTTPSConnection(
             req.host, 443, req.resolved_addrs, timeout=timeout, context=context

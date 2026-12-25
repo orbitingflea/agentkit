@@ -5,18 +5,21 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import http.client
+import math
 import os
 import socket
 import socketserver
 import sqlite3
 import stat
 import tempfile
+import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from agentkit.review import AgentKitReviewError, ConfigError, PathTarget, RunnerFn
 from agentkit.review._config import (
+    DEFAULT_HOST_CONFIG,
     PRIVACY_PASS_CHOICE,
     load_host_config,
 )
@@ -40,7 +43,9 @@ from agentkit.review._egress.http_wire import (
 from agentkit.review._workflow.privacy import execute_privacy_check
 
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+_DEFAULT_CLIENT_TIMEOUT = 30.0
 _MAX_REDIRECTS = 10
+_StatSig = tuple[int, int, int, int, int]
 _PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
@@ -58,6 +63,14 @@ _PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
         "user-agent",
     }
 )
+
+
+def _file_stat_sig(path: Path) -> _StatSig | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _public_read_headers(
@@ -167,6 +180,31 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         assert isinstance(self.server, PrivacyProxyServer)
         return self.server
 
+    def setup(self) -> None:
+        super().setup()
+        timeout = self._proxy().client_timeout
+        if timeout is not None:
+            self.connection.settimeout(timeout)
+
+    def _write_response(
+        self,
+        *,
+        status: int,
+        reason: str,
+        headers: Iterable[tuple[str, str]],
+        body: bytes | http.client.HTTPResponse,
+        omit_body: bool = False,
+    ) -> None:
+        with contextlib.suppress(OSError):
+            write_http_response(
+                self.wfile,
+                status=status,
+                reason=reason,
+                headers=headers,
+                body=body,
+                omit_body=omit_body,
+            )
+
     def handle(self) -> None:
         proxy = self._proxy()
         try:
@@ -235,8 +273,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             )
             if blocked is not None:
                 status, err_body = blocked
-                write_http_response(
-                    self.wfile,
+                self._write_response(
                     status=status,
                     reason="Forbidden" if status == 403 else "Service Unavailable",
                     headers=(("Content-Type", "application/json; charset=utf-8"),),
@@ -330,8 +367,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 )
                 return
 
-            write_http_response(
-                self.wfile,
+            self._write_response(
                 status=response.status,
                 reason=response.reason,
                 headers=response.headers,
@@ -361,8 +397,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         )
         if omit_body:
             headers = (*headers, ("Content-Length", str(len(body))))
-        write_http_response(
-            self.wfile,
+        self._write_response(
             status=status,
             reason=reasons.get(status, "Error"),
             headers=headers,
@@ -386,7 +421,12 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         forwarder: UpstreamForwarder | None = None,
         runner_override: Mapping[str, RunnerFn] | None = None,
         max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES,
+        client_timeout: float | None = _DEFAULT_CLIENT_TIMEOUT,
     ) -> None:
+        if client_timeout is not None and (
+            not math.isfinite(client_timeout) or client_timeout <= 0
+        ):
+            raise ValueError("client_timeout must be positive or None")
         self.socket_path = Path(socket_path)
         self.host_config = host_config
         self.extra_allowed_hosts = frozenset(
@@ -395,7 +435,12 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         self.forwarder: UpstreamForwarder = forwarder or default_https_forwarder
         self.runner_override = runner_override
         self.max_body_bytes = max_body_bytes
+        self.client_timeout = client_timeout
         self.node_cache = RepoNodeCache()
+        self._allowed_hosts_lock = threading.Lock()
+        self._allowed_hosts_cache: (
+            tuple[Path, _StatSig | None, frozenset[str]] | None
+        ) = None
         _prepare_socket_path(self.socket_path)
         try:
             super().__init__(str(self.socket_path), _ProxyHandler)
@@ -405,13 +450,35 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
                 f"cannot bind proxy socket {self.socket_path}: {exc}"
             ) from exc
 
+    def _host_config_path(self) -> Path | None:
+        if self.host_config is not None:
+            return self.host_config
+        if os.environ.get("HOME") == "":
+            return None
+        expanded = os.path.expanduser(DEFAULT_HOST_CONFIG)
+        return Path(expanded) if expanded.startswith("/") else None
+
     def effective_allowed_hosts(self) -> frozenset[str]:
-        try:
-            cfg = load_host_config(self.host_config)
-            configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
-        except AgentKitReviewError:
-            configured = frozenset()
-        return configured | self.extra_allowed_hosts
+        target = self._host_config_path()
+        if target is None:
+            return self.extra_allowed_hosts
+        sig = _file_stat_sig(target)
+        cached = self._allowed_hosts_cache
+        if cached is not None and cached[0] == target and cached[1] == sig:
+            return cached[2]
+        with self._allowed_hosts_lock:
+            sig = _file_stat_sig(target)
+            cached = self._allowed_hosts_cache
+            if cached is not None and cached[0] == target and cached[1] == sig:
+                return cached[2]
+            try:
+                cfg = load_host_config(target)
+                configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
+            except AgentKitReviewError:
+                configured = frozenset()
+            result = configured | self.extra_allowed_hosts
+            self._allowed_hosts_cache = (target, sig, result)
+            return result
 
     def check_payload(
         self,
