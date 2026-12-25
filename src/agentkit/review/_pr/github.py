@@ -14,6 +14,7 @@ from agentkit.review._git import (
     _GIT_ENV_STRIP,
     _SAFE_CONFIG,
     COMMIT_HEX,
+    RepoInfo,
     discover_repo,
     infer_github_repo_slug,
     merge_base,
@@ -325,6 +326,20 @@ def _origin_url(repo_dir: Path) -> str | None:
     return url or None
 
 
+def _is_partial_clone(repo: RepoInfo) -> bool:
+    pack_dir = repo.common_dir / "objects" / "pack"
+    if pack_dir.is_dir() and any(pack_dir.glob("*.promisor")):
+        return True
+    proc = run_git(
+        repo.git_dir,
+        "config",
+        "--get-regexp",
+        r"^(remote\..*\.promisor|extensions\.partialclone)$",
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 class GhCliGitHubClient:
     """GitHubClient implementation backed by the local `gh` CLI and `git`."""
 
@@ -469,30 +484,49 @@ class GhCliGitHubClient:
         for rev in extra_revs:
             _validate_fetch_rev(rev, "revision")
 
-        matching_local: Path | None = None
+        matching_local: RepoInfo | None = None
         if local_repo is not None:
             info = discover_repo(local_repo)
             if _has_pr_history(info.git_dir, pr, extra_revs):
                 return local_repo
             if infer_github_repo_slug(info.git_dir) == pr.repo_slug:
-                matching_local = info.git_dir
+                matching_local = info
 
         bare = dest_dir / "pr-repo.git"
         bare.mkdir(parents=True, exist_ok=True)
-        run_git(bare, "init", "--bare", "-q")
+        init_args = ["init", "--bare", "-q"]
+        if matching_local is not None:
+            init_args.append(f"--object-format={matching_local.object_format}")
+        run_git(bare, *init_args)
 
         remote_url = _validate_remote_url(
-            (_origin_url(matching_local) if matching_local is not None else None)
+            (
+                _origin_url(matching_local.git_dir)
+                if matching_local is not None
+                else None
+            )
             or f"https://github.com/{pr.repo_slug}.git"
         )
 
         if matching_local is not None:
+            local_alt = matching_local.common_dir / "objects" / "info" / "alternates"
+            if (
+                matching_local.shallow is None
+                and not local_alt.is_file()
+                and not _is_partial_clone(matching_local)
+            ):
+                alt_file = bare / "objects" / "info" / "alternates"
+                alt_file.parent.mkdir(parents=True, exist_ok=True)
+                alt_file.write_text(
+                    f"{matching_local.common_dir / 'objects'}\n",
+                    encoding="utf-8",
+                )
             run_git(
                 bare,
                 "fetch",
                 "--no-tags",
                 "--",
-                str(matching_local),
+                str(matching_local.git_dir),
                 "+refs/heads/*:refs/heads/*",
                 "+refs/tags/*:refs/tags/*",
                 check=False,
