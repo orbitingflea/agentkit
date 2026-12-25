@@ -344,7 +344,8 @@ class DiscordVoiceAdapter:
         self._feeds.clear()
         loop = asyncio.get_running_loop()
         with contextlib.suppress(NotImplementedError, RuntimeError):
-            loop.add_signal_handler(signal.SIGTERM, self.stop)
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(signum, self.stop)
         async with client:
             self._bridge.attach(loop, client)
             try:
