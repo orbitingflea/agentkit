@@ -278,3 +278,89 @@ def test_gh_cli_ensure_pr_repo_fetches_named_refs_with_git_dir_stripped(
     assert resolve_commit(bare, "main") == base_sha
     assert resolve_commit(bare, "v1.0") == base_sha
     assert resolve_commit(bare, head_sha) == head_sha
+
+
+def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+) -> None:
+    from agentkit.review._git import (
+        copy_history,
+        discover_repo,
+        resolve_commit,
+        run_git,
+    )
+
+    files = {f"f{i}.txt": f"payload-{i}\n" for i in range(110)}
+    base_sha = git_repo.commit("base", files=files)
+    git_repo.git("repack", "-adq")
+
+    local_clone = tmp_path / "local_clone"
+    subprocess.run(
+        ["git", "clone", "-q", str(git_repo.path), str(local_clone)],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(local_clone),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/alice/demo.git",
+        ],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(local_clone), "repack", "-adq"], check=True)
+    local_packs = {
+        p.name for p in (local_clone / ".git" / "objects" / "pack").glob("pack-*.pack")
+    }
+    assert local_packs
+
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("feat", files={"f0.txt": "updated\n"})
+
+    pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=9,
+        url="https://github.com/alice/demo/pull/9",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha=head_sha,
+        base_ref="main",
+        head_ref="feat",
+    )
+    client = GhCliGitHubClient()
+    monkeypatch.setattr(
+        "agentkit.review._pr.github._origin_url", lambda _p: str(git_repo.path)
+    )
+
+    dest = tmp_path / "dest_alt"
+    dest.mkdir()
+    bare = client.ensure_pr_repo(pr, dest_dir=dest, local_repo=local_clone)
+
+    alt_file = bare / "objects" / "info" / "alternates"
+    assert alt_file.is_file()
+    bare_packs = {p.name for p in (bare / "objects" / "pack").glob("pack-*.pack")}
+    assert not (bare_packs & local_packs)
+    assert resolve_commit(bare, base_sha) == base_sha
+    assert resolve_commit(bare, head_sha) == head_sha
+
+    dest_stage = tmp_path / "stage_git"
+    run_git(
+        tmp_path,
+        "init",
+        "-q",
+        "--bare",
+        "--template=",
+        str(dest_stage),
+        safe_config=False,
+    )
+    copy_history(discover_repo(bare), base_sha, dest_stage)
+    run_git(dest_stage, "fsck", "--full", "--strict")
+    assert (
+        run_git(dest_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
+        == b"payload-0\n"
+    )

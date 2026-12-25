@@ -249,3 +249,207 @@ def test_copy_history_kills_and_reaps_child_on_sigint(
         assert stages_run == ["pack-objects"]
     else:
         assert stages_run == ["pack-objects", "index-pack"]
+
+
+def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
+    tmp_path: Path, git_repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.review._egress.git_push_commits import _branch_target
+
+    shim_bin = tmp_path / "cp_shim"
+    _install_cp_reflink_shim(shim_bin)
+    monkeypatch.setenv("PATH", f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    repo_cls = type(git_repo)
+    base_repo = repo_cls.init(tmp_path / 'base "quoted"')
+    base_sha = base_repo.commit("main1", files={"base.bin": b"A" * 4096})
+    base_repo.git("checkout", "-q", "--orphan", "upstream")
+    base_repo.git("rm", "-rfq", ".")
+    up_sha = base_repo.commit("up1", files={"up.bin": b"B" * 4096})
+    base_repo.git("checkout", "-q", "main")
+    base_repo.git("merge", "-q", "--allow-unrelated-histories", "-m", "merge", up_sha)
+    head_sha = base_repo.commit("after", files={"after.txt": "ok\n"})
+    base_repo.git("repack", "-adq")
+    loose_sha = base_repo.commit("loose-in-base", files={"loose.txt": "from-base\n"})
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    target = _branch_target(
+        base_repo.path, loose_sha, [base_sha, up_sha], scratch, "git"
+    )
+    probe_info = discover_repo(target.repo)
+    assert probe_info.has_alternates is True
+
+    dest_probe = _init_bare(tmp_path / "dest_probe" / ".git")
+    assert copy_history(probe_info, target.base, dest_probe) is True
+
+    mid = _init_bare(tmp_path / "mid.git")
+    quoted_base_obj = (
+        str(base_repo.path / ".git" / "objects")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+    )
+    (mid / "objects" / "info" / "alternates").write_text(
+        f'# comment\n\n"{quoted_base_obj}"\n', encoding="utf-8"
+    )
+    leaf = _init_bare(tmp_path / "sub" / "leaf.git")
+    (leaf / "objects" / "info" / "alternates").write_text(
+        "../../mid.git/objects\n", encoding="utf-8"
+    )
+    dest_chain = _init_bare(tmp_path / "dest_chain" / ".git")
+    assert copy_history(discover_repo(leaf), head_sha, dest_chain) is True
+
+    cyc_a = _init_bare(tmp_path / "cyc_a.git")
+    cyc_b = _init_bare(tmp_path / "cyc_b.git")
+    (cyc_a / "objects" / "info" / "alternates").write_text(
+        f'{cyc_b / "objects"}\n"{quoted_base_obj}"\n', encoding="utf-8"
+    )
+    (cyc_b / "objects" / "info" / "alternates").write_text(
+        f"{cyc_a / 'objects'}\n", encoding="utf-8"
+    )
+    dest_cyc = _init_bare(tmp_path / "dest_cyc" / ".git")
+    assert copy_history(discover_repo(cyc_a), loose_sha, dest_cyc) is True
+
+    broken = _init_bare(tmp_path / "broken.git")
+    (broken / "objects" / "info" / "alternates").write_text(
+        f'"{quoted_base_obj}"\n{tmp_path / "missing_alt"}\n', encoding="utf-8"
+    )
+    dest_broken = _init_bare(tmp_path / "dest_broken" / ".git")
+    assert copy_history(discover_repo(broken), base_sha, dest_broken) is False
+
+    shutil.rmtree(base_repo.path)
+    shutil.rmtree(scratch)
+    shutil.rmtree(mid)
+    shutil.rmtree(leaf)
+    shutil.rmtree(cyc_a)
+    shutil.rmtree(cyc_b)
+    shutil.rmtree(broken)
+
+    for dest, commit in (
+        (dest_probe, target.base),
+        (dest_chain, head_sha),
+        (dest_cyc, loose_sha),
+        (dest_broken, base_sha),
+    ):
+        run_git(dest, "fsck", "--full", "--strict")
+        assert run_git(dest, "rev-parse", "--verify", commit).stdout.strip()
+    assert (
+        run_git(dest_cyc, "cat-file", "-p", f"{loose_sha}:loose.txt").stdout
+        == b"from-base\n"
+    )
+
+
+def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
+    tmp_path: Path, git_repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_git = shutil.which("git")
+    real_cp = shutil.which("cp")
+    assert real_git is not None and real_cp is not None
+
+    git_repo.commit("c1", files={"big.bin": b"X" * 8192})
+    git_repo.git("repack", "-adq")
+    sha2 = git_repo.commit("c2-loose", files={"loose.txt": "delta\n"})
+
+    log_file = tmp_path / "git_calls.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    git_wrap = bin_dir / "git"
+    git_wrap.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" pack-objects "*|*" index-pack "*) printf "%s\\n" "$*" >> "$GIT_CALL_LOG" ;;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    git_wrap.chmod(0o755)
+
+    cp_deny = bin_dir / "cp"
+    cp_deny.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "--reflink=always" ]; then exit 1; fi\n'
+        "done\n"
+        f'exec "{real_cp}" "$@"\n',
+        encoding="utf-8",
+    )
+    cp_deny.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GIT_CALL_LOG", str(log_file))
+
+    dest_non_reflink = _init_bare(tmp_path / "dest_ext4" / ".git")
+    assert copy_history(discover_repo(git_repo.path), sha2, dest_non_reflink) is False
+    run_git(dest_non_reflink, "fsck", "--full", "--strict")
+    assert run_git(dest_non_reflink, "rev-list", "--count", sha2).stdout.strip() == b"2"
+
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    pack_calls = [c for c in calls if "pack-objects" in c]
+    idx_calls = [c for c in calls if "index-pack" in c]
+    assert len(pack_calls) == 1
+    assert "--incremental" in pack_calls[0]
+    assert "pack.threads=1" in pack_calls[0]
+    assert len(idx_calls) == 1
+    assert "pack.threads=1" in idx_calls[0]
+
+    log_file.write_text("", encoding="utf-8")
+    unpacked = type(git_repo).init(tmp_path / "unpacked")
+    unpacked_sha = unpacked.commit("init", files={"u.txt": "loose\n"})
+    dest_unpacked = _init_bare(tmp_path / "dest_unpacked" / ".git")
+    assert (
+        copy_history(discover_repo(unpacked.path), unpacked_sha, dest_unpacked) is False
+    )
+    unpacked_calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert any("pack-objects" in c and "pack.threads=1" in c for c in unpacked_calls)
+    assert any("index-pack" in c and "pack.threads=1" in c for c in unpacked_calls)
+
+    clone_repo = tmp_path / "mixed_clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(git_repo.path), str(clone_repo)],
+        env=clean_env(),
+        check=True,
+    )
+    clone_cls = type(git_repo)(clone_repo)
+    clone_cls.git("config", "user.name", "T")
+    clone_cls.git("config", "user.email", "t@example.invalid")
+    sha3 = clone_cls.commit("c3-packed-local", files={"local.txt": "local\n"})
+    clone_cls.git("repack", "-ldq")
+
+    mixed_bin = tmp_path / "mixed_bin"
+    mixed_bin.mkdir()
+    (mixed_bin / "git").write_text(
+        git_wrap.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (mixed_bin / "git").chmod(0o755)
+    cp_mixed = mixed_bin / "cp"
+    cp_mixed.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        '    *"/mixed_clone/"*) exit 1 ;;\n'
+        "  esac\n"
+        "done\n"
+        'for arg in "$@"; do\n'
+        "  shift\n"
+        '  [ "$arg" = "--reflink=always" ] && continue\n'
+        '  set -- "$@" "$arg"\n'
+        "done\n"
+        f'exec "{real_cp}" "$@"\n',
+        encoding="utf-8",
+    )
+    cp_mixed.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{mixed_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    log_file.write_text("", encoding="utf-8")
+
+    dest_mixed = _init_bare(tmp_path / "dest_mixed" / ".git")
+    assert copy_history(discover_repo(clone_repo), sha3, dest_mixed) is True
+    shutil.rmtree(clone_repo)
+    run_git(dest_mixed, "fsck", "--full", "--strict")
+    assert run_git(dest_mixed, "rev-list", "--count", sha3).stdout.strip() == b"3"
+    mixed_pack_calls = [
+        c
+        for c in log_file.read_text(encoding="utf-8").splitlines()
+        if "pack-objects" in c
+    ]
+    assert len(mixed_pack_calls) == 1 and "--incremental" in mixed_pack_calls[0]
