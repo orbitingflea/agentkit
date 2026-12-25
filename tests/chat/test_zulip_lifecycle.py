@@ -293,6 +293,60 @@ def test_offline_move_of_the_first_message_leaves_the_thread(tmp_path: Path) -> 
                 assert thread is not None and thread.status == "open"
 
 
+def test_offline_move_of_a_reply_leaves_the_thread_the_bot_opened(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv) as (core, router, _, rt):
+            router.open_thread("zulip-10", "alert", "Build failed.")
+            reply = srv.mention(10, "alert", "looking")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.update_topic(
+                [reply],
+                10,
+                "alert",
+                "side",
+                propagate_mode="change_one",
+                emit_event=False,
+            )
+            srv.expire_queues()
+            srv.mention(10, "alert", "fixed", emit_event=False)
+            assert srv.wait_for(lambda: any("fixed" in call[1] for call in rt.calls))
+            assert core.find_thread_by_key("zulip-10", "alert") is not None
+            assert core.find_thread_by_key("zulip-10", "side") is None
+
+
+def test_thread_moved_out_of_a_deleted_channel_does_not_stop_the_rest(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10, 20]) as (_, _, _, rt):
+            moved = srv.mention(20, "plan", "start")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.update_topic(
+                [moved],
+                20,
+                "plan",
+                "plan",
+                propagate_mode="change_all",
+                new_stream_id=10,
+                emit_event=False,
+            )
+            srv.streams.pop(20)
+            srv.expire_queues()
+            srv.mention(10, "bug", "still served", emit_event=False)
+            assert srv.wait_for(
+                lambda: any("still served" in call[1] for call in rt.calls)
+            )
+
+
 def test_stop_before_run_ends_the_run() -> None:
     with FakeZulipServer() as srv:
         srv.add_stream(10, "dev")

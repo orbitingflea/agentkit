@@ -245,24 +245,31 @@ def _left_behind(
     stream_id: int,
     project: str,
     key: str,
-    anchor: int,
 ) -> bool:
-    """Return whether later messages of the thread are still in its old topic."""
+    """Return whether recorded messages of the thread are still in its old topic."""
     recorded = {
         part
         for _, ext_id in core.list_message_records(project, key)
         for part in ext_id.split(",")
+        if is_positive_id(part)
     }
-    msgs, _ = client.get_messages(
-        anchor=anchor,
-        num_before=0,
-        num_after=_CATCHUP_PAGE_SIZE,
-        narrow=[
-            {"operator": "stream", "operand": stream_id},
-            {"operator": "topic", "operand": key},
-        ],
-        timeout=settings.send_timeout,
-    )
+    if not recorded:
+        return False
+    try:
+        msgs, _ = client.get_messages(
+            anchor=min(map(int, recorded)),
+            num_before=0,
+            num_after=_CATCHUP_PAGE_SIZE,
+            narrow=[
+                {"operator": "stream", "operand": stream_id},
+                {"operator": "topic", "operand": key},
+            ],
+            timeout=settings.send_timeout,
+        )
+    except ZulipApiError as exc:
+        if exc.status != 400:
+            raise
+        return False
     empty_name = state.empty_topic_display_name
     return any(
         str(m.get("id")) in recorded
@@ -303,7 +310,7 @@ def reconcile_offline_renames(
         if new_sid != sid and thread.status == "done":
             continue
         if (new_sid, new_topic) == (sid, thread.key) or _left_behind(
-            core, client, settings, state, sid, project, thread.key, anchor
+            core, client, settings, state, sid, project, thread.key
         ):
             continue
         if new_sid != sid:
