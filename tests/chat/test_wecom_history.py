@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _wecom_fakes import FakeMcpServer
+from support.wecom import FakeMcpServer
 
+from agentkit.chat._wecom_cli import load_config
 from agentkit.chat._wecom_history import WeComHistoryTracker
 from agentkit.chat._wecom_mcp import WeComMsgMcpClient, _fmt_beijing
 from agentkit.chat._wecom_wire import (
     ENV_WECOM_MSG_MCP_URL,
     WeComHistoryPollConfig,
-    load_config,
 )
 
 

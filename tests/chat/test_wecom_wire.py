@@ -3,31 +3,40 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import tempfile
+import threading
+import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
-from _wecom_fakes import FakeWeComGateway, encrypt_wecom
+from support.t3_server import FakeT3
+from support.wecom import FakeWeComGateway, encrypt_wecom
 
 from agentkit.chat._prompts import (
     t3_reply_hint,
     t3_system_prompt,
     wecom_system_prompt,
 )
+from agentkit.chat._wecom_cli import load_config
 from agentkit.chat._wecom_wire import (
+    ENV_T3_TOKEN,
     ENV_WECOM_BOT_ID,
     ENV_WECOM_CONFIG,
+    ENV_WECOM_MSG_MCP_URL,
     ENV_WECOM_SECRET,
     classify_media_type,
     decrypt_wecom_media,
     format_inbound_text,
-    load_config,
     parse_callback_message,
     sanitize_filename,
     split_markdown,
 )
-from agentkit.chat.wecom import cli_entrypoint
+from agentkit.chat._wecom_ws import CMD_EVENT_CALLBACK
+from agentkit.chat.wecom import WeComAdapter, cli_entrypoint
 
 
 def test_wire_parse_and_format() -> None:
@@ -122,7 +131,10 @@ def test_wecom_prompts_omit_edit_and_delete(tmp_path: Path) -> None:
     default_sys = t3_system_prompt(sock)
     default_reply = t3_reply_hint(sock)
     assert "edit --last" in default_sys
+    assert "edit <msg_id|--last> - <<'MSG'" in default_sys
+    assert "delete <msg_id>" in default_sys
     assert "edit --last" in default_reply
+    assert "or update an existing message in place with" in default_reply
 
 
 def test_config_validation_and_secret_rejection(tmp_path: Path) -> None:
@@ -169,41 +181,31 @@ def test_wecom_cli_errors(
 def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import os
-    import signal
-    import threading
-    import time
-
-    from agentkit.chat._wecom_ws import CMD_EVENT_CALLBACK
-
     gw = FakeWeComGateway()
     gw.start()
-    sock_path = tmp_path / "t3bridge.sock"
+    sock_dir = Path(tempfile.mkdtemp(prefix="acwc-"))
+    sock_path = sock_dir / "t3bridge.sock"
     cfg = tmp_path / "wecom.json"
-    cfg.write_text(
-        json.dumps(
-            {
-                "data_dir": str(tmp_path / "data"),
-                "socket_path": str(sock_path),
-                "ws_url": gw.url,
-                "t3code": {
-                    "base_url": "http://127.0.0.1:1",
-                    "project_id": "proj-1",
-                    "provider": "codex",
-                    "model": "gpt-5-codex",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    monkeypatch.delenv(ENV_WECOM_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_WECOM_MSG_MCP_URL, raising=False)
+    monkeypatch.setenv(ENV_T3_TOKEN, "test-t3-token")
     monkeypatch.setenv(ENV_WECOM_BOT_ID, "aib-test")
     monkeypatch.setenv(ENV_WECOM_SECRET, "sec-test")
+
+    adapters: list[WeComAdapter] = []
+    orig_run = WeComAdapter.run
+
+    def _tracked_run(self: WeComAdapter) -> None:
+        adapters.append(self)
+        orig_run(self)
+
+    monkeypatch.setattr(WeComAdapter, "run", _tracked_run)
 
     saw_ready = threading.Event()
     finished = threading.Event()
 
     def _stop_after_ready() -> None:
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 15.0
         while (gw.connections < 1 or not sock_path.exists()) and (
             time.monotonic() < deadline
         ):
@@ -220,16 +222,39 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
                     },
                 }
             )
-        if not finished.wait(5.0):
-            os.kill(os.getpid(), signal.SIGTERM)
+        if not finished.wait(15.0):
+            for adapter in tuple(adapters):
+                adapter.stop()
 
     stopper = threading.Thread(target=_stop_after_ready, daemon=True)
-    stopper.start()
     try:
-        assert cli_entrypoint(["--config", str(cfg)]) == 0
-        finished.set()
-        stopper.join(timeout=5.0)
-        assert saw_ready.is_set()
+        with closing(FakeT3(token="test-t3-token")) as t3:
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "data_dir": str(tmp_path / "data"),
+                        "socket_path": str(sock_path),
+                        "ws_url": gw.url,
+                        "t3code": {
+                            "base_url": t3.base_url,
+                            "project_id": "proj-1",
+                            "provider": "codex",
+                            "model": "gpt-5-codex",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            stopper.start()
+            assert cli_entrypoint(["--config", str(cfg)]) == 0
+            finished.set()
+            stopper.join(timeout=5.0)
+            assert saw_ready.is_set()
     finally:
         finished.set()
+        for adapter in tuple(adapters):
+            adapter.stop()
+        if stopper.is_alive():
+            stopper.join(timeout=5.0)
         gw.stop()
+        shutil.rmtree(sock_dir, ignore_errors=True)

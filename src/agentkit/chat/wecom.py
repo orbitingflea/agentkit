@@ -1,30 +1,21 @@
-"""WeCom AI Bot long-connection `Adapter` and `agentkit chat wecom` CLI runner."""
+"""WeCom AI Bot long-connection `Adapter` bridging single and group chats to Core."""
 
 from __future__ import annotations
 
-import argparse
-import contextlib
 import hashlib
 import http.client
-import importlib.util
 import logging
-import os
 import queue
 import re
-import signal
-import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 from collections.abc import Collection, Sequence
 from pathlib import Path
-from types import FrameType
 from typing import Any, BinaryIO
 
-from agentkit.chat._app import open_t3_stack, start_autotitle
 from agentkit.chat._bounded import BoundedDict, KeyedLocks
-from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
 from agentkit.chat._router import Router
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
 from agentkit.chat._validate import segment
@@ -38,11 +29,6 @@ from agentkit.chat._wecom_wire import (
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_SEND_TIMEOUT,
     DEFAULT_WS_URL,
-    ENV_T3_TOKEN,
-    ENV_WECOM_BOT_ID,
-    ENV_WECOM_CONFIG,
-    ENV_WECOM_MSG_MCP_URL,
-    ENV_WECOM_SECRET,
     MAX_DOWNLOAD_BYTES,
     MAX_UPLOAD_CHUNKS,
     UPLOAD_CHUNK_BYTES,
@@ -51,7 +37,6 @@ from agentkit.chat._wecom_wire import (
     WeComHistoryPollConfig,
     decrypt_wecom_media,
     format_inbound_text,
-    load_config,
     parse_callback_message,
     sanitize_filename,
     split_markdown,
@@ -422,101 +407,8 @@ class WeComAdapter:
             self._client.stop()
 
 
-def _install_stop_signals(stack: contextlib.ExitStack, stop_fn: Any) -> None:
-    def handle(_signum: int, _frame: FrameType | None) -> None:
-        stop_fn()
-
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        previous = signal.signal(signum, handle)
-        stack.callback(signal.signal, signum, previous)
-
-
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     """Run the `agentkit chat wecom` bridge connecting WeCom chats to T3 Code."""
-    parser = argparse.ArgumentParser(
-        prog="agentkit chat wecom",
-        description="Run the agentkit chat WeCom AI Bot bridge for T3 Code.",
-    )
-    parser.add_argument(
-        "--config",
-        help=f"Path to the JSON config file (defaults to {ENV_WECOM_CONFIG}).",
-    )
-    args = parser.parse_args(argv)
-    config_path = args.config or os.environ.get(ENV_WECOM_CONFIG, "")
-    bot_id = os.environ.get(ENV_WECOM_BOT_ID, "").strip()
-    secret = os.environ.get(ENV_WECOM_SECRET, "").strip()
-    if not config_path:
-        print(
-            f"agentkit chat wecom: pass --config or set {ENV_WECOM_CONFIG}",
-            file=sys.stderr,
-        )
-        return 2
-    if not bot_id or not secret:
-        print(
-            f"agentkit chat wecom: {ENV_WECOM_BOT_ID} and {ENV_WECOM_SECRET} must be set",
-            file=sys.stderr,
-        )
-        return 2
-    if importlib.util.find_spec("websockets") is None:
-        print(
-            "agentkit chat wecom requires agentkit[t3code] (websockets>=15)",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        config = load_config(config_path)
-        from agentkit.chat.t3code import T3Runtime
+    from agentkit.chat._wecom_cli import cli_entrypoint as run
 
-        prompt = wecom_system_prompt(config.socket_path)
-        t3_kwargs: dict[str, Any] = {
-            "runtime_mode": "approval-required",
-            **config.t3code,
-        }
-        runtime = T3Runtime(
-            **t3_kwargs,
-            token=os.environ.get(ENV_T3_TOKEN, ""),
-            system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path, supports_edit=False),
-        )
-        adapter = WeComAdapter(
-            bot_id=bot_id,
-            secret=secret,
-            data_dir=config.data_dir,
-            project=config.project,
-            allowed_user_ids=config.allowed_user_ids,
-            ws_url=config.ws_url,
-            send_timeout=config.send_timeout,
-            heartbeat_interval=config.heartbeat_interval,
-            msg_mcp_url=os.environ.get(ENV_WECOM_MSG_MCP_URL, "").strip(),
-            history_poll=config.history_poll,
-        )
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"agentkit chat wecom: {exc}", file=sys.stderr)
-        return 2
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    with contextlib.ExitStack() as stack:
-        _install_stop_signals(stack, adapter.stop)
-        t3 = stack.enter_context(
-            open_t3_stack(
-                data_dir=config.data_dir,
-                adapter=adapter,
-                runtime=runtime,
-                socket_path=config.socket_path,
-                system_prompt=prompt,
-                validate_bind_session=runtime.validate_session,
-            )
-        )
-        if config.autotitle is not None:
-            start_autotitle(stack, t3.core, config.data_dir, config.autotitle)
-        adapter.bind(t3.router)
-        try:
-            with contextlib.suppress(KeyboardInterrupt):
-                adapter.run()
-        except RuntimeError as exc:
-            print(f"agentkit chat wecom: {exc}", file=sys.stderr)
-            return 2
-    return 0
+    return run(argv)

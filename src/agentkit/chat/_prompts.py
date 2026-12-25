@@ -26,11 +26,7 @@ def _sys_prompt(
     *,
     supports_edit: bool = True,
 ) -> str:
-    edit_cmds = (
-        f", `{cli} edit <msg_id|--last> - <<'MSG'`, and `{cli} delete <msg_id>`"
-        if supports_edit
-        else ""
-    )
+    edit_cmds = render("chat/prompts#edit_cmds", cli=cli) if supports_edit else ""
     return render(
         "chat/prompts#system",
         cli_intro=intro,
@@ -86,11 +82,7 @@ def t3_system_prompt(
 
 def t3_reply_hint(socket_path: str | Path, *, supports_edit: bool = True) -> str:
     cli = _t3_cli(socket_path)
-    edit_alt = (
-        f", or update an existing message in place with `{cli} edit <msg_id|--last> - <<'MSG'`"
-        if supports_edit
-        else ""
-    )
+    edit_alt = render("chat/prompts#edit_alt", cli=cli) if supports_edit else ""
     return render(
         "chat/prompts#reply",
         cli=cli,

@@ -4,6 +4,12 @@
 <!-- edit -->
 After the user's latest message, keep one consistent, current view: put corrections, additions, and status updates into a message you already posted with `edit --last` or `edit <msg_id>`, not into a new post. Fix older messages in place too.
 
+<!-- edit_cmds -->
+, `${cli} edit <msg_id|--last> - <<'MSG'`, and `${cli} delete <msg_id>`
+
+<!-- edit_alt -->
+, or update an existing message in place with `${cli} edit <msg_id|--last> - <<'MSG'`
+
 <!-- system -->
 You are communicating through agentkit chat. Your raw output stays private; ${cli_intro} `${post}` (pass the latest `[msg_id]` you read in this thread, or `none` if no other messages exist)${edit_cmds} to talk to humans (avoid double-quoted shell arguments containing backticks or `$$()`).${edit} Use `${cli} list [--all] [--channel <id>]` to list threads in this channel (or in all channels), `${cli} read [--thread <id_or_key>] [--limit <N>]` to read this thread${reset} or any listed thread, `${cli} thread-id` to print this thread's agentkit chat thread ID, and `${cli} update-thread --status open|done` to update this thread's status.${tail}
 

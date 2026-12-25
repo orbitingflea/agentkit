@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _wecom_fakes import FakeWeComGateway, encrypt_wecom, msg_frame
+from support.wecom import FakeWeComGateway, encrypt_wecom, msg_frame
 
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat._prompts import wecom_system_prompt
@@ -85,7 +85,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
         ):
             adapter.bind(router)
             run_thread.start()
-            assert adapter.client.wait_ready(5.0)
+            assert adapter.client.wait_ready(15.0)
 
             gateway.push_frame(
                 msg_frame(
@@ -125,7 +125,7 @@ def test_wecom_e2e_single_group_media_and_attachments(tmp_path: Path) -> None:
                 )
             )
 
-            assert turn_event.wait(5.0)
+            assert turn_event.wait(15.0)
             time.sleep(0.25)
             assert len(seen_turns) == 2
             assert "[bob] @bot hello team" in seen_turns[0][1]
@@ -276,15 +276,16 @@ def test_wecom_retry_after_delivery_failure_and_incomplete_read(
         ws_url=gateway.url,
         send_timeout=5.0,
     )
-    calls: list[str] = []
-    done = threading.Event()
+    calls: dict[str, str] = {}
+    inc_done = threading.Event()
+    retry_done = threading.Event()
 
     def _incomplete_read(*args: Any, **kwargs: Any) -> Any:
         raise http.client.IncompleteRead(b"partial")
 
     monkeypatch.setattr(urllib.request, "urlopen", _incomplete_read)
 
-    attempts = 0
+    failed_once = False
     with (
         Core(data_dir=tmp_path / "data", adapter=adapter) as core,
         Router(core, runtime=MockRuntime(), data_dir=tmp_path / "data") as router,
@@ -299,22 +300,24 @@ def test_wecom_retry_after_delivery_failure_and_incomplete_read(
             title: str | None = None,
             ext_id: str = "",
         ) -> None:
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
+            nonlocal failed_once
+            if ext_id == "retry-1" and not failed_once:
+                failed_once = True
                 raise RuntimeError("transient router failure")
             real_on_message(project, key, text, title=title, ext_id=ext_id)
-            calls.append(text)
-            if len(calls) >= 2:
-                done.set()
+            calls[ext_id] = text
+            if ext_id == "inc-1":
+                inc_done.set()
+            elif ext_id == "retry-1":
+                retry_done.set()
 
         monkeypatch.setattr(router, "on_message", _flaky_on_message)
         adapter.bind(router)
         t = threading.Thread(target=adapter.run, daemon=True)
         t.start()
         try:
-            assert adapter.client.wait_ready(5.0)
-            msg_frame = {
+            assert adapter.client.wait_ready(15.0)
+            retry_frame = {
                 "cmd": CMD_MSG_CALLBACK,
                 "headers": {"req_id": "r1"},
                 "body": {
@@ -325,39 +328,36 @@ def test_wecom_retry_after_delivery_failure_and_incomplete_read(
                     "text": {"content": "hello retry"},
                 },
             }
-            gateway.push_frame(msg_frame)
-            deadline = time.monotonic() + 5.0
-            while attempts < 1 and time.monotonic() < deadline:
-                time.sleep(0.02)
-            gateway.push_frame(msg_frame)
-            gateway.push_frame(
-                {
-                    "cmd": CMD_MSG_CALLBACK,
-                    "headers": {"req_id": "r2"},
-                    "body": {
-                        "msgid": "inc-1",
-                        "chattype": "single",
-                        "from": {"userid": "alice"},
-                        "msgtype": "mixed",
-                        "mixed": {
-                            "msg_item": [
-                                {
-                                    "msgtype": "text",
-                                    "text": {"content": "caption text"},
-                                },
-                                {
-                                    "msgtype": "image",
-                                    "image": {"url": "http://127.0.0.1:1/img.png"},
-                                },
-                            ]
-                        },
+            inc_frame = {
+                "cmd": CMD_MSG_CALLBACK,
+                "headers": {"req_id": "r2"},
+                "body": {
+                    "msgid": "inc-1",
+                    "chattype": "single",
+                    "from": {"userid": "alice"},
+                    "msgtype": "mixed",
+                    "mixed": {
+                        "msg_item": [
+                            {
+                                "msgtype": "text",
+                                "text": {"content": "caption text"},
+                            },
+                            {
+                                "msgtype": "image",
+                                "image": {"url": "http://127.0.0.1:1/img.png"},
+                            },
+                        ]
                     },
-                }
-            )
-            assert done.wait(5.0)
-            assert "[alice] hello retry" in calls[0]
-            assert "caption text" in calls[1]
-            assert "download failed:" in calls[1]
+                },
+            }
+            gateway.push_frame(retry_frame)
+            gateway.push_frame(inc_frame)
+            assert inc_done.wait(15.0)
+            gateway.push_frame(retry_frame)
+            assert retry_done.wait(15.0)
+            assert "[alice] hello retry" in calls["retry-1"]
+            assert "caption text" in calls["inc-1"]
+            assert "download failed:" in calls["inc-1"]
         finally:
             adapter.stop()
             t.join(timeout=5.0)

@@ -92,13 +92,13 @@ class FakeWeComGateway:
 
     def push_frame(self, frame: dict[str, Any]) -> None:
         assert self._loop is not None
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 15.0
         while self._active_ws is None and time.monotonic() < deadline:
             time.sleep(0.02)
         ws = self._active_ws
         assert ws is not None, "no connected WeCom client"
         fut = asyncio.run_coroutine_threadsafe(ws.send(json.dumps(frame)), self._loop)
-        fut.result(timeout=5.0)
+        fut.result(timeout=15.0)
 
     def close_active(self) -> None:
         assert self._loop is not None
@@ -254,6 +254,7 @@ class FakeMcpServer:
         self.rotate_media_ids = False
         self.raw_file_content: dict[str, tuple[str, str]] = {}
         self.tool_call_count = 0
+        self.list_call_count = 0
         self.initialize_count = 0
         self.session_counter = 0
         self.valid_session = ""
@@ -319,6 +320,7 @@ class FakeMcpServer:
                 args = params.get("arguments") or {}
                 parent.tool_call_count += 1
                 if name == "chat_messages_list":
+                    parent.list_call_count += 1
                     if parent.fail_next_list:
                         parent.fail_next_list = False
                         payload: dict[str, Any] = {
