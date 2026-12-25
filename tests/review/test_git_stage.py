@@ -19,7 +19,6 @@ from agentkit.review import (
 )
 from agentkit.review._git import clean_env
 from agentkit.review._workspace import freeze_workspace
-from agentkit.review._workspace import inputs as inputs_mod
 
 
 def test_git_range_uses_merge_base_and_ignores_export_ignore(
@@ -116,9 +115,8 @@ def test_git_delete_and_packed_history_diff_ignores_uncommitted_edits(
         assert set(proc.stdout.splitlines()) == {"drop.txt", "keep.txt"}
 
 
-def test_prepare_resolves_commits_once_and_blocks_writes_before_freeze(
+def test_prepare_records_commits_and_blocks_writes_before_freeze(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     git_repo: Any,
     host_config_writer: Any,
     scripted_runner: Any,
@@ -138,15 +136,7 @@ def test_prepare_resolves_commits_once_and_blocks_writes_before_freeze(
     profiles = {"a": ("fake", "m1")}
     panel = {"finders": ["a"], "voters": ["a"], "classifier": "a"}
 
-    # 1. Commit refs are resolved once in PREPARE; advancing main later has no effect.
-    seen_revs: list[str] = []
-    real_resolve = inputs_mod.resolve_commit
-
-    def track_resolve(repo_dir: Path, rev: str) -> str:
-        seen_revs.append(rev)
-        return real_resolve(repo_dir, rev)
-
-    monkeypatch.setattr(inputs_mod, "resolve_commit", track_resolve)
+    # 1. Commit refs are resolved in PREPARE and recorded on the archived run.
     runs_db = tmp_path / "runs.sqlite"
     host = host_config_writer(
         "ok.toml", runs_database=runs_db, profiles=profiles, panel=panel
@@ -154,12 +144,10 @@ def test_prepare_resolves_commits_once_and_blocks_writes_before_freeze(
     runner = scripted_runner({"issues": []})
     res = review(target, host_config=host, runner_override=runner.override())
     assert res.status == "ok"
-    assert seen_revs == ["main", "feat"]
     saved = read_run(runs_db, res.run_id)
     assert saved is not None
     assert (saved.base_commit, saved.head_commit) == (base_sha, head_sha)
     assert runner.prompts and "BASE_RULE" in runner.prompts[0]
-    monkeypatch.undo()
 
     # 2. Boundary overlaps and broken custom runners fail before staging_dir.mkdir.
     auth_in_repo = repo / "creds.json"

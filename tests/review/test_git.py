@@ -20,6 +20,7 @@ from agentkit.review._git import (
     copy_history,
     discover_repo,
     read_blob,
+    resolve_commit,
     run_git,
 )
 
@@ -39,14 +40,22 @@ def _init_bare(dest_git: Path, *, object_format: str = "sha1") -> Path:
     return dest_git
 
 
-def _install_cp_reflink_shim(bin_dir: Path) -> None:
+def _install_cp_reflink_shim(bin_dir: Path, *, deny_pattern: str | None = None) -> None:
     real_cp = shutil.which("cp")
     assert real_cp is not None
     bin_dir.mkdir(parents=True, exist_ok=True)
+    guard = (
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        f"    {deny_pattern}) exit 1 ;;\n"
+        "  esac\n"
+        "done\n"
+        if deny_pattern is not None
+        else ""
+    )
     shim = bin_dir / "cp"
     shim.write_text(
-        "#!/bin/sh\n"
-        'for arg in "$@"; do\n'
+        "#!/bin/sh\n" + guard + 'for arg in "$@"; do\n'
         "  shift\n"
         '  [ "$arg" = "--reflink=always" ] && continue\n'
         '  set -- "$@" "$arg"\n'
@@ -428,23 +437,7 @@ def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
         git_wrap.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (mixed_bin / "git").chmod(0o755)
-    cp_mixed = mixed_bin / "cp"
-    cp_mixed.write_text(
-        "#!/bin/sh\n"
-        'for arg in "$@"; do\n'
-        '  case "$arg" in\n'
-        '    *"/mixed_clone/"*) exit 1 ;;\n'
-        "  esac\n"
-        "done\n"
-        'for arg in "$@"; do\n'
-        "  shift\n"
-        '  [ "$arg" = "--reflink=always" ] && continue\n'
-        '  set -- "$@" "$arg"\n'
-        "done\n"
-        f'exec "{real_cp}" "$@"\n',
-        encoding="utf-8",
-    )
-    cp_mixed.chmod(0o755)
+    _install_cp_reflink_shim(mixed_bin, deny_pattern='*"/mixed_clone/"*')
     monkeypatch.setenv("PATH", f"{mixed_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     log_file.write_text("", encoding="utf-8")
 
@@ -536,3 +529,22 @@ def test_copy_history_preserves_colliding_custom_pack_names_across_alternates(
         run_git(dest, "cat-file", "-p", f"{head_sha}:from_clone_2.txt").stdout
         == b"clone-two\n"
     )
+
+
+def test_discover_repo_rejects_non_utf8_and_handles_control_char_paths(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    non_utf8 = tmp_path / os.fsdecode(b"repo_\xe9")
+    type(git_repo).init(non_utf8)
+    with pytest.raises(InputError, match="not valid UTF-8"):
+        discover_repo(non_utf8)
+
+    ctrl_path = tmp_path / "repo\x0cdir"
+    repo = type(git_repo).init(ctrl_path)
+    sha = repo.commit("init", files={"a.txt": "ok\n"})
+    info = discover_repo(ctrl_path)
+    assert info.work_tree == Path(os.path.realpath(ctrl_path))
+    assert info.git_dir.is_dir()
+    assert run_git(info.git_dir, "rev-parse", "HEAD").stdout.strip() == sha.encode()
+    with pytest.raises(InputError, match="unexpected commit oid"):
+        resolve_commit(info.git_dir, "^HEAD")

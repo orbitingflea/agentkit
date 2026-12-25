@@ -58,22 +58,21 @@ def parse_diff_right_lines(diff_text: str) -> dict[str, tuple[frozenset[int], ..
     """Return per-file tuples of RIGHT-side line-number sets for each unified diff hunk."""
     by_file: dict[str, list[set[int]]] = {}
     current_file: str | None = None
-    current_hunk: set[int] | None = None
+    current_hunk: set[int] = set()
     cur_new_line = 0
     rem_old = 0
     rem_new = 0
 
-    for raw_line in diff_text.splitlines():
+    for line in diff_text.split("\n"):
+        raw_line = line.removesuffix("\r")
         if rem_old > 0 or rem_new > 0:
             if raw_line.startswith("+"):
-                if current_hunk is not None:
-                    current_hunk.add(cur_new_line)
+                current_hunk.add(cur_new_line)
                 cur_new_line += 1
                 rem_new = max(0, rem_new - 1)
                 continue
             if raw_line.startswith(" "):
-                if current_hunk is not None:
-                    current_hunk.add(cur_new_line)
+                current_hunk.add(cur_new_line)
                 cur_new_line += 1
                 rem_old = max(0, rem_old - 1)
                 rem_new = max(0, rem_new - 1)
@@ -83,22 +82,18 @@ def parse_diff_right_lines(diff_text: str) -> dict[str, tuple[frozenset[int], ..
                 continue
             if raw_line.startswith("\\"):
                 continue
-            current_hunk = None
             rem_old = rem_new = 0
         if raw_line.startswith("diff --git "):
             current_file = None
-            current_hunk = None
             rem_old = rem_new = 0
             continue
         if raw_line.startswith("+++ "):
             target = raw_line[4:].split("\t", 1)[0]
             if target == "/dev/null":
                 current_file = None
-                current_hunk = None
                 continue
             unquoted = _unquote_git_path(target).removeprefix("b/")
             current_file = PurePosixPath(unquoted).as_posix()
-            current_hunk = None
             continue
         if current_file is None:
             continue
@@ -110,8 +105,6 @@ def parse_diff_right_lines(diff_text: str) -> dict[str, tuple[frozenset[int], ..
             if rem_new > 0:
                 current_hunk = set()
                 by_file.setdefault(current_file, []).append(current_hunk)
-            else:
-                current_hunk = None
 
     return {
         path: tuple(frozenset(h) for h in hunks if h)
@@ -137,9 +130,7 @@ def parse_finding_location(location: str) -> tuple[str, int, int | None] | None:
     att_prefix = f"{ATTACHMENTS_ROOT.as_posix()}/"
     if not raw or raw.startswith(att_prefix) or raw == ATTACHMENTS_ROOT.as_posix():
         return None
-    norm = normalize_repo_location(raw)
-    if norm.startswith("/"):
-        norm = norm.lstrip("/")
+    norm = normalize_repo_location(raw).lstrip("/")
     match = _LOCATION_LINE_RE.match(norm)
     if match is None:
         return None

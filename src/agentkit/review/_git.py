@@ -96,12 +96,17 @@ def parse_repo_slug(raw: str) -> str:
     return f"{owner.lower()}/{repo.lower()}"
 
 
-def infer_github_repo_slug(git_dir: Path) -> str | None:
-    """Infer lowercase owner/repo from remote.origin.url when it points to github.com."""
+def origin_url(git_dir: Path) -> str | None:
+    """Return remote.origin.url stripped, or None if unset."""
     proc = run_git(git_dir, "config", "--get", "remote.origin.url", check=False)
     if proc.returncode != 0:
         return None
-    url = proc.stdout.decode("utf-8", "replace").strip()
+    return proc.stdout.decode("utf-8", "replace").strip() or None
+
+
+def infer_github_repo_slug(git_dir: Path) -> str | None:
+    """Infer lowercase owner/repo from remote.origin.url when it points to github.com."""
+    url = origin_url(git_dir)
     if not url:
         return None
     for pat in _GITHUB_REMOTE_PATTERNS:
@@ -114,12 +119,22 @@ def infer_github_repo_slug(git_dir: Path) -> str | None:
     return None
 
 
-def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+_USER_CONFIG_ENV: frozenset[str] = frozenset(
+    {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM"}
+)
+
+
+def clean_env(
+    extra: dict[str, str] | None = None, *, preserve_user_config: bool = False
+) -> dict[str, str]:
     """Return a subprocess environment isolated from inherited GIT_* hook vars."""
+    strip = (
+        _GIT_ENV_STRIP - _USER_CONFIG_ENV if preserve_user_config else _GIT_ENV_STRIP
+    )
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in _GIT_ENV_STRIP
+        if k not in strip
         and not k.startswith("GIT_CONFIG_KEY_")
         and not k.startswith("GIT_CONFIG_VALUE_")
     }
@@ -127,10 +142,11 @@ def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_PAGER"] = "cat"
-    env["GIT_ATTR_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["XDG_CONFIG_HOME"] = os.devnull
+    if not preserve_user_config:
+        env["GIT_ATTR_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["XDG_CONFIG_HOME"] = os.devnull
     if extra:
         env.update(extra)
     return env
@@ -143,6 +159,7 @@ def run_git(
     extra_env: dict[str, str] | None = None,
     safe_config: bool = True,
     check: bool = True,
+    preserve_user_config: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run git in `where` with stripped hook variables and no stdin by default."""
     cmd = ["git", "-C", str(where)]
@@ -154,7 +171,7 @@ def run_git(
             cmd,
             input=stdin if stdin is not None else b"",
             capture_output=True,
-            env=clean_env(extra_env),
+            env=clean_env(extra_env, preserve_user_config=preserve_user_config),
             check=False,
         )
     except OSError as exc:
@@ -188,10 +205,10 @@ def resolve_commit(repo: Path, rev: str) -> str:
     )
     if peel.returncode != 0:
         raise InputError(f"revision {rev!r} does not resolve to a commit in {repo}")
-    commit = peel.stdout.decode("ascii", "replace").strip()
-    if not COMMIT_HEX.fullmatch(commit):
-        raise InputError(f"unexpected commit oid {commit!r}")
-    return commit
+    resolved = peel.stdout.decode("ascii", "replace").strip()
+    if not COMMIT_HEX.fullmatch(resolved):
+        raise InputError(f"unexpected commit oid {resolved!r}")
+    return resolved
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
@@ -213,10 +230,7 @@ def merge_base(repo: Path, base: str, target: str) -> str:
     proc = run_git(repo, "merge-base", "--", base, target, check=False)
     if proc.returncode != 0:
         raise InputError(f"commits {base} and {target} share no merge-base")
-    oid = proc.stdout.decode("ascii", "replace").strip()
-    if not COMMIT_HEX.fullmatch(oid):
-        raise InputError(f"unexpected merge-base oid {oid!r}")
-    return oid
+    return proc.stdout.decode("ascii", "replace").strip()
 
 
 def read_blob(
@@ -252,17 +266,8 @@ def read_blob(
     entries = [e for e in tree.stdout.split(b"\0") if e]
     if not entries:
         return None
-    if len(entries) != 1:
-        if reject_non_regular:
-            raise NonRegularBlobError(f"{commit}:{norm_rel} is not a regular file")
-        return None
-    meta, sep, path_bytes = entries[0].partition(b"\t")
-    if not sep or path_bytes != os.fsencode(norm_rel):
-        return None
-    parts = meta.split()
-    if len(parts) != 4:
-        return None
-    mode, obj_type, oid_b, size_b = parts
+    meta, _, _ = entries[0].partition(b"\t")
+    mode, obj_type, oid_b, size_b = meta.split()
     if obj_type != b"blob" or mode not in (b"100644", b"100755"):
         if reject_non_regular:
             raise NonRegularBlobError(f"{commit}:{norm_rel} is not a regular file")
@@ -293,9 +298,19 @@ class RepoInfo:
     shallow: Path | None
 
 
+def _require_utf8_path(raw: bytes) -> Path:
+    real = os.path.realpath(raw)
+    try:
+        return Path(real.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise InputError(
+            f"repository path is not valid UTF-8: {real.decode('utf-8', 'replace')}"
+        ) from exc
+
+
 def discover_repo(path: Path) -> RepoInfo:
     """Inspect a git repository directory read-only."""
-    resolved = Path(os.path.realpath(path))
+    resolved = _require_utf8_path(os.fsencode(path))
     if not resolved.exists():
         raise InputError(f"repository path does not exist: {path}")
     info = run_git(
@@ -307,23 +322,23 @@ def discover_repo(path: Path) -> RepoInfo:
         "--git-dir",
         "--git-common-dir",
     )
-    lines = info.stdout.decode("utf-8", "replace").splitlines()
-    if len(lines) < 4:
+    raw_lines = info.stdout.split(b"\n")
+    if len(raw_lines) < 4:
         raise InputError(f"cannot inspect git repository at {path}")
-    inside, obj_fmt, git_dir_s, common_s = lines[:4]
+    inside_b, obj_fmt_b, git_dir_b, common_b = raw_lines[:4]
     work_tree: Path | None = None
-    if inside == "true":
+    if inside_b.rstrip(b"\r") == b"true":
         top = run_git(resolved, "rev-parse", "--show-toplevel").stdout
-        work_tree = Path(os.path.realpath(os.fsdecode(top.rstrip(b"\r\n"))))
-    git_dir = Path(os.path.realpath(git_dir_s))
-    common_dir = Path(os.path.realpath(common_s))
+        work_tree = _require_utf8_path(top.rstrip(b"\r\n"))
+    git_dir = _require_utf8_path(git_dir_b.rstrip(b"\r"))
+    common_dir = _require_utf8_path(common_b.rstrip(b"\r"))
     shallow = common_dir / "shallow"
     return RepoInfo(
         given=resolved,
         work_tree=work_tree,
         git_dir=git_dir,
         common_dir=common_dir,
-        object_format=obj_fmt.strip() or "sha1",
+        object_format=obj_fmt_b.decode("ascii", "replace").strip() or "sha1",
         shallow=shallow if shallow.is_file() else None,
     )
 
@@ -478,24 +493,23 @@ def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
             if pairs:
                 batches.append(pairs)
         if batches:
-            copied_ok = True
+            packs_copied = True
             for batch in batches:
                 ok, batch_reflinked = _copy_pack_pairs(batch, dst_packs)
                 if not ok:
-                    copied_ok = False
+                    packs_copied = False
                     break
                 reflink_used = reflink_used or batch_reflinked
-            if copied_ok:
+            if packs_copied:
                 try:
                     _pack_into(repo.git_dir, base_commit, dest_git, incremental=True)
                 except InputError:
-                    copied_ok = False
+                    packs_copied = False
                 else:
-                    copied_ok = _object_dirs(repo) == obj_dirs and all(
+                    packs_copied = _object_dirs(repo) == obj_dirs and all(
                         _own_packs(pack_dir) == dir_packs
                         for pack_dir, dir_packs in snapshots
                     )
-            packs_copied = copied_ok
     if not packs_copied:
         reflink_used = False
         for leftover in dst_packs.iterdir():

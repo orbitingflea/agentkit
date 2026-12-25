@@ -32,15 +32,11 @@ PRIVACY_REDACTION_PROMPT = render("review/redact#instructions")
 def _parse_redacted_finding(raw: str, default_location: str) -> tuple[str, str]:
     obj = _extract_json_object(raw)
     problem = _require_text(obj, "problem", "problem", _MAX_PROBLEM_CHARS)
-    raw_loc = obj.get("location")
-    if raw_loc is None:
-        location = default_location
-    elif isinstance(raw_loc, str) and raw_loc.strip():
-        location = raw_loc.strip()
-        if len(location) > _MAX_LOCATION_CHARS:
-            raise ValueError(f"location exceeds {_MAX_LOCATION_CHARS} characters")
-    else:
-        raise ValueError("location must be a non-empty string when provided")
+    location = (
+        default_location
+        if obj.get("location") is None
+        else _require_text(obj, "location", "location", _MAX_LOCATION_CHARS)
+    )
     return location, problem
 
 
@@ -61,9 +57,6 @@ def redact_finding(
     redactor_seats = host.pr_publish.effective_redactors(
         host.panel.dedupers, host.panel.finders
     )
-    if not redactor_seats:
-        return None, (), "no redactor profile configured"
-
     preflight_runners(redactor_seats, host.runners, runner_override)
     attachments: dict[str, AttachmentInput] = {
         "finding.json": json.dumps(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -11,13 +10,12 @@ from typing import Any, Protocol
 
 from agentkit.review import InputError
 from agentkit.review._git import (
-    _GIT_ENV_STRIP,
-    _SAFE_CONFIG,
     COMMIT_HEX,
     RepoInfo,
     discover_repo,
     infer_github_repo_slug,
     merge_base,
+    origin_url,
     parse_repo_slug,
     resolve_commit,
     run_git,
@@ -44,24 +42,13 @@ def parse_pr_ref(raw: str, *, default_repo_slug: str | None = None) -> PrRef:
     if not text or "\0" in text:
         raise InputError(f"invalid PR reference: {raw!r}")
 
-    url_m = _PR_URL_RE.fullmatch(text)
-    if url_m is not None:
+    match = _PR_URL_RE.fullmatch(text) or _PR_SLUG_RE.fullmatch(text)
+    if match is not None:
         try:
-            slug = parse_repo_slug(f"{url_m.group(1)}/{url_m.group(2)}")
-        except ValueError as exc:
-            raise InputError(f"invalid PR URL {raw!r}: {exc}") from exc
-        number = int(url_m.group(3))
-        if number < 1:
-            raise InputError(f"invalid PR number in {raw!r}")
-        return PrRef(repo_slug=slug, number=number)
-
-    slug_m = _PR_SLUG_RE.fullmatch(text)
-    if slug_m is not None:
-        try:
-            slug = parse_repo_slug(f"{slug_m.group(1)}/{slug_m.group(2)}")
+            slug = parse_repo_slug(f"{match.group(1)}/{match.group(2)}")
         except ValueError as exc:
             raise InputError(f"invalid PR reference {raw!r}: {exc}") from exc
-        number = int(slug_m.group(3))
+        number = int(match.group(3))
         if number < 1:
             raise InputError(f"invalid PR number in {raw!r}")
         return PrRef(repo_slug=slug, number=number)
@@ -76,13 +63,7 @@ def parse_pr_ref(raw: str, *, default_repo_slug: str | None = None) -> PrRef:
                 f"bare PR number {raw!r} requires a GitHub repository (--repo or git cwd); "
                 "pass a full PR URL or 'owner/repo#number'"
             )
-        try:
-            slug = parse_repo_slug(default_repo_slug)
-        except ValueError as exc:
-            raise InputError(
-                f"invalid repository slug {default_repo_slug!r}: {exc}"
-            ) from exc
-        return PrRef(repo_slug=slug, number=number)
+        return PrRef(repo_slug=parse_repo_slug(default_repo_slug), number=number)
 
     raise InputError(
         f"expected GitHub PR URL, 'owner/repo#number', or '#number': {raw!r}"
@@ -206,48 +187,11 @@ def _run_gh_api(
 def _parse_pr_state(data: dict[str, Any]) -> PrState:
     if bool(data.get("merged")) or bool(data.get("merged_at")):
         return "merged"
-    raw_state = str(data.get("state") or "").lower()
-    if raw_state == "open":
-        return "open"
-    if raw_state == "merged":
-        return "merged"
-    return "closed"
-
-
-_REMOTE_GIT_ENV_STRIP: frozenset[str] = _GIT_ENV_STRIP - {
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_NOSYSTEM",
-    "GIT_CONFIG_SYSTEM",
-}
-
-
-def _remote_git_env() -> dict[str, str]:
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in _REMOTE_GIT_ENV_STRIP
-        and not k.startswith("GIT_CONFIG_KEY_")
-        and not k.startswith("GIT_CONFIG_VALUE_")
-    }
-    env["LC_ALL"] = "C"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["GIT_PAGER"] = "cat"
-    return env
+    return "open" if str(data.get("state") or "").lower() == "open" else "closed"
 
 
 def _run_remote_git(where: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
-    cmd = ["git", "-C", str(where), *_SAFE_CONFIG, *args]
-    try:
-        return subprocess.run(
-            cmd,
-            input=b"",
-            capture_output=True,
-            env=_remote_git_env(),
-            check=False,
-        )
-    except OSError as exc:
-        raise InputError(f"failed to run git in {where}: {exc}") from exc
+    return run_git(where, *args, check=False, preserve_user_config=True)
 
 
 def _has_commits(repo_dir: Path, revs: tuple[str, ...]) -> bool:
@@ -275,12 +219,6 @@ def _validate_fetch_rev(rev: str, label: str) -> str:
     if not rev or "\0" in rev or rev.startswith("-") or ":" in rev:
         raise InputError(f"invalid git {label}: {rev!r}")
     return rev
-
-
-def _validate_remote_url(url: str) -> str:
-    if not url or "\0" in url or url.startswith("-"):
-        raise InputError(f"invalid git remote URL: {url!r}")
-    return url
 
 
 def _resolve_remote_refspecs(
@@ -318,14 +256,6 @@ def _resolve_remote_refspecs(
     return specs
 
 
-def _origin_url(repo_dir: Path) -> str | None:
-    proc = run_git(repo_dir, "config", "--get", "remote.origin.url", check=False)
-    if proc.returncode != 0:
-        return None
-    url = proc.stdout.decode("utf-8", "replace").strip()
-    return url or None
-
-
 def _is_partial_clone(repo: RepoInfo) -> bool:
     pack_dir = repo.common_dir / "objects" / "pack"
     if pack_dir.is_dir() and any(pack_dir.glob("*.promisor")):
@@ -344,10 +274,7 @@ class GhCliGitHubClient:
     """GitHubClient implementation backed by the local `gh` CLI and `git`."""
 
     def viewer_login(self) -> str | None:
-        try:
-            data = _run_gh_api("user")
-        except InputError:
-            return None
+        data = _run_gh_api("user")
         login = data.get("login")
         return login.strip() if isinstance(login, str) and login.strip() else None
 
@@ -368,12 +295,8 @@ class GhCliGitHubClient:
         base_repo = base.get("repo")
         raw_slug = base_repo.get("full_name") if isinstance(base_repo, dict) else None
         if raw_slug is not None:
-            if not isinstance(raw_slug, str):
-                raise InputError(
-                    f"GitHub PR response for {ref.repo_slug}#{ref.number} has invalid base.repo.full_name"
-                )
             try:
-                repo_slug = parse_repo_slug(raw_slug)
+                repo_slug = parse_repo_slug(str(raw_slug))
             except ValueError as exc:
                 raise InputError(
                     f"GitHub PR response for {ref.repo_slug}#{ref.number} has invalid base.repo.full_name: {exc}"
@@ -382,7 +305,6 @@ class GhCliGitHubClient:
             repo_slug = ref.repo_slug
         user = data.get("user")
         author = str(user.get("login") or "") if isinstance(user, dict) else ""
-        merge_sha = data.get("merge_commit_sha")
         return PrMetadata(
             repo_slug=repo_slug,
             number=ref.number,
@@ -398,7 +320,6 @@ class GhCliGitHubClient:
             base_ref=str(base.get("ref") or ""),
             head_ref=str(head.get("ref") or ""),
             author=author,
-            merge_commit_sha=merge_sha if isinstance(merge_sha, str) else None,
         )
 
     def create_review_comment(
@@ -499,14 +420,9 @@ class GhCliGitHubClient:
             init_args.append(f"--object-format={matching_local.object_format}")
         run_git(bare, *init_args)
 
-        remote_url = _validate_remote_url(
-            (
-                _origin_url(matching_local.git_dir)
-                if matching_local is not None
-                else None
-            )
-            or f"https://github.com/{pr.repo_slug}.git"
-        )
+        remote_url = (
+            origin_url(matching_local.git_dir) if matching_local is not None else None
+        ) or f"https://github.com/{pr.repo_slug}.git"
 
         if matching_local is not None:
             local_alt = matching_local.common_dir / "objects" / "info" / "alternates"
@@ -541,12 +457,7 @@ class GhCliGitHubClient:
         )
         if proc.returncode != 0 or not _has_pr_history(bare, pr, extra_revs):
             fallback_refs = [f"refs/pull/{pr.number}/head"]
-            if (
-                pr.base_ref
-                and "\0" not in pr.base_ref
-                and not pr.base_ref.startswith("-")
-                and ":" not in pr.base_ref
-            ):
+            if pr.base_ref:
                 fallback_refs.append(
                     f"+refs/heads/{pr.base_ref}:refs/heads/{pr.base_ref}"
                 )

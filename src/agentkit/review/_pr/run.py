@@ -59,9 +59,8 @@ def _repo_roots(info: RepoInfo) -> tuple[Path, ...]:
 
 def _pr_attachment_name(existing: Mapping[str, AttachmentInput]) -> str:
     folded = {k.casefold() for k in existing}
-    for name in ("pr.md", "pr-context.md", "pull-request.md"):
-        if name.casefold() not in folded:
-            return name
+    if "pr.md" not in folded:
+        return "pr.md"
     idx = 1
     while f"pr-context-{idx}.md" in folded:
         idx += 1
@@ -124,7 +123,6 @@ def execute_pr_review(
         reviewed_base = (
             resolve_commit(info.git_dir, since) if since is not None else base_sha
         )
-        reviewed_head = head_sha
         eff_config_ref = config_ref
         if eff_config_ref is None and since is not None:
             eff_config_ref = merge_base(info.git_dir, base_sha, reviewed_base)
@@ -136,7 +134,7 @@ def execute_pr_review(
         target = GitTarget(
             repo=repo_path,
             base=reviewed_base,
-            head=reviewed_head,
+            head=head_sha,
             project_file=eff_project_file,
             config_ref=eff_config_ref,
         )
@@ -177,7 +175,7 @@ def execute_pr_review(
         status=status,
         pr=live_pr,
         reviewed_base=reviewed_base,
-        reviewed_head=reviewed_head,
+        reviewed_head=head_sha,
         findings=review_res.findings,
         dropped=review_res.dropped,
         publications=publications,

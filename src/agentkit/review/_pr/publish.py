@@ -177,14 +177,12 @@ def _publish_one_finding(
             msg = f"runs_database: {type(exc).__name__}: {exc}"
             db_errors.append(msg)
             return PublishedItem(
-                finding_id=jf.finding.id,
                 status="failed",
                 kind="none",
                 reason=msg,
             )
         if existing is not None and existing.status == "published":
             return PublishedItem(
-                finding_id=jf.finding.id,
                 status="skipped_duplicate",
                 kind=existing.kind,
                 url=existing.remote_url,
@@ -236,7 +234,6 @@ def _publish_one_finding(
                 db_errors.append(f"runs_database: {type(exc).__name__}: {exc}")
         use_stored = stored is not None and status == "published"
         return PublishedItem(
-            finding_id=jf.finding.id,
             status=status,
             kind=stored.kind if use_stored and stored is not None else cand.kind,
             url=stored.remote_url if use_stored and stored is not None else remote_url,
@@ -317,10 +314,8 @@ def _publish_one_finding(
                     ref, title=cand.title, body=cand.body, labels=labels
                 )
         except InlineCommentUnsupportedError:
-            if not force_fallback:
-                force_fallback = True
-                continue
-            return _finish("failed", cand, error="inline review comment unsupported")
+            force_fallback = True
+            continue
         except PrivacyGateBlockedError as exc:
             blocked = _on_privacy_block(cand, str(exc) or "blocked by privacy gate")
             if blocked is None:
@@ -421,7 +416,6 @@ def publish_pr_findings(
         items = MappingProxyType(
             {
                 jf.finding.id: PublishedItem(
-                    finding_id=jf.finding.id,
                     status=item_status,
                     kind="none",
                     reason=item_reason,
@@ -459,15 +453,35 @@ def publish_pr_findings(
 
     def _policy_check(meta: PrMetadata) -> tuple[str, _PublishOutcome | None]:
         nonlocal viewer_loaded, viewer
+        tag = f"{meta.repo_slug}#{meta.number}"
         if host.pr_publish.needs_viewer_login(meta.repo_slug) and not viewer_loaded:
-            viewer = github.viewer_login()
+            try:
+                viewer = github.viewer_login()
+            except (AgentKitReviewError, OSError, RuntimeError) as exc:
+                if not findings:
+                    return "viewer_login_failed", _uniform(
+                        meta,
+                        eligible=False,
+                        policy_reason="viewer_login_failed",
+                        summary_status="nothing_to_publish",
+                        message=f"No findings to publish for {tag} (could not determine GitHub user: {exc}).",
+                    )
+                return "viewer_login_failed", _uniform(
+                    meta,
+                    eligible=False,
+                    policy_reason="viewer_login_failed",
+                    summary_status="failed",
+                    item_status="failed",
+                    item_reason=f"failed to resolve GitHub user: {exc}",
+                    failed_count=len(findings),
+                    message=f"Could not resolve authenticated GitHub user for {tag}: {exc}",
+                )
             viewer_loaded = True
         eligible, reason = host.pr_publish.check_repo(
             meta.repo_slug, viewer_login=viewer
         )
         if eligible:
             return reason, None
-        tag = f"{meta.repo_slug}#{meta.number}"
         if findings:
             why = (
                 "this repository is on the auto-publish denylist"
@@ -501,24 +515,18 @@ def publish_pr_findings(
     try:
         live_pr = github.get_pr(ref)
     except (AgentKitReviewError, OSError, RuntimeError) as exc:
-        if not findings:
+        if findings:
             return _uniform(
                 pr,
                 eligible=True,
                 policy_reason=policy_reason,
-                summary_status="nothing_to_publish",
-                message=f"No findings to publish for {pr_tag}.",
+                summary_status="failed",
+                item_status="failed",
+                item_reason=f"failed to refresh PR state: {exc}",
+                failed_count=len(findings),
+                message=f"Could not refresh PR {pr_tag} before publishing: {exc}",
             )
-        return _uniform(
-            pr,
-            eligible=True,
-            policy_reason=policy_reason,
-            summary_status="failed",
-            item_status="failed",
-            item_reason=f"failed to refresh PR state: {exc}",
-            failed_count=len(findings),
-            message=f"Could not refresh PR {pr_tag} before publishing: {exc}",
-        )
+        live_pr = pr
 
     if live_pr.repo_slug != pr.repo_slug:
         policy_reason, skipped = _policy_check(live_pr)

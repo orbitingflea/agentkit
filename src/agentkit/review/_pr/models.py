@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from types import MappingProxyType
 from typing import Literal
 
@@ -70,14 +70,12 @@ class PrMetadata:
     base_ref: str
     head_ref: str
     author: str = ""
-    merge_commit_sha: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class PublishedItem:
     """Publication outcome for one kept finding."""
 
-    finding_id: str
     status: PublishItemStatus
     kind: PublicationKind = "none"
     url: str | None = None
@@ -113,17 +111,8 @@ class PrReviewResult:
     reviewed_head: str
     findings: tuple[JudgedFinding, ...]
     dropped: tuple[JudgedFinding, ...]
-    publications: Mapping[str, PublishedItem] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
-    publish: PrPublishSummary = field(
-        default_factory=lambda: PrPublishSummary(
-            eligible=False,
-            policy_reason="external_repo",
-            pr_state="open",
-            status="skipped_external",
-        )
-    )
+    publications: Mapping[str, PublishedItem]
+    publish: PrPublishSummary
     step_failures: tuple[StepFailure, ...] = ()
     call_ids: tuple[str, ...] = ()
     archive_error: str | None = None
@@ -221,21 +210,8 @@ def serialize_pr_outcome(result: PrReviewResult) -> dict[str, object]:
         },
         "findings": findings_out,
         "dropped_count": len(result.dropped),
-        "publish": {
-            "eligible": result.publish.eligible,
-            "policy_reason": result.publish.policy_reason,
-            "pr_state": result.publish.pr_state,
-            "status": result.publish.status,
-            "published_count": result.publish.published_count,
-            "skipped_duplicate_count": result.publish.skipped_duplicate_count,
-            "blocked_privacy_count": result.publish.blocked_privacy_count,
-            "failed_count": result.publish.failed_count,
-            "message": result.publish.message,
-        },
-        "step_failures": [
-            {"stage": s.stage, "seat": s.seat, "error": s.error}
-            for s in result.step_failures
-        ],
+        "publish": asdict(result.publish),
+        "step_failures": [asdict(s) for s in result.step_failures],
         "call_ids": list(result.call_ids),
         "archive_error": result.archive_error,
     }
