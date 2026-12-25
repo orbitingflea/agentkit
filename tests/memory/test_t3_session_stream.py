@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_t3 import serve_t3
+from fake_t3 import serve_t3, thread_page
 
 from agentkit.agent import FileSessionTarget, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
@@ -132,15 +132,7 @@ def test_t3_hook_watermark_hold_extract_and_source_show_e2e(
             matched = []
         else:
             matched = list(t3_state["items"])
-        return ProcOutcome(
-            0,
-            json.dumps(
-                {"thread": {"threadId": "thr-voice-42"}, "items": matched}
-            ).encode("utf-8"),
-            b"",
-            False,
-            False,
-        )
+        return thread_page("thr-voice-42", matched)
 
     serve_t3(monkeypatch, fake_t3)
 
@@ -237,27 +229,19 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
 
     serve_t3(
         monkeypatch,
-        lambda _cmd, **_kw: ProcOutcome(
-            0,
-            json.dumps(
+        lambda _cmd, **_kw: thread_page(
+            "thr-cli",
+            [
                 {
-                    "thread": {"threadId": "thr-cli"},
-                    "items": [
-                        {
-                            "position": 0,
-                            "itemId": "c0",
-                            "kind": "user",
-                            "text": "CLI T3 memory note.",
-                            "ts": "2026-12-19T13:00:00Z",
-                            "status": "completed",
-                            "finalized": True,
-                        }
-                    ],
+                    "position": 0,
+                    "itemId": "c0",
+                    "kind": "user",
+                    "text": "CLI T3 memory note.",
+                    "ts": "2026-12-19T13:00:00Z",
+                    "status": "completed",
+                    "finalized": True,
                 }
-            ).encode("utf-8"),
-            b"",
-            False,
-            False,
+            ],
         ),
     )
 
@@ -419,25 +403,17 @@ def test_t3_stream_errors_surface_and_selector_fails_closed(
 
     serve_t3(
         monkeypatch,
-        lambda _cmd, **_kw: ProcOutcome(
-            0,
-            json.dumps(
+        lambda _cmd, **_kw: thread_page(
+            "thr-bad",
+            [
                 {
-                    "thread": {"threadId": "thr-bad"},
-                    "items": [
-                        {
-                            "position": 0,
-                            "itemId": "m0",
-                            "kind": "user",
-                            "text": "Missing finalized flag",
-                            "status": "completed",
-                        }
-                    ],
+                    "position": 0,
+                    "itemId": "m0",
+                    "kind": "user",
+                    "text": "Missing finalized flag",
+                    "status": "completed",
                 }
-            ).encode("utf-8"),
-            b"",
-            False,
-            False,
+            ],
         ),
     )
     out = extract_session(
@@ -515,15 +491,7 @@ def test_cross_run_overlap_context_preserved_for_file_and_t3(
             out_items = [it for it in t3_items if it["position"] > after]
         else:
             out_items = list(t3_items)
-        return ProcOutcome(
-            0,
-            json.dumps({"thread": {"threadId": "thr-ov"}, "items": out_items}).encode(
-                "utf-8"
-            ),
-            b"",
-            False,
-            False,
-        )
+        return thread_page("thr-ov", out_items)
 
     serve_t3(monkeypatch, _fake_t3)
     t3_prompts: list[str] = []

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 from agentkit.memory import (
@@ -11,9 +10,7 @@ from agentkit.memory import (
     Pool,
     RedirectEntry,
     StoreLayout,
-    encode_base32,
     format_conflicts_json,
-    format_item,
     format_redirects,
     init_v3_pool,
     load_selector_snapshot,
@@ -28,45 +25,23 @@ from agentkit.memory._session_state import (
     _session_path,
 )
 from agentkit.memory._store import load_item
+from tests.memory._support import local_id, synced_id, write_item
 
-SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _sid(n: int) -> str:
-    return f"s-03k9ma1{encode_base32(n, 4)}"
-
-
-def _lid(n: int) -> str:
-    return f"l-03k9ma1{encode_base32(n, 4)}"
-
-
-def _write_item(
-    pool_root: Path,
-    item_id: str,
-    *,
-    keywords: str = "kw",
-    summary: str = "Summary",
-    body: str = "Body text.",
-    as_of: str = "2026-12-13",
-) -> tuple[Path, str]:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    raw = format_item(
-        item_id, keywords, summary, [SRC_A], body, as_of=as_of, recorded_at=TS
-    )
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(raw, encoding="utf-8")
-    return path, hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s_old1, s_old2, s_tgt, s_mid = _sid(1), _sid(2), _sid(3), _sid(4)
-    _write_item(synced, s_tgt, summary="Merged live target")
-    _write_item(synced, s_mid, summary="Mid-grade item")
+    s_old1, s_old2, s_tgt, s_mid = (
+        synced_id(1),
+        synced_id(2),
+        synced_id(3),
+        synced_id(4),
+    )
+    write_item(synced, s_tgt, summary="Merged live target")
+    write_item(synced, s_mid, summary="Mid-grade item")
     (synced / "v3" / "redirects.tsv").write_text(
         format_redirects(
             [
@@ -126,13 +101,13 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s_read, s_legacy = _sid(1), _sid(2)
-    _, rev1 = _write_item(synced, s_read, summary="Same summary", body="Old body.")
-    _write_item(synced, s_legacy, summary="Legacy item")
+    s_read, s_legacy = synced_id(1), synced_id(2)
+    _, rev1 = write_item(synced, s_read, summary="Same summary", body="Old body.")
+    write_item(synced, s_legacy, summary="Legacy item")
     snap_v1 = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh_v1 = snap_v1.items[s_read].line_hash
 
-    _write_item(synced, s_read, summary="Same summary", body="New updated body.")
+    write_item(synced, s_read, summary="Same summary", body="New updated body.")
     snap_v2 = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh_v2 = snap_v2.items[s_read].line_hash
     assert lh_v2 != lh_v1
@@ -191,9 +166,9 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
     tmp_path: Path,
 ) -> None:
     synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    s_orph, l1 = _sid(1), _lid(1)
-    p_s, rev_s = _write_item(synced, s_orph, summary="Orphaned synced claim")
-    _, rev_l = _write_item(local, l1, summary="Local claim")
+    s_orph, l1 = synced_id(1), local_id(1)
+    p_s, rev_s = write_item(synced, s_orph, summary="Orphaned synced claim")
+    _, rev_l = write_item(local, l1, summary="Local claim")
     snap_s = partner_snapshot_from_item(load_item(p_s, pool=Pool.SYNCED))
     (local / "v3" / "conflicts.json").write_text(
         format_conflicts_json(

@@ -3,24 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
     CompactorConfig,
-    ExtractorConfig,
     FileOp,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     PublishRequest,
     SeatProfile,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     init_v3_pool,
@@ -43,6 +36,7 @@ from agentkit.memory._compactor_slice import CompactorSlice, next_slice
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._support import SMALL_DRAWERS, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -310,26 +304,10 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    ext = SeatProfile(name="extractor", runner="fake", model="m", effort="low")
-    cfg = HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=tmp_path / "state"
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=1,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    cfg = host_config(
+        tmp_path / "state",
+        synced=synced,
+        compactor={**SMALL_DRAWERS, "buffer_high": 1, "min_gap_minutes": 0.0},
     )
 
     extra_ch_ops = [

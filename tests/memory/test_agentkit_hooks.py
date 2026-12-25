@@ -34,7 +34,6 @@ from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._cli import main as cli_main
 from tests.memory.conftest import record_injected
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 S1 = "s-03k9ma10001"
 L1 = "l-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"

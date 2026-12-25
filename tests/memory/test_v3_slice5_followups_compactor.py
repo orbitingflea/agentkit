@@ -4,23 +4,14 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     drain_all,
     format_channel,
@@ -39,35 +30,9 @@ from tests.memory._compactor_mcp_client import (
     CompactorMcpClient,
     noop_compactor_runner,
 )
+from tests.memory._support import git, host_config, init_pair
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
-    )
-    return proc.stdout.strip()
-
-
-def _setup_hosts(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
-    bare = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
-    repo_a = tmp_path / "repo_a"
-    subprocess.run(["git", "clone", "-q", str(bare), str(repo_a)], check=True)
-    _git(repo_a, "config", "user.name", "host-a")
-    _git(repo_a, "config", "user.email", "a@test")
-    init_v3_pool(repo_a, Pool.SYNCED)
-    _git(repo_a, "add", "-A")
-    _git(repo_a, "commit", "-q", "-m", "init")
-    branch = _git(repo_a, "rev-parse", "--abbrev-ref", "HEAD")
-    _git(repo_a, "push", "-q", "-u", "origin", branch)
-
-    repo_b = tmp_path / "repo_b"
-    subprocess.run(["git", "clone", "-q", str(bare), str(repo_b)], check=True)
-    _git(repo_b, "config", "user.name", "host-b")
-    _git(repo_b, "config", "user.email", "b@test")
-    return bare, repo_a, repo_a, repo_b, repo_b
 
 
 def _make_cfg(
@@ -79,25 +44,15 @@ def _make_cfg(
     buffer_high: int = 1,
     patrol_interval_hours: float = 100.0,
 ) -> HostConfig:
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    ext = SeatProfile(name="extractor", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id=f"host-{tag}", tag=tag),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / f"state-{tag}",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            buffer_high=buffer_high,
-            patrol_interval_hours=patrol_interval_hours,
-            min_gap_minutes=min_gap_minutes,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / f"state-{tag}",
+        synced=synced,
+        tag=tag,
+        compactor={
+            "buffer_high": buffer_high,
+            "patrol_interval_hours": patrol_interval_hours,
+            "min_gap_minutes": min_gap_minutes,
+        },
     )
 
 
@@ -226,15 +181,15 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
 def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_at(
     tmp_path: Path,
 ) -> None:
-    bare, _repo_a, _pool_a, repo_b, pool_b = _setup_hosts(tmp_path)
-    cfg_b = _make_cfg(tmp_path, pool_b, min_gap_minutes=10.0, buffer_high=1)
+    bare, _, repo_b = init_pair(tmp_path)
+    cfg_b = _make_cfg(tmp_path, repo_b, min_gap_minutes=10.0, buffer_high=1)
     now = 1_700_000_000.0
 
     # Break remote URL on host B to simulate offline / unreachable remote
-    _git(repo_b, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+    git(repo_b, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
 
     iid, _ = append_item(
-        pool_b,
+        repo_b,
         Pool.SYNCED,
         state_dir=cfg_b.paths.state_dir,
         host_tag="b2",
@@ -254,7 +209,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         return OrganizerResult(reply="Filed offline item.")
 
     out = run_compactor(
-        pool_b,
+        repo_b,
         None,
         pool=Pool.SYNCED,
         config=cfg_b,
@@ -270,7 +225,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
     assert any("unreachable" in w or "fetch failed" in w for w in out.warnings)
     assert (
         iid
-        in load_routing(pool_b, None, state_dir=cfg_b.paths.state_dir)
+        in load_routing(repo_b, None, state_dir=cfg_b.paths.state_dir)
         .channels["global"]
         .synced_members
     )
@@ -279,12 +234,12 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
     assert st_after_off.last_run_at == now and st_after_off.last_sync_at == now
 
     # Restore remote URL and install a rejecting pre-receive hook (push_failed -> sync_failed)
-    _git(repo_b, "remote", "set-url", "origin", str(bare))
+    git(repo_b, "remote", "set-url", "origin", str(bare))
     hook = bare / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\necho 'rejected' >&2\nexit 1\n", encoding="utf-8")
     hook.chmod(0o755)
     append_item(
-        pool_b,
+        repo_b,
         Pool.SYNCED,
         state_dir=cfg_b.paths.state_dir,
         host_tag="b2",
@@ -329,7 +284,7 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
 def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, repo_a, pool_a, repo_b, pool_b = _setup_hosts(tmp_path)
+    _, repo_a, repo_b = init_pair(tmp_path)
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
     now = 1_700_000_000.0
 
@@ -338,7 +293,7 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
 
     # Host A pushes a new item; Host B commits 1 local item (below buffer_high=20)
     id_a, _ = append_item(
-        pool_a,
+        repo_a,
         Pool.SYNCED,
         state_dir=state_a,
         host_tag="a1",
@@ -347,9 +302,9 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
         sources=("repo:r.md#L1#sha:aaaaaaaaaaaa",),
         body="Remote item body.",
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
     id_b, _ = append_item(
-        pool_b,
+        repo_b,
         Pool.SYNCED,
         state_dir=state_b,
         host_tag="b2",
@@ -368,7 +323,7 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     host_toml = tmp_path / "host.toml"
     _write_host_toml(
         host_toml,
-        synced=pool_b,
+        synced=repo_b,
         state=state_b,
         runner_py=runner_py,
         buffer_high=20,
@@ -402,9 +357,9 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     # Execute the spawned CLI command verbatim: pulls id_a and pushes id_b
     cli_args = spawned_cmds[0][4:]
     assert cli_main(cli_args) == 0
-    assert (pool_b / "v3" / "items" / f"{id_a}.md").exists()
-    assert _git(repo_b, "rev-parse", "HEAD") == _git(repo_b, "rev-parse", "@{u}")
-    assert (pool_b / "v3" / "items" / f"{id_b}.md").exists()
+    assert (repo_b / "v3" / "items" / f"{id_a}.md").exists()
+    assert git(repo_b, "rev-parse", "HEAD") == git(repo_b, "rev-parse", "@{u}")
+    assert (repo_b / "v3" / "items" / f"{id_b}.md").exists()
     assert load_compactor_state(state_b, Pool.SYNCED).last_sync_at > 0.0
 
     # Within min_gap_minutes, detached drain_all does NOT respawn an idle sync worker
@@ -419,14 +374,14 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
 def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, _, _, _, pool_b = _setup_hosts(tmp_path)
+    _, _, repo_b = init_pair(tmp_path)
     from agentkit.memory._sync_git import has_upstream_remote
 
     def _timeout_git(*_a: object, **_kw: object) -> object:
         raise subprocess.TimeoutExpired(cmd=["git"], timeout=30.0)
 
     monkeypatch.setattr("agentkit.memory._git_commit._run_git", _timeout_git)
-    assert has_upstream_remote(pool_b) is False
+    assert has_upstream_remote(repo_b) is False
     monkeypatch.undo()
 
     synced = tmp_path / "synced_i07"
@@ -492,13 +447,13 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         assert len(seen) == 1, f"{marker} seen on pages {seen}"
 
     # I22: Active sync_cooldown suppresses BOTH pre-sync and post-sync
-    cfg_b = _make_cfg(tmp_path, pool_b, min_gap_minutes=10.0, buffer_high=1)
+    cfg_b = _make_cfg(tmp_path, repo_b, min_gap_minutes=10.0, buffer_high=1)
     now = 1_700_000_500.0
     save_compactor_state(
         cfg_b.paths.state_dir, Pool.SYNCED, CompactorState(last_sync_at=now - 60.0)
     )
     iid_cd, _ = append_item(
-        pool_b,
+        repo_b,
         Pool.SYNCED,
         state_dir=cfg_b.paths.state_dir,
         host_tag="b2",
@@ -523,7 +478,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         return OrganizerResult(reply="Filed cooldown item.")
 
     out_cd = run_compactor(
-        pool_b,
+        repo_b,
         None,
         pool=Pool.SYNCED,
         config=cfg_b,

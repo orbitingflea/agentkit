@@ -11,9 +11,7 @@ import pytest
 from agentkit.memory import Pool, append_item, lint_store
 from agentkit.memory._compactor_tool_state import verify_requested_sources
 from agentkit.store import StoreClient, StoreHttpError
-from tests.memory.test_shared_pool import _SHARED, Machines, _session, machines
-
-assert machines is not None
+from tests.memory.test_shared_pool import _SHARED, Machines, _session
 
 
 def _card(item_id: str, **extra: Any) -> dict[str, Any]:

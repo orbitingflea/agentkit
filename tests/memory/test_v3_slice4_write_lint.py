@@ -8,17 +8,11 @@ from typing import Any
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     extract_session,
     init_v3_pool,
@@ -27,6 +21,7 @@ from agentkit.memory._write_lint import (
     WRITE_LINT_LOG_FILENAME,
     check_deterministic_soft_lint,
 )
+from tests.memory._support import host_config, write_user_turn
 
 
 def _cfg(
@@ -41,27 +36,14 @@ def _cfg(
     wl = SeatProfile(
         name="write_lint", runner="wl_runner", model="m-haiku", effort="low"
     )
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(profile=ext, idle_fallback_seconds=0.0),
+    return host_config(
+        state,
+        synced=synced,
+        seat=ext,
         write_lint=WriteLintConfig(
             enabled=True, model_enabled=model_enabled, profile=wl, timeout_seconds=5.0
         ),
-        compactor=CompactorConfig(),
-        custom_runners={},
     )
-
-
-def _tr(path: Path, text: str) -> Path:
-    path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
-        + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def _read_wl_log(state: Path) -> list[dict[str, Any]]:
@@ -104,7 +86,7 @@ def test_soft_write_lint_model_single_card_force_and_split(tmp_path: Path) -> No
     quote = (
         "Always lock synced before local to prevent deadlock across dual-pool reads."
     )
-    tr = _tr(tmp_path / "t.jsonl", quote)
+    tr = write_user_turn(tmp_path / "t.jsonl", quote)
     cfg = _cfg(synced, state, model_enabled=True)
 
     wl_prompts: list[str] = []
@@ -188,7 +170,7 @@ def test_soft_write_lint_model_error_fails_open_and_logs(tmp_path: Path) -> None
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     quote = "Prefer os.replace with fsync_dir for crash-safe state persistence."
-    tr = _tr(tmp_path / "t.jsonl", quote)
+    tr = write_user_turn(tmp_path / "t.jsonl", quote)
     cfg = _cfg(synced, state, model_enabled=True)
 
     ext_calls = 0

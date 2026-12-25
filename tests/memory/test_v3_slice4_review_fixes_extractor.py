@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -15,19 +13,14 @@ import pytest
 
 from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
     ConflictError,
     ExternalMutationError,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     RunnerSpec,
     SeatProfile,
-    SourcesConfig,
     StoreLayout,
     WriteLintConfig,
     extract_session,
@@ -37,6 +30,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
+from tests.memory._support import git, host_config
 
 
 def _cfg(
@@ -50,20 +44,16 @@ def _cfg(
     runner_name: str = "fake",
 ) -> HostConfig:
     ext = SeatProfile(name="ext", runner=runner_name, model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=ext,
-            chunk_step_tokens=step_tokens,
-            chunk_overlap_tokens=overlap_tokens,
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=write_lint or WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners=custom_runners or {},
+    return host_config(
+        state,
+        synced=synced,
+        seat=ext,
+        extractor={
+            "chunk_step_tokens": step_tokens,
+            "chunk_overlap_tokens": overlap_tokens,
+        },
+        write_lint=write_lint,
+        custom_runners=custom_runners,
     )
 
 
@@ -371,28 +361,17 @@ def test_i12_i18_i19_validation_retry_soft_force_and_broken_lint_runner(
     )
 
 
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    ).stdout
-
-
 def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     synced.mkdir()
-    _git(synced, "init", "-q")
-    _git(synced, "config", "user.name", "Tester")
-    _git(synced, "config", "user.email", "tester@example.com")
+    git(synced, "init", "-q")
+    git(synced, "config", "user.name", "Tester")
+    git(synced, "config", "user.email", "tester@example.com")
     init_v3_pool(synced, Pool.SYNCED)
-    _git(synced, "add", "v3")
-    _git(synced, "commit", "-qm", "init")
+    git(synced, "add", "v3")
+    git(synced, "commit", "-qm", "init")
 
     q = "Durable rule committed cleanly before any later failure."
     tr = tmp_path / "t.jsonl"
@@ -489,4 +468,4 @@ def test_i29_429_publish_conflict_and_partial_commit_on_later_transcript_error(
     )
     assert out429.status == "runner_failed" and out429.error_kind == "store_error"
     assert len(out429.created_ids) == 1
-    assert _git(synced, "status", "--porcelain").strip() == ""
+    assert git(synced, "status", "--porcelain").strip() == ""

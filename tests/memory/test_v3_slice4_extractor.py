@@ -14,16 +14,11 @@ import pytest
 from agentkit._source_hash import file_header_hash8
 from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
     StoreLayout,
     WriteLintConfig,
     append_item,
@@ -41,6 +36,7 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import host_config, write_transcript
 from tests.memory.conftest import record_injected
 
 
@@ -53,39 +49,23 @@ def _make_cfg(
     overlap_tokens: int = 10_000,
     write_lint_enabled: bool = False,
 ) -> HostConfig:
-    ext_prof = SeatProfile(name="extractor", runner="fake", model="m-ext", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=state,
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(
-            profile=ext_prof,
-            chunk_step_tokens=step_tokens,
-            chunk_overlap_tokens=overlap_tokens,
-            idle_fallback_seconds=0.0,
-        ),
+    return host_config(
+        state,
+        synced=synced,
+        local=local,
+        extractor={
+            "chunk_step_tokens": step_tokens,
+            "chunk_overlap_tokens": overlap_tokens,
+        },
         write_lint=WriteLintConfig(enabled=write_lint_enabled, model_enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
     )
-
-
-def _write_transcript(path: Path, lines: list[dict[str, Any]]) -> Path:
-    path.write_text(
-        "\n".join(json.dumps(row, ensure_ascii=False) for row in lines) + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def test_sliding_window_overlap_and_verified_source_minting(tmp_path: Path) -> None:
     synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    tr = _write_transcript(
+    tr = write_transcript(
         tmp_path / "sess.jsonl",
         [
             {
@@ -216,7 +196,7 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
         "role": "user",
         "content": head_fact + (" filler" * 800) + " " + tail_fact,
     }
-    tr = _write_transcript(tmp_path / "huge.jsonl", [huge_line])
+    tr = write_transcript(tmp_path / "huge.jsonl", [huge_line])
     cfg = _make_cfg(synced, None, state, step_tokens=300, overlap_tokens=0)
 
     seen_prompts: list[str] = []
@@ -271,7 +251,7 @@ def test_oversized_single_line_head_tail_cut_and_no_input_too_large_halving(
     )
 
     # #264 / B3.8: input_too_large fails cleanly in one attempt without step-halving loops.
-    tr2 = _write_transcript(tmp_path / "huge2.jsonl", [huge_line])
+    tr2 = write_transcript(tmp_path / "huge2.jsonl", [huge_line])
     calls = 0
 
     def too_large_runner(_req: OrganizerRequest) -> OrganizerResult:
@@ -318,7 +298,7 @@ def test_hard_validation_800_char_split_revises_and_mixed_batch_review_needed(
     record_injected(state, "sess-mix", [old_id])
 
     secret = "sk-proj-SUPERSECRET1234567890"
-    tr = _write_transcript(
+    tr = write_transcript(
         tmp_path / "mix.jsonl",
         [
             {
@@ -506,7 +486,7 @@ def test_cli_extract_command_foreground_json(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    tr = _write_transcript(
+    tr = write_transcript(
         tmp_path / "cli.jsonl",
         [
             {

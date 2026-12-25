@@ -12,19 +12,13 @@ import pytest
 
 from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
     HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
     ValidationError,
-    WriteLintConfig,
     drain_all,
     handle_agentkit_hook_payload,
     init_v3_pool,
@@ -37,6 +31,7 @@ from agentkit.memory._quota import (
     load_profile_quota_not_before,
     record_profile_quota_backoff,
 )
+from tests.memory._support import FAKE_SEAT, host_config, write_user_turn
 
 
 def _cfg(
@@ -47,31 +42,15 @@ def _cfg(
     idle_fallback_seconds: float = 0.0,
     max_concurrency: int = 0,
 ) -> HostConfig:
-    prof = SeatProfile(name="ext-prof", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=prof,
-            delta_tokens_threshold=delta_tokens_threshold,
-            idle_fallback_seconds=idle_fallback_seconds,
-            max_concurrency=max_concurrency,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={
+            "delta_tokens_threshold": delta_tokens_threshold,
+            "idle_fallback_seconds": idle_fallback_seconds,
+            "max_concurrency": max_concurrency,
+        },
     )
-
-
-def _write_tr(path: Path, text: str) -> Path:
-    path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
-        + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
@@ -80,8 +59,10 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
-    tr1 = _write_tr(tmp_path / "t1.jsonl", "Quota test fact one about retries.")
-    tr2 = _write_tr(tmp_path / "t2.jsonl", "Quota test fact two for sibling session.")
+    tr1 = write_user_turn(tmp_path / "t1.jsonl", "Quota test fact one about retries.")
+    tr2 = write_user_turn(
+        tmp_path / "t2.jsonl", "Quota test fact two for sibling session."
+    )
 
     now = [1_000.0]
     nudge_organizer(
@@ -124,7 +105,7 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
             now_fn=lambda: now[0],
         )
         assert out.status == "runner_failed"
-        nb = load_profile_quota_not_before(state, "ext-prof", now=now[0])
+        nb = load_profile_quota_not_before(state, FAKE_SEAT.name, now=now[0])
         assert nb == pytest.approx(now[0] + 300.0)
         # Sibling transcript defers cleanly without calling runner (#259/#265)!
         calls_before = calls
@@ -141,20 +122,20 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
     # Monotonicity: an older shorter backoff never lowers a newer longer backoff.
     nb_long = record_profile_quota_backoff(
         state,
-        "ext-prof",
+        FAKE_SEAT.name,
         retry_after_s=900.0,
         error_kind="quota_exhausted",
         now=now[0],
     )
     nb_short = record_profile_quota_backoff(
         state,
-        "ext-prof",
+        FAKE_SEAT.name,
         retry_after_s=60.0,
         error_kind="rate_limited",
         now=now[0],
     )
     assert nb_short == nb_long
-    assert load_profile_quota_not_before(state, "ext-prof", now=now[0]) == nb_long
+    assert load_profile_quota_not_before(state, FAKE_SEAT.name, now=now[0]) == nb_long
 
     # Success after backoff clears the profile outage breaker!
     now[0] = nb_long + 1.0
@@ -166,7 +147,7 @@ def test_quota_outage_shared_breaker_defers_siblings_and_clears_on_success(
         now_fn=lambda: now[0],
     )
     assert out_ok.status == "noop"
-    assert load_profile_quota_not_before(state, "ext-prof", now=now[0]) is None
+    assert load_profile_quota_not_before(state, FAKE_SEAT.name, now=now[0]) is None
 
 
 def test_missing_transcript_bookmark_cleaned_up_on_drain_and_sweep(
@@ -175,7 +156,7 @@ def test_missing_transcript_bookmark_cleaned_up_on_drain_and_sweep(
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     layout = StoreLayout(synced=synced)
-    tr = _write_tr(tmp_path / "ephemeral.jsonl", "Deleted before drain.")
+    tr = write_user_turn(tmp_path / "ephemeral.jsonl", "Deleted before drain.")
     nudge_organizer(
         synced,
         session="s-del",
@@ -269,7 +250,9 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
     assert ran_small == [True]
 
     # 2. Large readable delta (>=200 tokens) on Stop -> drains immediately at stop_t!
-    tr_big = _write_tr(tmp_path / "big.jsonl", "Detailed architecture decision " * 80)
+    tr_big = write_user_turn(
+        tmp_path / "big.jsonl", "Detailed architecture decision " * 80
+    )
     handle_agentkit_hook_payload(
         {
             "event": "Stop",
@@ -301,7 +284,7 @@ def test_hooks_three_way_trigger_postcompact_stop_and_promptsubmit(
     assert ran_big == [True]
 
     # 3. PostCompact sets force_extract=True -> drains immediately regardless of small size!
-    tr_cmp = _write_tr(tmp_path / "compact.jsonl", "Short pre-compaction note.")
+    tr_cmp = write_user_turn(tmp_path / "compact.jsonl", "Short pre-compaction note.")
     handle_agentkit_hook_payload(
         {
             "event": "PostCompact",
@@ -323,7 +306,7 @@ def test_161_162_organizer_env_flag_falsy_values_not_suppressed(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    tr = _write_tr(tmp_path / "env.jsonl", "Organizer env parsing test.")
+    tr = write_user_turn(tmp_path / "env.jsonl", "Organizer env parsing test.")
 
     for falsy in ("", "0", "false", "FALSE", "no", "off", "  0  "):
         monkeypatch.setenv("AGENTKIT_MEMORY_ORGANIZER", falsy)
@@ -362,7 +345,9 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
     layout = StoreLayout(synced=synced)
     cfg = _cfg(synced, state, max_concurrency=1)
 
-    tr_err = _write_tr(tmp_path / "unreadable.jsonl", "Temporary read error test.")
+    tr_err = write_user_turn(
+        tmp_path / "unreadable.jsonl", "Temporary read error test."
+    )
     nudge_organizer(
         synced,
         session="s-err",
@@ -387,7 +372,9 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
     finally:
         os.chmod(tr_err, 0o600)
 
-    tr_ok = _write_tr(tmp_path / "overlap.jsonl", "Overlapping worker quota test.")
+    tr_ok = write_user_turn(
+        tmp_path / "overlap.jsonl", "Overlapping worker quota test."
+    )
     nudge_organizer(
         synced,
         session="s-ov",
@@ -403,7 +390,7 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
         clock[0] = 1_001.0
         record_profile_quota_backoff(
             state,
-            "ext-prof",
+            FAKE_SEAT.name,
             error_kind="quota_exhausted",
             retry_after_s=300.0,
             now=1_001.0,
@@ -419,13 +406,15 @@ def test_drain_read_error_preserves_bookmark_and_quota_races_are_safe(
         now_fn=lambda: clock[0],
     )
     assert out_ok.status == "noop"
-    nb = load_profile_quota_not_before(state, "ext-prof", now=1_002.0)
+    nb = load_profile_quota_not_before(state, FAKE_SEAT.name, now=1_002.0)
     assert nb == pytest.approx(1_301.0)
     bm_ok = load_bookmark(bookmark_path(state, k_ok))
     assert bm_ok is not None and bm_ok.force_extract is False
 
-    tr_first = _write_tr(tmp_path / "first.jsonl", "First worker hits outage.")
-    tr_wait = _write_tr(tmp_path / "wait.jsonl", "Post-slot-wait quota check test.")
+    tr_first = write_user_turn(tmp_path / "first.jsonl", "First worker hits outage.")
+    tr_wait = write_user_turn(
+        tmp_path / "wait.jsonl", "Post-slot-wait quota check test."
+    )
     for sid, tr_item in (("s-first", tr_first), ("s-wait", tr_wait)):
         nudge_organizer(
             synced,

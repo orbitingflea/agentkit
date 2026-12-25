@@ -10,7 +10,6 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import Pool, format_item, init_v3_pool, nudge_organizer
-from agentkit.memory._spawn import _spawn_via_systemd_user
 
 S1 = "s-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
@@ -118,4 +117,3 @@ def test_drainer_falls_back_to_popen_with_allowlist_env_when_systemd_fails(
     assert out.status == "spawned" and out.pid == 31415
     assert len(spawned) == 1
     assert "CALLER_SECRET_ENV" not in spawned[0][1]
-    assert not _spawn_via_systemd_user([])

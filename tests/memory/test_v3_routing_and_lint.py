@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
 
 import pytest
 
@@ -30,6 +29,7 @@ from agentkit.memory import (
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory.helper_plugin import handle as selector_handle
 from agentkit.memory.helper_plugin import requests as selector_requests
+from tests.memory._support import BatchResult, SelectorCtx
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -250,20 +250,6 @@ def test_lint_h4_rules_and_cli_repair_routing(
     assert repair_routing(synced, None, state_dir=state).repaired_files == ()
 
 
-class _SelectorCtx(NamedTuple):
-    events: tuple[dict[str, Any], ...]
-    cursor: Any
-    options: dict[str, Any]
-    max_input_tokens: int | None = None
-    delivered_receipts: tuple[str, ...] = ()
-    final_round: bool = False
-
-
-class _SelectorBatchResult(NamedTuple):
-    key: str
-    record: Any
-
-
 def test_overlay_merge_combines_distinct_pool_channel_labels(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -384,7 +370,7 @@ def test_overlay_merge_combines_distinct_pool_channel_labels(
         f'[paths]\nsynced = "{synced}"\nlocal = "{local}"\nstate_dir = "{state}"\n',
         encoding="utf-8",
     )
-    ctx = _SelectorCtx(
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -409,7 +395,7 @@ def test_overlay_merge_combines_distinct_pool_channel_labels(
         duration_ms=10,
         usage=SimpleNamespace(input_tokens=10, output_tokens=5),
     )
-    more = selector_handle(ctx, (_SelectorBatchResult("root", ok_root),))
+    more = selector_handle(ctx, (BatchResult("root", ok_root),))
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     ch_req = next(r for r in more.requests if r.key == "channel:personal-wiki")
     assert expected_merged in (ch_req.system_prompt or "")

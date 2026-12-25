@@ -3,20 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import MappingProxyType
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     init_v3_pool,
 )
@@ -25,6 +18,7 @@ from agentkit.memory._write_lint import (
     WRITE_LINT_LOG_FILENAME,
     evaluate_soft_write_lint,
 )
+from tests.memory._support import host_config
 
 
 def _cfg(
@@ -33,23 +27,11 @@ def _cfg(
     synced: Path,
     write_lint: WriteLintConfig | None = None,
 ) -> HostConfig:
-    ext = SeatProfile(name="ext", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(
-            profile=ext,
-            chunk_step_tokens=30_000,
-            chunk_overlap_tokens=0,
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=write_lint or WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        extractor={"chunk_step_tokens": 30000, "chunk_overlap_tokens": 0},
+        write_lint=write_lint,
     )
 
 

@@ -17,19 +17,12 @@ from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.agent import _session_stream_file as stream
 from agentkit.memory import (
     AgentKitMemoryError,
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
     ValidationError,
-    WriteLintConfig,
     drain_all,
     init_v3_pool,
     nudge_organizer,
@@ -44,25 +37,16 @@ from agentkit.memory._bookmarks import (
 )
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock, _trylock_run, _unlock_and_unlink
+from tests.memory._support import host_config
 
 
 def _cfg(
     synced: Path, state: Path, *, max_concurrency: int = 0, idle: float = 0
 ) -> HostConfig:
-    prof = SeatProfile("ext", "fake", "m", "low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=prof,
-            idle_fallback_seconds=idle,
-            max_concurrency=max_concurrency,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={"idle_fallback_seconds": idle, "max_concurrency": max_concurrency},
     )
 
 

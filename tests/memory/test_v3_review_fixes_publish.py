@@ -21,26 +21,18 @@ from agentkit.memory import (
     init_v3_pool,
     lint_store,
     load_item,
-    mint_repo_source,
     publish,
     resolve_source,
     show_source,
 )
 from agentkit.memory._source import append_receipt
+from tests.memory._support import make_src
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
-S3 = "s-03k9ma10003"
 S9 = "s-03k9ma10009"
 L1 = "l-03k9ma10001"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _make_src(repo: Path, rel: str, text: str) -> str:
-    target = repo / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    return mint_repo_source(rel, 1, len(text.splitlines()), text)
 
 
 def test_i01_delta_lint_allows_untouched_legacy_and_broken_refs_but_blocks_new(
@@ -51,7 +43,7 @@ def test_i01_delta_lint_allows_untouched_legacy_and_broken_refs_but_blocks_new(
     state = tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src = _make_src(tmp_path / "code", "a.txt", "verified line\n")
+    src = make_src(tmp_path / "code", "a.txt", "verified line\n")
 
     # Seed an untouched migrated legacy item in synced + broken cross-pool ref in local.
     (synced / "v3" / "items" / f"{S1}.md").write_text(
@@ -200,9 +192,9 @@ def test_i03_i23_i52_cross_pool_orphaned_redirected_and_snapshot_tamper(
     code = tmp_path / "code"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src_s1 = _make_src(code, "s1.txt", "Synced original evidence\n")
-    src_s2 = _make_src(code, "s2.txt", "Synced replacement evidence\n")
-    src_l1 = _make_src(code, "l1.txt", "Local override evidence\n")
+    src_s1 = make_src(code, "s1.txt", "Synced original evidence\n")
+    src_s2 = make_src(code, "s2.txt", "Synced replacement evidence\n")
+    src_l1 = make_src(code, "l1.txt", "Local override evidence\n")
 
     id_s1, _ = append_item(
         synced,
@@ -364,7 +356,7 @@ def test_i12_i13_i19_i45_publish_validation_guards(tmp_path: Path) -> None:
     state = tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src = _make_src(tmp_path / "code", "x.txt", "fact\n")
+    src = make_src(tmp_path / "code", "x.txt", "fact\n")
 
     # I12: synced_read_deps without synced_root raises ValidationError.
     with pytest.raises(ValidationError, match="synced_root is required"):

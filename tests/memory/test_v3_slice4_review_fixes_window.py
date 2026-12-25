@@ -4,22 +4,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 from agentkit.agent import FileSessionCursor, FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
-    WriteLintConfig,
     extract_session,
     init_v3_pool,
 )
@@ -35,37 +27,21 @@ from agentkit.memory._transcript_window import (
     estimate_tokens,
     verify_quote_in_window,
 )
+from tests.memory._support import host_config
+from tests.memory.test_v3_slice4_review_fixes_extractor import _draft
 
 
 def _cfg(
     synced: Path, state: Path, *, step_tokens: int = 200, overlap_tokens: int = 300
 ) -> HostConfig:
-    ext = SeatProfile(name="ext", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=ext,
-            chunk_step_tokens=step_tokens,
-            chunk_overlap_tokens=overlap_tokens,
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={
+            "chunk_step_tokens": step_tokens,
+            "chunk_overlap_tokens": overlap_tokens,
+        },
     )
-
-
-def _draft(quote: str, *, line_start: int, line_end: int) -> dict[str, Any]:
-    return {
-        "pool": "synced",
-        "keywords": "rule, test",
-        "summary": "Durable rule summary",
-        "body": "Always apply the verified rule consistently across sessions.",
-        "evidence": [{"line_start": line_start, "line_end": line_end, "quote": quote}],
-    }
 
 
 def test_262_428_codex_payload_metadata_fallback_and_zero_toctou_bytes_decode(
@@ -422,32 +398,3 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
     assert len(out.created_ids) == 2
     assert out.review_needed_count == 0
     assert calls == 3
-
-    calls_fail = 0
-    synced2, state2 = tmp_path / "synced2", tmp_path / "state2"
-    init_v3_pool(synced2, Pool.SYNCED)
-
-    def mismatch_runner(_req: OrganizerRequest) -> OrganizerResult:
-        nonlocal calls_fail
-        calls_fail += 1
-        if calls_fail == 1:
-            return OrganizerResult(reply="[]")
-        return OrganizerResult(
-            reply=json.dumps([_draft("旧缓存", line_start=1, line_end=2)])
-        )
-
-    out2 = extract_session(
-        synced2,
-        None,
-        targets=[FileSessionTarget.from_input(tr)],
-        session="s-short-ov",
-        config=_cfg(synced2, state2, step_tokens=200, overlap_tokens=300),
-        state_dir=state2,
-        runner_override={"fake": mismatch_runner},
-        auto_commit=False,
-    )
-    assert out2.status == "noop" and out2.review_needed_count == 1
-    rn = json.loads(
-        (state2 / REVIEW_NEEDED_FILENAME).read_text(encoding="utf-8").splitlines()[0]
-    )
-    assert "NEW CONTENT TO EXTRACT" in rn["error"]

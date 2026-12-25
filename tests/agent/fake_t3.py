@@ -67,3 +67,9 @@ def serve_t3(monkeypatch: pytest.MonkeyPatch, answer: Callable[..., Any]) -> Non
     path = os.environ.get("PATH", "")
     if server.folder not in path.split(os.pathsep):
         monkeypatch.setenv("PATH", f"{server.folder}{os.pathsep}{path}")
+
+
+def thread_page(thread_id: str, items: list[dict[str, Any]]) -> ProcOutcome:
+    """The answer of `t3` with some items of one thread."""
+    page = {"thread": {"threadId": thread_id}, "items": items}
+    return ProcOutcome(0, json.dumps(page).encode(), b"", False, False)

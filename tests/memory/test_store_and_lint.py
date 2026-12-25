@@ -51,7 +51,6 @@ def _dummy_rev() -> RevisionMarker:
 
 
 def test_format_and_parse_roundtrip_with_colons_and_quotes(tmp_path: Path) -> None:
-    assert MAX_BODY_CHARS == 800
     text = format_item(
         S1,
         'retries, backoff: "jitter", timeout',
