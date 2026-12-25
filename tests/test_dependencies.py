@@ -26,7 +26,8 @@ EXTRA_FILES = {
 NAMED_ELSEWHERE = {
     "agent": {'CHAT_COMMAND = "agentkit chat"'},
     "doc": {
-        "- When moving memory into pages, decide per fact, not per topic. If a fact belongs on a page, update the page if needed, confirm the page states it, then remove it with `agentkit memory move <id> --to <page>` (pass `--keep-body`, `--keep-summary`, and `--keep-keywords` if anything else remains). Leave other facts and workflow rules in memory."
+        "- When moving memory into pages, decide per fact, not per topic. If a fact belongs on a page, update the page if needed, confirm the page states it, then remove it with `agentkit memory move <id> --to <page>` (pass `--keep-body`, `--keep-summary`, and `--keep-keywords` if anything else remains). Leave other facts and workflow rules in memory.",
+        'ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"',
     },
     "memory": {
         f'agentkit_helper_control: str = "{control}"'
