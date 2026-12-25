@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any, NamedTuple
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Any
 
 from agentkit._markdown import render
 from agentkit.agent._errors import SessionViewError
@@ -49,9 +51,18 @@ def check_t3_thread(
     return frozenset(map(tuple, known))
 
 
-class ThreadArchive(NamedTuple):
+@dataclass(frozen=True)
+class ThreadArchive:
+    """The stored bytes of a T3 thread, which are decoded only for the view."""
+
+    member: Member
     raw: bytes
-    view: SessionView
+    view_kind: SessionViewKind
+    limit: int | None
+
+    @cached_property
+    def view(self) -> SessionView:
+        return _decode(self.member, self.raw, self.view_kind, self.limit)
 
 
 def _design_tree(cards: Sequence[Mapping[str, Any]]) -> str:
@@ -79,7 +90,7 @@ def _design_tree(cards: Sequence[Mapping[str, Any]]) -> str:
 
 def _decode(
     member: Member, raw: bytes, view: SessionViewKind, limit: int | None
-) -> ThreadArchive:
+) -> SessionView:
     src = member.source
     request = {
         "op": "archive",
@@ -111,11 +122,8 @@ def _decode(
     if answer["tree"]:
         thread["design_tree_markdown"] = _design_tree(answer["tree"])
     events = decode_events(answer)
-    return ThreadArchive(
-        raw,
-        SessionView(
-            source="archive", provider="t3", thread=thread, view=view, events=events
-        ),
+    return SessionView(
+        source="archive", provider="t3", thread=thread, view=view, events=events
     )
 
 
@@ -166,7 +174,6 @@ def read_t3_archive(
         raise SessionViewError(
             {"t3thread1": member.source.uid, "version": version}
         ) from exc
-    archive = _decode(member, raw, view, limit)
     if warning:
         logging.getLogger("agentkit").warning(warning)
-    return archive
+    return ThreadArchive(member, raw, view, limit)

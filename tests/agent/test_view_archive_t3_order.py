@@ -269,7 +269,7 @@ def test_archive_reader_interfaces(tmp_path: Path) -> None:
         )
         archive = read_t3_archive(config, uid, view="activity", limit=None)
         assert archive and archive.raw == raw
-        assert _decode(hit, hit.read(config), "activity", None) == archive
+        assert _decode(hit, hit.read(config), "activity", None) == archive.view
     path = tmp_path / f"{t3.NATIVE}.jsonl"
     record = {"type": "user", "message": {"role": "user", "content": "native"}}
     path.write_text(json.dumps(record) + "\n")
