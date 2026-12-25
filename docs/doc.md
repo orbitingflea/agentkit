@@ -21,7 +21,7 @@ sources:
 
 # agentkit doc
 
-`agentkit doc` manages standalone Open Knowledge Format (OKF v0.2) documentation repositories (separate git repositories, not `docs/` folders inside code repositories).[^doc-cli] Working agents edit documentation pages directly; commits and uncommitted changes above the recorded git checkpoint stay unconfirmed until a patrol reviews them and advances the checkpoint.[^doc-patrol]
+`agentkit doc` manages standalone Open Knowledge Format (OKF v0.2) documentation trees, each at the root of a git repository or in one of its subdirectories.[^doc-cli] Working agents edit documentation pages directly; commits and uncommitted changes above the recorded git checkpoint stay unconfirmed until a patrol reviews them and advances the checkpoint.[^doc-patrol]
 
 The module packages the `agentkit-doc` skill and full OKF v0.2 specification, synced automatically by `agentkit sync` unless `{"modules": {"doc": false}}` is set in `~/.agentkit/config.json`.[^doc-skill]
 

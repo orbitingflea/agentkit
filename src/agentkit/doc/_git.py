@@ -120,8 +120,7 @@ def resolve_commit(repo_path: Path, ref: str) -> str:
 
 def _doc_tree(repo: RepoConfig) -> _DocTree:
     root = ensure_git_repo(repo.path)
-    target = root / _resolve_folder(root, repo.subdir)
-    subdir = target.resolve().relative_to(root).as_posix()
+    subdir = _resolve_folder(root, repo.subdir)
     if subdir == "." and not repo.ignore:
         return _DocTree(root, subdir, ())
     excludes = (f":(exclude,glob){pattern}" for pattern in repo.ignore)
@@ -269,19 +268,19 @@ def collect_unconfirmed_diff(
 
 def _resolve_folder(root: Path, folder: str) -> str:
     normalized = normalize_folder(folder)
-    target = root if normalized == "." else (root / normalized).resolve(strict=False)
+    target = (root / normalized).resolve(strict=False)
     if not target.is_relative_to(root) or not target.is_dir():
         raise DocError(f"folder {normalized!r} does not exist in {root}")
-    return normalized
+    return target.relative_to(root).as_posix()
 
 
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
     root, subdir, _ = _doc_tree(repo)
-    normalized = _resolve_folder(root, folder)
-    if not PurePosixPath(normalized).is_relative_to(subdir):
-        raise DocError(f"folder {normalized!r} is outside subdir {subdir!r}")
-    return normalized
+    resolved = _resolve_folder(root, folder)
+    if not PurePosixPath(resolved).is_relative_to(subdir):
+        raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
+    return resolved
 
 
 def select_oldest_unvisited(
@@ -402,9 +401,7 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
                     resolved, f"{checkpoint}..{head}", pathspec
                 )
 
-    has_unconfirmed = bool(
-        dirty_files or commit_count or missing or diverged or changed
-    )
+    has_unconfirmed = bool(dirty_files or commit_count or missing or changed)
     folders = discover_folders(repo)
     oldest, oldest_at = select_oldest_unvisited(folders, visits)
     return RepoStatus(

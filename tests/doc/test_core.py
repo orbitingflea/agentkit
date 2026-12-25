@@ -183,6 +183,11 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     idle = inspect_repo_status(repo, RepoState(checkpoint=c1))
     assert idle.has_unconfirmed is False
     assert idle.folders == ("docs",)
+    before_amend = head_sha(repo_dir)
+    _git(repo_dir, "commit", "-q", "--amend", "-m", "draft only, amended")
+    amended = inspect_repo_status(repo, RepoState(checkpoint=before_amend))
+    assert amended.checkpoint_diverged is True
+    assert amended.has_unconfirmed is False
 
     changed = _commit(repo_dir, "docs/guides/a.md", "# A\n", "add guide")
     (repo_dir / "docs/index.md").write_text("# Edited\n", encoding="utf-8")
@@ -203,6 +208,7 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     (repo_dir / "wiki").symlink_to("docs")
     linked = RepoConfig("app", repo_dir, subdir="wiki", ignore=("docs/drafts/**",))
     assert discover_folders(linked) == ("docs", "docs/guides")
+    assert resolve_repo_folder(linked, "wiki/guides") == "docs/guides"
 
     whole = inspect_repo_status(
         RepoConfig(name="app", path=repo_dir), RepoState(checkpoint=outside)
