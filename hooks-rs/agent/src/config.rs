@@ -1,4 +1,4 @@
-use crate::shapes::{is_no_entry, path_join, path_join3};
+use crate::shapes::{is_no_entry, path_basename, path_join, path_join3};
 use agentkit_hook_common::modules::{parse_modules, read_config_object, MODULES};
 use agentkit_hook_common::t3::{real_path, resolve_single};
 use serde_json::Value;
@@ -301,7 +301,13 @@ pub(crate) fn module_config(
         raw.map(|json| serde_json::from_str::<Vec<String>>(&json).map_err(|e| e.to_string()))
             .transpose()
     }) {
-        Ok(Some(dirs)) => loaded.config.sources.extend(dirs),
+        Ok(Some(dirs)) => {
+            let disabled = loaded.config.disabled_modules.clone().unwrap_or_default();
+            let enabled = dirs
+                .into_iter()
+                .filter(|dir| !disabled.contains(path_basename(dir)));
+            loaded.config.sources.extend(enabled);
+        }
         Ok(None) => (),
         Err(text) => loaded.problems.push(ConfigProblem { path, text }),
     }

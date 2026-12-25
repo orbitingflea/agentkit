@@ -88,6 +88,44 @@ fn code_point_ordering_multi_source_disabled_and_project_hooks() {
 }
 
 #[test]
+fn a_disabled_module_stops_its_hooks_before_the_next_sync() {
+    let root = temp_dir("agentkit-module-switch");
+    let home = root.join("home");
+    let assets = root.join("assets");
+    let state = home.join(".agentkit").join("state");
+    fs::create_dir_all(&state).unwrap();
+    for module in ["memory", "task"] {
+        write_rule(
+            &assets.join(module).join("hooks"),
+            module,
+            &json!({
+                "events": ["SessionStart"],
+                "command": ["/bin/sh", "-c", format!("printf '{{\"context\":\"{module}\"}}'")]
+            }),
+        );
+    }
+    let synced = json!([assets.join("memory"), assets.join("task")]);
+    fs::write(state.join("module-sources.json"), synced.to_string()).unwrap();
+    let mut payload = recorded_payloads()["claude"]["sessionStart"].clone();
+    payload["cwd"] = json!(root);
+    let context = || {
+        let home = Some(home.to_str().unwrap());
+        let out = run_hooks(Agent::Claude, "SessionStart", &payload.to_string(), home);
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        reply["hookSpecificOutput"]["additionalContext"].clone()
+    };
+
+    assert_eq!(context(), "memory\n\ntask");
+    fs::write(
+        home.join(".agentkit").join("config.json"),
+        r#"{"modules":{"memory":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(context(), "task");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn handoff_file_utf16_surrogate_boundary_and_permissions() {
     let root = temp_dir("agentkit-handoff");
     let home = root.join("home");

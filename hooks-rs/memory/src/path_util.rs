@@ -195,12 +195,6 @@ fn join_realpath(
 
 /// Resolve a user-supplied path fail-safely, matching Python's `safe_realpath`.
 pub fn safe_realpath(raw: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
-    let (resolved, _) = safe_realpath_checked(raw, base_dir)?;
-    Some(resolved)
-}
-
-/// Resolve a path and report whether symlink resolution completed without a cycle.
-pub fn safe_realpath_checked(raw: &str, base_dir: Option<&Path>) -> Option<(PathBuf, bool)> {
     let expanded = expanduser(raw)?;
     let target = if expanded.is_absolute() {
         expanded
@@ -209,6 +203,6 @@ pub fn safe_realpath_checked(raw: &str, base_dir: Option<&Path>) -> Option<(Path
     } else {
         std::env::current_dir().ok()?.join(expanded)
     };
-    let mut seen: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
-    Some(join_realpath(PathBuf::from("/"), &target, &mut seen))
+    let (resolved, _) = join_realpath(PathBuf::from("/"), &target, &mut HashMap::new());
+    Some(resolved)
 }
