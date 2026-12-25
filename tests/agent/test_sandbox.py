@@ -174,16 +174,19 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 
 @pytest.fixture
 def fake_setup(
-    tmp_path: Path, write_exe: Callable[..., Path]
+    tmp_path: Path, write_exe: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> tuple[LaunchConfig, SandboxWorkspace]:
+    # A home of its own: python3, which the sandbox mounts, can be in the real one.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     script = write_exe(
-        tmp_path / "tool" / "bin" / "claude", FAKE.replace("HOST_HOME", str(HOME))
+        tmp_path / "tool" / "bin" / "claude", FAKE.replace("HOST_HOME", str(home))
     )
     code = tmp_path / "code"
     code.mkdir()
     (code / "a.txt").write_text("mounted text")
-    auth = tmp_path / "home-auth" / "auth.json"
-    auth.parent.mkdir()
+    auth = home / "auth.json"
     auth.write_text(json.dumps({"token": "AUTHSECRET-" + "x" * 20}))
     config = LaunchConfig(
         runner="claude",
