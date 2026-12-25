@@ -143,15 +143,31 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         body="Accurate detail about a finished 2024 migration.",
         as_of="2024-06-01",
     )
+    log_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="migration, progress",
+        summary="Migration progress note",
+        sources=("repo:mig.md#L2#sha:0123456789ab",),
+        body="Step three of the migration ran today.",
+        as_of="2024-06-01",
+    )
 
     def _file_old(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
             res = mcp.call(
                 "apply_operations",
-                {"operations": [{"op": "file", "id": old_id, "channels": ["global"]}]},
+                {
+                    "operations": [
+                        {"op": "file", "id": iid, "channels": ["global"]}
+                        for iid in (old_id, log_id)
+                    ]
+                },
             )
             assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed old card.")
+        return OrganizerResult(reply="Filed old cards.")
 
     run_compactor(
         synced,
@@ -184,7 +200,12 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
                             "op": "delete_item",
                             "id": old_id,
                             "reason": "no_longer_useful",
-                        }
+                        },
+                        {
+                            "op": "delete_item",
+                            "id": log_id,
+                            "reason": "progress_log",
+                        },
                     ],
                     "notes": "Pruned finished migration card.\nResolution: pair=s-a,s-b revs=1,2 hashes=3,4 host=fake",
                 },
@@ -205,9 +226,11 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
     )
     assert out.status == "applied"
     assert attempts == 2
-    assert out.deleted_reasons == ((old_id, "no_longer_useful"),)
+    reasons = {old_id: "no_longer_useful", log_id: "progress_log"}
+    assert dict(out.deleted_reasons) == reasons
     assert len(out.notes) == 1
-    assert not (synced / "v3" / "items" / f"{old_id}.md").exists()
+    for iid in reasons:
+        assert not (synced / "v3" / "items" / f"{iid}.md").exists()
 
     log_rows = [
         json.loads(line)
@@ -216,13 +239,14 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         .splitlines()
     ]
     last_row = log_rows[-1]
-    assert last_row["deleted"] == [{"id": old_id, "reason": "no_longer_useful"}]
+    assert {e["id"]: e["reason"] for e in last_row["deleted"]} == reasons
     assert len(last_row["notes"]) == 1
     assert "Pruned finished migration card." in last_row["notes"][0]
 
     commit_msg = git(synced, "show", "-s", "--format=%B", "HEAD")
     assert "Deleted:" in commit_msg
-    assert f"- {old_id} (no_longer_useful)" in commit_msg
+    for iid, reason in reasons.items():
+        assert f"- {iid} ({reason})" in commit_msg
     assert "Notes:" not in commit_msg
     assert "Resolution:" not in commit_msg
 
