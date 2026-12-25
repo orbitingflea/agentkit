@@ -374,14 +374,17 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
     assert "timed out" in res_to.error_message.lower()
 
 
-@pytest.mark.parametrize("step", ["commit", "add", "merge"])
+@pytest.mark.parametrize(
+    ("step", "ignored"),
+    [("commit", True), ("add", False), ("merge", False), ("merge", True)],
+)
 def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, ignored: bool
 ) -> None:
     _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
     state_a, state_b = tmp_path / "state_a", tmp_path / "state_b"
     _git(repo_b, "remote", "rename", "origin", "team/pool")
-    if step == "commit":  # The merge also keeps a new card that git ignores.
+    if ignored:  # The pool also keeps a new card that git ignores.
         (repo_b / ".git" / "info" / "exclude").write_text("v3/items/*\n", "utf-8")
     shared_id, _ = append_item(
         repo_a,
@@ -421,6 +424,8 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     assert len(bodies) == 2 and "Remote body." in (repo_b / shared).read_text("utf-8")
     assert any("Local body." in body for body in bodies)
     assert not _git(repo_b, "status", "--porcelain")
+    if (step, ignored) == ("merge", True):
+        return  # Git does not know the new card; the next commit leaves it out.
     assert len(_git(repo_b, "ls-files", "v3/items").splitlines()) == 2
     assert len(json.loads((repo_b / "v3" / "conflicts.json").read_text("utf-8"))) == 1
 
@@ -428,9 +433,16 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
 def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) -> None:
     _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
     states = {repo_a: tmp_path / "state_a", repo_b: tmp_path / "state_b"}
-    (repo_b / "v3" / "notes.txt").write_text("local notes\n", "utf-8")
-    _git(repo_b, "add", "v3/notes.txt")
-    _git(repo_b, "commit", "-qm", "notes")
+    lines = [f"line {n}\n" for n in range(9)]
+    (repo_a / "v3" / "notes.txt").write_text("".join(lines), "utf-8")
+    _git(repo_a, "add", "v3/notes.txt")
+    _git(repo_a, "commit", "-qm", "notes")
+    _git(repo_a, "push", "-q")
+    _git(repo_b, "pull", "-q")
+    for repo, line in ((repo_a, 0), (repo_b, 8)):
+        edited = lines[:line] + [f"{repo.name}\n"] + lines[line + 1 :]
+        (repo / "v3" / "notes.txt").write_text("".join(edited), "utf-8")
+        _git(repo, "commit", "-qam", "edit")
     ids = [
         append_item(
             repo,
@@ -453,3 +465,5 @@ def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) 
     kept = {"v3/notes.txt", *(f"v3/items/{item_id}.md" for item_id in ids)}
     assert kept <= set(_git(repo_b, "ls-files").splitlines())
     assert all((repo_b / rel).is_file() for rel in kept)
+    notes = (repo_b / "v3" / "notes.txt").read_text("utf-8")
+    assert "repo_a\n" in notes and "repo_b\n" in notes

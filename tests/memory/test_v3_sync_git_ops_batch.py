@@ -50,8 +50,8 @@ def test_read_git_v3_snapshot_batches_deduped_oids_and_preserves_bytes(
     v3 = repo / "v3"
     (v3 / "items").mkdir(parents=True)
     expected = {
-        "v3/empty.bin": b"",
-        "v3/binary.bin": b"\x00\xff\r\n\n\x00no-trailing-nl",
+        "v3/items/empty.bin": b"",
+        "v3/channels/binary.bin": b"\x00\xff\r\n\n\x00no-trailing-nl",
         "v3/items/dup_a.md": b"shared payload\n",
         "v3/items/dup_b.md": b"shared payload\n",
         "v3/items/with space.md": b"spaced body",
@@ -61,6 +61,7 @@ def test_read_git_v3_snapshot_batches_deduped_oids_and_preserves_bytes(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
     (repo / "outside.txt").write_text("ignored", encoding="utf-8")
+    (v3 / "notes.txt").write_text("ignored", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "seed")
     if packed:
@@ -116,13 +117,13 @@ def test_read_git_v3_snapshot_fails_loud_on_missing_loose_blob(
     repo = tmp_path / "repo"
     _init_repo(repo)
     v3 = repo / "v3"
-    v3.mkdir()
-    (v3 / "a.txt").write_bytes(b"alpha")
-    (v3 / "b.txt").write_bytes(b"beta")
+    (v3 / "items").mkdir(parents=True)
+    (v3 / "items" / "a.md").write_bytes(b"alpha")
+    (v3 / "items" / "b.md").write_bytes(b"beta")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "seed")
 
-    oid = _blob_oid(repo, "v3/a.txt")
+    oid = _blob_oid(repo, "v3/items/a.md")
     obj_path = repo / ".git" / "objects" / oid[:2] / oid[2:]
     obj_path.chmod(0o644)
     obj_path.unlink()
@@ -137,12 +138,12 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_loose_blob(
     repo = tmp_path / "repo"
     _init_repo(repo)
     v3 = repo / "v3"
-    v3.mkdir()
-    (v3 / "a.txt").write_bytes(b"alpha content")
+    (v3 / "items").mkdir(parents=True)
+    (v3 / "items" / "a.md").write_bytes(b"alpha content")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "seed")
 
-    oid = _blob_oid(repo, "v3/a.txt")
+    oid = _blob_oid(repo, "v3/items/a.md")
     obj_path = repo / ".git" / "objects" / oid[:2] / oid[2:]
     obj_path.chmod(0o644)
     obj_path.write_bytes(b"corrupt-not-zlib")
@@ -157,9 +158,9 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_packfile(
     repo = tmp_path / "repo"
     _init_repo(repo)
     v3 = repo / "v3"
-    v3.mkdir()
-    (v3 / "a.txt").write_bytes(b"packed alpha content " * 50)
-    (v3 / "b.txt").write_bytes(b"packed beta content " * 50)
+    (v3 / "items").mkdir(parents=True)
+    (v3 / "items" / "a.md").write_bytes(b"packed alpha content " * 50)
+    (v3 / "items" / "b.md").write_bytes(b"packed beta content " * 50)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "seed")
     _git(repo, "repack", "-adq")

@@ -45,6 +45,25 @@ from agentkit.memory._locks import (
 )
 from agentkit.memory._store import verify_v3_store
 from agentkit.memory._sync_merge import merge_v3_snapshots
+from agentkit.memory._types import (
+    CHANNELS_DIRNAME,
+    CONFLICTS_FILENAME,
+    ITEMS_DIRNAME,
+    REDIRECTS_FILENAME,
+    STORE_TOML_FILENAME,
+)
+
+# What `snapshot_pool_v3_files` reads. Git merges every other file on its own.
+_POOL_FILES = tuple(
+    f"{V3_DIRNAME}/{name}"
+    for name in (
+        f"{ITEMS_DIRNAME}/",
+        f"{CHANNELS_DIRNAME}/",
+        STORE_TOML_FILENAME,
+        CONFLICTS_FILENAME,
+        REDIRECTS_FILENAME,
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,8 +123,8 @@ def _read_disk_files(pool_root: Path) -> dict[str, bytes]:
 def read_git_v3_snapshot(
     repo: str, rev: str, env: Mapping[str, str]
 ) -> dict[str, bytes]:
-    """Read all `v3/` blobs from git commit `rev`."""
-    listing = _git(repo, ["ls-tree", "-r", "-z", rev, "--", f"{V3_DIRNAME}/"], env)
+    """Read the files of the pool from git commit `rev`."""
+    listing = _git(repo, ["ls-tree", "-r", "-z", rev, "--", *_POOL_FILES], env)
     rel_oids: list[tuple[str, str]] = []
     unique_oids: dict[str, str] = {}
     for entry in listing.split("\0")[:-1]:
@@ -183,12 +202,17 @@ def _merge_commit(
                 path = Path(tree, rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            _git(tree, ["add", "-A", "-f", "--", V3_DIRNAME], env)
             unmerged = _git(tree, ["diff", "--name-only", "--diff-filter=U"], env)
-            if unmerged:
+            others = [
+                path
+                for path in unmerged.splitlines()
+                if not path.startswith(_POOL_FILES)
+            ]
+            if others:
                 raise AgentKitMemoryError(
-                    "merge conflict outside v3: " + ", ".join(unmerged.split("\n")[:5])
+                    "merge conflict outside the pool files: " + ", ".join(others[:5])
                 )
+            _git(tree, ["add", "-A", "-f", "--", V3_DIRNAME], env)
             _git(
                 tree,
                 ["commit", "--no-verify", "-m", "agentkit-memory: merge synced v3"],
@@ -205,6 +229,7 @@ def _move_to_merge(
     repo: str,
     *,
     state_dir: Path,
+    local_files: Mapping[str, bytes],
     merged_files: Mapping[str, bytes],
     merge_sha: str,
     env: Mapping[str, str],
@@ -219,7 +244,7 @@ def _move_to_merge(
             old_sha256=sha256_bytes(before.get(rel)),
             content=merged_files.get(rel),
         )
-        for rel in sorted(before.keys() | merged_files.keys())
+        for rel in sorted(local_files.keys() | merged_files.keys())
         if before.get(rel) != merged_files.get(rel)
     ]
     if ops:
@@ -278,9 +303,10 @@ def sync_synced_pool(
                 _git(repo, ["merge", "--ff-only", remote_sha], env)
                 return SyncMergeResult(status="fast_forwarded")
             if base_sha != remote_sha:
+                local_files = read_git_v3_snapshot(repo, local_sha, env)
                 merged = merge_v3_snapshots(
                     read_git_v3_snapshot(repo, base_sha, env),
-                    read_git_v3_snapshot(repo, local_sha, env),
+                    local_files,
                     read_git_v3_snapshot(repo, remote_sha, env),
                     mint_id=_mint_for_sync,
                 )
@@ -295,6 +321,7 @@ def sync_synced_pool(
                     pool_root,
                     repo,
                     state_dir=real_state,
+                    local_files=local_files,
                     merged_files=merged.merged_files,
                     merge_sha=merge_sha,
                     env=env,
