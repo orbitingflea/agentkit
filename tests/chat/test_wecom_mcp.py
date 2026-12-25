@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.server
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from _wecom_fakes import FakeMcpServer
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
     WeComMsgMcpClient,
+    _fmt_beijing,
     format_history_text,
     save_history_media,
 )
@@ -146,6 +149,7 @@ def test_save_history_media_voice_wav_and_write_error(
         kept = save_history_media(client, misnamed_msg, media_dir=tmp_path / "media")
         kept_path = Path(kept[0][1].removeprefix("saved: "))
         assert kept_path.exists()
+        assert kept_path.suffix == ".amr"
 
         blocked_dir = tmp_path / "not-a-dir"
         blocked_dir.write_text("file", encoding="utf-8")
@@ -154,3 +158,129 @@ def test_save_history_media_voice_wav_and_write_error(
         assert failed[0][1].startswith("save failed:")
     finally:
         mcp.stop()
+
+
+def test_save_history_media_misnamed_wav_preserves_prior_wav_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mcp = FakeMcpServer()
+    mcp.files["mid-amr-wav"] = ("misnamed.wav", b"#!AMR\nfake-amr-frames")
+    mcp.start()
+    try:
+        client = WeComMsgMcpClient(mcp.url)
+        msg = HistoryMessage(
+            send_time="2026-12-23 08:02:00",
+            ts=1797984120,
+            userid="u-alice",
+            user_name="Alice",
+            msg_type="voice",
+            media_ids=("mid-amr-wav",),
+        )
+        wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt "
+
+        def _fake_ffmpeg(
+            cmd: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[bytes]:
+            Path(cmd[-1]).write_bytes(wav_bytes)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+        first = save_history_media(client, msg, media_dir=tmp_path / "media")
+        wav_path = Path(first[0][1].removeprefix("saved: "))
+        assert wav_path.suffix == ".wav"
+        assert wav_path.read_bytes() == wav_bytes
+
+        def _failing_ffmpeg(
+            cmd: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"boom")
+
+        monkeypatch.setattr(subprocess, "run", _failing_ffmpeg)
+        second = save_history_media(client, msg, media_dir=tmp_path / "media")
+        fallback_path = Path(second[0][1].removeprefix("saved: "))
+        assert fallback_path.suffix == ".amr"
+        assert fallback_path.read_bytes() == b"#!AMR\nfake-amr-frames"
+        assert wav_path.read_bytes() == wav_bytes
+    finally:
+        mcp.stop()
+
+
+def test_mcp_client_protocol_hardening_and_redirect_rejection() -> None:
+    sink_hits: list[tuple[str, str | None]] = []
+
+    class _SinkHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            sink_hits.append((self.path, self.headers.get("Mcp-Session-Id")))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    sink = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SinkHandler)
+    sink_port = sink.server_address[1]
+    sink_thread = threading.Thread(target=sink.serve_forever, daemon=True)
+    sink_thread.start()
+
+    mcp = FakeMcpServer()
+    mcp.sse_mode = True
+    mcp.sse_emit_server_request = True
+    target_ts = 1797984060
+    mcp.messages["wr-1"] = [
+        {
+            "send_time": _fmt_beijing(target_ts - 1),
+            "userid": "u-alice",
+            "user_name": "Alice",
+            "msg_type": "text",
+            "text": {"content": "before"},
+        },
+        {
+            "send_time": _fmt_beijing(target_ts),
+            "userid": "u-alice",
+            "user_name": "Alice",
+            "msg_type": "text",
+            "text": {"content": "exact"},
+        },
+        {
+            "send_time": _fmt_beijing(target_ts + 1),
+            "userid": "u-alice",
+            "user_name": "Alice",
+            "msg_type": "text",
+            "text": {"content": "after"},
+        },
+    ]
+    mcp.start()
+    try:
+        client = WeComMsgMcpClient(mcp.url)
+        exact = client.list_messages("wr-1", target_ts, target_ts)
+        assert [m.text for m in exact] == ["exact"]
+
+        with pytest.raises(ValueError, match="end_ts"):
+            client.list_messages("wr-1", target_ts + 1, target_ts)
+
+        mcp.sse_mode = False
+        mcp.sse_emit_server_request = False
+        for bad_cursor in ("", None, 123):
+            mcp.always_has_more = True
+            mcp.has_more_cursor = bad_cursor
+            with pytest.raises(RuntimeError, match="next_cursor"):
+                client.list_messages("wr-1", target_ts, target_ts)
+        mcp.always_has_more = False
+
+        mcp.redirect_to = f"http://127.0.0.1:{sink_port}/steal"
+        with pytest.raises(RuntimeError, match="HTTP 307"):
+            client.list_messages("wr-1", target_ts, target_ts)
+        assert sink_hits == []
+        mcp.redirect_to = ""
+
+        mcp.assign_session_id = False
+        mcp.initialize_count = 0
+        stateless = WeComMsgMcpClient(mcp.url)
+        stateless.list_messages("wr-1", target_ts, target_ts)
+        stateless.list_messages("wr-1", target_ts, target_ts)
+        assert mcp.initialize_count == 1
+    finally:
+        mcp.stop()
+        sink.shutdown()
+        sink.server_close()
+        sink_thread.join(timeout=5.0)

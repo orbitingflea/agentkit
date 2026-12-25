@@ -245,11 +245,16 @@ class FakeMcpServer:
         self.expire_session_once = False
         self.sse_mode = False
         self.sse_emit_notification = False
+        self.sse_emit_server_request = False
         self.sse_keep_open = False
         self.always_has_more = False
+        self.has_more_cursor: Any = "next"
+        self.assign_session_id = True
+        self.redirect_to = ""
         self.rotate_media_ids = False
         self.raw_file_content: dict[str, tuple[str, str]] = {}
         self.tool_call_count = 0
+        self.initialize_count = 0
         self.session_counter = 0
         self.valid_session = ""
         self.rotated_media: dict[str, str] = {}
@@ -269,16 +274,25 @@ class FakeMcpServer:
                 method = req.get("method")
                 req_id = req.get("id")
                 sid = self.headers.get("Mcp-Session-Id")
+                if parent.redirect_to and method == "tools/call":
+                    self.send_response(307)
+                    self.send_header("Location", parent.redirect_to)
+                    self.end_headers()
+                    return
                 if method == "initialize":
-                    parent.session_counter += 1
-                    parent.valid_session = f"sess-{parent.session_counter}"
+                    parent.initialize_count += 1
+                    new_sid: str | None = None
+                    if parent.assign_session_id:
+                        parent.session_counter += 1
+                        parent.valid_session = f"sess-{parent.session_counter}"
+                        new_sid = parent.valid_session
                     self._reply(
                         {
                             "jsonrpc": "2.0",
                             "id": req_id,
                             "result": {"protocolVersion": "2025-03-26"},
                         },
-                        session_id=parent.valid_session,
+                        session_id=new_sid,
                     )
                     return
                 if method == "notifications/initialized":
@@ -287,12 +301,16 @@ class FakeMcpServer:
                     self.send_response(202)
                     self.end_headers()
                     return
-                if parent.expire_session_once and sid == parent.valid_session:
+                if (
+                    parent.assign_session_id
+                    and parent.expire_session_once
+                    and sid == parent.valid_session
+                ):
                     parent.expire_session_once = False
                     self.send_response(404)
                     self.end_headers()
                     return
-                if sid not in parent.initialized_sessions:
+                if parent.assign_session_id and sid not in parent.initialized_sessions:
                     self.send_response(400)
                     self.end_headers()
                     return
@@ -320,7 +338,9 @@ class FakeMcpServer:
                             "errcode": 0,
                             "errmsg": "ok",
                             "has_more": parent.always_has_more,
-                            "next_cursor": "next" if parent.always_has_more else "",
+                            "next_cursor": (
+                                parent.has_more_cursor if parent.always_has_more else ""
+                            ),
                             "messages": matched,
                         }
                 elif name == "message_files_get":
@@ -382,6 +402,17 @@ class FakeMcpServer:
                         }
                         self.wfile.write(
                             f"event: message\ndata: {json.dumps(notif)}\n\n".encode()
+                        )
+                        self.wfile.flush()
+                    if parent.sse_emit_server_request:
+                        srv_req = {
+                            "jsonrpc": "2.0",
+                            "id": obj.get("id"),
+                            "method": "ping",
+                            "params": {},
+                        }
+                        self.wfile.write(
+                            f"event: message\ndata: {json.dumps(srv_req)}\n\n".encode()
                         )
                         self.wfile.flush()
                     self.wfile.write(
