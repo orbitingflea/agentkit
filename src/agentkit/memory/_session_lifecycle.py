@@ -11,6 +11,7 @@ from agentkit.memory import (
     CatalogEntry,
     ReadFreshness,
     StoreLayout,
+    ValidationError,
 )
 from agentkit.memory._delivery_state import pending_posts, settle_posts
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
@@ -78,7 +79,11 @@ def check_read_freshness(
                 continue
             path = pool_items_dir(root, pool) / f"{item_id}.md"
             if not (path.exists() or path.is_symlink()):
-                _, targets = resolve_pool_redirect(root, pool, item_id)
+                try:
+                    _, targets = resolve_pool_redirect(root, pool, item_id)
+                except ValidationError as exc:
+                    warnings.append(str(exc))
+                    continue
                 if targets:
                     redirected_read.append((item_id, targets))
                 else:

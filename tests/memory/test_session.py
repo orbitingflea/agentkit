@@ -246,12 +246,16 @@ def test_a_missing_pool_or_bad_redirects_do_not_look_like_deleted_cards(
     local_path.unlink()
     assert _check().deleted_read == (L1,)
     (tmp_path / "away").rename(synced)
+    _write(local, L1, "Local rule.", "Body 1.")
+    read_item(synced, local, L1, session="s1", state_dir=state)
     _write(synced, S1, "Rule v2.", "Body 2.")
     redirects = synced / "v3" / "redirects.tsv"
     redirects.write_text("bad row\n", encoding="utf-8")
     path.rename(tmp_path / "card")
-    with pytest.raises(ValidationError, match="redirects.tsv line 1"):
-        _check()
+    _write(local, L1, "Local rule v2.", "Body 2.")
+    found = _check()
+    assert "redirects.tsv line 1" in found.warnings[0]
+    assert found.deleted_read == () and [e.id for e in found.updated_read] == [L1]
     (tmp_path / "card").rename(path)
     assert [entry.id for entry in _check().updated_read] == [S1]
 
