@@ -29,15 +29,12 @@ _R = TypeVar("_R")
 _DELIVERY_ERRS = (PartialDelivery, DeliveryUnknown)
 
 
-class ReplyOpts(TypedDict, total=False):
+class ReceiveOpts(TypedDict, total=False):
     ext_id: str
     reply_to_ext_id: str
     reply_fallback: str
     reply_hint: str | None
     addressed: bool
-
-
-class ReceiveOpts(ReplyOpts, total=False):
     title_fixed: bool
     adoption_floor: int | None
     files: Sequence[FileInput]

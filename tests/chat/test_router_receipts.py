@@ -148,9 +148,10 @@ def test_t3_runtime_sent_prompts_avoids_redundant_reply_hint_and_bounds_cache(
         rt_cap = make_t3_runtime(
             fake, system_prompt="", reply_hint=hint, prompt_cache_cap=2
         )
-        sids = [rt_cap.start("Use post --after <msg_id>.") for _ in range(3)]
-        for sid in sids:
-            rt_cap.turn(sid, "[m-1] turn 1", {})
+        sids: list[str] = []
+        for _ in range(3):
+            sids.append(rt_cap.start("Use post --after <msg_id>."))
+            rt_cap.turn(sids[-1], "[m-1] turn 1", {})
         rt_cap.turn(sids[2], "[m-2] kept", {})
         rt_cap.turn(sids[0], "[m-2] evicted", {})
         recent = fake.commands("message.dispatch")[-2:]
