@@ -8,11 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit._markdown import render
-from agentkit.agent import FullTools, HostWorkspace, LaunchConfig
+from agentkit.agent import AgentKitAgentError, FullTools, HostWorkspace, LaunchConfig
 from agentkit.agent import run as agent_run
 from agentkit.doc._config import (
     ConfigError,
     DocConfig,
+    DocError,
     PatrolConfig,
     RepoConfig,
     resolve_single_repo,
@@ -103,8 +104,10 @@ def build_incremental_prompt(
     state_flags = _cli_flags(config_path, state_dir)
     repo_flag = f"--repo {shlex.quote(repo.name)}"
     check_cmd = f"agentkit doc check {repo_flag}{check_flags}"
-    commit_flag = f" --commit {shlex.quote(status.head)}" if status.head else ""
-    checkpoint_cmd = f"agentkit doc checkpoint {repo_flag}{commit_flag}{state_flags}"
+    checkpoint_cmd = (
+        f"agentkit doc checkpoint {repo_flag}"
+        f" --commit <reviewed-or-committed-sha>{state_flags}"
+    )
     return render(
         "doc/patrol_incremental",
         context=context,
@@ -168,20 +171,23 @@ def _invoke_patrol(
     tags = {"doc_repo": repo.name, "doc_patrol": mode}
     if target_folder is not None:
         tags["doc_folder"] = target_folder
-    call_res = agent_run(
-        prompt,
-        config=LaunchConfig(
-            runner=patrol_cfg.runner,
-            model=patrol_cfg.model,
-            effort=patrol_cfg.effort,
-            timeout_seconds=patrol_cfg.timeout_seconds,
-            extra_env={ORGANIZER_ENV_VAR: "1"},
-        ),
-        workspace=HostWorkspace(cwd=repo_path),
-        tools=FullTools(),
-        source=f"doc.patrol.{mode}",
-        tags=tags,
-    )
+    try:
+        call_res = agent_run(
+            prompt,
+            config=LaunchConfig(
+                runner=patrol_cfg.runner,
+                model=patrol_cfg.model,
+                effort=patrol_cfg.effort,
+                timeout_seconds=patrol_cfg.timeout_seconds,
+                extra_env={ORGANIZER_ENV_VAR: "1"},
+            ),
+            workspace=HostWorkspace(cwd=repo_path),
+            tools=FullTools(),
+            source=f"doc.patrol.{mode}",
+            tags=tags,
+        )
+    except AgentKitAgentError as exc:
+        raise DocError(f"patrol run failed for {repo.name}: {exc}") from exc
     rec = call_res.record
     return PatrolRunResult(
         mode=mode,

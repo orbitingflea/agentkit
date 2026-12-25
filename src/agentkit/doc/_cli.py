@@ -318,13 +318,8 @@ def _emit_patrol_results(results: list[PatrolRunResult], *, as_json: bool) -> in
 
 
 def _cmd_patrol(args: argparse.Namespace) -> int:
-    explicit_cfg = (
-        Path(args.config_path).expanduser().resolve() if args.config_path else None
-    )
-    explicit_state = (
-        Path(args.state_dir).expanduser().resolve() if args.state_dir else None
-    )
     cfg_path, state_dir = _resolve_paths(args)
+    explicit_state = state_dir if args.state_dir else None
     config = load_config(cfg_path)
     if args.patrol_cmd == "incremental":
         results = run_patrol_incremental(
@@ -332,7 +327,7 @@ def _cmd_patrol(args: argparse.Namespace) -> int:
             state_dir,
             repo_name=args.repo,
             dry_run=args.dry_run,
-            explicit_config_path=explicit_cfg,
+            explicit_config_path=cfg_path,
             explicit_state_dir=explicit_state,
         )
         return _emit_patrol_results(results, as_json=args.as_json)
@@ -342,7 +337,7 @@ def _cmd_patrol(args: argparse.Namespace) -> int:
         repo_name=args.repo,
         folder=args.folder,
         dry_run=args.dry_run,
-        explicit_config_path=explicit_cfg,
+        explicit_config_path=cfg_path,
         explicit_state_dir=explicit_state,
     )
     return _emit_patrol_results(

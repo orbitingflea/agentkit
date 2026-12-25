@@ -103,16 +103,25 @@ def test_incremental_idle_and_dynamic_fence_with_commit_pin(
     (repo_dir / "guides/untracked.md").write_text(
         "~~~~\ndraft\n~~~~\n", encoding="utf-8"
     )
+    secret = tmp_path / "outside.txt"
+    secret.write_text("TOP_SECRET_OUTSIDE_REPO\n", encoding="utf-8")
+    (repo_dir / "guides/link.md").symlink_to(secret)
 
     dry = run_patrol_incremental(
         cfg, state_dir, dry_run=True, explicit_state_dir=state_dir
     )
     assert len(dry) == 1
     prompt = dry[0].prompt
-    assert f"agentkit doc checkpoint --repo wiki --commit {c2}" in prompt
+    assert f"HEAD: `{c2}`" in prompt
+    assert (
+        "agentkit doc checkpoint --repo wiki --commit <reviewed-or-committed-sha>"
+        in prompt
+    )
     assert "agentkit doc check --repo wiki" in prompt
     assert "~~~~~diff\n" in prompt
     assert "+draft" in prompt
+    assert "TOP_SECRET_OUTSIDE_REPO" not in prompt
+    assert "+(symlink -> " in prompt
 
 
 def test_patrol_invokes_agent_run_and_surfaces_ledger_error(

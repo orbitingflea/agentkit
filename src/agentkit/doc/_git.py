@@ -12,7 +12,6 @@ from agentkit.doc._config import DocError, RepoConfig
 from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso_epoch
 
 _MAX_COMMIT_LIST = 50
-_EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _MAX_UNTRACKED_BYTES = 131_072
 _GIT_ENV_STRIP = frozenset(
     {
@@ -181,27 +180,31 @@ def collect_unconfirmed_diff(
 ) -> str:
     """Build a bounded unified diff covering commits above checkpoint and dirty files."""
     root = ensure_git_repo(repo_path)
+    diff_base = ("diff", "--no-color", "--no-ext-diff")
     parts: list[str] = []
 
     if status.head is not None:
         if status.checkpoint is not None and not status.checkpoint_missing:
             if status.head != status.checkpoint:
                 diff_out = _run_git(
-                    root, ["diff", status.checkpoint, status.head]
+                    root, [*diff_base, status.checkpoint, status.head]
                 ).stdout.strip()
                 if diff_out:
                     parts.append(diff_out)
         else:
+            empty_tree = _run_git(
+                root, ["hash-object", "-t", "tree", "/dev/null"]
+            ).stdout.strip()
             diff_out = _run_git(
-                root, ["diff", _EMPTY_TREE_SHA, status.head]
+                root, [*diff_base, empty_tree, status.head]
             ).stdout.strip()
             if diff_out:
                 parts.append(diff_out)
-        dirty_diff = _run_git(root, ["diff", status.head]).stdout.strip()
+        dirty_diff = _run_git(root, [*diff_base, status.head]).stdout.strip()
         if dirty_diff:
             parts.append(dirty_diff)
     else:
-        for args in (["diff", "--cached"], ["diff"]):
+        for args in ([*diff_base, "--cached"], [*diff_base]):
             out = _run_git(root, args).stdout.strip()
             if out:
                 parts.append(out)
@@ -213,16 +216,24 @@ def collect_unconfirmed_diff(
         if any(part.startswith(".") for part in PurePosixPath(rel).parts):
             continue
         file_path = root / rel
+        if file_path.is_symlink():
+            try:
+                target = os.readlink(file_path)
+            except OSError:
+                continue
+            parts.append(f"--- /dev/null\n+++ b/{rel}\n+(symlink -> {target})")
+            continue
         if not file_path.is_file():
             continue
         try:
             raw = file_path.read_bytes()
         except OSError:
             continue
-        if b"\0" in raw[:8192]:
+        head_bytes = raw[:_MAX_UNTRACKED_BYTES]
+        if b"\0" in head_bytes:
             parts.append(f"--- /dev/null\n+++ b/{rel}\n(binary file)")
             continue
-        snippet = raw[:_MAX_UNTRACKED_BYTES].decode("utf-8", errors="replace")
+        snippet = head_bytes.decode("utf-8", errors="replace")
         body = "\n".join(f"+{line}" for line in snippet.splitlines())
         suffix = "\n+... [file truncated]" if len(raw) > _MAX_UNTRACKED_BYTES else ""
         parts.append(f"--- /dev/null\n+++ b/{rel}\n{body}{suffix}")
