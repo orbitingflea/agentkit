@@ -250,6 +250,15 @@ def test_only_a_file_in_its_project_folder_is_a_claude_session(tmp_path: Path) -
     assert list(iter_native_transcripts([projects])) == [("claude", UID, main)]
 
 
+def test_a_linked_projects_folder_can_have_another_name(tmp_path: Path) -> None:
+    history = tmp_path / "disk" / "claude" / "history"
+    main = _write(history / "p" / f"{UID}.jsonl", "{}\n")
+    nested = history / "p" / UID / "tool-results" / f"{UID_SUB}.jsonl"
+    _write(nested, "{}\n")
+    assert list(iter_native_transcripts([main])) == [("claude", UID, main)]
+    assert list(iter_native_transcripts([nested])) == []
+
+
 def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
