@@ -7,7 +7,6 @@ import os
 import sys
 from collections.abc import Sequence
 
-from agentkit.chat import _t3_client
 from agentkit.chat._cli import build_parser, run_cli
 from agentkit.chat._prompts import t3_reply_hint, t3_system_prompt
 from agentkit.chat._t3_bridge import T3Bridge
@@ -29,8 +28,6 @@ ENV_T3_THREAD_ID = "T3CODE_THREAD_ID"
 ENV_T3_SOCKET = "AGENTKIT_CHAT_T3_SOCKET"
 # Commands a caller may run without setting `T3CODE_THREAD_ID`.
 _ANONYMOUS_COMMANDS = frozenset({"list", "read", "open-thread"})
-# Preserved for cross-module and test compatibility.
-_require_str = _t3_client._require_str
 _SENT_PROMPTS_CAP = 4096
 
 

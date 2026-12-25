@@ -18,11 +18,11 @@ from agentkit.chat._core import Core
 from agentkit.chat._subprocess import (
     READ_CHUNK_BYTES,
     LineFramer,
-    ProcessExitProbe,
     StderrTail,
     clip_text,
     drain_nonblocking,
     kill_group,
+    leader_exited,
     read_nonblocking,
     teardown_process_group,
 )
@@ -149,15 +149,6 @@ class StatusFeedWatcher:
             if proc is not None and pgid is not None and proc.returncode is None:
                 kill_group(pgid, sig)
 
-    def _poll_proc_locked(self, proc: subprocess.Popen[bytes]) -> bool:
-        with self._proc_lock:
-            if proc.poll() is None:
-                return False
-            if self._proc is proc:
-                self._proc = None
-                self._pgid = None
-            return True
-
     def close(self) -> None:
         """Stop supervising, terminate the active process group, and join thread."""
         self._stop.set()
@@ -249,7 +240,6 @@ class StatusFeedWatcher:
         startup_failed = False
         stdout_eof = False
         stderr_eof = False
-        probe = ProcessExitProbe(proc, reap_poll=self._poll_proc_locked)
 
         def handle_line(raw: bytes) -> None:
             nonlocal initialized, healthy_since, last_alive, startup_failed
@@ -269,7 +259,7 @@ class StatusFeedWatcher:
                 return
             if healthy_since is None:
                 healthy_since = time.monotonic()
-                if not self._stop.is_set() and not probe.exited():
+                if not self._stop.is_set() and not leader_exited(proc):
                     last_alive = healthy_since
             if not initialized:
                 initialized = True
@@ -304,7 +294,7 @@ class StatusFeedWatcher:
                         self._stop.is_set()
                         or startup_failed
                         or stdout_eof
-                        or probe.exited()
+                        or leader_exited(proc)
                     ):
                         break
                     if healthy_since is not None:
@@ -337,10 +327,7 @@ class StatusFeedWatcher:
                 proc.stdout.close()
             with contextlib.suppress(OSError, ValueError):
                 proc.stderr.close()
-            try:
-                rc = self._teardown_group(proc, pgid, probe)
-            finally:
-                probe.close()
+            rc = self._teardown_group(proc, pgid)
             err_text = stderr_tail.finish()
             self._last_stderr = err_text
 
@@ -386,12 +373,7 @@ class StatusFeedWatcher:
             self._pgid = proc.pid
             return proc
 
-    def _teardown_group(
-        self,
-        proc: subprocess.Popen[bytes],
-        pgid: int,
-        probe: ProcessExitProbe,
-    ) -> int:
+    def _teardown_group(self, proc: subprocess.Popen[bytes], pgid: int) -> int:
         def clear_active() -> None:
             with self._proc_lock:
                 if self._proc is proc:
@@ -401,7 +383,6 @@ class StatusFeedWatcher:
         return teardown_process_group(
             proc,
             pgid,
-            probe,
             term_grace=_TERM_GRACE_SECONDS,
             before_wait=clear_active,
         )

@@ -365,7 +365,6 @@ def test_typing_integration_close_barrier_and_due_threads() -> None:
     assert a.closed is False
     assert a.due_threads({"t1": log, "t_done": log}) == ("t1",)
     assert a.row_for("t_done", None) == vacant_row("t_done", 0)
-    assert TypingAutomaton().all_idle() is True
 
 
 def run_typing_bfs(*, ablate_uncertain_on_err: bool = False) -> tuple[bool, int, str]:

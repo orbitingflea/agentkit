@@ -11,43 +11,26 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._attachments import (
-    Attachment,
-    FileInput,
-    close_fds,
-    open_ipc_attachments,
-    open_regular_file_fd,
-    resolve_attachments,
-    validate_attachment_name,
-)
+from agentkit.chat._attachments import close_fds, open_regular_file_fd
 from agentkit.chat._rpc import (
     DEFAULT_FILE_COMMANDS as _FILE_COMMANDS,
 )
 from agentkit.chat._rpc import (
     DEFAULT_IO_TIMEOUT,
-    MAX_IPC_FDS,
     MAX_LINE_BYTES,
     IPCError,
     UnixRpcServer,
-    recv_request,
     send_command,
 )
 
 __all__ = [
-    "MAX_IPC_FDS",
     "MAX_LINE_BYTES",
-    "Attachment",
     "CommandHandler",
-    "FileInput",
     "IPCError",
     "IPCServer",
     "close_fds",
-    "open_ipc_attachments",
     "open_regular_file_fd",
-    "recv_request",
-    "resolve_attachments",
     "send_command",
-    "validate_attachment_name",
 ]
 
 CommandHandler = Callable[[str, str, dict[str, Any]], dict[str, Any]]

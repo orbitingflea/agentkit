@@ -178,9 +178,6 @@ class TypingAutomaton:
     def flight(self, tid: str) -> TypingFlight:
         return self.flight_map.get(tid, "idle")
 
-    def all_idle(self) -> bool:
-        return not self.flight_map
-
     def stale_threads(self) -> tuple[str, ...]:
         return tuple(sorted(t for t, v in self.have_map.items() if v == "?"))
 

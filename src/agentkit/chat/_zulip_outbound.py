@@ -171,7 +171,6 @@ def delete_message_ids(
 class _EchoSlot:
     event: threading.Event = field(default_factory=threading.Event)
     msg_id: int | None = None
-    cancelled: bool = False
 
 
 class LocalEchoTracker:
@@ -215,7 +214,6 @@ class LocalEchoTracker:
     def cancel_all(self) -> None:
         with self._lock:
             for slot in self._slots.values():
-                slot.cancelled = True
                 slot.event.set()
 
 

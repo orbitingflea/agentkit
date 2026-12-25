@@ -14,7 +14,6 @@ from agentkit.chat._log import (
     encode_add,
     encode_delete,
     encode_edit,
-    encode_record,
     read_log,
 )
 from agentkit.chat._store import ThreadStore
@@ -353,7 +352,7 @@ def test_store_log_and_core_thread_log_integration(tmp_path: Path) -> None:
     # Add a torn tail directly to disk; ThreadStore.log and Core.thread_log tolerate it.
     jsonl_path = tmp_path / "p1" / "threads" / "t1.jsonl"
     with jsonl_path.open("ab") as handle:
-        handle.write(encode_record({"op": "add", "id": "m-torn"})[:-5].encode("utf-8"))
+        handle.write(b'{"op": "add", "id": "m-to')
 
     store_log = store.log("p1", "t1")
     assert [m.id for m in store_log.live] == [m1.id, m3.id]

@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import errno
 import os
-import select
 import signal
 import subprocess
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any, Self
+from typing import Any
 
 from agentkit.chat._validate import positive_int
 
@@ -25,13 +23,13 @@ _DEFAULT_MAX_STDERR_CHARS = 2000
 __all__ = [
     "READ_CHUNK_BYTES",
     "LineFramer",
-    "ProcessExitProbe",
     "StderrTail",
     "clip_text",
     "drain_nonblocking",
     "has_other_group_members",
     "kill_group",
     "kill_process_tree",
+    "leader_exited",
     "read_nonblocking",
     "teardown_process_group",
     "terminate_async_group",
@@ -237,65 +235,23 @@ async def terminate_async_group(
         raise cancelled
 
 
-def _has_waitid_wnowait() -> bool:
-    return (
-        getattr(os, "waitid", None) is not None
-        and getattr(os, "P_PID", None) is not None
-        and getattr(os, "WEXITED", None) is not None
-        and getattr(os, "WNOHANG", None) is not None
-        and getattr(os, "WNOWAIT", None) is not None
-    )
+def leader_exited(proc: subprocess.Popen[Any]) -> bool:
+    """Return whether `proc` has exited, without reaping it.
 
-
-def _proc_exited_via_waitid(pid: int) -> bool | None:
-    waitid: Any = getattr(os, "waitid", None)
-    p_pid: Any = getattr(os, "P_PID", None)
-    wexited: Any = getattr(os, "WEXITED", None)
-    wnohang: Any = getattr(os, "WNOHANG", None)
-    wnowait: Any = getattr(os, "WNOWAIT", None)
-    if None in (waitid, p_pid, wexited, wnohang, wnowait):
-        return None
+    An unreaped leader keeps its pid, so its group id stays safe to signal.
+    """
+    if proc.returncode is not None:
+        return True
+    flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
     try:
-        return waitid(p_pid, pid, wexited | wnohang | wnowait) is not None
+        return os.waitid(os.P_PID, proc.pid, flags) is not None
     except ChildProcessError:
         return True
-    except InterruptedError:
-        return False
-    except OSError as exc:
-        if exc.errno in (errno.ENOSYS, errno.EPERM, errno.EINVAL):
-            return None
-        return False
-
-
-def _proc_exited_via_procfs(pid: int) -> bool | None:
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
-            stat = fh.read()
-    except FileNotFoundError:
-        return True if os.path.exists("/proc/self/stat") else None
-    except OSError:
-        return None
-    _, sep, rest = stat.rpartition(")")
-    if not sep:
-        return None
-    fields = rest.lstrip()
-    if not fields:
-        return None
-    return fields[0] in ("Z", "X", "x")
 
 
 def has_other_group_members(pgid: int, leader_pid: int) -> bool:
-    """Return whether any non-leader process may still belong to `pgid`.
-
-    When `/proc` is unavailable (non-Linux POSIX hosts), falls back to probing
-    whether `pgid` still exists so teardown waits for grace and escalates to
-    `SIGKILL` instead of assuming descendants are gone.
-    """
-    try:
-        entries = os.scandir("/proc")
-    except OSError:
-        return kill_group(pgid, 0)
-    with entries:
+    """Return whether any non-leader process still belongs to `pgid`."""
+    with os.scandir("/proc") as entries:
         for entry in entries:
             name = entry.name
             if not name.isdigit():
@@ -311,140 +267,9 @@ def has_other_group_members(pgid: int, leader_pid: int) -> bool:
     return False
 
 
-class ProcessExitProbe:
-    """Detect leader exit without reaping whenever the OS offers a non-reaping probe."""
-
-    def __init__(
-        self,
-        proc: subprocess.Popen[Any],
-        *,
-        reap_poll: Callable[[subprocess.Popen[Any]], bool] | None = None,
-    ) -> None:
-        self._proc = proc
-        self._reap_poll = reap_poll
-        self._exited = proc.returncode is not None
-        self._kq: Any = None
-        self._kq_note_exit = 0
-        self._kq_checked = False
-        if not self._exited and not _has_waitid_wnowait():
-            self._init_kqueue()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-    def close(self) -> None:
-        kq = self._kq
-        if kq is not None:
-            self._kq = None
-            with contextlib.suppress(OSError):
-                kq.close()
-
-    def _init_kqueue(self) -> None:
-        self._kq_checked = True
-        kqueue: Any = getattr(select, "kqueue", None)
-        kevent: Any = getattr(select, "kevent", None)
-        filter_proc: Any = getattr(select, "KQ_FILTER_PROC", None)
-        ev_add: Any = getattr(select, "KQ_EV_ADD", None)
-        ev_oneshot: Any = getattr(select, "KQ_EV_ONESHOT", None)
-        note_exit: Any = getattr(select, "KQ_NOTE_EXIT", None)
-        if None in (kqueue, kevent, filter_proc, ev_add, ev_oneshot, note_exit):
-            return
-        ev_error: Any = getattr(select, "KQ_EV_ERROR", 0)
-        try:
-            kq: Any = kqueue()
-        except OSError:
-            return
-        try:
-            event = kevent(
-                self._proc.pid,
-                filter=filter_proc,
-                flags=ev_add | ev_oneshot,
-                fflags=note_exit,
-            )
-            triggered = kq.control([event], 1, 0)
-        except ProcessLookupError:
-            with contextlib.suppress(OSError):
-                kq.close()
-            self._exited = True
-            return
-        except OSError:
-            with contextlib.suppress(OSError):
-                kq.close()
-            return
-        for item in triggered:
-            if ev_error and (item.flags & ev_error):
-                if item.data == 0:
-                    continue
-                with contextlib.suppress(OSError):
-                    kq.close()
-                if item.data == errno.ESRCH:
-                    self._exited = True
-                return
-            if item.fflags & note_exit:
-                with contextlib.suppress(OSError):
-                    kq.close()
-                self._exited = True
-                return
-        self._kq = kq
-        self._kq_note_exit = note_exit
-
-    def _check_nonreaping(self) -> bool | None:
-        if self._exited or self._proc.returncode is not None:
-            self._exited = True
-            return True
-        via_waitid = _proc_exited_via_waitid(self._proc.pid)
-        if via_waitid is not None:
-            if via_waitid:
-                self._exited = True
-            return via_waitid
-        if not self._kq_checked:
-            self._init_kqueue()
-            if self._exited:
-                return True
-        if self._kq is not None:
-            try:
-                triggered = self._kq.control(None, 1, 0)
-            except ProcessLookupError:
-                self.close()
-                self._exited = True
-                return True
-            except OSError:
-                self.close()
-            else:
-                if any(item.fflags & self._kq_note_exit for item in triggered):
-                    self.close()
-                    self._exited = True
-                    return True
-                return False
-        via_procfs = _proc_exited_via_procfs(self._proc.pid)
-        if via_procfs is not None:
-            if via_procfs:
-                self._exited = True
-            return via_procfs
-        return None
-
-    def exited(self) -> bool:
-        """Return whether the process has exited, using `reap_poll` as last resort."""
-        result = self._check_nonreaping()
-        if result is not None:
-            return result
-        if self._reap_poll is not None and self._reap_poll(self._proc):
-            self._exited = True
-            return True
-        return False
-
-    def exited_nonreaping(self) -> bool:
-        """Return True only if non-reaping probes confirm the leader has exited."""
-        return self._check_nonreaping() is True
-
-
 def teardown_process_group(
     proc: subprocess.Popen[Any],
     pgid: int,
-    probe: ProcessExitProbe,
     *,
     term_grace: float = 2.0,
     kill_grace: float = 0.5,
@@ -454,7 +279,7 @@ def teardown_process_group(
     try:
         if proc.returncode is None:
             kill_group(pgid, signal.SIGTERM)
-            exited = probe.exited_nonreaping()
+            exited = leader_exited(proc)
             if not exited and not kill_group(pgid, 0):
                 with contextlib.suppress(OSError):
                     proc.terminate()
@@ -462,7 +287,7 @@ def teardown_process_group(
             group_clear = False
             while True:
                 if not exited:
-                    exited = probe.exited_nonreaping()
+                    exited = leader_exited(proc)
                 if exited and not has_other_group_members(pgid, proc.pid):
                     group_clear = True
                     break
@@ -478,7 +303,7 @@ def teardown_process_group(
                 kill_deadline = time.monotonic() + kill_grace
                 while time.monotonic() < kill_deadline:
                     if not exited:
-                        exited = probe.exited_nonreaping()
+                        exited = leader_exited(proc)
                     if exited and not has_other_group_members(pgid, proc.pid):
                         break
                     time.sleep(0.01)
