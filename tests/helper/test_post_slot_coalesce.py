@@ -7,13 +7,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 from agentkit.helper import BatchRequest, Plugin, _agent, _cli, _slots
 from agentkit.helper._root import Root
+from tests.helper._support import fake_open_session, fake_run_once, helper_conf
 
 
 def _event(
@@ -45,17 +46,10 @@ def _conf(
     stateless: bool = False,
     max_concurrency: int = 1,
 ) -> dict[str, Any]:
-    helper: dict[str, Any] = {
-        "workspace": workspace,
-        "launch": {"model": "m"},
-    }
+    conf = helper_conf({"p": mod}, workspace=workspace, max_concurrency=max_concurrency)
     if stateless:
-        helper["stateless"] = True
-    return {
-        "max_concurrency": max_concurrency,
-        "helper": {"light": helper},
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+        conf["helper"]["light"]["stateless"] = True
+    return conf
 
 
 def _queue_file(
@@ -109,19 +103,10 @@ def test_event_arriving_during_slot_wait_coalesces_into_single_turn_and_cursor(
         _event(session_id="s-coalesce", event="Stop", transcript_path=str(tr)),
     )
 
-    turn_calls: list[int] = []
-
-    def _open(*_a: Any, **_kw: Any) -> Any:
-        def _turn(_prompt_text: str) -> SimpleNamespace:
-            turn_calls.append(1)
-            usage = SimpleNamespace(context_tokens=10, cache_read_tokens=0)
-            return SimpleNamespace(
-                record=SimpleNamespace(status="ok", reply="ok", usage=usage)
-            )
-
-        return SimpleNamespace(session_id="llm-1", turn=_turn)
-
-    monkeypatch.setattr(_agent, "open_session", _open)
+    turn_calls: list[str] = []
+    monkeypatch.setattr(
+        _agent, "open_session", fake_open_session(on_turn=turn_calls.append)
+    )
 
     held = _slots.acquire_slot_blocking(state_root / "slots", 1, poll_interval=0.01)
     waiting = threading.Event()
@@ -196,13 +181,8 @@ def test_stateless_batch_coalesces_events_arriving_during_slot_wait(
         _event(session_id="s-stateless", event="Stop"),
     )
 
-    run_once_calls: list[int] = []
-
-    def _run_once(*_a: Any, **_kw: Any) -> SimpleNamespace:
-        run_once_calls.append(1)
-        return SimpleNamespace(record=SimpleNamespace(status="ok", reply="ok"))
-
-    monkeypatch.setattr(_agent, "run_once", _run_once)
+    run_once_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(calls=run_once_calls))
 
     real_acquire = _slots.acquire_slot_blocking
 
@@ -332,19 +312,17 @@ def test_retry_at_and_malformed_post_slot_handling_and_crash_counters(
         )
         return real_acquire(slots_dir, cap, poll_interval=poll_interval)
 
-    def _open_capture(*_a: Any, **_kw: Any) -> Any:
-        observed_crashes.append(dict(Root(r_mix).load()["crashes"]))
-
-        def _turn(_prompt: str) -> SimpleNamespace:
-            usage = SimpleNamespace(context_tokens=10, cache_read_tokens=0)
-            return SimpleNamespace(
-                record=SimpleNamespace(status="ok", reply="ok", usage=usage)
-            )
-
-        return SimpleNamespace(session_id="llm-mix", turn=_turn)
-
     monkeypatch.setattr(_slots, "acquire_slot_blocking", _inject_mix)
-    monkeypatch.setattr(_agent, "open_session", _open_capture)
+    monkeypatch.setattr(
+        _agent,
+        "open_session",
+        fake_open_session(
+            session_id="llm-mix",
+            on_open=lambda _h, _old: observed_crashes.append(
+                dict(Root(r_mix).load()["crashes"])
+            ),
+        ),
+    )
     assert _cli.batch(r_mix, conf, slot_poll_interval=0.02) is True
     assert [p.name for p in (r_mix / "queue").glob("*.dead")] == ["2.1.bad00000.dead"]
     assert observed_crashes == [{"1.1.aaaaaaaa.json": 1, "3.1.cccccccc.json": 1}]

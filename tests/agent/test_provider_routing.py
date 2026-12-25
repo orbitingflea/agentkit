@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import hook_prelude
 from fakes import read_events as _read_events
 
 from agentkit.agent import (
@@ -19,18 +20,7 @@ from agentkit.agent import (
     run,
 )
 
-_ROUTING_HOOK = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-cmd = sys.argv[1]
-req = json.loads(sys.stdin.read())
-root = Path(os.environ["MOCK_HOOK_STATE"])
-root.mkdir(parents=True, exist_ok=True)
-with (root / "events.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")
-
-if cmd == "prepare":
+_ROUTING_HOOK = hook_prelude(var="root") + """if cmd == "prepare":
     resp = {
         "v": 1,
         "lease_id": f"lease-{req['session_id']}",

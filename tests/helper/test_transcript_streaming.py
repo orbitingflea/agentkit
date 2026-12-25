@@ -18,6 +18,7 @@ from agentkit.agent import (
 from agentkit.helper import Plugin, _agent, _cli
 from agentkit.helper._root import Root
 from agentkit.helper._transcript import StreamSnapshot, read_snapshot
+from tests.helper._support import helper_conf
 
 
 def _line(role: str, content: str) -> bytes:
@@ -101,18 +102,7 @@ def test_batch_streaming_transcript_incremental_watermark_beyond_500_lines(
 
     root = tmp_path / "state" / "sess" / "light"
     (root / "queue").mkdir(parents=True)
-    conf: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "transcript",
-                "read_files": False,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    conf = helper_conf({"p": mod}, workspace="transcript", read_files=False)
     ev = {
         "event": "Stop",
         "launch": "interactive-cli",

@@ -40,6 +40,21 @@ def _create_full(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
     )
 
 
+def _create(root: Path, title: str, *extra: str) -> int:
+    return main(
+        [
+            "create",
+            "--root",
+            str(root),
+            "--overview",
+            "Overview.",
+            "--title",
+            title,
+            *extra,
+        ]
+    )
+
+
 def _block(root: Path) -> int:
     return main(
         [
@@ -154,20 +169,7 @@ def test_cli_errors_return_nonzero(
     assert main(["show", "t-99", "--root", str(tmp_path)]) == 1
     assert "task not found" in capsys.readouterr().err
 
-    assert (
-        main(
-            [
-                "create",
-                "--root",
-                str(tmp_path),
-                "--overview",
-                "Overview.",
-                "--title",
-                "One",
-            ]
-        )
-        == 0
-    )
+    assert _create(tmp_path, "One") == 0
     assert capsys.readouterr().out.strip() == "t-1"
 
     assert main(["update", "t-1", "--root", str(tmp_path)]) == 1
@@ -208,20 +210,7 @@ def test_cli_watch_exits_zero_on_keyboard_interrupt(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert (
-        main(
-            [
-                "create",
-                "--root",
-                str(tmp_path),
-                "--overview",
-                "Overview.",
-                "--title",
-                "Seed",
-            ]
-        )
-        == 0
-    )
+    assert _create(tmp_path, "Seed") == 0
     capsys.readouterr()
 
     original_poll = TaskWatcher.poll
@@ -253,19 +242,7 @@ def test_cli_non_watch_propagates_keyboard_interrupt(
 
     monkeypatch.setattr("sys.stdin", _InterruptStdin())
     with pytest.raises(KeyboardInterrupt):
-        main(
-            [
-                "create",
-                "--root",
-                str(tmp_path),
-                "--overview",
-                "Overview.",
-                "--title",
-                "Abort",
-                "--body",
-                "-",
-            ]
-        )
+        _create(tmp_path, "Abort", "--body", "-")
 
 
 def test_cli_invalid_utf8_stdin_returns_one(
@@ -278,19 +255,7 @@ def test_cli_invalid_utf8_stdin_returns_one(
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     monkeypatch.setattr("sys.stdin", _BadUtf8Stdin())
-    rc = main(
-        [
-            "create",
-            "--root",
-            str(tmp_path),
-            "--overview",
-            "Overview.",
-            "--title",
-            "Bad",
-            "--body",
-            "-",
-        ]
-    )
+    rc = _create(tmp_path, "Bad", "--body", "-")
     assert rc == 1
     assert "not valid UTF-8" in capsys.readouterr().err
 

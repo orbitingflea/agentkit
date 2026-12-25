@@ -26,6 +26,7 @@ from agentkit.helper import (
     _launch,
 )
 from agentkit.helper._root import Root
+from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -157,47 +158,27 @@ def test_multi_round_stateless_batch_two_waves_and_max_input_tokens(
 
     mod = _reg(monkeypatch, "mr_two_wave", _DuckPlugin(_requests, _handle))
 
-    def _fake_run_once(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-    ) -> SimpleNamespace:
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                call_id=f"c-{prompt}",
-                status="ok",
-                reply=f"reply:{prompt}",
-                error_kind=None,
+    monkeypatch.setattr(
+        _agent,
+        "run_once",
+        fake_run_once(
+            lambda _h, _m, _c, _t, p, _s: make_result(
+                call_id=f"c-{p}", reply=f"reply:{p}"
             )
-        )
-
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+        ),
+    )
     inbox_log, inbox_cmd = _make_inbox(tmp_path)
     state_root = tmp_path / "state" / "agentkit-helper"
     root = state_root / "7732" / "batch"
     _queue(root, "1.json", _ev("s-two-wave"))
-    conf: dict[str, Any] = {
-        "inbox_cmd": inbox_cmd,
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "max_rounds": 2,
-                "launch": {
-                    "runner": "claude",
-                    "model": "m",
-                    "max_input_tokens": 95_000,
-                },
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        stateless=True,
+        max_rounds=2,
+        inbox_cmd=inbox_cmd,
+        launch={"runner": "claude", "model": "m", "max_input_tokens": 95_000},
+    )
 
     assert _cli.batch(root, conf) is True
     assert len(seen_ctx) == 1
@@ -218,12 +199,7 @@ def test_max_rounds_exceeded_final_round_fallback_and_retain(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def _ok_run(*_a: Any, **_kw: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            record=SimpleNamespace(status="ok", reply="ok", error_kind=None)
-        )
-
-    monkeypatch.setattr(_agent, "run_once", _ok_run)
+    monkeypatch.setattr(_agent, "run_once", fake_run_once())
     inbox_log, inbox_cmd = _make_inbox(tmp_path)
 
     seen_final: list[bool] = []
@@ -247,20 +223,13 @@ def test_max_rounds_exceeded_final_round_fallback_and_retain(
     state_root = tmp_path / "state" / "agentkit-helper"
     r1 = state_root / "6631" / "batch"
     _queue(r1, "1.json", _ev("s-f1"))
-    conf1: dict[str, Any] = {
-        "inbox_cmd": inbox_cmd,
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "max_rounds": 2,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod_deliver, "helper": "batch"}},
-    }
+    conf1 = helper_conf(
+        {"p": mod_deliver},
+        helper="batch",
+        stateless=True,
+        max_rounds=2,
+        inbox_cmd=inbox_cmd,
+    )
     assert _cli.batch(r1, conf1) is True
     assert seen_final == [False, True]
     assert inbox_log.read_text("utf-8").splitlines() == ['"delivered-on-final"']
@@ -298,12 +267,7 @@ def test_retry_batch_control_in_batch_and_single_reply(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def _ok_run(*_a: Any, **_kw: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            record=SimpleNamespace(status="ok", reply="ok", error_kind=None)
-        )
-
-    monkeypatch.setattr(_agent, "run_once", _ok_run)
+    monkeypatch.setattr(_agent, "run_once", fake_run_once())
     state_root = tmp_path / "state" / "agentkit-helper"
 
     mod_b = _reg(
@@ -318,18 +282,7 @@ def test_retry_batch_control_in_batch_and_single_reply(
     )
     rb = state_root / "7262" / "batch"
     _queue(rb, "1.json", _ev("s-rb"))
-    conf_b: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod_b, "helper": "batch"}},
-    }
+    conf_b = helper_conf({"p": mod_b}, helper="batch", stateless=True)
     with caplog.at_level(logging.WARNING):
         assert _cli.batch(rb, conf_b) is False
     assert any("partial_scan" in r.getMessage() for r in caplog.records)
@@ -396,19 +349,7 @@ def test_requests_can_send_saved_posts_without_a_model_call(
     log, inbox = _make_inbox(tmp_path)
     root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
     _queue(root, "1.json", _ev("s-sp"))
-    conf: dict[str, Any] = {
-        "inbox_cmd": inbox,
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf({"p": mod}, helper="batch", stateless=True, inbox_cmd=inbox)
 
     real_send = _deliver.send
 
@@ -434,9 +375,10 @@ def test_requests_can_send_saved_posts_without_a_model_call(
 def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record = SimpleNamespace(call_id="c", status="ok", reply="r", error_kind=None)
     monkeypatch.setattr(
-        _agent, "run_once", lambda *a, **k: SimpleNamespace(record=record)
+        _agent,
+        "run_once",
+        fake_run_once(lambda *_: make_result(call_id="c", reply="r")),
     )
     saved: list[Post] = []
 
@@ -459,19 +401,7 @@ def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
     log, inbox = _make_inbox(tmp_path)
     root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
     _queue(root, "1.json", _ev("s-time"))
-    conf: dict[str, Any] = {
-        "inbox_cmd": inbox,
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf({"p": mod}, helper="batch", stateless=True, inbox_cmd=inbox)
     monkeypatch.setattr(_config, "RETRY_S", 0.0)
     before = time.time()
     with monkeypatch.context() as broken:
@@ -500,17 +430,6 @@ def test_send_posts_without_posts_keeps_the_batch(
     )
     root = tmp_path / "state" / "agentkit-helper" / "7277" / "batch"
     _queue(root, "1.json", _ev("s-sn"))
-    conf: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf({"p": mod}, helper="batch", stateless=True)
     assert _cli.batch(root, conf) is False
     assert "requests failed" in caplog.text and Root(root).queued()

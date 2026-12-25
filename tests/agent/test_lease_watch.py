@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import signal
 import sys
 import threading
 import time
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fakes import alive as _alive
+from fakes import arm_sigterm_interrupt
 from fakes import kill_pid as _kill_pid
 from fakes import pid_exists as _pid_exists
 from fakes import read_events as _read_events
@@ -394,28 +394,7 @@ def test_keyboard_interrupt_in_body_and_during_teardown_leaves_no_orphan(
     monkeypatch.setattr(_env_hook, "_WATCH_EOF_GRACE_S", 0.2)
     monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.2)
     state, env = _watch_env(tmp_path, write_exe, mode="hang_with_grandchild")
-
-    real_sleep = _proc.time.sleep
-    real_signal_session = _proc._signal_session
-    armed = False
-    interrupted_twice = False
-
-    def arm_on_sigterm(sid: int, sig: signal.Signals) -> None:
-        nonlocal armed
-        real_signal_session(sid, sig)
-        if sig == signal.SIGTERM:
-            armed = True
-
-    def interrupt_during_grace(seconds: float) -> None:
-        nonlocal armed, interrupted_twice
-        if armed:
-            armed = False
-            interrupted_twice = True
-            raise KeyboardInterrupt()
-        real_sleep(seconds)
-
-    monkeypatch.setattr(_proc, "_signal_session", arm_on_sigterm)
-    monkeypatch.setattr(_proc.time, "sleep", interrupt_during_grace)
+    interrupt = arm_sigterm_interrupt(monkeypatch)
 
     watch_pid: int | None = None
     gc_pid: int | None = None
@@ -438,7 +417,7 @@ def test_keyboard_interrupt_in_body_and_during_teardown_leaves_no_orphan(
             gc_pid = int((state / "grandchild.pid").read_text("utf-8"))
             raise KeyboardInterrupt()
 
-        assert interrupted_twice
+        assert interrupt.fired
         assert watch_pid is not None and not _pid_exists(watch_pid)
         assert gc_pid is not None and _wait_for(lambda: not _alive(gc_pid), timeout=1.0)
         events = _read_events(state)

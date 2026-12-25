@@ -13,6 +13,7 @@ import pytest
 
 from agentkit.helper import BatchRequest, BatchResult, Plugin, Post, _agent, _cli
 from agentkit.helper._root import Root
+from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -76,27 +77,15 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     def _fail_open(*_a: Any, **_kw: Any) -> Any:
         raise AssertionError("open_session must not be called in stateless mode")
 
-    def _fake_run_once(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-    ) -> SimpleNamespace:
-        calls.append({"prompt": prompt, "system_prompt": system_prompt})
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                call_id=f"single-{len(calls)}",
-                status="ok",
-                reply="ok-reply",
-                error_kind=None,
-            )
-        )
-
     monkeypatch.setattr(_agent, "open_session", _fail_open)
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+    monkeypatch.setattr(
+        _agent,
+        "run_once",
+        fake_run_once(
+            lambda *_: make_result(call_id=f"single-{len(calls)}", reply="ok-reply"),
+            calls=calls,
+        ),
+    )
 
     inbox_log, inbox_cmd = _make_inbox(tmp_path)
     state_root = tmp_path / "state" / "agentkit-helper"
@@ -122,20 +111,14 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         },
     )
 
-    conf: dict[str, Any] = {
-        "inbox_cmd": inbox_cmd,
-        "helper": {
-            "batch": {
-                "workspace": "transcript",
-                "read_files": False,
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        workspace="transcript",
+        read_files=False,
+        stateless=True,
+        inbox_cmd=inbox_cmd,
+    )
 
     # Turn 1: lines 1..2 -> system_prompt passed (sanitized), prompt sanitized, talk=None.
     tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
@@ -143,10 +126,10 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
     )
     assert _cli.batch(root, conf) is True
-    assert calls[-1] == {
-        "system_prompt": "STATIC\ufffdRULES",
-        "prompt": "DELTA:\ufffdUser: L1\nUser: L2",
-    }
+    assert (calls[-1]["system_prompt"], calls[-1]["prompt"]) == (
+        "STATIC\ufffdRULES",
+        "DELTA:\ufffdUser: L1\nUser: L2",
+    )
     st1 = Root(root).load()
     assert st1["talk"] is None
     assert st1["mark"]["committed_line"] == 2
@@ -162,10 +145,10 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     )
     assert _cli.batch(root, conf) is True
     assert seen_cursors[-1] == (2, 2, "User: L3\nUser: L4")
-    assert calls[-1] == {
-        "system_prompt": None,
-        "prompt": "DELTA:\ufffdUser: L3\nUser: L4",
-    }
+    assert (calls[-1]["system_prompt"], calls[-1]["prompt"]) == (
+        None,
+        "DELTA:\ufffdUser: L3\nUser: L4",
+    )
     assert Root(root).load()["talk"] is None
     assert Root(root).load()["mark"]["committed_line"] == 4
 
@@ -268,30 +251,16 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
         finally:
             os.close(fd)
         seen_calls.append((system_prompt, prompt, slot_held))
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                call_id=f"batch-{len(seen_calls)}",
-                status="ok",
-                reply=f"r:{prompt}",
-                error_kind=None,
-            )
-        )
+        return make_result(call_id=f"batch-{len(seen_calls)}", reply=f"r:{prompt}")
 
     monkeypatch.setattr(_agent, "run_once", _fake_run_once)
-    conf: dict[str, Any] = {
-        "max_concurrency": 1,
-        "inbox_cmd": inbox_cmd,
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        stateless=True,
+        max_concurrency=1,
+        inbox_cmd=inbox_cmd,
+    )
 
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
     assert _cli.batch(root, conf) is True
@@ -401,35 +370,22 @@ def test_stateless_batch_commit_vs_retain_rules(
 
     it = iter(outcomes)
 
-    def _fake_run_once(*_a: Any, **_kw: Any) -> SimpleNamespace:
+    def _next_result(*_a: Any) -> SimpleNamespace:
         st, ek = next(it)
         if st == "raise":
             raise RuntimeError("transient runner boom")
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                status=st,
-                error_kind=ek,
-                error_message="" if st == "ok" else str(ek),
-                reply="ok" if st == "ok" else None,
-            )
+        return make_result(
+            status=st,
+            error_kind=ek,
+            error_message="" if st == "ok" else str(ek),
+            reply="ok" if st == "ok" else None,
         )
 
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_next_result))
     root = tmp_path / "state" / "agentkit-helper" / "72756c" / "batch"
     (root / "queue").mkdir(parents=True)
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
-    conf: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "batch"}},
-    }
+    conf = helper_conf({"p": mod}, helper="batch", stateless=True)
 
     assert _cli.batch(root, conf) is expect_commit
     assert bool(handled) is expect_handle

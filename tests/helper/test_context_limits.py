@@ -16,6 +16,12 @@ import pytest
 from agentkit.helper import Plugin, _agent, _cli, _config
 from agentkit.helper._config import helper_max_context
 from agentkit.helper._root import Root
+from tests.helper._support import (
+    fake_run_once,
+    helper_conf,
+    make_result,
+    scripted_open_session,
+)
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -51,77 +57,44 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
     )
     opened: list[tuple[str | None, int]] = []
     script: list[dict[str, Any]] = [
-        {"status": "ok", "context_tokens": 30_000, "next_sid": "sid-1"},
+        {"status": "ok", "ctx": 30_000, "sid": "sid-1"},
         {
             "status": "error",
             "error_kind": "model_busy",
-            "context_tokens": 30,
-            "next_sid": "sid-1",
+            "ctx": 30,
+            "sid": "sid-1",
         },
         {
             "status": "ok",
-            "context_tokens": None,
+            "ctx": None,
             "cache_read_tokens": 12_000,
-            "next_sid": "sid-1",
+            "sid": "sid-1",
         },
         {
             "status": "error",
             "error_kind": "input_too_large",
-            "context_tokens": None,
-            "next_sid": "sid-1",
+            "ctx": None,
+            "sid": "sid-1",
         },
-        {"status": "ok", "context_tokens": 55_000, "next_sid": "sid-2"},
-        {"status": "ok", "context_tokens": 10_000, "next_sid": "sid-3"},
+        {"status": "ok", "ctx": 55_000, "sid": "sid-2"},
+        {"status": "ok", "ctx": 10_000, "sid": "sid-3"},
     ]
-
-    def _fake_open(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        old: str | None,
-        *,
-        prior_context_tokens: int = 0,
-    ) -> Any:
-        opened.append((old, prior_context_tokens))
-        s = SimpleNamespace(session_id=old)
-
-        def _turn(prompt: str) -> SimpleNamespace:
-            item = script.pop(0)
-            s.session_id = item["next_sid"]
-            usage = SimpleNamespace(
-                context_tokens=item["context_tokens"],
-                cache_read_tokens=item.get("cache_read_tokens", 0),
-            )
-            rec = SimpleNamespace(
-                status=item["status"],
-                error_kind=item.get("error_kind"),
-                reply="ok" if item["status"] == "ok" else None,
-                usage=usage,
-            )
-            return SimpleNamespace(record=rec)
-
-        s.turn = _turn
-        return s
-
-    monkeypatch.setattr(_agent, "open_session", _fake_open)
+    monkeypatch.setattr(
+        _agent,
+        "open_session",
+        scripted_open_session(
+            script, on_open=lambda _h, old, prior: opened.append((old, prior))
+        ),
+    )
 
     root = tmp_path / "state" / "agentkit-helper" / "637478" / "light"
     (root / "queue").mkdir(parents=True)
     tx = tmp_path / "tx.jsonl"
     tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
 
-    conf: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "transcript",
-                "read_files": False,
-                "max_context": 50_000,
-                "launch": {"model": "m"},
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    conf = helper_conf(
+        {"p": mod}, workspace="transcript", read_files=False, max_context=50_000
+    )
 
     # Turn 1: fresh -> commits with Talk.context_tokens == 30_000.
     (root / "queue" / "1.json").write_text(
@@ -222,25 +195,18 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
     from agentkit.helper import BatchRequest
 
     # 1. Codex stateless helper falls back to prepending system prompt into user prompt.
-    seen_codex: list[tuple[str | None, str]] = []
+    codex_calls: list[dict[str, Any]] = []
 
-    def _fake_codex(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
+    def _codex_reply(
+        _h: Any, _m: Any, _c: Path, _t: Any, prompt: str, _s: str | None
     ) -> SimpleNamespace:
-        seen_codex.append((system_prompt, prompt))
         if prompt == "boom":
             raise RuntimeError("transient boom")
-        return SimpleNamespace(
-            record=SimpleNamespace(status="ok", ok=True, reply="ok", error_kind=None)
-        )
+        return make_result(ok=True)
 
-    monkeypatch.setattr(_agent, "run_once", _fake_codex)
+    monkeypatch.setattr(
+        _agent, "run_once", fake_run_once(_codex_reply, calls=codex_calls)
+    )
     handled_ok_flags: list[list[bool]] = []
     mod_codex = _reg(
         monkeypatch,
@@ -265,18 +231,17 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
     root = tmp_path / "state" / "agentkit-helper" / "636f64" / "batch"
     (root / "queue").mkdir(parents=True)
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
-    conf: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"runner": "codex", "model": "m"},
-            }
-        },
-        "plugin": {"p": {"entry": mod_codex, "helper": "batch"}},
-    }
+    conf = helper_conf(
+        {"p": mod_codex},
+        helper="batch",
+        stateless=True,
+        launch={"runner": "codex", "model": "m"},
+    )
     assert _cli.batch(root, conf) is True
-    assert seen_codex == [(None, "SYS_A\n\nP_A"), (None, "boom")]
+    assert [(c["system_prompt"], c["prompt"]) for c in codex_calls] == [
+        (None, "SYS_A\n\nP_A"),
+        (None, "boom"),
+    ]
     assert handled_ok_flags == [[True, False]]
 
     # 2. Failed requests-only plugin in multi-plugin stateless helper does not leak mcp_tools.
@@ -285,23 +250,8 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
         handle: Any
         mcp_tools: tuple[str, ...]
 
-    seen_tools: list[list[str]] = []
-
-    def _fake_tools(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: list[str],
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-    ) -> SimpleNamespace:
-        seen_tools.append(list(tools))
-        return SimpleNamespace(
-            record=SimpleNamespace(status="ok", ok=True, reply="ok", error_kind=None)
-        )
-
-    monkeypatch.setattr(_agent, "run_once", _fake_tools)
+    tool_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(calls=tool_calls, ok=True))
     mod_bad = _reg(
         monkeypatch,
         "sl_bad_req_only",
@@ -317,19 +267,12 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
     root2 = tmp_path / "state" / "agentkit-helper" / "636f65" / "batch"
     (root2 / "queue").mkdir(parents=True)
     (root2 / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
-    conf2: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"runner": "claude", "model": "m"},
-            }
-        },
-        "plugin": {
-            "bad": {"entry": mod_bad, "helper": "batch"},
-            "good": {"entry": mod_good, "helper": "batch"},
-        },
-    }
+    conf2 = helper_conf(
+        {"bad": mod_bad, "good": mod_good},
+        helper="batch",
+        stateless=True,
+        launch={"runner": "claude", "model": "m"},
+    )
     # Partial sibling failure retains up to MAX_TRIES while skipping already-handled good, then commits.
     clock2 = [2_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock2[0])
@@ -338,4 +281,4 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
     assert _cli.batch(root2, conf2) is False
     clock2[0] += _config.RETRY_S + 1.0
     assert _cli.batch(root2, conf2) is True
-    assert seen_tools == [[]]
+    assert [c["tools"] for c in tool_calls] == [[]]

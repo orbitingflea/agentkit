@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import signal
 import sys
 import tempfile
 import time
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import arm_sigterm_interrupt
 from fakes import kill_pid as _kill_pid
 from fakes import pid_exists as _pid_exists
 from fakes import wait_dead as _wait_dead
@@ -171,27 +171,7 @@ def test_second_keyboard_interrupt_during_grace_still_sigkills_and_reaps(
         " time.sleep(60)"
     )
 
-    real_sleep = time.sleep
-    real_signal_session = _proc._signal_session
-    armed = False
-    interrupted = False
-
-    def arm_on_sigterm(sid: int, sig: signal.Signals) -> None:
-        nonlocal armed
-        real_signal_session(sid, sig)
-        if sig == signal.SIGTERM:
-            armed = True
-
-    def interrupt_during_grace(seconds: float) -> None:
-        nonlocal armed, interrupted
-        if armed:
-            armed = False
-            interrupted = True
-            raise KeyboardInterrupt()
-        real_sleep(seconds)
-
-    monkeypatch.setattr(_proc, "_signal_session", arm_on_sigterm)
-    monkeypatch.setattr(_proc.time, "sleep", interrupt_during_grace)
+    interrupt = arm_sigterm_interrupt(monkeypatch)
 
     leader_pid: int | None = None
     child_pid: int | None = None
@@ -203,7 +183,7 @@ def test_second_keyboard_interrupt_during_grace_still_sigkills_and_reaps(
                 env=ENV,
                 timeout_seconds=0.6,
             )
-        assert interrupted
+        assert interrupt.fired
         leader_pid = int(leader_file.read_text("utf-8").strip())
         child_pid = int(child_file.read_text("utf-8").strip())
         assert _wait_dead(

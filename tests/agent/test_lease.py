@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fakes import hook_prelude
 from fakes import read_events as _read_events
 
 from agentkit.agent import (
@@ -19,18 +20,7 @@ from agentkit.agent import (
 from agentkit.agent._env_hook import LaunchHookError
 from agentkit.agent._lease import LaunchLease, launch_lease
 
-_ROTATING_LEASE_HOOK = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-cmd = sys.argv[1]
-req = json.loads(sys.stdin.read())
-state_dir = Path(os.environ["MOCK_HOOK_STATE"])
-state_dir.mkdir(parents=True, exist_ok=True)
-with (state_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")
-
-if cmd == "prepare":
+_ROTATING_LEASE_HOOK = hook_prelude() + """if cmd == "prepare":
     count_file = state_dir / "count.txt"
     n = int(count_file.read_text("utf-8")) + 1 if count_file.exists() else 1
     count_file.write_text(str(n), encoding="utf-8")
@@ -57,18 +47,8 @@ elif cmd == "release":
     sys.stdout.write(json.dumps({"ok": True}))
 """
 
-_RELEASE_INDEX_HOOK = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-cmd = sys.argv[1]
-req = json.loads(sys.stdin.read())
-root = Path(os.environ["MOCK_HOOK_STATE"])
-root.mkdir(parents=True, exist_ok=True)
-with (root / "events.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")
-
-by_native_path = root / "by_native.json"
+_RELEASE_INDEX_HOOK = (
+    hook_prelude(var="root") + """by_native_path = root / "by_native.json"
 if cmd == "prepare":
     by_native = (
         json.loads(by_native_path.read_text("utf-8"))
@@ -106,6 +86,7 @@ elif cmd == "release":
         by_native_path.write_text(json.dumps(by_native), encoding="utf-8")
     sys.stdout.write(json.dumps({"ok": True}))
 """
+)
 
 _CONTAINER_RESUMABLE_CLI = """#!/usr/bin/env python3
 import json, os, sys

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import hook_prelude
 from fakes import read_events as _read_events
 
 from agentkit.agent import (
@@ -33,19 +34,7 @@ from agentkit.agent._sandbox import (
 
 _CODEX_TID = "019d0000-0000-7000-8000-000000000001"
 
-_MOCK_HOOK = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-cmd = sys.argv[1]
-req = json.loads(sys.stdin.read())
-state_dir = Path(os.environ["MOCK_HOOK_STATE"])
-state_dir.mkdir(parents=True, exist_ok=True)
-log_path = state_dir / "events.jsonl"
-with log_path.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")
-
-mode = os.environ.get("MOCK_HOOK_BEHAVIOR", "ok")
+_MOCK_HOOK = hook_prelude() + """mode = os.environ.get("MOCK_HOOK_BEHAVIOR", "ok")
 if cmd == "prepare":
     if mode == "no_account":
         sys.stderr.write(json.dumps({"error": "no_available_account", "retry_after_s": 12}))

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import hook_prelude
 
 from agentkit.agent import (
     AllowlistTools,
@@ -19,19 +20,8 @@ from agentkit.agent import (
     run,
 )
 
-_CONTAINER_HOOK = """#!/usr/bin/env python3
-import json, os, shutil, sys
-from pathlib import Path
-
-cmd = sys.argv[1]
-req = json.loads(sys.stdin.read())
-root = Path(os.environ["MOCK_HOOK_ROOT"])
-root.mkdir(parents=True, exist_ok=True)
-log_path = root / "events.jsonl"
-with log_path.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")
-
-if cmd == "prepare":
+_CONTAINER_HOOK = (
+    hook_prelude("MOCK_HOOK_ROOT", "root", "shutil, ") + """if cmd == "prepare":
     provider = req["provider"]
     cfg_sub = {"claude": ".claude", "codex": ".codex", "agy": ".gemini"}[provider]
     by_native_file = root / "by_native.json"
@@ -89,6 +79,7 @@ elif cmd == "release":
             shutil.rmtree(cdir.parent)
     sys.stdout.write(json.dumps({"ok": True}))
 """
+)
 
 _BWRAP_CLI = """#!/usr/bin/env python3
 import json, os, sys

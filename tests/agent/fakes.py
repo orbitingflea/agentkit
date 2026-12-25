@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import signal
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -17,6 +19,7 @@ from agentkit.agent import _proc
 CODEX_TID = "019d0000-0000-7000-8000-000000000001"
 NOOP_SH = "#!/bin/sh\nexit 0\n"
 _EMPTY_MAP: Mapping[str, str] = {}
+_SRC = Path(__file__).resolve().parents[2] / "src"
 HAS_PROC = Path("/proc/self/status").exists()
 BAD_UUIDS = (
     "not-a-uuid",
@@ -255,6 +258,68 @@ def read_events(state_dir: Path) -> list[dict[str, Any]]:
     if not log_path.exists():
         return []
     return [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
+
+
+class SigtermInterrupt:
+    def __init__(self) -> None:
+        self.fired = False
+
+
+def arm_sigterm_interrupt(monkeypatch: pytest.MonkeyPatch) -> SigtermInterrupt:
+    state = SigtermInterrupt()
+    real_sleep = _proc.time.sleep
+    real_signal = _proc._signal_session
+    armed = False
+
+    def _on_signal(sid: int, sig: signal.Signals) -> None:
+        nonlocal armed
+        real_signal(sid, sig)
+        if sig == signal.SIGTERM:
+            armed = True
+
+    def _sleep(seconds: float) -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            state.fired = True
+            raise KeyboardInterrupt()
+        real_sleep(seconds)
+
+    monkeypatch.setattr(_proc, "_signal_session", _on_signal)
+    monkeypatch.setattr(_proc.time, "sleep", _sleep)
+    return state
+
+
+def hook_prelude(
+    env_var: str = "MOCK_HOOK_STATE",
+    var: str = "state_dir",
+    extra_imports: str = "",
+) -> str:
+    return (
+        "#!/usr/bin/env python3\n"
+        f"import json, os, {extra_imports}sys\n"
+        "from pathlib import Path\n\n"
+        "cmd = sys.argv[1]\n"
+        "req = json.loads(sys.stdin.read())\n"
+        f'{var} = Path(os.environ["{env_var}"])\n'
+        f"{var}.mkdir(parents=True, exist_ok=True)\n"
+        f'log_path = {var} / "events.jsonl"\n'
+        'with log_path.open("a", encoding="utf-8") as fh:\n'
+        '    fh.write(json.dumps({"cmd": cmd, "req": req}) + "\\n")\n\n'
+    )
+
+
+def run_agentkit(
+    home: Path, *args: str, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "agentkit", *args, "--home", str(home)],
+        input=stdin,
+        env={**os.environ, "PYTHONPATH": str(_SRC)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def t3_token(base_dir: str | Path, thread_id: str) -> str:

@@ -13,6 +13,7 @@ import pytest
 
 from agentkit.helper import Plugin, Post, _agent, _cli
 from agentkit.helper._root import Root
+from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
@@ -63,30 +64,22 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
         monkeypatch, "sl_perm_b", Plugin(lambda c: "PRE_B", lambda c: "ASK_B", _handle)
     )
 
-    def _fake_run_once(*_a: Any, **_kw: Any) -> SimpleNamespace:
+    def _next_outcome(*_a: Any) -> SimpleNamespace:
         st, ek, rep = next(outcomes)
-        return SimpleNamespace(
-            record=SimpleNamespace(status=st, error_kind=ek, reply=rep)
-        )
+        return make_result(status=st, error_kind=ek, reply=rep)
 
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_next_outcome))
     tx = tmp_path / "tx.jsonl"
     tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
 
-    h_cfg = {
-        "batch": {
-            "workspace": "transcript",
-            "read_files": False,
-            "stateless": True,
-            "launch": {"model": "m"},
-            "launches": ["t3-thread"],
-            "when": [{"events": ["Stop"]}],
-        }
-    }
-    conf: dict[str, Any] = {
-        "helper": h_cfg,
-        "plugin": {"a": {"entry": mod_a, "helper": "batch"}},
-    }
+    conf = helper_conf(
+        {"a": mod_a},
+        helper="batch",
+        workspace="transcript",
+        read_files=False,
+        stateless=True,
+    )
+    h_cfg = conf["helper"]
     root = tmp_path / "state" / "agentkit-helper" / "7065726d" / "batch"
     (root / "queue").mkdir(parents=True)
 
@@ -135,8 +128,7 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
 def test_stateless_multi_plugin_merge_and_error_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen_sys: list[str | None] = []
-    seen_prompts: list[str] = []
+    calls: list[dict[str, Any]] = []
     handled_a: list[str] = []
     handled_b: list[str] = []
 
@@ -159,47 +151,21 @@ def test_stateless_multi_plugin_merge_and_error_paths(
         ),
     )
 
-    def _fake_run_once(
-        h: Any,
-        mcp: Any,
-        cwd: Path,
-        tools: Any,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-    ) -> SimpleNamespace:
-        seen_sys.append(system_prompt)
-        seen_prompts.append(prompt)
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                status="ok",
-                reply=json.dumps({"a": "out-a", "b": "out-b"}),
-                error_kind=None,
-            )
-        )
-
-    monkeypatch.setattr(_agent, "run_once", _fake_run_once)
+    monkeypatch.setattr(
+        _agent,
+        "run_once",
+        fake_run_once(calls=calls, reply=json.dumps({"a": "out-a", "b": "out-b"})),
+    )
     root = tmp_path / "state" / "agentkit-helper" / "6d7267" / "batch"
     (root / "queue").mkdir(parents=True)
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
-    conf: dict[str, Any] = {
-        "helper": {
-            "batch": {
-                "workspace": "empty",
-                "stateless": True,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {
-            "a": {"entry": mod_a, "helper": "batch"},
-            "b": {"entry": mod_b, "helper": "batch"},
-        },
-    }
+    conf = helper_conf({"a": mod_a, "b": mod_b}, helper="batch", stateless=True)
     assert _cli.batch(root, conf) is True
-    assert seen_sys[0] is not None and "[plugin:a]" in seen_sys[0]
-    assert "[plugin:a]" in seen_prompts[0] and "[plugin:b]" in seen_prompts[0]
+    assert (
+        calls[0]["system_prompt"] is not None
+        and "[plugin:a]" in calls[0]["system_prompt"]
+    )
+    assert "[plugin:a]" in calls[0]["prompt"] and "[plugin:b]" in calls[0]["prompt"]
     assert handled_a == ["out-a"] and handled_b == ["out-b"]
 
     # Invalid requests() return value retains with clear_crashes=False (crash count stays).
@@ -252,16 +218,6 @@ def test_stateless_multi_plugin_merge_and_error_paths(
     r_sf = tmp_path / "state" / "agentkit-helper" / "7366" / "light"
     (r_sf / "queue").mkdir(parents=True)
     (r_sf / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
-    sf_conf = {
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": sf_mod, "helper": "light"}},
-    }
+    sf_conf = helper_conf({"p": sf_mod})
     assert _cli.batch(r_sf, sf_conf) is True
     assert sf_called == ["sf-ok"]

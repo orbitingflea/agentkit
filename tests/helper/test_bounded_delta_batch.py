@@ -15,6 +15,7 @@ import pytest
 
 from agentkit.helper import Plugin, State, _agent, _batch, _cli, _config
 from agentkit.helper._root import Root
+from tests.helper._support import helper_conf
 
 
 def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
@@ -93,18 +94,7 @@ def test_read_files_false_uses_empty_cwd_rotates_on_toggle_and_keeps_readiness(
     tx_dir.mkdir()
     tx = tx_dir / "tx.jsonl"
 
-    conf: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "transcript",
-                "read_files": False,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    conf = helper_conf({"p": mod}, workspace="transcript", read_files=False)
 
     # I2: missing transcript_path commits as no-op even when read_files=False.
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
@@ -171,18 +161,7 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
 
     mod = _reg(monkeypatch, "bd_wm", Plugin(lambda c: "pre", _prompt, lambda c, r: ()))
     monkeypatch.setattr(_agent, "open_session", _make_fake_open(calls))
-    conf: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "transcript",
-                "read_files": False,
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    conf = helper_conf({"p": mod}, workspace="transcript", read_files=False)
 
     if work_cadence:
         conf["helper"]["light"].update(work_tokens=100, idle_s=600)
@@ -264,17 +243,7 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
         monkeypatch, "bd_safe", Plugin(lambda c: "pre\x00", _prompt, lambda c, r: ())
     )
     monkeypatch.setattr(_agent, "open_session", _make_fake_open(calls))
-    conf_empty: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
+    conf_empty = helper_conf({"p": mod})
     root = tmp_path / "state" / "sess" / "light"
     (root / "queue").mkdir(parents=True)
     tx = tmp_path / "tx.jsonl"

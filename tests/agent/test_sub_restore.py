@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from fakes import run_agentkit
 from fakes import sub_ev as _ev
 from fakes import t3_token as _make_t3_token
 from fakes import write_claude_transcript as _write_claude_transcript
 
 import agentkit.agent
-
-SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def test_session_start_lazy_default_seeding_unsubscribe_and_handoff(
@@ -203,24 +199,9 @@ def test_restoration_cli_subprocess_e2e(tmp_path: Path) -> None:
     transcript = tmp_path / "session.jsonl"
     _write_claude_transcript(transcript, [("user", "Keep this constraint verbatim")])
 
-    env = {**os.environ, "PYTHONPATH": str(SRC)}
     start_ev = json.dumps(_ev("claude", "sub-e2e-1", tmp_path, launch="subagent"))
-    p1 = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "restoration",
-            "--default",
-            "subagent=~/rules.md",
-            "--home",
-            str(home),
-        ],
-        input=start_ev,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    p1 = run_agentkit(
+        home, "restoration", "--default", "subagent=~/rules.md", stdin=start_ev
     )
     assert p1.returncode == 0, p1.stderr
     reply1 = json.loads(p1.stdout)
@@ -237,22 +218,8 @@ def test_restoration_cli_subprocess_e2e(tmp_path: Path) -> None:
             launch="subagent",
         )
     )
-    p2 = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "restoration",
-            "--note",
-            "Review subscribed docs.",
-            "--home",
-            str(home),
-        ],
-        input=compact_ev,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    p2 = run_agentkit(
+        home, "restoration", "--note", "Review subscribed docs.", stdin=compact_ev
     )
     assert p2.returncode == 0, p2.stderr
     reply2 = json.loads(p2.stdout)
