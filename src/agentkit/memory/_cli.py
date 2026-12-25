@@ -102,13 +102,14 @@ def _cmd_init(args: argparse.Namespace) -> int:
         else:
             init_v3_pool(root, pool)
         if pool is Pool.LOCAL:
-            commit_v3_snapshot(
+            committed = commit_v3_snapshot(
                 root,
                 Pool.LOCAL,
                 state_dir=store.state_dir,
                 message="agentkit-memory: init local v3 snapshot",
-                auto_push=False,
             )
+            if committed.warnings:
+                raise AgentKitMemoryError("; ".join(committed.warnings))
         inited.append((pool, root))
     if args.as_json:
         _print_json(

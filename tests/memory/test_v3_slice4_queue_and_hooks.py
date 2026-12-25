@@ -502,4 +502,6 @@ def test_parse_retry_after_seconds_matches_agentkit_retry_after_s() -> None:
     assert parse_retry_after_seconds("Retry-After: 30s") == 30.0
     assert parse_retry_after_seconds("try again in 2m") == 120.0
     assert parse_retry_after_seconds("wait 500ms") == 0.5
+    assert parse_retry_after_seconds("try again in 1h30m") is None
+    assert parse_retry_after_seconds("try again in 3 days 4 hours") == 86400.0
     assert parse_retry_after_seconds("wait 5 items") is None
