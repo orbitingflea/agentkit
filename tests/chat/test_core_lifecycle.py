@@ -45,8 +45,7 @@ def _socket_closed(sock_path: str) -> bool:
 
 
 def test_cold_rebuild_thread_without_jsonl(tmp_path: Path) -> None:
-    from agentkit.chat._router_automaton import Row
-    from agentkit.chat._router_store import RouterStore
+    from agentkit.chat._router_store import RouterStore, Row
 
     store = ThreadStore(tmp_path)
     store.save(

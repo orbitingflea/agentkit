@@ -15,6 +15,7 @@ from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalid
 from agentkit.chat._cli import build_parser, run_cli
 from agentkit.chat._ipc import send_command
 from agentkit.chat._prompts import format_delta, format_reply_tag
+from agentkit.chat._router_core import DeliveryCore
 from agentkit.chat._router_store import RouterStore
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, Thread
@@ -193,7 +194,7 @@ def test_persist_failure_rolls_back_state_discards_session_and_rewakes_siblings(
     fail_once = {"flag": False}
 
     def flaky_save(self: RouterStore, rows: Any, next_sub_gen: int) -> None:
-        if fail_once["flag"]:
+        if fail_once["flag"] and any(row.session_id for row in rows):
             fail_once["flag"] = False
             raise OSError("disk full")
         real_save(self, rows, next_sub_gen)
@@ -249,58 +250,31 @@ def test_persist_failure_rolls_back_state_discards_session_and_rewakes_siblings(
         assert [s.session_id for s in router2.subscribers_of(t2.id)] == ["sess-1"]
 
 
-def test_deliver_prompt_rebuild_retries_on_concurrent_sibling_wake(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Issue #508: sibling wake during prompt rebuild exercises the _rewake retry branch."""
+def test_message_during_rebuild_reaches_the_new_session(tmp_path: Path) -> None:
+    """Issue #508: a message in another thread of the session comes while it is replaced."""
     holder: list[Router] = []
-    s2_started = False
-    injected = False
-    rebuild_log_reads = 0
 
     class TrackingRuntime(MockRuntime):
         def start(self, system_prompt: str) -> str:
-            nonlocal s2_started
             sid = super().start(system_prompt)
             if sid == "sess-2":
-                s2_started = True
+                ingested = holder[0].ingest_message("p1", "k-sib", "concurrent-msg")
+                holder[0].wake(ingested.thread.id)
             return sid
 
     def on_turn(sid: str, prompt: str, _env: Mapping[str, str]) -> None:
-        if sid == "sess-1" and "kickoff" in prompt:
-            holder[0].subscribe("sess-1", "k-sib")
-            holder[0].unsubscribe("sess-1", "t-1")
-            raise SessionInvalidError("expired during prompt")
+        if sid == "sess-1" and "expire" in prompt:
+            raise SessionInvalidError("expired")
 
     rt = TrackingRuntime(on_turn)
     with chat(tmp_path, RecordingAdapter(), rt) as (core, router):
         holder.append(router)
         core.ensure_thread("p1", "k-sib")
-        sib = core.find_thread_by_key("p1", "k-sib")
-        assert sib is not None
-        real_thread_log = core.thread_log
-
-        def hook_thread_log(project: str, thread_id: str) -> Any:
-            nonlocal injected, rebuild_log_reads
-            res = real_thread_log(project, thread_id)
-            if s2_started and thread_id == sib.id:
-                rebuild_log_reads += 1
-                if not injected:
-                    injected = True
-                    # Runs AFTER _token_logs(old_sid) reads the empty log and BEFORE
-                    # _rebuild reacquires self.lock, forcing old_sid in self._rewake.
-                    router.ingest_message("p1", "k-sib", "concurrent-sibling-msg")
-                    router.wake(sib.id, sync=False)
-            return res
-
-        monkeypatch.setattr(core, "thread_log", hook_thread_log)
-        with pytest.raises(RuntimeError, match="Prompt rebuild lost"):
-            router.open_thread("p1", "OpenTitle", prompt="kickoff")
-        assert rebuild_log_reads >= 2
-        wait_until(lambda: any("concurrent-sibling-msg" in p for _, p, _ in rt.calls))
-        assert any(
-            sid == "sess-2" and "concurrent-sibling-msg" in p for sid, p, _ in rt.calls
-        )
+        router.on_message("p1", "k1", "hi")
+        router.subscribe("sess-1", "k-sib")
+        router.on_message("p1", "k1", "expire")
+        wait_until(lambda: any("concurrent-msg" in p for _, p, _ in rt.calls))
+    assert [sid for sid, p, _ in rt.calls if "concurrent-msg" in p] == ["sess-2"]
 
 
 def test_background_drain_unhandled_error_is_logged(
@@ -309,14 +283,16 @@ def test_background_drain_unhandled_error_is_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Issue #526: unhandled exceptions from background drain futures are logged at ERROR."""
-    from agentkit.chat._router_automaton import RouterAutomaton
+    ask = DeliveryCore.ask
 
-    def broken_pick(*_a: object, **_kw: object) -> None:
-        raise RuntimeError("unhandled drain bug")
+    def broken_pick(self: DeliveryCore, *question: Any, **kw: Any) -> list[str]:
+        if question[0] == "pick":
+            raise RuntimeError("unhandled drain bug")
+        return ask(self, *question, **kw)
 
+    monkeypatch.setattr(DeliveryCore, "ask", broken_pick)
     with chat(tmp_path, MockAdapter(), MockRuntime()) as (_, router):
         ing = router.ingest_message("p1", "k1", "hello")
-        monkeypatch.setattr(RouterAutomaton, "pick_drain_step", broken_pick)
         with caplog.at_level(logging.ERROR, logger="agentkit.chat._router_engine"):
             router.wake(ing.thread.id, sync=False)
             wait_until(

@@ -1,0 +1,65 @@
+//! Answers the questions of one router on standard input and output, line by line. Keeps no files.
+#![dialect(Rust)]
+
+mod lights;
+mod office;
+mod wire;
+
+use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
+
+use history::Entry;
+use office::{Caller, Office};
+
+struct Terminal<R> {
+    input: R,
+}
+
+impl<R: BufRead> Terminal<R> {
+    /// Reads one line. `None` means that the caller is gone.
+    fn hear(&mut self) -> Result<Option<String>, String> {
+        let mut line = String::new();
+        self.input.read_line(&mut line).map_err(|err| format!("read failed: {err}"))?;
+        Ok(line.strip_suffix('\n').map(|line| line.to_string()))
+    }
+
+    fn say(&mut self, line: &str) -> Result<(), String> {
+        let mut output = io::stdout();
+        output.write_all(format!("{line}\n").as_bytes()).and_then(|()| output.flush()).map_err(|err| format!("write failed: {err}"))
+    }
+
+    fn ask(&mut self, line: &str) -> Result<String, String> {
+        self.say(line)?;
+        self.hear()?.ok_or_else(|| "the input ended too early".to_string())
+    }
+}
+
+impl<R: BufRead> Caller for Terminal<R> {
+    fn log(&mut self, thread: &String) -> Result<Option<Vec<Entry>>, String> {
+        wire::log(&self.ask(&format!("log\t{thread}"))?)
+    }
+
+    fn save(&mut self, rows: &str) -> Result<bool, String> {
+        wire::flag(&self.ask(&format!("save\t{rows}"))?)
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut caller = Terminal { input: io::stdin().lock() };
+    let mut office = Office::new();
+    while let Some(line) = caller.hear()? {
+        let answer = office.answer(&line, &mut caller)?;
+        caller.say(&format!("ok{answer}"))?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}

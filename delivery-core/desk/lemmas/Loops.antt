@@ -1,0 +1,329 @@
+-- What a loop over a list knows after each item. `left` is what the loop has not seen.
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], false, true, inl, inr, length, max, refl, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ℕ
+from Rattle.desk.specs.Base use
+    Any, Apart, Clash, Due, Gives, In, InThread, IsRow, Renewed, Replaces, Shows, Single, Splits, Takes, Wakes, Working, idle, idles, owner, owner_from,
+    reloaded
+from Rattle.desk.specs.Lemmas.Lists use apart-push, in-either, in-more, in-pushed
+from Rattle.desk.types use Desk, Job, Owner, Row, Thread, Turn, View
+from Rattle.history.specs use Text, WaitsSince
+from Rattle.history.types use Entry
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A loop that takes the first fitting item out.
+abbrev pub Taking : {A : Type 0} → (A → Type 0) → List A → Option A → List A → List A → Type 0
+Taking Property list None rest left = (list ≡ rest ++ left) × ¬ Any Property rest
+Taking Property list (Some item) rest left = Splits Property list item (rest ++ left)
+
+pub taking-start : {A : Type 0} {P : A → Type 0} (list : List A) → Taking P list None [] list
+taking-start list = (refl, λ (_, inside, _). inside)
+
+pub taking-found
+  : {A : Type 0} {P : A → Type 0} {list rest left : List A} (item : A) → Taking P list None rest (item ∷ left) → P item → Taking P list (Some item) rest left
+taking-found {rest} {left} item (whole, _) fits = record { front = rest; back = left; whole = whole; left = refl; fits = fits }
+
+pub taking-other
+  : {A : Type 0} {P : A → Type 0} {list rest left : List A} (item : A)
+    → Taking P list None rest (item ∷ left)
+    → ¬ P item
+    → Taking P list None (rest ++ [ item ]) left
+taking-other {P} {rest} {left} item (whole, none) not = (whole ∙ sym (append_assoc rest [ item ] left), λ (other, inside, fits).
+  elim (in-pushed rest item other inside) [
+    | inl there ↦ none (other, there, fits)
+    | inr is ↦ not (subst P is fits)
+  ])
+
+pub taking-rest
+  : {A : Type 0} {P : A → Type 0} {list rest left : List A} {found : A} (item : A)
+    → Taking P list (Some found) rest (item ∷ left)
+    → Taking P list (Some found) (rest ++ [ item ]) left
+taking-rest {rest} {left} item splits = record { front = splits.front; back = splits.back; whole = splits.whole; left = append_assoc rest [ item ] left ∙ splits.left; fits = splits.fits }
+
+pub taking-end : {A : Type 0} {P : A → Type 0} {list rest : List A} (found : Option A) → Taking P list found rest [] → Takes P list found rest
+taking-end {P} {rest} None (whole, none) = let same = sym (whole ∙ append-nil rest) in (same, subst (λ l. ¬ Any P l) same none)
+taking-end {rest} (Some _) splits = record { front = splits.front; back = splits.back; whole = splits.whole; left = sym (append-nil rest) ∙ splits.left; fits = splits.fits }
+
+pub taking-next
+  : {A : Type 0} {P : A → Type 0} {list rest rest' left : List A} (item : A) (found found' : Option A)
+    → Taking P list found rest (item ∷ left)
+    → ((found ≡ None) × P item × (found' ≡ Some item) × (rest' ≡ rest))
+      ⊎ (((found ≢ None) ⊎ ¬ P item) × (found' ≡ found) × (rest' ≡ rest ++ [ item ]))
+    → Taking P list found' rest' left
+taking-next {P} {list} {rest} {left = left} item None found' so-far (inl (_, fits, is, same)) =
+  subst (λ r. Taking P list found' r left) (sym same) (subst (λ f. Taking P list f rest left) (sym is) (taking-found item so-far fits))
+taking-next item (Some _) _ _ (inl (none, _, _, _)) = absurd (grind only (none))
+taking-next {P} {list} {left = left} item None found' so-far (inr (inr not, is, same)) =
+  subst (λ r. Taking P list found' r left) (sym same)
+    (subst (λ f. Taking P list f _ left) (sym is) (taking-other item so-far not))
+taking-next item None _ _ (inr (inl some, _, _)) = absurd (some refl)
+taking-next {P} {list} {left = left} item (Some _) found' so-far (inr (_, is, same)) =
+  subst (λ r. Taking P list found' r left) (sym same)
+    (subst (λ f. Taking P list f _ left) (sym is) (taking-rest item so-far))
+
+pub is-none : {A : Type 0} (found : Option A) → elim found [ Some _ ↦ false | None ↦ true ] ≡ true → found ≡ None
+is-none None _ = refl
+is-none (Some _) is = absurd (grind only (is))
+
+pub is-some : {A : Type 0} (found : Option A) → elim found [ Some _ ↦ false | None ↦ true ] ≡ false → found ≢ None
+is-some None is = absurd (grind only (is))
+is-some (Some _) _ = λ none. absurd (grind only (none))
+
+-- A loop that looks for an item.
+abbrev pub Seeks : {A : Type 0} → (A → Type 0) → List A → List A → Type 0
+Seeks {A} Property list left = ((item : A) → In item left → In item list) × (Any Property list → Any Property left)
+
+pub seeks-start : {A : Type 0} {P : A → Type 0} (list : List A) → Seeks P list list
+seeks-start _ = ((λ _ inside. inside), λ any. any)
+
+pub seeks-next : {A : Type 0} {P : A → Type 0} {list left : List A} (item : A) → Seeks P list (item ∷ left) → ¬ P item → Seeks P list left
+seeks-next {P} item (inside, left) not = ((λ other there. inside other (inr there)), λ any.
+  let (other, there, fits) = left any in
+  elim there [
+    | inl is ↦ absurd (not (subst P is fits))
+    | inr later ↦ (other, later, fits)
+  ])
+
+pub seeks-found : {A : Type 0} {P : A → Type 0} {list left : List A} (item : A) → Seeks P list (item ∷ left) → In item list
+seeks-found item (inside, _) = inside item (inl refl)
+
+pub seeks-end : {A : Type 0} {P : A → Type 0} {list : List A} → Seeks P list [] → ¬ Any P list
+seeks-end (_, left) any = let (_, none, _) = left any in none
+
+-- A loop that changes the rows of one owner. It works for every way to end.
+abbrev pub Renewing : List View → Owner → List ℕ → List Row → List Row → List Row → Type 0
+Renewing views old session rows done left = (rest : List Row) → Renewed views old session left rest → Renewed views old session rows (done ++ rest)
+
+pub renewing-next
+  : {views : List View} {old : Owner} {session : List ℕ} {rows done left : List Row} (row new : Row)
+    → Renewing views old session rows done (row ∷ left)
+    → ((owner row ≡ old) × Replaces views session row new) ⊎ ((owner row ≢ old) × (new ≡ row))
+    → Renewing views old session rows (done ++ [ new ]) left
+renewing-next {views} {old} {session} {rows} {done} row new so-far is rest renewed =
+  subst (Renewed views old session rows) (sym (append_assoc done [ new ] rest)) (so-far (new ∷ rest) (is, renewed))
+
+pub renewing-end : {views : List View} {old : Owner} {session : List ℕ} {rows done : List Row} → Renewing views old session rows done [] → Renewed views old session rows done
+renewing-end {views} {old} {session} {rows} {done} so-far = subst (Renewed views old session rows) (append-nil done) (so-far [] tt)
+
+pub idles-push : (owners : List Owner) (who : Owner) → idles (owners ++ [ who ]) ≡ idles owners ++ [ idle who false ]
+idles-push [] _ = refl
+idles-push (first ∷ rest) who = ap (λ jobs. idle first false ∷ jobs) (idles-push rest who)
+
+pub idle-in : (owners : List Owner) (job : Job) → In job (idles owners) → job.turn ≡ None
+idle-in [] _ none = absurd none
+idle-in (_ ∷ _) _ (inl is) = ap (λ job. job.turn) is
+idle-in (_ ∷ rest) job (inr there) = idle-in rest job there
+
+-- A loop that looks for the row with the oldest message.
+abbrev pub Later : List View → ℕ → Row → Type 0
+Later views time other =
+  (¬ Any (λ view. view.thread ≡ other.thread) views)
+    ⊎ ((log : List Entry)
+      × Shows other.thread log views
+      × ((¬ Due other log) ⊎ ((later : ℕ) × WaitsSince (max other.read other.tried) log later × (time ≤ later))))
+
+abbrev pub Silent : List View → Row → Type 0
+Silent views row = (¬ Any (λ view. view.thread ≡ row.thread) views) ⊎ ((log : List Entry) × Shows row.thread log views × (¬ Due row log))
+
+-- `left` are the rows that the loop has not seen.
+pub record Oldest (rows : List Row) (who : Owner) (views : List View) (limit time : ℕ) (left : List Row) (row : Row) (turn : Turn)
+  : Type 0 where
+  pub log : List Entry
+  pub is_in : In row rows
+  pub owned : owner row ≡ who
+  pub shows : Shows row.thread log views
+  pub gives : Gives row log limit turn
+  pub seen : turn.seen ≡ length log
+  pub since : WaitsSince (max row.read row.tried) log time
+  pub first : (other : Row) → In other rows → owner other ≡ who → Later views time other ⊎ In other left
+
+abbrev pub Older : List Row → Owner → List View → ℕ → Option (Row × Turn) → ℕ → List Row → Type 0
+Older rows who views _ None _ left = (other : Row) → In other rows → owner other ≡ who → Silent views other ⊎ In other left
+Older rows who views limit (Some (row, turn)) time left = Oldest rows who views limit time left row turn
+
+-- The loop passes a row.
+pub older-skip
+  : {rows : List Row} {who : Owner} {views : List View} {limit time : ℕ} {left : List Row} (best : Option (Row × Turn)) (row : Row)
+    → Older rows who views limit best time (row ∷ left)
+    → (owner row ≡ who → ((time : ℕ) → Later views time row) × Silent views row)
+    → Older rows who views limit best time left
+older-skip {who} {views} None row so-far passed = λ other inside owned. elim (so-far other inside owned) [
+  | inl silent ↦ inl silent
+  | inr (inl is) ↦ inl (subst (Silent views) (sym is) (passed (ap owner (sym is) ∙ owned)).1)
+  | inr (inr there) ↦ inr there
+]
+older-skip {who} {views} {time = time} (Some _) row so-far passed = record {
+  log = so-far.log;
+  is_in = so-far.is_in;
+  owned = so-far.owned;
+  shows = so-far.shows;
+  gives = so-far.gives;
+  seen = so-far.seen;
+  since = so-far.since;
+  first = λ other inside owned. elim (so-far.first other inside owned) [
+    | inl later ↦ inl later
+    | inr (inl is) ↦ inl (subst (Later views time) (sym is) ((passed (ap owner (sym is) ∙ owned)).0 time))
+    | inr (inr there) ↦ inr there
+  ];
+}
+
+-- The row waits, but not longer than the best one.
+pub older-keep
+  : {rows : List Row} {who : Owner} {views : List View} {limit time : ℕ} {left : List Row} (best : Row × Turn) (row : Row)
+    → Older rows who views limit (Some best) time (row ∷ left)
+    → Later views time row
+    → Older rows who views limit (Some best) time left
+older-keep {views} {time = time} _ row so-far later = record {
+  log = so-far.log;
+  is_in = so-far.is_in;
+  owned = so-far.owned;
+  shows = so-far.shows;
+  gives = so-far.gives;
+  seen = so-far.seen;
+  since = so-far.since;
+  first = λ other inside owned. elim (so-far.first other inside owned) [
+    | inl later ↦ inl later
+    | inr (inl is) ↦ inl (subst (Later views time) (sym is) later)
+    | inr (inr there) ↦ inr there
+  ];
+}
+
+-- The row waits longer than each one before it.
+pub older-take
+  : {rows : List Row} {who : Owner} {views : List View} {limit time new : ℕ} {left : List Row} (best : Option (Row × Turn)) (row : Row) (turn : Turn)
+      {log : List Entry}
+    → Older rows who views limit best time (row ∷ left)
+    → ((best ≡ None) ⊎ (new ≤ time))
+    → In row rows
+    → owner row ≡ who
+    → Shows row.thread log views
+    → Gives row log limit turn
+    → turn.seen ≡ length log
+    → WaitsSince (max row.read row.tried) log new
+    → Older rows who views limit (Some (row, turn)) new left
+older-take {rows} {who} {views} {limit} {time = time} {new} {left} best row turn {log} so-far why inside owned shows gives seen since = record {
+  log = log;
+  is_in = inside;
+  owned = owned;
+  shows = shows;
+  gives = gives;
+  seen = seen;
+  since = since;
+  first = λ other there owns. elim (before best so-far why other there owns) [
+    | inl later ↦ inl later
+    | inr (inl is) ↦ inl (subst (Later views new) (sym is) (inr (log, shows, inr (new, since, omega))))
+    | inr (inr rest) ↦ inr rest
+  ];
+}
+  where
+    before
+      : (best : Option (Row × Turn))
+        → Older rows who views limit best time (row ∷ left)
+        → (best ≡ None) ⊎ (new ≤ time)
+        → (other : Row)
+        → In other rows
+        → owner other ≡ who
+        → Later views new other ⊎ In other (row ∷ left)
+    before None so-far _ other there owns = elim (so-far other there owns) [
+      | inl (inl unseen) ↦ inl (inl unseen)
+      | inl (inr (log, shows, idle)) ↦ inl (inr (log, shows, inl idle))
+      | inr rest ↦ inr rest
+    ]
+    before (Some _) so-far (inl none) _ _ _ = absurd (grind only (none))
+    before (Some _) so-far (inr sooner) other there owns = elim (so-far.first other there owns) [
+      | inl (inl unseen) ↦ inl (inl unseen)
+      | inl (inr (log, shows, inl idle)) ↦ inl (inr (log, shows, inl idle))
+      | inl (inr (log, shows, inr (later, waits, after))) ↦ inl (inr (log, shows, inr (later, waits, omega (sooner, after))))
+      | inr rest ↦ inr rest
+    ]
+
+-- The row does not wait longer than the best one.
+pub older-stay
+  : {rows : List Row} {who : Owner} {views : List View} {limit time : ℕ} {left : List Row} (best : Option (Row × Turn)) (row : Row)
+    → Older rows who views limit best time (row ∷ left)
+    → best ≢ None
+    → Later views time row
+    → Older rows who views limit best time left
+older-stay None _ _ some _ = absurd (some refl)
+older-stay (Some best) row so-far _ later = older-keep best row so-far later
+
+pub is-nothing : {A : Type 0} (found : Option A) → elim found [ Some _ ↦ true | None ↦ false ] ≡ false → found ≡ None
+is-nothing None _ = refl
+is-nothing (Some _) is = absurd (grind only (is))
+
+-- A loop that gives each row a job.
+abbrev pub Covering : Text → List Entry → List Row → List Job → List Row → Type 0
+Covering thread log rows jobs left = (row : Row) → In row rows → row.thread ≡ thread → Due row log → Working (owner row) jobs ⊎ In row left
+
+pub covering-next
+  : {thread : Text} {log : List Entry} {rows left : List Row} {jobs jobs' : List Job} (item : Row)
+    → Covering thread log rows jobs (item ∷ left)
+    → ((who : Owner) → Working who jobs → Working who jobs')
+    → (item.thread ≡ thread → Due item log → Working (owner item) jobs')
+    → Covering thread log rows jobs' left
+covering-next {thread} {log} {jobs' = jobs'} item so-far more works row inside at due = elim (so-far row inside at due) [
+  | inl working ↦ inl (more (owner row) working)
+  | inr (inl is) ↦ inl (subst (λ who. Working who jobs') (ap owner (sym is)) (works (ap (λ r. r.thread) (sym is) ∙ at) (subst (λ r. Due r log) is due)))
+  | inr (inr rest) ↦ inr rest
+]
+
+pub wake-ends
+  : {thread : Text} {log : List Entry} (desk after : Desk) (started : List Owner)
+    → after.rows ≡ desk.rows
+    → after.is_closed ≡ desk.is_closed
+    → after.jobs ≡ desk.jobs ++ idles started
+    → (Single desk.jobs → Single after.jobs)
+    → ((desk.is_closed ≡ true) ⊎ Covering thread log desk.rows after.jobs [])
+    → Wakes thread log desk after
+wake-ends desk after started rows closed jobs single covers = record {
+  rows = rows;
+  closed = closed;
+  single = single;
+  more = λ job inside. subst (In job) (sym jobs) (in-more desk.jobs (idles started) job inside);
+  new = λ job inside. elim (in-either desk.jobs (idles started) job (subst (In job) jobs inside)) [
+    | inl old ↦ inl old
+    | inr new ↦ inr (idle-in started job new)
+  ];
+  covers = elim covers [
+    | inl shut ↦ inl shut
+    | inr all ↦ inr (λ row inside at due. elim (all row inside at due) [
+      | inl working ↦ working
+      | inr none ↦ absurd none
+    ])
+  ];
+}
+
+-- A row of an agent fits beside rows that are neither its own nor a kept place.
+pub agent-fits
+  : (rows : List Row) (row : Row)
+    → row.session ≢ None
+    → ¬ Any (IsRow row.thread (owner row)) rows
+    → ¬ Any (IsRow row.thread (Thread row.thread)) rows
+    → (other : Row)
+    → In other rows
+    → ¬ Clash other (reloaded row)
+agent-fits rows row some none place other inside (at, same) = elim same [
+  | inl owned ↦ none (other, inside, (at, owned))
+  | inr (inl kept) ↦ place (other, inside, (at, ap (owner_from other.thread) kept ∙ ap Thread at))
+  | inr (inr kept) ↦ some kept
+]
+
+pub place-fits
+  : (rows : List Row) (row : Row) → ¬ Any (InThread row.thread) rows → (other : Row) → In other rows → ¬ Clash other (reloaded row)
+place-fits rows row none other inside (at, _) = none (other, inside, at)
+
+-- A loop that takes the saved rows in.
+abbrev pub Loading : List Row → List Row → Type 0
+Loading saved rows = Apart rows × ((row : Row) → In row rows → (old : Row) × In old saved × (row ≡ reloaded old))
+
+pub loading-next
+  : {saved rows : List Row} (item : Row)
+    → Loading saved rows
+    → In item saved
+    → ((other : Row) → In other rows → ¬ Clash other (reloaded item))
+    → Loading saved (rows ++ [ reloaded item ])
+loading-next {rows = rows} item (apart, from) inside fits =
+  (apart-push rows (reloaded item) apart fits, λ row there. elim (in-pushed rows (reloaded item) row there) [
+    | inl old ↦ from row old
+    | inr is ↦ (item, inside, is)
+  ])

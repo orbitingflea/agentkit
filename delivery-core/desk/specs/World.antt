@@ -1,0 +1,231 @@
+-- The logs, the desk and the disk, with everything that can happen to them.
+from RattleGenerated.Prelude use
+    Bool, List, Option, Some, [], length, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.desk.specs.Base use
+    Any, Arrives, Claims, Closes, Fails, Finishes, Follows, In, IsJob, Joins, Leaves, Loads, Opens, Picks, PicksFirst, Posts,
+    Quits, Renews, Wakes, owner
+from Rattle.desk.types use Desk, Job, Owner, Row, Session, Step as Outcome, Thread, Turn, View
+from Rattle.history.specs use At, Calls, Text
+from Rattle.history.types use Entry
+
+-- Why an agent will not get an entry any more: it got it in a turn, it named that message or a later one in a post, or it
+-- came after the entry.
+pub data Reason : Type 0 where
+  Accepted : Reason
+  Named : Reason
+  Earlier : Reason
+
+abbrev pub Ledger : Type 1
+Ledger = Text → Owner → ℕ → Reason → Type 0
+
+-- `saved` are the rows on the disk. A thread is `Stale` if nobody looked at it since it changed.
+pub record World : Type 1 where
+  pub logs : Text → List Entry
+  pub desk : Desk
+  pub saved : List Row
+  pub Stale : Text → Type 0
+  pub Settled : Ledger
+
+-- The ledger grows by `More` and by nothing else.
+abbrev pub Grows : Ledger → Ledger → Ledger → Type 1
+Grows before More after = after ≡ λ thread who place reason. before thread who place reason ⊎ More thread who place reason
+
+abbrev pub Nothing : Ledger
+Nothing _ _ _ _ = ⊥
+
+-- The agent takes over what was settled for another owner.
+abbrev pub Inherits : Ledger → Owner → Owner → Ledger
+Inherits before old new thread who place reason = (who ≡ new) × before thread old place reason
+
+abbrev pub Both : Ledger → Ledger → Ledger
+Both One Other thread who place reason = One thread who place reason ⊎ Other thread who place reason
+
+-- The entries of the turn.
+abbrev pub Taken : Turn → Owner → Ledger
+Taken turn agent thread who place reason =
+  (thread ≡ turn.thread) × (who ≡ agent) × (turn.start ≤ place) × (place < turn.end) × (reason ≡ Accepted)
+
+-- The entries up to the message that the agent named.
+abbrev pub Told : Text → Text → Option ℕ → Ledger
+Told here session named thread who place reason =
+  (thread ≡ here) × (who ≡ Session session) × ((at : ℕ) × (named ≡ Some at) × (place ≤ at)) × (reason ≡ Named)
+
+-- The entries of the running turn, if an agent can only post from inside it.
+abbrev pub Inside : Bool → List Job → Text → Text → Ledger
+Inside inside jobs here session thread who place reason =
+  (inside ≡ true)
+    × (thread ≡ here)
+    × (who ≡ Session session)
+    × ((job : Job)
+      × (turn : Turn)
+      × In job jobs
+      × IsJob (Session session) job
+      × (job.turn ≡ Some turn)
+      × (turn.thread ≡ here)
+      × (turn.start ≤ place)
+      × (place < turn.end))
+    × (reason ≡ Accepted)
+
+-- An entry can lose its call when somebody deletes it, but it never gets one.
+pub record Fades (before after : List Entry) : Type 0 where
+  pub long : length after ≡ length before
+  pub same : (place : ℕ) (entry : Entry)
+    → At after place entry
+    → (old : Entry)
+      × At before place old
+      × (entry.is_human ≡ old.is_human)
+      × (entry.is_addressed ≡ old.is_addressed)
+      × (entry.files ≡ old.files)
+      × (entry.is_live ≡ true → old.is_live ≡ true)
+
+-- A question does not change the logs or the disk.
+abbrev pub Rests : World → World → Type 0
+Rests world after = (after.logs ≡ world.logs) × (after.saved ≡ world.saved)
+
+-- The views show the logs as they are.
+abbrev pub AllTrue : (Text → List Entry) → List View → Type 0
+AllTrue logs views = (view : View) → In view views → view.log ≡ logs view.thread
+
+-- `Stale` can only end for `thread`.
+abbrev pub Looks : Text → World → World → Type 0
+Looks here world after = (thread : Text) → world.Stale thread → (thread ≡ here) ⊎ after.Stale thread
+
+abbrev pub Keeps : World → World → Type 0
+Keeps world after = (thread : Text) → world.Stale thread → after.Stale thread
+
+pub data Step (world after : World) : Type 1 where
+  -- Somebody writes in a thread. If the agents must answer, somebody will look at the thread.
+  grow : (thread : Text) (entry : Entry)
+    → (after.logs thread ≡ world.logs thread ++ [ entry ])
+    → ((other : Text) → (other ≡ thread) ⊎ (after.logs other ≡ world.logs other))
+    → (Calls entry → after.Stale thread)
+    → Keeps world after
+    → after.desk ≡ world.desk
+    → after.saved ≡ world.saved
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  fade : ((thread : Text) → Fades (world.logs thread) (after.logs thread))
+    → Keeps world after
+    → after.desk ≡ world.desk
+    → after.saved ≡ world.saved
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  save : after.saved ≡ world.desk.rows
+    → after.logs ≡ world.logs
+    → Keeps world after
+    → after.desk ≡ world.desk
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  -- The program can stop at any time, and begins again with what is on the disk.
+  restart : Loads world.saved after.desk
+    → Rests world after
+    → ((thread : Text) → after.Stale thread)
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  arrive : (thread : Text) (read : ℕ)
+    → read ≤ length (world.logs thread)
+    → Arrives thread read world.desk after.desk
+    → Rests world after
+    → after.Stale thread
+    → Keeps world after
+    → Grows world.Settled (λ t who place reason. (t ≡ thread) × (who ≡ Thread thread) × (place < read) × (reason ≡ Earlier)) after.Settled
+    → Step world after
+  open_thread : (thread : Text) (works : Bool)
+    → Opens thread (world.logs thread) works world.desk after.desk
+    → Rests world after
+    → after.Stale thread
+    → Keeps world after
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  join : (thread session : Text)
+    → Joins thread session (world.logs thread) world.desk after.desk
+    → Rests world after
+    → after.Stale thread
+    → Keeps world after
+    → Grows world.Settled
+      (Both (Inherits world.Settled (Thread thread) (Session session))
+        (λ t who place reason. (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) world.desk.rows × (reason ≡ Earlier)))
+      after.Settled
+    → Step world after
+  leave : (thread session : Text)
+    → Leaves thread session world.desk after.desk
+    → Rests world after
+    → after.Stale thread
+    → Keeps world after
+    → Grows world.Settled (Inherits world.Settled (Session session) (Thread thread)) after.Settled
+    → Step world after
+  wake : (thread : Text)
+    → Wakes thread (world.logs thread) world.desk after.desk
+    → Rests world after
+    → Looks thread world after
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  -- A thread whose log can't be read has no view.
+  pick : (who : Owner) (views : List View) (limit : ℕ) (outcome : Outcome)
+    → AllTrue world.logs views
+    → Picks who views limit world.desk outcome after.desk
+    → Rests world after
+    → Keeps world after
+    → ((row : Row)
+      → In row world.desk.rows
+      → owner row ≡ who
+      → (¬ Any (λ view. view.thread ≡ row.thread) views)
+      → after.Stale row.thread)
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  pick_first : (who : Owner) (thread : Text) (limit : ℕ) (outcome : Outcome)
+    → PicksFirst who thread (world.logs thread) limit world.desk outcome after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  claim : (thread session : Text)
+    → Claims thread session world.desk after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled (Inherits world.Settled (Thread thread) (Session session)) after.Settled
+    → Step world after
+  renew : (old session : Text) (views : List View)
+    → AllTrue world.logs views
+    → Renews old session views world.desk after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled (Inherits world.Settled (Session old) (Session session)) after.Settled
+    → Step world after
+  -- The agent accepted its turn.
+  finish : (who : Owner) (log : List Entry) (finishes : Finishes who log world.desk after.desk)
+    → log ≡ world.logs finishes.turn.thread
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled (Taken finishes.turn who) after.Settled
+    → Step world after
+  fail : (who : Owner)
+    → Fails who world.desk after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  quit : (who : Owner) (threads : List Text)
+    → Quits who world.desk threads after.desk
+    → Rests world after
+    → Keeps world after
+    → ((thread : Text) → In thread threads → after.Stale thread)
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+  -- The log already has the post.
+  post : (thread session : Text) (named : Option ℕ) (inside : Bool)
+    → Posts thread session (world.logs thread) named inside world.desk after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled (Both (Told thread session named) (Inside inside world.desk.jobs thread session)) after.Settled
+    → Step world after
+  close : Closes world.desk after.desk
+    → Rests world after
+    → Keeps world after
+    → Grows world.Settled Nothing after.Settled
+    → Step world after
+
+-- Every history.
+pub data Run (first : World) : World → Type 1 where
+  start : Run first first
+  next : {world after : World} → Run first world → Step world after → Run first after

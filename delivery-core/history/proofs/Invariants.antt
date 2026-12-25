@@ -1,0 +1,51 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use drop, false, length, take, true, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.history.crate.given use batch_end-given, keep_files-given, settle-given, skip-given, waiting-given
+from Rattle.history.specs use At, Between, Calls, Fits, HasFiles, Quiet, load
+from Rattle.history.types use Entry
+
+abbrev pub waiting {𝓁} : waiting-given {𝓁, _}
+waiting = record {
+  loop-at = λ now. (now.start ≤ now.at) × Between (λ entry. ¬ Calls entry) now.log.now now.start now.at;
+  loop-at-measure = λ now. length now.log - now.at;
+}
+
+abbrev pub skip {𝓁} : skip-given {𝓁, _}
+skip = record {
+  loop-at = λ now.
+    (now.start ≤ now.at)
+      × (now.start ≤ length now.log.now → now.at ≤ length now.log.now)
+      × Between (Quiet now.author.now) now.log.now now.start now.at;
+  loop-at-measure = λ now. length now.log - now.at;
+}
+
+abbrev pub settle {𝓁} : settle-given {𝓁, _}
+settle = record {
+  loop-at = λ now.
+    (now.start ≤ now.at)
+      × (now.start ≤ length now.log.now → now.at ≤ length now.log.now)
+      × Between (λ entry. entry.is_live ≡ true → entry.is_human ≡ false) now.log.now now.start now.at;
+  loop-at-measure = λ now. length now.log - now.at;
+}
+
+abbrev pub keep_files {𝓁} : keep_files-given {𝓁, _}
+keep_files = record {
+  loop-at = λ now.
+    (now.start ≤ now.at)
+      × ((now.at ≤ now.end) ⊎ (now.at ≡ now.start))
+      × Between (λ entry. ¬ HasFiles entry) now.log.now now.start now.at;
+  loop-at-measure = λ now. length now.log - now.at;
+}
+
+-- `files` counts the files of the batch so far.
+abbrev pub batch_end {𝓁} : batch_end-given {𝓁, _}
+batch_end = record {
+  loop-at = λ now.
+    (now.start ≤ now.at)
+      × (now.start ≤ length now.log.now → now.at ≤ length now.log.now)
+      × (load (drop now.start (take now.at now.log.now)) ≡ now.files)
+      × Fits now.log.now now.start now.at now.limit;
+  loop-at-measure = λ now. length now.log - now.at;
+}

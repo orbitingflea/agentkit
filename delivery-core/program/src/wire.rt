@@ -1,0 +1,104 @@
+//! Text form of logs, rows and owners. See `delivery-core/README.md` for the lines.
+
+use desk::{Owner, Row};
+use history::Entry;
+
+pub fn flag(text: &str) -> Result<bool, String> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("not 0 or 1: {text}")),
+    }
+}
+
+pub fn bit(is_set: bool) -> &'static str {
+    if is_set { "1" } else { "0" }
+}
+
+pub fn count(text: &str) -> Result<usize, String> {
+    text.parse::<usize>().map_err(|_| format!("not a count: {text}"))
+}
+
+pub fn number(text: &str) -> Result<u64, String> {
+    text.parse::<u64>().map_err(|_| format!("not a number: {text}"))
+}
+
+fn optional(text: &str) -> Option<String> {
+    if text.is_empty() { None } else { Some(text.to_string()) }
+}
+
+/// Reads the answer to `log`. `None` means that nobody can read the thread now.
+pub fn log(line: &str) -> Result<Option<Vec<Entry>>, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    let entries = match fields.as_slice() {
+        ["gone"] => return Ok(None),
+        ["log", entries @ ..] => entries,
+        _ => return Err("not a log".to_string()),
+    };
+    let mut log = Vec::new();
+    for entry in entries.chunks(6) {
+        match entry {
+            [is_live, is_human, is_addressed, files, time, author] => log.push(Entry {
+                is_live: flag(is_live)?,
+                is_human: flag(is_human)?,
+                is_addressed: flag(is_addressed)?,
+                files: count(files)?,
+                time: count(time)?,
+                author: optional(author),
+            }),
+            _ => return Err("an entry has six fields".to_string()),
+        }
+    }
+    Ok(Some(log))
+}
+
+pub fn owner(kind: &str, name: &str) -> Result<Owner, String> {
+    match kind {
+        "thread" => Ok(Owner::Thread(name.to_string())),
+        "session" => Ok(Owner::Session(name.to_string())),
+        _ => Err(format!("unknown owner: {kind}")),
+    }
+}
+
+pub fn owner_text(owner: &Owner) -> String {
+    match owner {
+        Owner::Thread(name) => format!("\tthread\t{name}"),
+        Owner::Session(name) => format!("\tsession\t{name}"),
+    }
+}
+
+pub fn rows(fields: &[&str]) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
+    for row in fields.chunks(7) {
+        match row {
+            [thread, session, author, begins, number_text, is_fresh, read] => {
+                let read = count(read)?;
+                rows.push(Row {
+                    thread: thread.to_string(),
+                    session: optional(session),
+                    author: optional(author),
+                    begins: count(begins)?,
+                    number: number(number_text)?,
+                    is_fresh: flag(is_fresh)?,
+                    read,
+                    shown: read,
+                    tried: 0,
+                });
+            }
+            _ => return Err("a row has seven fields".to_string()),
+        }
+    }
+    Ok(rows)
+}
+
+pub fn text(name: &Option<String>) -> &str {
+    match name {
+        Some(name) => name,
+        None => "",
+    }
+}
+
+pub fn row_text(row: &Row) -> String {
+    let Row { thread, session, author, begins, number, is_fresh, read, .. } = row;
+    format!("\t{thread}\t{}\t{}\t{begins}\t{number}\t{}\t{read}", text(session), text(author), bit(*is_fresh))
+}

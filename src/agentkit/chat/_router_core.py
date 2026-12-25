@@ -1,0 +1,108 @@
+"""Decisions of the router, made by the separate program in `delivery-core/`."""
+
+from __future__ import annotations
+
+import functools
+import os
+import shutil
+import subprocess
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
+from urllib.parse import quote, unquote
+
+from agentkit.chat._types import ThreadLog
+
+PROGRAM = "agentkit-delivery-core"
+Field = str | int | None
+Logs = dict[str, tuple[str, ThreadLog]]
+
+
+def groups(fields: Iterable[str], size: int) -> list[tuple[str, ...]]:
+    return list(zip(*[iter(fields)] * size, strict=True))
+
+
+def _text(field: Field) -> str:
+    if isinstance(field, str):
+        return quote(field, safe="/:")
+    return "" if field is None else f"{field:d}"
+
+
+@functools.lru_cache(4096)
+def _seconds(ts: str) -> int:
+    try:
+        return max(0, int(datetime.fromisoformat(ts).timestamp()))
+    except ValueError:
+        return 0
+
+
+def _log_fields(log: ThreadLog) -> Iterable[Field]:
+    yield "log"
+    for entry in log.entries:
+        msg = entry.message
+        yield from (not entry.deleted, msg.role == "user", msg.addressed)
+        yield from (len(msg.files), _seconds(msg.ts), msg.author_id)
+
+
+class DeliveryCore:
+    """One running program. It asks back for the logs and for each save of the rows."""
+
+    def __init__(
+        self,
+        read_log: Callable[[str], tuple[str, ThreadLog] | None],
+        save: Callable[[Sequence[str]], None],
+    ) -> None:
+        program = os.environ.get("AGENTKIT_DELIVERY_CORE_BIN") or shutil.which(PROGRAM)
+        if not program:
+            raise RuntimeError(f"{PROGRAM} is not installed")
+        self._read_log, self._save, self._lock = read_log, save, threading.Lock()
+        # An own process group keeps Ctrl-C from ending the program before `close`.
+        self._proc = subprocess.Popen(
+            [program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0
+        )
+
+    def ask(self, *question: Field, logs: Logs | None = None) -> list[str]:
+        """Return the answer, and put the logs that it is based on into `logs`.
+
+        Raises the error of a save that failed. The rows on the disk are then the old ones.
+        """
+        error: Exception | None = None
+        with self._lock:
+            try:
+                self._say(question)
+                while (reply := self._hear())[0] != "ok":
+                    if reply[0] == "log":
+                        if (found := self._read_log(reply[1])) is None:
+                            self._say(("gone",))
+                            continue
+                        if logs is not None:
+                            logs[reply[1]] = found
+                        self._say(_log_fields(found[1]))
+                        continue
+                    try:
+                        self._save(reply[1:])
+                        self._say((True,))
+                    except (OSError, RuntimeError) as exc:
+                        error = exc
+                        self._say((False,))
+            except BaseException:
+                self._proc.kill()
+                raise
+        if error is not None:
+            raise error
+        return reply[1:]
+
+    def _say(self, fields: Iterable[Field]) -> None:
+        assert self._proc.stdin is not None
+        self._proc.stdin.write(("\t".join(map(_text, fields)) + "\n").encode())
+        self._proc.stdin.flush()
+
+    def _hear(self) -> list[str]:
+        assert self._proc.stdout is not None
+        if not (line := self._proc.stdout.readline()):
+            raise RuntimeError(f"{PROGRAM} stopped with {self._proc.wait()}")
+        return [unquote(field) for field in line.decode().rstrip("\n").split("\t")]
+
+    def close(self) -> None:
+        with self._lock, self._proc:
+            pass

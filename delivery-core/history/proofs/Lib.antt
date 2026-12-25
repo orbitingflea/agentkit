@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use inl, inr, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.history.crate.needs use batch_end-loop-at-preserved-goal
+from Rattle.history.specs use At
+from Rattle.history.specs.Lemmas.Load use fits-next, part
+from native.List use get_elem?-eq-none
+from std.List use append-nil, append_assoc
+from std.Path use subst
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc, at_bound, get_elem?-eq-none)
+
+pub batch_end-loop-at-preserved {𝓁} : batch_end-loop-at-preserved-goal {𝓁}
+batch_end-loop-at-preserved known =
+  let entry = known.element-value.value in
+  let (past, inside, so-far, fits) = known.loop-at.invariant in
+  let here : At known.args.log.now known.loop-at.at entry = grind only (known.element-value.is, known.deref-entry.ensures.value) in
+  let next = fits-next known.args.log.now known.args.start known.loop-at.at known.at.result known.loop-at.files
+    known.after-if-is_live.files known.args.limit entry past here known.at.is so-far fits in
+  let (sum, why) : (known.after-if-is_live.files ≡ known.loop-at.files + part entry)
+      × ((part entry ≡ 0) ⊎ ((known.loop-at.files ≡ 0) × (part entry ≡ entry.files)) ⊎ (known.after-if-is_live.files ≤ known.args.limit))
+    = grind only (known.after-if-is_live.branch) in
+  let bound = at_bound known.args.log.now known.loop-at.at here in
+  let both = next sum why in
+  (omega (past, known.at.is), λ start. omega (bound, known.at.is), both.0, both.1)

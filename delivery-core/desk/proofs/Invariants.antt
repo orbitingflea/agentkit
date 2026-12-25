@@ -1,0 +1,78 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, None, Option, Some, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ℕ
+from Rattle.desk.crate.given use
+    check_from-given, given-given, has_agent-given, has_job-given, has_owner-given, has_row-given, has_row_of-given, load-given, log_of-given,
+    oldest-given, pick_first-given, quit-given, renewed-given, take_job-given, take_row-given, wake-given
+from Rattle.desk.specs use
+    Any, Apart, Due, Follows, In, InThread, IsJob, IsOldest, IsRow, NoneWaits, OwnedBy, Shows, Single, Working, idles, owner, reloaded
+from Rattle.desk.specs.Lemmas.Loops use Renewing, Seeks, Taking
+from Rattle.desk.specs.Lemmas.Loops use Older
+from Rattle.desk.types use Job, Owner, Row, Thread, Turn, View
+
+abbrev pub take_row {𝓁} : take_row-given {𝓁, _}
+take_row = record { loop-row = λ now. Taking (IsRow now.thread.now now.owner.now) now.args.rows now.found now.rest now.row-iterator; }
+
+abbrev pub take_job {𝓁} : take_job-given {𝓁, _}
+take_job = record { loop-job = λ now. Taking (IsJob now.owner.now) now.args.jobs now.found now.rest now.job-iterator; }
+
+abbrev pub has_job {𝓁} : has_job-given {𝓁, _}
+has_job = record { loop-job = λ now. Seeks (IsJob now.owner.now) now.jobs.now now.job-iterator; }
+
+abbrev pub has_row {𝓁} : has_row-given {𝓁, _}
+has_row = record { loop-row = λ now. Seeks (InThread now.thread.now) now.rows.now now.row-iterator; }
+
+abbrev pub has_agent {𝓁} : has_agent-given {𝓁, _}
+has_agent = record { loop-row = λ now. Seeks (Follows now.thread.now) now.rows.now now.row-iterator; }
+
+abbrev pub has_owner {𝓁} : has_owner-given {𝓁, _}
+has_owner = record { loop-row = λ now. Seeks (OwnedBy now.owner.now) now.rows.now now.row-iterator; }
+
+abbrev pub has_row_of {𝓁} : has_row_of-given {𝓁, _}
+has_row_of = record { loop-row = λ now. Seeks (IsRow now.thread.now now.owner.now) now.rows.now now.row-iterator; }
+
+abbrev pub load {𝓁} : load-given {𝓁, _}
+load = record {
+  loop-row = λ now.
+    Apart now.rows
+      × ((row : Row) → In row now.rows → (old : Row) × In old now.args.saved × (row ≡ reloaded old))
+      × ((row : Row) → In row now.row-iterator → In row now.args.saved);
+}
+
+-- Every row that the loop has seen is covered.
+abbrev pub wake {𝓁} : wake-given {𝓁, _}
+wake = record {
+  loop-row = λ now.
+    (now.jobs ≡ now.args.desk.jobs ++ idles now.started)
+      × (Single now.args.desk.jobs → Single now.jobs)
+      × ((row : Row) → In row now.rows → row.thread ≡ now.thread.now → Due row now.log.now → Working (owner row) now.jobs ⊎ In row now.row-iterator);
+}
+
+abbrev pub log_of {𝓁} : log_of-given {𝓁, _}
+log_of = record { loop-view = λ now. Seeks (λ view. view.thread ≡ now.thread.now) now.views.now now.view-iterator; }
+
+abbrev pub oldest {𝓁} : oldest-given {𝓁, _}
+oldest = record {
+  loop-row = λ now.
+    Older now.rows.now now.owner.now now.views.now now.limit now.best now.best_time now.row-iterator
+      × ((row : Row) → In row now.row-iterator → In row now.rows.now);
+}
+
+abbrev pub pick_first {𝓁} : pick_first-given {𝓁, _}
+pick_first = record { loop-row = λ now. (row : Row) → In row now.row-iterator → In row now.rows; }
+
+abbrev pub renewed {𝓁} : renewed-given {𝓁, _}
+renewed = record { loop-row = λ now. Renewing now.views.now now.old.now now.session.now now.args.rows now.after now.row-iterator; }
+
+abbrev pub quit {𝓁} : quit-given {𝓁, _}
+quit = record {
+  loop-row = λ now.
+    (row : Row) → In row now.rows → owner row ≡ now.owner.now → In row.thread now.threads ⊎ In row now.row-iterator;
+}
+
+abbrev pub check_from {𝓁} : check_from-given {𝓁, _}
+check_from = record { loop-row = λ now. (row : Row) → In row now.row-iterator → In row now.desk.now.rows; }
+
+abbrev pub given {𝓁} : given-given {𝓁, _}
+given = record { loop-job = λ now. (job : Job) → In job now.job-iterator → In job now.jobs.now; }

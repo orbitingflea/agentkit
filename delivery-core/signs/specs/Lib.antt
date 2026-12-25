@@ -1,0 +1,51 @@
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.signs.types use Sign
+
+pub mod Lemmas
+
+-- A call begins only if none runs and the sign may be wrong.
+abbrev pub Asks : Sign → Bool → Sign → Option Bool → Type 0
+Asks sign want after call =
+  ((sign.telling ≢ None) × (after ≡ record sign { is_late = true }) × (call ≡ None))
+    ⊎ ((sign.telling ≡ None) × (sign.shown ≡ Some want) × (after ≡ sign) × (call ≡ None))
+    ⊎ ((sign.telling ≡ None) × (sign.shown ≢ Some want) × (after ≡ record sign { telling = Some want }) × (call ≡ Some want))
+
+abbrev pub shown_by : Sign → Bool → Option Bool
+shown_by sign true = sign.telling
+shown_by _ false = None
+
+-- After a failed call, only a new wish begins another one.
+abbrev pub Hears : Sign → Bool → Bool → Sign → Option Bool → Type 0
+Hears sign is_done want after call =
+  ((is_done ≡ false)
+    × (sign.is_late ≡ false)
+    × (after ≡ record { shown = None; telling = None; is_late = false })
+    × (call ≡ None))
+    ⊎ (((is_done ≡ true) ⊎ (sign.is_late ≡ true)) × Asks (record { shown = shown_by sign is_done; telling = None; is_late = false }) want after call)
+
+-- `Owed` means that the wish changed and nobody asked since.
+pub record World : Type 1 where
+  pub sign : Sign
+  pub want : Bool
+  pub Owed : Type 0
+
+pub data Step (world after : World) : Type 1 where
+  wish : after.Owed → after.sign ≡ world.sign → Step world after
+  asked : (call : Option Bool) → Asks world.sign world.want after.sign call → after.want ≡ world.want → Step world after
+  heard : (is_done : Bool) (call : Option Bool)
+    → world.sign.telling ≢ None
+    → Hears world.sign is_done world.want after.sign call
+    → after.want ≡ world.want
+    → (world.Owed → after.Owed)
+    → Step world after
+
+pub data Run (first : World) : World → Type 1 where
+  start : Run first first
+  next : {world after : World} → Run first world → Step world after → Run first after
+
+-- The sign is right, or a call or a question will make it right, or the last call failed.
+abbrev pub Right : World → Type 0
+Right world =
+  world.Owed
+    ⊎ ((world.sign.telling ≡ None) × ((world.sign.shown ≡ None) ⊎ (world.sign.shown ≡ Some world.want)))
+    ⊎ ((world.sign.telling ≢ None) × ((world.sign.is_late ≡ true) ⊎ (world.sign.telling ≡ Some world.want)))

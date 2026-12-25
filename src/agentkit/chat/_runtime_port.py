@@ -20,6 +20,7 @@ class RuntimePort:
         self._runtime: Any = runtime
         self.max_file_bytes: int = getattr(runtime, "max_file_bytes", 0)
         self.max_turn_files: int = getattr(runtime, "max_turn_files", 0)
+        self.async_turns: bool = getattr(runtime, "async_turns", False)
 
     @property
     def can_start(self) -> bool:

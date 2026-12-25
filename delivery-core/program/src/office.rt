@@ -1,0 +1,552 @@
+//! Turns each question into a step of the desk, and each step into an answer.
+
+use desk::{
+    Claimed, Desk, Joined, Owner, Row, Step, View, arrive, check_from, claim, close, fail, finish, is_unused, join, leave, load, name_from,
+    open, pick, pick_first, posted, quit, renew, wake,
+};
+use history::{Entry, is_news};
+
+use crate::lights::Lights;
+use crate::wire::{bit, count, flag, number, owner, owner_text, row_text, rows, text};
+
+/// What only the caller can do.
+pub trait Caller {
+    /// Reads the log of a thread as it is now.
+    fn log(&mut self, thread: &String) -> Result<Option<Vec<Entry>>, String>;
+    /// Writes the rows to the disk. `false` means that the old rows are still there.
+    fn save(&mut self, rows: &str) -> Result<bool, String>;
+}
+
+pub struct Office {
+    desk: Desk,
+    /// The rows as the disk has them.
+    saved: String,
+    /// The most files that one turn can take.
+    limit: usize,
+    /// An agent only posts from its running turn.
+    is_inside: bool,
+    /// The sessions that write now.
+    busy: Vec<String>,
+    lights: Lights,
+}
+
+fn place(text: &str) -> Result<Option<usize>, String> {
+    if text.is_empty() { Ok(None) } else { Ok(Some(count(text)?)) }
+}
+
+fn desk_text(desk: &Desk) -> String {
+    let mut rows: Vec<String> = desk.rows.iter().map(row_text).collect();
+    rows.sort();
+    format!("{}{}", desk.next, rows.concat())
+}
+
+fn is_owned(row: &Row, owner: &Owner) -> bool {
+    match (owner, &row.session) {
+        (Owner::Session(name), Some(session)) => name == session,
+        (Owner::Thread(name), None) => *name == row.thread,
+        _ => false,
+    }
+}
+
+impl Office {
+    pub fn new() -> Office {
+        let desk = Desk { rows: Vec::new(), jobs: Vec::new(), next: 1, is_closed: false };
+        Office { desk, saved: String::new(), limit: 0, is_inside: false, busy: Vec::new(), lights: Lights::new() }
+    }
+
+    /// Goes on with `after` if the disk has its rows.
+    fn commit(&mut self, after: Desk, caller: &mut impl Caller) -> Result<bool, String> {
+        let is_kept = self.record(&after, caller)?;
+        if is_kept {
+            self.desk = after;
+        }
+        Ok(is_kept)
+    }
+
+    fn record(&mut self, after: &Desk, caller: &mut impl Caller) -> Result<bool, String> {
+        let rows = desk_text(after);
+        if rows != self.saved {
+            if !caller.save(&rows)? {
+                return Ok(false);
+            }
+            self.saved = rows;
+        }
+        Ok(true)
+    }
+
+    /// Goes on with `after`. What an agent has read stays true if the disk fails, and the next save repeats it.
+    fn progress(&mut self, after: Desk, caller: &mut impl Caller) -> Result<(), String> {
+        self.record(&after, caller)?;
+        self.desk = after;
+        Ok(())
+    }
+
+    fn threads_of(&self, owner: &Owner) -> Vec<String> {
+        self.desk.rows.iter().filter(|row| is_owned(row, owner)).map(|row| row.thread.clone()).collect()
+    }
+
+    fn views_of(&self, owner: &Owner, caller: &mut impl Caller) -> Result<Vec<View>, String> {
+        let mut views = Vec::new();
+        for thread in self.threads_of(owner) {
+            if let Some(log) = caller.log(&thread)? {
+                views.push(View { thread, log });
+            }
+        }
+        Ok(views)
+    }
+
+    fn step(&mut self, owner: &Owner, views: &[View], next: Option<(Desk, Step)>) -> Result<String, String> {
+        let (desk, step) = next.ok_or("no work to go on with")?;
+        self.desk = desk;
+        let Step::Take(row, turn, is_renewed) = step else {
+            return Ok("\tstop".to_string());
+        };
+        Ok(match &row.session {
+            None => format!("\tstart\t{}", row.thread),
+            Some(session) => {
+                let is_shared = self.threads_of(owner).len() > 1;
+                let flags = format!("{}\t{}\t{}", bit(row.is_fresh), bit(is_renewed), bit(is_shared));
+                let mut answer = format!("\tturn\t{}\t{session}\t{flags}\t{}", row.thread, turn.start);
+                for view in views.iter().filter(|view| view.thread == row.thread) {
+                    for (place, entry) in view.log.iter().enumerate().take(turn.end).skip(turn.start) {
+                        if is_news(entry, &name_from(&row, place)) {
+                            answer.push_str(&format!("\t{place}"));
+                        }
+                    }
+                }
+                answer
+            }
+        })
+    }
+
+    fn claimed(&mut self, claimed: Claimed, session: &str, caller: &mut impl Caller) -> Result<String, String> {
+        Ok(match claimed {
+            Claimed::Given(after) => {
+                self.commit(after, caller)?;
+                format!("\tgiven\tsession\t{session}")
+            }
+            Claimed::InUse => "\tin_use".to_string(),
+            Claimed::Lost if self.desk.is_closed => "\tclosed".to_string(),
+            Claimed::Lost => "\tlost".to_string(),
+        })
+    }
+
+    /// Finds the thread of the turn that runs for `owner`.
+    fn running(&self, owner: &Owner) -> Option<String> {
+        let job = self.desk.jobs.iter().find(|job| job.owner == *owner)?;
+        job.turn.as_ref().map(|turn| turn.thread.clone())
+    }
+
+    /// Ends a turn that failed. Says whether the thread still has the row.
+    fn failed(&mut self, owner: &Owner) -> bool {
+        let Some(thread) = self.running(owner) else {
+            return false;
+        };
+        if let Some(after) = fail(self.desk.clone(), owner) {
+            self.desk = after;
+        }
+        self.threads_of(owner).contains(&thread)
+    }
+
+    fn is_writing(&self, thread: &String) -> bool {
+        self.desk.rows.iter().any(|row| match &row.session {
+            Some(session) => row.thread == *thread && self.busy.contains(session),
+            None => false,
+        })
+    }
+
+    fn signs(&mut self, retries: bool) -> String {
+        let mut calls = String::new();
+        if self.desk.is_closed {
+            return calls;
+        }
+        let mut threads: Vec<String> = self.lights.threads();
+        for row in &self.desk.rows {
+            if !threads.contains(&row.thread) {
+                threads.push(row.thread.clone());
+            }
+        }
+        for thread in threads {
+            let wish = self.is_writing(&thread);
+            calls.push_str(&self.lights.want(&thread, wish, retries));
+        }
+        calls
+    }
+
+    /// Takes the rows of the last run, and a kept place for each thread that they miss. `clash` means that they are damaged.
+    /// If the disk does not have them yet, the messages from before are old news.
+    fn begin(&mut self, fields: &[&str], caller: &mut impl Caller) -> Result<String, String> {
+        let [next, limit, is_inside, is_complete, is_saved, size, rest @ ..] = fields else {
+            return Err("incomplete load".to_string());
+        };
+        self.limit = count(limit)?;
+        self.is_inside = flag(is_inside)?;
+        let is_saved = flag(is_saved)?;
+        let size = 7 * count(size)?;
+        if size > rest.len() {
+            return Err("incomplete load".to_string());
+        }
+        let (saved, found) = rest.split_at(size);
+        let mut threads = Vec::new();
+        for thread in found.chunks(3) {
+            let [name, is_done, length] = thread else {
+                return Err("a thread has three fields".to_string());
+            };
+            let length = count(length)?;
+            let read = if flag(is_done)? || !is_saved { length } else { 0 };
+            threads.push((name.to_string(), read, length > 0));
+        }
+        let known = if flag(is_complete)? { Some(threads.iter().map(|thread| thread.0.clone()).collect()) } else { None };
+        let Some(mut desk) = load(rows(saved)?, number(next)?, &known) else {
+            return Ok("\tclash".to_string());
+        };
+        for (name, read, is_used) in &threads {
+            if *is_used {
+                desk = arrive(desk, name, *read);
+            }
+        }
+        if is_saved {
+            self.saved = format!("{next}{}", saved.iter().map(|field| format!("\t{field}")).collect::<String>());
+        }
+        self.commit(desk, caller)?;
+        Ok("\tready".to_string())
+    }
+
+    /// Answers one line. An error means that the caller broke the rules of the conversation.
+    pub fn answer(&mut self, line: &str, caller: &mut impl Caller) -> Result<String, String> {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["load", rest @ ..] => self.begin(rest, caller),
+            ["wake", thread] => {
+                let thread = thread.to_string();
+                let Some(log) = caller.log(&thread)? else {
+                    return Ok(String::new());
+                };
+                if !self.commit(arrive(self.desk.clone(), &thread, 0), caller)? {
+                    return Ok(String::new());
+                }
+                let (after, started) = wake(self.desk.clone(), &thread, &log);
+                self.desk = after;
+                Ok(started.iter().map(owner_text).collect())
+            }
+            ["open", thread, works] => {
+                let thread = thread.to_string();
+                let log = caller.log(&thread)?.unwrap_or_default();
+                match open(arrive(self.desk.clone(), &thread, 0), &thread, &log, flag(works)?) {
+                    Some(after) => Ok(format!("\t{}", bit(self.commit(after, caller)?))),
+                    None => Ok("\t0".to_string()),
+                }
+            }
+            ["unused", session] => Ok(format!("\t{}", bit(is_unused(&self.desk, &Owner::Session(session.to_string()))))),
+            ["join", thread, session, alone] => {
+                let thread = thread.to_string();
+                let log = caller.log(&thread)?.unwrap_or_default();
+                Ok(match join(self.desk.clone(), &thread, &session.to_string(), &log, flag(alone)?) {
+                    Joined::Already => "\talready".to_string(),
+                    Joined::Taken => "\ttaken".to_string(),
+                    Joined::InUse => "\tin_use".to_string(),
+                    Joined::Now(after) => {
+                        self.commit(after, caller)?;
+                        "\tnow".to_string()
+                    }
+                })
+            }
+            ["leave", thread, session] => match leave(self.desk.clone(), &thread.to_string(), &session.to_string()) {
+                Some(after) => Ok(format!("\t{}", bit(self.commit(after, caller)?))),
+                None => Ok("\t0".to_string()),
+            },
+            ["rows", "thread", name] => Ok(self.desk.rows.iter().filter(|row| row.thread == *name).map(row_text).collect()),
+            ["rows", "session", name] => {
+                let owner = Owner::Session(name.to_string());
+                Ok(self.desk.rows.iter().filter(|row| is_owned(row, &owner)).map(row_text).collect())
+            }
+            ["pick", kind, name] => {
+                let owner = owner(kind, name)?;
+                let views = self.views_of(&owner, caller)?;
+                let next = pick(self.desk.clone(), &owner, &views, self.limit);
+                self.step(&owner, &views, next)
+            }
+            ["first", kind, name, thread] => {
+                let owner = owner(kind, name)?;
+                let thread = thread.to_string();
+                let view = View { log: caller.log(&thread)?.unwrap_or_default(), thread };
+                match pick_first(self.desk.clone(), &owner, &view.thread, &view.log, self.limit) {
+                    None => Ok("\tnone".to_string()),
+                    next => self.step(&owner, &[view], next),
+                }
+            }
+            ["claim", thread, session] => {
+                let claimed = claim(self.desk.clone(), &thread.to_string(), &session.to_string());
+                self.claimed(claimed, session, caller)
+            }
+            ["renew", old, session] => {
+                let old = old.to_string();
+                let views = self.views_of(&Owner::Session(old.clone()), caller)?;
+                let claimed = renew(self.desk.clone(), &old, &session.to_string(), &views);
+                self.claimed(claimed, session, caller)
+            }
+            ["finish", kind, name] => {
+                let owner = owner(kind, name)?;
+                let thread = self.running(&owner).ok_or("no turn to finish")?;
+                let log = caller.log(&thread)?.unwrap_or_default();
+                let after = finish(self.desk.clone(), &owner, &log).ok_or("no turn to finish")?;
+                self.progress(after, caller)?;
+                Ok(String::new())
+            }
+            ["fail", kind, name] => Ok(format!("\t{}", bit(self.failed(&owner(kind, name)?)))),
+            ["quit", kind, name] => {
+                let owner = owner(kind, name)?;
+                self.failed(&owner);
+                let (after, threads) = quit(self.desk.clone(), &owner);
+                self.desk = after;
+                Ok(threads.iter().map(|thread| format!("\t{thread}")).collect())
+            }
+            ["check", thread, session, after] => {
+                let thread = thread.to_string();
+                let log = caller.log(&thread)?.unwrap_or_default();
+                match check_from(&self.desk, &thread, &session.to_string(), &log, place(after)?) {
+                    Some(from) => Ok(format!("\t{from}")),
+                    None => Ok(String::new()),
+                }
+            }
+            ["posted", thread, session, after] => {
+                let thread = thread.to_string();
+                let log = caller.log(&thread)?.unwrap_or_default();
+                let next = posted(self.desk.clone(), &thread, &session.to_string(), &log, place(after)?, self.is_inside);
+                if let Some(after) = next {
+                    self.progress(after, caller)?;
+                }
+                Ok(String::new())
+            }
+            ["busy", session, is_busy] => {
+                self.busy.retain(|busy| busy != session);
+                if flag(is_busy)? {
+                    self.busy.push(session.to_string());
+                }
+                Ok(String::new())
+            }
+            ["signs", retries] => Ok(self.signs(flag(retries)?)),
+            ["told", thread, is_done] => {
+                let thread = thread.to_string();
+                if self.desk.is_closed {
+                    self.lights.forget(&thread);
+                    return Ok(String::new());
+                }
+                let wish = self.is_writing(&thread);
+                let call = self.lights.heard(&thread, flag(is_done)?, wish);
+                Ok(call)
+            }
+            ["status"] => {
+                let closed = if self.desk.is_closed { "\tclosed\t" } else { "" };
+                let jobs: String = self.desk.jobs.iter().map(|job| owner_text(&job.owner)).collect();
+                let busy: String = self.busy.iter().map(|session| format!("\tbusy\t{session}")).collect();
+                Ok(format!("{closed}{jobs}{busy}{}", self.lights.status()))
+            }
+            ["idle"] => Ok(format!("\t{}", bit(self.desk.jobs.is_empty() && self.lights.is_idle()))),
+            ["close"] => {
+                self.desk = close(self.desk.clone());
+                Ok(String::new())
+            }
+            _ => Err(format!("unknown question: {}", fields[0])),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use history::Entry;
+
+    use super::{Caller, Office};
+    use crate::wire;
+
+    /// One thread, `t`, with this log.
+    struct Desktop {
+        log: String,
+        is_full: bool,
+        saved: Vec<String>,
+    }
+
+    impl Caller for Desktop {
+        fn log(&mut self, thread: &String) -> Result<Option<Vec<Entry>>, String> {
+            if thread == "t" { wire::log(&self.log) } else { Ok(None) }
+        }
+
+        fn save(&mut self, rows: &str) -> Result<bool, String> {
+            if !self.is_full {
+                self.saved.push(rows.to_string());
+            }
+            Ok(!self.is_full)
+        }
+    }
+
+    const HUMAN: &str = "\t1\t1\t1\t0\t7\t";
+    const FILE: &str = "\t1\t1\t1\t1\t7\t";
+    const AGENT: &str = "\t1\t0\t1\t0\t7\ts";
+
+    fn started() -> (Office, Desktop) {
+        let mut office = Office::new();
+        let mut desktop = Desktop { log: "log".to_string(), is_full: false, saved: Vec::new() };
+        assert_eq!(office.answer("load\t1\t9\t0\t1\t1\t0", &mut desktop).unwrap(), "\tready");
+        (office, desktop)
+    }
+
+    /// Asks these questions, and checks each answer.
+    fn check(office: &mut Office, desktop: &mut Desktop, lines: &[(&str, &str)]) {
+        for (line, expected) in lines {
+            assert_eq!(office.answer(line, desktop).unwrap(), *expected, "{line}");
+        }
+    }
+
+    fn write(desktop: &mut Desktop, entry: &str) {
+        desktop.log.push_str(entry);
+    }
+
+    #[test]
+    fn a_message_starts_a_session_and_gets_one_turn() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("wake\tt", "\tthread\tt"),
+            ("wake\tt", ""),
+            ("pick\tthread\tt", "\tstart\tt"),
+            ("claim\tt\ts", "\tgiven\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t1\t0\t0\t0\t0"),
+            ("idle", "\t0"),
+            ("finish\tsession\ts", ""),
+            ("pick\tsession\ts", "\tstop"),
+            ("idle", "\t1"),
+        ]);
+        assert_eq!(desktop.saved.last().unwrap(), "2\tt\ts\ts\t0\t1\t0\t1");
+    }
+
+    #[test]
+    fn two_posts_after_a_file_are_not_refused_and_the_file_still_comes() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[("join\tt\ts\t0", "\tnow")]);
+        write(&mut desktop, FILE);
+        check(&mut office, &mut desktop, &[("check\tt\ts\t1", "\t2")]);
+        write(&mut desktop, AGENT);
+        check(&mut office, &mut desktop, &[
+            ("posted\tt\ts\t1", ""),
+            ("check\tt\ts\t2", "\t3"),
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t1\t1"),
+        ]);
+    }
+
+    #[test]
+    fn only_a_new_session_gets_the_posts_of_the_old_one() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[("join\tt\ts\t0", "\tnow")]);
+        write(&mut desktop, AGENT);
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0\t2"),
+            ("renew\ts\tn", "\tgiven\tsession\tn"),
+            ("pick\tsession\tn", "\tturn\tt\tn\t1\t1\t0\t0\t0\t1\t2"),
+        ]);
+    }
+
+    #[test]
+    fn a_new_session_gets_the_posts_of_the_old_one_in_each_turn_and_after_a_restart() {
+        let mut office = Office::new();
+        let mut desktop = Desktop { log: "log".to_string(), is_full: false, saved: Vec::new() };
+        check(&mut office, &mut desktop, &[("load\t1\t1\t0\t1\t1\t0", "\tready"), ("join\tt\ts\t0", "\tnow")]);
+        for entry in [FILE, AGENT, FILE, AGENT] {
+            write(&mut desktop, entry);
+        }
+        check(&mut office, &mut desktop, &[
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0"),
+            ("renew\ts\tn", "\tgiven\tsession\tn"),
+            ("pick\tsession\tn", "\tturn\tt\tn\t1\t1\t0\t0\t0\t1"),
+            ("finish\tsession\tn", ""),
+        ]);
+        let rows = desktop.saved.last().unwrap().clone();
+        assert_eq!(rows, "2\tt\tn\ts\t4\t1\t0\t2");
+        let (next, row) = rows.split_once('\t').unwrap();
+        let mut office = Office::new();
+        check(&mut office, &mut desktop, &[
+            (&format!("load\t{next}\t1\t0\t1\t1\t1\t{row}\tt\t0\t4"), "\tready"),
+            ("wake\tt", "\tsession\tn"),
+            ("pick\tsession\tn", "\tturn\tt\tn\t0\t0\t0\t2\t2\t3"),
+        ]);
+        write(&mut desktop, AGENT);
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("finish\tsession\tn", ""),
+            ("pick\tsession\tn", "\tturn\tt\tn\t0\t0\t0\t5\t5"),
+        ]);
+    }
+
+    #[test]
+    fn a_failed_turn_waits_for_the_next_message() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("join\tt\ts\t0", "\tnow"),
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0"),
+            ("fail\tsession\ts", "\t1"),
+            ("pick\tsession\ts", "\tstop"),
+            ("wake\tt", ""),
+        ]);
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0\t1"),
+        ]);
+    }
+
+    #[test]
+    fn a_full_disk_changes_no_followers() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[("join\tt\ts\t0", "\tnow")]);
+        desktop.is_full = true;
+        check(&mut office, &mut desktop, &[
+            ("leave\tt\ts", "\t0"),
+            ("rows\tthread\tt", "\tt\ts\ts\t0\t1\t0\t0"),
+        ]);
+    }
+
+    #[test]
+    fn one_call_at_a_time_shows_that_a_session_writes() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("join\tt\ts\t0", "\tnow"),
+            ("busy\ts\t1", ""),
+            ("signs\t0", "\tt\t1\t1"),
+            ("busy\ts\t0", ""),
+            ("signs\t0", ""),
+            ("told\tt\t1", "\tt\t0\t0"),
+            ("told\tt\t0", ""),
+            ("status", "\tunsure\tt"),
+            ("signs\t1", "\tt\t0\t0"),
+            ("close", ""),
+            ("told\tt\t0", ""),
+            ("idle", "\t1"),
+        ]);
+    }
+
+    #[test]
+    fn a_first_run_takes_old_messages_as_read() {
+        let mut office = Office::new();
+        let mut desktop = Desktop { log: format!("log{HUMAN}"), is_full: false, saved: Vec::new() };
+        check(&mut office, &mut desktop, &[("load\t1\t9\t0\t1\t0\t0\tt\t0\t1", "\tready"), ("wake\tt", "")]);
+        assert_eq!(desktop.saved, vec!["1\tt\t\t\t0\t0\t1\t1".to_string()]);
+    }
+
+    #[test]
+    fn two_rows_for_one_agent_are_damage() {
+        let mut office = Office::new();
+        let mut desktop = Desktop { log: "log".to_string(), is_full: false, saved: Vec::new() };
+        let row = "t\ts\ts\t0\t1\t0\t0";
+        assert_eq!(office.answer(&format!("load\t2\t9\t0\t0\t1\t2\t{row}\t{row}"), &mut desktop).unwrap(), "\tclash");
+        assert!(office.answer("pick", &mut desktop).is_err());
+    }
+}

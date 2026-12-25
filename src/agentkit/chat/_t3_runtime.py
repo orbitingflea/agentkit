@@ -29,6 +29,7 @@ class T3Runtime:
 
     max_file_bytes = 10 * 1024 * 1024
     max_turn_files = 100
+    async_turns = True
 
     def __init__(
         self,

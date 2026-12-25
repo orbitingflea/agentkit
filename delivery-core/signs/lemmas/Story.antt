@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, inl, inr, refl, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.signs.specs use Asks, Hears, Right, Run, Step, World, asked, heard, next, shown_by, start, wish
+from Rattle.signs.types use Sign
+from std.Path use ap, subst, sym, ◌∙◌
+
+after-ask
+  : (sign after : Sign) (want : Bool) (call : Option Bool)
+    → Asks sign want after call
+    → ((after.telling ≡ None) × (after.shown ≡ Some want)) ⊎ ((after.telling ≢ None) × ((after.is_late ≡ true) ⊎ (after.telling ≡ Some want)))
+after-ask sign after want _ (inl (runs, is, _)) =
+  inr ((λ none. runs (sym (ap (λ s. s.telling) is) ∙ none)), inl (ap (λ s. s.is_late) is))
+after-ask sign after want _ (inr (inl (idle, right, is, _))) = inl (ap (λ s. s.telling) is ∙ idle, ap (λ s. s.shown) is ∙ right)
+after-ask sign after want _ (inr (inr (_, _, is, _))) =
+  let telling : after.telling ≡ Some want = ap (λ s. s.telling) is in
+  inr ((λ none. absurd (grind only (none, telling))), inr telling)
+
+right-ask
+  : {world after : World} {sign : Sign} {call : Option Bool}
+    → Asks sign world.want after.sign call
+    → after.want ≡ world.want
+    → Right after
+right-ask {world} {after} {sign} {call} asks same = elim (after-ask sign after.sign world.want call asks) [
+  | inl (idle, right) ↦ inr (inl (idle, inr (right ∙ ap Some (sym same))))
+  | inr (runs, inl late) ↦ inr (inr (runs, inl late))
+  | inr (runs, inr telling) ↦ inr (inr (runs, inr (telling ∙ ap Some (sym same))))
+]
+
+pub right-step : {world after : World} → Right world → Step world after → Right after
+right-step _ (wish owed _) = inl owed
+right-step {world} _ (asked _ asks same) = right-ask {world = world} asks same
+right-step {world} right (heard _ _ _ (inr (_, asks)) same _) = right-ask {world = world} asks same
+right-step right (heard _ _ _ (inl (_, _, is, _)) _ _) = inr (inl (ap (λ s. s.telling) is, inl (ap (λ s. s.shown) is)))
+
+pub always : {first world : World} → Right first → Run first world → Right world
+always right start = right
+always right (next run step) = right-step (always right run) step

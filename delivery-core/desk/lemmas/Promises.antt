@@ -1,0 +1,68 @@
+-- What one answer promises, beside the rules that always hold.
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, length, inl, inr, max, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.desk.specs.Base use Any, In, Names, Picks, Posts, Renews, name, owner, replaced
+from Rattle.desk.specs.Lemmas.Lists use renewed-in
+from Rattle.desk.specs.World use AllTrue
+from Rattle.desk.types use Desk, Owner, Row, Session, Take, Turn, View
+from Rattle.history.specs use At, News, Own, Text
+from Rattle.history.types use Entry
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A turn has an entry, and one after everything that its agent has read or failed with. So nothing comes again and again.
+pub moves
+  : {who : Owner} {views : List View} {limit : ℕ} {desk after : Desk} {row : Row} {turn : Turn} {is_renewed : Bool}
+    → Picks who views limit desk (Take row turn is_renewed) after
+    → (turn.start < turn.end) × (row.read < turn.seen) × (row.tried < turn.seen)
+moves picks =
+  let (_, _, _, oldest) = picks.decides in
+  let (place, entry, past, at, _, _, _) = oldest.since in
+  let inside : place < length oldest.log = at_bound oldest.log place at in
+  let seen = oldest.seen in
+  (oldest.gives.moves (omega (past, inside)), omega (past, inside, seen), omega (past, inside, seen))
+
+-- A later post is not stopped by an entry that an earlier post of the same agent knew. It can name its own earlier post.
+pub remembers
+  : {thread session : Text} {log : List Entry} {named : Option ℕ} {inside : Bool} {desk after : Desk}
+    → (posts : Posts thread session log named inside desk after)
+    → (later : List Entry) (at place : ℕ)
+    → at < length later
+    → posts.known ≤ at + 1
+    → Names (record posts.row { read = posts.read; shown = posts.shown }) later (Some at) place
+    → posts.known ≤ place
+remembers posts later at place here known names =
+  let (past, _, _, _) = posts.skips in
+  elim names [
+    | inl (gone, _) ↦ absurd (omega (gone, here))
+    | inr (_, _, inl (_, _, is)) ↦ omega (past, is)
+    | inr (_, _, inr (_, is)) ↦ omega (known, is)
+  ]
+
+-- When a session replaces another one, its turns give every live entry that is there now, also those of the old session.
+pub inherits
+  : {old session : Text} {views : List View} {desk after : Desk} (logs : Text → List Entry)
+    → AllTrue logs views
+    → Renews old session views desk after
+    → (row : Row)
+    → In row after.rows
+    → owner row ≡ Session session
+    → Any (λ view. view.thread ≡ row.thread) views
+    → (place : ℕ) (entry : Entry)
+    → At (logs row.thread) place entry
+    → entry.is_live ≡ true
+    → News (name row place) entry
+inherits {session} {views} {desk} {after} logs true-views is row there owned seen place entry at live =
+  let (before, inside, change) = renewed-in desk.rows after.rows is.rows row there in
+  elim change [
+    | inr (_, same) ↦ absurd (is.unused.0 (before, inside, ap owner (sym same) ∙ owned))
+    | inl (_, (begins, how, same)) ↦ elim how [
+      | inr (none, _) ↦ absurd (none (subst (λ r. Any (λ view. view.thread ≡ r.thread) views) same seen))
+      | inl (log, (view, given, here, shows), long) ↦
+        let thread : row.thread ≡ before.thread = ap (λ r. r.thread) same in
+        let whole : logs row.thread ≡ log = ap logs (thread ∙ sym here) ∙ sym (true-views view given) ∙ shows in
+        let bound : place < length log = at_bound log place (subst (λ log. At log place entry) whole at) in
+        let early : place < begins = omega (bound, long) in
+        let nobody : name (replaced session begins before) place ≡ None = grind (early) in
+        (live, λ mine. subst (λ author. Own author entry) (ap (λ r. name r place) same ∙ nobody) mine)
+    ]
+  ]

@@ -1,0 +1,221 @@
+-- Lists that lose one item and get another one at the end.
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, refl, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.desk.specs.Base use Any, Apart, Clash, In, IsJob, OwnedBy, Renewed, Single, Splits, Takes, Replaces, Working, owner
+from Rattle.desk.types use Job, Owner, Row, Session, View
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub in-more : {A : Type 0} (list more : List A) (item : A) → In item list → In item (list ++ more)
+in-more [] _ _ inside = absurd inside
+in-more (_ ∷ _) _ _ (inl is) = inl is
+in-more (_ ∷ rest) more item (inr later) = inr (in-more rest more item later)
+
+pub in-last : {A : Type 0} (list more : List A) (item : A) → In item more → In item (list ++ more)
+in-last [] _ _ inside = inside
+in-last (_ ∷ rest) more item inside = inr (in-last rest more item inside)
+
+pub in-either : {A : Type 0} (list more : List A) (item : A) → In item (list ++ more) → In item list ⊎ In item more
+in-either [] _ _ inside = inr inside
+in-either (_ ∷ _) _ _ (inl is) = inl (inl is)
+in-either (_ ∷ rest) more item (inr later) = elim (in-either rest more item later) [
+  | inl here ↦ inl (inr here)
+  | inr there ↦ inr there
+]
+
+pub in-pushed : {A : Type 0} (list : List A) (last item : A) → In item (list ++ [ last ]) → In item list ⊎ (item ≡ last)
+in-pushed list last item inside = elim (in-either list [ last ] item inside) [
+  | inl here ↦ inl here
+  | inr (inl is) ↦ inr is
+  | inr (inr none) ↦ absurd none
+]
+
+pub in-end : {A : Type 0} (list : List A) (last : A) → In last (list ++ [ last ])
+in-end list last = in-last list [ last ] last (inl refl)
+
+pub split-item : {A : Type 0} {P : A → Type 0} {list rest : List A} {item : A} → Splits P list item rest → In item list
+split-item {item} record { front = front; back = back; whole = whole; left = _; fits = _ } = subst (In item) (sym whole) (in-last front (item ∷ back) item (inl refl))
+
+pub split-keeps
+  : {A : Type 0} {P : A → Type 0} {list rest : List A} {item : A} → Splits P list item rest → (other : A) → In other rest → In other list
+split-keeps {item} record { front = front; back = back; whole = whole; left = left; fits = _ } other inside =
+  subst (In other) (sym whole) (elim (in-either front back other (subst (In other) left inside)) [
+    | inl here ↦ in-more front (item ∷ back) other here
+    | inr there ↦ in-last front (item ∷ back) other (inr there)
+  ])
+
+pub split-either
+  : {A : Type 0} {P : A → Type 0} {list rest : List A} {item : A}
+    → Splits P list item rest
+    → (other : A)
+    → In other list
+    → (other ≡ item) ⊎ In other rest
+split-either {item} record { front = front; back = back; whole = whole; left = left; fits = _ } other inside =
+  elim (in-either front (item ∷ back) other (subst (In other) whole inside)) [
+    | inl here ↦ inr (subst (In other) (sym left) (in-more front back other here))
+    | inr (inl is) ↦ inl is
+    | inr (inr there) ↦ inr (subst (In other) (sym left) (in-last front back other there))
+  ]
+
+pub take-keeps
+  : {A : Type 0} {P : A → Type 0} {list rest : List A} (item : Option A) → Takes P list item rest → (other : A) → In other rest → In other list
+take-keeps None (same, _) other inside = subst (In other) same inside
+take-keeps (Some _) splits other inside = split-keeps splits other inside
+
+-- Work.
+
+pub working-more : (who : Owner) (jobs more : List Job) → Working who jobs → Working who (jobs ++ more)
+working-more who jobs more (job, inside, is) = (job, in-more jobs more job inside, is)
+
+pub working-end : (who : Owner) (jobs : List Job) (job : Job) → job.owner ≡ who → Working who (jobs ++ [ job ])
+working-end who jobs job is = (job, in-end jobs job, is)
+
+pub working-either
+  : {jobs left : List Job} {job : Job} {who : Owner}
+    → Splits (IsJob who) jobs job left
+    → (other : Owner)
+    → Working other jobs
+    → (other ≡ who) ⊎ Working other left
+working-either splits other (work, inside, is) = elim (split-either splits work inside) [
+  | inl same ↦ inl (sym is ∙ ap (λ j. j.owner) same ∙ splits.fits)
+  | inr there ↦ inr (work, there, is)
+]
+
+pub single-push : (jobs : List Job) (job : Job) → Single jobs → ¬ Working job.owner jobs → Single (jobs ++ [ job ])
+single-push [] job _ _ = (λ work. work.1, tt)
+single-push (first ∷ rest) job (alone, single) free =
+  ( λ (work, inside, is). elim (in-pushed rest job work inside) [
+      | inl here ↦ alone (work, here, is)
+      | inr same ↦ free (first, inl refl, sym is ∙ ap (λ j. j.owner) same)
+    ]
+  , single-push rest job single (λ (work, inside, is). free (work, inr inside, is))
+  )
+
+single-out-from
+  : (front back : List Job) (job : Job) → Single (front ++ job ∷ back) → Single (front ++ back) × ¬ Working job.owner (front ++ back)
+single-out-from [] back job (alone, single) = (single, alone)
+single-out-from (first ∷ rest) back job (alone, single) =
+  let (kept, free) = single-out-from rest back job single in
+  ( ( λ (work, inside, is). alone (work
+          , elim (in-either rest back work inside) [
+              | inl here ↦ in-more rest (job ∷ back) work here
+              | inr there ↦ in-last rest (job ∷ back) work (inr there)
+            ]
+          , is)
+    , kept)
+  , λ (work, inside, is). elim inside [
+      | inl same ↦ alone (job, in-last rest (job ∷ back) job (inl refl), sym is ∙ ap (λ j. j.owner) same)
+      | inr later ↦ free (work, later, is)
+    ]
+  )
+
+pub single-out
+  : {jobs left : List Job} {job : Job} {who : Owner} → Splits (IsJob who) jobs job left → Single jobs → Single left × ¬ Working who left
+single-out {job} record { front = front; back = back; whole = whole; left = left; fits = is } single =
+  let (kept, free) = single-out-from front back job (subst Single whole single) in
+  (subst Single (sym left) kept, subst (λ who. ¬ Working who _) is (subst (λ l. ¬ Working job.owner l) (sym left) free))
+
+-- Rows.
+
+pub clash-turned : (one other : Row) → Clash one other → Clash other one
+clash-turned _ _ (same, inl owned) = (sym same, inl (sym owned))
+clash-turned _ _ (same, inr (inl empty)) = (sym same, inr (inr empty))
+clash-turned _ _ (same, inr (inr empty)) = (sym same, inr (inl empty))
+
+pub apart-push : (rows : List Row) (row : Row) → Apart rows → ((other : Row) → In other rows → ¬ Clash other row) → Apart (rows ++ [ row ])
+apart-push [] row _ _ = (λ _ inside _. inside, tt)
+apart-push (first ∷ rest) row (fits, apart) free =
+  ( λ other inside clash. elim (in-pushed rest row other inside) [
+      | inl here ↦ fits other here clash
+      | inr is ↦ free first (inl refl) (subst (Clash first) is clash)
+    ]
+  , apart-push rest row apart (λ other inside. free other (inr inside))
+  )
+
+apart-out-from
+  : (front back : List Row) (row : Row)
+    → Apart (front ++ row ∷ back)
+    → Apart (front ++ back) × ((other : Row) → In other (front ++ back) → ¬ Clash other row)
+apart-out-from [] back row (fits, apart) = (apart, λ other inside clash. fits other inside (clash-turned other row clash))
+apart-out-from (first ∷ rest) back row (fits, apart) =
+  let (kept, free) = apart-out-from rest back row apart in
+  ( ( λ other inside. fits other (elim (in-either rest back other inside) [
+        | inl here ↦ in-more rest (row ∷ back) other here
+        | inr there ↦ in-last rest (row ∷ back) other (inr there)
+      ])
+    , kept)
+  , λ other inside clash. elim inside [
+      | inl same ↦ fits row (in-last rest (row ∷ back) row (inl refl)) (subst (λ r. Clash r row) same clash)
+      | inr later ↦ free other later clash
+    ]
+  )
+
+pub apart-out
+  : {rows rest : List Row} {row : Row} {P : Row → Type 0}
+    → Splits P rows row rest
+    → Apart rows
+    → Apart rest × ((other : Row) → In other rest → ¬ Clash other row)
+apart-out {row} record { front = front; back = back; whole = whole; left = left; fits = _ } apart =
+  let (kept, free) = apart-out-from front back row (subst Apart whole apart) in
+  (subst Apart (sym left) kept, λ other inside. free other (subst (In other) left inside))
+
+pub renewed-in
+  : {views : List View} {old : Owner} {session : _} (rows rows' : List Row)
+    → Renewed views old session rows rows'
+    → (row' : Row)
+    → In row' rows'
+    → (row : Row) × In row rows × (((owner row ≡ old) × Replaces views session row row') ⊎ ((owner row ≢ old) × (row' ≡ row)))
+renewed-in [] [] _ _ inside = absurd inside
+renewed-in [] (_ ∷ _) none _ _ = absurd none
+renewed-in (_ ∷ _) [] none _ _ = absurd none
+renewed-in {views} {old} {session} (row ∷ _) (first ∷ _) (change, _) row' (inl is) =
+  (row, inl refl, subst (λ r. ((owner row ≡ old) × Replaces views session row r) ⊎ ((owner row ≢ old) × (r ≡ row))) (sym is) change)
+renewed-in (_ ∷ rest) (_ ∷ rest') (_, later) row' (inr inside) =
+  let (row, there, change) = renewed-in rest rest' later row' inside in
+  (row, inr there, change)
+
+pub renewed-apart
+  : {views : List View} {old : Owner} {session : _} (rows rows' : List Row)
+    → ¬ Any (OwnedBy (Session session)) rows
+    → Renewed views old session rows rows'
+    → Apart rows
+    → Apart rows'
+renewed-apart [] [] _ _ _ = tt
+renewed-apart [] (_ ∷ _) _ none _ = absurd none
+renewed-apart (_ ∷ _) [] _ none _ = absurd none
+renewed-apart {views} {old} {session} (row ∷ rest) (row' ∷ rest') unused (change, later) (fits, apart) =
+  ( λ other' inside clash.
+      let (other, there, change') = renewed-in rest rest' later other' inside in
+      meets row row' other other' change change'
+        (fits other there)
+        (λ owned. unused (row, inl refl, owned))
+        (λ owned. unused (other, inr there, owned))
+        clash
+  , renewed-apart rest rest' (λ (r, inside, owned). unused (r, inr inside, owned)) later apart
+  )
+  where
+    meets
+      : (row row' other other' : Row)
+        → ((owner row ≡ old) × Replaces views session row row') ⊎ ((owner row ≢ old) × (row' ≡ row))
+        → ((owner other ≡ old) × Replaces views session other other') ⊎ ((owner other ≢ old) × (other' ≡ other))
+        → ¬ Clash row other
+        → (owner row ≢ Session session)
+        → (owner other ≢ Session session)
+        → ¬ Clash row' other'
+    meets row _ other _ (inl (one, (_, _, is))) (inl (two, (_, _, is'))) free _ _ (same, _) =
+      free (sym (ap (λ r. r.thread) is) ∙ same ∙ ap (λ r. r.thread) is', inl (one ∙ sym two))
+    meets row _ other _ (inl (one, (_, _, is))) (inr (_, is')) free _ new (same, how) =
+      let thread : row.thread ≡ other.thread = sym (ap (λ r. r.thread) is) ∙ same ∙ ap (λ r. r.thread) is' in
+      elim how [
+        | inl owned ↦ new (sym (ap owner is') ∙ sym owned ∙ ap owner is)
+        | inr (inl empty) ↦ absurd (grind only (empty, ap (λ r. r.session) is))
+        | inr (inr empty) ↦ free (thread, inr (inr (sym (ap (λ r. r.session) is') ∙ empty)))
+      ]
+    meets row _ other _ (inr (_, is)) (inl (two, (_, _, is'))) free new _ (same, how) =
+      let thread : row.thread ≡ other.thread = sym (ap (λ r. r.thread) is) ∙ same ∙ ap (λ r. r.thread) is' in
+      elim how [
+        | inl owned ↦ new (sym (ap owner is) ∙ owned ∙ ap owner is')
+        | inr (inl empty) ↦ free (thread, inr (inl (sym (ap (λ r. r.session) is) ∙ empty)))
+        | inr (inr empty) ↦ absurd (grind only (empty, ap (λ r. r.session) is'))
+      ]
+    meets row _ other other' (inr (_, is)) (inr (_, is')) free _ _ clash =
+      free (subst (λ r. Clash row r) is' (subst (λ r. Clash r other') is clash))

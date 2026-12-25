@@ -1,0 +1,120 @@
+//! Reads the log of one thread: what waits for an agent, and how far an agent has come.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Drop)]
+pub struct Entry {
+    /// A deleted entry keeps its place in the log.
+    pub is_live: bool,
+    /// An agent wrote every other entry.
+    pub is_human: bool,
+    /// The agents must answer it.
+    pub is_addressed: bool,
+    pub files: usize,
+    /// The order of the entries of one question by time.
+    pub time: usize,
+    pub author: Option<String>,
+}
+
+fn is_own(author: &Option<String>, entry: &Entry) -> bool
+    ensures { (result ≡ true) ↔ specs.Own author.now entry.now }
+{
+    match (author, &entry.author) {
+        (Some(agent), Some(writer)) => !entry.is_human && agent == writer,
+        _ => false,
+    }
+}
+
+/// Says whether a turn gives this entry. An agent does not get its own entry again.
+pub fn is_news(entry: &Entry, author: &Option<String>) -> bool
+    ensures { (result ≡ true) ↔ specs.News author.now entry.now }
+{
+    entry.is_live && !is_own(author, entry)
+}
+
+/// Finds the first message at or after `start` that the agents must answer, and gives its time.
+pub fn waiting(log: &Vec<Entry>, start: usize) -> Option<usize>
+    ensures some { (time : ℕ) → result ≡ Some time → specs.WaitsSince start log.now time }
+    ensures none { result ≡ None → ¬ specs.Waits start log.now }
+{
+    let mut at = start;
+    while at < log.len() {
+        let entry = &log[at];
+        if entry.is_live && entry.is_human && entry.is_addressed {
+            return Some(entry.time);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Moves over deleted entries and over the agent's own.
+pub fn skip(log: &Vec<Entry>, start: usize, author: &Option<String>) -> usize
+    ensures { specs.Skips author.now log.now start result }
+{
+    let mut at = start;
+    while at < log.len() {
+        let entry = &log[at];
+        if entry.is_live && !is_own(author, entry) {
+            break;
+        }
+        at += 1;
+    }
+    at
+}
+
+/// Moves to the end of the log if no human message is left.
+pub fn settle(log: &Vec<Entry>, start: usize) -> usize
+    ensures { specs.Settles log.now start result }
+{
+    let mut at = start;
+    while at < log.len() {
+        let entry = &log[at];
+        if entry.is_live && entry.is_human {
+            return start;
+        }
+        at += 1;
+    }
+    at
+}
+
+/// Moves to `end`, but not over a human message with files.
+pub fn keep_files(log: &Vec<Entry>, start: usize, end: usize) -> usize
+    ensures { specs.KeepsFiles log.now start end result }
+{
+    let mut at = start;
+    while at < end && at < log.len() {
+        let entry = &log[at];
+        if entry.is_live && entry.is_human && entry.files > 0 {
+            return at;
+        }
+        at += 1;
+    }
+    if start < end { end } else { start }
+}
+
+/// Finds the end of the next batch, which has at most `limit` files or the files of only one message.
+pub fn batch_end(log: &Vec<Entry>, start: usize, limit: usize) -> usize
+    ensures moves { start < length log.now → start < result }
+    ensures past { start ≤ result }
+    ensures inside { start ≤ length log.now → result ≤ length log.now }
+    ensures fits { specs.Fits log.now start result limit }
+{
+    let mut at = start;
+    let mut files = 0;
+    while at < log.len() {
+        let entry = &log[at];
+        if entry.is_live && entry.is_human && entry.files > 0 {
+            if files == 0 {
+                files = entry.files;
+            } else if files < limit && entry.files <= limit - files {
+                files += entry.files;
+            } else {
+                break;
+            }
+        }
+        at += 1;
+    }
+    at
+}

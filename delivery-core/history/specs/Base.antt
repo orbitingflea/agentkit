@@ -1,0 +1,82 @@
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, false, length, ltb, take, true, ℕ, ◌&&◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.history.types use Entry
+from native.List use get_elem?
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub At : List Entry → ℕ → Entry → Type 0
+At log place entry = get_elem? log place ≡ Some entry
+
+-- The agents must answer this entry.
+abbrev pub Calls : Entry → Type 0
+Calls entry = (entry.is_live ≡ true) × (entry.is_human ≡ true) × (entry.is_addressed ≡ true)
+
+abbrev pub Own : Option Text → Entry → Type 0
+Own None _ = ⊥
+Own (Some agent) entry = (entry.is_human ≡ false) × (entry.author ≡ Some agent)
+
+-- The agent with the name `author` has nothing to learn from this entry.
+abbrev pub Quiet : Option Text → Entry → Type 0
+Quiet author entry = (entry.is_live ≡ false) ⊎ Own author entry
+
+-- A turn gives this entry.
+abbrev pub News : Option Text → Entry → Type 0
+News author entry = (entry.is_live ≡ true) × ¬ Own author entry
+
+abbrev pub HasFiles : Entry → Type 0
+HasFiles entry = (entry.is_live ≡ true) × (entry.is_human ≡ true) × (0 < entry.files)
+
+abbrev pub Waits : ℕ → List Entry → Type 0
+Waits start log = (place : ℕ) × (entry : Entry) × (start ≤ place) × At log place entry × Calls entry
+
+-- The first entry that waits has this time.
+abbrev pub WaitsSince : ℕ → List Entry → ℕ → Type 0
+WaitsSince start log time =
+  (place : ℕ)
+    × (entry : Entry)
+    × (start ≤ place)
+    × At log place entry
+    × Calls entry
+    × (entry.time ≡ time)
+    × ((before : ℕ) (other : Entry) → start ≤ before → before < place → At log before other → ¬ Calls other)
+
+-- Every entry from `start` up to `end` has the property.
+abbrev pub Between : (Entry → Type 0) → List Entry → ℕ → ℕ → Type 0
+Between Property log start end =
+  (place : ℕ) (entry : Entry) → start ≤ place → place < end → At log place entry → Property entry
+
+abbrev pub Skips : Option Text → List Entry → ℕ → ℕ → Type 0
+Skips author log start end =
+  (start ≤ end)
+    × (start ≤ length log → end ≤ length log)
+    × Between (Quiet author) log start end
+    × ((entry : Entry) → At log end entry → ¬ Quiet author entry)
+
+abbrev pub Settles : List Entry → ℕ → ℕ → Type 0
+Settles log start end =
+  (start ≤ end)
+    × (start ≤ length log → end ≤ length log)
+    × Between (λ entry. entry.is_live ≡ true → entry.is_human ≡ false) log start end
+
+abbrev pub KeepsFiles : List Entry → ℕ → ℕ → ℕ → Type 0
+KeepsFiles log start end stop =
+  (start ≤ stop)
+    × ((stop ≤ end) ⊎ (stop ≡ start))
+    × Between (λ entry. ¬ HasFiles entry) log start stop
+    × ((end ≤ stop) ⊎ ((entry : Entry) × At log stop entry × HasFiles entry))
+
+abbrev pub load : List Entry → ℕ
+load [] = 0
+load (entry ∷ rest) = cond (entry.is_live && entry.is_human) entry.files 0 + load rest
+
+abbrev pub Fits : List Entry → ℕ → ℕ → ℕ → Type 0
+Fits log start end limit =
+  (load (drop start (take end log)) ≤ limit)
+    ⊎ ((place : ℕ)
+      × (entry : Entry)
+      × (start ≤ place)
+      × (place < end)
+      × At log place entry
+      × (load (drop start (take end log)) ≡ entry.files))
