@@ -250,7 +250,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
             prompt=lambda c: "USR_PROMPT",
             handle=lambda c, r: (
                 (
-                    handled_ok_flags.append([x.record.status == "ok" for x in r])
+                    handled_ok_flags.append([x.record.ok for x in r])
                     if isinstance(r, tuple)
                     else None
                 ),

@@ -327,9 +327,7 @@ def _select_candidate(
     return best
 
 
-def _parse_merged_reply(
-    reply: Any, keys: Collection[str] = ()
-) -> dict[str, Any] | None:
+def _parse_merged_reply(reply: Any, keys: Collection[str]) -> dict[str, Any] | None:
     if not isinstance(reply, str) or not (text := reply.strip()):
         return None
     req = set(keys)
@@ -340,7 +338,7 @@ def _parse_merged_reply(
     else:
         if not isinstance(parsed, dict):
             return None
-        return parsed if (not req or (req & parsed.keys())) else None
+        return parsed if (req & parsed.keys()) else None
     candidates: list[tuple[int, dict[str, Any]]] = []
     masked = _collect_fenced(
         text, _FENCE_RE, lang_group=2, body_group=3, out=candidates

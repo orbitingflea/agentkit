@@ -35,6 +35,9 @@ class _ErrorRecord:
     error_kind: str
     error_message: str
     reply: str | None = None
+    ok: bool = False
+    duration_ms: int = 0
+    usage: None = None
 
 
 def _supports_native_system_prompt(h: Config) -> bool:
