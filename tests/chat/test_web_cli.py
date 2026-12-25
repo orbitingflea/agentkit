@@ -134,6 +134,11 @@ def test_close_without_streams_is_idempotent(tmp_path: Path) -> None:
             conn.request("GET", "/v1/health")
             assert conn.getresponse().status == 200
             conn.close()
+            subprocess.run(["pkill", "-KILL", "-P", str(os.getpid())], check=True)
+            conn.request("GET", "/v1/health")
+            answer = conn.getresponse()
+            assert (answer.status, answer.read()) == (503, b'{"ok": false}')
+            conn.close()
         server.close()
 
 

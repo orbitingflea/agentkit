@@ -176,6 +176,17 @@ pub record Gives (row : Row) (log : List Entry) (limit : ℕ) (turn : Turn) : Ty
   pub inside : row.read ≤ length log → turn.end ≤ length log
   pub fits : Fits log turn.start turn.end limit
 
+-- The row has waited for a shorter time than `time`, or it does not wait.
+abbrev pub Later : List View → ℕ → Row → Type 0
+Later views time other =
+  (¬ Any (λ view. view.thread ≡ other.thread) views)
+    ⊎ ((log : List Entry)
+      × Shows other.thread log views
+      × ((¬ Due other log) ⊎ ((later : ℕ) × WaitsSince (max other.read other.tried) log later × (time ≤ later))))
+
+abbrev pub Silent : List View → Row → Type 0
+Silent views row = (¬ Any (λ view. view.thread ≡ row.thread) views) ⊎ ((log : List Entry) × Shows row.thread log views × (¬ Due row log))
+
 pub record IsOldest (rows : List Row) (who : Owner) (views : List View) (limit : ℕ) (row : Row) (turn : Turn) : Type 0 where
   pub log : List Entry
   pub time : ℕ
@@ -188,17 +199,14 @@ pub record IsOldest (rows : List Row) (who : Owner) (views : List View) (limit :
   pub first : (other : Row)
     → In other rows
     → owner other ≡ who
-    → (¬ Any (λ view. view.thread ≡ other.thread) views)
-      ⊎ ((log : List Entry)
-        × Shows other.thread log views
-        × ((¬ Due other log) ⊎ ((later : ℕ) × WaitsSince (max other.read other.tried) log later × (time ≤ later))))
+    → Later views time other
 
 abbrev pub NoneWaits : List Row → Owner → List View → Type 0
 NoneWaits rows who views =
   (row : Row)
     → In row rows
     → owner row ≡ who
-    → (¬ Any (λ view. view.thread ≡ row.thread) views) ⊎ ((log : List Entry) × Shows row.thread log views × (¬ Due row log))
+    → Silent views row
 
 abbrev pub Decides : Desk → Owner → List View → ℕ → Job → List Job → Step → List Job → Type 0
 Decides desk who views _ _ rest Stop jobs = (jobs ≡ rest) × ((desk.is_closed ≡ true) ⊎ NoneWaits desk.rows who views)

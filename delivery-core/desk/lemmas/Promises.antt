@@ -1,5 +1,5 @@
 -- What one answer promises, beside the rules that always hold.
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, length, inl, inr, max, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, length, inl, inr, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.desk.specs.Base use Any, In, Names, Picks, Posts, Renews, name, owner, replaced
 from Rattle.desk.specs.Lemmas.Lists use renewed-in

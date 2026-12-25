@@ -79,7 +79,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         if segs == ["v1", "health"]:
             if method != "GET":
                 fail(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
-            self._send_json(HTTPStatus.OK, {"ok": True})
+            is_up = not server._router.snapshot().closed
+            status = HTTPStatus.OK if is_up else HTTPStatus.SERVICE_UNAVAILABLE
+            self._send_json(status, {"ok": is_up})
             return
         if not segs or segs[0] != "v1":
             fail(HTTPStatus.NOT_FOUND, "not found")

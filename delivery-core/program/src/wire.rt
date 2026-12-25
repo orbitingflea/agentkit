@@ -1,5 +1,7 @@
 //! Text form of logs, rows and owners. See `delivery-core/README.md` for the lines.
 
+use std::str::FromStr;
+
 use desk::{Owner, Row};
 use history::Entry;
 
@@ -15,12 +17,8 @@ pub fn bit(is_set: bool) -> &'static str {
     if is_set { "1" } else { "0" }
 }
 
-pub fn count(text: &str) -> Result<usize, String> {
-    text.parse::<usize>().map_err(|_| format!("not a count: {text}"))
-}
-
-pub fn number(text: &str) -> Result<u64, String> {
-    text.parse::<u64>().map_err(|_| format!("not a number: {text}"))
+pub fn number<T: FromStr>(text: &str) -> Result<T, String> {
+    text.parse::<T>().map_err(|_| format!("not a number: {text}"))
 }
 
 fn optional(text: &str) -> Option<String> {
@@ -42,8 +40,8 @@ pub fn log(line: &str) -> Result<Option<Vec<Entry>>, String> {
                 is_live: flag(is_live)?,
                 is_human: flag(is_human)?,
                 is_addressed: flag(is_addressed)?,
-                files: count(files)?,
-                time: count(time)?,
+                files: number(files)?,
+                time: number(time)?,
                 author: optional(author),
             }),
             _ => return Err("an entry has six fields".to_string()),
@@ -72,12 +70,12 @@ pub fn rows(fields: &[&str]) -> Result<Vec<Row>, String> {
     for row in fields.chunks(7) {
         match row {
             [thread, session, author, begins, number_text, is_fresh, read] => {
-                let read = count(read)?;
+                let read = number(read)?;
                 rows.push(Row {
                     thread: thread.to_string(),
                     session: optional(session),
                     author: optional(author),
-                    begins: count(begins)?,
+                    begins: number(begins)?,
                     number: number(number_text)?,
                     is_fresh: flag(is_fresh)?,
                     read,
@@ -91,7 +89,7 @@ pub fn rows(fields: &[&str]) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-pub fn text(name: &Option<String>) -> &str {
+fn text(name: &Option<String>) -> &str {
     match name {
         Some(name) => name,
         None => "",

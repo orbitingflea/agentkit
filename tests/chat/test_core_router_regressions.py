@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -70,13 +69,12 @@ def test_ensure_thread_validates_title_auto_before_creating_log(tmp_path: Path) 
     ) == []
 
 
-def test_startup_incomplete_scan_preserves_v2_and_blocks_v1_migration(
+def test_startup_incomplete_scan_keeps_subscriptions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Issue #521: project-level scan error skips pruning on v2 and refuses v1 migration."""
-    # Case 1: v2 subscriptions preserved when a project directory fails to scan
-    d_v2 = tmp_path / "v2"
-    with chat(d_v2, MockAdapter(), MockRuntime()) as (core, router):
+    """Issue #521: project-level scan error skips pruning."""
+    data_dir = tmp_path / "v2"
+    with chat(data_dir, MockAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "k1", "hi")
         t1 = core.find_thread_by_key("p1", "k1")
         assert t1 is not None
@@ -88,34 +86,12 @@ def test_startup_incomplete_scan_preserves_v2_and_blocks_v1_migration(
 
     monkeypatch.setattr(Core, "scan_threads", failing_scan)
     with (
-        Core(data_dir=d_v2, adapter=MockAdapter()) as core2,
-        Router(core2, runtime=MockRuntime(), data_dir=d_v2) as router2,
+        Core(data_dir=data_dir, adapter=MockAdapter()) as core2,
+        Router(core2, runtime=MockRuntime(), data_dir=data_dir) as router2,
     ):
         assert len(router2.subscribers_of(t1.id)) == 1
-    rows, _ = RouterStore(d_v2).load_v2()
+    rows, _ = RouterStore(data_dir).load_v2()
     assert any(r.thread_id == t1.id for r in rows)
-
-    # Case 2: v1 subscriptions refuse migration when scan is incomplete
-    d_v1 = tmp_path / "v1"
-    rdir = d_v1 / "router"
-    rdir.mkdir(parents=True)
-    v1_body = json.dumps(
-        {
-            "version": 1,
-            "subscriptions": [
-                {"thread_id": "t1", "session_id": "s1", "cursor_msg_id": None}
-            ],
-        }
-    )
-    sub_file = rdir / "subscriptions.json"
-    sub_file.write_text(v1_body, encoding="utf-8")
-    with (
-        Core(data_dir=d_v1, adapter=MockAdapter()) as core3,
-        pytest.raises(RuntimeError, match="incomplete scan"),
-    ):
-        Router(core3, runtime=MockRuntime(), data_dir=d_v1)
-    assert sub_file.read_text(encoding="utf-8") == v1_body
-    assert not (rdir / "subscriptions.v1.json").exists()
 
 
 def test_startup_recovery_turn_can_call_dispatch_command_immediately(

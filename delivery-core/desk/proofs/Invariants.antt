@@ -1,15 +1,14 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use List, None, Option, Some, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ℕ
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌, ◌⊎◌
 from Rattle.desk.crate.given use
     check_from-given, given-given, has_agent-given, has_job-given, has_owner-given, has_row-given, has_row_of-given, load-given, log_of-given,
     oldest-given, pick_first-given, quit-given, renewed-given, take_job-given, take_row-given, wake-given
-from Rattle.desk.specs use
-    Any, Apart, Due, Follows, In, InThread, IsJob, IsOldest, IsRow, NoneWaits, OwnedBy, Shows, Single, Working, idles, owner, reloaded
+from Rattle.desk.specs use Apart, Due, Follows, In, InThread, IsJob, IsRow, OwnedBy, Single, Working, idles, owner, reloaded
 from Rattle.desk.specs.Lemmas.Loops use Renewing, Seeks, Taking
 from Rattle.desk.specs.Lemmas.Loops use Older
-from Rattle.desk.types use Job, Owner, Row, Thread, Turn, View
+from Rattle.desk.types use Job, Row
 
 abbrev pub take_row {𝓁} : take_row-given {𝓁, _}
 take_row = record { loop-row = λ now. Taking (IsRow now.thread.now now.owner.now) now.args.rows now.found now.rest now.row-iterator; }

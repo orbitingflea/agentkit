@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use inl, inr, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Auto use with_lists
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.history.crate.needs use batch_end-loop-at-preserved-goal
@@ -9,7 +9,6 @@ from Rattle.history.specs use At
 from Rattle.history.specs.Lemmas.Load use fits-next, part
 from native.List use get_elem?-eq-none
 from std.List use append-nil, append_assoc
-from std.Path use subst
 
 pub ruleset default_tactic = (with_lists, append-nil, append_assoc, at_bound, get_elem?-eq-none)
 

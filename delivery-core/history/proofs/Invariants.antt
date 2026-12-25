@@ -1,10 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use drop, false, length, take, true, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use drop, false, length, take, true, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.history.crate.given use batch_end-given, keep_files-given, settle-given, skip-given, waiting-given
-from Rattle.history.specs use At, Between, Calls, Fits, HasFiles, Quiet, load
-from Rattle.history.types use Entry
+from Rattle.history.specs use Between, Calls, Fits, HasFiles, Quiet, load
 
 abbrev pub waiting {𝓁} : waiting-given {𝓁, _}
 waiting = record {
