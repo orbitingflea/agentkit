@@ -66,6 +66,10 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
         ],
     }
 
+    replaying = (Row("t1", "s1", 2, False, "orig-s1", 4, replay_until=7),)
+    store.save(replaying, 5)
+    assert store.load_v2() == (replaying, 5)
+
     path = tmp_path / "router" / "subscriptions.json"
     for payload in (
         [],

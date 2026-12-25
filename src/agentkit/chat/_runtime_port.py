@@ -19,6 +19,7 @@ class RuntimePort:
     def __init__(self, runtime: Runtime) -> None:
         self._runtime: Any = runtime
         self.max_file_bytes: int = getattr(runtime, "max_file_bytes", 0)
+        self.max_turn_files: int = getattr(runtime, "max_turn_files", 0)
 
     @property
     def can_start(self) -> bool:
@@ -45,6 +46,11 @@ class RuntimePort:
         """Raise unless the runtime can take every one of `files`."""
         if files and not self.max_file_bytes:
             raise ValueError("Runtime does not support file attachments")
+        if self.max_turn_files and len(files) > self.max_turn_files:
+            raise ValueError(
+                f"Cannot attach {len(files)} files: runtime accepts at most "
+                f"{self.max_turn_files} files per turn"
+            )
         for name, fp in files:
             if not 0 < os.fstat(fp.fileno()).st_size <= self.max_file_bytes:
                 raise ValueError(

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
+from agentkit.chat._router_typing import TypingAutomaton
 from agentkit.chat._types import Message, Subscription, ThreadLog, ThreadStatus
 
 TAIL_MESSAGES = 50
@@ -14,8 +15,6 @@ SpawnToken = tuple[Literal["spawn"], str]
 Token = str | SpawnToken
 RowKey = tuple[str, str | None]
 BatchSig = tuple[str, ...]
-TypingHave = Literal["on", "off", "?"]
-TypingFlight = Literal["idle", "run", "run+again"]
 DurableSnapshot = tuple[
     dict[str, dict[str | None, "Row"]], int, dict[RowKey, BatchSig], set[str]
 ]
@@ -29,12 +28,19 @@ class Row:
     fresh: bool
     as_id: str
     sub_gen: int
+    replay_until: int = -1
 
     def __post_init__(self) -> None:
         if self.cur < -1:
             raise ValueError(f"cur must be >= -1, got {self.cur}")
-        if self.session_id is None and (self.as_id or self.sub_gen != 0):
-            raise ValueError("vacant row must have empty as_id and sub_gen == 0")
+        if isinstance(self.replay_until, bool) or self.replay_until < -1:
+            raise ValueError(f"replay_until must be >= -1, got {self.replay_until}")
+        if self.session_id is None and (
+            self.as_id or self.sub_gen != 0 or self.replay_until != -1
+        ):
+            raise ValueError(
+                "vacant row must have empty as_id, sub_gen == 0, and replay_until == -1"
+            )
         if self.session_id is not None and not (
             self.session_id and self.as_id and self.sub_gen > 0
         ):
@@ -119,21 +125,54 @@ def own_end(log: ThreadLog, pos: int, as_id: str) -> int:
     return q
 
 
-def _snapshot(r: Row, log: ThreadLog) -> tuple[DrainStep, str | None]:
+def _cap_files(
+    items: list[tuple[int, Message]], limit: int
+) -> list[tuple[int, Message]]:
+    out: list[tuple[int, Message]] = []
+    used = 0
+    for item in items:
+        n = len(item[1].files) if item[1].role == "user" else 0
+        if out and used + n > limit:
+            break
+        out.append(item)
+        used += n
+    return out
+
+
+def _replay_end(log: ThreadLog, cur: int, as_id: str) -> int:
+    if not as_id:
+        return -1
+    for i in range(len(log.entries) - 1, max(-1, cur), -1):
+        e = log.entries[i]
+        if not e.deleted and e.message.author_id == as_id:
+            return i
+    return -1
+
+
+def _snapshot(
+    r: Row, log: ThreadLog, *, max_files: int = 0
+) -> tuple[DrainStep, str | None]:
     idx = _unread_idx(r, log)
     u = [m for _, m in idx if m.role == "user" and m.addressed]
     kind: Literal["spawn", "turn"] = "spawn" if r.session_id is None else "turn"
     earl = earlier(r, log) if r.fresh else ()
-    if r.fresh:
+    if r.fresh or r.cur < r.replay_until:
         s = max(0, r.cur + 1)
-        fidx = [
+        items = [
             (i, e.message)
             for i, e in enumerate(log.entries[s:], start=s)
             if not e.deleted
+            and (
+                (i <= r.replay_until if r.replay_until >= 0 else r.fresh)
+                or not r.as_id
+                or e.message.author_id != r.as_id
+            )
         ]
-        batch, end = tuple(m for _, m in fidx), (fidx[-1][0] if fidx else -1)
     else:
-        batch, end = tuple(m for _, m in idx), (idx[-1][0] if idx else -1)
+        items = idx
+    if max_files > 0:
+        items = _cap_files(items, max_files)
+    batch, end = tuple(m for _, m in items), (items[-1][0] if items else -1)
     return DrainStep(kind, r, batch, end, tuple(m.id for m in u), earl), (
         u[0].ts if u else None
     )
@@ -159,7 +198,8 @@ def migrate_v1_rows(
         else:
             live = [i for i, e in enumerate(log.entries) if not e.deleted]
             cur, fresh = (live[-tail_limit] - 1 if len(live) > tail_limit else -1), True
-        rows.append(Row(tid, sid, cur, fresh, sid, gen))
+        ru = _replay_end(log, cur, sid) if fresh else -1
+        rows.append(Row(tid, sid, cur, fresh, sid, gen, ru))
         gen += 1
     for t in sorted(threads):
         if t not in cov:
@@ -167,57 +207,19 @@ def migrate_v1_rows(
     return tuple(rows), gen
 
 
-@dataclass(slots=True)
-class TypingAutomaton:
-    have_map: dict[str, TypingHave] = field(default_factory=dict)
-    flight_map: dict[str, TypingFlight] = field(default_factory=dict)
-
-    def have(self, tid: str) -> TypingHave:
-        return self.have_map.get(tid, "off")
-
-    def flight(self, tid: str) -> TypingFlight:
-        return self.flight_map.get(tid, "idle")
-
-    def stale_threads(self) -> tuple[str, ...]:
-        return tuple(sorted(t for t, v in self.have_map.items() if v == "?"))
-
-    def trigger(self, tid: str, *, closed: bool = False) -> bool:
-        if closed:
-            return False
-        idle = tid not in self.flight_map
-        self.flight_map[tid] = "run" if idle else "run+again"
-        return idle
-
-    def begin_step(self, tid: str, want: bool, *, closed: bool = False) -> bool | None:
-        ws: TypingHave = "on" if want else "off"
-        if closed or self.have_map.get(tid, "off") == ws:
-            self.flight_map.pop(tid, None)
-            if not closed and ws == "off":
-                self.have_map.pop(tid, None)
-            return None
-        self.flight_map[tid] = "run"
-        return want
-
-    def finish_ok(self, tid: str, sent: bool) -> None:
-        if sent:
-            self.have_map[tid] = "on"
-        else:
-            self.have_map.pop(tid, None)
-
-    def finish_error(self, tid: str, *, closed: bool = False) -> bool:
-        self.have_map[tid] = "?"
-        if not closed and self.flight_map.get(tid) == "run+again":
-            return True
-        self.flight_map.pop(tid, None)
-        return False
-
-
 class RouterAutomaton:
     """Pure Spec A v2 delivery and Spec T typing state under lock `mu`."""
 
-    def __init__(self, rows: Iterable[Row] = (), *, next_sub_gen: int = 1) -> None:
+    def __init__(
+        self,
+        rows: Iterable[Row] = (),
+        *,
+        next_sub_gen: int = 1,
+        max_turn_files: int = 0,
+    ) -> None:
         self.rows: dict[str, dict[str | None, Row]] = {}
         self.next_sub_gen = max(1, next_sub_gen)
+        self.max_turn_files = max_turn_files
         self.busy: set[Token] = set()
         self.failed: dict[RowKey, BatchSig] = {}
         self.opening_subs: dict[str, int] = {}
@@ -302,7 +304,7 @@ class RouterAutomaton:
             for r in self._token_rows(tok):
                 if (log := logs.get(r.thread_id)) is None or not due(r, log):
                     continue
-                step, ts = _snapshot(r, log)
+                step, ts = _snapshot(r, log, max_files=self.max_turn_files)
                 if ts is not None and self.failed.get(r.key) != step.sig_snap:
                     key = (ts, order.get(r.thread_id, 0) if order else 0, r.thread_id)
                     if best is None or key < best[0]:
@@ -352,18 +354,25 @@ class RouterAutomaton:
         return sid
 
     def advance_cursor(
-        self, tid: str, sid: str, pos: int, log: ThreadLog, *, turn_ok: bool = False
+        self,
+        tid: str,
+        sid: str,
+        pos: int,
+        log: ThreadLog,
+        *,
+        turn_ok: bool = False,
     ) -> bool:
         if (r := self.row_for(tid, sid)) is None:
             return False
-        cur = own_end(log, max(r.cur, pos), r.as_id)
+        base = max(r.cur, pos)
+        cur = base if base < r.replay_until else own_end(log, base, r.as_id)
+        next_replay = r.replay_until if cur < r.replay_until else -1
         if turn_ok:
             self.failed.pop(r.key, None)
-        elif cur == r.cur:
+        elif cur == r.cur and next_replay == r.replay_until:
             return False
-        self.rows[tid][sid] = Row(
-            tid, sid, cur, False if turn_ok else r.fresh, r.as_id, r.sub_gen
-        )
+        fresh = False if turn_ok else r.fresh
+        self.rows[tid][sid] = Row(tid, sid, cur, fresh, r.as_id, r.sub_gen, next_replay)
         return True
 
     def can_rebuild(self, sid: str) -> bool:
@@ -388,8 +397,14 @@ class RouterAutomaton:
         renamed: list[str] = []
         for tid in sorted(self.rows):
             if (r := self.rows[tid].pop(old_sid, None)) is not None:
+                lg = logs.get(tid) if logs is not None else None
+                ru = (
+                    max(r.replay_until, _replay_end(lg, r.cur, r.as_id))
+                    if lg is not None
+                    else r.replay_until
+                )
                 self.rows[tid][new_sid] = Row(
-                    tid, new_sid, r.cur, True, r.as_id, r.sub_gen
+                    tid, new_sid, r.cur, True, r.as_id, r.sub_gen, ru
                 )
                 renamed.append(tid)
         self.failed = {k: v for k, v in self.failed.items() if k[1] != old_sid}
@@ -502,7 +517,10 @@ class RouterAutomaton:
     ) -> tuple[DrainStep | None, bool]:
         if self.closed or (r := self.row_for(tid, sid)) is None:
             return None, self.handoff_or_drop(sid, logs)
-        return _snapshot(r, logs.get(tid, _EMPTY_LOG))[0], False
+        return (
+            _snapshot(r, logs.get(tid, _EMPTY_LOG), max_files=self.max_turn_files)[0],
+            False,
+        )
 
     def reset_and_repair(
         self,

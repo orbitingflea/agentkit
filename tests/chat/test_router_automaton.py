@@ -10,9 +10,6 @@ from agentkit.chat._router_automaton import (
     TAIL_MESSAGES,
     RouterAutomaton,
     Row,
-    TypingAutomaton,
-    TypingFlight,
-    TypingHave,
     batch_sig,
     due,
     earlier,
@@ -20,6 +17,11 @@ from agentkit.chat._router_automaton import (
     own_end,
     unread,
     vacant_row,
+)
+from agentkit.chat._router_typing import (
+    TypingAutomaton,
+    TypingFlight,
+    TypingHave,
 )
 from agentkit.chat._types import (
     LogEntry,

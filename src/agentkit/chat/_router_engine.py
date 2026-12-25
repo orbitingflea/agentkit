@@ -80,7 +80,10 @@ class DeliveryEngine:
         self._cond = threading.Condition(self.lock)
         self._seq, self._order, self._rewake = 0, {}, set()
         self.auto, self._startup_due = load_automaton(
-            self._store, core.scan_threads, core.thread_log
+            self._store,
+            core.scan_threads,
+            core.thread_log,
+            max_turn_files=self.runtime.max_turn_files,
         )
         self.life = Lifecycle(self._cond, "Router", idle=self.auto.is_idle)
         self._ipc = IPCServer(dispatch_command)
@@ -225,7 +228,7 @@ class DeliveryEngine:
         s2, keep = self.runtime.start(self._sys_prompt), False
         try:
             while True:
-                logs = self._token_logs(old_sid)[1] if prompt_tid is not None else None
+                logs = self._token_logs(old_sid)[1]
                 with self.lock:
                     if prompt_tid is not None and old_sid in self._rewake:
                         continue

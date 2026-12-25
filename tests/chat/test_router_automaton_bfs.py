@@ -18,11 +18,11 @@ from agentkit.chat._router_automaton import (
     Row,
     RowKey,
     Token,
-    TypingAutomaton,
     batch_sig,
     due,
     unread,
 )
+from agentkit.chat._router_typing import TypingAutomaton
 from agentkit.chat._types import LogEntry, Message, ThreadLog, ThreadStatus
 
 _TID = "t1"
