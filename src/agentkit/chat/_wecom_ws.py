@@ -109,8 +109,6 @@ class WeComWSClient:
         with self._state_lock:
             self._loop = loop
             self._async_stop = async_stop
-        if self._stop_event.is_set():
-            async_stop.set()
 
         attempt = 0
         try:
@@ -147,7 +145,6 @@ class WeComWSClient:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(async_stop.wait(), timeout=delay)
         finally:
-            self._clear_connection()
             with self._state_lock:
                 self._loop = None
                 self._async_stop = None
@@ -262,37 +259,27 @@ class WeComWSClient:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = fut
         try:
-            await asyncio.wait_for(
-                ws.send(json.dumps(payload, ensure_ascii=False)), timeout=timeout
-            )
-        except TimeoutError as exc:
-            self._pending.pop(req_id, None)
-            with contextlib.suppress(Exception):
-                await ws.close()
-            err = TimeoutError(f"WeCom {cmd} timed out writing to WebSocket")
-            if is_delivery:
-                raise DeliveryUnknown(err) from exc
-            raise err from exc
-        except (ConnectionError, WebSocketException) as exc:
-            self._pending.pop(req_id, None)
-            if is_delivery:
-                raise DeliveryUnknown(exc) from exc
-            raise
-        except Exception:
-            self._pending.pop(req_id, None)
-            raise
-        try:
-            reply = await asyncio.wait_for(fut, timeout=timeout)
-        except TimeoutError as exc:
-            self._pending.pop(req_id, None)
-            err = TimeoutError(f"WeCom {cmd} timed out waiting for ack")
-            if is_delivery:
-                raise DeliveryUnknown(err) from exc
-            raise err from exc
-        except ConnectionError as exc:
+            try:
+                await asyncio.wait_for(
+                    ws.send(json.dumps(payload, ensure_ascii=False)), timeout=timeout
+                )
+            except TimeoutError as exc:
+                fut.cancel()
+                with contextlib.suppress(Exception):
+                    await ws.close()
+                raise TimeoutError(
+                    f"WeCom {cmd} timed out writing to WebSocket"
+                ) from exc
+            try:
+                reply = await asyncio.wait_for(fut, timeout=timeout)
+            except TimeoutError as exc:
+                raise TimeoutError(f"WeCom {cmd} timed out waiting for ack") from exc
+        except (TimeoutError, ConnectionError, WebSocketException) as exc:
             if is_delivery:
                 raise DeliveryUnknown(exc) from exc
             raise
+        finally:
+            self._pending.pop(req_id, None)
         errcode = reply.get("errcode", 0)
         if errcode != 0:
             raise WeComApiError(cmd, int(errcode), str(reply.get("errmsg", "")))
@@ -339,10 +326,7 @@ class WeComWSClient:
             },
             is_delivery=True,
         )
-        headers = reply.get("headers")
-        if isinstance(headers, dict) and isinstance(headers.get("req_id"), str):
-            return headers["req_id"]
-        return ""
+        return reply["headers"]["req_id"]
 
     def upload_and_send_media(self, chatid: str, filename: str, data: bytes) -> str:
         """Upload media in chunks over WebSocket and send it to `chatid`."""
@@ -397,7 +381,4 @@ class WeComWSClient:
             },
             is_delivery=True,
         )
-        headers = send_reply.get("headers")
-        if isinstance(headers, dict) and isinstance(headers.get("req_id"), str):
-            return headers["req_id"]
-        return ""
+        return send_reply["headers"]["req_id"]

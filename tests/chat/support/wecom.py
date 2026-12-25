@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import http.server
 import json
 import subprocess
@@ -26,6 +27,13 @@ from agentkit.chat._wecom_ws import (
 )
 from agentkit.chat.testing import MockRuntime
 from agentkit.chat.wecom import WeComAdapter
+
+FAKE_WAV = b"RIFF\x24\x00\x00\x00WAVEfmt "
+
+
+def fake_ffmpeg(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    Path(cmd[-1]).write_bytes(FAKE_WAV)
+    return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
 
 def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
@@ -113,7 +121,6 @@ class FakeWeComGateway:
         self.connections = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
-        self._server: Any = None
         self._ready = threading.Event()
         self._active_ws: Any = None
         self._stop_fut: asyncio.Future[None] | None = None
@@ -159,7 +166,6 @@ class FakeWeComGateway:
         self._loop = asyncio.get_running_loop()
         self._stop_fut = self._loop.create_future()
         async with serve(self._handle, "127.0.0.1", 0) as server:
-            self._server = server
             sock = next(iter(server.sockets))
             port = sock.getsockname()[1]
             self.url = f"ws://127.0.0.1:{port}"
@@ -179,99 +185,49 @@ class FakeWeComGateway:
                 body = frame.get("body") or {}
                 if cmd in self.silent_cmds:
                     continue
+                reply: dict[str, Any] = {
+                    "headers": {"req_id": req_id},
+                    "errcode": 0,
+                    "errmsg": "ok",
+                }
                 if cmd == CMD_SUBSCRIBE:
-                    ok = (
-                        body.get("bot_id") == self.expected_bot_id
-                        and body.get("secret") == self.expected_secret
-                    )
-                    reply = (
-                        {"headers": {"req_id": req_id}, "errcode": 0, "errmsg": "ok"}
-                        if ok
-                        else {
-                            "headers": {"req_id": req_id},
+                    if (body.get("bot_id"), body.get("secret")) != (
+                        self.expected_bot_id,
+                        self.expected_secret,
+                    ):
+                        reply |= {
                             "errcode": 853000,
                             "errmsg": "invalid bot_id or secret",
                         }
-                    )
-                    await ws.send(json.dumps(reply))
                 elif cmd == CMD_PING:
                     self.pings += 1
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "headers": {"req_id": req_id},
-                                "errcode": 0,
-                                "errmsg": "ok",
-                            }
-                        )
-                    )
                 elif cmd == CMD_UPLOAD_INIT:
                     uid = f"up-{len(self.uploads) + 1}"
                     self.uploads[uid] = {"meta": body, "chunks": {}}
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "headers": {"req_id": req_id},
-                                "errcode": 0,
-                                "errmsg": "ok",
-                                "body": {"upload_id": uid},
-                            }
-                        )
-                    )
+                    reply["body"] = {"upload_id": uid}
                 elif cmd == CMD_UPLOAD_CHUNK:
-                    uid = body["upload_id"]
-                    self.uploads[uid]["chunks"][body["chunk_index"]] = base64.b64decode(
-                        body["base64_data"]
-                    )
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "headers": {"req_id": req_id},
-                                "errcode": 0,
-                                "errmsg": "ok",
-                            }
-                        )
-                    )
+                    chunks = self.uploads[body["upload_id"]]["chunks"]
+                    chunks[body["chunk_index"]] = base64.b64decode(body["base64_data"])
                 elif cmd == CMD_UPLOAD_FINISH:
                     uid = body["upload_id"]
                     rec = self.uploads[uid]
-                    ordered = b"".join(
-                        rec["chunks"][i] for i in sorted(rec["chunks"].keys())
+                    rec["assembled"] = b"".join(
+                        rec["chunks"][i] for i in sorted(rec["chunks"])
                     )
-                    rec["assembled"] = ordered
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "headers": {"req_id": req_id},
-                                "errcode": 0,
-                                "errmsg": "ok",
-                                "body": {
-                                    "type": rec["meta"]["type"],
-                                    "media_id": f"media-{uid}",
-                                },
-                            }
-                        )
-                    )
+                    reply["body"] = {
+                        "type": rec["meta"]["type"],
+                        "media_id": f"media-{uid}",
+                    }
                 elif cmd == CMD_SEND_MSG:
                     send_count += 1
-                    fail = (
+                    if (
                         self.fail_send_after is not None
                         and send_count > self.fail_send_after
-                    )
-                    reply = (
-                        {
-                            "headers": {"req_id": req_id},
-                            "errcode": 40001,
-                            "errmsg": "send rejected",
-                        }
-                        if fail
-                        else {
-                            "headers": {"req_id": req_id},
-                            "errcode": 0,
-                            "errmsg": "ok",
-                        }
-                    )
-                    await ws.send(json.dumps(reply))
+                    ):
+                        reply |= {"errcode": 40001, "errmsg": "send rejected"}
+                else:
+                    continue
+                await ws.send(json.dumps(reply))
         finally:
             if self._active_ws is ws:
                 self._active_ws = None
@@ -391,9 +347,15 @@ class FakeMcpServer:
                 elif name == "message_files_get":
                     mid = args.get("media_id", "")
                     resolved_mid = parent.rotated_media.get(mid, mid)
-                    if resolved_mid in parent.raw_file_content:
-                        fname, encoded = parent.raw_file_content[resolved_mid]
-                        payload = {
+                    if resolved_mid in parent.files:
+                        fname, raw = parent.files[resolved_mid]
+                        encoded = base64.b64encode(raw).decode("ascii")
+                    else:
+                        fname, encoded = parent.raw_file_content.get(
+                            resolved_mid, ("", "")
+                        )
+                    payload = (
+                        {
                             "errcode": 0,
                             "errmsg": "ok",
                             "media_item": {
@@ -402,22 +364,9 @@ class FakeMcpServer:
                                 "file_path": {"file_name": fname, "content": encoded},
                             },
                         }
-                    elif resolved_mid not in parent.files:
-                        payload = {"errcode": 40007, "errmsg": "invalid media_id"}
-                    else:
-                        fname, raw = parent.files[resolved_mid]
-                        payload = {
-                            "errcode": 0,
-                            "errmsg": "ok",
-                            "media_item": {
-                                "media_id": mid,
-                                "file_name": fname,
-                                "file_path": {
-                                    "file_name": fname,
-                                    "content": base64.b64encode(raw).decode("ascii"),
-                                },
-                            },
-                        }
+                        if fname
+                        else {"errcode": 40007, "errmsg": "invalid media_id"}
+                    )
                 else:
                     payload = {"errcode": 404, "errmsg": "unknown tool"}
                 self._reply(
@@ -490,20 +439,16 @@ class FakeMcpServer:
     def format_message(self, msg: dict[str, Any]) -> dict[str, Any]:
         if not self.rotate_media_ids:
             return msg
-        cloned = json.loads(json.dumps(msg))
-        mtype = cloned.get("msg_type") or cloned.get("msgtype")
-        if mtype in ("voice", "image", "file", "video") and isinstance(
-            cloned.get(mtype), dict
-        ):
-            mid = cloned[mtype].get("media_id")
-            if isinstance(mid, str) and mid:
-                cloned[mtype]["media_id"] = self._rotate_id(mid)
-        elif mtype == "mixed" and isinstance(cloned.get("mixed"), dict):
-            for entry in cloned["mixed"].get("msg_item") or []:
-                if isinstance(entry, dict) and isinstance(entry.get("image"), dict):
-                    mid = entry["image"].get("media_id")
-                    if isinstance(mid, str) and mid:
-                        entry["image"]["media_id"] = self._rotate_id(mid)
+        cloned = copy.deepcopy(msg)
+        mtype = cloned["msg_type"]
+        if mtype == "mixed":
+            parts = [
+                item["image"] for item in cloned["mixed"]["msg_item"] if "image" in item
+            ]
+        else:
+            parts = [] if mtype == "text" else [cloned[mtype]]
+        for part in parts:
+            part["media_id"] = self._rotate_id(part["media_id"])
         return cloned
 
     def stop(self) -> None:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import threading
 import time
 from collections import Counter
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from agentkit.chat._bounded import KeyedLocks
+from agentkit.chat._fsio import atomic_write_text
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
     HistoryPageLimitError,
@@ -234,10 +234,7 @@ class WeComHistoryTracker:
                 "groups": {key: item.to_json() for key, item in self._groups.items()}
             }
             try:
-                self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._state_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(payload), encoding="utf-8")
-                os.replace(tmp, self._state_path)
+                atomic_write_text(self._state_path, json.dumps(payload))
             except OSError as exc:
                 logger.warning("Failed to persist WeCom history state: %s", exc)
 

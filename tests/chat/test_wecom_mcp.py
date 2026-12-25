@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.wecom import FakeMcpServer
+from support.wecom import FAKE_WAV, FakeMcpServer, fake_ffmpeg
 
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
@@ -114,13 +114,7 @@ def test_save_history_media_voice_wav_and_write_error(
             media_ids=("mid-voice-1",),
         )
 
-        def _fake_ffmpeg(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            Path(cmd[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-            return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-        monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+        monkeypatch.setattr(subprocess, "run", fake_ffmpeg)
         saved = save_history_media(client, msg, media_dir=tmp_path / "media")
         assert len(saved) == 1
         kind, detail = saved[0]
@@ -137,20 +131,6 @@ def test_save_history_media_voice_wav_and_write_error(
         repeat = save_history_media(client, msg, media_dir=tmp_path / "media")
         assert repeat[0][1].endswith(".amr")
         assert saved_path.exists()
-
-        mcp.files["mid-amr-wav-name"] = ("misnamed.wav", b"#!AMR\nfake-amr-frames")
-        misnamed_msg = HistoryMessage(
-            send_time="2026-12-23 08:02:00",
-            ts=1797984120,
-            userid="u-alice",
-            user_name="Alice",
-            msg_type="voice",
-            media_ids=("mid-amr-wav-name",),
-        )
-        kept = save_history_media(client, misnamed_msg, media_dir=tmp_path / "media")
-        kept_path = Path(kept[0][1].removeprefix("saved: "))
-        assert kept_path.exists()
-        assert kept_path.suffix == ".amr"
 
         blocked_dir = tmp_path / "not-a-dir"
         blocked_dir.write_text("file", encoding="utf-8")
@@ -177,19 +157,11 @@ def test_save_history_media_misnamed_wav_preserves_prior_wav_on_failure(
             msg_type="voice",
             media_ids=("mid-amr-wav",),
         )
-        wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt "
-
-        def _fake_ffmpeg(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            Path(cmd[-1]).write_bytes(wav_bytes)
-            return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-        monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+        monkeypatch.setattr(subprocess, "run", fake_ffmpeg)
         first = save_history_media(client, msg, media_dir=tmp_path / "media")
         wav_path = Path(first[0][1].removeprefix("saved: "))
         assert wav_path.suffix == ".wav"
-        assert wav_path.read_bytes() == wav_bytes
+        assert wav_path.read_bytes() == FAKE_WAV
 
         def _failing_ffmpeg(
             cmd: list[str], **kwargs: Any
@@ -201,7 +173,7 @@ def test_save_history_media_misnamed_wav_preserves_prior_wav_on_failure(
         fallback_path = Path(second[0][1].removeprefix("saved: "))
         assert fallback_path.suffix == ".amr"
         assert fallback_path.read_bytes() == b"#!AMR\nfake-amr-frames"
-        assert wav_path.read_bytes() == wav_bytes
+        assert wav_path.read_bytes() == FAKE_WAV
     finally:
         mcp.stop()
 
