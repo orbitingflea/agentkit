@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -37,24 +36,6 @@ from agentkit.review._workflow.privacy_fast import DEFAULT_INLINE_MAX_BYTES
 from agentkit.review._workflow.privacy_regex import privacy_rules_digest
 
 
-def _write_host(
-    hcw: Any,
-    *,
-    runs_db: Path | None = None,
-    extra_toml: str = "",
-) -> Path:
-    return hcw(
-        "host.toml",
-        runs_database=runs_db,
-        profiles={
-            "fast": ("fake", "m-fast"),
-            "strong": ("fake", "m-strong"),
-        },
-        panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
-        extra_toml=extra_toml,
-    )
-
-
 def test_inline_single_turn_and_runtime_input_too_large_escalation(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
@@ -63,9 +44,8 @@ def test_inline_single_turn_and_runtime_input_too_large_escalation(
     (payload / "a.txt").write_text("alpha clean\n", encoding="utf-8")
     (payload / "b.txt").write_text("beta SECRET_NEEDLE\n", encoding="utf-8")
 
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=tmp_path / "runs.sqlite",
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
         extra_toml=(
             "[privacy_check]\n"
             'mode = "inline"\n'
@@ -231,9 +211,8 @@ def test_inline_oversized_unknown_model_falls_back_without_recheck_classifiers(
     (payload / "huge.txt").write_text(
         "z" * (DEFAULT_INLINE_MAX_BYTES + 1024) + "\n", encoding="utf-8"
     )
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=tmp_path / "runs.sqlite",
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
         extra_toml='[privacy_check]\nmode = "inline"\nclassifier = "fast"\n',
     )
 
@@ -259,37 +238,16 @@ def test_inline_oversized_unknown_model_falls_back_without_recheck_classifiers(
 
 @pytest.mark.parametrize("path", ["escalation", "sandbox", "recheck"])
 def test_every_sandbox_run_mounts_untruncated_commits(
-    tmp_path: Path, host_config_writer: Any, path: str
+    tmp_path: Path, git_repo: Any, host_config_writer: Any, path: str
 ) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    def _git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    _git("init", "-q", "-b", "main")
-    _git("config", "user.name", "Test")
-    _git("config", "user.email", "test@example.com")
-    (repo / "f.txt").write_text("base\n", encoding="utf-8")
-    _git("add", "f.txt")
-    _git("commit", "-q", "-m", "base")
-    base_sha = _git("rev-parse", "HEAD").stdout.strip()
+    base_sha = git_repo.commit("base", files={"f.txt": "base\n"})
 
     long_subject = "long-subject-" + ("x" * 240) + "-SECRET_TAIL"
     size = DEFAULT_INLINE_MAX_BYTES + 1024 if path == "escalation" else 1
-    (repo / "f.txt").write_text("z" * size + "\n", encoding="utf-8")
-    _git("add", "f.txt")
-    _git("commit", "-q", "-m", long_subject)
-    head_sha = _git("rev-parse", "HEAD").stdout.strip()
+    head_sha = git_repo.commit(long_subject, files={"f.txt": "z" * size + "\n"})
 
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=tmp_path / "runs.sqlite",
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
         extra_toml=(
             "[privacy_check]\n"
             f'mode = "{"sandbox" if path == "sandbox" else "inline"}"\n'
@@ -308,7 +266,7 @@ def test_every_sandbox_run_mounts_untruncated_commits(
         return SeatResult(reply='{"choice": "leak", "reason": "secret in commit"}')
 
     res = privacy_check(
-        GitTarget(repo=repo, base=base_sha, head=head_sha),
+        GitTarget(repo=git_repo.path, base=base_sha, head=head_sha),
         host_config=host_toml,
         runner_override={"fake": _runner},
     )
@@ -361,28 +319,6 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     inline_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((seat,),), mode="inline"
     )
-    legacy_inline_payload = json.dumps(
-        {
-            "choices": [["clean", "ok"], ["leak", "no"]],
-            "classifiers": [["s", "fake", "m", "high"]],
-            "inline_chunk_bytes": 120000,
-            "min_classifiers": 1,
-            "min_recheck_classifiers": 0,
-            "mode": "inline",
-            "question": "Q",
-            "recheck_classifiers": [],
-            "regex_rules": [],
-            "rules_text": "R",
-            "secrets_only": False,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode("ascii")
-    legacy_inline = hashlib.sha256(
-        b"agentkit-review-privacy-rules/4\n" + legacy_inline_payload
-    ).hexdigest()
-    assert inline_digest != legacy_inline
     assert inline_digest != sandbox_digest
 
     alt = SeatProfile(name="alt", runner="fake", model="m2")

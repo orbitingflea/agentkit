@@ -552,3 +552,11 @@ def test_missing_message_text(tmp_path: Path) -> None:
     write(tmp_path, data)
     with pytest.raises(agentkit.agent.SessionViewError):
         agentkit.agent.read_session_view(thread_id=THREAD)
+
+
+def test_missing_object_includes_cause_in_error(tmp_path: Path) -> None:
+    write(tmp_path, fixture())
+    for obj in tmp_path.glob("*.gz"):
+        obj.unlink()
+    with pytest.raises(agentkit.agent.SessionViewError, match="'error':"):
+        agentkit.agent.read_session_view(thread_id=THREAD)

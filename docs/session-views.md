@@ -36,7 +36,7 @@ status: stable
 
 ## Archives
 
-- `agentkit.agent.check_t3_thread(thread_id, tables)` checks the stored rows of a T3 thread before they are archived. It reads the tables in name order and one row at a time, so an iterator of rows keeps memory small. It returns the driver and native ID of each session that the rows prove, and raises `SessionViewError` for a damaged row. `read_t3_archive(...)` reads one archived thread. `unique_json_object` is a `json` `object_pairs_hook` that rejects a repeated field name.
+- `agentkit.agent.read_t3_archive(...)` loads one archived T3 thread and returns a `ThreadArchive`; accessing `.view` decodes the stored rows and raises `SessionViewError` on damaged rows.
 
 [^archive]: Transcript archive settings
 [^bookmark]: Proven cursor rules

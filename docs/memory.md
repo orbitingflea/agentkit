@@ -157,7 +157,7 @@ On each other machine, set `paths.synced_url` to the URL of the memory service a
 
 ## Hooks and background helper
 
-Run `agentkit sync global` with memory enabled to install the [memory hooks](../src/agentkit/assets/memory/hooks/) and [memory skill](../src/agentkit/assets/memory/skills/agentkit-memory/SKILL.md). The `PreTool` write guard needs `agentkit-hooks-runner` (`cargo install --locked --path hooks-rs/program`).
+Run `agentkit sync global` with memory enabled to install the [memory hooks](../src/agentkit/assets/memory/hooks/) and [memory skill](../src/agentkit/assets/memory/skills/agentkit-memory/SKILL.md). The hooks, the write guard and the delivery of selected items need `agentkit-hooks-runner` (`cargo install --locked --path hooks-rs/program`).
 
 Add this plugin to `~/.config/agentkit-helper/config.toml`:
 

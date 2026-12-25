@@ -58,7 +58,6 @@ fn answer(request: &Request) -> Result<(), Fault> {
         Some("snapshot") => thread::snapshot(request)?,
         Some("follow") => thread::follow(request)?,
         Some("archive") => archived::read(request)?,
-        Some("check") => archived::check(request)?,
         Some("view") => transcript::view(request)?,
         Some("read") => transcript::read(request)?,
         Some("unread_work") => transcript::unread_work(request)?,

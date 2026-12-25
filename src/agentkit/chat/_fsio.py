@@ -8,9 +8,9 @@ import os
 import tempfile
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from agentkit._slots import last_line_end
 
-_SCAN_CHUNK_BYTES = 4096
+logger = logging.getLogger(__name__)
 
 __all__ = ["append_line", "atomic_write_text", "fsync_dir", "read_lines"]
 
@@ -74,22 +74,6 @@ def read_lines(path: str | Path) -> list[str]:
     return lines
 
 
-def _find_last_newline_end(fd: int, size: int) -> int:
-    """Return byte offset right after the last `\\n` before `size`, or 0 if none."""
-    pos = size
-    while pos > 0:
-        start = max(0, pos - _SCAN_CHUNK_BYTES)
-        os.lseek(fd, start, os.SEEK_SET)
-        chunk = os.read(fd, pos - start)
-        if not chunk:
-            break
-        nl = chunk.rfind(b"\n")
-        if nl != -1:
-            return start + nl + 1
-        pos = start
-    return 0
-
-
 def _write_all(fd: int, payload: bytes) -> None:
     view = memoryview(payload)
     written = 0
@@ -110,18 +94,15 @@ def append_line(path: str | Path, line: str) -> None:
     fd = os.open(target, os.O_RDWR | os.O_CREAT, 0o666)
     try:
         size = os.lseek(fd, 0, os.SEEK_END)
-        if size > 0:
-            os.lseek(fd, size - 1, os.SEEK_SET)
-            last = os.read(fd, 1)
-            if last != b"\n":
-                truncate_to = _find_last_newline_end(fd, size)
-                logger.warning(
-                    "Truncating %d-byte torn tail in %s before append",
-                    size - truncate_to,
-                    target,
-                )
-                os.ftruncate(fd, truncate_to)
-                os.lseek(fd, truncate_to, os.SEEK_SET)
+        truncate_to = last_line_end(fd)
+        if truncate_to < size:
+            logger.warning(
+                "Truncating %d-byte torn tail in %s before append",
+                size - truncate_to,
+                target,
+            )
+            os.ftruncate(fd, truncate_to)
+            os.lseek(fd, truncate_to, os.SEEK_SET)
         _write_all(fd, payload)
         os.fsync(fd)
     finally:

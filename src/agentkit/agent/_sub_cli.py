@@ -48,7 +48,7 @@ def _default_spec(text: str) -> tuple[str, str]:
         raise argparse.ArgumentTypeError(
             f"expected <launch>=<path> with launch in {{{', '.join(sorted(LAUNCH_KINDS))}}}: {text!r}"
         )
-    return launch, path
+    return launch, path.strip()
 
 
 def _read_event_stdin() -> dict[str, Any]:

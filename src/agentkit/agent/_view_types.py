@@ -43,21 +43,15 @@ def validate_line_range(start_line: int, end_line: int | None) -> None:
 
 
 def validate_session_view_kind(view: object) -> SessionViewKind:
-    if view == "messages":
-        return "messages"
-    if view == "trace":
-        return "trace"
-    if view == "activity":
-        return "activity"
+    if isinstance(view, str) and view in SESSION_VIEWS:
+        return view
     raise ConfigError(f"view must be one of {sorted(SESSION_VIEWS)}: {view!r}")
 
 
 def _plain_json(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _plain_json(v) for k, v in value.items()}
-    if isinstance(value, tuple):
-        return [_plain_json(v) for v in value]
-    if isinstance(value, list):
+    if isinstance(value, (tuple, list)):
         return [_plain_json(v) for v in value]
     return value
 

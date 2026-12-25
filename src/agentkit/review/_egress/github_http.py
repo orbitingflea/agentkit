@@ -47,7 +47,6 @@ class InspectionPlan:
 
     repo_slug: str | None
     canonical_payload: bytes
-    is_graphql: bool
 
 
 def extract_rest_repo_slug(path: str) -> str | None:
@@ -88,9 +87,7 @@ def _slug_from_mapping(obj: Mapping[str, object]) -> str | None:
         owner = owner_obj
     elif isinstance(owner_obj, Mapping) and isinstance(owner_obj.get("login"), str):
         owner = str(owner_obj["login"])
-    elif isinstance(obj.get("repositoryOwner"), str):
-        owner = str(obj["repositoryOwner"])
-    name_raw = obj.get("repo") or obj.get("repositoryName") or obj.get("name")
+    name_raw = obj.get("repo") or obj.get("name")
     if owner and isinstance(name_raw, str):
         try:
             return parse_repo_slug(f"{owner}/{name_raw}")
@@ -137,14 +134,8 @@ class RepoNodeCache:
         root_slug = extract_rest_repo_slug(path)
         entries: list[tuple[str, str]] = []
         self._walk_json(doc, root_slug, entries, depth=0)
-        if not entries:
-            return
-        with self._lock:
-            for nid, slug in entries:
-                self._data[nid] = slug
-                self._data.move_to_end(nid)
-            while len(self._data) > self._max_entries:
-                self._data.popitem(last=False)
+        for nid, slug in entries:
+            self.put(nid, slug)
 
     def _walk_json(
         self,
@@ -255,8 +246,6 @@ def is_graphql_mutation(query: str) -> bool:
         while i < n and (query[i].isalnum() or query[i] == "_"):
             i += 1
         kw = query[start:i]
-        if kw in ("mutation", "subscription"):
-            return True
         if kw not in ("query", "fragment"):
             return True
         if kw == "query":
@@ -433,7 +422,6 @@ def inspect_github_request(
     return InspectionPlan(
         repo_slug=repo_slug,
         canonical_payload=canonical,
-        is_graphql=is_graphql,
     )
 
 

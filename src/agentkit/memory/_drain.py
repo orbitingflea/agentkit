@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import AgentKitAgentError
 from agentkit.memory import (
     AgentKitMemoryError,
@@ -47,17 +48,12 @@ from agentkit.memory._quota import (
     record_profile_quota_backoff,
 )
 from agentkit.memory._session_state import _log_organizer_run_safe
-from agentkit.memory._slots import acquire_slot_blocking
 from agentkit.memory._spawn import (
     _resolve_extractor_policy,
     _run_lock_path,
     _spawn_drainer,
 )
-from agentkit.memory._store import has_initialized_pool, validate_layout
-
-__all__ = [
-    "drain_all",
-]
+from agentkit.memory._store import initialized_pools, validate_layout
 
 
 def _due_batch(
@@ -105,7 +101,7 @@ def _drain_transcript(
         try:
             cfg = config if config is not None else load_host_config(eff_hc)
             layout = validate_layout(bm.layout)
-            if not has_initialized_pool(layout):
+            if not initialized_pools(layout):
                 raise ValidationError("no initialized v3 memory pools found")
         except (ConfigError, ValidationError) as exc:
             return ExtractOutcome(

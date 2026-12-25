@@ -5,12 +5,12 @@ from __future__ import annotations
 import http.client
 import io
 import socket
-import tempfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, call
 
 import pytest
+from egress_support import ask_once, proxy_socket
 
 from agentkit.review._egress import (
     PrivacyProxyServer,
@@ -24,25 +24,55 @@ _PUBLIC_ADDR_INFO = [
 ]
 
 
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path, host: str = "api.github.com") -> None:
-        super().__init__(host, timeout=10.0)
-        self._socket_path = str(socket_path)
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
+def _resolve_literal_or_public(
+    host: str, port: int, *_args: Any, **_kwargs: Any
+) -> list[tuple[Any, ...]]:
+    """Return a literal local address unchanged, as the real lookup does."""
+    if host in ("127.0.0.1", "::1"):
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (host, port))]
+    return list(_PUBLIC_ADDR_INFO)
 
 
-def _write_host(hcw: Any, runs_db: Path) -> Path:
-    return hcw(
-        "host.toml",
-        runs_database=runs_db,
-        profiles={"fast": ("fake", "m-fast")},
-        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+def _upstream_response(
+    status_line: str, data: bytes, *, chunked: bool = False
+) -> tuple[http.client.HTTPResponse, Mock]:
+    """Make a real response that counts its reads; return it and the read counter."""
+    if chunked:
+        wire = b"Transfer-Encoding: chunked\r\n\r\n40000\r\n" + data + b"\r\n0\r\n\r\n"
+    else:
+        wire = f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data
+    upstream = Mock()
+    upstream.makefile.return_value = io.BytesIO(
+        f"HTTP/1.1 {status_line}\r\n".encode("ascii") + wire
     )
+    response = http.client.HTTPResponse(upstream)
+    response.begin()
+    reads = Mock(wraps=response.read)
+    response.read = reads
+    return response, reads
+
+
+def _stream_once(
+    request: bytes, allowed_hosts: list[str]
+) -> tuple[int, bytes, PrivacyProxyServer]:
+    """Send one raw request through a proxy that uses the real forwarder."""
+    with (
+        proxy_socket() as path,
+        PrivacyProxyServer(
+            path,
+            host_config=path.with_name("missing.toml"),
+            extra_allowed_hosts=allowed_hosts,
+        ) as proxy,
+        socket.socket(socket.AF_UNIX) as client,
+    ):
+        client.settimeout(5)
+        client.connect(str(path))
+        client.sendall(request)
+        proxy.handle_request()
+        with http.client.HTTPResponse(client) as result:
+            result.begin()
+            return result.status, result.read(), proxy
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -50,16 +80,7 @@ def test_conditional_range_download_streams_public_host(
     monkeypatch: pytest.MonkeyPatch, chunked: bool
 ) -> None:
     data = b"x" * (256 * 1024)
-    if chunked:
-        wire = b"Transfer-Encoding: chunked\r\n\r\n40000\r\n" + data + b"\r\n0\r\n\r\n"
-    else:
-        wire = b"Content-Length: 262144\r\n\r\n" + data
-    upstream = Mock()
-    upstream.makefile.return_value = io.BytesIO(
-        b"HTTP/1.1 206 Partial Content\r\n" + wire
-    )
-    response = http.client.HTTPResponse(upstream)
-    response.begin()
+    response, reads = _upstream_response("206 Partial Content", data, chunked=chunked)
     connection = Mock()
     connection.getresponse.return_value = response
 
@@ -67,34 +88,19 @@ def test_conditional_range_download_streams_public_host(
     monkeypatch.setattr(
         http_wire, "_PinnedHTTPSConnection", Mock(return_value=connection)
     )
-    reads = Mock(wraps=response.read)
-    monkeypatch.setattr(response, "read", reads)
 
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        path = Path(folder) / "proxy.sock"
-        with (
-            PrivacyProxyServer(
-                path,
-                host_config=Path(folder) / "missing.toml",
-                extra_allowed_hosts=["api.github.com"],
-            ) as proxy,
-            socket.socket(socket.AF_UNIX) as client,
-        ):
-            client.settimeout(5)
-            client.connect(str(path))
-            client.sendall(
-                b"GET /file HTTP/1.1\r\n"
-                b"Host: storage.example.com\r\n"
-                b"Authorization: Bearer secret\r\n"
-                b"Cookie: session=secret\r\n"
-                b"Range: bytes=1-\r\n"
-                b'If-Range: "version"\r\n\r\n'
-            )
-            proxy.handle_request()
-            with http.client.HTTPResponse(client) as result:
-                result.begin()
-                assert result.status == 206
-                assert result.read() == data
+    status, received, _proxy = _stream_once(
+        (
+            b"GET /file HTTP/1.1\r\n"
+            b"Host: storage.example.com\r\n"
+            b"Authorization: Bearer secret\r\n"
+            b"Cookie: session=secret\r\n"
+            b"Range: bytes=1-\r\n"
+            b'If-Range: "version"\r\n\r\n'
+        ),
+        ["api.github.com"],
+    )
+    assert status == 206 and received == data
 
     assert len(reads.call_args_list) > 1
     assert all(c.args and 0 < c.args[0] < len(data) for c in reads.call_args_list)
@@ -111,16 +117,9 @@ def test_redirected_conditional_range_download_streams_and_pins(
     monkeypatch: pytest.MonkeyPatch, chunked: bool
 ) -> None:
     data = b"y" * (256 * 1024)
-    if chunked:
-        wire = b"Transfer-Encoding: chunked\r\n\r\n40000\r\n" + data + b"\r\n0\r\n\r\n"
-    else:
-        wire = b"Content-Length: 262144\r\n\r\n" + data
-    upstream = Mock()
-    upstream.makefile.return_value = io.BytesIO(
-        b"HTTP/1.1 206 Partial Content\r\n" + wire
+    download_resp, reads = _upstream_response(
+        "206 Partial Content", data, chunked=chunked
     )
-    download_resp = http.client.HTTPResponse(upstream)
-    download_resp.begin()
 
     redirect_resp = Mock(status=302, reason="Found")
     redirect_resp.getheaders.return_value = [
@@ -135,34 +134,19 @@ def test_redirected_conditional_range_download_streams_and_pins(
     monkeypatch.setattr(http.client, "HTTPSConnection", Mock(return_value=allowed_conn))
     pinned_cls = Mock(return_value=pinned_conn)
     monkeypatch.setattr(http_wire, "_PinnedHTTPSConnection", pinned_cls)
-    reads = Mock(wraps=download_resp.read)
-    monkeypatch.setattr(download_resp, "read", reads)
 
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        path = Path(folder) / "proxy.sock"
-        with (
-            PrivacyProxyServer(
-                path,
-                host_config=Path(folder) / "missing.toml",
-                extra_allowed_hosts=["api.github.com"],
-            ) as proxy,
-            socket.socket(socket.AF_UNIX) as client,
-        ):
-            client.settimeout(5)
-            client.connect(str(path))
-            client.sendall(
-                b"GET /repos/acme/app/actions/artifacts/7/zip HTTP/1.1\r\n"
-                b"Host: api.github.com\r\n"
-                b"Authorization: Bearer gh-secret\r\n"
-                b"Cookie: sid=secret\r\n"
-                b"Range: bytes=1-\r\n"
-                b'If-Range: "version"\r\n\r\n'
-            )
-            proxy.handle_request()
-            with http.client.HTTPResponse(client) as result:
-                result.begin()
-                assert result.status == 206
-                assert result.read() == data
+    status, received, _proxy = _stream_once(
+        (
+            b"GET /repos/acme/app/actions/artifacts/7/zip HTTP/1.1\r\n"
+            b"Host: api.github.com\r\n"
+            b"Authorization: Bearer gh-secret\r\n"
+            b"Cookie: sid=secret\r\n"
+            b"Range: bytes=1-\r\n"
+            b'If-Range: "version"\r\n\r\n'
+        ),
+        ["api.github.com"],
+    )
+    assert status == 206 and received == data
 
     assert len(reads.call_args_list) > 1
     assert all(c.args and 0 < c.args[0] < len(data) for c in reads.call_args_list)
@@ -272,35 +256,26 @@ def test_proxy_follows_public_https_redirects(
             b"" if method == "HEAD" else b"download",
         )
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
     allowed = {"api.github.com", "uploads.github.com", "github.com", *extra_allowed}
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path,
-            host_config=config,
-            extra_allowed_hosts=extra_allowed,
-            forwarder=forward,
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, start_host)
-            conn.request(
-                method,
-                "/repos/acme/app/actions/artifacts/7/zip",
-                headers={
-                    "Authorization": "Bearer gh-token",
-                    "Proxy-Authorization": "Basic c2VjcmV0",
-                    "Cookie": "sid=secret",
-                    "X-API-Key": "custom-secret",
-                    "X-Private": "private-value",
-                    "Range": "bytes=0-7",
-                    "Accept-Encoding": "gzip",
-                },
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            content_length = resp.getheader("Content-Length")
-            conn.close()
+    resp, body = ask_once(
+        config,
+        method,
+        "/repos/acme/app/actions/artifacts/7/zip",
+        host=start_host,
+        headers={
+            "Authorization": "Bearer gh-token",
+            "Proxy-Authorization": "Basic c2VjcmV0",
+            "Cookie": "sid=secret",
+            "X-API-Key": "custom-secret",
+            "X-Private": "private-value",
+            "Range": "bytes=0-7",
+            "Accept-Encoding": "gzip",
+        },
+        extra_allowed_hosts=extra_allowed,
+        forwarder=forward,
+    )
+    content_length = resp.getheader("Content-Length")
 
     assert resp.status == 200
     assert content_length == "8"
@@ -332,13 +307,7 @@ def test_redirect_to_private_allowed_host_streams_without_node_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = b'{"node_id":"R_123","pad":"' + (b"a" * (256 * 1024)) + b'"}'
-    upstream = Mock()
-    upstream.makefile.return_value = io.BytesIO(
-        f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n".encode("ascii")
-        + payload
-    )
-    download_resp = http.client.HTTPResponse(upstream)
-    download_resp.begin()
+    download_resp, reads = _upstream_response("200 OK", payload)
 
     redirect_resp = Mock(status=302, reason="Found")
     redirect_resp.getheaders.return_value = [
@@ -359,37 +328,22 @@ def test_redirect_to_private_allowed_host_streams_without_node_cache(
     monkeypatch.setattr(
         "agentkit.review._egress.proxy.resolve_public_addrs", fail_public_resolve
     )
-    reads = Mock(wraps=download_resp.read)
-    monkeypatch.setattr(download_resp, "read", reads)
 
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        path = Path(folder) / "proxy.sock"
-        with (
-            PrivacyProxyServer(
-                path,
-                host_config=Path(folder) / "missing.toml",
-                extra_allowed_hosts=[
-                    "ghe.example.com",
-                    "downloads.ghe.example.com",
-                ],
-            ) as proxy,
-            socket.socket(socket.AF_UNIX) as client,
-        ):
-            client.settimeout(5)
-            client.connect(str(path))
-            client.sendall(
-                b"GET /repos/acme/app/zipball/main HTTP/1.1\r\n"
-                b"Host: ghe.example.com\r\n"
-                b"Authorization: Bearer ghe-secret\r\n"
-                b"Cookie: sid=secret\r\n"
-                b"Range: bytes=0-\r\n\r\n"
-            )
-            proxy.handle_request()
-            with http.client.HTTPResponse(client) as result:
-                result.begin()
-                assert result.status == 200
-                assert result.read() == payload
-            assert proxy.node_cache.get("R_123") is None
+    status, received, proxy = _stream_once(
+        (
+            b"GET /repos/acme/app/zipball/main HTTP/1.1\r\n"
+            b"Host: ghe.example.com\r\n"
+            b"Authorization: Bearer ghe-secret\r\n"
+            b"Cookie: sid=secret\r\n"
+            b"Range: bytes=0-\r\n\r\n"
+        ),
+        [
+            "ghe.example.com",
+            "downloads.ghe.example.com",
+        ],
+    )
+    assert status == 200 and received == payload
+    assert proxy.node_cache.get("R_123") is None
 
     assert len(reads.call_args_list) > 1
     assert all(c.args and 0 < c.args[0] < len(payload) for c in reads.call_args_list)
@@ -437,20 +391,15 @@ def test_proxy_preserves_unfollowed_redirects(
             307, "Temporary Redirect", (("Location", location),), b""
         )
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, start_host)
-            conn.request(
-                method, "/repos/acme/app/actions/artifacts/7/zip", body=body or None
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, _body = ask_once(
+        config,
+        method,
+        "/repos/acme/app/actions/artifacts/7/zip",
+        host=start_host,
+        body=body or None,
+        forwarder=forward,
+    )
 
     assert resp.status == 307
     assert resp.getheader("Location") == location
@@ -489,7 +438,7 @@ def test_proxy_blocks_private_and_local_redirect_targets(
     ) -> list[tuple[Any, ...]]:
         if host == "private.example.org" and dns_for_target is not None:
             return list(dns_for_target)
-        return list(_PUBLIC_ADDR_INFO)
+        return _resolve_literal_or_public(host, port)
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     forwarded: list[UpstreamRequest] = []
@@ -498,18 +447,10 @@ def test_proxy_blocks_private_and_local_redirect_targets(
         forwarded.append(req)
         return UpstreamResponse(302, "Found", (("Location", location),), b"")
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, start_host)
-            conn.request("GET", "/download")
-            srv.handle_request()
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, _body = ask_once(
+        config, "GET", "/download", host=start_host, forwarder=forward
+    )
 
     assert resp.status == 403
     assert len(forwarded) == 1
@@ -538,18 +479,8 @@ def test_proxy_bounds_redirect_hops(
             )
         return UpstreamResponse(200, "OK", (), b"done")
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "api.github.com")
-            conn.request("GET", "/download")
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, body = ask_once(config, "GET", "/download", forwarder=forward)
 
     assert resp.status == expected_status
     assert len(forwarded) == 11
@@ -586,18 +517,10 @@ def test_proxy_redacts_redirect_hop_exception_detail(
             "URL can't contain control characters: /archive.zip?sig=secret_token_123"
         )
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "api.github.com")
-            conn.request("GET", "/repos/acme/app/actions/artifacts/7/zip")
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, body = ask_once(
+        config, "GET", "/repos/acme/app/actions/artifacts/7/zip", forwarder=forward
+    )
 
     assert resp.status == 502
     assert b"InvalidURL" in body
@@ -609,8 +532,8 @@ def test_proxy_head_error_responses_omit_body_on_wire(
     host_config_writer: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: list(_PUBLIC_ADDR_INFO))
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    monkeypatch.setattr(socket, "getaddrinfo", _resolve_literal_or_public)
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
 
     def loop_redirect(req: UpstreamRequest) -> UpstreamResponse:
         return UpstreamResponse(
@@ -629,13 +552,14 @@ def test_proxy_head_error_responses_omit_body_on_wire(
                 chunks.append(chunk)
             return b"".join(chunks)
 
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
+    with (
+        proxy_socket() as sock_path,
+        PrivacyProxyServer(
             sock_path, host_config=config, forwarder=loop_redirect
-        ) as srv:
-            raw_502 = send_raw_head(srv, sock_path, "api.github.com")
-            raw_403 = send_raw_head(srv, sock_path, "127.0.0.1")
+        ) as srv,
+    ):
+        raw_502 = send_raw_head(srv, sock_path, "api.github.com")
+        raw_403 = send_raw_head(srv, sock_path, "127.0.0.1")
 
     head_502, sep_502, body_502 = raw_502.partition(b"\r\n\r\n")
     assert sep_502 == b"\r\n\r\n"
@@ -685,22 +609,14 @@ def test_proxy_follows_relative_redirect_after_cross_host_hop(
             )
         return UpstreamResponse(200, "OK", (), b"final-bytes")
 
-    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
-    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path, host_config=config, forwarder=forward
-        ) as srv:
-            conn = _UnixHTTPConnection(sock_path, "api.github.com")
-            conn.request(
-                "GET",
-                "/repos/acme/app/actions/artifacts/7/zip",
-                headers={"Authorization": "Bearer secret"},
-            )
-            srv.handle_request()
-            resp = conn.getresponse()
-            body = resp.read()
-            conn.close()
+    config = host_config_writer.privacy(runs_database=tmp_path / "runs.sqlite")
+    resp, body = ask_once(
+        config,
+        "GET",
+        "/repos/acme/app/actions/artifacts/7/zip",
+        headers={"Authorization": "Bearer secret"},
+        forwarder=forward,
+    )
 
     assert resp.status == 200
     assert body == b"final-bytes"

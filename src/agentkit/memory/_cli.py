@@ -64,6 +64,15 @@ def _entry_dict(entry: CatalogEntry) -> dict[str, str]:
     }
 
 
+def _print_entries(entries: Iterable[CatalogEntry], *, is_buffer: bool = False) -> None:
+    for e in entries:
+        print(
+            format_catalog_line(
+                e.id, e.as_of, e.keywords, e.summary, is_buffer=is_buffer
+            )
+        )
+
+
 def _issue_dicts(issues: Iterable[LintIssue]) -> list[dict[str, str]]:
     return [{"file": issue.file, "message": issue.message} for issue in issues]
 
@@ -211,8 +220,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 label=ch.label,
             )
         )
-        for e in entries:
-            print(format_catalog_line(e.id, e.as_of, e.keywords, e.summary))
+        _print_entries(entries)
         _print_warnings(snap.warnings)
         return 0
 
@@ -225,12 +233,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 }
             )
             return 0
-        for e in buf_entries:
-            print(
-                format_catalog_line(
-                    e.id, e.as_of, e.keywords, e.summary, is_buffer=True
-                )
-            )
+        _print_entries(buf_entries, is_buffer=True)
         _print_warnings(snap.warnings)
         return 0
 
@@ -266,15 +269,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return 0
 
     print(f"L0 buffer ({len(buf_entries)}):")
-    for e in buf_entries:
-        print(format_catalog_line(e.id, e.as_of, e.keywords, e.summary, is_buffer=True))
+    _print_entries(buf_entries, is_buffer=True)
     if args.tree:
         for ch in routing.channels.values():
             print(f"\n[{ch.slug}] ({ch.scan}, {len(ch.all_members)}): {ch.label}")
-            for mid in ch.all_members:
-                if mid in by_id:
-                    e = by_id[mid]
-                    print(format_catalog_line(e.id, e.as_of, e.keywords, e.summary))
+            _print_entries([by_id[m] for m in ch.all_members if m in by_id])
     else:
         print(f"Channels ({len(routing.channels)}):")
         for ch in routing.channels.values():
@@ -469,6 +468,3 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entrypoint() -> None:
     """Console script entrypoint."""
     raise SystemExit(main())
-
-
-__all__ = ["entrypoint", "main"]

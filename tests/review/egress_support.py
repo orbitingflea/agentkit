@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import io
 import os
 import shutil
+import socket
 import subprocess
 import sys
-from collections.abc import Mapping
+import tempfile
+import threading
+from collections.abc import Generator, Mapping
 from pathlib import Path
 from typing import Any
 
 from agentkit.review import RunnerFn, SeatRequest, SeatResult
 from agentkit.review._egress import (
+    PrivacyProxyServer,
     render_git_wrapper,
     run_git_push_gate,
 )
@@ -115,3 +121,77 @@ def install_git_wrapper(bin_dir: Path, host_config: Path) -> tuple[Path, str]:
         script.chmod(0o755)
     real_git_dir = Path(shutil.which("git") or "/usr/bin/git").parent
     return git_wrapper, f"{bin_dir}{os.pathsep}{real_git_dir}:/usr/bin:/bin"
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """Minimal HTTP/1.1 client over a Unix socket."""
+
+    def __init__(self, socket_path: Path, host: str = "api.github.com") -> None:
+        super().__init__(host, timeout=10.0)
+        self._socket_path = str(socket_path)
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+@contextlib.contextmanager
+def proxy_socket() -> Generator[Path, None, None]:
+    """Give a socket path that is short enough for a Unix socket."""
+    with tempfile.TemporaryDirectory(prefix="ar-px-", dir="/tmp") as folder:
+        yield Path(folder) / "proxy.sock"
+
+
+@contextlib.contextmanager
+def serving(server: PrivacyProxyServer) -> Generator[None, None, None]:
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+
+def ask(
+    socket_path: Path,
+    method: str,
+    path: str,
+    *,
+    host: str = "api.github.com",
+    **options: Any,
+) -> tuple[http.client.HTTPResponse, bytes]:
+    """Send one request to a proxy that is serving; return the reply and its body."""
+    conn = UnixHTTPConnection(socket_path, host)
+    with contextlib.closing(conn):
+        conn.request(method, path, **options)
+        resp = conn.getresponse()
+        return resp, resp.read()
+
+
+def ask_once(
+    host_config: Path,
+    method: str,
+    path: str,
+    *,
+    host: str = "api.github.com",
+    body: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    **server_options: Any,
+) -> tuple[http.client.HTTPResponse, bytes]:
+    """Start a proxy, send it one request, and stop it."""
+    with (
+        proxy_socket() as socket_path,
+        PrivacyProxyServer(
+            socket_path, host_config=host_config, **server_options
+        ) as server,
+        serving(server),
+    ):
+        return ask(
+            socket_path, method, path, host=host, body=body, headers=headers or {}
+        )

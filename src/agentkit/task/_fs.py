@@ -17,20 +17,12 @@ _T = TypeVar("_T")
 
 _ROOT_LOCK_NAME = ".agentkit.task.lock"
 
-_MAX_TMP_ATTEMPTS = 128
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 _ENTRY_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NON_REGULAR_ERRNOS = frozenset({errno.EISDIR, errno.ENXIO, errno.EOPNOTSUPP})
 
 
 _TASK_FILENAME_RE: re.Pattern[str] = re.compile(r"t-[1-9][0-9]*\.md")
-
-
-def _is_symlink_path(path: Path) -> bool:
-    try:
-        return stat.S_ISLNK(os.lstat(path).st_mode)
-    except OSError:
-        return False
 
 
 def _check_regular_stat(st: os.stat_result, name: str) -> None:
@@ -46,16 +38,9 @@ def _not_a_dir(root: Path) -> ValidationError:
 
 
 class PinnedDir:
-    def __init__(
-        self,
-        *,
-        dir_fd: int,
-        root: Path,
-        root_identity: tuple[int, int],
-    ) -> None:
+    def __init__(self, *, dir_fd: int, root: Path) -> None:
         self._dir_fd = dir_fd
         self._root = root
-        self._root_identity = root_identity
 
     def close(self) -> None:
         os.close(self._dir_fd)
@@ -68,8 +53,6 @@ class PinnedDir:
         return [name for name in self.list_entries() if match(name) is not None]
 
     def verify_root_identity(self) -> None:
-        if os.fstat(self._dir_fd).st_nlink == 0:
-            raise AgentKitTaskError(f"task root was removed: {self._root}")
         try:
             current = os.stat(self._root)
         except FileNotFoundError as exc:
@@ -78,7 +61,7 @@ class PinnedDir:
             raise _not_a_dir(self._root) from exc
         if not stat.S_ISDIR(current.st_mode):
             raise _not_a_dir(self._root)
-        if (current.st_dev, current.st_ino) != self._root_identity:
+        if not os.path.samestat(os.fstat(self._dir_fd), current):
             raise AgentKitTaskError(f"task root was replaced during scan: {self._root}")
 
     def scan_task_names(self) -> list[str]:
@@ -97,16 +80,7 @@ class PinnedDir:
     ) -> tuple[str, os.stat_result]:
         if ensure_entry:
             self.ensure_regular_entry(name)
-        try:
-            fd = os.open(name, os.O_RDONLY | _ENTRY_FLAGS, dir_fd=self._dir_fd)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValidationError(f"task file cannot be a symlink: {name}") from exc
-            if exc.errno in _NON_REGULAR_ERRNOS:
-                raise ValidationError(
-                    f"task path must be a regular file: {name}"
-                ) from exc
-            raise
+        fd = os.open(name, os.O_RDONLY | _ENTRY_FLAGS, dir_fd=self._dir_fd)
         try:
             fst = os.fstat(fd)
             if not stat.S_ISREG(fst.st_mode):
@@ -123,20 +97,12 @@ class PinnedDir:
     def read_regular_text(self, name: str) -> str:
         return self.read_regular_text_with_stat(name)[0]
 
-    def write_temp(self, payload: bytes) -> str:
+    def write_atomic(
+        self, name: str, payload: bytes, *, exclusive: bool = False
+    ) -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        fd: int | None = None
-        tmp_name = ""
-        for _ in range(_MAX_TMP_ATTEMPTS):
-            tmp_name = f".agentkit-task-tmp-{os.getpid()}-{secrets.token_hex(8)}"
-            try:
-                fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
-                break
-            except FileExistsError:
-                continue
-        if fd is None:
-            raise AgentKitTaskError("failed to allocate temporary task file")
-
+        tmp_name = f".agentkit-task-tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
         close_attempted = False
         try:
             view = memoryview(payload)
@@ -151,44 +117,37 @@ class PinnedDir:
             os.fsync(fd)
             close_attempted = True
             os.close(fd)
+            if exclusive:
+                os.link(
+                    tmp_name,
+                    name,
+                    src_dir_fd=self._dir_fd,
+                    dst_dir_fd=self._dir_fd,
+                    follow_symlinks=False,
+                )
+                self.unlink(tmp_name)
+            else:
+                os.replace(
+                    tmp_name, name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd
+                )
         except BaseException:
             if not close_attempted:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            self.unlink_quiet(tmp_name)
+            try:
+                self.unlink(tmp_name)
+            except OSError:
+                pass
             raise
-        return tmp_name
-
-    def link(self, src: str, dst: str) -> None:
-        self.ensure_regular_entry(src)
-        os.link(
-            src,
-            dst,
-            src_dir_fd=self._dir_fd,
-            dst_dir_fd=self._dir_fd,
-            follow_symlinks=False,
-        )
-
-    def replace(self, src: str, dst: str) -> None:
-        os.replace(src, dst, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
+        self.fsync()
 
     def unlink(self, name: str) -> None:
         os.unlink(name, dir_fd=self._dir_fd)
 
-    def unlink_quiet(self, name: str) -> None:
-        try:
-            self.unlink(name)
-        except OSError:
-            pass
-
-    def fsync(self, strict: bool = False) -> None:
-        try:
-            os.fsync(self._dir_fd)
-        except OSError:
-            if strict:
-                raise
+    def fsync(self) -> None:
+        os.fsync(self._dir_fd)
 
     @contextmanager
     def lock_root(self) -> Generator[None, None, None]:
@@ -207,7 +166,6 @@ class PinnedDir:
                 ) from exc
             raise
 
-        locked = False
         try:
             fst = os.fstat(fd)
             if not stat.S_ISREG(fst.st_mode):
@@ -215,14 +173,9 @@ class PinnedDir:
                     f"task lock path must be a regular file: {lock_name}"
                 )
             fcntl.flock(fd, fcntl.LOCK_EX)
-            locked = True
             yield
         finally:
-            try:
-                if locked:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+            os.close(fd)
 
 
 @contextmanager
@@ -242,7 +195,7 @@ def _probe_root(root: Path, probe: Callable[[Path], _T]) -> _T | None:
         with _root_errors(root):
             return probe(root)
     except FileNotFoundError:
-        if _is_symlink_path(root):
+        if os.path.islink(root):
             raise ValidationError(f"task root is a dangling symlink: {root}") from None
         return None
 
@@ -258,12 +211,7 @@ def _open_pinned(root: Path) -> PinnedDir | None:
     dir_fd = _probe_root(root, lambda path: os.open(path, _DIR_FLAGS))
     if dir_fd is None:
         return None
-    try:
-        st = os.fstat(dir_fd)
-    except BaseException:
-        os.close(dir_fd)
-        raise
-    return PinnedDir(dir_fd=dir_fd, root=root, root_identity=(st.st_dev, st.st_ino))
+    return PinnedDir(dir_fd=dir_fd, root=root)
 
 
 @contextmanager

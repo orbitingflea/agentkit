@@ -137,7 +137,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
     lh_v2 = snap_v2.items[s_read].line_hash
     assert lh_v2 != lh_v1
 
-    read_map = {s_read: {"sha256": rev1, "mtime_ns": 0, "size": 1, "read_seq": 1}}
+    read_map = {s_read: {"sha256": rev1, "read_seq": 1}}
     p2 = plan_delivery(
         [CandidatePick(id=s_read, grade=3, source_key="buffer", source_rank=0)],
         snap_v2,
@@ -148,7 +148,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         seen_conflicts={},
         turn_key="r2",
     )
-    assert [m.id for m in p2.delivered_items] == [s_read]
+    assert [m.id for m in p2.chunks[0].delivered_items] == [s_read]
 
     p3 = plan_delivery(
         [CandidatePick(id=s_read, grade=3, source_key="buffer", source_rank=0)],
@@ -184,7 +184,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         seen_conflicts={},
         turn_key="l12",
     )
-    assert [m.id for m in p_leg_12.delivered_items] == [s_legacy]
+    assert [m.id for m in p_leg_12.chunks[0].delivered_items] == [s_legacy]
 
 
 def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(

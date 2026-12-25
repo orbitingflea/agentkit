@@ -1,4 +1,5 @@
 <!-- incremental -->
+`agentkit-doc` skill: `${skill_path}`
 Repository: `${repo_name}` (`${repo_path}`)
 Checkpoint: `${checkpoint}` -> HEAD: `${head}`
 Code roots: ${code_roots}
@@ -13,6 +14,7 @@ ${diff}
 ${fence}
 
 <!-- refresh -->
+`agentkit-doc` skill: `${skill_path}`
 Repository: `${repo_name}` (`${repo_path}`)
 Target folder: `${target_folder}` (last visited: `${last_visited}`)
 Code roots: ${code_roots}

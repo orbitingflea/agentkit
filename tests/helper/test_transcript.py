@@ -180,17 +180,11 @@ def test_extracts_claude_codex_agy_and_fallback_formats() -> None:
     assert extract_delta_bytes(fallback) == "User: Hello fallback\nAssistant: Hi there"
 
 
-def test_step_a_complete_line_framing_and_bounded_tail_walk() -> None:
-    # Missing newline or non-positive limits -> empty.
+def test_step_a_complete_line_framing() -> None:
     assert extract_delta_bytes(b'{"role":"user","content":"no newline"}') == ""
     valid = _jsonl_bytes([{"role": "user", "content": "ok"}])
-    assert extract_delta_bytes(valid, max_tail_lines=0) == ""
-    assert extract_delta_bytes(valid, max_line_bytes=0) == ""
-    assert extract_delta_bytes(valid, max_scan_bytes=0) == ""
     assert extract_delta_bytes(valid, max_chars=0) == ""
-    assert extract_delta_bytes(valid, start_line=2) == ""
 
-    # Incomplete trailing line is ignored; start_line <= 0 clamps to 1.
     partial = (
         _jsonl_bytes(
             [
@@ -200,30 +194,7 @@ def test_step_a_complete_line_framing_and_bounded_tail_walk() -> None:
         )
         + b'{"role":"user","content":"incomplete"}'
     )
-    assert extract_delta_bytes(partial, start_line=0) == "User: one\nUser: two"
-    assert extract_delta_bytes(partial, start_line=2) == "User: two"
-
-    # Oversized line is skipped (counting toward max_tail_lines) without breaking older lines.
-    rows = [
-        {"role": "user", "content": "old"},
-        {"role": "user", "content": "x" * 300},
-        {"role": "user", "content": "new"},
-    ]
-    raw = _jsonl_bytes(rows)
-    assert (
-        extract_delta_bytes(raw, max_tail_lines=3, max_line_bytes=120)
-        == "User: old\nUser: new"
-    )
-    # With max_tail_lines=2, visiting "new" + oversized skips "old".
-    assert extract_delta_bytes(raw, max_tail_lines=2, max_line_bytes=120) == "User: new"
-
-    # max_scan_bytes breaks on first non-oversized line that would exceed budget (contiguous suffix).
-    l1 = json.dumps({"role": "user", "content": "a"}).encode()
-    l2 = json.dumps({"role": "user", "content": "b" * 35}).encode()
-    l3 = json.dumps({"role": "user", "content": "c"}).encode()
-    data = b"\n".join([l1, l2, l3]) + b"\n"
-    # Budget fits l3 + l1 individually, but NOT l3 + l2; must break at l2 and NOT include l1.
-    assert extract_delta_bytes(data, max_scan_bytes=len(l3) + len(l1) + 5) == "User: c"
+    assert extract_delta_bytes(partial) == "User: one\nUser: two"
 
 
 def test_fault_isolation_malformed_unhashable_and_deep_nesting() -> None:

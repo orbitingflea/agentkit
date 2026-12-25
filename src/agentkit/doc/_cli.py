@@ -252,7 +252,7 @@ def _cmd_mark_visited(args: argparse.Namespace) -> int:
     cfg_path, state_dir = _resolve_paths(args)
     config = load_config(cfg_path)
     repo = resolve_single_repo(config, args.repo, context="mark-visited")
-    normalized = resolve_repo_folder(ensure_git_repo(repo.path), args.folder)
+    normalized = resolve_repo_folder(repo, args.folder)
     folder, stamp = record_folder_visit(state_dir, repo.name, normalized)
     if args.as_json:
         print(

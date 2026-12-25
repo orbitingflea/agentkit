@@ -263,3 +263,202 @@ def test_done_and_muted_topic_reopens_and_resumes_follow_on_mention(
             # Plain follow-up now wakes again.
             srv.add_message(10, "task", "one more detail", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 3)
+
+
+def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "team")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10]) as (core, router, adapter, rt):
+            m_init = srv.mention(10, "deploy", "join")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert srv.wait_for(lambda: (10, "deploy", "start") in srv.typing_events)
+            sess = router.session("sess-1")
+            assert sess is not None
+            first_msg = core.list_messages("zulip-10", "deploy")[-1].id
+            sess.post("Joined.", after=first_msg)
+            bot_msg_id = srv.sent_messages[-1]["id"]
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
+
+            before_mid_mention = len(srv.typing_events)
+            srv.add_message(10, "deploy", "checking logs", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 2)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_mid_mention
+
+            srv.mention(10, "deploy", "are you working on it?")
+            assert srv.wait_for(lambda: len(rt.calls) == 3)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start")
+                in srv.typing_events[before_mid_mention:]
+            )
+            srv.add_message(10, "deploy", "extra unmentioned context", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 4)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_mid_mention:]
+            )
+
+            before_plain = len(srv.typing_events)
+            srv.add_message(10, "deploy", "purely unmentioned next turn", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 5)
+            adapter.set_busy("zulip-10", "deploy", True)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert len(srv.typing_events) == before_plain
+
+            before_quote = len(srv.typing_events)
+            srv.add_message(10, "deploy", "another plain wake", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 6)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_quote
+            srv.add_message(
+                10,
+                "deploy",
+                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_msg_id}):\n"
+                "```quote\nJoined.\n```\nplease check this",
+                sender_id=11,
+                flags=[],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 7)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_quote:]
+            )
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_quote:]
+            )
+
+            before_race = len(srv.typing_events)
+            srv.mention(10, "deploy", "look at this")
+            assert srv.wait_for(lambda: len(rt.calls) == 8)
+            srv.add_message(10, "deploy", "pasted traceback", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 9)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_race:]
+            )
+            before_ack = len(srv.typing_events)
+            adapter.send("zulip-10", "deploy", "Checking now.")
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_ack:]
+            )
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_ack:],
+                timeout=3.0,
+            )
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
+
+            before_rename = len(srv.typing_events)
+            srv.add_message(10, "deploy", "plain before rename", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 10)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_rename
+            srv.update_topic(
+                [m_init], 10, "deploy", "deploy-v2", propagate_mode="change_all"
+            )
+            assert srv.wait_for(
+                lambda: core.find_thread_by_key("zulip-10", "deploy-v2") is not None
+            )
+            srv.mention(10, "deploy-v2", "ping renamed")
+            assert srv.wait_for(lambda: len(rt.calls) == 11)
+            assert srv.wait_for(
+                lambda: (10, "deploy-v2", "start") in srv.typing_events[before_rename:]
+            )
+            adapter.set_busy("zulip-10", "deploy-v2", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy-v2", "stop") in srv.typing_events[before_rename:]
+            )
+
+
+def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval() -> (
+    None
+):
+    import threading
+    from typing import Any
+
+    from agentkit.chat._zulip_events import RealmState
+    from agentkit.chat._zulip_typing import TypingManager
+
+    events: list[tuple[int, str, str]] = []
+    start_entered = threading.Event()
+    release_start = threading.Event()
+    stop_seen = threading.Event()
+    resumed = threading.Event()
+    rename_stop_entered = threading.Event()
+    release_rename_stop = threading.Event()
+    renamed_started = threading.Event()
+
+    class _FakeClient:
+        def set_typing(
+            self, stream_id: int, topic: str, op: str, *, timeout: float = 5.0
+        ) -> None:
+            _ = timeout
+            events.append((stream_id, topic, op))
+            if op == "start" and topic == "race" and not start_entered.is_set():
+                start_entered.set()
+                release_start.wait(timeout=5.0)
+            elif op == "stop" and topic == "race":
+                stop_seen.set()
+            elif (
+                op == "start"
+                and topic == "slow"
+                and events.count((10, "slow", "start")) >= 2
+            ):
+                resumed.set()
+            elif op == "stop" and topic == "old-name":
+                rename_stop_entered.set()
+                release_rename_stop.wait(timeout=5.0)
+            elif op == "start" and topic == "new-name":
+                renamed_started.set()
+
+    state = RealmState()
+    state.apply_register({"server_typing_started_wait_period_milliseconds": 30_000})
+    client: Any = _FakeClient()
+    mgr = TypingManager(client, state)
+    try:
+        mgr.allow(10, "race")
+        mgr.set_busy(10, "race", True)
+        assert start_entered.wait(timeout=5.0)
+        mgr.set_busy(10, "race", False)
+        release_start.set()
+        assert stop_seen.wait(timeout=5.0)
+        assert events == [(10, "race", "start"), (10, "race", "stop")]
+
+        mgr.allow(10, "slow")
+        mgr.set_busy(10, "slow", True)
+        deadline = threading.Event()
+        for _ in range(50):
+            if (10, "slow", "start") in events:
+                break
+            deadline.wait(0.02)
+        assert (10, "slow", "start") in events
+        mgr.stop_sync(10, "slow")
+        assert (10, "slow", "stop") in events
+        assert resumed.wait(timeout=5.0)
+        mgr.set_busy(10, "slow", False)
+
+        mgr.allow(10, "old-name")
+        mgr.set_busy(10, "old-name", True)
+        for _ in range(50):
+            if (10, "old-name", "start") in events:
+                break
+            deadline.wait(0.02)
+        assert (10, "old-name", "start") in events
+        stop_thread = threading.Thread(target=mgr.stop_sync, args=(10, "old-name"))
+        stop_thread.start()
+        assert rename_stop_entered.wait(timeout=5.0)
+        mgr.rename(10, "old-name", "new-name")
+        release_rename_stop.set()
+        stop_thread.join(timeout=5.0)
+        assert renamed_started.wait(timeout=5.0)
+        mgr.set_busy(10, "new-name", False)
+    finally:
+        release_start.set()
+        release_rename_stop.set()
+        mgr.close()

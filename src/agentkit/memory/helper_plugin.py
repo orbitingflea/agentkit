@@ -84,8 +84,6 @@ class _Plugin(NamedTuple):
 def _host_config_from_ctx(ctx: Any) -> Path | None:
     options = getattr(ctx, "options", None)
     raw_cfg = options.get("host_config") if isinstance(options, Mapping) else None
-    if isinstance(raw_cfg, Path):
-        return raw_cfg
     if isinstance(raw_cfg, str) and raw_cfg.strip():
         return Path(raw_cfg.strip())
     return None

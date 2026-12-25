@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from egress_support import serving
 
 from agentkit.review._egress import (
     PrivacyProxyServer,
@@ -50,21 +51,16 @@ def _serve_proxy(
         contextlib.redirect_stderr(stderr_buf),
     ):
         sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path,
-            host_config=host_toml,
-            forwarder=forwarder,
-            client_timeout=client_timeout,
-        ) as srv:
-            thread = threading.Thread(
-                target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
-            )
-            thread.start()
-            try:
-                yield srv, sock_path, stderr_buf
-            finally:
-                srv.shutdown()
-                thread.join(timeout=5.0)
+        with (
+            PrivacyProxyServer(
+                sock_path,
+                host_config=host_toml,
+                forwarder=forwarder,
+                client_timeout=client_timeout,
+            ) as srv,
+            serving(srv),
+        ):
+            yield srv, sock_path, stderr_buf
 
 
 def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
@@ -154,8 +150,31 @@ def test_effective_allowed_hosts_stat_cache_and_live_reload(
 
         host_toml.unlink()
         assert srv.effective_allowed_hosts() == frozenset({"extra.example.com"})
-        assert srv.effective_allowed_hosts() == frozenset({"extra.example.com"})
-        assert load_calls == 4
+        assert load_calls == 3
+
+
+def test_proxy_names_the_error_when_host_config_breaks_while_it_runs(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    host_toml = _write_host(
+        host_config_writer, tmp_path / "runs.sqlite", ["api.github.com"]
+    )
+    forwarded: list[UpstreamRequest] = []
+
+    def forward(req: UpstreamRequest) -> UpstreamResponse:
+        forwarded.append(req)
+        return UpstreamResponse(200, "OK", (), b"ok")
+
+    with _serve_proxy(host_toml, forward) as (_srv, sock_path, _stderr_buf):
+        host_toml.write_text("[privacy_check\n", encoding="utf-8")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5.0)
+            client.connect(str(sock_path))
+            client.sendall(b"GET /repos/o/r HTTP/1.1\r\nHost: api.github.com\r\n\r\n")
+            reply = client.makefile("rb").read()
+    assert reply.startswith(b"HTTP/1.1 503")
+    assert b"config error" in reply and b"host.toml" in reply
+    assert forwarded == []
 
 
 def test_proxy_client_timeout_validation_and_stalled_clients(

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.memory import AgentKitMemoryError, Pool, ValidationError
+from agentkit.memory import Pool, ValidationError
 from agentkit.memory._locks import read_regular_bytes
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._store import load_item
@@ -58,7 +58,7 @@ def test_append_jsonl_rolls_back_on_partial_write_failure(
 def test_fifo_and_symlink_rejected_nonblockingly(tmp_path: Path) -> None:
     fifo_log = tmp_path / "fifo.jsonl"
     os.mkfifo(fifo_log)
-    with pytest.raises(AgentKitMemoryError, match="regular file"):
+    with pytest.raises(OSError, match="regular file"):
         _append_jsonl(tmp_path, "fifo.jsonl", {"x": 1})
 
     fifo_item = tmp_path / "s-03k9ma10001.md"

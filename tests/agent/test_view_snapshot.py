@@ -91,6 +91,10 @@ def test_decode_t3_session_view_projections() -> None:
     limited = decode_t3_session_view(_T3_RAW, view="trace", limit=2)
     assert [ev.text for ev in limited.events] == ["child", "all green"]
 
+    for bad_limit in (0, -5):
+        with pytest.raises(ConfigError, match="limit"):
+            decode_t3_session_view(_T3_RAW, limit=bad_limit)
+
     with pytest.raises(SessionViewError, match="UTF-8"):
         decode_t3_session_view(b"\xff\xfe")
     with pytest.raises(SessionViewError, match="invalid JSON"):

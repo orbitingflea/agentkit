@@ -103,7 +103,7 @@ def rank_rel(
     return (4, rel)
 
 
-def is_stat_inside(candidate: Path, root: Path | None, *, want_dir: bool) -> bool:
+def is_stat_inside(candidate: Path, root: Path, *, want_dir: bool) -> bool:
     """Check that candidate exists with the expected file mode and resolves inside root."""
     try:
         st = os.stat(candidate)
@@ -112,8 +112,6 @@ def is_stat_inside(candidate: Path, root: Path | None, *, want_dir: bool) -> boo
     mode_ok = stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISREG(st.st_mode)
     if not mode_ok:
         return False
-    if root is None:
-        return True
     try:
         return candidate.resolve().is_relative_to(root.resolve())
     except OSError:
@@ -123,7 +121,7 @@ def is_stat_inside(candidate: Path, root: Path | None, *, want_dir: bool) -> boo
 def pick_best_jsonl_in_dir(
     session_dir: Path,
     *,
-    root: Path | None,
+    root: Path,
     provider: str,
     uid: str,
     preferred_rel: str | None,
@@ -205,8 +203,10 @@ def _pick_session_in_parent(
             continue
         if entry.name == session_id:
             session_dirs.append((1, Path(entry.path)))
-        elif entry.name.startswith(prefix) and entry.name[len(prefix) :].isdigit():
-            session_dirs.append((int(entry.name[len(prefix) :]), Path(entry.path)))
+        elif entry.name.startswith(prefix):
+            suffix = entry.name[len(prefix) :]
+            if suffix.isascii() and suffix.isdigit():
+                session_dirs.append((int(suffix), Path(entry.path)))
     for _, sdir in sorted(session_dirs, key=lambda item: item[0], reverse=True):
         picked = pick_best_jsonl_in_dir(
             sdir,

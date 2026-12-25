@@ -6,14 +6,12 @@ import contextlib
 import http.client
 import io
 import json
-import socket
-import tempfile
-import threading
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from egress_support import UnixHTTPConnection, proxy_socket, serving
 
 from agentkit.review._egress import (
     PrivacyProxyServer,
@@ -21,18 +19,6 @@ from agentkit.review._egress import (
     UpstreamResponse,
 )
 from agentkit.review._egress.github_http import _OBSERVE_RESPONSE_CAP
-
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path, host: str = "api.github.com") -> None:
-        super().__init__(host, timeout=10.0)
-        self._socket_path = str(socket_path)
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
 
 
 def _chunked(data: bytes, size: int = 64 * 1024, *, finish: bool = True) -> bytes:
@@ -77,31 +63,23 @@ def _serve(
         )
 
     with (
-        tempfile.TemporaryDirectory(dir="/tmp") as folder,
+        proxy_socket() as sock_path,
         contextlib.redirect_stderr(stderr_buf),
-    ):
-        sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
+        PrivacyProxyServer(
             sock_path,
-            host_config=Path(folder) / "missing.toml",
+            host_config=sock_path.with_name("missing.toml"),
             extra_allowed_hosts=("api.github.com",),
             forwarder=forward,
-        ) as srv:
-            thread = threading.Thread(
-                target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-            )
-            thread.start()
-            try:
-                yield srv, sock_path, stderr_buf
-            finally:
-                srv.shutdown()
-                thread.join(timeout=5.0)
+        ) as srv,
+        serving(srv),
+    ):
+        yield srv, sock_path, stderr_buf
 
 
 def _get(
     sock_path: Path, path: str
-) -> tuple[http.client.HTTPResponse, _UnixHTTPConnection]:
-    conn = _UnixHTTPConnection(sock_path)
+) -> tuple[http.client.HTTPResponse, UnixHTTPConnection]:
+    conn = UnixHTTPConnection(sock_path)
     conn.request("GET", path)
     return conn.getresponse(), conn
 

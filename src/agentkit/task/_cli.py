@@ -312,8 +312,8 @@ def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> 
 
 
 def _cmd_delete(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
-    removed = store.delete(args.id)
-    print(_dump_json(events[-1].to_dict()) if args.json else removed.id)
+    store.delete(args.id)
+    print(_dump_json(events[-1].to_dict()) if args.json else args.id)
 
 
 _TASK_COMMANDS: dict[str, Callable[[argparse.Namespace, TaskStore, _Events], None]] = {

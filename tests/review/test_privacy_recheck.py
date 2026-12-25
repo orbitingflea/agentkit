@@ -38,28 +38,6 @@ from agentkit.review._workflow.privacy_snapshot import (
 )
 
 
-def _write_host(
-    hcw: Any,
-    name: str = "host.toml",
-    *,
-    runs_db: Path | None = None,
-    extra_toml: str = "",
-    runners: dict[str, tuple[Path, str]] | None = None,
-) -> Path:
-    return hcw(
-        name,
-        runs_database=runs_db,
-        profiles={
-            "fast": ("fake", "m-fast"),
-            "strong": ("fake", "m-strong"),
-            "alt": ("fake", "m-alt"),
-        },
-        panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
-        runners=runners,
-        extra_toml=extra_toml,
-    )
-
-
 def test_hash_bound_recheck_pass_stamp_and_invalidation(
     tmp_path: Path, host_config_writer: Any, scripted_runner: Any
 ) -> None:
@@ -70,9 +48,8 @@ def test_hash_bound_recheck_pass_stamp_and_invalidation(
     priv_md = tmp_path / "priv.md"
     priv_md.write_text("RULE_V1\n", encoding="utf-8")
     runs_db = tmp_path / "state" / "runs.sqlite"
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml=(
             "[privacy_check]\n"
             'rules = ["priv.md"]\n'
@@ -193,9 +170,8 @@ def test_recheck_final_rejection_cannot_reroll_and_transient_error_keeps_retryab
     folder.mkdir()
     (folder / "a.txt").write_text("sensitive text\n", encoding="utf-8")
     runs_db = tmp_path / "runs.sqlite"
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\nrecheck_classifier = "strong"\n',
     )
 
@@ -271,9 +247,8 @@ def test_recheck_refuses_tampering_rule_drift_missing_block_and_harness_secret_s
     auth_file = tmp_path / "creds.json"
     secret = "sk-harness-secret-token-987654321"
     auth_file.write_text(json.dumps({"token": secret}), encoding="utf-8")
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml=(
             f'[harnesses.claude]\nauth_files = ["{auth_file}"]\n'
             "[privacy_check]\n"
@@ -350,19 +325,17 @@ def test_recheck_refuses_tampering_rule_drift_missing_block_and_harness_secret_s
             runner_override=runner.override(),
         )
 
-    no_db = _write_host(
-        host_config_writer,
+    no_db = host_config_writer.privacy(
         "no_db.toml",
-        runs_db=None,
+        runs_database=None,
         extra_toml='[privacy_check]\nclassifier = "fast"\nrecheck_classifier = "strong"\n',
     )
     with pytest.raises(ConfigError, match="runs_database"):
         privacy_recheck(verdict_id="abc", host_config=no_db)
 
-    no_recheck = _write_host(
-        host_config_writer,
+    no_recheck = host_config_writer.privacy(
         "no_recheck.toml",
-        runs_db=runs_db,
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\n',
     )
     with pytest.raises(ConfigError, match="recheck_classifier"):
@@ -389,9 +362,8 @@ def test_cli_hides_privacy_recheck_from_help_and_runs_end_to_end(
         '        return SeatResult(reply=\'{"choice": "leak", "reason": "fast flagged"}\')\n'
         '    return SeatResult(reply=\'{"choice": "clean", "reason": "strong cleared"}\')',
     )
-    host = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host = host_config_writer.privacy(
+        runs_database=runs_db,
         runners={"fake": (plug, "run")},
         extra_toml='[privacy_check]\nclassifier = "fast"\nrecheck_classifier = "strong"\n',
     )
@@ -486,10 +458,9 @@ def test_snapshot_safety_ttl_single_file_and_no_recheck_retention(
     (att_dir / "ref.txt").write_text("dir attachment\n", encoding="utf-8")
 
     runs_db = tmp_path / "state" / "runs.sqlite"
-    no_recheck_host = _write_host(
-        host_config_writer,
+    no_recheck_host = host_config_writer.privacy(
         "no_recheck.toml",
-        runs_db=runs_db,
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\n',
     )
     runner = scripted_runner(
@@ -506,10 +477,9 @@ def test_snapshot_safety_ttl_single_file_and_no_recheck_retention(
     assert r_norec.choice == "leak" and r_norec.recheck_hint is None
     assert not (runs_db.parent / "privacy-recheck").exists()
 
-    recheck_host = _write_host(
-        host_config_writer,
+    recheck_host = host_config_writer.privacy(
         "recheck.toml",
-        runs_db=runs_db,
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\nrecheck_classifier = "strong"\n',
     )
     atts = {"extra": att_file, "ref": att_dir}
@@ -597,16 +567,14 @@ def test_seat_change_invalidates_verdict_db_fails_closed_and_race_is_consistent(
     doc = tmp_path / "doc.txt"
     doc.write_text("check me\n", encoding="utf-8")
     runs_db = tmp_path / "runs.sqlite"
-    host_fast = _write_host(
-        host_config_writer,
+    host_fast = host_config_writer.privacy(
         "h1.toml",
-        runs_db=runs_db,
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\nrecheck_classifier = "strong"\n',
     )
-    host_alt = _write_host(
-        host_config_writer,
+    host_alt = host_config_writer.privacy(
         "h2.toml",
-        runs_db=runs_db,
+        runs_database=runs_db,
         extra_toml='[privacy_check]\nclassifier = "alt"\nrecheck_classifier = "strong"\n',
     )
     runner = scripted_runner(
@@ -660,10 +628,9 @@ def test_seat_change_invalidates_verdict_db_fails_closed_and_race_is_consistent(
     # Broken/corrupt runs_database fails closed instead of treating as cache miss.
     bad_db = tmp_path / "corrupt.sqlite"
     bad_db.write_bytes(b"not a sqlite database")
-    host_bad_db = _write_host(
-        host_config_writer,
+    host_bad_db = host_config_writer.privacy(
         "bad_db.toml",
-        runs_db=bad_db,
+        runs_database=bad_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\n',
     )
     with pytest.raises(ConfigError, match="runs_database"):
@@ -672,10 +639,9 @@ def test_seat_change_invalidates_verdict_db_fails_closed_and_race_is_consistent(
         )
     dir_db = tmp_path / "dir_db"
     dir_db.mkdir()
-    host_dir_db = _write_host(
-        host_config_writer,
+    host_dir_db = host_config_writer.privacy(
         "dir_db.toml",
-        runs_db=dir_db,
+        runs_database=dir_db,
         extra_toml='[privacy_check]\nclassifier = "fast"\n',
     )
     with pytest.raises(ConfigError, match="runs_database"):
