@@ -118,6 +118,23 @@ def test_speaker_names_and_own_name_survive_a_restart(
         assert not any("[chat]" in text for text in texts(core))
 
 
+def test_speaker_names_are_asked_for_again_after_a_failure(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentkit.chat.meeting._NAMES_RETRY_S", 0.0)
+    attendee.names, attendee.names_fail = [("p_bob", "Bob")], True
+    with meeting(tmp_path / "data", attendee, GatedRuntime()) as (adapter, core, _):
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech("p_bob"))
+        adapter.flush_all()
+        assert "Bob" not in texts(core)[-1]
+
+        attendee.names_fail = False
+        adapter.handle_audio_frame(speech("p_bob"))
+        adapter.flush_all()
+        assert "[voice] Bob" in texts(core)[-1]
+
+
 def test_a_failed_part_keeps_the_parts_before_it(
     tmp_path: Path, attendee: FakeAttendee
 ) -> None:

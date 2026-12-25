@@ -256,6 +256,19 @@ def _fail(
     return code
 
 
+def _prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
+    """Warm up T3's end-of-speech detector, or return `None` if T3 has none."""
+    try:
+        runtime.client.prepare_voice_turn_endpoint()
+    except Exception:
+        logger.warning(
+            "T3 voice turn-endpoint unavailable; falling back to silence threshold",
+            exc_info=True,
+        )
+        return None
+    return runtime.client.detect_voice_turn_endpoint
+
+
 def _run_join(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="agentkit chat meeting join",
@@ -332,6 +345,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         return _fail(f"{ENV_ATTENDEE_API_KEY} must be set")
     secret = os.environ.get(ENV_MEETING_SECRET, "").strip() or secrets.token_urlsafe(32)
     turn_endpoint_fn: TurnEndpointFn | None = None
+    start_logging()
     try:
         cfg = load_config(config_path)
         sys_prompt = meeting_system_prompt(cfg.socket_path)
@@ -342,7 +356,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             reply_hint=meeting_reply_hint(cfg.socket_path),
         )
         if cfg.use_t3_turn_endpoint:
-            turn_endpoint_fn = runtime.client.detect_voice_turn_endpoint
+            turn_endpoint_fn = _prepare_turn_endpoint(runtime)
         adapter = MeetingAdapter(
             client=AttendeeClient(base_url=cfg.attendee_url, api_key=api_key),
             webhook_url=append_query_token(cfg.webhook_url, secret),
@@ -357,7 +371,6 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     except (OSError, TypeError, ValueError) as exc:
         return _fail(exc)
 
-    start_logging()
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
         install_signals(stack, stop)

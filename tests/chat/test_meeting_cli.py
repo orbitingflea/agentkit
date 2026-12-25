@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import tempfile
@@ -9,7 +10,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.t3_server import FakeT3
 
+from agentkit.chat import _meeting_cli
 from agentkit.chat._meeting_attendee import (
     ENV_ATTENDEE_API_KEY,
     ENV_T3_TOKEN,
@@ -143,3 +146,26 @@ def test_meeting_server_reports_a_value_that_a_client_rejects(
     path.write_text(json.dumps(config), encoding="utf-8")
     assert cli_entrypoint(["--config", str(path)]) == 2
     assert "base_url" in capsys.readouterr().err
+
+
+def test_the_end_of_speech_detector_is_used_only_if_t3_can_prepare_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    detectors: list[object] = []
+
+    def stop_before_serving(**options: Any) -> None:
+        detectors.append(options["turn_endpoint_fn"])
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(_meeting_cli, "MeetingAdapter", stop_before_serving)
+    monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
+    path = tmp_path / "meeting.json"
+    with contextlib.closing(FakeT3()) as fake_t3:
+        monkeypatch.setenv(ENV_T3_TOKEN, fake_t3.token)
+        for base_url in (fake_t3.base_url, "http://127.0.0.1:1"):
+            config = _sample_config(tmp_path, tmp_path) | {"use_t3_turn_endpoint": True}
+            config["t3code"]["base_url"] = base_url
+            path.write_text(json.dumps(config), encoding="utf-8")
+            assert cli_entrypoint(["--config", str(path)]) == 2
+    assert fake_t3.turn_endpoint_prepares == 1
+    assert callable(detectors[0]) and detectors[1] is None

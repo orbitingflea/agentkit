@@ -286,7 +286,14 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
 
         monkeypatch.setattr(router2, "ingest_message", flaky_store)
         adapter2.bind(router2)
+        history = ZoomChatMessage("m0", "Alice", "first of all, hello")
+        dom2.state = ZoomPageState(
+            in_meeting=True, chat_input_ready=True, chat_messages=(history,)
+        )
         adapter2.poll_once()
+        adapter2.poll_once()
+        assert not failures and core2.list_threads("zoom-web") == []
+        failures.append(RuntimeError("disk is busy"))
         dom2.state = ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,

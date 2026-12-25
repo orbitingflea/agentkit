@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -50,6 +51,7 @@ __all__ = [
 logger = logging.getLogger("agentkit.chat.meeting")
 _TERMINAL_BOT_STATES = frozenset({"ended", "fatal_error"})
 _LAST_MESSAGES_TIMEOUT_S = 10.0
+_NAMES_RETRY_S = 30.0
 
 
 @dataclass
@@ -60,7 +62,7 @@ class _Meeting:
     segmenter: MultiSpeakerSegmenter
     chat: CallChat
     lock: threading.Lock = field(default_factory=threading.Lock)
-    asked_names: bool = False
+    ask_names_at: float = 0.0
     closed: bool = False
 
 
@@ -149,8 +151,7 @@ class MeetingAdapter:
             yield None
             return
         with meeting.lock:
-            if not meeting.asked_names:
-                meeting.asked_names = True
+            if time.monotonic() >= meeting.ask_names_at:
                 self._load_names(meeting)
             yield None if meeting.closed else meeting
 
@@ -159,7 +160,9 @@ class MeetingAdapter:
             names = self._client.participant_names(meeting.bot_id)
         except AttendeeError:
             logger.warning("No speaker names for %s yet", meeting.bot_id, exc_info=True)
+            meeting.ask_names_at = time.monotonic() + _NAMES_RETRY_S
             return
+        meeting.ask_names_at = math.inf
         for speaker_id, name in names.items():
             meeting.segmenter.set_speaker_name(speaker_id, name)
 

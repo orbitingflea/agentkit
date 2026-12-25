@@ -257,7 +257,8 @@ class ZoomWebAdapter:
                     addressed=is_live,
                 )
             except Exception:
-                self._seen_chat.pop(msg.id, None)
+                if is_live:
+                    self._seen_chat.pop(msg.id, None)
                 logger.warning(
                     "Zoom Web chat message was not stored: %s", msg.id, exc_info=True
                 )

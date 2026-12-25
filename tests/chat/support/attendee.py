@@ -19,6 +19,7 @@ class FakeAttendee:
         self.chat_statuses: list[int] = []
         self.left: list[str] = []
         self.names: list[tuple[str, str]] = []
+        self.names_fail = False
         self.lock = threading.Lock()
         self._seq = 0
         self._http = http.server.ThreadingHTTPServer(
@@ -60,6 +61,9 @@ class FakeAttendee:
             def do_GET(self) -> None:
                 url = urllib.parse.urlsplit(self.path)
                 assert url.path.endswith("/participants")
+                if stub.names_fail:
+                    self._json(502, {})
+                    return
                 query = urllib.parse.parse_qs(url.query)
                 start = int(query.get("cursor", ["0"])[0])
                 following = f"{stub.base_url}{url.path}?cursor={start + 1}"
