@@ -130,6 +130,7 @@ def _serve_hook_socket(
     sock: socket.socket,
     stop: threading.Event,
     on_invocation: Callable[[str, str, bytes], bool],
+    err_out: TextIO,
 ) -> None:
     while not stop.is_set():
         try:
@@ -154,8 +155,8 @@ def _serve_hook_socket(
                 RuntimeError,
                 ValueError,
                 sqlite3.Error,
-            ):
-                allow = False
+            ) as exc:
+                print(f"error: git push blocked: {exc}", file=err_out)
             with contextlib.suppress(OSError):
                 conn.sendall(b"OK" if allow else b"BLOCK")
 
@@ -199,11 +200,7 @@ def _check_invocation(
     ]
     if is_gated and active_updates:
         if repo_cache[0] is None:
-            try:
-                repo_cache[0] = _locate_repo(real_git, parsed.global_opts, cwd)
-            except InputError as exc:
-                print(f"error: git push blocked: {exc}", file=err_out)
-                return False
+            repo_cache[0] = _locate_repo(real_git, parsed.global_opts, cwd)
         repo_path = repo_cache[0]
         other_github_slugs = list_other_github_slugs(
             real_git, parsed.global_opts, cwd, remote_url=remote_url
@@ -213,7 +210,10 @@ def _check_invocation(
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
-        with tempfile.TemporaryDirectory(prefix="agentkit-review-push-gate-") as td:
+        host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="agentkit-review-push-gate-", dir=host.limits.staging_dir
+        ) as td:
             scratch_root = Path(td)
             os.chmod(scratch_root, 0o700)
             for idx, upd in enumerate(active_updates):
@@ -419,7 +419,7 @@ def run_git_push_gate(
         stop = threading.Event()
         listener = threading.Thread(
             target=_serve_hook_socket,
-            args=(srv, stop, _on_invocation),
+            args=(srv, stop, _on_invocation, err_out),
             daemon=True,
         )
         listener.start()

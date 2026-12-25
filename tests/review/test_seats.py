@@ -187,7 +187,7 @@ def test_pre_start_launch_config_error_propagates_without_archiving(
     db_path = tmp_path / "state" / "runs.sqlite"
     host_toml = host_config_writer.sample(
         runs_database=db_path,
-        limits={"memory_limit_mb": 8},
+        limits={"memory_limit_mb": 8, "staging_dir": "/tmp"},
         panel={"finders": ["a"], "dedupers": ["a"], "voters": ["a"]},
     )
     with pytest.raises(ConfigError, match="memory_limit_mb"):

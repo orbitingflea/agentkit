@@ -43,6 +43,8 @@ def _as_table(val: object, where: str) -> dict[str, Any]:
 
 
 def _as_str(val: object, where: str) -> str:
+    if val is None:
+        raise ConfigError(f"{where}: required setting is missing")
     if not isinstance(val, str):
         raise ConfigError(f"{where}: expected string")
     if "\0" in val or not val.strip():

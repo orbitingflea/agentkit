@@ -252,8 +252,10 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
     up_tip = _git(work, "rev-parse", "HEAD")
     _git(work, "push", "origin", "upstream-main")
 
+    staging = tmp_path / "new" / "staging"
     host_toml = host_config_writer(
         "host.toml",
+        limits={"staging_dir": staging},
         runs_database=tmp_path / "runs.sqlite",
         profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
         panel={"finders": ["fast"], "voters": ["fast"], "classifier": "judge"},
@@ -276,6 +278,7 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
         diffs: list[str] = []
 
         def _runner(req: SeatRequest) -> SeatResult:
+            assert len(list(staging.glob("agentkit-review-push-gate-*"))) == 1
             if req.seat.name == "fast":
                 prompts.append(req.prompt)
                 if "SECRET_LEAK" in req.prompt:
@@ -294,6 +297,7 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
             runner_override={"fake": _runner},
             stderr=err,
         )
+        assert list(staging.iterdir()) == []
         return rc, err.getvalue(), prompts, diffs
 
     merge_env = {
@@ -383,3 +387,28 @@ def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_bran
     )
     rc, err, _prompts, _diffs = _run_gate("origin", "catch-up-evil")
     assert rc == 1 and "SECRET_LEAK" in err
+
+
+@pytest.mark.parametrize("staging", ["/proc", "/dev/null/stage"])
+def test_push_gate_prints_why_staging_dir_is_unusable(
+    tmp_path: Path, host_config_writer: Any, staging: str
+) -> None:
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    for args in (["--bare", str(bare)], ["-b", "main", str(work)]):
+        subprocess.run(["git", "init", *args], check=True, capture_output=True)
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "remote", "add", "origin", str(bare))
+    _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "main"],
+        host_config=host_config_writer.sample(
+            limits={"staging_dir": staging},
+            extra_toml="[privacy_check]\ngate_all_git_remotes = true\n",
+        ),
+        stderr=err,
+    )
+    assert rc == 1
+    assert "git push blocked" in err.getvalue() and staging in err.getvalue()

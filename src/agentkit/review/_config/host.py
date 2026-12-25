@@ -62,11 +62,11 @@ _RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 class HostLimits:
     """Host resource limits and concurrency settings."""
 
+    staging_dir: Path
     time_limit_seconds: float = 1800.0
     memory_limit_mb: int = 1024
     max_parallel: int = 4
     max_bytes: int = 536_870_912
-    staging_dir: Path = Path("/tmp")
     scratch_dir: Path = Path("/tmp")
 
 
@@ -234,7 +234,7 @@ def load_host_config(path: Path) -> HostConfig:
             lim_tbl.get("max_bytes", 536_870_912), "limits.max_bytes"
         ),
         staging_dir=_expand_abs_path(
-            _as_str(lim_tbl.get("staging_dir", "/tmp"), "limits.staging_dir"),
+            _as_str(lim_tbl.get("staging_dir"), "limits.staging_dir"),
             "limits.staging_dir",
         ),
         scratch_dir=_expand_abs_path(

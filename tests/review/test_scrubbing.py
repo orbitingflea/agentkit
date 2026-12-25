@@ -185,7 +185,7 @@ def test_best_effort_secret_scrubbing_across_errors_replies_and_retries(
             "voters": ["a", "b"],
             "classifiers": ["a", "b"],
         },
-        limits={"max_parallel": 1},
+        limits={"max_parallel": 1, "staging_dir": "/tmp"},
         extra_toml=harness_toml,
     )
     late_cls_sec = "late_cls_secret_54321"
@@ -303,7 +303,9 @@ def test_findings_mask_secrets_registered_by_the_deduper_and_earlier_voters(
     git_repo.seed_sample()
     calls_db = tmp_path / "state" / "calls.sqlite"
     host = host_config_writer.sample(
-        "host_serial.toml", calls_database=calls_db, limits={"max_parallel": 1}
+        "host_serial.toml",
+        calls_database=calls_db,
+        limits={"max_parallel": 1, "staging_dir": "/tmp"},
     )
     early_sec, dedupe_sec, vote_sec = (
         "early_tok_12345",
