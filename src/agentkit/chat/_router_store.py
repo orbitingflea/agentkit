@@ -137,7 +137,8 @@ class RouterStore:
                     live[-HISTORY_MESSAGES] - 1 if len(live) > HISTORY_MESSAGES else -1
                 )
                 is_new = True
-            rows[tid, sid] = Row(tid, sid, pos, is_new, sid, len(rows) + 1)
+            old = len(log.entries) - 1 if is_new else -1
+            rows[tid, sid] = Row(tid, sid, pos, is_new, sid, len(rows) + 1, old)
         return tuple(rows.values())
 
     def _parse_v2(self, raw: Any) -> tuple[tuple[Row, ...], int]:

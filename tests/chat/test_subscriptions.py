@@ -123,7 +123,7 @@ def test_v1_rows_keep_known_places_and_quiet_done_threads(tmp_path: Path) -> Non
     assert (number, is_saved) == (4, False)
     assert rows == (
         Row("t_known", "s1", 0, False, "s1", 1),
-        Row("t_long", "s2", 9, True, "s2", 2),
+        Row("t_long", "s2", 9, True, "s2", 2, 59),
         Row("t_done", "s3", 1, False, "s3", 3),
     )
 

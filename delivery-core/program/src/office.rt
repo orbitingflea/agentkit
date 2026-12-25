@@ -290,6 +290,9 @@ impl Office {
                 let old = old.to_string();
                 let views = self.views_of(&Owner::Session(old.clone()), caller)?;
                 let claimed = renew(self.desk.clone(), &old, &session.to_string(), &views);
+                if let Claimed::Given(_) = &claimed {
+                    self.busy.retain(|busy| *busy != old);
+                }
                 self.claimed(claimed, session, caller)
             }
             ["finish", kind, name] => {
@@ -454,6 +457,19 @@ mod tests {
             ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0\t2"),
             ("renew\ts\tn", "\tgiven\tsession\tn"),
             ("pick\tsession\tn", "\tturn\tt\tn\t1\t1\t0\t0\t0\t1\t2"),
+        ]);
+    }
+
+    #[test]
+    fn a_session_that_was_replaced_writes_no_more() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[
+            ("join\tt\ts\t0", "\tnow"),
+            ("wake\tt", "\tsession\ts"),
+            ("busy\ts\t1", ""),
+            ("renew\ts\tn", "\tgiven\tsession\tn"),
+            ("status", "\tsession\tn"),
         ]);
     }
 

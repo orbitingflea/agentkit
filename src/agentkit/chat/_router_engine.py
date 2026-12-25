@@ -16,13 +16,12 @@ from agentkit.chat._core import Core
 from agentkit.chat._ipc import IPCServer
 from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._prompts import format_turn_prompt
-from agentkit.chat._router_core import DeliveryCore, Logs, groups
+from agentkit.chat._router_core import DISK_ERRS, DeliveryCore, Logs, groups
 from agentkit.chat._router_store import HISTORY_MESSAGES, RouterStore, Row
 from agentkit.chat._runtime_port import RuntimePort
 
 logger = logging.getLogger(__name__)
 _FAIL_NOTICE = "Failed to dispatch message to runtime."
-_READ_ERRS = (OSError, ValueError, TypeError, RuntimeError)
 Owner = tuple[str, str]
 
 
@@ -48,7 +47,7 @@ class DeliveryEngine:
         self._core, self.runtime = core, RuntimePort(runtime)
         self._sys_prompt, self._max_open = system_prompt, max_open_threads
         self._store = RouterStore(data_dir)
-        self._desk = DeliveryCore(self.read_log, self._save)
+        self._desk = DeliveryCore(self._find_log, self._save)
         self.ask = self._desk.ask
         try:
             self._threads = self._load()
@@ -62,8 +61,8 @@ class DeliveryEngine:
             32, thread_name_prefix="agentkit-chat-router"
         )
 
-    def says(self, *question: str | int | None) -> bool:
-        return self.ask(*question) == ["1"]
+    def says(self, *question: str | int | None, strict: bool = False) -> bool:
+        return self.ask(*question, strict=strict) == ["1"]
 
     def rows(self, kind: str, name: str) -> list[Row]:
         """Return the rows of a `thread` or a `session`, oldest first."""
@@ -72,13 +71,17 @@ class DeliveryEngine:
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
 
+    def _find_log(self, tid: str) -> tuple[str, T.ThreadLog] | None:
+        if found := self._core.find_thread_by_id(tid, check_allowed=False):
+            return found[0], self._core.thread_log(found[0], tid)
+        return None
+
     def read_log(self, tid: str) -> tuple[str, T.ThreadLog] | None:
         try:
-            if found := self._core.find_thread_by_id(tid, check_allowed=False):
-                return found[0], self._core.thread_log(found[0], tid)
-        except _READ_ERRS as exc:
+            return self._find_log(tid)
+        except DISK_ERRS as exc:
             logger.warning("Skipping unreadable log %s: %s", tid, exc)
-        return None
+            return None
 
     def _load(self) -> list[str]:
         threads: dict[str, tuple[T.ThreadStatus, T.ThreadLog]] = {}
@@ -111,12 +114,10 @@ class DeliveryEngine:
     def start_recovery(self) -> None:
         for tid in self._threads:
             try:
-                is_allowed = self._core.find_thread_by_id(tid) is not None
-            except _READ_ERRS as exc:
+                if self._core.find_thread_by_id(tid) is not None:
+                    self.wake(tid)
+            except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
-                continue
-            if is_allowed:
-                self.wake(tid)
 
     def _is_idle(self) -> bool:
         try:
@@ -145,7 +146,8 @@ class DeliveryEngine:
 
     def wake(self, tid: str, *, sync: bool = False) -> None:
         """Begin the work that waits in a thread; with `sync`, wait for it and raise its error."""
-        owners = [(kind, name) for kind, name in groups(self.ask("wake", tid), 2)]
+        answer = self.ask("wake", tid, strict=True)
+        owners = [(kind, name) for kind, name in groups(answer, 2)]
         if not sync or not owners:
             self._submit(owners, notify=True)
             return
@@ -202,7 +204,7 @@ class DeliveryEngine:
                 if prompt is None:
                     step = self.ask("pick", *owner, logs=logs)
                 else:
-                    step = self.ask("first", *owner, first_tid, logs=logs)
+                    step = self.ask("first", *owner, first_tid, logs=logs, strict=True)
                 if step == ["stop"]:
                     is_done = True
                     self._settle()
