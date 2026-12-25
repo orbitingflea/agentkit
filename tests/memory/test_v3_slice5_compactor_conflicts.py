@@ -25,6 +25,7 @@ from agentkit.memory import (
     lint_store,
     load_routing,
     run_compactor,
+    show_source,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from tests.memory._compactor_mcp_client import CompactorMcpClient
@@ -406,3 +407,9 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
     assert rt.conflicts[0].partner_snapshot is not None
     assert rt.conflicts[0].partner_snapshot.id == s_id
     assert lint_store(synced, local, state_dir=cfg.paths.state_dir).ok
+
+    # The kept copy of the synced card is found when the card and its redirects are lost.
+    (synced / "v3" / "items" / f"{s_id}.md").unlink()
+    (synced / "v3" / "redirects.tsv").write_text("bad row\n", encoding="utf-8")
+    found = show_source(synced, local, s_id, state_dir=cfg.paths.state_dir)
+    assert [r.ref for r in found] == list(rt.conflicts[0].partner_snapshot.sources)

@@ -284,6 +284,14 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
     )
 
 
+def test_a_card_that_cannot_be_checked_is_logged(env: _Env) -> None:
+    read_item(env.synced, env.local, S1, session="s1", state_dir=env.state)
+    (env.synced / "v3" / "items" / f"{S1}.md").write_text("corrupt\n", "utf-8")
+    assert _any(env.paths, "PromptSubmit", "s1", prompt="Next") is None
+    log = (env.state / "events.jsonl").read_text("utf-8")
+    assert "hook_error" in log and S1 in log
+
+
 def test_stop_without_transcript_and_unconfigured_store_log_diagnostics(
     env: _Env, tmp_path: Path
 ) -> None:
