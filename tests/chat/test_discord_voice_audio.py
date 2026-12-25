@@ -61,6 +61,14 @@ def test_strips_rtp_padding() -> None:
     assert seen == [packet]
 
 
+def test_padding_only_packet_does_not_silence_the_speaker() -> None:
+    alice, listener = FakeUser("Alice"), Listener()
+    listener.sink.write(alice, voice_data(b"\0\0\3", padding=True))
+    for packet in opus_speech(1.0):
+        listener.sink.write(alice, voice_data(packet))
+    assert len(listener.finish()) == 1
+
+
 def test_unreadable_packets_are_reported_once_and_do_not_stop_listening(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -91,9 +91,11 @@ class SpeechSink(voice_recv.AudioSink):
         return True
 
     def write(self, user: Any, data: Any) -> None:
-        if user is None or not data.opus or not self._accepts(user):
+        if user is None or not self._accepts(user):
             return
         payload = _strip_rtp_padding(data.packet, data.opus)
+        if not payload:
+            return
         if (pcm := self._decode(user, payload)) and (
             clips := self._segmenter.push_pcm16(
                 str(user.id), pcm, sample_rate=SAMPLE_RATE
