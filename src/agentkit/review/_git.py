@@ -369,34 +369,44 @@ def _object_dirs(repo: RepoInfo) -> list[Path] | None:
     return dirs
 
 
-def _own_packs(pack_dir: Path) -> list[Path]:
+def _own_packs(pack_dir: Path) -> list[tuple[str, tuple[Path, ...]]]:
     if not pack_dir.is_dir():
         return []
     by_stem: dict[str, list[Path]] = {}
     for p in sorted(pack_dir.iterdir()):
         if p.suffix in (".pack", ".idx", ".rev") and p.is_file():
             by_stem.setdefault(p.stem, []).append(p)
-    packs: list[Path] = []
-    for group in by_stem.values():
-        suffixes = {p.suffix for p in group}
-        if ".pack" in suffixes and ".idx" in suffixes:
-            packs.extend(group)
-    return packs
+    return [
+        (stem, tuple(group))
+        for stem, group in by_stem.items()
+        if {".pack", ".idx"}.issubset({p.suffix for p in group})
+    ]
 
 
-def _copy_pack_batch(packs: list[Path], dst_packs: Path) -> tuple[bool, bool]:
-    cp_cmd = ["cp", "--reflink=always", "--preserve=mode,timestamps"]
-    cp_cmd += ["-t", str(dst_packs), "--", *(str(p) for p in packs)]
+def _copy_pack_pairs(
+    pairs: list[tuple[Path, Path]], dst_packs: Path
+) -> tuple[bool, bool]:
+    cp_base = ["cp", "--reflink=always", "--preserve=mode,timestamps"]
+    same = [str(src) for src, dst in pairs if dst.name == src.name]
+    cmds = [[*cp_base, "-t", str(dst_packs), "--", *same]] if same else []
+    cmds.extend(
+        [*cp_base, "--", str(src), str(dst)]
+        for src, dst in pairs
+        if dst.name != src.name
+    )
     try:
-        if subprocess.run(cp_cmd, capture_output=True, check=False).returncode == 0:
+        if all(
+            subprocess.run(cmd, capture_output=True, check=False).returncode == 0
+            for cmd in cmds
+        ):
             return True, True
     except OSError:
         pass
-    for src in packs:
-        (dst_packs / src.name).unlink(missing_ok=True)
-    for src in packs:
+    for _, dst in pairs:
+        dst.unlink(missing_ok=True)
+    for src, dst in pairs:
         try:
-            shutil.copy2(src, dst_packs / src.name)
+            shutil.copy2(src, dst)
         except OSError:
             return False, False
     return True, False
@@ -453,17 +463,24 @@ def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
     obj_dirs = _object_dirs(repo)
     if obj_dirs is not None:
         snapshots = [(d / "pack", _own_packs(d / "pack")) for d in obj_dirs]
-        seen_names: set[str] = set()
-        batches: list[list[Path]] = []
+        used_stems: set[str] = set()
+        seq = 0
+        batches: list[list[tuple[Path, Path]]] = []
         for _, dir_packs in snapshots:
-            unique = [p for p in dir_packs if p.name not in seen_names]
-            seen_names.update(p.name for p in unique)
-            if unique:
-                batches.append(unique)
+            pairs: list[tuple[Path, Path]] = []
+            for stem, group in dir_packs:
+                target_stem = stem
+                while target_stem in used_stems:
+                    seq += 1
+                    target_stem = f"alt-{seq}-{stem}"
+                used_stems.add(target_stem)
+                pairs.extend((p, dst_packs / f"{target_stem}{p.suffix}") for p in group)
+            if pairs:
+                batches.append(pairs)
         if batches:
             copied_ok = True
             for batch in batches:
-                ok, batch_reflinked = _copy_pack_batch(batch, dst_packs)
+                ok, batch_reflinked = _copy_pack_pairs(batch, dst_packs)
                 if not ok:
                     copied_ok = False
                     break
