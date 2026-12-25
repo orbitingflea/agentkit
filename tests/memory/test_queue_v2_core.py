@@ -241,11 +241,17 @@ def _message(provider: str, text: str) -> bytes:
 
 
 @contextmanager
-def _changing(path: Path) -> Generator[None]:
-    data = path.read_bytes()
-    path.write_bytes(data + b"\n" * 5_000_000)
+def _changing_file() -> Generator[None]:
+    """Answer as if the file changed during each read."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(stream, "read_answer", lambda _: None)
+        yield
+
+
+def test_reader_notices_a_write_mid_read(tmp_path: Path) -> None:
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(_message("claude", "first") + b"\n" * 5_000_000)
     is_done = threading.Event()
-    ask = stream.read_answer
 
     def change() -> None:
         step = path.stat().st_mtime_ns
@@ -253,21 +259,15 @@ def _changing(path: Path) -> Generator[None]:
             step += 1
             os.utime(path, ns=(step, step))
 
-    def read(request: Mapping[str, Any]) -> Any:
-        # One read can end before the writer runs.
-        answers = (ask(request) for _ in range(1000))
-        return next(a for a in answers if a is None or request["op"] != "read")
-
     writer = threading.Thread(target=change)
     writer.start()
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(stream, "read_answer", read)
-            yield
+        # Some reads end before any write.
+        read = FileSessionTarget.from_input(path).read
+        assert any(read() is None for _ in range(1000))
     finally:
         is_done.set()
         writer.join()
-        path.write_bytes(data)
 
 
 class _Conversation:
@@ -440,7 +440,7 @@ def test_no_acknowledgement_for_an_unstable_read(tmp_path: Path) -> None:
     chat = _Conversation(tmp_path, _message("codex", "first"))
     bookmark = bookmark_path(chat.state, chat.key)
     before = bookmark.read_bytes()
-    with _changing(chat.path):
+    with _changing_file():
         chat.check()
     assert not chat.prompts and bookmark.read_bytes() == before
     chat.append(_message("codex", "second"))
@@ -540,7 +540,7 @@ def test_first_manual_read_interrupted_by_a_write_is_retried(tmp_path: Path) -> 
     chat = _Conversation(tmp_path, _message("claude", "initial"))
     path = tmp_path / "manual.jsonl"
     path.write_bytes(_message("claude", "first"))
-    with _changing(path):
+    with _changing_file():
         extract_session(
             tmp_path / "synced",
             None,
