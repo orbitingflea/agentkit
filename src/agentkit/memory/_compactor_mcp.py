@@ -7,7 +7,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from agentkit._mcp import McpToolReply, McpToolSpec, serve_stdio_mcp
+from agentkit._mcp import (
+    McpToolReply,
+    McpToolSpec,
+    serve_stdio_mcp,
+)
+from agentkit._mcp import (
+    object_schema as _schema,
+)
 from agentkit.memory import AgentKitMemoryError
 from agentkit.memory._compactor_tool_state import CompactorToolContext
 from agentkit.memory._compactor_tools import CompactorToolSession
@@ -18,17 +25,6 @@ SERVER_NAME = "agentkit-memory-compactor"
 COMPACTOR_MCP_SERVER_NAME = "memory"
 _Json = dict[str, Any]
 _Handler = Callable[[CompactorToolSession, _Json], McpToolReply]
-
-
-def _schema(properties: _Json, *, required: tuple[str, ...] = ()) -> _Json:
-    out: _Json = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": False,
-    }
-    if required:
-        out["required"] = list(required)
-    return out
 
 
 _TOOL_ENTRIES: tuple[tuple[McpToolSpec, _Handler], ...] = (

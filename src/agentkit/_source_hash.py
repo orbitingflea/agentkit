@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
 import stat
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 _HEADER_HASH_BYTES = 4096
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -180,17 +182,33 @@ def parse_source_locator(raw: str) -> SourceRef:
     )
 
 
+@contextlib.contextmanager
+def open_regular(path: Path) -> Generator[BinaryIO | None]:
+    """Open a regular non-symlink file non-blockingly, yielding None if not regular."""
+    fd = os.open(path, _OPEN_FLAGS)
+    try:
+        is_reg = stat.S_ISREG(os.fstat(fd).st_mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not is_reg:
+        os.close(fd)
+        yield None
+        return
+    with os.fdopen(fd, "rb") as handle:
+        yield handle
+
+
+def read_regular_bytes(path: Path) -> bytes | None:
+    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
+    with open_regular(path) as handle:
+        return handle.read() if handle is not None else None
+
+
 def read_regular_file_bytes(path: Path) -> bytes | None:
     """Safely read a regular non-symlink file as bytes, returning None if unreadable."""
     try:
-        fd = os.open(path, _OPEN_FLAGS)
-    except OSError:
-        return None
-    try:
-        with os.fdopen(fd, "rb") as fh:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            return fh.read()
+        return read_regular_bytes(path)
     except OSError:
         return None
 

@@ -8,6 +8,7 @@ import fcntl
 import os
 import random
 import stat
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,51 @@ def open_private_file(path: Path) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def fsync_dir(directory: str | Path) -> None:
+    """Fsync a directory descriptor so renames, links, and unlinks survive power loss."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(directory, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    tmp_dir: Path | None = None,
+    prefix: str | None = None,
+    mode: int | None = None,
+    create_only: bool = False,
+    sync_dir: bool = True,
+) -> None:
+    """Write `data` to a temp file, fsync it, and replace (or link) into `path`."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}." if prefix is None else prefix,
+        dir=path.parent if tmp_dir is None else tmp_dir,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        if create_only:
+            os.link(tmp_path, path)
+            tmp_path.unlink(missing_ok=True)
+        else:
+            os.replace(tmp_path, path)
+        if sync_dir:
+            fsync_dir(path.parent)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def last_line_end(fd: int) -> int:

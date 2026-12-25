@@ -24,11 +24,11 @@ from agentkit.memory._locks import (
     HEX64_RE,
     atomic_write_json,
     ensure_real_state_dir,
-    ensure_safe_dir,
     file_lock,
     finite_nonneg_float,
     nonneg_int,
     read_regular_bytes,
+    state_subdir,
 )
 from agentkit.memory._session_state import _append_jsonl, load_session_context
 from agentkit.memory._yaml import utc_now_rfc3339
@@ -153,10 +153,7 @@ class TranscriptBookmark:
 
 
 def bookmarks_dir(state_dir: Path) -> Path:
-    real_state = ensure_real_state_dir(state_dir)
-    bdir = real_state / BOOKMARKS_DIRNAME
-    ensure_safe_dir(bdir)
-    return bdir
+    return state_subdir(state_dir, BOOKMARKS_DIRNAME)
 
 
 def bookmark_path(state_dir: Path, key: str) -> Path:

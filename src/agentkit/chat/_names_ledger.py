@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
+from agentkit._numbers import finite_number
 from agentkit.chat._fsio import atomic_write_text
 from agentkit.chat._names_model import LedgerState, Limits
 from agentkit.chat._names_thread import Effect
@@ -26,8 +27,8 @@ _Cancel = asyncio.CancelledError | None
 
 
 def _num(val: object, default: float) -> float:
-    ok = not isinstance(val, bool) and isinstance(val, (int, float))
-    return float(val) if ok and math.isfinite(val) else default
+    num = finite_number(val)
+    return default if num is None else num
 
 
 def _fmap(raw: object) -> dict[str, float]:

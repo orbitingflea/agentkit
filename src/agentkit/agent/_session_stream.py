@@ -137,15 +137,6 @@ def resolve_hook_batch_target(
     return None
 
 
-def resolve_hook_session_target(
-    payload: Mapping[str, Any],
-    *,
-    fallback_target: SessionTarget | None = None,
-) -> SessionTarget | None:
-    """Resolve the single authoritative session target from a hook event payload."""
-    return resolve_hook_batch_target((payload,), fallback_target=fallback_target)
-
-
 def resolve_session_source_excerpt(
     ref: SourceRef,
     *,

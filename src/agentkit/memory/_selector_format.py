@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent._limits import estimate_text_tokens as _est_tokens
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._session_state import format_read_cmd
 
@@ -25,14 +26,6 @@ class PageSpec:
     system_prompt: str
     user_prompt: str
     item_ids: frozenset[str] = frozenset()
-
-
-def _est_tokens(text: str) -> int:
-    if text.isascii():
-        return (len(text) * 3 + 4) // 5
-    asc = len(text.encode("ascii", "ignore"))
-    non_asc = len(text.encode("utf-8", "replace")) - asc
-    return (asc * 3 + 4) // 5 + (non_asc * 2 + 2) // 3
 
 
 def available_input_tokens(max_input_tokens: int | None) -> int:

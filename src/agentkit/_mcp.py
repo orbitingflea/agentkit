@@ -152,6 +152,18 @@ def _handle_line(session: _Session, line: bytes) -> Any:
     return _handle(session, payload)
 
 
+def object_schema(properties: _Json, *, required: tuple[str, ...] = ()) -> _Json:
+    """Build a strict JSON Schema object with `additionalProperties: false`."""
+    schema: _Json = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
 def serve_stdio_mcp(
     *,
     server_name: str,
@@ -176,5 +188,6 @@ def serve_stdio_mcp(
 __all__ = [
     "McpToolReply",
     "McpToolSpec",
+    "object_schema",
     "serve_stdio_mcp",
 ]

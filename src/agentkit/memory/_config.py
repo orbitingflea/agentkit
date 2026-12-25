@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import tomllib
@@ -11,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from agentkit._numbers import finite_number
 from agentkit.agent import default_transcript_roots
 from agentkit.memory import _types as _t
 from agentkit.memory._session_state import default_state_dir
@@ -39,15 +39,9 @@ _TOP_KEYS = frozenset(
 
 
 def _v_nonneg_float(value: object, field: str) -> float:
-    msg = f"{field} must be a non-negative finite number"
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ConfigError(msg)
-    try:
-        num = float(value)
-    except OverflowError as exc:
-        raise ConfigError(msg) from exc
-    if not math.isfinite(num) or num < 0.0:
-        raise ConfigError(msg)
+    num = finite_number(value)
+    if num is None or num < 0.0:
+        raise ConfigError(f"{field} must be a non-negative finite number")
     return num
 
 

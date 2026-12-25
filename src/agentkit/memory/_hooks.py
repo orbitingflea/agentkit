@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from agentkit.agent import SessionTarget, resolve_hook_session_target
+from agentkit.agent import SessionTarget, resolve_hook_batch_target
 from agentkit.memory import ConfigError, HostPaths, StoreLayout
 from agentkit.memory._bookmarks import record_target_trigger
 from agentkit.memory._config import load_host_paths
@@ -110,7 +110,7 @@ def _dispatch(
         return None
 
     ctx = load_session_context(session, state_dir=host_paths.state_dir)
-    session_target = resolve_hook_session_target(payload, fallback_target=ctx.target)
+    session_target = resolve_hook_batch_target((payload,), fallback_target=ctx.target)
 
     if event != "Stop":
         if event == "PostCompact":

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeAlias, get_args
 
+from agentkit._runner import RunnerSpec, SeatProfile
 from agentkit.agent import SessionTarget
 
 STORE_VERSION: int = 3
@@ -210,24 +211,6 @@ class LintReport:
     @property
     def ok(self) -> bool:
         return len(self.issues) == 0
-
-
-@dataclass(frozen=True, slots=True)
-class RunnerSpec:
-    """Trusted custom Python runner declared in `host.toml`."""
-
-    file: Path
-    func: str
-
-
-@dataclass(frozen=True, slots=True)
-class SeatProfile:
-    """One model seat mapped in `host.toml`."""
-
-    name: str
-    runner: str
-    model: str
-    effort: str = "high"
 
 
 @dataclass(frozen=True, slots=True)

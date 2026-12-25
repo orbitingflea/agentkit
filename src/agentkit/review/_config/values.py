@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import os
 import stat
 import tomllib
@@ -11,6 +10,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from agentkit._numbers import finite_number as _finite_number
 from agentkit.review import ConfigError, ConfigFileDigest
 
 MAX_CONFIG_BYTES = 1_048_576
@@ -99,16 +99,6 @@ def _as_bool(val: object, where: str) -> bool:
     if not isinstance(val, bool):
         raise ConfigError(f"{where}: expected bool")
     return val
-
-
-def _finite_number(val: object) -> float | None:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        return None
-    try:
-        num = float(val)
-    except OverflowError:
-        return None
-    return num if math.isfinite(num) else None
 
 
 def _as_pos_float(val: object, where: str) -> float:

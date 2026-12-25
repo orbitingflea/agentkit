@@ -2,26 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
-import tempfile
 from pathlib import Path
 
-from agentkit._slots import last_line_end
+from agentkit._slots import atomic_write_bytes, fsync_dir, last_line_end
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["append_line", "atomic_write_text", "fsync_dir", "read_lines"]
-
-
-def fsync_dir(path: str | Path) -> None:
-    """Flush directory entries for `path` to durable storage."""
-    dir_fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
 
 
 def atomic_write_text(
@@ -29,28 +18,12 @@ def atomic_write_text(
     text: str,
     *,
     prefix: str | None = None,
-    encoding: str = "utf-8",
 ) -> None:
-    """Atomically write `text` to `path` with file and parent-directory `fsync`."""
+    """Atomically write UTF-8 `text` to `path` with file and parent-directory `fsync`."""
     target = Path(path)
-    parent = target.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    tmp_prefix = f".{target.name}." if prefix is None else prefix
-    fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=tmp_prefix)
-    try:
-        try:
-            with os.fdopen(fd, "w", encoding=encoding, closefd=False) as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp_name, target)
-        fsync_dir(parent)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(target, text.encode("utf-8"), prefix=prefix, sync_dir=False)
+    fsync_dir(target.parent)
 
 
 def read_lines(path: str | Path) -> list[str]:

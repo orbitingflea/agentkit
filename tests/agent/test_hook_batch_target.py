@@ -13,7 +13,6 @@ from agentkit.agent import (
     parse_session_target,
     prepare_hook_batch,
     resolve_hook_batch_target,
-    resolve_hook_session_target,
 )
 from agentkit.agent._sub_scope import T3_TOKEN_PREFIX
 from agentkit.memory import (
@@ -105,7 +104,7 @@ def test_a_target_that_is_not_valid_never_selects_another_session(
     fallback = FileSessionTarget.from_input(_live_file(tmp_path / "old.jsonl"))
     for inbox in ("garbage", "a:b", 3):
         event = {"launch": "t3-thread", "inbox_target": inbox, "t3_thread_id": "other"}
-        assert resolve_hook_session_target(event) is None
+        assert resolve_hook_batch_target((event,)) is None
     for path in (3, ["old.jsonl"]):
         events = deque([{"transcript_path": fallback.path}, {"transcript_path": path}])
         assert resolve_hook_batch_target(events, fallback_target=fallback) is None
@@ -117,7 +116,7 @@ def test_a_linked_transcript_path_selects_the_real_file(tmp_path: Path) -> None:
     real = _live_file(tmp_path / "real.jsonl")
     link = tmp_path / "link.jsonl"
     link.symlink_to(real)
-    target = resolve_hook_session_target({"transcript_path": str(link)})
+    target = resolve_hook_batch_target(({"transcript_path": str(link)},))
     assert target == FileSessionTarget(path=str(real.resolve()))
 
 
@@ -368,7 +367,7 @@ def test_memory_hooks_and_selector_keep_live_target_and_skip_t3_check(
     tok = _t3_token(t3_dir, "thr-no-check")
     expected_t3 = T3SessionTarget(thread_id="thr-no-check", base_dir=str(t3_dir))
     assert (
-        resolve_hook_session_target({"launch": "t3-thread", "inbox_target": tok})
+        resolve_hook_batch_target(({"launch": "t3-thread", "inbox_target": tok},))
         == expected_t3
     )
     assert (

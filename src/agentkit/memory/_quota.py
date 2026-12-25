@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agentkit._numbers import finite_number
 from agentkit.memory._locks import (
     _QUEUE_DIRNAME,
     atomic_write_json,
@@ -127,13 +128,7 @@ def _read_quota_entry(path: Path) -> tuple[float | None, int]:
         return None, 0
     if not isinstance(data, dict):
         return None, 0
-    val = data.get("not_before")
-    nb: float | None = None
-    if not isinstance(val, bool) and isinstance(val, (int, float)):
-        num = float(val)
-        if math.isfinite(num):
-            nb = num
-    return nb, nonneg_int(data.get("attempts", 0))
+    return finite_number(data.get("not_before")), nonneg_int(data.get("attempts", 0))
 
 
 def load_profile_quota_not_before(
