@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -100,12 +100,7 @@ def _validate_rel_v3_path(rel_path: str) -> str:
     return "/".join(raw_parts)
 
 
-def publish(
-    req: PublishRequest,
-    *,
-    _on_after_journal_commit: Callable[[Path], None] | None = None,
-    _on_before_apply_op: Callable[[str], None] | None = None,
-) -> PublishResult:
+def publish(req: PublishRequest) -> PublishResult:
     """Execute one crash-safe transactional write on `req.pool` under `apply-<pool>.lock`."""
     if req.synced_read_deps:
         if req.pool is not Pool.LOCAL:
@@ -154,7 +149,6 @@ def publish(
                         )
                     }
                 except (UnicodeDecodeError, ValidationError):
-                    synced_redirects = {}
                     synced_loaded = False
 
         for rel, expected_sha in req.read_deps.items():
@@ -236,8 +230,6 @@ def publish(
             pool=req.pool,
             pool_root=req.pool_root,
             ops=journal_ops,
-            on_after_journal_commit=_on_after_journal_commit,
-            on_before_apply_op=_on_before_apply_op,
         )
 
     git_res: GitCommitResult | None = None

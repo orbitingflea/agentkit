@@ -171,16 +171,8 @@ def extract_batches(
 
     def _fail(err: OrganizerResult | str, error_message: str = "") -> ExtractOutcome:
         _commit_modified()
-        if isinstance(err, OrganizerResult):
-            kind = err.error_kind
-            raw_msg = err.error_message or ""
-            retry_after_s = err.retry_after_s
-            secrets: Sequence[str] = err.secrets
-        else:
-            kind = err
-            raw_msg = error_message
-            retry_after_s = None
-            secrets = ()
+        if isinstance(err, str):
+            err = OrganizerResult(error_kind=err, error_message=error_message)
         return ExtractOutcome(
             status="runner_failed",
             session=session,
@@ -188,11 +180,12 @@ def extract_batches(
             changed_files=tuple(changed_files),
             windows_processed=windows_processed,
             review_needed_count=review_needed_count,
-            error_kind=kind or "runner_error",
+            error_kind=err.error_kind or "runner_error",
             error_message=(
-                _scrub_secret_text(raw_msg, secrets) or "extractor runner failed"
+                _scrub_secret_text(err.error_message or "", err.secrets)
+                or "extractor runner failed"
             ),
-            retry_after_s=retry_after_s,
+            retry_after_s=err.retry_after_s,
             duration_ms=int((time.monotonic() - t0) * 1000),
             warnings=tuple(warnings),
         )
@@ -247,7 +240,6 @@ def extract_batches(
                     batch.publish()
                     break
 
-                new_summaries: list[dict[str, str]] = []
                 context = build_window_context(
                     chunk_text=_scrub_secret_text(window.combined_chunk_text),
                     delivered_catalog=delivered_catalog,
@@ -268,24 +260,22 @@ def extract_batches(
 
                     parsed, parse_err = _parse_drafts_json(res.reply)
                     if parsed is None:
-                        parsed2, parse_err2, retry_res = _retry_hard_correction(
+                        parsed, parse_err, retry_res = _retry_hard_correction(
                             failed_items=[(res.reply[:1000], parse_err)],
                             available_pools=available_pools,
                             turn=turn,
                         )
                         if retry_res.error_kind is not None or retry_res.reply is None:
                             return _fail(retry_res)
-                        if parsed2 is None:
+                        if parsed is None:
                             append_window_review_needed(
                                 real_state,
                                 window,
                                 session=session,
                                 raw_draft=retry_res.reply[:2000],
-                                error=parse_err2,
+                                error=parse_err,
                             )
                             review_needed_count += 1
-                        else:
-                            parsed = parsed2
 
                     if parsed is not None:
                         accepted, failed_hard, hard_err = _run_hard_validation_loop(
@@ -314,11 +304,13 @@ def extract_batches(
                         if soft_err is not None:
                             return _fail(soft_err)
 
-                        added_reviews, new_summaries, store_err = _commit_window_drafts(
+                        added_reviews, store_err = _commit_window_drafts(
                             final_drafts,
                             layout=layout,
                             config=config,
                             state_dir=real_state,
+                            batch=batch,
+                            through_line=through_line,
                             window=window,
                             session=session,
                             created_ids=created_ids,
@@ -328,8 +320,6 @@ def extract_batches(
                         )
                         review_needed_count += added_reviews
                         if store_err is not None:
-                            # The next run reads this window again. Tell it what is saved.
-                            batch.publish(through_line, new_summaries)
                             return _fail("store_error", store_err)
                         for raw_bad, err_msg in (*failed_hard, *failed_soft):
                             append_window_review_needed(
@@ -342,10 +332,7 @@ def extract_batches(
                             review_needed_count += 1
 
                 through_line = window.new_end_line
-                batch.publish(
-                    through_line if window.has_more else None,
-                    new_summaries,
-                )
+                batch.publish(through_line if window.has_more else None)
                 windows_processed += 1
                 if not window.has_more:
                     break

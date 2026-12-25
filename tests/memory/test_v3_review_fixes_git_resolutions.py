@@ -12,6 +12,7 @@ from agentkit.memory import (
     FileOp,
     Pool,
     PublishRequest,
+    _journal,
     append_item,
     commit_v3_snapshot,
     format_item,
@@ -104,7 +105,8 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
     def _boom(_cpath: Path) -> None:
         raise _Crash("after journal commit")
 
-    with pytest.raises(_Crash):
+    with pytest.raises(_Crash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "apply_committed_journal_locked", _boom)
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -117,7 +119,6 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
                 ),
                 auto_commit=False,
             ),
-            _on_after_journal_commit=_boom,
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert recover_pending_tx(state, Pool.SYNCED) is True
@@ -178,7 +179,12 @@ def test_i09_local_publish_recovers_committed_synced_journal_under_lock(
     raw_s1 = format_item(
         S1, "k1", "S1.", [src], "Synced body.", as_of="2026-12-13", recorded_at=TS
     ).encode("utf-8")
-    with pytest.raises(_Crash):
+    with pytest.raises(_Crash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            _journal,
+            "apply_committed_journal_locked",
+            lambda _p: (_ for _ in ()).throw(_Crash("boom")),
+        )
         publish(
             PublishRequest(
                 pool=Pool.SYNCED,
@@ -187,7 +193,6 @@ def test_i09_local_publish_recovers_committed_synced_journal_under_lock(
                 ops=(FileOp(rel_path=f"v3/items/{S1}.md", content=raw_s1),),
                 auto_commit=False,
             ),
-            _on_after_journal_commit=lambda _p: (_ for _ in ()).throw(_Crash("boom")),
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert not (synced / "v3" / "items" / f"{S1}.md").exists()

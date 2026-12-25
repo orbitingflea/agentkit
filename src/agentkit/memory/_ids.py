@@ -168,19 +168,16 @@ def mint_item_id(
                 minute, seq = wall_minute, 0
             else:
                 minute, seq = saved_minute, saved_seq + 1
-                if seq > _MAX_SEQ_VAL:
-                    minute += 1
-                    seq = 0
         while True:
+            if seq > _MAX_SEQ_VAL:
+                minute += 1
+                seq = 0
             if minute > _MAX_MINUTE_VAL:
                 raise ValidationError("exhausted 5-char minute counter")
             candidate = _format_id(pool, minute, host_tag, seq)
             if candidate not in existing_ids:
                 break
             seq += 1
-            if seq > _MAX_SEQ_VAL:
-                minute += 1
-                seq = 0
         atomic_write_json(seq_path, {"minute": minute, "seq": seq})
         return candidate
 

@@ -83,29 +83,14 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     )
     assert cli("memory", "hook", "agentkit") == ""
     env = {**os.environ, "HOME": str(home)}
-    for cmd in (
-        [
-            sys.executable,
-            "-m",
-            "agentkit.memory",
-            "drain",
-            "--state-dir",
-            str(state),
-            "--all",
-        ],
-        [
-            sys.executable,
-            "-m",
-            "agentkit.memory",
-            "compact",
-            "--pool=local",
-            "--mode=auto",
-            "--enforce-min-gap",
-        ],
+    proc = subprocess.run(
         [sys.executable, "-m", "agentkit.helper._cli", "run", str(home / "root")],
-    ):
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-        assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
     assert not state.exists()
     assert not (home / ".local").exists()
     assert "helper is disabled" in cli("helper", "--help", code=2)

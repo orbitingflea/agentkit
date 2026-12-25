@@ -352,22 +352,15 @@ def _merge_channel_labels(s_ch: Channel | None, l_ch: Channel | None) -> str:
     return f"{s_label} | {l_label}"
 
 
-def _routing_needs_synced(layout: StoreLayout, target_pools: tuple[Pool, ...]) -> bool:
-    return Pool.SYNCED in target_pools or (
-        Pool.LOCAL in target_pools and layout.synced is not None
-    )
-
-
 def _load_routing_unlocked(
     layout: StoreLayout,
     target_pools: tuple[Pool, ...],
     *,
     skip_uninitialized: bool = False,
 ) -> RoutingSnapshot:
-    need_synced = _routing_needs_synced(layout, target_pools)
     loaded: dict[Pool, PoolRouting] = {}
     synced_ctx: PoolRouting | None = None
-    if layout.synced is not None and need_synced:
+    if layout.synced is not None:
         if Pool.SYNCED in target_pools:
             if (
                 not skip_uninitialized
@@ -478,9 +471,10 @@ def open_routing_locked(
     if not target_pools:
         yield None
         return
-    need_synced = _routing_needs_synced(layout, target_pools)
     need_local = Pool.LOCAL in target_pools
-    with read_locked_pools(state_dir, synced=need_synced, local=need_local):
+    with read_locked_pools(
+        state_dir, synced=layout.synced is not None, local=need_local
+    ):
         yield _load_routing_unlocked(
             layout,
             target_pools,
@@ -501,17 +495,3 @@ def load_routing(
     ) as routing:
         assert routing is not None
         return routing
-
-
-__all__ = [
-    "Channel",
-    "ChannelScan",
-    "MergedChannel",
-    "PoolRouting",
-    "RoutingSnapshot",
-    "derive_buffer_ids",
-    "format_channel",
-    "load_channel",
-    "load_routing",
-    "parse_channel_text",
-]

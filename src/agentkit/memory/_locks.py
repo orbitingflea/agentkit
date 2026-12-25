@@ -55,12 +55,7 @@ def _open_rw_file(path: Path, flags: int) -> int:
     try:
         return os.open(path, flags, 0o600)
     except PermissionError:
-        ro_flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+        ro_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
         ro_fd = os.open(path, ro_flags)
         try:
             if not stat.S_ISREG(os.fstat(ro_fd).st_mode):
@@ -77,12 +72,7 @@ def file_lock(lock_path: Path, *, shared: bool = False) -> Generator[None]:
     if lock_path.is_symlink():
         raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
     ensure_safe_dir(lock_path.parent)
-    flags = (
-        os.O_CREAT
-        | os.O_RDWR
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = _open_rw_file(lock_path, flags)
     try:
         st = os.fstat(fd)
@@ -270,17 +260,16 @@ def sha256_file_if_exists(path: Path) -> str | None:
     return sha256_bytes(data)
 
 
-def _release_lock(fd: int | None) -> None:
-    if fd is None:
-        return
+def _release_lock(fd: int) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
 
-def _trylock_run(lock_path: Path) -> int | None:
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+def _trylock_run(lock_path: Path, *, create: bool = True) -> int | None:
+    """Take the lock file at `lock_path`, or return None while another process has it."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
     while True:
         if lock_path.is_symlink():
             raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
@@ -294,48 +283,26 @@ def _trylock_run(lock_path: Path) -> int | None:
             os.close(fd)
             raise
         try:
-            fd_st = os.fstat(fd)
-            path_st = os.lstat(lock_path)
+            if os.path.samestat(os.fstat(fd), os.lstat(lock_path)):
+                return fd
         except FileNotFoundError:
-            _release_lock(fd)
-            continue
+            pass
         except BaseException:
             _release_lock(fd)
             raise
-        if (fd_st.st_dev, fd_st.st_ino) == (path_st.st_dev, path_st.st_ino):
-            return fd
         _release_lock(fd)
 
 
 def _probe_run_lock(lock_path: Path) -> bool:
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    while True:
-        if lock_path.is_symlink():
-            raise AgentKitMemoryError(f"lock file cannot be a symlink: {lock_path}")
-        try:
-            fd = os.open(lock_path, flags)
-        except FileNotFoundError:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            return False
-        except BaseException:
-            os.close(fd)
-            raise
-        try:
-            fd_st = os.fstat(fd)
-            path_st = os.lstat(lock_path)
-        except FileNotFoundError:
-            _release_lock(fd)
-            return True
-        except BaseException:
-            _release_lock(fd)
-            raise
-        _release_lock(fd)
-        if (fd_st.st_dev, fd_st.st_ino) == (path_st.st_dev, path_st.st_ino):
-            return True
+    """Return whether no process holds the lock file at `lock_path`."""
+    try:
+        fd = _trylock_run(lock_path, create=False)
+    except FileNotFoundError:
+        return True
+    if fd is None:
+        return False
+    _release_lock(fd)
+    return True
 
 
 def _unlock_and_unlink(lock_path: Path, fd: int) -> None:
