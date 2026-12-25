@@ -301,7 +301,6 @@ class RepoInfo:
     git_dir: Path
     common_dir: Path
     object_format: str
-    has_alternates: bool
     shallow: Path | None
 
 
@@ -329,8 +328,6 @@ def discover_repo(path: Path) -> RepoInfo:
         work_tree = Path(os.path.realpath(os.fsdecode(top.rstrip(b"\r\n"))))
     git_dir = Path(os.path.realpath(git_dir_s))
     common_dir = Path(os.path.realpath(common_s))
-    alternates = common_dir / "objects" / "info" / "alternates"
-    has_alt = alternates.is_file() and bool(alternates.read_bytes().strip())
     shallow = common_dir / "shallow"
     return RepoInfo(
         given=resolved,
@@ -338,7 +335,6 @@ def discover_repo(path: Path) -> RepoInfo:
         git_dir=git_dir,
         common_dir=common_dir,
         object_format=obj_fmt.strip() or "sha1",
-        has_alternates=has_alt,
         shallow=shallow if shallow.is_file() else None,
     )
 

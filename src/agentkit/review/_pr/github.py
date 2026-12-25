@@ -327,6 +327,20 @@ def _origin_url(repo_dir: Path) -> str | None:
     return url or None
 
 
+def _is_partial_clone(repo: RepoInfo) -> bool:
+    pack_dir = repo.common_dir / "objects" / "pack"
+    if pack_dir.is_dir() and any(pack_dir.glob("*.promisor")):
+        return True
+    proc = run_git(
+        repo.git_dir,
+        "config",
+        "--get-regexp",
+        r"^(remote\..*\.promisor|extensions\.partialclone)$",
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 class GhCliGitHubClient:
     """GitHubClient implementation backed by the local `gh` CLI and `git`."""
 
@@ -496,7 +510,7 @@ class GhCliGitHubClient:
         )
 
         if matching_local is not None:
-            if matching_local.shallow is None:
+            if matching_local.shallow is None and not _is_partial_clone(matching_local):
                 alt_file = bare / "objects" / "info" / "alternates"
                 alt_file.parent.mkdir(parents=True, exist_ok=True)
                 alt_file.write_text(

@@ -364,3 +364,55 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
         run_git(dest_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
         == b"payload-0\n"
     )
+
+    git_repo.git("config", "uploadpack.allowFilter", "true")
+    partial_clone = tmp_path / "partial_clone"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            "--single-branch",
+            "--branch",
+            "main",
+            git_repo.path.as_uri(),
+            str(partial_clone),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(partial_clone),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/alice/demo.git",
+        ],
+        check=True,
+    )
+    dest_partial = tmp_path / "dest_partial"
+    dest_partial.mkdir()
+    bare_partial = client.ensure_pr_repo(
+        pr, dest_dir=dest_partial, local_repo=partial_clone
+    )
+    assert not (bare_partial / "objects" / "info" / "alternates").exists()
+    dest_partial_stage = tmp_path / "stage_partial_git"
+    run_git(
+        tmp_path,
+        "init",
+        "-q",
+        "--bare",
+        "--template=",
+        str(dest_partial_stage),
+        safe_config=False,
+    )
+    copy_history(discover_repo(bare_partial), base_sha, dest_partial_stage)
+    run_git(dest_partial_stage, "fsck", "--full", "--strict")
+    assert (
+        run_git(dest_partial_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
+        == b"payload-0\n"
+    )

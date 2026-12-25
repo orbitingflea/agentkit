@@ -133,7 +133,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
         check=True,
     )
     alt_info = discover_repo(alt_clone)
-    assert alt_info.has_alternates is True
+    assert (alt_info.common_dir / "objects" / "info" / "alternates").is_file()
     dest_alt = _init_bare(tmp_path / "alt_dest" / ".git")
     assert copy_history(alt_info, alt_sha, dest_alt) is True
     shutil.rmtree(alt_src.path)
@@ -278,7 +278,7 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
         base_repo.path, loose_sha, [base_sha, up_sha], scratch, "git"
     )
     probe_info = discover_repo(target.repo)
-    assert probe_info.has_alternates is True
+    assert (probe_info.common_dir / "objects" / "info" / "alternates").is_file()
 
     dest_probe = _init_bare(tmp_path / "dest_probe" / ".git")
     assert copy_history(probe_info, target.base, dest_probe) is True
