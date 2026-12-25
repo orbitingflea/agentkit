@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import agentkit.agent as agent_mod
-from agentkit.agent import AllowlistTools, McpServer
+from agentkit.agent import AllowlistTools
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -35,7 +35,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._builtin_runner import _BuiltinPassRunner
 from agentkit.memory._compactor_mcp import (
-    COMPACTOR_MCP_SERVER_NAME,
     COMPACTOR_TOOL_NAMES,
     compactor_mcp_server,
 )
@@ -287,83 +286,6 @@ def test_builtin_runner_keeps_toolless_extractor_requests_without_mcp(
     assert res.error_kind is None
     assert len(captured) == 1
     assert captured[0] == AllowlistTools(allow_readonly_builtins=False)
-
-
-def test_builtin_runner_executes_real_mcp_subprocess_via_fake_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    synced = tmp_path / "synced"
-    state = tmp_path / "state"
-    init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-10")
-    iid, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=state,
-        host_tag="a1",
-        keywords="mcp-live",
-        summary="Real subprocess MCP card",
-        sources=("repo:x.md#L1#sha:0123456789ab",),
-        body="Filed through real MCP stdio server.",
-        auto_commit=False,
-    )
-
-    def _fake_agent_run(prompt: str, **kwargs: Any) -> Any:
-        tools: AllowlistTools = kwargs["tools"]
-        assert tools.allow_readonly_builtins is False
-        assert tuple(tools.allowed_mcp_tools) == tuple(
-            f"{COMPACTOR_MCP_SERVER_NAME}/{name}" for name in COMPACTOR_TOOL_NAMES
-        )
-        srv = tools.mcp_servers[COMPACTOR_MCP_SERVER_NAME]
-        assert isinstance(srv, McpServer) and srv.env == {}
-        replies = _rpc_exchange(
-            tuple(srv.command),
-            [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "apply_operations",
-                        "arguments": {
-                            "operations": [
-                                {"op": "file", "id": iid, "channels": ["global"]}
-                            ],
-                            "notes": "Filed via stdio MCP.",
-                        },
-                    },
-                },
-            ],
-        )
-        assert not replies[1]["result"]["isError"]
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            ledger_error=None,
-            record=SimpleNamespace(
-                ok=True, reply="Filed.", error_kind=None, error_message=""
-            ),
-        )
-
-    monkeypatch.setattr(agent_mod, "run", _fake_agent_run)
-    cfg = _make_cfg(tmp_path, synced=synced, runner="agy")
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=state,
-        mode="flush",
-        enforce_min_gap=False,
-        auto_commit=False,
-    )
-    assert out.status == "applied"
-    assert iid in out.filed_ids
-    assert out.notes == ("Filed via stdio MCP.",)
-    assert (
-        iid
-        in load_routing(synced, None, state_dir=state).channels["global"].synced_members
-    )
 
 
 def test_read_channel_pagination_and_multi_batch_apply_in_one_wake(

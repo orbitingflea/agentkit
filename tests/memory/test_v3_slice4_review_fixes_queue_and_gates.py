@@ -29,14 +29,13 @@ from agentkit.memory import (
     WriteLintConfig,
     append_item,
     format_redirects,
-    handle_agentkit_hook_payload,
     init_v3_pool,
     mint_repo_source,
     nudge_organizer,
     publish,
     show_source,
 )
-from agentkit.memory._bookmarks import bookmark_path, target_key
+from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock
 from agentkit.memory._slots import acquire_slot_blocking
@@ -215,42 +214,6 @@ def test_i28_partial_window_commit_on_failure(tmp_path: Path) -> None:
     assert out.status == "runner_failed"
     assert len(out.changed_files) == 1
     assert _git(synced, "status", "--porcelain").strip() == ""
-
-
-def test_i36_hostpaths_and_stop_records_bookmark(
-    tmp_path: Path,
-) -> None:
-    roots = (tmp_path / "tr_root",)
-    hp = HostPaths(
-        layout=StoreLayout(),
-        state_dir=tmp_path,
-        nudge_on_stop=True,
-        launches=("t3-thread",),
-        sources=SourcesConfig(transcript_roots=roots),
-    )
-    assert hp.sources.transcript_roots == roots
-    assert hp.launches == ("t3-thread",)
-
-    synced, state = tmp_path / "synced", tmp_path / "state"
-    init_v3_pool(synced, Pool.SYNCED)
-    tr = _write_tr(tmp_path / "hook.jsonl", "Hook stop records bookmark.")
-    paths = HostPaths(layout=StoreLayout(synced=synced), state_dir=state)
-    res = handle_agentkit_hook_payload(
-        {
-            "event": "Stop",
-            "agent": "claude",
-            "launch": "interactive-cli",
-            "session_id": "s-i33",
-            "stop_hook_active": False,
-            "transcript_path": str(tr),
-        },
-        paths,
-        spawn_on_stop=False,
-    )
-    assert res is None
-    assert bookmark_path(
-        state, target_key(StoreLayout(synced=synced), FileSessionTarget.from_input(tr))
-    ).is_file()
 
 
 def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(

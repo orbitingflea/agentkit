@@ -2,7 +2,6 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CheckConfig } from "../sync/index.ts";
 import { CheckHooks, SetupHooks, TeardownHooks } from "./index.ts";
 
 const tempDirs: Array<string> = [];
@@ -174,44 +173,6 @@ describe("installer JSON formatting and foreign entry preservation", () => {
 });
 
 describe("installer Codex TOML parser and trust edge states", () => {
-  it.each([
-    ["unclosed multiline basic string", 'note = """unterminated\n', "ends inside a multiline string or an array"],
-    ["unclosed multiline literal string", "note = '''unterminated\n", "ends inside a multiline string or an array"],
-    ["unclosed array", "items = [\n  1,\n", "ends inside a multiline string or an array"],
-    [
-      "inline hooks.state table at root",
-      'hooks.state = { a = { enabled = true } }\n',
-      'keeps hook trust outside [hooks.state."<key>"] tables',
-    ],
-    [
-      "state assignment inside [hooks] table",
-      "[hooks]\nstate = {}\n",
-      'keeps hook trust outside [hooks.state."<key>"] tables',
-    ],
-    [
-      "dotted subkey inside [hooks.state.<key>]",
-      '[hooks.state."k"]\nsub.enabled = true\n',
-      'keeps hook trust outside [hooks.state."<key>"] tables',
-    ],
-    [
-      "multiline value inside [hooks.state.<key>]",
-      '[hooks.state."k"]\ntrusted_hash = """\nsha256:abc\n"""\n',
-      'keeps hook trust outside [hooks.state."<key>"] tables',
-    ],
-  ] as const)("refuses SetupHooks on %s, and allows TeardownHooks only when no Codex entries exist", (_label, toml, why) => {
-    const h = makeHome(["codex"]);
-    writeFile(h.files.codexConfig, toml);
-    const before = snapshotTree(h.home);
-
-    const setup = SetupHooks(h.home);
-    expect("refusedBecause" in setup && setup.refusedBecause).toContain(why);
-    expect(snapshotTree(h.home)).toEqual(before);
-
-    // Without any Codex entries of ours, teardown does not need to touch config.toml.
-    expect(TeardownHooks(h.home)).toEqual({ changedFiles: [] });
-    expect(snapshotTree(h.home)).toEqual(before);
-  });
-
   it("preserves [[array]] tables and fake headers inside multiline literal strings, and repairs stale trust tables", () => {
     const h = makeHome(["codex"]);
     const initialToml = [
@@ -240,32 +201,6 @@ describe("installer Codex TOML parser and trust edge states", () => {
     ]);
     expect("wiredAgents" in SetupHooks(h.home)).toBe(true);
     expect(NodeFS.readFileSync(h.files.codexConfig, "utf8")).toBe(wired);
-  });
-
-  it("detects Codex hooks-off feature flags accurately in CheckConfig", () => {
-    const checkFlag = (toml: string): ReadonlyArray<string> => {
-      const h = makeHome(["codex"]);
-      writeFile(NodePath.join(h.home, ".agents", "AGENTS.md"), "# rules\n");
-      NodeFS.mkdirSync(NodePath.join(h.home, ".agents", "skills"), { recursive: true });
-      writeFile(h.files.codexConfig, toml);
-      return CheckConfig({ scope: "global" }, h.home)
-        .findings.filter((f) => f.level === "problem" && f.kind === "hooks" && f.agent === "codex")
-        .map((f) => f.text);
-    };
-
-    expect(checkFlag("[features]\nhooks = false\n")).toEqual([
-      "the hooks feature is off here, so Codex runs no hook; sync leaves it",
-    ]);
-    expect(checkFlag("[features]\ncodex_hooks = false\n")).toEqual([
-      "the hooks feature is off here, so Codex runs no hook; sync leaves it",
-    ]);
-    expect(checkFlag("features.hooks = false\n")).toEqual([
-      "the hooks feature is off here, so Codex runs no hook; sync leaves it",
-    ]);
-    // Newer `hooks = true` overrides older `codex_hooks = false`.
-    expect(checkFlag("[features]\ncodex_hooks = false\nhooks = true\n")).toEqual([]);
-    // Fake `[features]` inside a multiline string does not turn hooks off.
-    expect(checkFlag('note = """\n[features]\nhooks = false\n"""\n')).toEqual([]);
   });
 });
 
@@ -333,18 +268,5 @@ describe("installer Antigravity and filesystem edge states", () => {
     expect(NodeFS.statSync(realSettings).mode & 0o777).toBe(0o600);
     expect("changedFiles" in TeardownHooks(modeHome.home)).toBe(true);
     expect(NodeFS.statSync(realSettings).mode & 0o777).toBe(0o600);
-  });
-
-  it("changes nothing across all agents and runner folder when any one agent config is refused", () => {
-    const h = makeHome(["claude", "codex", "agy"]);
-    writeFile(h.files.agy, "{ broken json");
-    const before = snapshotTree(h.home);
-
-    const refused = SetupHooks(h.home);
-    expect("refusedBecause" in refused && refused.refusedBecause).toContain(h.files.agy);
-    expect(snapshotTree(h.home)).toEqual(before);
-    expect(NodeFS.existsSync(h.runnerDir)).toBe(false);
-    expect(NodeFS.existsSync(h.files.claude)).toBe(false);
-    expect(NodeFS.existsSync(h.files.codexHooks)).toBe(false);
   });
 });

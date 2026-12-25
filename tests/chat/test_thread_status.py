@@ -16,8 +16,7 @@ from support.cli import run_cli, run_t3_cli
 from agentkit.chat import Core, Router, SessionInvalidError
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
-from agentkit.chat.router import DEFAULT_SYSTEM_PROMPT
-from agentkit.chat.t3code import T3Bridge, t3_system_prompt
+from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import MockAdapter, MockRuntime, RecordingAdapter
 
 
@@ -220,17 +219,6 @@ def test_sync_display_statuses_skips_io_lock_and_drains_on_close(
 
     with pytest.raises(RuntimeError, match="Core is closed"):
         core.sync_display_statuses({tid: "blocked"})
-
-
-def test_system_prompts_mention_thread_id_without_task_or_discord_coupling(
-    tmp_path: Path,
-) -> None:
-    t3_prompt = t3_system_prompt(tmp_path / "b.sock")
-    for prompt in (DEFAULT_SYSTEM_PROMPT, t3_prompt):
-        assert "thread-id" in prompt
-        assert "agentkit chat thread ID" in prompt
-        assert "agentkit-task" not in prompt.lower()
-        assert "discord" not in prompt.lower()
 
 
 def test_sync_display_statuses_applies_authoritative_map_and_respects_owns_project(

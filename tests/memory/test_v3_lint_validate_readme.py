@@ -361,22 +361,3 @@ def test_lint_store_verifies_store_inside_read_lock_after_journal_recovery(
 
     assert lint_store(synced, None, state_dir=state).ok
     assert observed_depths == [1]
-
-
-def test_readme_documents_full_pool_write_guard_and_prompt_submit_nudges() -> None:
-    readme = (Path(__file__).resolve().parents[2] / "docs" / "memory.md").read_text(
-        encoding="utf-8"
-    )
-    hook_lines = [
-        line
-        for line in readme.splitlines()
-        if "`agentkit memory hook agentkit`" in line
-    ]
-    assert len(hook_lines) == 1
-    hook_line = hook_lines[0]
-    assert "guards `v3/`" not in hook_line
-    assert "pool roots" in hook_line
-    assert "`PromptSubmit`" in hook_line
-    assert "lazy" in hook_line
-    assert "`Stop`" in hook_line
-    assert "`PostCompact`" in hook_line

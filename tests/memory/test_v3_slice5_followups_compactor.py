@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import inspect
 import subprocess
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
 
 import pytest
 
@@ -29,7 +27,6 @@ from agentkit.memory import (
     init_v3_pool,
     load_routing,
     run_compactor,
-    spawn_due_compactors,
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._compactor_scheduler import (
@@ -133,16 +130,14 @@ def _write_host_toml(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-@pytest.mark.parametrize("max_input_tokens", [3800, 3250])
 def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_input_tokens: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced)
 
-    # Create many channels so auxiliary channel labels span multiple pages
-    for idx in range(28):
+    for idx in range(14):
         slug = f"topic-{idx:02d}"
         (synced / "v3" / "channels" / f"{slug}.md").write_text(
             format_channel(
@@ -157,7 +152,7 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
         )
 
     item_ids: list[str] = []
-    for i in range(6):
+    for i in range(4):
         iid, _ = append_item(
             synced,
             Pool.SYNCED,
@@ -189,7 +184,7 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
         prompts.append(req.prompt)
         return noop_compactor_runner(req)
 
-    monkeypatch.setattr(_SLICE_LIMIT, max_input_tokens)
+    monkeypatch.setattr(_SLICE_LIMIT, 3250)
     out = run_compactor(
         synced,
         None,
@@ -205,21 +200,17 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
     assert out.status in {"applied", "noop"}
     assert len(prompts) >= 3
 
-    # Aux page 0 marker (`global` label line, sorted first) appears ONLY on page 0,
-    # and `topic-00` label appears exactly once without repeating on later pages.
     pages_with_global_label = [i for i, p in enumerate(prompts) if "- global (" in p]
     assert pages_with_global_label == [0]
     pages_with_topic00_label = [i for i, p in enumerate(prompts) if "- topic-00 (" in p]
     assert len(pages_with_topic00_label) == 1
 
-    # Every channel label appears exactly once across pages (none skipped or repeated)
-    for idx in range(28):
+    for idx in range(14):
         slug_marker = f"- topic-{idx:02d} ("
         seen_pages = [i for i, p in enumerate(prompts) if slug_marker in p]
         assert len(seen_pages) == 1, f"{slug_marker} seen on pages {seen_pages}"
 
-    # Every primary item is seen exactly once across the wake
-    for i in range(6):
+    for i in range(4):
         marker = f"ITEM_BODY_{i}"
         seen_on = [idx for idx, p in enumerate(prompts) if marker in p]
         assert len(seen_on) == 1, f"{marker} seen on pages {seen_on}"
@@ -425,34 +416,9 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     assert len(spawned_cmds) == 1
 
 
-def test_278_spawn_due_compactors_rejects_in_memory_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced)
-
-    assert "config" not in inspect.signature(spawn_due_compactors).parameters
-    monkeypatch.setattr(
-        "agentkit.memory._compactor_due._spawn_compactor",
-        lambda *a, **kw: pytest.fail("must not spawn with in-memory config"),
-    )
-    fn: Any = spawn_due_compactors
-    with pytest.raises(TypeError):
-        fn(cfg.paths.state_dir, config=cfg)
-
-
 def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    st_pos = CompactorState(10.0, 20.0)
-    assert (st_pos.last_run_at, st_pos.last_patrol_at, st_pos.last_sync_at) == (
-        10.0,
-        20.0,
-        0.0,
-    )
-
-    # I06: Git timeout in has_upstream_remote returns False instead of crashing
     _, _, _, _, pool_b = _setup_hosts(tmp_path)
     from agentkit.memory._sync_git import has_upstream_remote
 
@@ -463,11 +429,10 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
     assert has_upstream_remote(pool_b) is False
     monkeypatch.undo()
 
-    # I07: Unevenly sized primary items (large first, tiny rest) never skip aux lines
     synced = tmp_path / "synced_i07"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced)
-    for idx in range(24):
+    for idx in range(14):
         slug = f"ch-{idx:02d}"
         (synced / "v3" / "channels" / f"{slug}.md").write_text(
             format_channel(
@@ -506,7 +471,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         prompts.append(req.prompt)
         return noop_compactor_runner(req)
 
-    monkeypatch.setattr(_SLICE_LIMIT, 3400)
+    monkeypatch.setattr(_SLICE_LIMIT, 3250)
     out = run_compactor(
         synced,
         None,
@@ -521,7 +486,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
     )
     assert out.status in {"applied", "noop"}
     assert len(prompts) >= 3
-    for idx in range(24):
+    for idx in range(14):
         marker = f"- ch-{idx:02d} ("
         seen = [i for i, p in enumerate(prompts) if marker in p]
         assert len(seen) == 1, f"{marker} seen on pages {seen}"

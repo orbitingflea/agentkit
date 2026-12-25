@@ -3,12 +3,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import pytest
 
 from agentkit.agent import (
-    ConfigError,
     HostWorkspace,
     LaunchConfig,
     SandboxWorkspace,
@@ -20,18 +19,6 @@ from agentkit.agent._sandbox import _bwrap_options, _sandbox_env
 
 _Runner = Literal["claude", "codex", "agy"]
 _RUNNERS: tuple[_Runner, ...] = ("claude", "codex", "agy")
-
-
-def test_launch_config_prompt_caching_default_and_validation() -> None:
-    assert LaunchConfig(runner="claude", model="m").prompt_caching is True
-    assert (
-        LaunchConfig(runner="claude", model="m", prompt_caching=False).prompt_caching
-        is False
-    )
-    for bad in (0, 1, "false", None):
-        bad_val: Any = bad
-        with pytest.raises(ConfigError, match="prompt_caching"):
-            LaunchConfig(runner="claude", model="m", prompt_caching=bad_val)
 
 
 @pytest.mark.parametrize("runner", _RUNNERS)

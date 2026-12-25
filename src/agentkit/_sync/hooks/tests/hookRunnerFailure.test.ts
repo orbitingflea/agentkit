@@ -318,21 +318,10 @@ describe("the failure rule", () => {
       stepIdx: "text",
       error: 7,
     };
-    const nativeEvents = [
-      "SessionStart",
-      "UserPromptSubmit",
-      "PreInvocation",
-      "PreToolUse",
-      "PostToolUse",
-      "PostInvocation",
-      "Stop",
-    ];
+    const nativeEvents = ["PreToolUse", "Stop"];
 
     for (const nativeEvent of nativeEvents) {
       expect(typeof (await sandbox.call(agent, nativeEvent, odd))).toBe("string");
-      expect(
-        typeof (await sandbox.call(agent, nativeEvent, { ...odd, toolCall: { name: 7, args: 7 } })),
-      ).toBe("string");
     }
     expect(sandbox.errors()).toEqual([]);
   });

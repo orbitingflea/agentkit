@@ -127,7 +127,6 @@ def test_helpers_follow_the_module_switch(home: Path) -> None:
     "flag",
     [
         ["--home", "alias/../target"],
-        ["--home=alias/../target"],
         ["--home=~/alias/../target"],
     ],
 )

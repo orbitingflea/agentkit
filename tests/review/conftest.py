@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
+import functools
 import json
+import shutil
 import subprocess
+import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,6 +51,43 @@ ReplyStep = ReplyItem | Callable[[SeatRequest], ReplyItem]
 ReplySpec = ReplyStep | Sequence[ReplyStep]
 
 
+@functools.cache
+def _template_dir() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="agentkit-review-tpl-"))
+    atexit.register(shutil.rmtree, root, True)
+    return root
+
+
+@functools.cache
+def _empty_template() -> Path:
+    path = _template_dir() / "empty"
+    path.mkdir(parents=True, exist_ok=True)
+    repo = GitRepo(path=path)
+    repo.git("init", "-q", "-b", "main")
+    repo.git("config", "user.name", "T")
+    repo.git("config", "user.email", "t@example.invalid")
+    return path
+
+
+@functools.cache
+def _sample_template() -> Path:
+    path = _template_dir() / "sample"
+    shutil.copytree(_empty_template(), path)
+    repo = GitRepo(path=path)
+    repo.commit(
+        "base",
+        files={
+            "rules.md": "No bugs.\n",
+            "risk.md": "RISK_RULE_TEXT\n",
+            "agentkit.review.toml": SAMPLE_PROJECT,
+            "hello.py": "def f():\n    return 1\n",
+        },
+    )
+    repo.branch("feat")
+    repo.commit("change", files={"hello.py": "def f():\n    return 2\n"})
+    return path
+
+
 @dataclass(frozen=True, slots=True)
 class GitRepo:
     """Minimal git repository builder for behavioral tests."""
@@ -56,12 +97,8 @@ class GitRepo:
 
     @classmethod
     def init(cls, path: Path) -> GitRepo:
-        path.mkdir(parents=True, exist_ok=True)
-        repo = cls(path=path)
-        repo.git("init", "-q", "-b", "main")
-        repo.git("config", "user.name", "T")
-        repo.git("config", "user.email", "t@example.invalid")
-        return repo
+        shutil.copytree(_empty_template(), path, dirs_exist_ok=True)
+        return cls(path=path)
 
     def git(self, *args: str) -> str:
         return subprocess.run(
@@ -103,6 +140,14 @@ class GitRepo:
         return GitTarget(repo=self.path, base=base, head=head)
 
     def seed_sample(self, project_toml: str = SAMPLE_PROJECT) -> Path:
+        if (
+            project_toml == SAMPLE_PROJECT
+            and not (self.path / ".git" / "refs" / "heads" / "main").exists()
+            and [p.name for p in self.path.iterdir()] == [".git"]
+        ):
+            shutil.rmtree(self.path)
+            shutil.copytree(_sample_template(), self.path)
+            return self.path
         self.commit(
             "base",
             files={

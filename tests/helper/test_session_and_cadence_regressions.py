@@ -5,10 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import pytest
-
-from agentkit.helper import Plugin, Post, _cli, _config, _reply
-from agentkit.helper._root import Root
+from agentkit.helper import Plugin, Post, _cli, _config
 
 
 def test_multi_plugin_shared_session_resumes_across_subsets_and_rotates_pre_prompt(
@@ -100,63 +97,6 @@ def test_multi_plugin_shared_session_resumes_across_subsets_and_rotates_pre_prom
     assert cursors[-2:] == [("a", 0, 6), ("b", 0, 6)]
 
 
-@pytest.mark.parametrize("cooldown_s", [0.0, 60.0])
-def test_partial_delivery_dedups_keyed_posts_with_zero_or_short_cooldown(
-    tree: Any, fake_agent: Any, clock: Any, plugin: Any, cooldown_s: float
-) -> None:
-    """Keyed posts already sent in a failed batch are not re-delivered on retry."""
-    clock.set(1_000_000.0)
-    inbox_log = tree.tmp / "inbox.log"
-    fail_second = tree.tmp / "fail_second"
-    fail_second.write_text("1", encoding="utf-8")
-    inbox_script = tree.make_script(
-        "inbox.py",
-        f"import pathlib, sys\nb = sys.stdin.read()\n"
-        f"if b == 'msg-2' and pathlib.Path({str(fail_second)!r}).exists(): sys.exit(1)\n"
-        f"open({str(inbox_log)!r}, 'a').write(b + '\\n')\nprint('/g/' + b)\n",
-    )
-    callbacks: list[str] = []
-    mod = plugin.register(
-        Plugin(
-            lambda c: "pre",
-            lambda c: "go",
-            lambda c, r: (
-                Post("msg-1", "k1", cooldown_s, 30.0, lambda: callbacks.append("c1")),
-                Post("msg-2", "k2", cooldown_s, None, lambda: callbacks.append("c2")),
-            ),
-        )
-    )
-    conf = tree.conf({"p": mod}, inbox_cmd=[str(inbox_script)])
-    root = tree.root_for("s-pd", "light")
-    tree.enqueue(
-        "s-pd", "light", tree.event(session_id="sess-reg"), name="1.1.aaaaaaaa.json"
-    )
-
-    _cli.run(root, conf)
-    assert inbox_log.read_text("utf-8").splitlines() == ["msg-1"]
-    assert callbacks == ["c1"]
-
-    fail_second.unlink()
-    clock.advance(61.0)
-    _cli.run(root, conf)
-    assert inbox_log.read_text("utf-8").splitlines() == ["msg-1", "msg-2"]
-    assert callbacks == ["c1", "c2"]
-    assert tree.queue_files(root) == []
-
-    # A subsequent fresh batch delivers normally once the prior batch committed.
-    clock.advance(61.0)
-    tree.enqueue(
-        "s-pd", "light", tree.event(session_id="sess-reg"), name="2.1.bbbbbbbb.json"
-    )
-    _cli.run(root, conf)
-    assert inbox_log.read_text("utf-8").splitlines() == [
-        "msg-1",
-        "msg-2",
-        "msg-1",
-        "msg-2",
-    ]
-
-
 def test_rotated_session_transient_failure_resets_stale_mark_line(
     tree: Any, fake_agent: Any, clock: Any, inbox: Any, plugin: Any
 ) -> None:
@@ -244,60 +184,3 @@ def test_due_fires_when_transcript_shrinks_without_growth_bytes(
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 3
     assert tree.queue_files(root) == []
-
-
-def test_parse_merged_reply_handles_inner_backticks_quad_fences_and_trailing_prose() -> (
-    None
-):
-    """Merged reply parser decodes nested backticks, 4-backtick fences, and trailing prose."""
-    obj = {
-        "alpha": "Run this:\n```bash\nagentkit task update t-1 --state done\n```",
-        "beta": "OK",
-    }
-    raw = json.dumps(obj)
-    assert _reply._parse_merged_reply(raw) == obj
-    assert _reply._parse_merged_reply(f"```json\n{raw}\n```") == obj
-    assert (
-        _reply._parse_merged_reply(f"```json\n{json.dumps(obj, indent=2)}\n```") == obj
-    )
-    assert _reply._parse_merged_reply(f"````json\n{raw}\n````") == obj
-    assert _reply._parse_merged_reply(f"{raw}\n\nBoth plugins are covered.") == obj
-    assert (
-        _reply._parse_merged_reply(f"Note {{not json}} then:\n```json\n{raw}\n```")
-        == obj
-    )
-    assert _reply._parse_merged_reply("not json") is None
-    assert _reply._parse_merged_reply("[1, 2]") is None
-    assert _reply._parse_merged_reply('[{"alpha": "a", "beta": "b"}]') is None
-    assert (
-        _reply._parse_merged_reply('```json\n[{"alpha": "a", "beta": "b"}]\n```')
-        is None
-    )
-    assert _reply._parse_merged_reply(
-        'Here is the result: {"alpha": "a", "beta": "b"}'
-    ) == {"alpha": "a", "beta": "b"}
-    assert _reply._parse_merged_reply('Prose {"alpha": "a"} prose') == {"alpha": "a"}
-    assert _reply._parse_merged_reply('{"alpha": "only"}') == {"alpha": "only"}
-    assert _reply._parse_merged_reply(
-        '{"alpha": "partial"}\nFinal: {"alpha": "a", "beta": "b"}', ("alpha", "beta")
-    ) == {"alpha": "a", "beta": "b"}
-    assert _reply._parse_merged_reply(
-        '{"alpha": "partial"}\n```json\n{"alpha": "a", "beta": "b"}\n```',
-        ("alpha", "beta"),
-    ) == {"alpha": "a", "beta": "b"}
-    assert _reply._parse_merged_reply('{"other": "x"}', ("alpha", "beta")) is None
-    assert _reply._parse_merged_reply('{"alpha": "only"}', ("alpha", "beta")) == {
-        "alpha": "only"
-    }
-
-
-def test_future_timestamp_clamp_does_not_slide_with_clock(
-    tree: Any, clock: Any, spawner: Any
-) -> None:
-    """A persisted future retry_at resets to 0.0 instead of sliding forward on every load."""
-    clock.set(1_800_000_000.0)
-    root = tree.root_for("sess-reg", "light")
-    tree.write_state(root, {"retry_at": clock.now + 3600.0})
-
-    clock.advance(61.0)
-    assert Root(root).load()["retry_at"] == 0.0

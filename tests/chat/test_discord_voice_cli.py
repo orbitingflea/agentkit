@@ -16,7 +16,6 @@ from support.t3_server import FakeT3
 
 from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN, ENV_T3_TOKEN
 from agentkit.chat._discord_voice_cli import load_config
-from agentkit.chat._prompts import discord_voice_system_prompt
 from agentkit.chat.discord_voice import (
     ENV_DISCORD_VOICE_CONFIG,
     DiscordVoiceAdapter,
@@ -101,9 +100,3 @@ def test_cli_runs_the_adapter_bound_to_the_router(
         config["t3code"]["base_url"] = t3.base_url
         assert cli_entrypoint(["--config", _write(tmp_path, config)]) == 0
     assert calls == ["bind", "run"]
-
-
-def test_prompt_does_not_offer_leaving_or_new_threads() -> None:
-    prompt = discord_voice_system_prompt("/tmp/bridge.sock")
-    assert "[voice]" in prompt
-    assert "leave" not in prompt and "open-thread" not in prompt

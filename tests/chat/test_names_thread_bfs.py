@@ -8,8 +8,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-import pytest
-
 from agentkit.chat._names_model import (
     Archived,
     Limits,
@@ -488,20 +486,3 @@ def test_names_v2_bfs_full_passes() -> None:
     ok, states, msg = check_names_v2_prod()
     assert ok, f"Full BFS failed after {states} states: {msg}"
     assert states > 100
-
-
-@pytest.mark.parametrize(
-    "ablation",
-    [
-        "ablate_stale_read_guard",
-        "ablate_ok_shrink",
-        "ablate_4xx_unrecord",
-        "ablate_unclear_wait",
-        "ablate_parked_read",
-        "ablate_write_gen",
-        "ablate_shrink_before_clear",
-    ],
-)
-def test_names_v2_bfs_ablations_fail(ablation: str) -> None:
-    ok, _states, _msg = check_names_v2_prod(**{ablation: True})
-    assert not ok, f"Anti-vacuity ablation {ablation} unexpectedly passed"

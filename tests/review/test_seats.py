@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import threading
 import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -17,19 +19,29 @@ from agentkit.review import CODE_MOUNT, ConfigError, SeatRequest, SeatResult, re
 from agentkit.review._workspace import StageBusy
 
 
-def _signal_after(ready: threading.Event, *delays: float) -> threading.Thread:
+@contextlib.contextmanager
+def _signal_after(ready: threading.Event, *delays: float) -> Generator[None]:
     main_tid = threading.get_ident()
+    stop = threading.Event()
 
     def _fire() -> None:
-        if ready.wait(5):
-            for delay in delays:
-                if delay > 0:
-                    time.sleep(delay)
-                signal.pthread_kill(main_tid, signal.SIGINT)
+        if not ready.wait(5):
+            return
+        for delay in delays:
+            if delay > 0 and stop.wait(delay):
+                return
+            if stop.is_set():
+                return
+            signal.pthread_kill(main_tid, signal.SIGINT)
 
     t = threading.Thread(target=_fire, daemon=True)
     t.start()
-    return t
+    try:
+        yield
+    finally:
+        stop.set()
+        ready.set()
+        t.join(timeout=5)
 
 
 def _chmod_writable(root: Path) -> None:
@@ -84,13 +96,11 @@ def test_signal_cancels_retry_wait_and_queued_seats_and_cleans_stage(
         a_called.set()
         return SeatResult(error_kind="model_busy", error_message="retry me")
 
-    killer = _signal_after(a_called, 0.05)
     t0 = time.monotonic()
-    with pytest.raises(KeyboardInterrupt) as exc_info:
+    with _signal_after(a_called, 0.05), pytest.raises(KeyboardInterrupt) as exc_info:
         review(
             git_repo.target(), host_config=host_toml, runner_override={"fake": runner}
         )
-    killer.join(timeout=5)
     assert not isinstance(exc_info.value, StageBusy)
     assert time.monotonic() - t0 < 5.0
     assert calls == [("a", 1)]
@@ -124,9 +134,8 @@ def test_second_signal_during_drain_raises_stage_busy_and_preserves_stage(
         a_done.set()
         return SeatResult(reply='{"issues": []}')
 
-    killer = _signal_after(a_entered, 0.0, 0.1)
     try:
-        with pytest.raises(StageBusy):
+        with _signal_after(a_entered, 0.0, 0.1), pytest.raises(StageBusy):
             review(
                 git_repo.target(),
                 host_config=host_toml,
@@ -137,7 +146,6 @@ def test_second_signal_during_drain_raises_stage_busy_and_preserves_stage(
     finally:
         release_a.set()
         assert a_done.wait(5)
-        killer.join(timeout=5)
         _chmod_writable(staging)
     assert read_after and "def f():" in read_after[0]
 
@@ -166,13 +174,14 @@ def test_signal_during_main_thread_dedupe_interrupts_immediately(
         threading.Event().wait(30)
         return SeatResult(reply='{"duplicates": []}')
 
-    killer = _signal_after(dedupe_entered, 0.05)
     t0 = time.monotonic()
-    with pytest.raises(KeyboardInterrupt) as exc_info:
+    with (
+        _signal_after(dedupe_entered, 0.05),
+        pytest.raises(KeyboardInterrupt) as exc_info,
+    ):
         review(
             git_repo.target(), host_config=host_toml, runner_override={"fake": runner}
         )
-    killer.join(timeout=5)
     assert not isinstance(exc_info.value, StageBusy)
     assert time.monotonic() - t0 < 5.0
     assert dedupe_seats == ["a"]

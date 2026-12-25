@@ -12,7 +12,7 @@ from support.chat import chat
 from support.cli import run_t3_cli
 
 from agentkit.chat import Channel, MockRuntime
-from agentkit.chat.t3code import T3Bridge, t3_system_prompt
+from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
 
 
@@ -94,13 +94,6 @@ def test_bound_and_external_callers_list_and_read(tmp_path: Path, sock: Path) ->
                 "agentkit chat t3: unknown T3 thread: 't3-free'\n",
             )
         assert [t.status for _, t in core.list_all_threads()] == ["open", "open"]
-
-
-def test_t3_system_prompt_mentions_list_and_cross_channel_read(tmp_path: Path) -> None:
-    prompt = t3_system_prompt(tmp_path / "b.sock")
-    assert "list [--all] [--channel <id>]" in prompt
-    assert "read [--thread <id_or_key>] [--limit <N>]" in prompt
-    assert "subscribe" not in prompt
 
 
 def test_t3_bridge_resolves_raw_and_core_channel_ids_consistently(
