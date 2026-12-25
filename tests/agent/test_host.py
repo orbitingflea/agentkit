@@ -16,7 +16,8 @@ from agentkit.agent import (
     read_call,
     run,
 )
-from agentkit.agent._host import classify_error, host_argv
+from agentkit.agent._argv import host_argv
+from agentkit.agent._builtin import classify_error
 
 _TID = "019d0000-0000-7000-8000-00000000000"
 _T1 = _TID + "1"

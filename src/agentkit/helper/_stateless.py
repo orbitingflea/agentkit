@@ -62,24 +62,10 @@ def _prepare_stateless_prompts(
 
 
 def _unpack_batch_request(item: Any) -> BatchRequest:
-    if isinstance(item, BatchRequest):
-        key, sys_prompt, prompt = item
-    elif (
-        hasattr(item, "key")
-        and hasattr(item, "system_prompt")
-        and hasattr(item, "prompt")
-    ):
-        key = item.key
-        sys_prompt = item.system_prompt
-        prompt = item.prompt
-    elif (
-        isinstance(item, Sequence)
-        and not isinstance(item, (str, bytes))
-        and len(item) == 3
-    ):
-        key, sys_prompt, prompt = item[0], item[1], item[2]
-    else:
-        raise TypeError(f"invalid batch request item: {type(item).__name__}")
+    try:
+        key, sys_prompt, prompt = item.key, item.system_prompt, item.prompt
+    except AttributeError as exc:
+        raise TypeError(f"invalid batch request item: {type(item).__name__}") from exc
     if not isinstance(key, str):
         raise TypeError(f"batch request key must be str, got {type(key).__name__}")
     if sys_prompt is not None and not isinstance(sys_prompt, str):
@@ -283,15 +269,7 @@ def _run_batch_requests(
                 f"unknown control {ctrl!r} from plugin {name}", clear_crashes=True
             )
         if round_index >= max_rounds:
-            b.log.warning(
-                "max_rounds_exceeded (%d) for %s plugin %s",
-                max_rounds,
-                b.root.helper,
-                name,
-            )
-            return b.retain(
-                f"max_rounds_exceeded for plugin {name}", clear_crashes=True
-            )
+            break
         try:
             next_reqs = _unpack_requests(getattr(raw, "requests", None))
         except Exception:
@@ -306,6 +284,9 @@ def _run_batch_requests(
             )
         reqs = next_reqs
 
+    b.log.warning(
+        "max_rounds_exceeded (%d) for %s plugin %s", max_rounds, b.root.helper, name
+    )
     return b.retain(f"max_rounds_exceeded for plugin {name}", clear_crashes=True)
 
 

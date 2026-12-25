@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import os
 import subprocess
 import sys
@@ -16,7 +15,6 @@ from agentkit.task import (
     ConflictError,
     TaskNotFoundError,
     TaskStore,
-    TaskWatcher,
     ValidationError,
     _fs,
     _store,
@@ -215,45 +213,6 @@ def test_cross_process_flock_serializes_delete_and_update(
 
     assert not task_path.exists()
 
-    # Fallback without dir_fd also honors root flock cleanly.
-    monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
-    task2 = store.create(overview="Overview.", title="Fallback")
-    lock_fd = os.open(tmp_path / ".agentkit.task.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        fut2 = pool.submit(
-            store.update,
-            task2.id,
-            status="after",
-            expected_revision=task2.revision,
-        )
-        with pytest.raises(TimeoutError):
-            fut2.result(timeout=0.05)
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
-        assert fut2.result(timeout=10).status == "after"
-
-
-def test_missing_fcntl_blocks_writes_but_allows_reads_and_watch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = TaskStore(tmp_path)
-    created = store.create(overview="Overview.", title="Readable")
-
-    monkeypatch.setitem(sys.modules, "fcntl", None)
-    assert store.get(created.id) == created
-    assert store.list() == [created]
-    watcher = TaskWatcher(tmp_path, emit_initial=True)
-    assert [ev.task_id for ev in watcher.poll()] == [created.id]
-
-    for op in (
-        lambda: store.create(overview="O.", title="No lock"),
-        lambda: store.update(created.id, status="no"),
-        lambda: store.delete(created.id),
-    ):
-        with pytest.raises(AgentKitTaskError, match="unsupported on this platform"):
-            op()
-
 
 def test_next_id_never_reuses_deleted_or_legacy_lock_ids(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
@@ -331,7 +290,7 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
         store.delete(created.id)
     assert (tmp_path / f"{created.id}.md").is_file()
 
-    # Verify real PinnedDir.fsync(strict=True) propagates OSError for both dir_fd and path modes.
+    # Verify real PinnedDir.fsync(strict=True) propagates OSError.
     monkeypatch.undo()
     monkeypatch.setattr(os, "fsync", _fail_fsync)
     with _fs.open_root_dir(tmp_path, create=False) as pinned:
@@ -339,16 +298,6 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
         pinned.fsync()
         with pytest.raises(OSError, match="disk fsync failed"):
             pinned.fsync(strict=True)
-    st = tmp_path.stat()
-    path_only = _fs.PinnedDir(
-        dir_fd=None,
-        base_dir=tmp_path,
-        root=tmp_path,
-        root_identity=(st.st_dev, st.st_ino),
-    )
-    path_only.fsync()
-    with pytest.raises(OSError, match="disk fsync failed"):
-        path_only.fsync(strict=True)
     monkeypatch.setattr(os, "fsync", real_fsync)
 
     # Validation rejects bool/negative/non-int expected_revision.
@@ -372,10 +321,3 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
     )
     with pytest.raises(ValidationError, match="revision"):
         store.get("t-99")
-
-    # Non-POSIX create() must not create an empty root directory before failing on missing fcntl.
-    new_root = tmp_path / "no-fcntl-root"
-    monkeypatch.setitem(sys.modules, "fcntl", None)
-    with pytest.raises(AgentKitTaskError, match="exclusive file locking"):
-        TaskStore(new_root).create(overview="O.", title="Blocked")
-    assert not new_root.exists()

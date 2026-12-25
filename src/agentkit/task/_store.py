@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from agentkit.task._format import format_task, parse_task
-from agentkit.task._fs import PinnedDir, _import_fcntl, open_root_dir
+from agentkit.task._fs import PinnedDir, open_root_dir
 from agentkit.task._types import (
     ENV_ROOT,
     TASK_ID_RE,
@@ -244,7 +244,6 @@ class TaskStore:
             ask=template.ask,
             body=template.body,
         )
-        _import_fcntl()
         with open_root_dir(self._root, create=True) as pinned:
             assert pinned is not None
             with pinned.lock_root():

@@ -10,13 +10,13 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from agentkit.agent import ConfigError, LaunchConfig, SandboxWorkspace, _proc, run
-from agentkit.agent._host import classify_error
+from agentkit.agent._allowlist import toml_str
+from agentkit.agent._argv import builtin_argv
+from agentkit.agent._builtin import classify_error
 from agentkit.agent._sandbox import (
     auth_file_secrets,
-    builtin_argv,
     read_auth_files,
     shebang_interpreter,
-    toml_str,
     tool_roots_for_binary,
 )
 

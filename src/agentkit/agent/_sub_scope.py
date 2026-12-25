@@ -313,9 +313,8 @@ def prune_old_files(
     max_age_seconds: float,
     suffix: str = "",
     exclude: str | None = None,
-    now: float | None = None,
 ) -> int:
-    cutoff = (time.time() if now is None else now) - max_age_seconds
+    cutoff = time.time() - max_age_seconds
     removed = 0
     with contextlib.suppress(OSError):
         for entry in os.scandir(directory):

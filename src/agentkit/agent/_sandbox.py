@@ -12,7 +12,6 @@ from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 
 from agentkit.agent._allowlist import (
-    toml_str,
     write_private_text,
     write_sandbox_agy_allowlist,
 )
@@ -54,16 +53,6 @@ _MINIMAL_ETC = (
     "/etc/pki/tls/certs",
 )
 _AUTH_SECRET_MIN_LEN = 20
-
-__all__ = [
-    "auth_file_secrets",
-    "builtin_argv",
-    "read_auth_files",
-    "run_sandboxed",
-    "shebang_interpreter",
-    "toml_str",
-    "tool_roots_for_binary",
-]
 
 
 def _host_home() -> Path | None:

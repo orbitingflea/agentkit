@@ -11,8 +11,8 @@ from pathlib import Path
 
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
 from agentkit.agent._allowlist import prepare_allowlist, write_private_text
-from agentkit.agent._argv import host_argv, host_argv_and_secrets
-from agentkit.agent._builtin import BwrapWrap, SpawnPlan, classify_error, run_builtin
+from agentkit.agent._argv import host_argv_and_secrets
+from agentkit.agent._builtin import BwrapWrap, SpawnPlan, run_builtin
 from agentkit.agent._env_hook import PreparedLaunch, find_mount, host_bwrap_options
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._proc import _MEMRUN_ENV_KEYS
@@ -32,13 +32,6 @@ _STRIPPED_HOST_ENV = (
     "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
     "MEMRUN_JOB",
 )
-
-__all__ = [
-    "classify_error",
-    "host_argv",
-    "prepare_system_prompt",
-    "run_host",
-]
 
 
 @contextlib.contextmanager

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,22 +12,11 @@ from agentkit.helper import Config, HookEvent, Post
 from agentkit.helper._fs import safe_repr
 
 MAX_WAKE_AFTER_S = 7 * 24 * 60 * 60
-_LEGACY_INBOX = [
-    "node",
-    str(Path.home() / ".agentkit/hooks-runner/cli.mjs"),
-    "inbox",
-    "post",
-]
-INBOX = list(_LEGACY_INBOX)
 
 
 def _default_inbox_cmd() -> list[str]:
-    if INBOX != _LEGACY_INBOX:
-        return INBOX
-    native = Path.home() / ".agentkit/hooks-runner/agentkit-hooks-runner"
-    if native.is_file() and os.access(native, os.X_OK):
-        return [str(native), "inbox", "post"]
-    return INBOX
+    runner = Path.home() / ".agentkit/hooks-runner/agentkit-hooks-runner"
+    return [str(runner), "inbox", "post"]
 
 
 def inbox_target(ev: HookEvent) -> str:

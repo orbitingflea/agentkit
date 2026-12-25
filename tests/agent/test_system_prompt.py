@@ -22,13 +22,13 @@ from agentkit.agent import (
     read_call,
     run,
 )
-from agentkit.agent._host import host_argv, prepare_system_prompt
+from agentkit.agent._argv import builtin_argv, host_argv
+from agentkit.agent._host import prepare_system_prompt
 from agentkit.agent._sandbox import (
     _SANDBOX_SYSTEM_PROMPT_DIR,
     _bwrap_options,
     _sandbox_system_prompt_path,
     _write_box,
-    builtin_argv,
 )
 
 

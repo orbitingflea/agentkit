@@ -137,8 +137,8 @@ def open_program(program: str) -> Generator[tuple[IO[bytes], IO[bytes]]]:
         proc.communicate()
 
 
-def _find_memrun(path: str | None = None) -> str | None:
-    found = shutil.which("memrun", path=path)
+def _find_memrun() -> str | None:
+    found = shutil.which("memrun")
     return None if found is None else os.path.abspath(found)
 
 

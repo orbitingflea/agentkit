@@ -435,10 +435,8 @@ def prune_idle_subscriptions(
     home: Path | None = None,
     *,
     exclude_scope_id: str | None = None,
-    max_age_seconds: float = DEFAULT_IDLE_PRUNE_SECONDS,
-    now: float | None = None,
 ) -> int:
-    """Remove idle subscription JSON files untouched longer than max_age_seconds."""
+    """Remove idle subscription JSON files untouched longer than DEFAULT_IDLE_PRUNE_SECONDS."""
     home_dir = resolve_home(home)
     try:
         subs_dir = dir_chain(home_dir / ".agentkit", _SUBS_PARTS, create=False)
@@ -446,18 +444,17 @@ def prune_idle_subscriptions(
         return 0
     if subs_dir is None:
         return 0
-    now_ts = time.time() if now is None else now
+    cutoff = time.time() - DEFAULT_IDLE_PRUNE_SECONDS
     exclude = f"{exclude_scope_id}.json" if exclude_scope_id else None
-    if not _has_stale_json(subs_dir, cutoff=now_ts - max_age_seconds, exclude=exclude):
+    if not _has_stale_json(subs_dir, cutoff=cutoff, exclude=exclude):
         return 0
     try:
         with _subs_lock(home_dir) as locked:
             removed = prune_old_files(
                 locked,
-                max_age_seconds=max_age_seconds,
+                max_age_seconds=DEFAULT_IDLE_PRUNE_SECONDS,
                 suffix=".json",
                 exclude=exclude,
-                now=now_ts,
             )
             pdir = dir_chain(
                 home_dir / ".agentkit", (*_SUBS_PARTS, ".pending"), create=False
@@ -493,15 +490,13 @@ def mark_announced(
     session_id: str,
     *,
     home: Path | None = None,
-    max_age_seconds: float = DEFAULT_ANNOUNCED_PRUNE_SECONDS,
-    now: float | None = None,
 ) -> None:
     """Create a 0-byte announcement sentinel for session_id and prune stale sentinels."""
     ann_dir = dir_chain(
         resolve_home(home) / ".agentkit", (*_SUBS_PARTS, ".announced"), create=True
     )
     assert ann_dir is not None
-    prune_old_files(ann_dir, max_age_seconds=max_age_seconds, now=now)
+    prune_old_files(ann_dir, max_age_seconds=DEFAULT_ANNOUNCED_PRUNE_SECONDS)
     sentinel = ann_dir / sha256_hex(session_id)
     try:
         os.close(os.open(sentinel, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))

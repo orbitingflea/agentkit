@@ -268,10 +268,9 @@ def check_input_limit(
     tools: Tools = FULL_TOOLS,
     include_cli_overhead: bool = True,
     home_isolated: bool = False,
-    config_path: Path | None = None,
 ) -> RunnerResult | None:
     """Return an ``input_too_large`` RunnerResult when estimated input exceeds the resolved cap."""
-    limit = resolve_max_input_tokens(model, explicit_max, config_path=config_path)
+    limit = resolve_max_input_tokens(model, explicit_max)
     if limit is None:
         return None
     estimated = estimate_input_tokens(
