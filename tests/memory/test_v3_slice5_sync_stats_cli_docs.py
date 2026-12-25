@@ -320,7 +320,7 @@ def test_stats_metrics_and_cli_compact_drain_stats(
     )
 
     (state / "review_needed.jsonl").write_text(
-        f'{{"ts": "{ts_late}"}}\n{{"ts": "2020-01-01T00:00:00Z"}}\n', encoding="utf-8"
+        f'{{"ts": "2020-01-01T00:00:00Z"}}\n{{"ts": "{ts_late}"}}\n', encoding="utf-8"
     )
 
     stats = compute_stats(synced, None, state_dir=state, days=7, now=now_dt.timestamp())
