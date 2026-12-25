@@ -7,14 +7,13 @@ import http.client
 import io
 import json
 import os
-import select
 import shutil
 import ssl
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import IO, Any, BinaryIO
@@ -37,54 +36,28 @@ _TIMEOUT = 60.0
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
 
 
-def _send_early(
-    conn: http.client.HTTPConnection,
-    data: Any,
-    send_super: Callable[[Any], None],
-) -> bool:
-    if conn.sock is None:
-        send_super(data)
-        return False
-    chunks: Iterable[bytes | memoryview] | None = None
-    if hasattr(data, "read"):
-        chunks = iter(lambda: data.read(_CHUNK_SIZE), b"")
-    elif isinstance(data, (bytes, bytearray, memoryview)) and len(data) > _CHUNK_SIZE:
-        view = memoryview(data)
-        chunks = (view[i : i + _CHUNK_SIZE] for i in range(0, len(view), _CHUNK_SIZE))
-    if chunks is None:
-        try:
-            send_super(data)
-        except _EARLY_CLOSE_ERRORS:
-            return True
-        return False
-    for chunk in chunks:
-        sock = conn.sock
-        if sock is not None and (
-            getattr(sock, "pending", lambda: 0)() > 0
-            or select.select([sock], [], [], 0)[0]
-        ):
-            return True
-        try:
-            sock.sendall(chunk)
-        except _EARLY_CLOSE_ERRORS:
-            return True
-    return False
-
-
 class _EarlyHTTPConnection(http.client.HTTPConnection):
     _early_stop = False
 
     def send(self, data: Any) -> None:
-        if not self._early_stop:
-            self._early_stop = _send_early(self, data, super().send)
+        if self._early_stop:
+            return
+        try:
+            super().send(data)
+        except _EARLY_CLOSE_ERRORS:
+            self._early_stop = True
 
 
 class _EarlyHTTPSConnection(http.client.HTTPSConnection):
     _early_stop = False
 
     def send(self, data: Any) -> None:
-        if not self._early_stop:
-            self._early_stop = _send_early(self, data, super().send)
+        if self._early_stop:
+            return
+        try:
+            super().send(data)
+        except _EARLY_CLOSE_ERRORS:
+            self._early_stop = True
 
 
 class _EarlyHTTPHandler(urllib.request.HTTPHandler):
@@ -321,20 +294,22 @@ class StoreClient:
         else:
             opened = nullcontext(source)
         with opened as body:
-            if method == "PUT" and can_delta() and body.seekable():
+            seekable = body.seekable()
+            if method == "PUT" and can_delta() and seekable:
                 start = body.tell()
                 artifact = self._upload_delta(path, body, content_type)
                 if artifact is not None:
                     return artifact
                 body.seek(start)
-            start = body.tell()
-            raw_size = body.seek(0, os.SEEK_END) - start
-            body.seek(start)
+            start = body.tell() if seekable else 0
+            raw_size = (body.seek(0, os.SEEK_END) - start) if seekable else None
+            if seekable:
+                body.seek(start)
             if self._accepts_gzip():
                 with tempfile.TemporaryFile() as packed:
                     _pack(body, packed)
                     packed_size = os.fstat(packed.fileno()).st_size
-                    if packed_size < raw_size:
+                    if raw_size is None or packed_size < raw_size:
                         payload = self._request(
                             method,
                             path,
@@ -345,6 +320,8 @@ class StoreClient:
                         )
                         return Artifact.from_dict(payload)
                 body.seek(start)
+            if raw_size is None:
+                raise StoreError("uncompressed upload requires a seekable source")
             payload = self._request(
                 method,
                 path,

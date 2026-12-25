@@ -668,3 +668,16 @@ def test_growing_file_fails_without_committing_partial_bytes(
         client.resolve_alias("doc:grow")
     assert exc_info.value.status == 404
     assert [p for p in data_dir.glob("blobs/*/*")] == []
+
+
+def test_non_seekable_pipe_upload_works_with_gzip(
+    running_server: dict[str, object],
+) -> None:
+    client = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+    read_fd, write_fd = os.pipe()
+    payload = b"streamed from pipe" * 10
+    os.write(write_fd, payload)
+    os.close(write_fd)
+    with os.fdopen(read_fd, "rb") as pipe:
+        created = client.upsert_file_by_aliases(["doc:pipe"], pipe)
+    assert client.download_bytes(created.artifact_id) == payload
