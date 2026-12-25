@@ -122,7 +122,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     run_git(dest_inc, "fsck", "--full", "--strict")
     assert run_git(dest_inc, "rev-list", "--count", sha3).stdout.strip() == b"3"
 
-    # Alternates repo skips reflink and produces a self-contained pack copy.
+    # Alternates repo reflinks alternate packs and produces a self-contained copy.
     alt_src = type(git_repo).init(tmp_path / "alt_src")
     alt_sha = alt_src.commit("base", files={"x.txt": "alt\n"})
     alt_src.git("repack", "-adq")
@@ -135,7 +135,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     alt_info = discover_repo(alt_clone)
     assert alt_info.has_alternates is True
     dest_alt = _init_bare(tmp_path / "alt_dest" / ".git")
-    assert copy_history(alt_info, alt_sha, dest_alt) is False
+    assert copy_history(alt_info, alt_sha, dest_alt) is True
     shutil.rmtree(alt_src.path)
     run_git(dest_alt, "fsck", "--full", "--strict")
     assert b"alt\n" in run_git(dest_alt, "cat-file", "-p", f"{alt_sha}:x.txt").stdout
@@ -294,7 +294,7 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     )
     leaf = _init_bare(tmp_path / "sub" / "leaf.git")
     (leaf / "objects" / "info" / "alternates").write_text(
-        "../../mid.git/objects\n", encoding="utf-8"
+        "../../../mid.git/objects\n", encoding="utf-8"
     )
     dest_chain = _init_bare(tmp_path / "dest_chain" / ".git")
     assert copy_history(discover_repo(leaf), head_sha, dest_chain) is True

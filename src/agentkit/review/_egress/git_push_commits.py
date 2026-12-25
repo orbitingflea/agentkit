@@ -18,6 +18,7 @@ from agentkit.review._git import (
     COMMIT_HEX,
     clean_env,
     discover_repo,
+    format_alternate_entry,
     parse_repo_slug,
     resolve_commit,
     run_git,
@@ -176,7 +177,9 @@ def _init_probe_repo(
     if init is None or init.returncode:
         return None
     alt_file.parent.mkdir(parents=True, exist_ok=True)
-    alt_file.write_text(f"{repo.common_dir / 'objects'}\n", encoding="utf-8")
+    alt_file.write_text(
+        f"{format_alternate_entry(repo.common_dir / 'objects')}\n", encoding="utf-8"
+    )
     return probe_dir, empty_home
 
 

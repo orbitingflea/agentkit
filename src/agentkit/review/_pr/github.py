@@ -14,7 +14,9 @@ from agentkit.review._git import (
     _GIT_ENV_STRIP,
     _SAFE_CONFIG,
     COMMIT_HEX,
+    RepoInfo,
     discover_repo,
+    format_alternate_entry,
     infer_github_repo_slug,
     merge_base,
     parse_repo_slug,
@@ -469,30 +471,44 @@ class GhCliGitHubClient:
         for rev in extra_revs:
             _validate_fetch_rev(rev, "revision")
 
-        matching_local: Path | None = None
+        matching_local: RepoInfo | None = None
         if local_repo is not None:
             info = discover_repo(local_repo)
             if _has_pr_history(info.git_dir, pr, extra_revs):
                 return local_repo
             if infer_github_repo_slug(info.git_dir) == pr.repo_slug:
-                matching_local = info.git_dir
+                matching_local = info
 
         bare = dest_dir / "pr-repo.git"
         bare.mkdir(parents=True, exist_ok=True)
-        run_git(bare, "init", "--bare", "-q")
+        init_args = ["init", "--bare", "-q"]
+        if matching_local is not None:
+            init_args.append(f"--object-format={matching_local.object_format}")
+        run_git(bare, *init_args)
 
         remote_url = _validate_remote_url(
-            (_origin_url(matching_local) if matching_local is not None else None)
+            (
+                _origin_url(matching_local.git_dir)
+                if matching_local is not None
+                else None
+            )
             or f"https://github.com/{pr.repo_slug}.git"
         )
 
         if matching_local is not None:
+            if matching_local.shallow is None:
+                alt_file = bare / "objects" / "info" / "alternates"
+                alt_file.parent.mkdir(parents=True, exist_ok=True)
+                alt_file.write_text(
+                    f"{format_alternate_entry(matching_local.common_dir / 'objects')}\n",
+                    encoding="utf-8",
+                )
             run_git(
                 bare,
                 "fetch",
                 "--no-tags",
                 "--",
-                str(matching_local),
+                str(matching_local.git_dir),
                 "+refs/heads/*:refs/heads/*",
                 "+refs/tags/*:refs/tags/*",
                 check=False,
