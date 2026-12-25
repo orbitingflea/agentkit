@@ -1,12 +1,13 @@
 use crate::shapes::{is_no_entry, path_basename, path_join, path_join3};
 use agentkit_hook_common::modules::{parse_modules, read_config_object, MODULES};
 use agentkit_hook_common::t3::{real_path, resolve_single};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigProblem {
     pub path: String,
     pub text: String,
@@ -99,38 +100,19 @@ fn parse_sources(
             });
             continue;
         };
-        let real = match real_path(&resolved) {
-            Ok(real) => match fs::metadata(&real) {
-                Ok(meta) if meta.is_dir() => real,
-                Ok(_) => {
-                    problems.push(ConfigProblem {
-                        path: resolved,
-                        text: "source is not a folder".to_string(),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    let why = if is_no_entry(&err) {
-                        "source folder does not exist".to_string()
-                    } else {
-                        format!("cannot read it: {err}")
-                    };
-                    problems.push(ConfigProblem {
-                        path: resolved,
-                        text: why,
-                    });
-                    continue;
-                }
-            },
-            Err(err) => {
-                let why = if is_no_entry(&err) {
-                    "source folder does not exist".to_string()
-                } else {
-                    format!("cannot read it: {err}")
+        let found = real_path(&resolved)
+            .and_then(|real| fs::metadata(&real).map(|meta| (real, meta.is_dir())));
+        let real = match found {
+            Ok((real, true)) => real,
+            not_a_folder => {
+                let text = match not_a_folder {
+                    Ok(_) => "source is not a folder".to_string(),
+                    Err(err) if is_no_entry(&err) => "source folder does not exist".to_string(),
+                    Err(err) => format!("cannot read it: {err}"),
                 };
                 problems.push(ConfigProblem {
                     path: resolved,
-                    text: why,
+                    text,
                 });
                 continue;
             }

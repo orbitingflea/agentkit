@@ -116,18 +116,10 @@ pub(super) fn pre_scan_candidates(
                 )
             });
         if has_due_msg {
-            let ledger = classified
-                .iter()
-                .any(|e| matches!(e, Entry::Ledger))
-                .then(|| read_ledger(paths, &folder));
-            let wake = classified
-                .iter()
-                .any(|e| matches!(e, Entry::Wake))
-                .then(|| read_wake_state(paths, &folder))
-                .flatten();
-            if let Some(due) = due_wake(&classified, ledger.as_ref(), wake.as_ref(), now_ms) {
-                priority_ms = Some(due.priority_ms);
-            }
+            let ledger = read_ledger(paths, &folder);
+            let wake = read_wake_state(paths, &folder);
+            priority_ms = due_wake(&classified, Some(&ledger), wake.as_ref(), now_ms)
+                .map(|due| due.priority_ms);
         }
 
         if has_housekeeping || priority_ms.is_some() {

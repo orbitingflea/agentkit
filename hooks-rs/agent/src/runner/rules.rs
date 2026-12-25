@@ -1,8 +1,8 @@
 use crate::adapters::EventWithoutLaunch;
 use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
 use crate::shapes::{
-    is_no_entry, path_dirname, path_join, path_join3, resolve_from, Agent, HookEventName, HookRule,
-    LoadedRule, RuleConflict, RuleSet, RunnerPaths, ToolClass, MAX_HOOK_TIMEOUT_SECONDS,
+    is_no_entry, path_dirname, path_join, path_join3, Agent, HookEventName, HookRule, LoadedRule,
+    RuleConflict, RuleSet, RunnerPaths, ToolClass, MAX_HOOK_TIMEOUT_SECONDS,
 };
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hook_common::t3::{real_path, resolve_single};
@@ -39,19 +39,16 @@ fn parse_members<T, F>(value: Option<&Value>, parse: F, label: &str) -> Result<V
 where
     F: Fn(&str) -> Option<T>,
 {
-    let Some(items) = value.and_then(Value::as_array) else {
+    let items = value.and_then(Value::as_array).filter(|a| !a.is_empty());
+    let Some(items) = items else {
         return Err(format!("\"{label}\" must be a non-empty list"));
     };
-    if items.is_empty() {
-        return Err(format!("\"{label}\" must be a non-empty list"));
-    }
     let mut members = Vec::with_capacity(items.len());
     for item in items {
         match item.as_str().and_then(&parse) {
             Some(m) => members.push(m),
             None => {
-                let repr = serde_json::to_string(item).unwrap_or_else(|_| item.to_string());
-                return Err(format!("\"{label}\" has the unknown value {repr}"));
+                return Err(format!("\"{label}\" has the unknown value {item}"));
             }
         }
     }
@@ -117,18 +114,14 @@ pub fn parse_rule(entry: &Value, home: &str) -> Result<HookRule, String> {
     };
     let timeout_seconds = match obj.get("timeoutSeconds") {
         None => None,
-        Some(Value::Number(n)) => match n.as_f64() {
-            Some(v) if v.is_finite() && v > 0.0 && v <= MAX_HOOK_TIMEOUT_SECONDS => Some(v),
-            _ => {
+        Some(value) => {
+            let seconds = value.as_f64();
+            if !seconds.is_some_and(|v| v > 0.0 && v <= MAX_HOOK_TIMEOUT_SECONDS) {
                 return Err(format!(
                     "\"timeoutSeconds\" must be a number from above 0 to {MAX_HOOK_TIMEOUT_SECONDS}"
                 ));
             }
-        },
-        Some(_) => {
-            return Err(format!(
-                "\"timeoutSeconds\" must be a number from above 0 to {MAX_HOOK_TIMEOUT_SECONDS}"
-            ));
+            seconds
         }
     };
     Ok(HookRule {
@@ -152,6 +145,7 @@ pub(super) fn hook_label(rule: &LoadedRule) -> String {
     }
 }
 
+#[derive(Default)]
 struct FolderRules {
     rules: Vec<LoadedRule>,
     problems: Vec<String>,
@@ -163,16 +157,11 @@ fn read_rule_folder(hooks_dir: &str, home: &str, project: Option<&str>) -> Folde
         Ok(entries) => entries,
         Err(err) => {
             if is_no_entry(&err) && fs::symlink_metadata(hooks_dir).is_err() {
-                return FolderRules {
-                    rules: Vec::new(),
-                    problems: Vec::new(),
-                    entries: Vec::new(),
-                };
+                return FolderRules::default();
             }
             return FolderRules {
-                rules: Vec::new(),
                 problems: vec![format!("{hooks_dir}: {err}")],
-                entries: Vec::new(),
+                ..Default::default()
             };
         }
     };
@@ -235,9 +224,7 @@ pub struct UserRuleSet {
     pub problems: Vec<String>,
     pub conflicts: Vec<RuleConflict>,
     pub all_names: HashSet<String>,
-    pub disabled_hooks: HashSet<String>,
     pub config_problems: Vec<ConfigProblem>,
-    pub config_path: String,
     pub hook_dirs: HashSet<String>,
 }
 
@@ -307,9 +294,7 @@ pub(crate) fn configured_rules(paths: &RunnerPaths, host_config: LoadedHostConfi
         problems,
         conflicts,
         all_names,
-        disabled_hooks: host_config.config.disabled_hooks,
         config_problems: host_config.problems,
-        config_path: host_config.path,
         hook_dirs,
     }
 }
@@ -350,11 +335,7 @@ pub struct HookRules {
 
 pub fn load_hook_rules(cwd: &str, paths: &RunnerPaths) -> HookRules {
     let user = load_user_rules(paths);
-    let mut project = RuleSet {
-        rules: Vec::new(),
-        problems: Vec::new(),
-        conflicts: Vec::new(),
-    };
+    let mut project = RuleSet::default();
     if let Some(dir) = project_hooks_dir(cwd, &user.hook_dirs, &mut project.problems) {
         let root = path_dirname(&path_dirname(&dir));
         let folder = read_rule_folder(&dir, &paths.home, Some(&root));
@@ -392,7 +373,7 @@ pub fn resolve_program(program: &str, hooks_dir: &str) -> String {
     if program.starts_with('/') {
         return program.to_string();
     }
-    let local = resolve_from(hooks_dir, program);
+    let local = path_join(hooks_dir, program);
     if Path::new(&local).exists() || program.contains('/') {
         local
     } else {

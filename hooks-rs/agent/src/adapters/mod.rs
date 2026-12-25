@@ -56,13 +56,17 @@ impl EventWithoutLaunch {
         }
     }
 
-    pub fn tool_class(&self) -> Option<ToolClass> {
+    fn tool_call(&self) -> Option<&ToolCall> {
         match &self.kind {
             EventKind::PreTool(tc) | EventKind::PermissionRequest(tc) | EventKind::PostTool(tc) => {
-                Some(tc.tool_class())
+                Some(tc)
             }
             _ => None,
         }
+    }
+
+    pub fn tool_class(&self) -> Option<ToolClass> {
+        self.tool_call().map(ToolCall::tool_class)
     }
 
     pub fn session_event(&self) -> SessionEvent {
@@ -92,40 +96,20 @@ impl EventWithoutLaunch {
         if let Some(tp) = &self.transcript_path {
             obj.insert("transcript_path".to_string(), Value::String(tp.clone()));
         }
+        if let Some(tc) = self.tool_call() {
+            if let Ok(Value::Object(fields)) = serde_json::to_value(tc) {
+                obj.extend(fields);
+            }
+        }
+        obj.insert("event".to_string(), Value::from(self.event_name().as_str()));
         match &self.kind {
-            EventKind::SessionStart => {
-                obj.insert(
-                    "event".to_string(),
-                    Value::String("SessionStart".to_string()),
-                );
-            }
             EventKind::PromptSubmit { prompt } => {
-                obj.insert(
-                    "event".to_string(),
-                    Value::String("PromptSubmit".to_string()),
-                );
                 obj.insert("prompt".to_string(), Value::String(prompt.clone()));
-            }
-            EventKind::PreTool(tc) => {
-                insert_tool_call(&mut obj, tc);
-                obj.insert("event".to_string(), Value::String("PreTool".to_string()));
-            }
-            EventKind::PermissionRequest(tc) => {
-                insert_tool_call(&mut obj, tc);
-                obj.insert(
-                    "event".to_string(),
-                    Value::String("PermissionRequest".to_string()),
-                );
-            }
-            EventKind::PostTool(tc) => {
-                insert_tool_call(&mut obj, tc);
-                obj.insert("event".to_string(), Value::String("PostTool".to_string()));
             }
             EventKind::Stop {
                 last_assistant_message,
                 stop_hook_active,
             } => {
-                obj.insert("event".to_string(), Value::String("Stop".to_string()));
                 obj.insert(
                     "last_assistant_message".to_string(),
                     Value::String(last_assistant_message.clone()),
@@ -135,12 +119,7 @@ impl EventWithoutLaunch {
                     Value::Bool(*stop_hook_active),
                 );
             }
-            EventKind::PostCompact => {
-                obj.insert(
-                    "event".to_string(),
-                    Value::String("PostCompact".to_string()),
-                );
-            }
+            _ => {}
         }
         obj.insert(
             "launch".to_string(),
@@ -166,54 +145,6 @@ impl EventWithoutLaunch {
         }
         obj.insert("automated".to_string(), Value::Bool(automated));
         Value::Object(obj)
-    }
-}
-
-fn insert_tool_call(obj: &mut JsonObject, tc: &ToolCall) {
-    match tc {
-        ToolCall::Shell {
-            command,
-            persists_cwd,
-        } => {
-            obj.insert("tool_class".to_string(), Value::String("shell".to_string()));
-            obj.insert("command".to_string(), Value::String(command.clone()));
-            if let Some(persists) = persists_cwd {
-                obj.insert("persists_cwd".to_string(), Value::Bool(*persists));
-            }
-        }
-        ToolCall::Edit { files } => {
-            obj.insert("tool_class".to_string(), Value::String("edit".to_string()));
-            let arr = files
-                .iter()
-                .map(|f| {
-                    let mut m = JsonObject::new();
-                    m.insert("file_path".to_string(), Value::String(f.file_path.clone()));
-                    Value::Object(m)
-                })
-                .collect();
-            obj.insert("files".to_string(), Value::Array(arr));
-        }
-        ToolCall::Read { file_path } => {
-            obj.insert("tool_class".to_string(), Value::String("read".to_string()));
-            obj.insert("file_path".to_string(), Value::String(file_path.clone()));
-        }
-        ToolCall::Mcp {
-            server,
-            tool,
-            tool_input,
-        } => {
-            obj.insert("tool_class".to_string(), Value::String("mcp".to_string()));
-            obj.insert("server".to_string(), Value::String(server.clone()));
-            obj.insert("tool".to_string(), Value::String(tool.clone()));
-            obj.insert("tool_input".to_string(), Value::Object(tool_input.clone()));
-        }
-        ToolCall::Unknown { tool_name } => {
-            obj.insert(
-                "tool_class".to_string(),
-                Value::String("unknown".to_string()),
-            );
-            obj.insert("tool_name".to_string(), Value::String(tool_name.clone()));
-        }
     }
 }
 

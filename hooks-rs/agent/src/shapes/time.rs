@@ -66,32 +66,12 @@ fn parse_ascii_digits_u32(bytes: &[u8]) -> Option<u32> {
     std::str::from_utf8(bytes).ok()?.parse::<u32>().ok()
 }
 
-/// Parses ISO 8601 date/time strings into signed UTC epoch milliseconds (matching ECMAScript `Date.parse`
-/// for ISO timestamps, including pre-1970 dates).
+/// Parses ISO 8601 date/time strings into signed UTC epoch milliseconds.
+/// A time without a zone is local time.
 pub fn parse_iso_date_ms(raw: &str) -> Option<i64> {
     let b = raw.as_bytes();
-    if b.is_empty() {
-        return None;
-    }
-    let mut pos: usize;
-    let year: i64 = if b[0] == b'+' || b[0] == b'-' {
-        if b.len() < 7 {
-            return None;
-        }
-        let sign = if b[0] == b'-' { -1i64 } else { 1i64 };
-        let mag = parse_ascii_digits_u32(&b[1..7])? as i64;
-        if sign < 0 && mag == 0 {
-            return None;
-        }
-        pos = 7;
-        sign * mag
-    } else {
-        if b.len() < 4 {
-            return None;
-        }
-        pos = 4;
-        parse_ascii_digits_u32(&b[0..4])? as i64
-    };
+    let year = parse_ascii_digits_u32(b.get(..4)?)? as i64;
+    let mut pos = 4usize;
 
     let mut month = 1u32;
     let mut day = 1u32;
@@ -133,14 +113,13 @@ pub fn parse_iso_date_ms(raw: &str) -> Option<i64> {
     }
     let hour = parse_ascii_digits_u32(&b[pos..pos + 2])?;
     let minute = parse_ascii_digits_u32(&b[pos + 3..pos + 5])?;
-    if hour > 24 || minute > 59 {
+    if hour > 23 || minute > 59 {
         return None;
     }
     pos += 5;
 
     let mut second = 0u32;
     let mut millis = 0u32;
-    let mut frac_nonzero = false;
     if pos < b.len() && b[pos] == b':' {
         if pos + 3 > b.len() {
             return None;
@@ -160,7 +139,6 @@ pub fn parse_iso_date_ms(raw: &str) -> Option<i64> {
                 return None;
             }
             let frac = &b[frac_start..pos];
-            frac_nonzero = frac.iter().any(|&d| d != b'0');
             let mut m = 0u32;
             for idx in 0..3 {
                 let digit = frac.get(idx).map_or(0, |&d| (d - b'0') as u32);
@@ -168,10 +146,6 @@ pub fn parse_iso_date_ms(raw: &str) -> Option<i64> {
             }
             millis = m;
         }
-    }
-
-    if hour == 24 && (minute != 0 || second != 0 || millis != 0 || frac_nonzero) {
-        return None;
     }
 
     let tz_offset_ms: Option<i64> = if pos == b.len() {

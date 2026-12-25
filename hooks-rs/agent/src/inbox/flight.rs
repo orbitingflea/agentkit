@@ -7,7 +7,6 @@ use crate::shapes::{
 };
 use crate::transcript::InboxSlot;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,73 +47,17 @@ pub struct Ledger {
     pub stop_guard: Option<StopGuard>,
 }
 
-fn value_as_finite_i64(v: Option<&Value>) -> Option<i64> {
-    let n = v?.as_number()?;
-    n.as_i64()
-        .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
-}
-
-fn value_as_finite_u64(v: Option<&Value>) -> Option<u64> {
-    let n = v?.as_number()?;
-    n.as_u64().or_else(|| {
-        n.as_f64()
-            .filter(|f| f.is_finite() && *f >= 0.0)
-            .map(|f| f as u64)
-    })
-}
-
-fn parse_flight_value(value: &Value) -> Option<Flight> {
-    let obj = value.as_object()?;
-    let batch_id = obj.get("batchId")?.as_str()?.to_string();
-    let expected_text = obj.get("expectedText")?.as_str()?.to_string();
-    let pid = i32::try_from(value_as_finite_i64(obj.get("pid"))?).ok()?;
-    let pid_start = match obj.get("pidStart")? {
-        Value::Null => None,
-        v => Some(value_as_finite_u64(Some(v))?),
-    };
-    let claimed_at_ms = value_as_finite_i64(obj.get("claimedAtMs"))?;
-    let transcript_offset = value_as_finite_u64(obj.get("transcriptOffset"))?;
-    let slot = InboxSlot::parse(obj.get("slot")?.as_str()?)?;
-    let agent = Agent::parse(obj.get("agent")?.as_str()?)?;
-    let turn_key = match obj.get("turnKey")? {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        _ => return None,
-    };
-    let transcript_path = match obj.get("transcriptPath")? {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        _ => return None,
-    };
-    let raw_items = obj.get("items")?.as_array()?;
-    let mut items = Vec::with_capacity(raw_items.len());
-    for item in raw_items {
-        let item_obj = item.as_object()?;
-        let name = item_obj.get("name")?.as_str()?;
-        parse_message_name(name)?;
-        let delivered = match item_obj.get("delivered")? {
-            Value::Null => None,
-            Value::String(s) if parse_delivered_name(s).is_some() => Some(s.clone()),
-            _ => return None,
-        };
-        items.push(FlightItem {
-            name: name.to_string(),
-            delivered,
-        });
-    }
-    Some(Flight {
-        batch_id,
-        agent,
-        slot,
-        claimed_at_ms,
-        pid,
-        pid_start,
-        turn_key,
-        transcript_path,
-        transcript_offset,
-        expected_text,
-        items,
-    })
+/// The flight in a state file, or `None` when a field or an item name is not valid.
+fn parse_flight(text: &str) -> Option<Flight> {
+    let flight: Flight = serde_json::from_value(parse_json_lenient_surrogates(text).ok()?).ok()?;
+    let names_are_valid = flight.items.iter().all(|item| {
+        parse_message_name(&item.name).is_some()
+            && item
+                .delivered
+                .as_deref()
+                .is_none_or(|name| parse_delivered_name(name).is_some())
+    });
+    names_are_valid.then_some(flight)
 }
 
 pub(super) enum FlightRead {
@@ -131,58 +74,16 @@ pub(super) fn read_flight(paths: &RunnerPaths, dir: &str) -> Result<FlightRead, 
         Err(StateReadError::NotRegular(_)) => return Ok(FlightRead::Broken),
         Err(StateReadError::Other(msg)) => return Err(msg),
     };
-    match parse_json_lenient_surrogates(&text)
-        .ok()
-        .and_then(|v| parse_flight_value(&v))
-    {
-        Some(f) => Ok(FlightRead::Active(f)),
-        None => Ok(FlightRead::Broken),
-    }
+    Ok(parse_flight(&text).map_or(FlightRead::Broken, FlightRead::Active))
 }
 
 pub fn read_ledger(paths: &RunnerPaths, dir: &str) -> Ledger {
-    let Ok(Some(text)) = read_state_file(paths, &path_join(dir, LEDGER)) else {
-        return Ledger::default();
-    };
-    let Ok(Value::Object(parsed)) = parse_json_lenient_surrogates(&text) else {
-        return Ledger::default();
-    };
-    let mut failures = BTreeMap::new();
-    if let Some(Value::Object(raw_failures)) = parsed.get("failures") {
-        for (name, count) in raw_failures {
-            if let Some(c) = value_as_finite_u64(Some(count)) {
-                if c > 0 {
-                    failures.insert(name.clone(), c);
-                }
-            }
-        }
-    }
-    let mut stop_guard = None;
-    if let Some(Value::Object(sg)) = parsed.get("stopGuard") {
-        let turn_key_valid = match sg.get("turnKey") {
-            Some(Value::Null) => Some(None),
-            Some(Value::String(s)) => Some(Some(s.clone())),
-            _ => None,
-        };
-        if let (Some(turn_key), Some(Value::Array(raw_names))) = (turn_key_valid, sg.get("names")) {
-            let names: Vec<String> = raw_names
-                .iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect();
-            if !names.is_empty() {
-                stop_guard = Some(StopGuard { turn_key, names });
-            }
-        }
-    }
-    let last_failed_batch = parsed
-        .get("lastFailedBatch")
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    Ledger {
-        last_failed_batch,
-        failures,
-        stop_guard,
-    }
+    let text = read_state_file(paths, &path_join(dir, LEDGER))
+        .ok()
+        .flatten();
+    text.and_then(|text| parse_json_lenient_surrogates(&text).ok())
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
 }
 
 pub fn write_ledger(

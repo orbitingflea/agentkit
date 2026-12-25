@@ -2,7 +2,7 @@ use super::flight::{read_flight, FlightRead};
 use super::lock::{try_lock_inbox, InboxLock};
 use super::names::{classify_entries, parsed_message_expire_at, Entry};
 use super::reconcile::reconcile_inbox_folder;
-use super::{inbox_root, list_folder, remove_empty, remove_quietly, DELIVERED_MAX_AGE_MS};
+use super::{inbox_root, list_folder, remove_quietly, DELIVERED_MAX_AGE_MS};
 use crate::shapes::{
     epoch_ms, log_error, path_join, runner_paths, state_folder_exists, JsonObject,
 };
@@ -125,7 +125,7 @@ pub fn cleanup_if_empty(lock: &InboxLock<'_>) -> bool {
             remove_quietly(&path_join(dir, meta));
         }
     }
-    remove_empty(dir);
+    let _ = fs::remove_dir(dir);
     !Path::new(dir).exists()
 }
 

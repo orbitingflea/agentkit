@@ -42,7 +42,12 @@ pub(super) fn finish(
             remove_file_force(&path_join(lock.dir(), name)).map_err(|e| e.to_string())?;
         }
     }
-    remove_file_force(&path_join(lock.dir(), FLIGHT)).map_err(|e| e.to_string())
+    remove_file_force(&path_join(lock.dir(), FLIGHT)).map_err(|e| e.to_string())?;
+    if outcome == FinishOutcome::Confirmed {
+        let present = list_folder(lock.dir())?.unwrap_or_default();
+        write_ledger(lock, &read_ledger(lock.paths(), lock.dir()), &present)?;
+    }
+    Ok(())
 }
 
 fn is_external_writer_live(flight: &Flight, now_ms: i64) -> bool {
@@ -170,11 +175,6 @@ pub fn reconcile_inbox_folder(
                 ));
             } else {
                 finish(lock, &flight, FinishOutcome::Confirmed)?;
-                let current = read_ledger(paths, dir);
-                if !current.failures.is_empty() || current.stop_guard.is_some() {
-                    let present = list_folder(dir)?.unwrap_or_default();
-                    write_ledger(lock, &current, &present)?;
-                }
             }
         }
         FlightRead::Absent => {}

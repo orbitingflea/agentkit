@@ -1,4 +1,4 @@
-use super::flight::{read_flight, read_ledger, write_ledger, Flight, FlightItem, FlightRead};
+use super::flight::{read_flight, read_ledger, Flight, FlightItem, FlightRead};
 use super::lock::lock_inbox;
 use super::names::{is_overdue, stamp, unread_names};
 use super::reconcile::{finish, reconcile_inbox_folder, FinishOutcome};
@@ -9,14 +9,14 @@ use super::{
     MAX_INBOX_RETRIES,
 };
 use crate::shapes::{
-    epoch_ms, is_no_entry, open_regular_state_file, path_join, process_start, random_hex,
-    runner_paths, state_folder_exists, utf16_len, Agent, RunnerPaths,
+    epoch_ms, is_no_entry, path_join, process_start, random_hex, runner_paths, state_folder_exists,
+    utf16_len, write_new_file, Agent, RunnerPaths,
 };
 use crate::transcript::{transcript_size, InboxSlot};
+use agentkit_hook_common::files::open_regular;
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 
 const INLINE_ITEM_OVERHEAD: isize = 64;
 const FILE_POINTER_OVERHEAD: isize = 80;
@@ -51,15 +51,10 @@ pub struct InboxDelivery {
     dir: String,
     batch_id: String,
     has_transcript: bool,
-    settled: bool,
 }
 
 impl InboxDelivery {
-    pub fn settle(&mut self, written: bool) -> Result<(), String> {
-        if self.settled {
-            return Ok(());
-        }
-        self.settled = true;
+    pub fn settle(self, written: bool) -> Result<(), String> {
         settle_flight(
             &self.paths,
             &self.dir,
@@ -76,21 +71,6 @@ pub(super) struct Taken {
     pub(super) item: InboxItem,
 }
 
-fn write_exclusive_copy(dest_path: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dest_path)?;
-    if let Err(err) = f.write_all(bytes) {
-        drop(f);
-        remove_quietly(dest_path);
-        return Err(err);
-    }
-    Ok(())
-}
-
 /// Reads messages oldest first. Messages exceeding remaining UTF-16 budget get a same-folder `link(2)` (or exclusive copy of
 /// already-read bytes) as a delivered `.txt` file while keeping the `.msg` guard.
 fn take(
@@ -104,7 +84,7 @@ fn take(
     let mut budget = inline_budget_chars;
     for name in names {
         let source = path_join(dir, name);
-        let (fd, st) = match open_regular_state_file(&source, libc::O_RDONLY) {
+        let (mut f, meta) = match open_regular(&source, OpenOptions::new().read(true)) {
             Ok(opened) => opened,
             Err(err) => {
                 if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
@@ -117,7 +97,6 @@ fn take(
                 continue;
             }
         };
-        let mut f = File::from(fd);
         let mut raw_bytes = Vec::new();
         if let Err(err) = f.read_to_end(&mut raw_bytes) {
             on_problem(&err.to_string());
@@ -140,7 +119,7 @@ fn take(
         let dest_path = path_join(dir, &delivered);
         if let Err(link_err) = fs::hard_link(&source, &dest_path) {
             if link_err.raw_os_error() != Some(libc::EEXIST) {
-                if let Err(copy_err) = write_exclusive_copy(&dest_path, &raw_bytes) {
+                if let Err(copy_err) = write_new_file(&dest_path, &raw_bytes, 0o600) {
                     on_problem(&copy_err.to_string());
                     continue;
                 }
@@ -153,7 +132,7 @@ fn take(
             delivered: Some(delivered),
             item: InboxItem::File {
                 path: dest_path,
-                bytes: st.st_size.max(0) as u64,
+                bytes: meta.len(),
             },
         });
     }
@@ -183,11 +162,6 @@ fn settle_flight(
         finish(lock, &flight, FinishOutcome::Failed)?;
     } else if flight.transcript_path.is_none() {
         finish(lock, &flight, FinishOutcome::Confirmed)?;
-        let current = read_ledger(lock.paths(), dir);
-        if !current.failures.is_empty() || current.stop_guard.is_some() {
-            let present = list_folder(dir)?.unwrap_or_default();
-            write_ledger(lock, &current, &present)?;
-        }
     }
     cleanup_if_empty(lock);
     Ok(())
@@ -348,6 +322,5 @@ where
         dir: dir.clone(),
         batch_id,
         has_transcript,
-        settled: false,
     }))
 }

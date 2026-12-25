@@ -88,7 +88,6 @@ fn emit_resume_result(
 
 pub(super) fn run_resume<R>(
     args: &[String],
-    home: Option<&str>,
     read_input: &mut R,
     print: &mut dyn FnMut(&str) -> bool,
 ) -> i32
@@ -108,7 +107,6 @@ where
     let opts = ResumeOptions {
         idle_only: parsed.idle_only,
         silent: parsed.silent,
-        home_folder: home.map(ToString::to_string),
         timeout_seconds: None,
     };
     let result = resume_session(&target, &message, &opts);

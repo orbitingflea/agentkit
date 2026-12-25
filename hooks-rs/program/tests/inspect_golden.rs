@@ -1,96 +1,13 @@
-use agentkit_hooks_runner::shapes::random_hex;
+mod common;
+
+use common::{exec_bin, Sandbox, BIN, INSPECT_USAGE};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
 const BUILT_IN_PROGRAMS: [&str; 2] = ["agentkit-helper-hook", "agentkit-memory-write-guard"];
-const INSPECT_USAGE: &str = "inspect --json [--user] [--project-of <dir>]...";
-
-struct Sandbox {
-    root: PathBuf,
-    home: PathBuf,
-    home_s: String,
-}
-
-impl Sandbox {
-    fn new(prefix: &str) -> Self {
-        let raw = PathBuf::from(format!("/tmp/{prefix}-{}", random_hex(6)));
-        fs::create_dir_all(&raw).unwrap();
-        let root = fs::canonicalize(&raw).unwrap_or(raw);
-        let home = root.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let home_s = home.to_str().unwrap().to_string();
-        Self { root, home, home_s }
-    }
-
-    fn run(&self, args: &[&str]) -> CliOut {
-        let mut full = Vec::with_capacity(args.len() + 2);
-        full.extend_from_slice(&["--home", &self.home_s]);
-        full.extend_from_slice(args);
-        exec_bin(Path::new(BIN), &full)
-    }
-
-    fn write(&self, rel: &Path, content: &str) -> PathBuf {
-        let path = if rel.is_absolute() {
-            rel.to_path_buf()
-        } else {
-            self.home.join(rel)
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&path, content).unwrap();
-        path
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct CliOut {
-    code: Option<i32>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-impl CliOut {
-    fn text(&self) -> &str {
-        std::str::from_utf8(&self.stdout).expect("stdout UTF-8")
-    }
-
-    fn json(&self) -> Value {
-        let s = self.text();
-        assert!(s.ends_with('\n'), "expected trailing newline: {s:?}");
-        serde_json::from_str(s.trim_end_matches('\n')).expect("valid JSON")
-    }
-
-    fn expect_json(&self, code: i32, expected: Value) {
-        assert_eq!(self.code, Some(code), "stdout={:?}", self.text());
-        assert_eq!(self.json(), expected);
-        assert!(self.stderr.is_empty());
-    }
-}
-
-fn exec_bin(exe: &Path, args: &[&str]) -> CliOut {
-    let out = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("spawn runner");
-    CliOut {
-        code: out.status.code(),
-        stdout: out.stdout,
-        stderr: out.stderr,
-    }
-}
 
 #[test]
 fn inspect_empty_home_and_usage_errors() {
@@ -154,7 +71,12 @@ fn inspect_empty_home_and_usage_errors() {
         );
     }
 
-    let trailing_home = exec_bin(Path::new(BIN), &["inspect", "--json", "--home", &sb.home_s]);
+    let trailing_home = exec_bin(
+        Path::new(BIN),
+        &["inspect", "--json", "--home", &sb.home_s],
+        None,
+        None,
+    );
     assert_eq!(trailing_home.code, Some(1));
     assert!(trailing_home
         .text()
@@ -372,7 +294,7 @@ fn inspect_refuses_fifo_and_symlink_error_log_and_derives_home_from_argv0() {
     fs::create_dir_all(&runner_dir).unwrap();
     let link = runner_dir.join("agentkit-hooks-runner");
     symlink(BIN, &link).unwrap();
-    let via_argv0 = exec_bin(&link, &["inspect", "--json"]);
+    let via_argv0 = exec_bin(&link, &["inspect", "--json"], None, None);
     assert_eq!(via_argv0.code, Some(0));
     assert_eq!(
         via_argv0.json()["config"]["path"],

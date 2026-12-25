@@ -26,12 +26,7 @@ impl Agent {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
-            "agy" => Some(Agent::Agy),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|agent| agent.as_str() == s)
     }
 }
 
@@ -166,26 +161,35 @@ impl HookEventName {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "SessionStart" => Some(HookEventName::SessionStart),
-            "PromptSubmit" => Some(HookEventName::PromptSubmit),
-            "PreTool" => Some(HookEventName::PreTool),
-            "PermissionRequest" => Some(HookEventName::PermissionRequest),
-            "PostTool" => Some(HookEventName::PostTool),
-            "Stop" => Some(HookEventName::Stop),
-            "PostCompact" => Some(HookEventName::PostCompact),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|event| event.as_str() == s)
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+fn serialize_whole_number<S>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match value {
+        Some(v) if v.fract() == 0.0 => serializer.serialize_u64(*v as u64),
+        _ => value.serialize(serializer),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HookRule {
     pub events: Vec<HookEventName>,
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_classes: Option<Vec<ToolClass>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<Agent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub automated: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_whole_number"
+    )]
     pub timeout_seconds: Option<f64>,
 }
 
@@ -195,7 +199,7 @@ pub enum HookReply {
     AddContext { context: String },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoadedRule {
     pub name: String,
     pub dir: String,
@@ -203,13 +207,13 @@ pub struct LoadedRule {
     pub rule: HookRule,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleConflict {
     pub path: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct RuleSet {
     pub rules: Vec<LoadedRule>,
     pub problems: Vec<String>,

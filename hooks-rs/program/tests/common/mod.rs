@@ -14,6 +14,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
 
 pub const POST_USAGE: &str = "post [--deadline-seconds <n> | --deadline-at <iso> | --no-deadline] [--wake-after-seconds <n>] [--key <idempotency-key>] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>) [text|-]";
 pub const WAKE_USAGE: &str = "wake-scan [--json]";
@@ -111,6 +114,124 @@ pub fn make_stub_t3(root: &Path, script_body: &str) -> (PathBuf, PathBuf) {
     fs::write(&t3_path, script).unwrap();
     fs::set_permissions(&t3_path, fs::Permissions::from_mode(0o755)).unwrap();
     (bin_dir, log_file)
+}
+
+pub struct Sandbox {
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub home_s: String,
+}
+
+impl Sandbox {
+    pub fn new(prefix: &str) -> Self {
+        let root = temp_dir(prefix);
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_str().unwrap().to_string();
+        Self { root, home, home_s }
+    }
+
+    pub fn t3_base(&self) -> String {
+        let dir = self.root.join("t3-base");
+        fs::create_dir_all(&dir).unwrap();
+        dir.to_str().unwrap().to_string()
+    }
+
+    pub fn write(&self, rel: &Path, content: &str) -> PathBuf {
+        let path = self.home.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    pub fn run(&self, args: &[&str]) -> CliOut {
+        self.exec(args, None, None)
+    }
+
+    pub fn ok(&self, args: &[&str]) -> CliOut {
+        let out = self.run(args);
+        assert_eq!(out.code, Some(0), "args={args:?}, stdout={:?}", out.text());
+        assert!(out.stderr.is_empty(), "args={args:?}");
+        out
+    }
+
+    pub fn run_in(&self, args: &[&str], stdin: &[u8]) -> CliOut {
+        self.exec(args, Some(stdin), None)
+    }
+
+    pub fn exec(&self, args: &[&str], stdin: Option<&[u8]>, path: Option<&Path>) -> CliOut {
+        let mut full = Vec::with_capacity(args.len() + 2);
+        full.extend_from_slice(&["--home", &self.home_s]);
+        full.extend_from_slice(args);
+        exec_bin(Path::new(BIN), &full, stdin, path)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+pub struct CliOut {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl CliOut {
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.stdout).expect("stdout UTF-8")
+    }
+
+    pub fn json(&self) -> Value {
+        let s = self.text();
+        assert!(s.ends_with('\n'), "expected trailing newline: {s:?}");
+        serde_json::from_str(s.trim_end_matches('\n')).expect("valid JSON")
+    }
+
+    pub fn expect_text(&self, code: i32, expected: &str) {
+        assert_eq!(self.code, Some(code));
+        assert_eq!(self.text(), expected);
+        assert!(self.stderr.is_empty());
+    }
+
+    pub fn expect_json(&self, code: i32, expected: Value) {
+        assert_eq!(self.code, Some(code));
+        assert_eq!(self.json(), expected);
+        assert!(self.stderr.is_empty());
+    }
+
+    pub fn expect_usage_err(&self, prefix: &str) {
+        self.expect_text(1, &format!("error: {prefix}\n{}", expected_usage()));
+    }
+}
+
+pub fn exec_bin(exe: &Path, args: &[&str], stdin: Option<&[u8]>, path: Option<&Path>) -> CliOut {
+    let stdio_in = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(stdio_in)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = path {
+        let env_path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{env_path}", dir.display()));
+    }
+    let mut child = cmd.spawn().expect("spawn runner");
+    if let Some(bytes) = stdin {
+        let _ = child.stdin.take().unwrap().write_all(bytes);
+    }
+    let out = child.wait_with_output().expect("wait runner");
+    CliOut {
+        code: out.status.code(),
+        stdout: out.stdout,
+        stderr: out.stderr,
+    }
 }
 
 pub fn mode_bits(path: &Path) -> u32 {

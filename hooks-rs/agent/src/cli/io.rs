@@ -1,49 +1,15 @@
-use std::io;
+use std::io::{self, Read};
 use std::time::Duration;
 
 const STDOUT_RETRY_MS: u64 = 5;
 const STDOUT_WAIT_MS: u64 = 30_000;
 
-pub fn read_stdin() -> String {
+/// Reads stdin to its end, or one byte more than `limit`, so that the caller can see an oversize input.
+pub fn read_stdin(limit: Option<usize>) -> String {
+    let max_read = limit.map_or(u64::MAX, |limit| limit as u64 + 1);
     let mut bytes = Vec::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
-        if n > 0 {
-            bytes.extend_from_slice(&buf[..n as usize]);
-        } else if n == 0 {
-            break;
-        } else {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Reads stdin up to `limit + 1` bytes so downstream validation detects oversize input without unbounded reads.
-pub fn read_stdin_up_to(limit: usize) -> String {
-    let max_read = limit.saturating_add(1);
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 8192];
-    while bytes.len() < max_read {
-        let want = (max_read - bytes.len()).min(buf.len());
-        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast::<libc::c_void>(), want) };
-        if n > 0 {
-            bytes.extend_from_slice(&buf[..n as usize]);
-        } else if n == 0 {
-            break;
-        } else {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-    }
+    // A failed read keeps the bytes before it.
+    let _ = io::stdin().lock().take(max_read).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

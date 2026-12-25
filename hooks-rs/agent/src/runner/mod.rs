@@ -22,18 +22,16 @@ use crate::adapters::{neutral_output, parse_native_event, render_decisions, Sess
 use crate::inbox::{sweep_old_inbox, InboxDelivery};
 use crate::launch::{is_native_subagent, LaunchContext};
 use crate::shapes::{
-    log_error, or_logged, parse_json_unbounded_allow_overflow_null, runner_paths, Agent, Decision,
-    HookEventName, HookReply, JsonObject, RunnerPaths,
+    log_error, log_record, or_logged, parse_json_unbounded_allow_overflow_null, runner_paths,
+    Agent, Decision, HookEventName, HookReply, JsonObject, RunnerPaths,
 };
 use inbox_answer::{answer_inbox, InboxAnswer};
 use reply::{decide, merge_replies};
 use rules::select_rules;
-use serde_json::Value;
 
 pub struct HookRun {
     pub stdout: String,
     settlement: Option<(InboxDelivery, RunnerPaths, JsonObject)>,
-    settled: bool,
 }
 
 impl HookRun {
@@ -41,29 +39,11 @@ impl HookRun {
         Self {
             stdout,
             settlement: None,
-            settled: false,
-        }
-    }
-
-    fn with_inbox(
-        stdout: String,
-        delivery: InboxDelivery,
-        paths: RunnerPaths,
-        record: JsonObject,
-    ) -> Self {
-        Self {
-            stdout,
-            settlement: Some((delivery, paths, record)),
-            settled: false,
         }
     }
 
     pub fn settle(&mut self, written: bool) {
-        if self.settled {
-            return;
-        }
-        self.settled = true;
-        if let Some((mut delivery, paths, record)) = self.settlement.take() {
+        if let Some((delivery, paths, record)) = self.settlement.take() {
             or_logged(&paths, record, "inbox", || delivery.settle(written), ());
         }
     }
@@ -95,18 +75,9 @@ pub fn run_hooks_transaction(
         if is_session_start && !automated {
             if let Some(first) = parsed.events.first() {
                 if !is_native_subagent(agent, raw, &first.session_id) {
-                    let mut sweep_rec = JsonObject::new();
-                    sweep_rec.insert(
-                        "agent".to_string(),
-                        Value::String(agent.as_str().to_string()),
-                    );
-                    sweep_rec.insert(
-                        "event".to_string(),
-                        Value::String("SessionStart".to_string()),
-                    );
                     or_logged(
                         &paths,
-                        sweep_rec,
+                        log_record([("agent", agent.as_str()), ("event", "SessionStart")]),
                         "inbox",
                         || {
                             sweep_old_inbox(Some(&paths.home), || {
@@ -123,38 +94,15 @@ pub fn run_hooks_transaction(
         if let Some(first) = parsed.events.first() {
             let HookRules { user, project } = load_hook_rules(&first.cwd, &paths);
             if native_event == "SessionStart" {
-                for item in &user.config_problems {
-                    let mut rec = JsonObject::new();
-                    rec.insert(
-                        "agent".to_string(),
-                        Value::String(agent.as_str().to_string()),
-                    );
-                    rec.insert(
-                        "problem".to_string(),
-                        Value::String(format!("{}: {}", item.path, item.text)),
-                    );
-                    log_error(&paths, rec);
-                }
-                for item in &user.conflicts {
-                    let mut rec = JsonObject::new();
-                    rec.insert(
-                        "agent".to_string(),
-                        Value::String(agent.as_str().to_string()),
-                    );
-                    rec.insert(
-                        "problem".to_string(),
-                        Value::String(format!("{}: {}", item.path, item.text)),
-                    );
-                    log_error(&paths, rec);
-                }
-                for problem in user.problems.iter().chain(project.problems.iter()) {
-                    let mut rec = JsonObject::new();
-                    rec.insert(
-                        "agent".to_string(),
-                        Value::String(agent.as_str().to_string()),
-                    );
-                    rec.insert("problem".to_string(), Value::String(problem.clone()));
-                    log_error(&paths, rec);
+                let configs = user.config_problems.iter().map(|p| (&p.path, &p.text));
+                let conflicts = user.conflicts.iter().map(|c| (&c.path, &c.text));
+                let problems = configs
+                    .chain(conflicts)
+                    .map(|(path, text)| format!("{path}: {text}"))
+                    .chain(user.problems.iter().chain(&project.problems).cloned());
+                for problem in problems {
+                    let record = [("agent", agent.as_str()), ("problem", &problem)];
+                    log_error(&paths, log_record(record));
                 }
             }
             let mut rules = user.rules;
@@ -196,12 +144,10 @@ pub fn run_hooks_transaction(
 
         let stdout = render_decisions(agent, native_event, raw, &decisions, &parsed, &paths);
         match active_inbox.take() {
-            Some(carrier) => Ok(HookRun::with_inbox(
+            Some(carrier) => Ok(HookRun {
                 stdout,
-                carrier.delivery,
-                paths.clone(),
-                carrier.record,
-            )),
+                settlement: Some((carrier.delivery, paths.clone(), carrier.record)),
+            }),
             None => Ok(HookRun::new(stdout)),
         }
     })();
@@ -209,7 +155,7 @@ pub fn run_hooks_transaction(
     match result {
         Ok(run) => run,
         Err(cause) => {
-            if let Some(mut carrier) = active_inbox.take() {
+            if let Some(carrier) = active_inbox.take() {
                 or_logged(
                     &paths,
                     carrier.record,
@@ -218,20 +164,12 @@ pub fn run_hooks_transaction(
                     (),
                 );
             }
-            let mut rec = JsonObject::new();
-            rec.insert(
-                "agent".to_string(),
-                Value::String(agent.as_str().to_string()),
-            );
-            rec.insert(
-                "native_event".to_string(),
-                Value::String(native_event.to_string()),
-            );
-            rec.insert(
-                "problem".to_string(),
-                Value::String(format!("runner error: {cause}")),
-            );
-            log_error(&paths, rec);
+            let record = [
+                ("agent", agent.as_str()),
+                ("native_event", native_event),
+                ("problem", &format!("runner error: {cause}")),
+            ];
+            log_error(&paths, log_record(record));
             HookRun::new(neutral_output(agent, native_event).to_string())
         }
     }

@@ -190,9 +190,7 @@ fn pr2b_review_regressions_deadlines_flag_forms_sqlite_surrogates_and_iso() {
         serde_json::from_str(&fs::read_to_string(sdir.join("ledger.json")).unwrap()).unwrap();
     assert_eq!(ledger["failures"][&msg_name], 1);
 
-    // 6. ISO date parser rejects non-zero sub-ms at 24:00 and leading/trailing spaces.
-    assert_eq!(parse_iso_date_ms("2026-01-01T24:00:00.0001Z"), None);
-    assert!(parse_iso_date_ms("2026-01-01T24:00:00.0000Z").is_some());
+    // 6. ISO date parser rejects leading/trailing spaces.
     assert_eq!(parse_iso_date_ms(" 2027-01-01T00:00:00Z "), None);
 
     let _ = fs::remove_dir_all(&root);

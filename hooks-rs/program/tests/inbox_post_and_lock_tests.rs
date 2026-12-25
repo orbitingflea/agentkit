@@ -2,9 +2,9 @@ mod common;
 
 use agentkit_hooks_runner::inbox::{
     inbox_deadline, post_inbox, stamp, sync_inbox, Deadline, InboxCallTarget, InboxTargetInput,
-    PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS, MAX_INBOX_SESSION_ID_BYTES, MAX_INBOX_TEXT_BYTES,
+    PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS, MAX_INBOX_TEXT_BYTES,
 };
-use agentkit_hooks_runner::shapes::epoch_ms;
+use agentkit_hooks_runner::shapes::{epoch_ms, MAX_SESSION_ID_BYTES};
 use agentkit_hooks_runner::transcript::InboxSlot;
 use common::{
     claim_for, default_facts, inbox_root, mode_bits, posted_ms, session_dir, take_unread, temp_dir,
@@ -63,7 +63,7 @@ fn post_deadlines_ordering_validation_and_symlinks() {
         "   ",
         "has:colon",
         "bad\0id",
-        &"é".repeat(MAX_INBOX_SESSION_ID_BYTES / 2 + 1),
+        &"é".repeat(MAX_SESSION_ID_BYTES / 2 + 1),
     ] {
         let t = InboxTargetInput::RawOrOpaque(bad.to_string());
         assert!(post_inbox(&t, "hi", Some(home_str), &PostInboxOptions::default()).is_err());
@@ -124,10 +124,6 @@ fn post_deadlines_ordering_validation_and_symlinks() {
     assert_eq!(inbox_deadline(&at), Some(1_900_000_000_000));
     assert_eq!(inbox_deadline(&never), None);
     assert!(never.ends_with("-none-none.msg"));
-    assert_eq!(
-        inbox_deadline(&format!("/x/{}-000001-0123456789ab.msg", stamp(5000))),
-        Some(65_000)
-    );
 
     for bad_opts in [
         PostInboxOptions {
@@ -162,12 +158,12 @@ fn post_deadlines_ordering_validation_and_symlinks() {
     let ahead_ms = epoch_ms() + 3_600_000;
     let ahead = stamp(ahead_ms);
     fs::write(
-        sdir.join(format!("{ahead}-000007-ffffffffffff-none.msg")),
+        sdir.join(format!("{ahead}-000007-ffffffffffff-none-none.msg")),
         "second",
     )
     .unwrap();
     fs::write(
-        sdir.join(format!("{ahead}-999999-ffffffffffff.msg")),
+        sdir.join(format!("{ahead}-999999-ffffffffffff-none-none.msg")),
         "third",
     )
     .unwrap();
@@ -216,10 +212,10 @@ fn post_deadlines_ordering_validation_and_symlinks() {
     fs::write(&secret, "secret").unwrap();
     symlink(
         &secret,
-        sdir.join(format!("{}-000000-000000000000.msg", stamp(0))),
+        sdir.join(format!("{}-000000-000000000000-none-none.msg", stamp(0))),
     )
     .unwrap();
-    let mut delivery = sync_inbox(
+    let delivery = sync_inbox(
         &InboxCallTarget::Standard(target.clone()),
         &default_facts(),
         Some(claim_for(InboxSlot::PostTool, 10_000)),

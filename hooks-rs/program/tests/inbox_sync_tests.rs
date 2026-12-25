@@ -41,7 +41,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         &PostInboxOptions::default(),
     )
     .unwrap();
-    let mut del = sync_inbox(
+    let del = sync_inbox(
         &call_target,
         &default_facts(),
         Some(claim_for(InboxSlot::PostTool, 450)),
@@ -70,7 +70,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     assert!(Path::new(&p_large).exists());
 
     // Re-sync and confirm: removes .msg files and leaves delivered-*.txt behind.
-    let mut del2 = sync_inbox(
+    let del2 = sync_inbox(
         &call_target,
         &default_facts(),
         Some(claim_for(InboxSlot::PostTool, 450)),
@@ -107,7 +107,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     fs::write(&secret, r#"{"batchId":"secret"}"#).unwrap();
     symlink(&secret, sdir.join("flight.json")).unwrap();
     symlink(&secret, sdir.join("ledger.json")).unwrap();
-    let mut d_sym = sync_inbox(
+    let d_sym = sync_inbox(
         &call_target,
         &default_facts(),
         Some(claim_for(InboxSlot::PostTool, 1000)),
@@ -167,7 +167,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         },
     )
     .unwrap();
-    let mut stop1 = sync_inbox(
+    let stop1 = sync_inbox(
         &call_target,
         &turn1,
         Some(claim_for(InboxSlot::Stop, 10_000)),
@@ -239,7 +239,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     .unwrap();
     let mut problems: Vec<String> = Vec::new();
     for _ in 0..MAX_INBOX_RETRIES {
-        let mut d = sync_inbox(
+        let d = sync_inbox(
             &call_target,
             &turn1,
             Some(claim_for(InboxSlot::PostTool, 10_000)),
@@ -263,7 +263,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         &PostInboxOptions::default(),
     )
     .unwrap();
-    let mut d_fresh = sync_inbox(
+    let d_fresh = sync_inbox(
         &call_target,
         &turn1,
         Some(claim_for(InboxSlot::PostTool, 10_000)),
@@ -280,12 +280,13 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         .collect();
     assert_eq!(undelivered.len(), 1, "{problems:?}");
     assert!(undelivered[0].contains(&old_path));
+    let fresh_text = d_fresh.text.clone();
     d_fresh.settle(true).unwrap();
     assert!(Path::new(&old_path).exists());
     assert!(Path::new(&fresh_path).exists());
     append_jsonl(
         &tr_path,
-        &json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "PostToolUse", "content": [d_fresh.text]}}),
+        &json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "PostToolUse", "content": [fresh_text]}}),
     );
     assert!(sync_inbox(
         &call_target,
@@ -324,7 +325,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     fl["pidStart"] = json!(0);
     fs::write(&fl_path, fl.to_string()).unwrap();
     age_flight(&sdir, EXTERNAL_WRITER_MAX_MS + 1000);
-    let mut rec = sync_inbox(
+    let rec = sync_inbox(
         &call_target,
         &default_facts(),
         Some(claim_for(InboxSlot::PostTool, 10_000)),

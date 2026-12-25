@@ -5,12 +5,11 @@ use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::ffi::CString;
-use std::fs;
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 
-const CHUNK_BYTES: usize = 1024 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
 const AGY_PRE_INVOCATION_MARK: &str = "injected by a PreInvocation hook:";
 const AGY_STOP_MARK: &str = "Stop hook blocked termination";
 
@@ -19,25 +18,6 @@ pub enum InboxSlot {
     PromptSubmit,
     PostTool,
     Stop,
-}
-
-impl InboxSlot {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            InboxSlot::PromptSubmit => "PromptSubmit",
-            InboxSlot::PostTool => "PostTool",
-            InboxSlot::Stop => "Stop",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "PromptSubmit" => Some(InboxSlot::PromptSubmit),
-            "PostTool" => Some(InboxSlot::PostTool),
-            "Stop" => Some(InboxSlot::Stop),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,144 +265,53 @@ fn classify(
     }
 }
 
-fn open_transcript(path: &str) -> Result<Option<(OwnedFd, u64)>, String> {
-    let c_path = CString::new(path.as_bytes()).map_err(|e| e.to_string())?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
-    if fd < 0 {
-        let err = io::Error::last_os_error();
-        if is_missing_file(&err) {
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(owned.as_raw_fd(), st.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error().to_string());
-    }
-    let st = unsafe { st.assume_init() };
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-        return Ok(None);
-    }
-    Ok(Some((owned, st.st_size.max(0) as u64)))
+/// Opens a transcript and gives its size, or `None` when no regular file is there. `O_NONBLOCK` keeps a FIFO from blocking.
+pub(crate) fn open_transcript(path: &str) -> io::Result<Option<(File, u64)>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if is_missing_file(&err) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata()?;
+    Ok(meta.is_file().then_some((file, meta.len())))
 }
 
 /// The starting byte offset of a transcript file, or `None` when stdout-only confirmation applies.
 /// When the file does not exist yet but its parent folder exists, confirmation starts at byte 0.
 pub fn transcript_size(path: &str) -> Option<u64> {
-    let c_path = CString::new(path.as_bytes()).ok()?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
-    if fd < 0 {
-        let err = io::Error::last_os_error();
-        if is_no_entry(&err) {
-            let parent = path_dirname(path);
-            if fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
-                return Some(0);
-            }
-        }
-        return None;
+    let is_new = fs::metadata(path).is_err_and(|err| is_no_entry(&err))
+        && fs::metadata(path_dirname(path)).is_ok_and(|parent| parent.is_dir());
+    if is_new {
+        return Some(0);
     }
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(owned.as_raw_fd(), st.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let st = unsafe { st.assume_init() };
-    if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
-        Some(st.st_size.max(0) as u64)
-    } else {
-        None
-    }
+    open_transcript(path).ok()?.map(|(_, size)| size)
 }
 
-struct LinesBetween {
-    fd: OwnedFd,
-    position: u64,
+/// The complete lines of `file` from byte `start` up to byte `end`, without empty lines.
+/// A last line without a newline is still being written, so it is left out.
+fn lines_between(
+    mut file: File,
+    start: u64,
     end: u64,
-    chunk: Vec<u8>,
-    rest: Vec<u8>,
-    buffered: std::collections::VecDeque<String>,
-    done: bool,
-}
-
-impl LinesBetween {
-    fn new(fd: OwnedFd, start: u64, end: u64) -> Self {
-        let chunk_len = ((end.saturating_sub(start)) as usize).clamp(1, CHUNK_BYTES);
-        Self {
-            fd,
-            position: start,
-            end,
-            chunk: vec![0u8; chunk_len],
-            rest: Vec::new(),
-            buffered: std::collections::VecDeque::new(),
-            done: start >= end,
+) -> io::Result<impl Iterator<Item = io::Result<String>>> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::with_capacity(CHUNK_BYTES, file.take(end - start));
+    Ok(std::iter::from_fn(move || loop {
+        let mut line = Vec::new();
+        if let Err(err) = reader.read_until(b'\n', &mut line) {
+            return Some(Err(err));
         }
-    }
-
-    fn read_chunk(&mut self) -> io::Result<()> {
-        if self.position >= self.end {
-            self.done = true;
-            return Ok(());
+        if line.pop()? != b'\n' {
+            return None;
         }
-        let want = ((self.end - self.position) as usize).min(self.chunk.len());
-        let read_n = loop {
-            let n = unsafe {
-                libc::pread(
-                    self.fd.as_raw_fd(),
-                    self.chunk.as_mut_ptr().cast::<libc::c_void>(),
-                    want,
-                    self.position as libc::off_t,
-                )
-            };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                return Err(err);
-            }
-            break n as usize;
-        };
-        if read_n == 0 {
-            self.done = true;
-            return Ok(());
+        if !line.is_empty() {
+            return Some(Ok(String::from_utf8_lossy(&line).into_owned()));
         }
-        self.position += read_n as u64;
-        let mut data = std::mem::take(&mut self.rest);
-        data.extend_from_slice(&self.chunk[..read_n]);
-        let mut from = 0usize;
-        for (idx, &b) in data.iter().enumerate() {
-            if b == b'\n' {
-                if idx > from {
-                    self.buffered
-                        .push_back(String::from_utf8_lossy(&data[from..idx]).into_owned());
-                }
-                from = idx + 1;
-            }
-        }
-        // A trailing line without a newline is still being written.
-        self.rest = data[from..].to_vec();
-        Ok(())
-    }
-}
-
-impl Iterator for LinesBetween {
-    type Item = io::Result<String>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(line) = self.buffered.pop_front() {
-                return Some(Ok(line));
-            }
-            if self.done {
-                return None;
-            }
-            if let Err(err) = self.read_chunk() {
-                self.done = true;
-                return Some(Err(err));
-            }
-        }
-    }
+    }))
 }
 
 /// What the transcript shows of an answer since it was claimed, or `None` when no transcript file exists yet.
@@ -431,7 +320,7 @@ pub fn read_delivery(
     path: &str,
     probe: &DeliveryProbe,
 ) -> Result<Option<DeliveryEvidence>, String> {
-    let Some((fd, size)) = open_transcript(path)? else {
+    let Some((file, size)) = open_transcript(path).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     let needle = js_trim(&probe.expected_text);
@@ -449,8 +338,8 @@ pub fn read_delivery(
     let mut certain = !(agent == Agent::Codex && probe.slot == InboxSlot::PostTool);
     let mut advanced = false;
 
-    for line_res in LinesBetween::new(fd, start, size) {
-        let line = line_res.map_err(|e| e.to_string())?;
+    for line in lines_between(file, start, size).map_err(|e| e.to_string())? {
+        let line = line.map_err(|e| e.to_string())?;
         let Ok(Value::Object(record)) = parse_json_lenient_surrogates(&line) else {
             continue;
         };

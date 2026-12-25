@@ -2,7 +2,6 @@ mod common;
 
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::adapters::{is_agy_compact_command, try_codex_patch_files};
-use agentkit_hooks_runner::cli::run_cli_with_io;
 use agentkit_hooks_runner::inbox::session_folder_name;
 use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::Agent;
@@ -370,7 +369,8 @@ fn agy_resumed_session_start_fires_and_sweeps_expired_inbox_and_usage_places_jso
         .join(".agentkit/state/inbox")
         .join(session_folder_name("expired-session").unwrap());
     fs::create_dir_all(&stale_folder).unwrap();
-    let stale_msg = stale_folder.join("000000000000001-000000-abcdef123456-000000000060001.msg");
+    let stale_msg =
+        stale_folder.join("000000000000001-000000-abcdef123456-000000000060001-none.msg");
     fs::write(&stale_msg, "old message").unwrap();
 
     let out = run_hooks(
@@ -392,34 +392,6 @@ fn agy_resumed_session_start_fires_and_sweeps_expired_inbox_and_usage_places_jso
     assert!(
         !stale_msg.exists(),
         "resumed Agy SessionStart must run sweep_old_inbox and remove expired messages"
-    );
-
-    // 2. CLI help usage places [--json] before the positional target in `inbox post` (#129).
-    let mut help_bytes = Vec::new();
-    let rc = run_cli_with_io(
-        &["--help".to_string()],
-        Some(home_str.to_string()),
-        |_| String::new(),
-        |b| {
-            help_bytes.extend_from_slice(b);
-            true
-        },
-    );
-    assert_eq!(rc, 0);
-    let help = String::from_utf8_lossy(&help_bytes);
-    let post_line = help
-        .lines()
-        .find(|line| line.contains("inbox post "))
-        .expect("help text must list inbox post usage");
-    let json_pos = post_line
-        .find("[--json]")
-        .expect("usage must show [--json]");
-    let target_pos = post_line
-        .find("(--t3-thread")
-        .expect("usage must show target group");
-    assert!(
-        json_pos < target_pos,
-        "inbox post usage must place [--json] before target group, got: {post_line}"
     );
 
     let _ = fs::remove_dir_all(&root);

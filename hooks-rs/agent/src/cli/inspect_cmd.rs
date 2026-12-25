@@ -1,8 +1,7 @@
 use crate::config::{module_config, ConfigProblem};
 use crate::runner::{configured_rules, load_hook_rules, part_names, UserRuleSet};
 use crate::shapes::{
-    error_log_lines, runner_paths, Agent, HookEventName, HookRule, LoadedRule, RuleConflict,
-    RuleSet, RunnerPaths, ToolClass,
+    error_log_lines, runner_paths, LoadedRule, RuleConflict, RuleSet, RunnerPaths,
 };
 use serde::Serialize;
 
@@ -17,133 +16,22 @@ pub struct InspectArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct InspectProblem {
-    pub path: String,
-    pub text: String,
-}
-
-impl From<ConfigProblem> for InspectProblem {
-    fn from(problem: ConfigProblem) -> Self {
-        Self {
-            path: problem.path,
-            text: problem.text,
-        }
-    }
-}
-
-impl From<RuleConflict> for InspectProblem {
-    fn from(conflict: RuleConflict) -> Self {
-        Self {
-            path: conflict.path,
-            text: conflict.text,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectConfig {
     pub path: String,
     pub sources: Vec<String>,
     pub disabled_hooks: Vec<String>,
-    pub problems: Vec<InspectProblem>,
+    pub problems: Vec<ConfigProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_sources: Option<Vec<String>>,
-}
-
-fn serialize_opt_timeout<S>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    match value {
-        Some(v) => {
-            if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= (u64::MAX as f64) {
-                serializer.serialize_u64(*v as u64)
-            } else {
-                serializer.serialize_f64(*v)
-            }
-        }
-        None => serializer.serialize_none(),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InspectHookRule {
-    pub events: Vec<HookEventName>,
-    pub command: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_classes: Option<Vec<ToolClass>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<Vec<Agent>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub automated: Option<bool>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_opt_timeout"
-    )]
-    pub timeout_seconds: Option<f64>,
-}
-
-impl From<HookRule> for InspectHookRule {
-    fn from(rule: HookRule) -> Self {
-        Self {
-            events: rule.events,
-            command: rule.command,
-            tool_classes: rule.tool_classes,
-            agents: rule.agents,
-            automated: rule.automated,
-            timeout_seconds: rule.timeout_seconds,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct InspectLoadedRule {
-    pub name: String,
-    pub dir: String,
-    pub project: Option<String>,
-    pub rule: InspectHookRule,
-}
-
-impl From<LoadedRule> for InspectLoadedRule {
-    fn from(loaded: LoadedRule) -> Self {
-        Self {
-            name: loaded.name,
-            dir: loaded.dir,
-            project: loaded.project,
-            rule: InspectHookRule::from(loaded.rule),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct InspectRuleSet {
-    pub rules: Vec<InspectLoadedRule>,
-    pub problems: Vec<String>,
-    pub conflicts: Vec<InspectProblem>,
-}
-
-impl From<RuleSet> for InspectRuleSet {
-    fn from(set: RuleSet) -> Self {
-        Self {
-            rules: set.rules.into_iter().map(InspectLoadedRule::from).collect(),
-            problems: set.problems,
-            conflicts: set
-                .conflicts
-                .into_iter()
-                .map(InspectProblem::from)
-                .collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectUserRuleSet {
-    pub rules: Vec<InspectLoadedRule>,
+    pub rules: Vec<LoadedRule>,
     pub problems: Vec<String>,
-    pub conflicts: Vec<InspectProblem>,
+    pub conflicts: Vec<RuleConflict>,
     pub all_names: Vec<String>,
 }
 
@@ -152,13 +40,9 @@ impl From<UserRuleSet> for InspectUserRuleSet {
         let mut all_names: Vec<String> = set.all_names.into_iter().collect();
         all_names.sort();
         Self {
-            rules: set.rules.into_iter().map(InspectLoadedRule::from).collect(),
+            rules: set.rules,
             problems: set.problems,
-            conflicts: set
-                .conflicts
-                .into_iter()
-                .map(InspectProblem::from)
-                .collect(),
+            conflicts: set.conflicts,
             all_names,
         }
     }
@@ -169,7 +53,7 @@ impl From<UserRuleSet> for InspectUserRuleSet {
 pub struct InspectReport {
     pub config: InspectConfig,
     pub user: Option<InspectUserRuleSet>,
-    pub projects: Vec<InspectRuleSet>,
+    pub projects: Vec<RuleSet>,
     pub recent_failures: Vec<String>,
     pub built_in_programs: Vec<&'static str>,
 }
@@ -229,18 +113,14 @@ pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
         path: loaded_config.path,
         sources: loaded_config.config.sources,
         disabled_hooks,
-        problems: loaded_config
-            .problems
-            .into_iter()
-            .map(InspectProblem::from)
-            .collect(),
+        problems: loaded_config.problems,
         module_sources,
     };
 
     let projects = args
         .projects_of
         .iter()
-        .map(|dir| InspectRuleSet::from(load_hook_rules(dir, &paths).project))
+        .map(|dir| load_hook_rules(dir, &paths).project)
         .collect();
 
     InspectReport {

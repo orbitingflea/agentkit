@@ -1,7 +1,4 @@
-use super::{
-    DEFAULT_INBOX_DEADLINE_MS, FLIGHT, LEDGER, TARGET_FILE, UNREAD_TTL_MS, WAKE_FILE,
-    WAKE_GRACE_TTL_MS,
-};
+use super::{FLIGHT, LEDGER, TARGET_FILE, UNREAD_TTL_MS, WAKE_FILE, WAKE_GRACE_TTL_MS};
 use crate::shapes::path_basename;
 
 pub fn stamp(ms: i64) -> String {
@@ -26,40 +23,25 @@ pub struct ParsedMessageName {
     pub wake_at_ms: Option<i64>,
 }
 
-/// Parses `<posted15>-<seq6>-<rand12>[-<deadline15|none>[-<wakeAt15|none>]].msg`.
+/// Parses `<posted15>-<seq6>-<rand12>-<deadline15|none>-<wakeAt15|none>.msg`.
 pub fn parse_message_name(name: &str) -> Option<ParsedMessageName> {
-    let stem = name.strip_suffix(".msg")?;
-    let parts: Vec<&str> = stem.split('-').collect();
-    if !(3..=5).contains(&parts.len()) {
+    let parts: Vec<&str> = name.strip_suffix(".msg")?.split('-').collect();
+    let [posted, sequence, random, deadline, wake_at] = parts[..] else {
+        return None;
+    };
+    if !is_ascii_digits(posted, 15) || !is_ascii_digits(sequence, 6) || !is_lower_hex(random, 12) {
         return None;
     }
-    if !is_ascii_digits(parts[0], 15)
-        || !is_ascii_digits(parts[1], 6)
-        || !is_lower_hex(parts[2], 12)
-    {
-        return None;
-    }
-    let posted_ms = parts[0].parse::<i64>().ok()?;
-    let sequence = parts[1].parse::<u32>().ok()?;
-
-    let deadline_ms = match parts.get(3).copied() {
-        None => Some(posted_ms + DEFAULT_INBOX_DEADLINE_MS),
-        Some("none") => None,
-        Some(d) if is_ascii_digits(d, 15) => Some(d.parse::<i64>().ok()?),
-        Some(_) => return None,
+    let time_or_none = |part: &str| match part {
+        "none" => Some(None),
+        time if is_ascii_digits(time, 15) => Some(time.parse::<i64>().ok()),
+        _ => None,
     };
-
-    let wake_at_ms = match parts.get(4).copied() {
-        None | Some("none") => None,
-        Some(w) if is_ascii_digits(w, 15) => Some(w.parse::<i64>().ok()?),
-        Some(_) => return None,
-    };
-
     Some(ParsedMessageName {
-        posted_ms,
-        sequence,
-        deadline_ms,
-        wake_at_ms,
+        posted_ms: posted.parse().ok()?,
+        sequence: sequence.parse().ok()?,
+        deadline_ms: time_or_none(deadline)?,
+        wake_at_ms: time_or_none(wake_at)?,
     })
 }
 
