@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from agentkit._markdown import render
@@ -13,15 +14,17 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
+from agentkit.memory._delivery_state import pending_posts, settle_posts
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
-from agentkit.memory._replay import ReplayPlan, plan_replay
+from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
 from agentkit.memory._routing import RoutingSnapshot, load_pool_redirect_targets
 from agentkit.memory._selector_snapshot import (
     _load_snapshot_unlocked,
     _resolve_target_ids,
 )
 from agentkit.memory._session_state import (
+    SessionDelivery,
     _load_entry,
     _locked_session,
     _ordered_seq_ids,
@@ -43,7 +46,10 @@ def check_read_freshness(
     state_dir: Path,
     target: SessionTarget | None = None,
 ) -> ReadFreshness:
-    """Check previously read items for updates, redirects, or deletions."""
+    """Check previously read items for updates, redirects, or deletions.
+
+    Changes that do not fit in one hook reply stay unreported until the next check.
+    """
     _validate_session_id(session)
     layout = validate_pool_roots(synced, local)
     resolved_target = target.to_dict() if target is not None else None
@@ -96,22 +102,33 @@ def check_read_freshness(
             if entry.revision.sha256 != state.read[item_id]["sha256"]:
                 updated_read.append(entry)
 
-        for entry in updated_read:
+        freshness = ReadFreshness(
+            session=session,
+            updated_read=tuple(updated_read),
+            deleted_read=tuple(deleted_read),
+            warnings=tuple(warnings),
+            redirected_read=tuple(redirected_read),
+        )
+        while not fits_hook_reply(format_read_freshness(freshness)):
+            freshness = replace(
+                freshness,
+                updated_read=freshness.updated_read[: len(freshness.updated_read) // 2],
+                deleted_read=freshness.deleted_read[: len(freshness.deleted_read) // 2],
+                redirected_read=freshness.redirected_read[
+                    : len(freshness.redirected_read) // 2
+                ],
+            )
+
+        for entry in freshness.updated_read:
             state.read.pop(entry.id, None)
-        for old_id, _ in redirected_read:
+        for old_id, _ in freshness.redirected_read:
             state.read.pop(old_id, None)
             state.injected.pop(old_id, None)
-        for item_id in deleted_read:
+        for item_id in freshness.deleted_read:
             state.read.pop(item_id, None)
             state.injected.pop(item_id, None)
 
-    return ReadFreshness(
-        session=session,
-        updated_read=tuple(updated_read),
-        deleted_read=tuple(deleted_read),
-        warnings=tuple(warnings),
-        redirected_read=tuple(redirected_read),
-    )
+    return freshness
 
 
 def format_read_freshness(
@@ -151,7 +168,11 @@ def replay_session(
     target: SessionTarget | None = None,
     host_config: Path | None = None,
 ) -> ReplayPlan:
-    """Run 3-tier conflict-aware `PostCompact` replay and update session state."""
+    """Run 3-tier conflict-aware `PostCompact` replay and update session state.
+
+    The replay shows the cards of all unsent posts and removes these posts from the plan.
+    Cards that do not fit in one hook reply become the new unsent posts.
+    """
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
     target_pools = resolve_target_pools(layout)
@@ -167,9 +188,12 @@ def replay_session(
     ):
         if resolved_target is not None:
             state.target = resolved_target
-        raw_ids: list[str] = sorted(state.read) + list(
-            _ordered_seq_ids(state.injected, "seq")
-        )
+        unsent = state.delivery.posts if state.delivery is not None else []
+        raw_ids: list[str] = [
+            *sorted(state.read),
+            *_ordered_seq_ids(state.injected, "seq"),
+            *(item["id"] for post in unsent for item in post.items),
+        ]
         if not raw_ids:
             state.reset_after_replay()
             return ReplayPlan(
@@ -182,6 +206,7 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
+        settle_posts(state, state_dir, unsent)
         plan = plan_replay(
             snapshot,
             session_id=session,
@@ -190,4 +215,9 @@ def replay_session(
             host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
+        if plan.overflow:
+            if state.delivery is None:
+                log = {"session": session, "event": "PostCompact"}
+                state.delivery = SessionDelivery("", state.round, log, [])
+            state.delivery.posts = pending_posts(plan.overflow)
         return plan

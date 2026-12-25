@@ -6,10 +6,9 @@ import contextlib
 import datetime
 import hashlib
 import json
-import secrets
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -21,6 +20,7 @@ from agentkit.agent import (
 )
 from agentkit.memory import HostPaths
 from agentkit.memory._delivery import CandidatePick, plan_delivery
+from agentkit.memory._delivery_state import pending_posts
 from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import channel_sort_key
@@ -38,7 +38,6 @@ from agentkit.memory._selector_snapshot import (
 )
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
-    PendingPost,
     SessionDelivery,
     _append_jsonl,
     _load_session_state,
@@ -405,22 +404,11 @@ def plan_batch(
         turn_key=turn_digest,
         host_config=host_config,
     )
-    # Keys never repeat, so a receipt always names one exact post.
-    plan_id = secrets.token_hex(4)
     return SessionDelivery(
         batch=batch_token,
         round=plan.next_round,
         log=dict(common_log),
-        posts=unsent
-        + [
-            PendingPost(
-                key=f"{plan_id}-{idx}",
-                text=chunk.text,
-                items=[asdict(meta) for meta in chunk.delivered_items],
-                seen_conflicts=dict(chunk.delivered_conflicts),
-            )
-            for idx, chunk in enumerate(plan.chunks, start=1)
-        ],
+        posts=unsent + pending_posts(plan.chunks),
     )
 
 

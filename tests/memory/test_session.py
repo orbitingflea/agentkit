@@ -14,6 +14,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
     check_read_freshness,
+    encode_base32,
     format_item,
     format_read_cmd,
     format_read_freshness,
@@ -180,6 +181,35 @@ def test_one_shot_read_freshness_updates_deletes_and_rearms_on_reread(
     assert not check_read_freshness(
         synced, local, session="sess-1", state_dir=state
     ).has_changes
+
+
+def test_freshness_that_exceeds_one_hook_reply_continues_at_the_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    ids = [f"s-03k9ma1{encode_base32(n, 4)}" for n in range(1, 41)]
+    paths = [_write(synced, item_id, "Rule v1.", "Body v1.") for item_id in ids]
+    for item_id in ids:
+        read_item(synced, None, item_id, session="s-big", state_dir=state)
+    for item_id in ids[:30]:
+        _write(synced, item_id, "Rule v2.", "Body v2.")
+    for path in paths[30:]:
+        path.unlink()
+
+    limit = 800
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", limit)
+    updated: list[str] = []
+    deleted: list[str] = []
+    checks = 0
+    while (
+        found := check_read_freshness(synced, None, session="s-big", state_dir=state)
+    ).has_changes:
+        assert len(json.dumps(format_read_freshness(found))) <= limit
+        updated += [e.id for e in found.updated_read]
+        deleted += found.deleted_read
+        checks += 1
+    assert checks > 1
+    assert (sorted(updated), sorted(deleted)) == (ids[:30], ids[30:])
 
 
 def test_malformed_file_does_not_emit_false_deletion_notice(tmp_path: Path) -> None:
