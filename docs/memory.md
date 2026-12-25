@@ -1,9 +1,39 @@
+---
+type: Guide
+title: "agentkit memory"
+description: "Configure memory extraction, selection and compaction, and share one pool between machines."
+tags: [memory]
+sources:
+  - id: types
+    resource: "../src/agentkit/memory/_types.py"
+    title: "Memory types and defaults"
+  - id: config
+    resource: "../src/agentkit/memory/_config.py"
+    title: "Memory host configuration parser"
+  - id: cli
+    resource: "../src/agentkit/memory/_cli_parser.py"
+    title: "Memory command line"
+  - id: compactor
+    resource: "../src/agentkit/memory/_compactor_tool_state.py"
+    title: "Compactor source checks"
+  - id: server
+    resource: "../src/agentkit/memory/_pool_server.py"
+    title: "Shared pool server"
+  - id: plugin
+    resource: "../src/agentkit/memory/helper_plugin.py"
+    title: "Memory selector plugin"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T09:33:45+00:00
+status: stable
+---
+
 # agentkit memory
 
 `agentkit memory` is a Markdown memory system for coding agents built on two persistent objects.
 
 1. `Source` is an existing transcript, repository file, document, or URL left in place.
-2. `Item` is one atomic Markdown fact (`1..800` chars) stored in two pools under `<pool>/v3/items/<id>.md`: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts.
+2. `Item` is one atomic Markdown fact (`1..800` chars)[^types] stored in two pools under `<pool>/v3/items/<id>.md`: `synced` (`s-<11-char base32>`) for shared facts and `local` (`l-<11-char base32>`) for machine-local facts.
 
 ## How it works
 
@@ -76,6 +106,8 @@ min_gap_minutes = 10
 transcript_roots = ["~/.claude/projects", "~/.codex/sessions"]
 ```
 
+The values shown for `[extractor]`, `[write_lint]` and `[compactor]` are the defaults, apart from `profile`. Without a `[compactor]` table, compaction is off.[^types][^config]
+
 Initialize pools (`v3/store.toml`, `items/`, `channels/global.md`, `conflicts.json`, `redirects.tsv`) before first use.
 
 ```bash
@@ -83,6 +115,8 @@ agentkit memory init
 ```
 
 ## CLI commands
+
+`agentkit memory` has these commands:[^cli]
 
 ```bash
 agentkit memory init [--pool synced|local]
@@ -92,7 +126,7 @@ agentkit memory move <id> --to <page> [--keep-body <text> --keep-summary <text> 
 agentkit memory source show <id-or-ref> [--json]
 agentkit memory lint [--repair-routing] [--json]
 agentkit memory nudge --session <session_id> --reason "explicit request"
-agentkit memory extract --session <session_id> (--transcript ./session.jsonl | --t3-thread-id <thread_id>)
+agentkit memory extract --session <session_id> (--transcript ./session.jsonl | --t3-thread <thread_id>)
 agentkit memory compact [--pool synced|local] [--mode auto|flush|patrol] [--channel <slug>] [--push]
 agentkit memory drain --all
 agentkit memory serve --tokens <tokens.json> [--bind 127.0.0.1] [--port 8766]
@@ -112,14 +146,14 @@ agentkit store serve --data-dir <dir> --tokens tokens.json
 agentkit memory serve --tokens tokens.json
 ```
 
-On every machine, including the owner, save the store URL and the token with `agentkit store login --url <url>`, which reads the token from standard input. Both services speak plain HTTP and listen on `127.0.0.1`. To reach them from another machine, use a private network or a proxy with TLS. Any issued token gives access to the whole shared pool.
+On every machine, including the owner, save the store URL and the token with `agentkit store login --url <url>`, which reads the token from standard input. Both services speak plain HTTP and listen on `127.0.0.1`. To reach them from another machine, use a private network or a proxy with TLS. Any issued token gives access to the whole shared pool.[^server]
 
 On each other machine, set `paths.synced_url` to the URL of the memory service and `paths.synced` to a new directory. Give each machine its own `host.tag`, because card IDs contain it. Then run `agentkit memory init` to fetch the copy.
 
 - Extraction writes a shared card to `<state_dir>/outbox`, uploads the transcript of that session to the store (alias `native-trace:<session_id>` or `t3-trace:<thread_id>`), and then sends the card. If the store or the owner cannot be reached, the card waits, and the next extraction with shared cards or `drain --all` sends it. Waiting cards go to the owner and store that the configuration names when they are sent. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
 - `drain --all` and every extraction with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
 - Commands that change the shared pool, such as `move` and `compact --pool synced`, work only on the owner.
-- `source show` and the Compactor read a session from the store if the machine does not have it. The Compactor deletes a card from another machine if the store does not have its sources either.
+- `source show` and the Compactor read a session from the store if the machine does not have it. The Compactor deletes a card from another machine if the store does not have its sources either and all of them came with that card.[^compactor]
 
 ## Hooks and background helper
 
@@ -145,7 +179,7 @@ entry = "agentkit.memory.helper_plugin"
 helper = "memory"
 ```
 
-The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory.
+The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory.[^plugin]
 
 ## Periodic drain and compaction
 
@@ -171,3 +205,10 @@ systemctl --user enable --now agentkit-memory-drain.timer
 ```
 
 On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memory drain --all [--state-dir <dir>]` with `cron` or `launchd`.
+
+[^types]: Memory types and defaults
+[^config]: Memory host configuration parser
+[^cli]: Memory command line
+[^compactor]: Compactor source checks
+[^server]: Shared pool server
+[^plugin]: Memory selector plugin

@@ -1,8 +1,29 @@
+---
+type: Record
+title: "Memory selector prompt and model matrix"
+description: "Why claude-haiku-5-5 at medium effort with the two-grade prompt was chosen for the memory selector, with quality, latency and cost results."
+tags: [memory, experiment]
+sources:
+  - id: h8
+    resource: "commit 98f511c (#134)"
+    title: "Untruncated grade 2+ delivery"
+  - id: ship
+    resource: "commit b5f0942 (#142)"
+    title: "Switch to the two-grade prompt"
+  - id: litellm
+    resource: "https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json"
+    title: "LiteLLM price list"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T09:33:17+00:00
+status: stable
+---
+
 # Memory Selector Prompt & Model Matrix Experiment (2026-12-21)
 
 **Date:** 2026-12-21  
 **Scope:** Two-wave memory selector (`agentkit.memory.helper_plugin`) prompt families, reasoning effort (`claude-haiku-5-5` low/med/high, `gemini-helium` med/high), `agy` prompt caching, and LiteLLM API-equivalent cost.  
-**Decision:** Ship `claude-haiku-5-5` (`medium`) + `B1_2grade`, superseding the `haiku_low x H8` rollout (PR #134).
+**Decision:** Ship `claude-haiku-5-5` (`medium`) + `B1_2grade`, superseding the `haiku_low x H8` rollout (PR #134).[^ship][^h8]
 
 ## 1. Dataset and Evaluation Setup
 
@@ -101,7 +122,7 @@ Recovering `agy` caching requires either stateful per-channel session pooling (m
 
 ## 6. API Cost Comparison (LiteLLM Catalog Prices)
 
-Verified LiteLLM (`model_prices_and_context_window.json`) rates per 1M tokens (selector turns use 33k–41k input tokens, below Haiku's 100k 5x tier):
+Verified LiteLLM (`model_prices_and_context_window.json`)[^litellm] rates per 1M tokens (selector turns use 33k–41k input tokens, below Haiku's 100k 5x tier):
 - `claude-haiku-5-5` (`<=100k`): input `$0.10`, output `$0.50`, cache read `$0.01`, cache write 5m `$0.125`, 1h `$0.20` (1h rate applied below to match observed writes).
 - `gemini-helium`: input `$1.50`, output `$7.50`, cache read `$0.075` (implicit cache misses billed at `$1.50`, no cache-write surcharge).
 
@@ -125,3 +146,7 @@ Cost per 1,000 turns (and per 2,500 turns/day, observed traffic) at observed/0% 
 - **Stronger quality/volume balance over `haiku_low x H8` at matched-cache cost parity:** Cuts volume 29% (29.7 -> 21.1, p90 69 -> 33, max 86 -> 50), lifts routing +4.6 pts (73.5%), useful precision +13.7 pts (74.3%), MK precision +13.4 pts (33.5%), MK recall +3.8 pts (56.6%), and MK F1 +13.0 pts (42.1), with 100% parse rate, 0 calls >60s, and lower p90 latency (12.5s vs 13.9s). Tradeoffs: p50 latency rises slightly (10.3s vs 9.5s), observed-cache batch cost is $4.67 vs $4.23/1k (matching at equal 85% cache: $2.64 vs $2.59/1k), and overall read recall drops (31.2% vs 38.3%) solely in bulk cleanup logs (19/65 vs 30/65) while routine non-log recall ties (29/89 = 32.6%).
 - **`haiku_high` trades latency and F1 for little gain:** Although `haiku_high x B1_2grade` had slightly lower mean volume (19.6 vs 21.1), slightly higher useful precision (76.3% vs 74.3%), and lower observed batch cost ($3.46 vs $4.67/1k due to 84.5% vs 58.8% batch cache hits), at equal 85% cache it costs more ($3.42 vs $2.64/1k), runs slower (p50 13.4s vs 10.3s), and scores lower on MK recall (52.8% vs 56.6%) and F1 (40.1 vs 42.1).
 - **`helium_med` tradeoffs:** Clearly higher quality (`B1_2grade` F1 53.9, 92.7% useful precision, 79.5% routing, 0 unknown IDs; `C1_3grade_sink` 78.3% MK recall, 55.2% E2E; `helium_high` doubles latency and drops F1), but ~2.2x slower (p50 22.2s, p90 36.1s), 1.5% calls `>=60s`, 0% stateless `agy` cache, and 21x–28x costlier even with repaired caching. Lower-output candidates (e.g. `helium_low` or Flash-tier models) remain the next follow-up if higher precision is needed later.
+
+[^h8]: Untruncated grade 2+ delivery
+[^ship]: Switch to the two-grade prompt
+[^litellm]: LiteLLM price list

@@ -1,3 +1,51 @@
+---
+type: Reference
+title: "agentkit chat"
+description: "How chat threads reach agent sessions, with the Core, Router, adapter and command-line contracts."
+tags: [chat]
+sources:
+  - id: router-store
+    resource: "../src/agentkit/chat/_router_store.py"
+    title: "Router subscription store"
+  - id: router-core
+    resource: "../src/agentkit/chat/_router_core.py"
+    title: "Delivery program lookup and protocol"
+  - id: router-engine
+    resource: "../src/agentkit/chat/_router_engine.py"
+    title: "Router turns and session rebuilds"
+  - id: delivery-core
+    resource: "../delivery-core/README.md"
+    title: "Decisions of the chat router"
+  - id: port
+    resource: "../src/agentkit/chat/_adapter_port.py"
+    title: "Adapter capabilities"
+  - id: external
+    resource: "../src/agentkit/chat/_external.py"
+    title: "External backends"
+  - id: t3-runtime
+    resource: "../src/agentkit/chat/_t3_runtime.py"
+    title: "T3 Code runtime"
+  - id: t3-bridge
+    resource: "../src/agentkit/chat/_t3_bridge.py"
+    title: "T3 Code bridge"
+  - id: web
+    resource: "../src/agentkit/chat/_web_cli.py"
+    title: "Web bridge settings"
+  - id: web-server
+    resource: "../src/agentkit/chat/web.py"
+    title: "Web server"
+  - id: app-config
+    resource: "../src/agentkit/chat/_app_config.py"
+    title: "Shared bridge settings"
+  - id: status-feed
+    resource: "../src/agentkit/chat/_subprocess.py"
+    title: "Status feed process supervision"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T09:33:17+00:00
+status: stable
+---
+
 # agentkit chat
 
 `agentkit chat` connects chat threads to agent sessions. Run `agentkit chat --help` for session commands and `agentkit chat t3 --help` for the T3 Code bridge. The Python API lives in `agentkit.chat`.
@@ -8,12 +56,12 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 - **Session-free `Core` and external `Router`:**
   - `Core(data_dir=..., adapter=...)` stores threads and messages and handles platform `Adapter` I/O without knowing about agent sessions or runtimes.
-  - `Router(core, *, runtime, data_dir, system_prompt=DEFAULT_SYSTEM_PROMPT, max_open_threads=None, externals=())` owns runtime sessions, the agent IPC server, external backends, and many-to-many subscription rows. It runs one [`agentkit-delivery-core`](../delivery-core/README.md) (on `PATH`, or at `AGENTKIT_DELIVERY_CORE_BIN`), which decides who gets which messages, which posts must stop, and when typing signs change. The rows are stored atomically at `<data_dir>/router/subscriptions.json` (version 2; a version 1 file is migrated and kept as `subscriptions.v1.json`).
+  - `Router(core, *, runtime, data_dir, system_prompt=DEFAULT_SYSTEM_PROMPT, max_open_threads=None, externals=())` owns runtime sessions, the agent IPC server, external backends, and many-to-many subscription rows. It runs one [`agentkit-delivery-core`](../delivery-core/README.md) (on `PATH`, or at `AGENTKIT_DELIVERY_CORE_BIN`), which decides who gets which messages, which posts must stop, and when typing signs change. The rows are stored atomically at `<data_dir>/router/subscriptions.json` (version 2; a version 1 file is migrated and kept as `subscriptions.v1.json`).[^router-store][^router-core]
 - **Flat file store:**
   - `Thread` (`id`, `key`, `title`, `status: open | done`, `follow: bool = True` persisted only when `false`, optional `title_auto: int | None`, `adoption_floor: int | None`) is stored atomically at `<data_dir>/<project>/threads/<id>.json`. Internal `Thread.id` stays inside Core and Router and never crosses the Adapter boundary.
   - `Message` (`id`, `role: user | agent`, `text`, `ts`, optional `reply_to`, `reply_hint`, `files`, `author_id`, `addressed: bool = True`) is built from an append-only JSONL log at `<data_dir>/<project>/threads/<id>.jsonl` (`add`, `edit`, and `delete` records, which also store platform `ext_id`; `addressed` is persisted only when `false`). The bytes of inbound attachments are copied to `<data_dir>/<project>/threads/<id>.files/<message_id>/` before the message is logged; `files` holds only their names. Reads recover from an unterminated trailing line and subsequent appends truncate the torn tail cleanly.
 - **Stable internal `msg_id` vs. platform `ext_id`:** Agents address messages by per-thread unguessable IDs (`m-<seq>-<6hex>`). Core maps `msg_id <-> ext_id` internally for replies, edits, and deletes so adapters do not maintain ID tables. Multi-message adapters raise `PartialDelivery(ext_id, cause)` on post-mutation failure or `DeliveryUnknown(cause, visible_ext_id)` when platform state is uncertain so Core records surviving or uncertain platform IDs.
-- **Incremental wake and cold rebuild:** Inbound human messages are logged in Core; addressed messages (`addressed=True`, default) reopen `done` threads and wake each subscribed session with unread messages since its cursor (excluding self-authored posts, splitting across turns when bounded by `max_turn_files`, with continuation lines indented by 2 spaces). Passive context messages (`addressed=False`) are stored without waking sessions, reopening `done` threads, or triggering `PostConflict`, and are delivered with the next addressed batch. Delivery cursors advance after a turn succeeds or the agent posts, but a post never moves one past undelivered files. A failed turn waits for the next addressed message. The next addressed message starts a session in a thread without subscribers. On `SessionInvalidError`, a new session takes over the subscriptions and gets up to 50 earlier messages before the unread ones; `edit --last` still works.
+- **Incremental wake and cold rebuild:** Inbound human messages are logged in Core; addressed messages (`addressed=True`, default) reopen `done` threads and wake each subscribed session with unread messages since its cursor (excluding self-authored posts, splitting across turns when bounded by `max_turn_files`, with continuation lines indented by 2 spaces). Passive context messages (`addressed=False`) are stored without waking sessions, reopening `done` threads, or triggering `PostConflict`, and are delivered with the next addressed batch. Delivery cursors advance after a turn succeeds or the agent posts, but a post never moves one past undelivered files. A failed turn waits for the next addressed message. The next addressed message starts a session in a thread without subscribers. On `SessionInvalidError`, a new session takes over the subscriptions and gets up to 50 earlier messages before the unread ones; `edit --last` still works.[^delivery-core][^router-engine]
 
 ## Core and Router Contracts
 
@@ -24,10 +72,10 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
   - `core.receive(project, key, text, title=None, **opts) -> tuple[Thread, Message, str, bool]`
   - `core.on_close(project, key) -> bool` and `core.on_rename(project, old_key, new_key, new_title=None, *, adopt_title=False, keep_shown=(), thread_id=None) -> bool`
   - `core.list_threads(project) -> list[ThreadSummary]`, `core.list_messages(project, key, *, limit=None) -> list[Message]`, and `core.thread_log(project, thread_id) -> ThreadLog`
-- **Outbound (`Core ->`, using each thread's up-to-date `key`):**
+- **Outbound (`Core ->`, using each thread's up-to-date `key`):**[^port]
   - `adapter.send(project, key, text) -> str` (returns opaque `ext_id` or `""`; adapters with `supports_reply = True` accept `reply_to: str | None = None`, and adapters with `supports_files = True` accept `files: Sequence[tuple[str, io.BufferedIOBase]] = ()`)
   - `adapter.edit(project, key, msg_id, text) -> str | None` (receives stored `ext_id`; adapters can also accept `has_files: bool = False`, accept `allow_append: bool = False` when `supports_edit_append = True`, and return an updated `ext_id`)
-  - Optional `adapter.delete(project, key, msg_id) -> None`
+  - Optional `adapter.delete(project, key, msg_id) -> None` and `adapter.can_edit(ext_id, text, *, allow_append=False) -> bool`
   - Optional `adapter.notify(project, key, text) -> None` (falls back to `adapter.send`)
   - Optional `adapter.set_busy(project, key, busy) -> None`, `adapter.set_status(project, key, status) -> None`, `adapter.title_changed(project, key) -> None`, `adapter.on_change(project, key) -> None`
   - Optional `adapter.create_thread(project, title) -> AbstractContextManager[str]` (yields the new platform `key` while gating concurrent inbound events until Core commits the thread and opener)
@@ -49,57 +97,29 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 ### Runtime and External Backends
 
 - **Runtime:** `runtime.start(system_prompt) -> str` and `runtime.turn(session_id, input_text, env) -> None`. Setting `max_file_bytes` enables `files` in `turn` as open `(name, file)` pairs; optional `max_turn_files` caps attachments per turn. `Router.on_message`/`ingest_message` accept `files` and raise `ValueError` before storing if unsupported, empty, oversized, or over `max_turn_files`. Raw output stays private; only explicit `post`, `edit`, and `delete` reach chat.
-- **ExternalBackend:** `list_channels() -> list[Channel]`, `list_threads(channel=None, *, status="open", limit=None) -> ThreadPage`, `read_thread(...)`, `post(...)`, and `open_thread(...)`. External backend errors are isolated per backend during cross-channel `list` and fallback `read`.
+- **ExternalBackend:** `list_channels() -> list[Channel]`, `list_threads(channel=None, *, status="open", limit=None) -> ThreadPage`, `read_thread(...)`, `post(...)`, and `open_thread(...)`. External backend errors are isolated per backend during cross-channel `list` and fallback `read`.[^external]
 
 ## Optional Integrations
 
 ### T3 Code (`agentkit[t3code]`)
 
-- `T3Runtime(base_url=..., project_id=..., provider=..., model=..., token=..., system_prompt=..., reply_hint=...)` creates T3 Code threads and dispatches turns with `deliveryIntent: "auto"`, raising `SessionInvalidError` on missing, deleted, or archived threads. It uploads up to 100 inbound files per turn (10 MiB max each, `timeout` per file) and attaches them to the turn.
-- `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run read-only `list` and `read --thread ...` across allowed channels and `open-thread` when `resolve_open_project` is configured.
+- `T3Runtime(base_url=..., project_id=..., provider=..., model=..., token=..., system_prompt=..., reply_hint=...)` creates T3 Code threads and dispatches turns with `deliveryIntent: "auto"`, raising `SessionInvalidError` on missing, deleted, or archived threads. It uploads up to 100 inbound files per turn (10 MiB max each, `timeout` per file) and attaches them to the turn.[^t3-runtime]
+- `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run `list`, `read --thread ...`, `subscribe` and `unsubscribe` across allowed channels, `open-thread` in an external channel or when `resolve_open_project` is configured, and `post` to a named thread in an external channel.[^t3-bridge]
 - `agentkit chat t3 [--socket <path>] <subcommand> ...` forwards CLI commands to `T3Bridge` (`--socket` or `AGENTKIT_CHAT_T3_SOCKET`).
 
-### Discord (`agentkit[discord]`)
+### Discord, Zulip and WeCom
 
-To run the Discord bridge against a local T3 Code server:
-
-1. In the Discord Developer Portal, enable the **Message Content** privileged intent for your bot and invite it to a private server with permissions to read messages, read message history, send messages, send messages in threads, attach files, create public threads, and manage threads.
-2. Copy [examples/discord.json](../examples/discord.json) and fill in `data_dir`, `socket_path`, `guild_ids`, `allowed_user_ids`, `default_channel_id`, and `t3code`. Keep `guild_ids` and `allowed_user_ids` scoped to trusted servers and users.
-3. Keep or remove the three optional sections in the template: `status_feed` streams task state prefixes (`--require-root` expects an existing task directory created by `agentkit task create`), `taskboard` registers the `/taskboard` slash command, and `autotitle` names new threads (the template command runs `agentkit run` with the `claude` CLI, `ANTHROPIC_API_KEY`, and Bubblewrap on Linux).
-4. Export `AGENTKIT_CHAT_DISCORD_TOKEN` (and `AGENTKIT_CHAT_T3_TOKEN` when T3 Code requires authentication) and run `agentkit chat discord --config <path>` (or set `AGENTKIT_CHAT_DISCORD_CONFIG`).
-
-- `DiscordAdapter(token=..., guild_ids=..., allowed_user_ids=None, respond="all", project=..., default_channel_id=None, title_hold=0.0, taskboard=None)` bridges Discord Gateway events to `Router` and `Core` via `adapter.bind(router)`. `guild_ids` defines the visibility boundary (`owns_project`); each parent channel maps to `<project>-<guild_id>-<channel_id>` and private threads are ignored.
-- `@mention` in a text or announcement channel opens a public thread; in tracked threads, `respond="all"` (default) routes every follow-up in arrival order without re-mentioning, whereas `respond="mention"` stores plain follow-ups as passive context (`addressed=False`) and wakes the agent only on `@bot` mentions or direct replies to bot messages. Startup and reconnect reconciliation catches up missed messages above each thread's `adoption_floor`, reconciles active thread titles via `NameSync`, and closes offline-archived threads; live renames and archive/unarchive events arrive through `on_raw_thread_update`. Outbound `send` splits messages past 2000 characters, allows user pings, disables `@everyone` and role pings, and preserves reply targets and attachment chunks during multi-chunk edits.
-- `NameSync` serializes title and status renames from the ledger `<data_dir>/names.json`, within Discord's 2-renames-per-10-minutes limit. `set_status` renders `blocked` (`🔔`), `in_progress` (`⏩`), and `done` (`✅`) prefixes after stillness delays whereas Core titles stay free of bot prefixes.
-- `agentkit chat discord` runs `DiscordAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge`, `T3FailureWatcher`, and the configured optional `status_feed`, `autotitle`, and `taskboard` in one process.
+Each platform has its own command, config file and page: [Discord](chat-discord.md), [Zulip](chat-zulip.md) and [WeCom](chat-wecom.md). Live calls use separate connectors for [Discord voice channels](chat-discord-voice.md), [Zoom and Google Meet](chat-meeting.md) and [Zoom Web](chat-zoom-web.md).
 
 ### Web UI (`agentkit chat web`)
 
 - `WebAdapter` and `WebServer` provide a zero-dependency HTTP/SSE chat frontend with bearer-token authentication, DNS-rebinding origin checks, attachment streaming, and in-memory notices.
-- `agentkit chat web --config <path>` (or `AGENTKIT_CHAT_WEB_CONFIG`) runs the web server wired to `Core`, `Router`, `T3Runtime`, `T3Bridge`, and optional `autotitle`.
-
-### Zulip (`agentkit chat zulip`)
-
-- `ZulipAdapter(credentials=..., streams=(), listen_public_streams=False, listen_private_streams=False, blocked_stream_ids=(), read_public_streams=False, read_private_streams=False, read_streams=(), blocked_read_stream_ids=(), allowed_user_ids=None, allow_guests=False, project="zulip", adopt_history=30, operator_user_id=None)` bridges allowed Zulip channels to `Router` and `Core` via `adapter.bind(router)`. `listen_public_streams` and `listen_private_streams` control whether bot-subscribed public and private (`invite_only`) streams are listened to by default (`respond="all"`, `all_topics=False`); `streams` acts as the allowlist and per-stream override list for both public and private streams (optional when a default switch is on), and `blocked_stream_ids` excludes streams from default listening. Changes to subscriptions and stream privacy apply live; each allowed stream maps to `<project>-<stream_id>`, and DMs remain ignored.
-- Orthogonal read-only scope (`read_public_streams`, `read_private_streams`, `read_streams`, `blocked_read_stream_ids`) exposes `ZulipAdapter.read_backend` (channels `<project>-ro:<stream_id>`) as an `ExternalBackend` wired into `Router.externals` by `agentkit chat zulip`. Read-only streams exclude active listen streams, never wake sessions or store messages, map `✔ ` topics to `done`, and reject `open_thread`/`post`.
-- Each Zulip topic maps to one human-owned `agentkit chat` `Thread` (`title_fixed=True`, exact topic key including `✔ ` when resolved), adopted on the first direct `@mention` or quote-reply to the bot with up to `adopt_history` preceding messages stored as passive context (`addressed=False`). Inbound messages carry a sanitized `[@**Full Name|user_id**]` speaker header. Streams default to `respond: "all"` (`all_topics: false`), while `respond: "mention"` keeps a stream strictly mention-only and `all_topics: true` auto-adopts new named topics. The realm's empty/default topic (`empty_topic_display_name`, case-insensitive, including its resolved `✔ ` form) always requires a direct `@mention` or quote-reply to adopt or wake, even when `respond: "all"` or `all_topics: true`. Joined named topics in `respond: "all"` streams follow subsequent eligible human messages while `status == "open"` and `follow` is `True` (suppressing typing indicators on non-mention wakes). Agents mute or resume a topic with `update-thread --follow off|on` (not `unsubscribe` or `--status done`); muted topics log non-mention messages passively (`addressed=False`, no wake) and automatically re-enable `follow=True` on the next eligible `@mention` or quote-reply.
-- One ordered event consumer handles topic renames, merges, splits, and closes. After a restart it first catches up on missed renames and messages. Outbound messages support quote replies, file uploads, and edits within the realm's edit window; they are split at `max_message_length`, and wildcard and group mentions are neutralized. `open-thread` creates a topic whose name does not clash with an existing one and, with `operator_user_id`, mentions that user in the first post. A send whose result stays unknown raises `DeliveryUnknown`.
-- `agentkit chat zulip --config <path>` (or `AGENTKIT_CHAT_ZULIP_CONFIG`) runs `ZulipAdapter`, `Core`, `Router`, `T3Runtime`, `T3Bridge` (with `resolve_open_project=adapter.resolve_channel_project`), and `T3FailureWatcher` using `AGENTKIT_CHAT_ZULIP_RC` (path to a dedicated bot `.zuliprc`) and optional `AGENTKIT_CHAT_T3_TOKEN` (requires `agentkit[t3code]` for T3 Code).
-
-### WeCom (`agentkit chat wecom`)
-
-- `WeComAdapter` connects to the WeCom AI Bot WebSocket gateway (`aibot_subscribe` plus `ping` heartbeats) and maps each internal group (`chatid`) and direct message (`from.userid`) to its own `<project>-group-<hash>` / `<project>-dm-<hash>` project with one thread, so unrelated chats stay out of initial prompts.
-- Inbound `aibot_msg_callback` messages carry `text`, `voice`, `image`, `file`, `video`, `mixed`, and `quote` payloads. The adapter deduplicates them by `msgid`, drops senders outside `allowed_user_ids` when it is set, and saves decrypted media under `<data_dir>/wecom_media/`. Outbound `send` splits markdown into 4000-byte chunks and uploads attachments; sent messages cannot be edited, deleted, or sent as quote replies.
-- **Group history (optional):** The gateway delivers only group messages that mention the bot. Set `AGENTKIT_CHAT_WECOM_MSG_MCP_URL` to the WeCom Message MCP endpoint to read the rest:
-  - A mention first stores the messages missed since the last sync, at most `lookback_days` (1 to 7, default 7) back, as passive context, then wakes the agent.
-  - A mention or bot reply also starts an active window. New group messages in it wake the agent without a mention, polled every 10 seconds for 15 minutes and then every 30 seconds for 15 more. The `history_poll` config object sets `fast_interval`, `fast_window`, `slow_interval`, `slow_window`, `lookback_days`, and `timeout`; setting both windows to `0` turns polling off.
-  - History applies `allowed_user_ids` before it skips messages the WebSocket already delivered, matched by type and time (within 30 seconds for equal text, 3 seconds for media). AMR voice files become WAV when `ffmpeg` is available. Sync cursors persist in `<data_dir>/wecom_history_state.json`.
-- `agentkit chat wecom --config <path>` (or `AGENTKIT_CHAT_WECOM_CONFIG`) runs the adapter with `Core`, `Router`, the T3 Code stack, and optional `autotitle`, using `AGENTKIT_CHAT_WECOM_BOT_ID`, `AGENTKIT_CHAT_WECOM_SECRET`, and optional `AGENTKIT_CHAT_T3_TOKEN`. Agents on one bridge can read all its chats, so `allowed_user_ids` does not isolate users. Separate bots isolate them only when each also runs under its own Unix account or host, because any process of the account can use the bridge socket and data directory.
+- `agentkit chat web --config <path>` (or `AGENTKIT_CHAT_WEB_CONFIG`) runs the web server wired to `Core`, `Router`, `T3Runtime`, `T3Bridge`, and optional `autotitle`. `AGENTKIT_CHAT_WEB_TOKEN` holds the bearer token, which only a loopback `host` can omit.[^web-server] The `t3code` section accepts only `base_url` and `timeout`, because this bridge attaches to T3 Code threads that already exist.[^web][^app-config]
 
 ### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)
 
 - `AutoTitleWatcher(core, ..., generate=..., milestones=(1, 5), quiet_seconds=25.0)` polls thread logs via `Core` and titles open bot-owned threads (`Thread.title_auto is not None`) using `core.set_title`. Generators return `SetTitle(title)`, `KeepTitle()`, or `NoResult()`. `CommandTitleGenerator` runs a local CLI over stdin without a shell and terminates its process group on timeout or shutdown.
-- `StatusFeedWatcher(core, command, *, startup_timeout=10.0, restart_delay=1.0, max_restart_delay=30.0)` supervises a command that emits one complete JSON map `{thread_id: status}` per stdout line and reconciles prefixes via `core.sync_display_statuses`. It needs Linux.
+- `StatusFeedWatcher(core, command, *, startup_timeout=10.0, restart_delay=1.0, max_restart_delay=30.0)` supervises a command that emits one complete JSON map `{thread_id: status}` per stdout line and reconciles prefixes via `core.sync_display_statuses`. It needs Linux.[^status-feed]
 
 ## Known Limitations
 
@@ -116,3 +136,16 @@ ruff check src/agentkit/chat tests/chat
 pyrefly check src/agentkit/chat tests/chat
 pytest -q tests/chat
 ```
+
+[^router-store]: Router subscription store
+[^router-core]: Delivery program lookup and protocol
+[^router-engine]: Router turns and session rebuilds
+[^delivery-core]: Decisions of the chat router
+[^port]: Adapter capabilities
+[^external]: External backends
+[^t3-runtime]: T3 Code runtime
+[^t3-bridge]: T3 Code bridge
+[^web]: Web bridge settings
+[^web-server]: Web server
+[^app-config]: Shared bridge settings
+[^status-feed]: Status feed process supervision
