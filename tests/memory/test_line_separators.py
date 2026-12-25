@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
@@ -66,6 +67,8 @@ def test_a_card_with_a_separator_can_be_written(tmp_path: Path, mark: str) -> No
     )
     (item,) = load_pool_items(tmp_path / "local", Pool.LOCAL)
     assert (item.keywords, item.summary) == (f"note: a{mark}b", f"one{mark}two")
+    header = item.path.read_text("utf-8").split("---\n")[1]
+    assert yaml.safe_load(header)["summary"] == item.summary
 
 
 @SEPARATORS
