@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from agentkit.memory import ValidationError
 from agentkit.memory._conflicts import resolve_redirect
+from agentkit.memory._ids import item_sort_key
 from agentkit.memory._selector_format import (
     delivery_header,
     format_catalog_line,
@@ -18,6 +19,7 @@ from agentkit.memory._selector_snapshot import (
     ConflictGroupSpec,
     SelectorSnapshot,
     SnapshotItem,
+    _record_node_ids,
     build_conflict_groups,
     format_conflict_group,
 )
@@ -74,10 +76,50 @@ class _RankedUnit:
     rendered: str
     conflict_group: ConflictGroupSpec | None = None
     item: SnapshotItem | None = None
+    completes_group: bool = True
 
 
-def _utf16_len(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
+def _fits_post(text: str) -> bool:
+    return (
+        len(text.encode("utf-16-le")) // 2 <= _MAX_POST_UTF16
+        and len(text.encode("utf-8")) <= _MAX_POST_UTF8_BYTES
+    )
+
+
+def _split_unit(
+    unit: _RankedUnit, header: str, items: Mapping[str, SnapshotItem]
+) -> list[_RankedUnit]:
+    """Split a conflict group that exceeds one post into parts that keep each pair whole.
+
+    Only the last part completes the group.
+    """
+    group = unit.conflict_group
+    if (
+        group is None
+        or len(group.records) < 2
+        or _fits_post(f"{header}\n{unit.rendered}")
+    ):
+        return [unit]
+    mid = len(group.records) // 2
+    parts: list[_RankedUnit] = []
+    for records, completes in (
+        (group.records[:mid], False),
+        (group.records[mid:], unit.completes_group),
+    ):
+        nodes = {node for rec in records for node in _record_node_ids(rec)}
+        part = replace(
+            group,
+            records=records,
+            member_ids=tuple(sorted(nodes, key=item_sort_key)),
+        )
+        half = replace(
+            unit,
+            rendered=format_conflict_group(part, items),
+            conflict_group=part,
+            completes_group=completes,
+        )
+        parts.extend(_split_unit(half, header, items))
+    return parts
 
 
 def _chunk_units(
@@ -89,29 +131,20 @@ def _chunk_units(
 ) -> tuple[DeliveryChunk, ...]:
     if not units:
         return ()
-    groups: list[tuple[str, list[_RankedUnit]]] = []
-    hdr = first_header
-    cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
-    cur: list[_RankedUnit] = []
-    for unit in units:
-        u16 = 1 + _utf16_len(unit.rendered)
-        u8 = 1 + len(unit.rendered.encode("utf-8"))
-        if cur and (
-            cur_u16 + u16 > _MAX_POST_UTF16 or cur_u8 + u8 > _MAX_POST_UTF8_BYTES
-        ):
-            groups.append((hdr, cur))
-            hdr, cur = cont_header, []
-            cur_u16, cur_u8 = _utf16_len(hdr), len(hdr.encode("utf-8"))
-        cur.append(unit)
-        cur_u16 += u16
-        cur_u8 += u8
-    groups.append((hdr, cur))
+    longest_header = max(first_header, cont_header, key=len)
+    parts = [p for unit in units for p in _split_unit(unit, longest_header, items)]
+    posts: list[tuple[str, list[_RankedUnit]]] = []
+    text, cur = first_header, []
+    for part in parts:
+        extended = f"{text}\n{part.rendered}"
+        if cur and not _fits_post(extended):
+            posts.append((text, cur))
+            extended, cur = f"{cont_header}\n{part.rendered}", []
+        text = extended
+        cur.append(part)
+    posts.append((text, cur))
     return tuple(
-        DeliveryChunk(
-            "\n".join([h, *(u.rendered for u in grp)]),
-            *_extract_delivered(grp, items),
-        )
-        for h, grp in groups
+        DeliveryChunk(text, *_extract_delivered(cur, items)) for text, cur in posts
     )
 
 
@@ -126,7 +159,8 @@ def _extract_delivered(
     conflicts: dict[str, str] = {}
     for u in fitted:
         if u.conflict_group is not None:
-            conflicts[u.conflict_group.canonical_id] = u.conflict_group.state_hash
+            if u.completes_group:
+                conflicts[u.conflict_group.canonical_id] = u.conflict_group.state_hash
             for mid in u.conflict_group.member_ids:
                 if mid in items and mid not in seen:
                     seen.add(mid)

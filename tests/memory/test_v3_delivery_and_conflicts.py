@@ -157,6 +157,58 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
     )
 
 
+def test_large_conflict_group_is_split_into_whole_pairs_across_posts(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    ids = [_sid(n) for n in range(1, 122)]
+    revs = {
+        iid: _write_item(synced, iid, summary=f"规则 {iid} " + "说明" * 40)[1]
+        for iid in ids
+    }
+    hub, *others, single = ids
+    (synced / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=hub, id_b=iid, rev_a=revs[hub], rev_b=revs[iid], noted_at=TS
+                )
+                for iid in others
+            ]
+        ),
+        encoding="utf-8",
+    )
+    plan = plan_delivery(
+        [
+            CandidatePick(id=hub, grade=3, source_key="buffer", source_rank=0),
+            CandidatePick(id=single, grade=2, source_key="buffer", source_rank=1),
+        ],
+        load_selector_snapshot(StoreLayout(synced=synced), state_dir=state),
+        session_id="sess-big-conflict",
+        session_round=0,
+        injected={},
+        read_map={},
+        seen_conflicts={},
+        turn_key="t",
+    )
+    assert len(plan.chunks) >= 3
+    for chunk in plan.chunks:
+        assert len(chunk.text.encode("utf-16-le")) // 2 <= 8500
+        assert len(chunk.text.encode("utf-8")) <= 60_000
+        # Each part shows both sides of its conflicts.
+        assert "[CONFLICT" in chunk.text and hub in chunk.text
+        assert [i for i in ids if i in chunk.text] == sorted(
+            m.id for m in chunk.delivered_items
+        )
+    delivered = {m.id for chunk in plan.chunks for m in chunk.delivered_items}
+    assert delivered == set(ids)
+    # The group counts as shown only when its last part arrives.
+    assert [len(c.delivered_conflicts) for c in plan.chunks] == [
+        *([0] * (len(plan.chunks) - 1)),
+        1,
+    ]
+
+
 def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan(
     tmp_path: Path,
 ) -> None:
