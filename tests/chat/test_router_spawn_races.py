@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from support.chat import PausedStart as _PausedStart
 from support.chat import (
+    catch,
     chat,
     cursor_of,
     join_thread,
@@ -23,34 +25,7 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
-from agentkit.chat.testing import RecordingAdapter, TurnCallback
-
-
-class _PausedStart(MockRuntime):
-    """Runtime whose `start()` pauses on a gate (optionally only on the first call)."""
-
-    def __init__(
-        self,
-        entered: threading.Event,
-        release: threading.Event,
-        *,
-        on_turn: TurnCallback | None = None,
-        once: bool = False,
-        on_release: Callable[[], None] | None = None,
-    ) -> None:
-        super().__init__(on_turn)
-        self._entered = entered
-        self._release = release
-        self._once = once
-        self._on_release = on_release
-
-    def start(self, system_prompt: str) -> str:
-        if not self._once or not self._entered.is_set():
-            self._entered.set()
-            assert self._release.wait(5)
-            if self._on_release is not None:
-                self._on_release()
-        return super().start(system_prompt)
+from agentkit.chat.testing import RecordingAdapter
 
 
 def test_coalesced_force_wake_after_post_skips_seen_msg(tmp_path: Path) -> None:
@@ -122,17 +97,20 @@ def test_open_thread_racing_subscribe_buffers_when_winner_is_busy(
     runtime = _PausedStart(start_hit, release_start, on_turn=on_turn)
     errors: list[RuntimeError] = []
 
-    def run_open() -> None:
-        try:
-            router.open_thread("p1", "Race", "opener", prompt="work")
-        except RuntimeError as exc:
-            errors.append(exc)
-
     with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
         router.bind_thread("p1", "k0", "ext")
         busy_t = start_thread(router.on_message, "p1", "k0", "busy")
         assert ext_hit.wait(5)
-        open_t = start_thread(run_open)
+        open_t = start_thread(
+            catch,
+            errors,
+            RuntimeError,
+            router.open_thread,
+            "p1",
+            "Race",
+            "opener",
+            prompt="work",
+        )
         assert start_hit.wait(5)
         router.subscribe("ext", "t-1")
         release_start.set()
@@ -240,14 +218,17 @@ def test_eager_prompt_lost_race_builds_earlier_and_supports_cold_rebuild(
     rt = _PausedStart(start_entered, release_start, on_turn=on_turn, once=True)
     errors: list[RuntimeError] = []
 
-    def run_open() -> None:
-        try:
-            router.open_thread("p1", "Race", "opener", prompt="work")
-        except RuntimeError as exc:
-            errors.append(exc)
-
     with chat(tmp_path, RecordingAdapter(), rt) as (_core, router):
-        w = start_thread(run_open)
+        w = start_thread(
+            catch,
+            errors,
+            RuntimeError,
+            router.open_thread,
+            "p1",
+            "Race",
+            "opener",
+            prompt="work",
+        )
         assert start_entered.wait(5)
         router.bind_thread("p1", "t-1", "expired-ext")
         release_start.set()
@@ -271,13 +252,9 @@ def test_spawn_retry_wakes_racing_subscriber_for_queued_message(tmp_path: Path) 
     with chat(tmp_path, MockAdapter(), rt) as (_, router):
         errors: list[RuntimeError] = []
 
-        def first() -> None:
-            try:
-                router.on_message("p1", "k1", "initial")
-            except RuntimeError as exc:
-                errors.append(exc)
-
-        w = start_thread(first)
+        w = start_thread(
+            catch, errors, RuntimeError, router.on_message, "p1", "k1", "initial"
+        )
         assert entered.wait(5)
         router.on_message("p1", "k1", "queued message")
         router.subscribe("winner", "k1")
@@ -332,13 +309,16 @@ def test_eager_open_racing_subscribers_all_get_queued_reply_and_abort_hands_off(
     with chat(tmp_path / "abort", RecordingAdapter(), rt2) as (_, router):
         errors: list[_Abort] = []
 
-        def run_open() -> None:
-            try:
-                router.open_thread("p1", "Title", "opener", prompt="Initial work")
-            except _Abort as exc:
-                errors.append(exc)
-
-        w = start_thread(run_open)
+        w = start_thread(
+            catch,
+            errors,
+            _Abort,
+            router.open_thread,
+            "p1",
+            "Title",
+            "opener",
+            prompt="Initial work",
+        )
         assert entered2.wait(5)
         router.on_message("p1", "t-1", "Human reply")
         release2.set()

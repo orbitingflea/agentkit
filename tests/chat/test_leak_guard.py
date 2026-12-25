@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 from support.chat import chat
 from support.cli import run_cli, run_t3_cli
+from support.external import FakeExternal
 
 from agentkit.chat import Core, MockRuntime, OutboundLeakError
 from agentkit.chat._external import ExternalBackend
 from agentkit.chat._leak_guard import check_outbound_text
-from agentkit.chat._listing import ListStatus
-from agentkit.chat._types import Channel, Thread, ThreadPage
+from agentkit.chat._types import Thread
 from agentkit.chat.t3code import T3Bridge
 from agentkit.chat.testing import RecordingAdapter
 
@@ -25,29 +25,10 @@ def _tok(*parts: str) -> str:
     return "".join(parts)
 
 
-class _SpyExternal:
-    prefix = "t3"
-
+class _SpyExternal(FakeExternal):
     def __init__(self) -> None:
+        super().__init__("t3", "")
         self.opened: list[tuple[str, str, str]] = []
-        self.posted: list[tuple[str, str, str]] = []
-
-    def list_channels(self) -> list[Channel]:
-        return [Channel("t3")]
-
-    def list_threads(
-        self,
-        channel: str | None = None,
-        *,
-        status: ListStatus = "open",
-        limit: int | None = None,
-    ) -> ThreadPage:
-        return ThreadPage((), complete=True)
-
-    def read_thread(
-        self, ref: str, channel: str | None = None, *, limit: int | None = None
-    ) -> str:
-        return ""
 
     def open_thread(
         self,
@@ -59,18 +40,6 @@ class _SpyExternal:
     ) -> Thread:
         self.opened.append((channel, title, text))
         return Thread("ext-1", "ext-1", title)
-
-    def post(
-        self,
-        ref: str,
-        channel: str,
-        *,
-        text: str,
-        author: str | None = None,
-        request_id: str | None = None,
-    ) -> str:
-        self.posted.append((ref, channel, text))
-        return "ext-msg-1"
 
 
 _ENV_DUMPS: list[tuple[str, str, str]] = [
@@ -431,7 +400,7 @@ def test_session_and_external_boundaries_block_leaks(tmp_path: Path) -> None:
             session.open_thread(f"Bad {secret}", "clean", channel="t3")
 
         assert isinstance(ext, _SpyExternal)
-        assert ext.posted == [] and ext.opened == []
+        assert ext.posts == [] and ext.opened == []
 
         with pytest.raises(OutboundLeakError):
             session.post(f"token {secret}", after=m1_id)

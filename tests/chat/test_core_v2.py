@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from support.chat import PartialAdapter
 
 from agentkit.chat import Core, DeliveryUnknown, MockAdapter, PartialDelivery, Thread
 from agentkit.chat._core_outbox import (
@@ -244,37 +245,7 @@ def test_outcome_op_exhaustive_matrix(
 def test_core_delivery_unknown_never_tombstones_or_false_appends(
     tmp_path: Path,
 ) -> None:
-    class _UncertainAdapter:
-        def __init__(self) -> None:
-            self.send_plan: list[str | BaseException] = []
-            self.edit_plan: list[str | None | BaseException] = []
-            self.delete_plan: list[BaseException | None] = []
-            self.changes: list[tuple[str, str]] = []
-
-        def send(self, project: str, key: str, text: str) -> str:
-            _ = (project, key, text)
-            item = self.send_plan.pop(0)
-            if isinstance(item, BaseException):
-                raise item
-            return item
-
-        def edit(self, project: str, key: str, msg_id: str, text: str) -> str | None:
-            _ = (project, key, msg_id, text)
-            item = self.edit_plan.pop(0)
-            if isinstance(item, BaseException):
-                raise item
-            return item
-
-        def delete(self, project: str, key: str, msg_id: str) -> None:
-            _ = (project, key, msg_id)
-            item = self.delete_plan.pop(0)
-            if isinstance(item, BaseException):
-                raise item
-
-        def on_change(self, project: str, key: str) -> None:
-            self.changes.append((project, key))
-
-    adapter = _UncertainAdapter()
+    adapter = PartialAdapter()
     timeout = TimeoutError("rpc timed out")
     with Core(data_dir=tmp_path, adapter=adapter) as core:
         core.receive("p1", "k1", "hi", ext_id="u1")

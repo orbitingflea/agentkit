@@ -17,7 +17,7 @@ from typing import Any, Self
 
 import pytest
 from support.chat import chat
-from support.cli import SRC_DIR
+from support.cli import SRC_DIR, run_python
 from support.status_feed import KillpgAudit
 
 from agentkit.chat import Core, MockRuntime, _web_cli, autotitle
@@ -301,11 +301,4 @@ def test_cli_serves_until_sigterm(tmp_path: Path) -> None:
 
 def test_core_package_does_not_import_web() -> None:
     code = "import sys, agentkit.chat; print('agentkit.chat.web' in sys.modules)"
-    out = subprocess.run(
-        [sys.executable, "-c", code],
-        env={**os.environ, "PYTHONPATH": SRC_DIR},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert out.stdout.strip() == "False"
+    assert run_python(code).strip() == "False"

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import PausedStart, catch, chat, start_thread
 from support.external import FakeExternal
 
 from agentkit.chat import (
@@ -177,16 +177,9 @@ def test_i4_router_close_waits_for_in_flight_notify_and_spawn_retry(
     # 2. _start_opened spawn-failure retry runs inside caller's gate.
     first_start_in, release_first = threading.Event(), threading.Event()
     retry_turn_in, release_retry = threading.Event(), threading.Event()
-    starts = {"n": 0}
 
-    class _FailFirstStart(MockRuntime):
-        def start(self, system_prompt: str) -> str:
-            starts["n"] += 1
-            if starts["n"] == 1:
-                first_start_in.set()
-                assert release_first.wait(timeout=3.0)
-                raise RuntimeError("transient start fail")
-            return super().start(system_prompt)
+    def fail_first() -> None:
+        raise RuntimeError("transient start fail")
 
     def on_retry_turn(_sid: str, prompt: str, _env: Mapping[str, str]) -> None:
         if "queued reply" in prompt:
@@ -196,19 +189,26 @@ def test_i4_router_close_waits_for_in_flight_notify_and_spawn_retry(
     with Core(data_dir=tmp_path / "retry", adapter=RecordingAdapter()) as core:
         router = Router(
             core,
-            runtime=_FailFirstStart(on_retry_turn),
+            runtime=PausedStart(
+                first_start_in,
+                release_first,
+                on_turn=on_retry_turn,
+                once=True,
+                on_release=fail_first,
+            ),
             data_dir=tmp_path / "retry",
         )
         errors: list[Exception] = []
-
-        def open_it() -> None:
-            try:
-                router.open_thread("p1", "Title", "opener", prompt="go")
-            except RuntimeError as exc:
-                errors.append(exc)
-
-        opener = threading.Thread(target=open_it)
-        opener.start()
+        opener = start_thread(
+            catch,
+            errors,
+            RuntimeError,
+            router.open_thread,
+            "p1",
+            "Title",
+            "opener",
+            prompt="go",
+        )
         assert first_start_in.wait(timeout=3.0)
         router.on_message("p1", "t-1", "queued reply")
         release_first.set()

@@ -5,13 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import signal
-import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Self
 
 import pytest
+from support.cli import run_python
 
 from agentkit.chat import _app, t3code
 from agentkit.chat._app import T3Stack, install_signals, open_t3_stack, start_autotitle
@@ -226,10 +226,4 @@ def test_app_imports_keep_optional_dependencies_lazy() -> None:
         "loaded = [m for m in ('discord', 'websockets', 'agentkit.chat.t3code', 'agentkit.chat.autotitle') if m in sys.modules]; "
         "assert not loaded, f'eagerly imported: {loaded}'"
     )
-    res = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr
+    run_python(code)

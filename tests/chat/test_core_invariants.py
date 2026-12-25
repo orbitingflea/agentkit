@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.chat import PartialAdapter as _PartialAdapter
 
 from agentkit.chat import Channel, Core, OutboundLeakError, PartialDelivery
 from agentkit.chat._types import ListedThread
@@ -145,60 +146,6 @@ def test_i1_slow_on_change_holds_core_close_and_allows_reentrant_reads(
     assert close_done.is_set()
     assert hook_finished.is_set()
     assert reentrant_ok == [True]
-
-
-class _PartialAdapter:
-    supports_files = True
-    supports_reply = True
-
-    def __init__(self) -> None:
-        self.send_plan: list[str | BaseException] = []
-        self.edit_plan: list[str | None | BaseException] = []
-        self.delete_plan: list[BaseException | None] = []
-        self.edit_calls: list[tuple[str, str, bool]] = []
-        self.delete_calls: list[str] = []
-        self.changes: list[tuple[str, str]] = []
-
-    def send(
-        self,
-        project: str,
-        key: str,
-        text: str,
-        *,
-        reply_to: str | None = None,
-        files: Any = (),
-    ) -> str:
-        _ = (project, key, text, reply_to, files)
-        item = self.send_plan.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
-
-    def edit(
-        self,
-        project: str,
-        key: str,
-        msg_id: str,
-        text: str,
-        *,
-        has_files: bool = False,
-    ) -> str | None:
-        _ = (project, key)
-        self.edit_calls.append((msg_id, text, has_files))
-        item = self.edit_plan.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
-
-    def delete(self, project: str, key: str, msg_id: str) -> None:
-        _ = (project, key)
-        self.delete_calls.append(msg_id)
-        item = self.delete_plan.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-
-    def on_change(self, project: str, key: str) -> None:
-        self.changes.append((project, key))
 
 
 def test_i2_core_records_partial_delivery_and_forwards_has_files(

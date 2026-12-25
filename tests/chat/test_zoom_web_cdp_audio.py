@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import stat
 import sys
 import threading
 import time
@@ -11,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from fakes import write_exe as _write_exec
 
 from agentkit.chat._zoom_web_audio import (
     IsolatedAudioSink,
@@ -24,13 +24,6 @@ from agentkit.chat._zoom_web_cdp import (
     validate_cdp_url,
 )
 from tests.chat.support.zoom_web_cdp import FakeCdpServer
-
-
-def _write_exec(path: Path, body: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    return path
 
 
 def test_isolated_audio_sink_and_pcm_capture(

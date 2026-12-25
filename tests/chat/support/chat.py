@@ -6,14 +6,16 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat import Adapter, Core, Router, Runtime
+from agentkit.chat import Adapter, Core, MockRuntime, Router, Runtime
+from agentkit.chat._attachments import Attachment
 from agentkit.chat._rpc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, Subscription
+from agentkit.chat.testing import TurnCallback
 
 MSG_ID_RE = re.compile(r"^m-(\d+)-[0-9a-f]{6}$")
 _BRACKET_ID_RE = re.compile(r"\[(m-\d+(?:-[0-9a-f]{6})?)(?:\s|\])")
@@ -97,3 +99,119 @@ def join_thread(worker: threading.Thread, timeout: float = 30.0) -> None:
 
 def send_cli(env: Mapping[str, str], cmd: str, **args: object) -> dict[str, object]:
     return send_command(env[ENV_SOCKET], env[ENV_TOKEN], cmd, dict(args))
+
+
+def catch(
+    errors: list[Any],
+    exc_type: type[BaseException],
+    fn: Callable[..., object],
+    *args: object,
+    **kwargs: object,
+) -> None:
+    try:
+        fn(*args, **kwargs)
+    except exc_type as exc:
+        errors.append(exc)
+
+
+class PartialAdapter:
+    """Adapter that pops planned replies or raises planned errors on send/edit/delete."""
+
+    supports_files = True
+    supports_reply = True
+
+    def __init__(self) -> None:
+        self.send_plan: list[str | BaseException] = []
+        self.edit_plan: list[str | None | BaseException] = []
+        self.delete_plan: list[BaseException | None] = []
+        self.edit_calls: list[tuple[str, str, bool]] = []
+        self.delete_calls: list[str] = []
+        self.changes: list[tuple[str, str]] = []
+
+    def send(
+        self,
+        project: str,
+        key: str,
+        text: str,
+        *,
+        reply_to: str | None = None,
+        files: Any = (),
+    ) -> str:
+        _ = (project, key, text, reply_to, files)
+        item = self.send_plan.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def edit(
+        self,
+        project: str,
+        key: str,
+        msg_id: str,
+        text: str,
+        *,
+        has_files: bool = False,
+    ) -> str | None:
+        _ = (project, key)
+        self.edit_calls.append((msg_id, text, has_files))
+        item = self.edit_plan.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def delete(self, project: str, key: str, msg_id: str) -> None:
+        _ = (project, key)
+        self.delete_calls.append(msg_id)
+        item = self.delete_plan.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+
+    def on_change(self, project: str, key: str) -> None:
+        self.changes.append((project, key))
+
+
+class PausedStart(MockRuntime):
+    """Runtime whose `start()` pauses on a gate (optionally only on the first call)."""
+
+    def __init__(
+        self,
+        entered: threading.Event,
+        release: threading.Event,
+        *,
+        on_turn: TurnCallback | None = None,
+        once: bool = False,
+        on_release: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(on_turn)
+        self._entered = entered
+        self._release = release
+        self._once = once
+        self._on_release = on_release
+
+    def start(self, system_prompt: str) -> str:
+        if not self._once or not self._entered.is_set():
+            self._entered.set()
+            assert self._release.wait(5)
+            if self._on_release is not None:
+                self._on_release()
+        return super().start(system_prompt)
+
+
+class HearingRuntime(MockRuntime):
+    """Mock runtime that reads and records audio attachments."""
+
+    max_file_bytes = 10_000_000
+
+    def __init__(self, on_turn: TurnCallback | None = None) -> None:
+        super().__init__(on_turn)
+        self.audio: list[tuple[str, bytes]] = []
+
+    def turn(
+        self,
+        session_id: str,
+        input_text: str,
+        env: Mapping[str, str],
+        files: Sequence[Attachment] = (),
+    ) -> None:
+        self.audio += [(name, fp.read()) for name, fp in files]
+        super().turn(session_id, input_text, env)

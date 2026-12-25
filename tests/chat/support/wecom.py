@@ -84,11 +84,18 @@ def running_bridge(
     adapter: WeComAdapter,
     data_dir: Path,
     on_turn: Callable[[str, str, Mapping[str, str]], None],
+    *,
+    system_prompt: str = "",
 ) -> Iterator[tuple[Core, Router]]:
     runner = threading.Thread(target=adapter.run, daemon=True)
     with (
         Core(data_dir=data_dir, adapter=adapter) as core,
-        Router(core, runtime=MockRuntime(on_turn=on_turn), data_dir=data_dir) as router,
+        Router(
+            core,
+            runtime=MockRuntime(on_turn=on_turn),
+            data_dir=data_dir,
+            system_prompt=system_prompt,
+        ) as router,
     ):
         adapter.bind(router)
         runner.start()
