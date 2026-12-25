@@ -179,7 +179,6 @@ def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(
 def test_i02_malformed_root_replies_rejected_and_retried(tmp_path: Path) -> None:
     for bad in (
         '{"picks": null}',
-        '{"ids": null}',
         '{"channels": null, "picks": []}',
         '{"channels": ["backend"], "picks": null}',
         "{}",
@@ -216,9 +215,7 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     _write_item(synced, s1, keywords="k " * 40, summary="s " * 60)
     _write_item(synced, s2, keywords="m " * 40, summary="t " * 60)
     _write_channel(synced, "ch1", "Label " + "x" * 200, [s2], scan="matched")
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_all=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     huge_ctx = "Workspace cwd: /w\nRecent session activity:\n" + ("delta line\n" * 5000)
     budget = available_input_tokens(600)
@@ -436,9 +433,7 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
 
     # Evict all cache entries before Wave 1 arrives.
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=False
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     for i in range(_MAX_RUN_CACHE + 5):
         cache_put(
             (str(state), f"other-{i}", f"tok-{i}"),

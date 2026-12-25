@@ -40,52 +40,40 @@ class ChannelReply:
 
 
 def _extract_picks_from_obj(obj: Mapping[str, Any]) -> list[ParsedPick] | None:
-    if "picks" in obj:
-        raw_picks = obj["picks"]
-        if not isinstance(raw_picks, list):
-            return None
-        best: dict[str, int] = {}
-        order: list[str] = []
-        for entry in raw_picks:
-            item_id: str | None = None
-            grade = 2
-            if isinstance(entry, str) and entry.strip():
-                item_id = entry.strip()
-            elif (
-                isinstance(entry, Sequence)
-                and not isinstance(entry, (str, bytes))
-                and len(entry) >= 1
-                and isinstance(entry[0], str)
-                and entry[0].strip()
-            ):
-                item_id = entry[0].strip()
-                if len(entry) >= 2:
-                    grade = _clamp_grade(entry[1])
-            elif (
-                isinstance(entry, Mapping)
-                and isinstance(entry.get("id"), str)
-                and entry["id"].strip()
-            ):
-                item_id = entry["id"].strip()
-                grade = _clamp_grade(entry.get("grade", 2))
-            if item_id is not None:
-                if item_id not in best:
-                    best[item_id] = grade
-                    order.append(item_id)
-                elif grade > best[item_id]:
-                    best[item_id] = grade
-        return [ParsedPick(id=i, grade=best[i]) for i in order]
-    if "ids" in obj:
-        raw_ids = obj["ids"]
-        if not isinstance(raw_ids, list):
-            return None
-        ids = list(
-            dict.fromkeys(
-                s.strip() for s in raw_ids if isinstance(s, str) and s.strip()
-            )
-        )
-        return [ParsedPick(id=i, grade=2) for i in ids]
-    return None
+    raw_picks = obj.get("picks")
+    if not isinstance(raw_picks, list):
+        return None
+    best: dict[str, int] = {}
+    order: list[str] = []
+    for entry in raw_picks:
+        item_id: str | None = None
+        grade = 2
+        if isinstance(entry, str) and entry.strip():
+            item_id = entry.strip()
+        elif (
+            isinstance(entry, Sequence)
+            and not isinstance(entry, (str, bytes))
+            and len(entry) >= 1
+            and isinstance(entry[0], str)
+            and entry[0].strip()
+        ):
+            item_id = entry[0].strip()
+            if len(entry) >= 2:
+                grade = _clamp_grade(entry[1])
+        elif (
+            isinstance(entry, Mapping)
+            and isinstance(entry.get("id"), str)
+            and entry["id"].strip()
+        ):
+            item_id = entry["id"].strip()
+            grade = _clamp_grade(entry.get("grade", 2))
+        if item_id is not None:
+            if item_id not in best:
+                best[item_id] = grade
+                order.append(item_id)
+            elif grade > best[item_id]:
+                best[item_id] = grade
+    return [ParsedPick(id=i, grade=best[i]) for i in order]
 
 
 def _extract_channels_from_obj(
@@ -167,7 +155,7 @@ def parse_root_reply(reply: str) -> RootReply:
     """Parse a Wave 0 `root` JSON reply containing `channels` and `picks`."""
     for obj in _iter_json_objects(reply):
         has_ch = "channels" in obj
-        has_pk = "picks" in obj or "ids" in obj
+        has_pk = "picks" in obj
         if not has_ch and not has_pk:
             continue
         channels = _extract_channels_from_obj(obj) if has_ch else []

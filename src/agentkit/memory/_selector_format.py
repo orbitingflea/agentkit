@@ -8,15 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.memory import CatalogEntry
-from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._session_state import format_read_cmd
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _MAX_PROMPTS_CHARS = 4000
 
-_PREAMBLE_HEADER = render("memory/selector#preamble")
 _ROOT_SYSTEM_HEADER = render("memory/selector#root")
 
 
@@ -72,16 +69,6 @@ def format_catalog_line(
     )
 
 
-def format_catalog_system(entries: Sequence[CatalogEntry]) -> str:
-    """Format full sorted catalog for single-turn `preamble()` fallback."""
-    lines = [_PREAMBLE_HEADER]
-    for entry in sorted(entries, key=lambda e: item_sort_key(e.id)):
-        lines.append(
-            render("memory/selector#entry", id=entry.id, line=entry.catalog_line)
-        )
-    return "\n".join(lines)
-
-
 def format_turn_context(
     cwd: str,
     repo: str,
@@ -98,17 +85,6 @@ def format_turn_context(
     if delta_text:
         sections.append("\n" + render("memory/selector#activity", text=delta_text))
     return "\n".join(sections)
-
-
-def format_turn_prompt(
-    cwd: str,
-    repo: str,
-    prompts_text: str,
-    delta_text: str,
-) -> str:
-    """Format user prompt for `global`, matched channels, or single-turn fallback."""
-    base = format_turn_context(cwd, repo, prompts_text, delta_text)
-    return base + "\n\n" + render("memory/selector#reply")
 
 
 def _truncate_to_tokens(

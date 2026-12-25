@@ -111,7 +111,7 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
     )
 
     snap_both = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
+        StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_both = plan_delivery(
         [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
@@ -123,13 +123,11 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
         seen_conflicts={},
         turn_key="k1",
     )
-    assert "partner changed" in plan_both.text
-    assert "Synced v1 claim" in plan_both.text
-    assert "Synced v2 claim" in plan_both.text
+    assert "partner changed" in plan_both.chunks[0].text
+    assert "Synced v1 claim" in plan_both.chunks[0].text
+    assert "Synced v2 claim" in plan_both.chunks[0].text
 
-    snap_local = load_selector_snapshot(
-        StoreLayout(local=local), state_dir=state, include_wave0=True
-    )
+    snap_local = load_selector_snapshot(StoreLayout(local=local), state_dir=state)
     plan_local = plan_delivery(
         [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
         snap_local,
@@ -140,9 +138,9 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
         seen_conflicts={},
         turn_key="k2",
     )
-    assert "synced pool unavailable; preserved snapshot" in plan_local.text
-    assert "Synced v1 claim" in plan_local.text
-    assert "[unavailable" not in plan_local.text
+    assert "synced pool unavailable; preserved snapshot" in plan_local.chunks[0].text
+    assert "Synced v1 claim" in plan_local.chunks[0].text
+    assert "[unavailable" not in plan_local.chunks[0].text
 
 
 def test_i28_extend_selector_snapshot_reloads_wave0_items_consistently(
@@ -155,9 +153,7 @@ def test_i28_extend_selector_snapshot_reloads_wave0_items_consistently(
     _write_item(synced, s_ch, summary="Matched item")
     _write_channel(synced, "backend", "Backend", [s_ch], scan="matched")
 
-    snap0 = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap0 = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     assert snap0.items[s_mod].is_buffer is True
     assert s_red in snap0.items
 

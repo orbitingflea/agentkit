@@ -20,9 +20,7 @@ from agentkit.agent import (
 )
 from agentkit.memory import (
     AgentKitMemoryError,
-    CatalogEntry,
     HostPaths,
-    ValidationError,
 )
 from agentkit.memory._delivery import CandidatePick, DeliveryPlan, plan_delivery
 from agentkit.memory._delivery_state import (
@@ -36,7 +34,6 @@ from agentkit.memory._selector_format import (
     PageSpec,
     collect_prompts,
     format_catalog_line,
-    format_turn_context,
     paginate_channel_requests,
     paginate_root_requests,
 )
@@ -45,7 +42,6 @@ from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
     SnapshotItem,
 )
-from agentkit.memory._session import list_catalog
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
     _append_jsonl,
@@ -180,15 +176,6 @@ def target_from_ctx(events: Sequence[Any], cursor: Any) -> SessionTarget | None:
     return resolve_hook_batch_target(events, fallback_target=fallback)
 
 
-def load_catalog_entries(host_paths: HostPaths) -> tuple[CatalogEntry, ...]:
-    if not host_paths.layout.is_configured:
-        return ()
-    try:
-        return list_catalog(host_paths.layout, state_dir=host_paths.state_dir).entries
-    except (ValidationError, OSError):
-        return ()
-
-
 def extract_turn_text(
     events: Sequence[Any], cursor: Any, last_ev: Mapping[str, Any]
 ) -> tuple[str, str, str, str] | None:
@@ -291,11 +278,9 @@ def build_wave1_specs(
 
 
 def parse_wave_batch(
-    batch_items: Sequence[tuple[str | None, Any]],
-    snapshot: SelectorSnapshot,
+    results: Sequence[Any],
+    page_item_ids: Mapping[str, frozenset[str]],
     common_log: Mapping[str, Any],
-    *,
-    allowed_ids_by_key: Mapping[str, frozenset[str]] | None = None,
 ) -> WaveParseResult:
     error_rows: list[dict[str, Any]] = []
     failed_keys: list[str] = []
@@ -305,11 +290,12 @@ def parse_wave_batch(
     picks: list[CandidatePick] = []
     ok_rows: list[dict[str, Any]] = []
 
-    for batch_key, rec in batch_items:
+    for result in results:
+        batch_key, rec = result.key, result.record
         raw_dur = getattr(rec, "duration_ms", 0)
         base_row: dict[str, Any] = {
             **common_log,
-            **({"batch_key": batch_key} if batch_key is not None else {}),
+            "batch_key": batch_key,
             "duration_ms": raw_dur if is_int(raw_dur) else 0,
             **usage_fields(rec),
         }
@@ -330,10 +316,10 @@ def parse_wave_batch(
                     "error_message": err_msg[:_MAX_ERROR_CHARS],
                 }
             )
-            failed_keys.append(batch_key or "single")
+            failed_keys.append(batch_key)
             continue
 
-        head = batch_key.split("#", 1)[0] if batch_key else "single"
+        head = batch_key.split("#", 1)[0]
         is_root = head == "root"
         src_key = "buffer" if is_root else head
         if is_root:
@@ -359,21 +345,14 @@ def parse_wave_batch(
                     ),
                 }
             )
-            failed_keys.append(batch_key or ("root" if is_root else "single"))
+            failed_keys.append(batch_key)
             continue
 
-        allowed = (
-            allowed_ids_by_key.get(batch_key)
-            if (allowed_ids_by_key is not None and batch_key is not None)
-            else None
-        )
+        page_ids = page_item_ids.get(batch_key, frozenset())
         valid_ids: list[str] = []
         unknown_ids: list[str] = []
         for rank_idx, pk in enumerate(raw_picks):
-            in_scope = allowed is None or pk.id in allowed
-            if in_scope and (
-                pk.id in snapshot.items or pk.id in snapshot.routing.redirects
-            ):
+            if pk.id in page_ids:
                 valid_ids.append(pk.id)
                 picks.append(
                     CandidatePick(
@@ -504,14 +483,3 @@ def make_common_log(
         "repo": repo,
         "wave": wave,
     }
-
-
-def make_fallback_turn_context(
-    events: Sequence[Any], cursor: Any, last_ev: Mapping[str, Any]
-) -> tuple[str, str, str]:
-    turn = extract_turn_text(events, cursor, last_ev)
-    if turn is not None:
-        return turn[0], turn[1], format_turn_context(*turn)
-    cwd = str(last_ev.get("cwd") or "").strip()
-    repo = resolve_repo_name(cwd)
-    return cwd, repo, format_turn_context(cwd, repo, "", "")

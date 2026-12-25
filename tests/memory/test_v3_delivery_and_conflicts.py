@@ -102,9 +102,7 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         encoding="utf-8",
     )
 
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     assert s1 in snap.items and s2 in snap.items
 
     # Even if BOTH sides were already read, a new conflict must surface immediately (R8).
@@ -122,12 +120,12 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         seen_conflicts={},
         turn_key="t1",
     )
-    assert "[CONFLICT" in plan1.text
-    assert s1 in plan1.text and s2 in plan1.text
-    assert SRC_A in plan1.text and SRC_B in plan1.text
-    assert "agentkit memory source show" in plan1.text
-    assert len(plan1.delivered_conflicts) == 1
-    cg_key, cg_hash = next(iter(plan1.delivered_conflicts.items()))
+    assert "[CONFLICT" in plan1.chunks[0].text
+    assert s1 in plan1.chunks[0].text and s2 in plan1.chunks[0].text
+    assert SRC_A in plan1.chunks[0].text and SRC_B in plan1.chunks[0].text
+    assert "agentkit memory source show" in plan1.chunks[0].text
+    assert len(plan1.chunks[0].delivered_conflicts) == 1
+    cg_key, cg_hash = next(iter(plan1.chunks[0].delivered_conflicts.items()))
 
     seen_c = {cg_key: {"state_hash": cg_hash, "round": 1}}
     plan2 = plan_delivery(
@@ -140,7 +138,7 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         seen_conflicts=seen_c,
         turn_key="t2",
     )
-    assert plan2.text == ""
+    assert plan2.chunks == ()
 
     plan13 = plan_delivery(
         [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
@@ -152,7 +150,11 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         seen_conflicts=seen_c,
         turn_key="t13",
     )
-    assert "[CONFLICT" in plan13.text and s1 in plan13.text and s2 in plan13.text
+    assert (
+        "[CONFLICT" in plan13.chunks[0].text
+        and s1 in plan13.chunks[0].text
+        and s2 in plan13.chunks[0].text
+    )
 
 
 def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan(
@@ -185,7 +187,7 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
     # Case 1: synced partner mutated in-place -> partner_changed warning + preserved snapshot
     _write_item(synced, s_old, summary="Mutated synced claim", sources=(SRC_A,))
     snap1 = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
+        StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_chg = plan_delivery(
         [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
@@ -197,9 +199,9 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         seen_conflicts={},
         turn_key="chg",
     )
-    assert "partner changed" in plan_chg.text
-    assert "Original synced claim" in plan_chg.text
-    assert "Mutated synced claim" in plan_chg.text
+    assert "partner changed" in plan_chg.chunks[0].text
+    assert "Original synced claim" in plan_chg.chunks[0].text
+    assert "Mutated synced claim" in plan_chg.chunks[0].text
 
     p_s_old.unlink()
     _write_item(synced, s_new, summary="Merged synced target", sources=(SRC_A,))
@@ -210,7 +212,7 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         encoding="utf-8",
     )
     snap2 = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
+        StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_red = plan_delivery(
         [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
@@ -222,13 +224,13 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         seen_conflicts={},
         turn_key="red",
     )
-    assert f"redirected -> {s_new}" in plan_red.text
-    assert "Original synced claim" in plan_red.text
-    assert "Merged synced target" in plan_red.text
+    assert f"redirected -> {s_new}" in plan_red.chunks[0].text
+    assert "Original synced claim" in plan_red.chunks[0].text
+    assert "Merged synced target" in plan_red.chunks[0].text
 
     (synced / "v3" / "redirects.tsv").write_text("", encoding="utf-8")
     snap3 = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
+        StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_orph = plan_delivery(
         [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
@@ -240,8 +242,8 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         seen_conflicts={},
         turn_key="orph",
     )
-    assert "orphaned synced partner" in plan_orph.text
-    assert "Original synced claim" in plan_orph.text
+    assert "orphaned synced partner" in plan_orph.chunks[0].text
+    assert "Original synced claim" in plan_orph.chunks[0].text
 
 
 def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncated(
@@ -265,9 +267,7 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         ),
         encoding="utf-8",
     )
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     plan_only_g1 = plan_delivery(
         [
@@ -282,10 +282,8 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         seen_conflicts={},
         turn_key="g1",
     )
-    assert plan_only_g1.text == ""
+    assert plan_only_g1.chunks == ()
     assert plan_only_g1.delivered_items == ()
-    assert plan_only_g1.delivered_conflicts == {}
-
     plan_mixed = plan_delivery(
         [
             CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
@@ -301,11 +299,11 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         seen_conflicts={},
         turn_key="g2",
     )
-    assert "[CONFLICT" in plan_mixed.text
-    assert s1 in plan_mixed.text and s2 in plan_mixed.text
-    assert s4 in plan_mixed.text
-    assert s3 not in plan_mixed.text
-    assert "[overflow:" not in plan_mixed.text
+    assert "[CONFLICT" in plan_mixed.chunks[0].text
+    assert s1 in plan_mixed.chunks[0].text and s2 in plan_mixed.chunks[0].text
+    assert s4 in plan_mixed.chunks[0].text
+    assert s3 not in plan_mixed.chunks[0].text
+    assert "[overflow:" not in plan_mixed.chunks[0].text
     assert [m.id for m in plan_mixed.delivered_items] == [s1, s2, s4]
 
 
@@ -316,9 +314,7 @@ def test_12_round_resurfacing_and_read_suppression(
     s1, s2 = _sid(1), _sid(2)
     _write_item(synced, s1, summary="Unread item")
     _, r2 = _write_item(synced, s2, summary="Read item")
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh1 = snap.items[s1].line_hash
 
     injected = {s1: {"round": 1, "line_hash": lh1, "grade": 2}, s2: {}}
@@ -337,7 +333,7 @@ def test_12_round_resurfacing_and_read_suppression(
         seen_conflicts={},
         turn_key="r12",
     )
-    assert p11.text == ""
+    assert p11.chunks == ()
 
     p12 = plan_delivery(
         [

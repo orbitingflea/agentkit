@@ -160,6 +160,7 @@ def test_handle_merges_wave_batch_results_fairly_without_pool_bias(
     _write_item(synced, s1, summary="S1")
     _write_item(synced, s2, summary="S2")
     _write_item(local, l1, summary="L1")
+    _write_channel(synced, "global", "Global rules", [s1, s2], scan="always")
 
     ctx = _Ctx(
         events=(
@@ -175,9 +176,10 @@ def test_handle_merges_wave_batch_results_fairly_without_pool_bias(
         options={"host_config": str(cfg)},
         final_round=True,
     )
+    assert [r.key for r in requests(ctx)] == ["root", "global"]
     batch = (
         _BatchResult("global", _ok_record(json.dumps({"picks": [[s1, 2], [s2, 1]]}))),
-        _BatchResult("channel:ops", _ok_record(json.dumps({"picks": [[l1, 3]]}))),
+        _BatchResult("root", _ok_record(json.dumps({"picks": [[l1, 3]]}))),
     )
     posts = handle(ctx, batch)
     assert len(posts) == 1
