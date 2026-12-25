@@ -98,14 +98,12 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
         session_id="s-i03",
         injected=meta_a,
         read_map={},
-        delivery=None,
     )
     p_b = plan_replay(
         snap,
         session_id="s-i03",
         injected=meta_b,
         read_map={},
-        delivery=None,
     )
     assert [m.id for m in p_a.replayed_items] == [s_tgt, s_mid]
     assert [m.grade for m in p_a.replayed_items] == [3, 2]
@@ -231,7 +229,6 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         session_id="sess-i14",
         injected={s_orph: {"grade": 2, "round": 1}},
         read_map={},
-        delivery=None,
     )
     assert "[CONFLICT" in rp.text
     assert "Orphaned synced claim" in rp.text

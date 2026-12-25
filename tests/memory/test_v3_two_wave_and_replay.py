@@ -25,11 +25,9 @@ from agentkit.memory import (
     read_item,
     replay_session,
 )
-from agentkit.memory._delivery_state import open_delivery
 from agentkit.memory._session_state import (
-    PendingPost,
-    SessionDelivery,
     _load_session_state,
+    _locked_session,
     _session_path,
 )
 from agentkit.memory.helper_plugin import handle, requests
@@ -305,7 +303,7 @@ def test_pagination_partial_scan_retry_and_final_round_delivery(
     assert buf_ids[0] in posts[0].text
 
 
-def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
+def test_postcompact_replay_tiers_and_conflict_exclusion(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
@@ -325,7 +323,7 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
     )
     _write_item(synced, r_old, summary="Read earlier")
     _write_item(synced, r_new, summary="Read most recent")
-    _write_item(synced, u_hi, summary="Pending high grade")
+    _write_item(synced, u_hi, summary="Unread high grade")
     _write_item(synced, u_lo, summary="Unread low grade")
     id_a, id_b = canonical_conflict_pair(c1, c2)
     (synced / "v3" / "conflicts.json").write_text(
@@ -340,15 +338,12 @@ def test_postcompact_replay_tiers_pending_inclusion_and_conflict_exclusion(
     )
 
     session = "sess-replay"
-    record_injected(state, session, [c1, r_old, r_new, u_lo])
+    record_injected(state, session, [c1, r_old, r_new, u_lo, u_hi])
+    with _locked_session(state, session) as st:
+        st.injected[u_hi]["grade"] = 3
     read_item(synced, None, c1, session=session, state_dir=state)
     read_item(synced, None, r_old, session=session, state_dir=state)
     read_item(synced, None, r_new, session=session, state_dir=state)
-
-    pending = PendingPost(
-        "plan-1", "unsent", [{"id": u_hi, "line_hash": "", "grade": 3}], {}
-    )
-    open_delivery(state, session, SessionDelivery("feedface", 2, {}, [pending]))
 
     plan = replay_session(synced, None, session=session, state_dir=state)
     assert "[CONFLICT" in plan.text

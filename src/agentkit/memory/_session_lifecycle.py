@@ -170,8 +170,6 @@ def replay_session(
         raw_ids: list[str] = sorted(state.read) + list(
             _ordered_seq_ids(state.injected, "seq")
         )
-        if state.delivery is not None:
-            raw_ids.extend(it["id"] for p in state.delivery.posts for it in p.items)
         if not raw_ids:
             state.reset_after_replay()
             return ReplayPlan(
@@ -189,7 +187,6 @@ def replay_session(
             session_id=session,
             injected=state.injected,
             read_map=state.read,
-            delivery=state.delivery,
             host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
