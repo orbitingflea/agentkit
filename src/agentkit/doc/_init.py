@@ -14,7 +14,13 @@ from agentkit.doc._git import (
     head_sha,
     resolve_repo_folder,
 )
-from agentkit.doc._sync import ensure_private_remote, fetch_branch
+from agentkit.doc._state import normalize_folder
+from agentkit.doc._sync import (
+    ensure_ignored_files_kept,
+    ensure_private_remote,
+    fetch_branch,
+    sync_repo,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +33,11 @@ class InitResult:
 
 
 def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
+    _run_git(root, ["symbolic-ref", "HEAD", f"refs/heads/{repo.branch}"])
     if repo.remote is not None:
         ensure_private_remote(repo.remote)
         if remote_sha := fetch_branch(root, repo.remote, repo.branch):
+            ensure_ignored_files_kept(root, remote_sha)
             _run_git(root, ["merge", "--quiet", "--ff-only", remote_sha])
             return "cloned"
     index = root / repo.subdir / "index.md"
@@ -42,10 +50,12 @@ def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
         root,
         ["commit", "--quiet", "-m", "Initialize documentation", "--", str(index)],
     )
+    sync_repo(repo)
     return "created"
 
 
 def _link_folder(repo: RepoConfig, root: Path, link: Path, folder: str) -> None:
+    (root / normalize_folder(folder)).mkdir(parents=True, exist_ok=True)
     target = root / resolve_repo_folder(repo, folder)
     if link.is_symlink() and link.resolve() == target:
         return
@@ -58,7 +68,7 @@ def init_repo(repo: RepoConfig) -> InitResult:
         repo.path.mkdir(parents=True, exist_ok=True)
         inside = _run_git(repo.path, ["rev-parse", "--git-dir"], check=False)
         if inside.returncode != 0:
-            _run_git(repo.path, ["init", "--quiet", "-b", repo.branch])
+            _run_git(repo.path, ["init", "--quiet"])
         root = ensure_git_repo(repo.path)
         status = "existing" if head_sha(root) else _populate(repo, root)
         for link, folder in repo.links:

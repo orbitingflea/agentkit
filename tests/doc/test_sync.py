@@ -71,7 +71,6 @@ def test_two_machines_share_one_remote(tmp_path: Path, remote: Path) -> None:
     one = _machine(tmp_path, "one", remote)
     assert check_repo(one).ok
     assert init_repo(one).status == "existing"
-    assert sync_repo(one).status == "pushed"
     assert sync_repo(one).status == "up_to_date"
 
     two = RepoConfig(name="wiki", path=tmp_path / "two", remote=str(remote))
@@ -90,7 +89,6 @@ def test_two_machines_share_one_remote(tmp_path: Path, remote: Path) -> None:
 
 def test_conflict_keeps_both_sides_until_resolved(tmp_path: Path, remote: Path) -> None:
     one = _machine(tmp_path, "one", remote)
-    sync_repo(one)
     two = _machine(tmp_path, "two", remote)
     (one.path / "index.md").write_text("one\n", encoding="utf-8")
     sync_repo(one)
@@ -118,7 +116,6 @@ def test_conflict_keeps_both_sides_until_resolved(tmp_path: Path, remote: Path) 
 
 def test_secrets_never_reach_the_remote(tmp_path: Path, remote: Path) -> None:
     repo = _machine(tmp_path, "one", remote)
-    sync_repo(repo)
     published = _git(remote, "rev-parse", "main")
     page = repo.path / "page.md"
 
@@ -138,6 +135,8 @@ def test_sync_needs_gitleaks_and_the_configured_branch(
     tmp_path: Path, remote: Path
 ) -> None:
     repo = _machine(tmp_path, "one", remote)
+    published = _git(remote, "rev-parse", "main")
+    (repo.path / "page.md").write_text("page\n", encoding="utf-8")
     _git(repo.path, "switch", "-qc", "draft")
     with pytest.raises(DocError, match="not on branch 'main'"):
         sync_repo(repo)
@@ -145,7 +144,23 @@ def test_sync_needs_gitleaks_and_the_configured_branch(
     (tmp_path / "bin/gitleaks").write_text("#!/missing\n", encoding="utf-8")
     with pytest.raises(DocError, match="cannot run gitleaks"):
         sync_repo(repo)
-    assert _git(remote, "for-each-ref") == ""
+    assert _git(remote, "for-each-ref", "--format=%(objectname)") == published
+
+
+def test_ignored_local_files_are_never_replaced(tmp_path: Path, remote: Path) -> None:
+    one = _machine(tmp_path, "one", remote)
+    two = _machine(tmp_path, "two", remote)
+    (one.path / "draft.md").write_text("theirs\n", encoding="utf-8")
+    sync_repo(one)
+    fresh = RepoConfig(name="wiki", path=tmp_path / "fresh", remote=str(remote))
+    fresh.path.mkdir()
+    _git(fresh.path, "init", "-q")
+    for repo, act in ((two, sync_repo), (fresh, init_repo)):
+        (repo.path / ".git/info/exclude").write_text("draft.md\n", encoding="utf-8")
+        (repo.path / "draft.md").write_text("mine\n", encoding="utf-8")
+        with pytest.raises(DocError, match="ignored local files.*draft.md"):
+            act(repo)
+        assert (repo.path / "draft.md").read_text(encoding="utf-8") == "mine\n"
 
 
 @pytest.fixture
@@ -174,7 +189,7 @@ def host() -> Iterator[tuple[str, dict[str, tuple[int, str]]]]:
     ("status", "content_type", "error"),
     [
         (401, "text/plain", None),
-        (404, "text/html", None),
+        (404, "text/html", "cannot verify"),
         (200, "application/x-git-upload-pack-advertisement", "remote is public"),
         (200, "text/html", "cannot verify"),
         (403, "text/html", "cannot verify"),
@@ -215,6 +230,12 @@ def test_anonymous_url(remote: str, url: str | None) -> None:
     assert _anonymous_url(remote) == url
 
 
+@pytest.mark.parametrize("remote", ["origin", "../docs.git", "git://example.com/x"])
+def test_remote_must_name_its_location(remote: str) -> None:
+    with pytest.raises(DocError, match="remote"):
+        ensure_private_remote(remote)
+
+
 def test_cli_init_links_folders_and_sync_reports_each_repo(
     tmp_path: Path, remote: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -232,13 +253,13 @@ path = "local"
 path = "wiki"
 remote = "{remote}"
 [repos.wiki.links]
-"app/docs" = "."
+"app/docs" = "guides/app"
 """,
         encoding="utf-8",
     )
     for repo in ("local", "wiki", "wiki"):
         assert main(["init", "--config", str(config), "--repo", repo]) == 0
-    assert (app / "docs").resolve() == tmp_path / "wiki"
+    assert (app / "docs").resolve() == tmp_path / "wiki/guides/app"
 
     capsys.readouterr()
     assert main(["sync", "--config", str(config), "--json"]) == 1
@@ -246,7 +267,7 @@ remote = "{remote}"
     assert [(r["repo"], r["status"]) for r in report["repos"]] == [
         ("broken", "failed"),
         ("local", "local_only"),
-        ("wiki", "pushed"),
+        ("wiki", "up_to_date"),
     ]
 
     (app / "docs").unlink()
@@ -258,9 +279,10 @@ remote = "{remote}"
 def test_init_keeps_existing_files_and_rejects_nested_paths(tmp_path: Path) -> None:
     repo = RepoConfig(name="wiki", path=tmp_path / "wiki")
     repo.path.mkdir()
+    _git(repo.path, "init", "-q", "-b", "trunk")
     (repo.path / "index.md").write_text("# Mine\n", encoding="utf-8")
     assert init_repo(repo).status == "created"
-    assert _git(repo.path, "show", "HEAD:index.md") == "# Mine"
+    assert _git(repo.path, "show", "main:index.md") == "# Mine"
     with pytest.raises(DocError, match="standalone git repository root"):
         init_repo(RepoConfig(name="nested", path=repo.path / "docs"))
 
@@ -288,6 +310,7 @@ def test_size_limits(tmp_path: Path) -> None:
         ('remote = "https://me:token@example.com/docs.git"', "credentials"),
         ('remote = "https://token@example.com/docs.git"', "credentials"),
         ('remote = "/srv/docs.git"\nsubdir = "docs"', "whole repository"),
+        ('remote = "https://[bad/x"', "not a valid URL"),
         ("max_page_bytes = 0", "positive integer"),
         ("links = { docs = 1 }", "non-empty string"),
     ],

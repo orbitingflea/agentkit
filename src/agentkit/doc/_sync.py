@@ -15,7 +15,6 @@ from agentkit.doc._config import DocError, RepoConfig
 from agentkit.doc._git import _git_env, _run_git, ensure_git_repo, head_sha
 
 _PROBE_TIMEOUT_SECONDS = 30
-_NOT_PUBLIC_STATUSES = frozenset({401, 404})
 _ADVERTISEMENT_TYPE = "application/x-git-upload-pack-advertisement"
 
 
@@ -29,14 +28,14 @@ class SyncResult:
 
 
 def _anonymous_url(remote: str) -> str | None:
+    if remote.startswith(("/", "file://")):
+        return None
     scheme, separator, _ = remote.partition("://")
     if not separator:
         host, colon, path = remote.partition(":")
         if not colon or "/" in host:
-            return None
+            raise DocError(f"remote must be a URL or an absolute path: {remote}")
         return f"https://{host.rpartition('@')[2]}/{path.strip('/')}"
-    if scheme == "file":
-        return None
     if scheme in ("http", "https"):
         return remote.rstrip("/")
     if scheme == "ssh":
@@ -61,7 +60,7 @@ def ensure_private_remote(remote: str) -> None:
                 raise DocError(f"remote is public; make it private first: {remote}")
             reason = "the host answered without a Git response"
     except urllib.error.HTTPError as exc:
-        if exc.code in _NOT_PUBLIC_STATUSES:
+        if exc.code == 401:
             return
         reason = f"HTTP {exc.code}"
     except (OSError, HTTPException, ValueError) as exc:
@@ -114,6 +113,20 @@ def _commit_changes(root: Path) -> None:
     _run_git(root, ["commit", "--quiet", "-m", "Sync documentation changes"])
 
 
+def ensure_ignored_files_kept(root: Path, incoming: str) -> None:
+    """Raise when an incoming tree would replace files that Git ignores locally."""
+    ignored = _run_git(
+        root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]
+    ).stdout.split("\0")
+    tracked = _run_git(
+        root, ["ls-tree", "-r", "-z", "--name-only", incoming]
+    ).stdout.split("\0")
+    if clash := sorted((set(ignored) & set(tracked)) - {""}):
+        raise DocError(
+            f"remote pages would replace ignored local files in {root}: {', '.join(clash)}"
+        )
+
+
 def _merge_remote(root: Path, remote_sha: str) -> None:
     preview = _run_git(
         root,
@@ -129,14 +142,16 @@ def _merge_remote(root: Path, remote_sha: str) -> None:
         ],
         check=False,
     )
+    tree, *conflicts = preview.stdout.splitlines() or [""]
     if preview.returncode == 1:
-        files = ", ".join(preview.stdout.splitlines()[1:])
+        files = ", ".join(conflicts)
         raise DocError(
             f"local and remote edits conflict in {files}; nothing was merged or pushed. "
             f"Run 'git merge {remote_sha}' in {root}, resolve, commit, and sync again"
         )
     if preview.returncode != 0:
         raise DocError(f"cannot merge remote into {root}: {preview.stderr.strip()}")
+    ensure_ignored_files_kept(root, tree)
     _run_git(
         root, ["merge", "--quiet", "--no-edit", "--ff", "--no-autostash", remote_sha]
     )

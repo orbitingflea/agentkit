@@ -131,7 +131,7 @@ def _resolve_path(raw: Any, base_dir: Path, field: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
         raise ConfigError(f"{field} must be a non-empty path string")
     expanded = Path(raw.strip()).expanduser()
-    return Path(os.path.normpath(base_dir / expanded))
+    return expanded if expanded.is_absolute() else (base_dir / expanded).resolve()
 
 
 def _resolve_paths(raw: Any, base_dir: Path, field: str) -> tuple[Path, ...]:
@@ -154,7 +154,10 @@ def _parse_remote(entry: dict[str, Any], section: str) -> str | None:
     if "remote" not in entry:
         return None
     remote = _req_str(entry, "remote", section)
-    parts = urllib.parse.urlsplit(remote)
+    try:
+        parts = urllib.parse.urlsplit(remote)
+    except ValueError as exc:
+        raise ConfigError(f"{section}.remote is not a valid URL: {exc}") from exc
     if parts.password or (parts.scheme in ("http", "https") and parts.username):
         raise ConfigError(
             f"{section}.remote must not contain credentials; use a Git credential helper"
@@ -178,7 +181,10 @@ def _parse_links(
 ) -> tuple[tuple[Path, str], ...]:
     table = _table(raw, section)
     return tuple(
-        (_resolve_path(link, base_dir, section), _req_str(table, link, section))
+        (
+            _resolve_path(str(Path(link).parent), base_dir, section) / Path(link).name,
+            _req_str(table, link, section),
+        )
         for link in sorted(table)
     )
 

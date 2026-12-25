@@ -78,7 +78,7 @@ State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-
 
 All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
-- `agentkit doc init [--repo <name>] [--json]`: creates each configured repository, or fetches it when the remote already has the branch, and creates missing links. It keeps existing repositories and files, and it stops when a link path is already in use.[^doc-init]
+- `agentkit doc init [--repo <name>] [--json]`: creates each configured repository and pushes its first commit, or fetches it when the remote already has the branch. It also creates missing links and their target folders. It keeps existing repositories and files, and it stops when a link path is already in use.[^doc-init]
 - `agentkit doc sync [--repo <name>] [--json]`: commits all local changes, merges the remote branch, and pushes. Run it from a timer for continuous backup. Exits `1` when any repository fails.[^doc-sync]
 - `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 and size checks on Markdown pages that neither Git nor `ignore` excludes (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets, except targets that start with `$`, such as `$repo/page.md`). Exits `0` when clean and `1` when issues are found.[^doc-check]
 - `agentkit doc status [--repo <name>] [--json]`: shows the recorded checkpoint SHA, unconfirmed commits and dirty files above the checkpoint, and the oldest-unvisited folder per repository.[^doc-cli]
@@ -89,11 +89,12 @@ All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
 ## Sync safety
 
-`sync` needs Git 2.38 or later and [`gitleaks`](https://github.com/gitleaks/gitleaks) 8.19 or later on `PATH`. It stops without pushing in each of these cases.[^doc-sync]
+Remote sync needs Git 2.38 or later and [`gitleaks`](https://github.com/gitleaks/gitleaks) 8.19 or later on `PATH`. It stops without pushing in each of these cases.[^doc-sync]
 
 - **Secret found.** `gitleaks` scans local changes before the commit and every outgoing commit before the push. Its output hides the secret. A repository can hold a `.gitleaks.toml` or `.gitleaksignore` file for false alarms.
-- **Remote not proven private.** Before a push, `sync` asks the remote's host for the repository over HTTPS without credentials. Only HTTP 401 or 404 counts as private. An SSH host needs an HTTPS server that gives one of these answers. A local path always counts as private.
+- **Remote not proven private.** Before a push, `sync` asks the remote's host for the repository over HTTPS without credentials. Only HTTP 401 counts as private. An SSH host must serve the same repository path over HTTPS. A local path always counts as private.
 - **Conflicting edits.** When both sides changed the same lines, both versions stay as they are, and the message names the files and the command that starts a manual merge.
+- **Ignored local file in the way.** `init` and `sync` never replace a local file that Git ignores.
 
 [^doc-cli]: CLI subcommands and exit status handling in `src/agentkit/doc/_cli.py`.
 [^doc-config]: Config file schema and environment overrides in `src/agentkit/doc/_config.py`.
