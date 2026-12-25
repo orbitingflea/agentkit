@@ -62,9 +62,13 @@ _AUTH_HEADER_RE = re.compile(
     r"\bAuthorization[\"']?\s*[:=]\s*[\"']?(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{16,})",
     re.IGNORECASE,
 )
+_ESCAPED_BREAK_RE = re.compile(r"\\[nrt]")
 _PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----\s+([A-Za-z0-9+/=\r\n \t]{32,})"
+    r"-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:[\s\d>\"'|+]*[A-Za-z-]+: [^\n]*\n)*"
+    r"((?:[A-Za-z0-9+/=\s>\"'|,:]|-(?!-))*)"
 )
+_BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
 # (category, pattern, strict_secret_check); group 1 is the secret body.
 _TOKEN_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
@@ -219,9 +223,9 @@ def _detect_env_dump(text: str) -> str | None:
 
 
 def _detect_secret(text: str) -> str | None:
-    for m in _PRIVATE_KEY_RE.finditer(text):
-        body = "".join(m.group(1).split())
-        if len(body) >= 32 and _looks_like_prefixed_token(body):
+    unescaped = _ESCAPED_BREAK_RE.sub("\n", text).replace("\\", "")
+    for m in _PRIVATE_KEY_RE.finditer(unescaped):
+        if _looks_like_key_body("".join(_BASE64_RUN_RE.findall(m.group(1)))):
             return "private_key"
     for category, pattern, strict in _TOKEN_RULES:
         check = _looks_like_real_secret if strict else _looks_like_prefixed_token
@@ -259,6 +263,13 @@ def _looks_like_secret_assignment(raw: str) -> bool:
     if _FILE_PATH_RE.match(val) or _DOTTED_IDENT_RE.match(val):
         return False
     return _looks_like_real_secret(val)
+
+
+def _looks_like_key_body(body: str) -> bool:
+    """Judge by randomness alone: random text can contain any placeholder word."""
+    if len(body) < 32 or body in (body.lower(), body.upper()):
+        return False
+    return _shannon_entropy(body) >= 3.5
 
 
 def _looks_like_prefixed_token(body: str) -> bool:

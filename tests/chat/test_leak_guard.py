@@ -305,9 +305,7 @@ _KEY_LAYOUTS: dict[str, Callable[[list[str]], str]] = {
 _KEYS = {
     "whole": _pem(_KEY_LINES),
     "encrypted": _pem(_PEM_HEADERS + _KEY_LINES, "RSA PRIVATE KEY"),
-    "pgp": _pem(
-        ["Version: Tool v2.0 (Linux)", "", *_KEY_LINES], "PGP PRIVATE KEY BLOCK"
-    ),
+    "pgp": _pem(["Version: GnuPG v2", "", *_KEY_LINES], "PGP PRIVATE KEY BLOCK"),
     "word in body": _pem(["fAkE" + _KEY_LINES[0], *_KEY_LINES[1:]]),
     "cut off": _pem(_KEY_LINES)[:2],
 }
@@ -318,6 +316,13 @@ _KEYS = {
 def test_blocks_private_keys_in_every_layout(key: str, layout: str) -> None:
     with pytest.raises(OutboundLeakError, match="private_key"):
         check_outbound_text(_KEY_LAYOUTS[layout](_KEYS[key]))
+
+
+@pytest.mark.parametrize("layout", ["plain", "json", "quoted", "source code"])
+def test_blocks_private_keys_after_free_text_headers(layout: str) -> None:
+    key = _pem(["Comment: v2.0 (https://tool.example)", "", *_KEY_LINES])
+    with pytest.raises(OutboundLeakError, match="private_key"):
+        check_outbound_text(_KEY_LAYOUTS[layout](key))
 
 
 @pytest.mark.parametrize(
