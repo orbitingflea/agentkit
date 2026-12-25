@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import MappingProxyType
 
@@ -486,3 +487,41 @@ def test_toolless_or_legacy_reply_fails_without_advancing_checked(
         .checked_synced
         == "1970-01-01"
     )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_store_error_after_a_good_apply_fails_the_run(tmp_path: Path) -> None:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    cfg = _make_cfg(tmp_path, synced=synced)
+    journals = cfg.paths.state_dir / "tx"
+
+    def _runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            replies = []
+            for slug, mode in (("alpha", 0o700), ("beta", 0o500)):
+                journals.mkdir(parents=True, exist_ok=True)
+                journals.chmod(mode)
+                op = {"op": "create_channel", "slug": slug, "label": slug}
+                replies.append(mcp.call("apply_operations", {"operations": [op]}))
+            journals.chmod(0o700)
+        assert [reply.is_error for reply in replies] == [False, True], replies
+        return OrganizerResult(reply="Done.")
+
+    out = run_compactor(
+        synced,
+        None,
+        pool=Pool.SYNCED,
+        config=cfg,
+        state_dir=cfg.paths.state_dir,
+        mode="patrol",
+        channel="global",
+        runner_override={"fake": _runner},
+        enforce_min_gap=False,
+        auto_commit=False,
+    )
+    assert (out.status, out.error_kind) == ("runner_failed", "store_error")
+    assert "Permission denied" in out.error_message
+    channels = load_routing(synced, None, state_dir=cfg.paths.state_dir).channels
+    assert "alpha" in channels and "beta" not in channels
+    assert channels["global"].checked_synced == "1970-01-01"
