@@ -313,9 +313,11 @@ class ZulipAdapter:
             operator_mention=op_mention,
             file_links=file_links,
         )
-        self._typing.stop_sync(sid, topic)
         sent: list[int] = []
-        with self._topic_locks.acquire((sid, topic_fold(topic))):
+        with (
+            self._topic_locks.acquire((sid, topic_fold(topic))),
+            self._typing.pause_for_send(sid, topic),
+        ):
             for chunk in chunks:
                 try:
                     mid = send_chunk_with_reconcile(
