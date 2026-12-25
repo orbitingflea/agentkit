@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -24,6 +25,7 @@ from agentkit.memory._ids import mint_item_id
 from agentkit.memory._journal import (
     build_journal_op,
     commit_and_apply_journal_locked,
+    is_pool_copy,
     mark_pool_copy,
     read_locked_pools,
     write_locked_pool,
@@ -49,8 +51,11 @@ class PoolSnapshot:
 
     @classmethod
     def read_locked(cls, root: Path) -> PoolSnapshot:
-        """Read the pool while the caller holds its lock."""
-        return cls(snapshot_pool_v3_files(root, Pool.SYNCED)[0])
+        """Read the pool while the caller holds its lock, failing on fs hazards."""
+        files, issues = snapshot_pool_v3_files(root, Pool.SYNCED)
+        if issues:
+            raise AgentKitMemoryError(f"{issues[0].file}: {issues[0].message}")
+        return cls(files)
 
     @property
     def digests(self) -> dict[str, str]:
@@ -179,10 +184,27 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
         )
 
 
+def resolve_synced_url(
+    effective: Path | None, configured: Path | None, url: str | None
+) -> str | None:
+    """Keep `url` only when `effective` resolves to `configured`."""
+    if effective is None or configured is None or not url:
+        return None
+    return url if os.path.realpath(effective) == os.path.realpath(configured) else None
+
+
 def sync_shared_pool(paths: HostPaths, state_dir: Path) -> PoolSync:
     """Update the local copy of the shared pool and send waiting cards to its owner."""
     root = paths.layout.synced
-    if paths.synced_url is None or root is None:
+    if root is None:
+        return PoolSync()
+    if paths.synced_url is None:
+        if is_pool_copy(root):
+            return PoolSync(
+                warnings=[
+                    f"shared pool not updated: {root} is a read-only copy without paths.synced_url configured"
+                ]
+            )
         return PoolSync()
     real_state = ensure_real_state_dir(state_dir)
     result = PoolSync()

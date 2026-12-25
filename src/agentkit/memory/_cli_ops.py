@@ -47,6 +47,7 @@ from agentkit.memory._bookmarks import resolve_session_targets
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._journal import check_pool_owned, is_pool_copy
 from agentkit.memory._pool_server import PoolServer
+from agentkit.memory._pool_sync import resolve_synced_url
 from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
 
 _NO_STORE_MESSAGE = render("memory/cli#paths")
@@ -105,7 +106,8 @@ def _resolve_store_args(
     cli_layout = StoreLayout(synced=raw_synced, local=raw_local)
     has_cli_pools = cli_layout.is_configured
     if host_paths is None:
-        default_exists = default_host_config_path().is_file()
+        default_path = default_host_config_path()
+        default_exists = default_path.is_file()
         need_host = (
             args.host is not None
             or (
@@ -113,10 +115,13 @@ def _resolve_store_args(
                 and (require_store or (has_pool_flags and default_exists))
             )
             or (raw_state is None and default_exists)
+            or (raw_synced is not None and default_exists)
         )
         if need_host:
             try:
-                host_paths = load_host_paths(args.host)
+                host_paths = load_host_paths(
+                    args.host if args.host is not None else default_path
+                )
             except ConfigError:
                 if args.host is not None or (require_store and not has_cli_pools):
                     raise
@@ -141,8 +146,10 @@ def _resolve_store_args(
         state_dir=state_dir,
         transcript_roots=roots,
         repo_root=sources.repo_root if sources is not None else None,
-        synced_url=(
-            host_paths.synced_url if host_paths and not has_cli_pools else None
+        synced_url=resolve_synced_url(
+            layout.synced,
+            host_paths.layout.synced if host_paths else None,
+            host_paths.synced_url if host_paths else None,
         ),
     )
 

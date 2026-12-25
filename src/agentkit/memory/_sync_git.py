@@ -21,7 +21,7 @@ from agentkit.memory._git_commit import (
     _sanitized_git_env,
 )
 from agentkit.memory._ids import mint_item_id
-from agentkit.memory._journal import write_locked_pool
+from agentkit.memory._journal import check_pool_owned, write_locked_pool
 from agentkit.memory._locks import ensure_real_state_dir, file_lock, git_lock_path
 from agentkit.memory._store import verify_v3_store
 from agentkit.memory._sync_git_ops import (
@@ -82,6 +82,7 @@ def sync_synced_pool(
     auto_push: bool = False,
 ) -> SyncMergeResult:
     """Fetch remote, deterministically merge `synced/v3/`, and optionally push via host git."""
+    check_pool_owned(pool_root)
     real_repo = _resolve_pool_repo(pool_root)
     if real_repo is None:
         return SyncMergeResult(status="no_repo")

@@ -31,6 +31,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._git_commit import ensure_local_pool_git_repo
 from agentkit.memory._ids import item_sort_key, validate_item_id
+from agentkit.memory._journal import check_pool_owned
 from agentkit.memory._locks import (
     atomic_write_bytes,
     ensure_safe_dir,
@@ -216,6 +217,7 @@ def init_v3_pool(
 ) -> None:
     """Initialize an empty v3 pool layout (`v3/store.toml`, `items/`, `channels/global.md`)."""
     validate_iso_date(checked_date, field="checked")
+    check_pool_owned(pool_root)
     ensure_safe_dir(pool_root)
     if pool is Pool.LOCAL and (pool_root / ".git").is_symlink():
         raise ValidationError(

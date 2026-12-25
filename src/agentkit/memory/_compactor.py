@@ -33,7 +33,7 @@ from agentkit.memory._compactor_scheduler import (
     sort_buffer_by_age,
 )
 from agentkit.memory._git_commit import commit_v3_snapshot
-from agentkit.memory._journal import recover_pending_tx
+from agentkit.memory._journal import check_pool_owned, recover_pending_tx
 from agentkit.memory._locks import (
     _trylock_run,
     _unlock_and_unlink,
@@ -299,6 +299,7 @@ def run_compactor(
     pool_root = layout.pool_root(pool)
     if pool_root is None:
         raise ValidationError(f"{pool.value} pool path is not configured")
+    check_pool_owned(pool_root)
     real_state = ensure_real_state_dir(state_dir)
     verify_v3_store(pool_root, pool)
 

@@ -20,7 +20,11 @@ from agentkit.memory._git_commit import commit_v3_snapshot
 from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._lint import lint_store
 from agentkit.memory._ops import append_item
-from agentkit.memory._pool_sync import queue_card, sync_shared_pool
+from agentkit.memory._pool_sync import (
+    queue_card,
+    resolve_synced_url,
+    sync_shared_pool,
+)
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._session import list_catalog
@@ -108,6 +112,19 @@ def _commit_window_drafts(
         for attempt in range(3):
             try:
                 if draft.pool is Pool.SYNCED and is_pool_copy(root):
+                    if (
+                        resolve_synced_url(
+                            root,
+                            config.paths.layout.synced,
+                            config.paths.synced_url,
+                        )
+                        is None
+                    ):
+                        return (
+                            review_added,
+                            new_summaries,
+                            f"{root} is a read-only copy without paths.synced_url configured",
+                        )
                     new_id = queue_card(
                         state_dir,
                         host_tag=config.host.tag,
