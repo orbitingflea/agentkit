@@ -457,7 +457,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
     def _timeout_git(*_a: object, **_kw: object) -> object:
         raise subprocess.TimeoutExpired(cmd=["git"], timeout=30.0)
 
-    monkeypatch.setattr("agentkit.memory._sync_git._run_git", _timeout_git)
+    monkeypatch.setattr("agentkit.memory._git_commit._run_git", _timeout_git)
     assert has_upstream_remote(pool_b) is False
     monkeypatch.undo()
 
