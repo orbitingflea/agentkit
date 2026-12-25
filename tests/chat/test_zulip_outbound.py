@@ -63,6 +63,12 @@ def test_send_neutralizes_wildcards_stops_typing_and_chunks() -> None:
             assert "@**all**" not in srv.sent_messages[-1]["content"]
             assert "@_**all** end" in srv.sent_messages[-1]["content"]
 
+            # Silent marks outside the code can also make the post too long.
+            adapter.send(
+                "zulip-10", "ops", "@**all** " + "x" * 14 + "\n```\n@**all**\n```"
+            )
+            assert all("@**all**" not in m["content"] for m in srv.sent_messages)
+
 
 def test_can_edit_enforces_edit_window_allow_flag_and_repost_guard(
     tmp_path: Path,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import threading
 import time
@@ -80,6 +81,7 @@ class FakeZulipServer:
             }
         }
         self.streams: dict[int, dict[str, Any]] = {}
+        self.failing_streams: set[int] = set()
         self.subscribed_streams: set[int] = set()
         self.messages: dict[int, dict[str, Any]] = {}
         self._extra_topics: dict[int, list[str]] = {}
@@ -423,6 +425,12 @@ class FakeZulipServer:
     def _do_get_messages(self, query: dict[str, str]) -> tuple[int, dict[str, Any]]:
         with self._cond:
             self.message_fetches.append(dict(query))
+            for cond in json.loads(query.get("narrow", "[]")):
+                if cond["operator"] in ("stream", "channel"):
+                    if (sid := int(cond["operand"])) in self.failing_streams:
+                        return 502, _err("BAD_GATEWAY", "try again")
+                    if sid not in self.streams:
+                        return 400, _err("BAD_REQUEST", "Invalid narrow operator")
             return select_messages(
                 self.messages,
                 query,

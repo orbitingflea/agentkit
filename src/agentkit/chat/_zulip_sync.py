@@ -318,6 +318,32 @@ def reconcile_offline_renames(
         )
 
 
+def _missed_messages(
+    client: ZulipClient,
+    settings: ZulipSettings,
+    stream_id: int,
+    after: int,
+    stop: threading.Event,
+) -> list[Mapping[str, Any]]:
+    missed: list[Mapping[str, Any]] = []
+    for _ in range(_CATCHUP_MAX_PAGES):
+        if stop.is_set():
+            break
+        msgs, found_newest = client.get_messages(
+            anchor=after,
+            num_before=0,
+            num_after=_CATCHUP_PAGE_SIZE,
+            narrow=[{"operator": "stream", "operand": stream_id}],
+            timeout=settings.send_timeout,
+        )
+        newer = [m for m in msgs if (opt_int(m.get("id")) or 0) > after]
+        missed += newer
+        if found_newest or not newer:
+            break
+        after = max(int(m["id"]) for m in newer)
+    return missed
+
+
 def catch_up_streams(
     core: Core,
     router: Router,
@@ -327,10 +353,11 @@ def catch_up_streams(
     stop: threading.Event,
     on_message: MessageHandler,
 ) -> None:
-    """Read messages the bridge missed, stream by stream.
+    """Read the messages the bridge missed, then handle them in ID order.
 
     Message IDs grow across the whole server, so a stream with no saved message
-    starts after the newest message saved for any stream.
+    starts after the newest message saved for any stream. That is safe because no
+    message is handled before every stream is read.
     """
     marks = {
         sid: state.highest_user_ext_id(core, stream_project(settings.project, sid)) or 0
@@ -339,30 +366,15 @@ def catch_up_streams(
     newest = max(marks.values(), default=0)
     if not newest:
         return
+    missed: list[Mapping[str, Any]] = []
     for sid, mark in marks.items():
-        watermark = mark or newest
-        narrow = [{"operator": "stream", "operand": sid}]
-        for _ in range(_CATCHUP_MAX_PAGES):
-            if stop.is_set():
-                return
-            msgs, found_newest = client.get_messages(
-                anchor=watermark,
-                num_before=0,
-                num_after=_CATCHUP_PAGE_SIZE,
-                narrow=narrow,
-                timeout=settings.send_timeout,
-            )
-            newer = sorted(
-                (
-                    m
-                    for m in msgs
-                    if (mid := opt_int(m.get("id"))) is not None and mid > watermark
-                ),
-                key=lambda m: int(m["id"]),
-            )
-            for m in newer:
-                on_message(m, m.get("flags"), core, router)
-            if newer:
-                watermark = int(newer[-1]["id"])
-            if found_newest or not newer:
-                break
+        try:
+            missed += _missed_messages(client, settings, sid, mark or newest, stop)
+        except ZulipApiError as exc:
+            if exc.status != 400:
+                raise
+            logger.warning("Zulip channel %s cannot be read (%s)", sid, exc)
+    if stop.is_set():
+        return
+    for msg in sorted(missed, key=lambda m: int(m["id"])):
+        on_message(msg, msg.get("flags"), core, router)

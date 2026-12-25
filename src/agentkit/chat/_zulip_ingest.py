@@ -92,7 +92,6 @@ class ZulipIngest:
 
     def stop(self) -> None:
         self._stop.set()
-        self._echo.cancel_all()
         self._delete_queue()
 
     def _delete_queue(self) -> None:

@@ -237,6 +237,29 @@ def test_catch_up_reads_the_first_mention_in_a_stream(tmp_path: Path) -> None:
             assert core.find_thread_by_key("zulip-20", "old") is None
 
 
+def test_catch_up_loses_no_message_when_a_channel_fails(tmp_path: Path) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10, 20, 999]) as (_, _, _, rt):
+            srv.mention(10, "bug", "start")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.failing_streams.add(20)
+            srv.message_fetches.clear()
+            srv.expire_queues()
+            srv.mention(20, "deploy", "older message", emit_event=False)
+            srv.mention(10, "bug", "newer message", emit_event=False)
+            assert srv.wait_for(
+                lambda: any("20" in f.get("narrow", "") for f in srv.message_fetches)
+            )
+            srv.failing_streams.clear()
+            assert srv.wait_for(lambda: len(rt.calls) == 3, timeout=15.0)
+            assert "older message" in rt.calls[1][1]
+            assert "newer message" in rt.calls[2][1]
+
+
 def test_offline_move_of_the_first_message_leaves_the_thread(tmp_path: Path) -> None:
     with FakeZulipServer() as srv:
         srv.add_stream(10, "dev")

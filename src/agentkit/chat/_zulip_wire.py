@@ -336,22 +336,17 @@ def neutralize_outbound_mentions(
 ) -> str:
     """Convert active wildcard and group mentions to silent form.
 
-    Code keeps its mentions, unless `text` is longer than one message: a split can
-    cut a code block, and Zulip then reads its second part as plain text.
+    Code keeps its mentions, unless the result is longer than one message: a split
+    can cut a code block, and Zulip then reads its second part as plain text.
     """
-    if len(text) > limit:
-        return _neutralize_plain_segment(text)
     out: list[str] = []
     pos = 0
     for match in _CODE_SPAN_RE.finditer(text):
-        start, end = match.span()
-        if start > pos:
-            out.append(_neutralize_plain_segment(text[pos:start]))
-        out.append(text[start:end])
-        pos = end
-    if pos < len(text):
-        out.append(_neutralize_plain_segment(text[pos:]))
-    return "".join(out)
+        out += [_neutralize_plain_segment(text[pos : match.start()]), match.group()]
+        pos = match.end()
+    out.append(_neutralize_plain_segment(text[pos:]))
+    kept = "".join(out)
+    return kept if len(kept) <= limit else _neutralize_plain_segment(text)
 
 
 def split_message(text: str, *, limit: int = ZULIP_DEFAULT_MAX_CONTENT) -> list[str]:
