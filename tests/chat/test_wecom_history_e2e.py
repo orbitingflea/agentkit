@@ -107,6 +107,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert "[u-bob] @bot 刚才聊了啥" in first_prompt
             assert first_prompt.count("刚才聊了啥") == 1
 
+            time.sleep(0.25)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj + 1),
@@ -122,7 +123,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert len(seen_turns) == 2
             assert ".wav" in seen_turns[1][1]
 
-            time.sleep(0.75)
+            time.sleep(0.35)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj - 1),
@@ -132,7 +133,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     "text": {"content": "window expired chatter"},
                 }
             )
-            time.sleep(0.25)
+            time.sleep(0.2)
             assert len(seen_turns) == 2
 
             proj = adapter.chat_project("group", "wr-team")
