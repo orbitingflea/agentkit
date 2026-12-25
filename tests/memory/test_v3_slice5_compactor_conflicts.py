@@ -375,6 +375,9 @@ def test_h5_pool_isolation_synced_never_reads_local_and_local_never_mutates_sync
             s_read = mcp.call("read_item", {"id": s_id})
             assert not s_read.is_error and s_read.data is not None
             assert s_read.data["read_only"] is True
+            # `as_of` is the only date that says which card is newer.
+            assert s_read.data["as_of"] and "recorded_at" not in s_read.data
+            assert "as_of=" in req.prompt and "recorded_at" not in req.prompt
             res = mcp.call(
                 "apply_operations",
                 {

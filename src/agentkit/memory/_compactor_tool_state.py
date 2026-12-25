@@ -91,7 +91,6 @@ def item_to_dict(
         "pool": item.pool.value,
         "channels": list(channels),
         "as_of": item.as_of,
-        "recorded_at": item.recorded_at,
         "keywords": item.keywords,
         "summary": item.summary,
         "sources": list(item.sources),
