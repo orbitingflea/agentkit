@@ -135,16 +135,17 @@ helper = "working"
 
 #[test]
 fn a_broken_config_is_reported() {
-    let home = home_with_config("agentkit-helper-broken", "[helper.demo\n");
+    let home = home_with_config("agentkit-helper-broken", "\nenv = { TOKEN = \"hidden }\n");
     let stop = r#"{"event":"Stop","session_id":"s"}"#;
     let out = run_hook_output(&home.cfg, &home.state, stop, &[]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("config.toml is not TOML"),
+        stderr.contains("config.toml:2 is not TOML"),
         "got: {stderr:?}"
     );
+    assert!(!stderr.contains("hidden"), "got: {stderr:?}");
 
     fs::remove_dir_all(home.tmp).unwrap();
 }

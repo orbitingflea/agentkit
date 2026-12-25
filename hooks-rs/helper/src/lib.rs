@@ -164,8 +164,16 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         Err(err) if is_missing_file(&err) => return Ok(()),
         Err(err) => return Err(format!("cannot read {}: {err}", cfg_path.display())),
     };
-    let conf: toml::Table = toml::from_str(&cfg_text)
-        .map_err(|err| format!("{} is not TOML: {err}", cfg_path.display()))?;
+    // The full error text quotes the bad line, which can hold a secret.
+    let conf: toml::Table = toml::from_str(&cfg_text).map_err(|err| {
+        let before = err.span().and_then(|span| cfg_text.get(..span.start));
+        format!(
+            "{}:{} is not TOML: {}",
+            cfg_path.display(),
+            before.unwrap_or_default().matches('\n').count() + 1,
+            err.message()
+        )
+    })?;
 
     let mut bound: HashSet<&str> = HashSet::new();
     if let Some(plugins) = conf.get("plugin").and_then(toml::Value::as_table) {
