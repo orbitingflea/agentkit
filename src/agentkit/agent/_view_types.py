@@ -52,26 +52,6 @@ def validate_session_view_kind(view: object) -> SessionViewKind:
     raise ConfigError(f"view must be one of {sorted(SESSION_VIEWS)}: {view!r}")
 
 
-def parse_session_event_kind(kind: object) -> SessionEventKind | None:
-    if kind == "user":
-        return "user"
-    if kind == "agent_message":
-        return "agent_message"
-    if kind == "notice":
-        return "notice"
-    if kind == "control":
-        return "control"
-    if kind == "assistant":
-        return "assistant"
-    if kind == "tool_call":
-        return "tool_call"
-    if kind == "tool_result":
-        return "tool_result"
-    if kind == "thinking":
-        return "thinking"
-    return None
-
-
 def _plain_json(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _plain_json(v) for k, v in value.items()}

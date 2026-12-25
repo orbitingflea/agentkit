@@ -17,7 +17,7 @@ from agentkit.agent._view_types import (
     check_positive_int,
 )
 
-ERROR_MAX_CHARS = 400
+_ERROR_MAX_CHARS = 400
 _BULKY_ARG_MAX_CHARS = 200
 _SCALAR_ARG_MAX_CHARS = 500
 _NO_CLIP_ARG_KEYS = frozenset(
@@ -140,7 +140,6 @@ def _format_event_lines(
     effective_view: SessionViewKind | None,
     user_max_chars: int | None,
     assistant_max_chars: int | None,
-    error_max_chars: int,
 ) -> list[tuple[SessionEventKind, str]]:
     if event.kind == "user":
         text = event.text.strip()
@@ -186,7 +185,7 @@ def _format_event_lines(
                 out.append(
                     (
                         "tool_result",
-                        f"ToolError: {compact_text(raw_err, error_max_chars)}",
+                        f"ToolError: {compact_text(raw_err, _ERROR_MAX_CHARS)}",
                     )
                 )
         elif effective_view != "trace" and event.output is not None:
@@ -200,7 +199,7 @@ def _format_event_lines(
             if not raw_err:
                 return []
             return [
-                ("tool_result", f"ToolError: {compact_text(raw_err, error_max_chars)}")
+                ("tool_result", f"ToolError: {compact_text(raw_err, _ERROR_MAX_CHARS)}")
             ]
         raw_out = (event.output if event.output is not None else event.text).strip()
         if not raw_out:
@@ -225,7 +224,6 @@ def render_trace_event(event: SessionEvent) -> str:
         effective_view="trace",
         user_max_chars=None,
         assistant_max_chars=None,
-        error_max_chars=ERROR_MAX_CHARS,
     )
     return "\n".join(line for _, line in lines)
 
@@ -258,7 +256,6 @@ def render_session_view(
     max_chars: int | None = None,
     user_max_chars: int | None = None,
     assistant_max_chars: int | None = None,
-    error_max_chars: int = ERROR_MAX_CHARS,
     preserve_last_user: bool = False,
 ) -> str:
     """Render a SessionView or SessionEvent sequence into compact readable text."""
@@ -278,7 +275,6 @@ def render_session_view(
         check_positive_int(user_max_chars, "user_max_chars")
     if assistant_max_chars is not None:
         check_positive_int(assistant_max_chars, "assistant_max_chars")
-    check_positive_int(error_max_chars, "error_max_chars")
 
     effective_view: SessionViewKind | None = (
         view
@@ -293,7 +289,6 @@ def render_session_view(
                 effective_view=effective_view,
                 user_max_chars=user_max_chars,
                 assistant_max_chars=assistant_max_chars,
-                error_max_chars=error_max_chars,
             )
         )
 

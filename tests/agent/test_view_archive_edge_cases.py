@@ -121,16 +121,14 @@ def test_archive_fallback_error_preserves_original_error_detail(
 
 
 def test_explicit_archive_dir_does_not_inherit_ambient_env_index(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = resolve_archive_config(
-        archive_dir=tmp_path / "explicit",
-        env={
-            "AGENTKIT_TRANSCRIPT_ARCHIVE_DIR": str(tmp_path / "env-dir"),
-            "AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX": str(tmp_path / "env-index.tsv"),
-        },
-        config_path=tmp_path / "missing.json",
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTKIT_TRANSCRIPT_ARCHIVE_DIR", str(tmp_path / "env-dir"))
+    monkeypatch.setenv(
+        "AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX", str(tmp_path / "env-index.tsv")
     )
+    cfg = resolve_archive_config(archive_dir=tmp_path / "explicit")
     assert cfg.archive_dir == tmp_path / "explicit"
     assert cfg.archive_index is None
 

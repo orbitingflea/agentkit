@@ -183,28 +183,24 @@ def _hit(
 
 @contextmanager
 def open_object(
-    root: Path | ArchiveConfig, name: str, total: int | None
+    config: ArchiveConfig, name: str, total: int | None
 ) -> Generator[tuple[int, int], None, None]:
     if not _OBJECT.fullmatch(name):
         raise ValueError(name)
-    remote = root.pack_dir if isinstance(root, ArchiveConfig) else root
+    remote, cache = config.pack_dir, config.cache_dir
     if remote is None:
         raise ValueError(name)
-    if (
-        not isinstance(root, ArchiveConfig)
-        or root.cache_dir is None
-        or (total is not None and total > root.cache_max_bytes)
-    ):
+    if cache is None or (total is not None and total > config.cache_max_bytes):
         with _source(remote, name, total) as result:
             yield result
         return
 
     with ExitStack() as files:
-        with _cache_directory(root.cache_dir, root) as directory:
+        with _cache_directory(cache, config) as directory:
             result = _hit(directory, name, total, files)
             if result is None:
                 with _fill_lock(directory, name):
                     result = _hit(directory, name, total, files) or _fill(
-                        directory, remote, name, total, root.cache_max_bytes, files
+                        directory, remote, name, total, config.cache_max_bytes, files
                     )
         yield result

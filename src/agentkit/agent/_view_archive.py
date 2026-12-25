@@ -309,8 +309,6 @@ def resolve_archived_for_session_id(
 def resolve_archived_for_path(
     file_path: Path,
     config: ArchiveConfig,
-    *,
-    index: IndexMatches | None = None,
 ) -> ArchiveMatch | None:
     """Resolve an archived transcript for a missing local transcript path."""
     if not config.enabled:
@@ -330,5 +328,4 @@ def resolve_archived_for_path(
         provider_hint=provider_hint,
         preferred_rel=preferred_rel,
         origin=file_path,
-        index=index,
     )

@@ -135,13 +135,3 @@ def read_index(
         ) from exc
     finally:
         os.close(fd)
-
-
-def read_matching_index_rows(
-    index_path: Path, session_id: str, provider_hint: str | None
-) -> list[IndexRow]:
-    if provider_hint == "t3":
-        matches = read_index(index_path, thread_id=session_id)
-    else:
-        matches = read_index(index_path, (session_id,))
-    return matches.rows(session_id, provider_hint)

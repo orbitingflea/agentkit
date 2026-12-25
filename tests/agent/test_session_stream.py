@@ -24,6 +24,7 @@ from agentkit.agent import (
 )
 from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._sub_scope import T3_TOKEN_PREFIX
+from agentkit.agent._view_archive import ARCHIVE_INDEX_ENV
 
 
 def _t3_token(base_dir: Path, thread_id: str) -> str:
@@ -542,14 +543,14 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
     assert by_pos.excerpt == live_batch.source_excerpt(1, 5)
 
     broken_index = tmp_path / "missing-index.tsv"
-    assert (
-        resolve_session_source_excerpt(
-            parse_source_locator(f"t3:{uid}#item:t0{sha}"),
-            archive_dir=tmp_path,
-            archive_index=broken_index,
-        ).found
-        is False
-    )
+    with monkeypatch.context() as patch:
+        patch.setenv(ARCHIVE_INDEX_ENV, str(broken_index))
+        assert (
+            resolve_session_source_excerpt(
+                parse_source_locator(f"t3:{uid}#item:t0{sha}")
+            ).found
+            is False
+        )
 
     serve_t3(
         monkeypatch,

@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,8 +73,8 @@ def _clean_explicit_path(value: Path | str, label: str) -> Path:
     return _expand_path(raw.strip(), label)
 
 
-def _clean_env_path(env: Mapping[str, str], key: str) -> Path | None:
-    raw = env.get(key)
+def _clean_env_path(key: str) -> Path | None:
+    raw = os.environ.get(key)
     if raw is None:
         return None
     if "\0" in raw:
@@ -83,10 +83,11 @@ def _clean_env_path(env: Mapping[str, str], key: str) -> Path | None:
     return _expand_path(trimmed, key) if trimmed else None
 
 
-def _cache_limit(env: Mapping[str, str]) -> int | None:
-    if ARCHIVE_CACHE_MAX_BYTES_ENV not in env:
+def _cache_limit() -> int | None:
+    raw = os.environ.get(ARCHIVE_CACHE_MAX_BYTES_ENV)
+    if raw is None:
         return None
-    value = env[ARCHIVE_CACHE_MAX_BYTES_ENV].strip()
+    value = raw.strip()
     if not re.fullmatch("[0-9]{1,19}", value) or int(value) == 0:
         raise ConfigError(ARCHIVE_CACHE_MAX_BYTES_ENV)
     return int(value)
@@ -96,18 +97,16 @@ def validate_archive_inputs(
     *,
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
-    env: Mapping[str, str] | None = None,
 ) -> None:
     """Validate explicit archive arguments and env vars without reading host config."""
     if archive_dir is not None:
         _clean_explicit_path(archive_dir, "archive_dir")
     if archive_index is not None:
         _clean_explicit_path(archive_index, "archive_index")
-    env_map = os.environ if env is None else env
-    _clean_env_path(env_map, ARCHIVE_DIR_ENV)
-    _clean_env_path(env_map, ARCHIVE_INDEX_ENV)
-    _clean_env_path(env_map, ARCHIVE_CACHE_DIR_ENV)
-    _cache_limit(env_map)
+    _clean_env_path(ARCHIVE_DIR_ENV)
+    _clean_env_path(ARCHIVE_INDEX_ENV)
+    _clean_env_path(ARCHIVE_CACHE_DIR_ENV)
+    _cache_limit()
 
 
 def _load_host_archive_config(path: Path | None) -> dict[str, object]:
@@ -141,11 +140,8 @@ def resolve_archive_config(
     *,
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
-    env: Mapping[str, str] | None = None,
-    config_path: Path | None = None,
 ) -> ArchiveConfig:
     """Resolve archive root and index: explicit args > env vars > host config > unset."""
-    env_map = os.environ if env is None else env
     explicit_dir = (
         _clean_explicit_path(archive_dir, "archive_dir")
         if archive_dir is not None
@@ -158,11 +154,11 @@ def resolve_archive_config(
     )
     if explicit_dir is not None and explicit_index is None:
         return ArchiveConfig(archive_dir=explicit_dir)
-    root = explicit_dir or _clean_env_path(env_map, ARCHIVE_DIR_ENV)
-    index = explicit_index or _clean_env_path(env_map, ARCHIVE_INDEX_ENV)
+    root = explicit_dir or _clean_env_path(ARCHIVE_DIR_ENV)
+    index = explicit_index or _clean_env_path(ARCHIVE_INDEX_ENV)
     if root is not None and index is None:
         return ArchiveConfig(archive_dir=root)
-    path = default_host_config_path() if config_path is None else config_path
+    path = default_host_config_path()
     raw_archive = _load_host_archive_config(path)
 
     def _field(name: str) -> Path | None:
@@ -182,15 +178,13 @@ def resolve_archive_config(
         trimmed = val.strip()
         return _expand_path(trimmed, f"transcriptArchive.{name}") if trimmed else None
 
-    if ARCHIVE_CACHE_DIR_ENV in env_map:
-        cache_dir = _clean_env_path(env_map, ARCHIVE_CACHE_DIR_ENV)
+    if ARCHIVE_CACHE_DIR_ENV in os.environ:
+        cache_dir = _clean_env_path(ARCHIVE_CACHE_DIR_ENV)
     else:
         cache_dir = _field("cacheDir")
         if raw_archive.get("cacheDir") is not None and cache_dir is None:
             raise ConfigError("transcriptArchive.cacheDir")
-    limit = _cache_limit(env_map) or raw_archive.get(
-        "cacheMaxBytes", _DEFAULT_CACHE_MAX_BYTES
-    )
+    limit = _cache_limit() or raw_archive.get("cacheMaxBytes", _DEFAULT_CACHE_MAX_BYTES)
     if not isinstance(limit, int):
         raise ConfigError("transcriptArchive.cacheMaxBytes")
     return ArchiveConfig(

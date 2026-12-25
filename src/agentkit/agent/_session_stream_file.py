@@ -300,14 +300,9 @@ def find_transcript_candidates(
 
 def _load_archived_session_bytes(
     session_id: str,
-    *,
-    archive_dir: Path | str | None = None,
-    archive_index: Path | str | None = None,
 ) -> tuple[str, bytes] | None:
     try:
-        cfg = resolve_archive_config(
-            archive_dir=archive_dir, archive_index=archive_index
-        )
+        cfg = resolve_archive_config()
         match = (
             resolve_archived_for_session_id(session_id, cfg) if cfg.enabled else None
         )
@@ -341,8 +336,6 @@ def _resolve_file_source_excerpt(
     *,
     session_id: str | None = None,
     transcript_roots: Sequence[Path] = (),
-    archive_dir: Path | str | None = None,
-    archive_index: Path | str | None = None,
 ) -> ResolvedSessionExcerpt:
     candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
     matched = False
@@ -359,13 +352,7 @@ def _resolve_file_source_excerpt(
             matched = matched or is_match
             if excerpt is not None:
                 excerpts.append(excerpt)
-    elif session_id and (
-        archived := _load_archived_session_bytes(
-            session_id,
-            archive_dir=archive_dir,
-            archive_index=archive_index,
-        )
-    ):
+    elif session_id and (archived := _load_archived_session_bytes(session_id)):
         matched, excerpt = _slice_matching_bytes(
             archived[0], archived[1], file_hash8, line_start, line_end
         )

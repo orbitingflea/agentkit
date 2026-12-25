@@ -102,9 +102,6 @@ class FileSessionCursor:
     inode: int = 0
     kind: ClassVar[Literal["file"]] = "file"
 
-    def matches_inode(self, inode: int) -> bool:
-        return self.inode == 0 or self.inode == inode
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "file",
