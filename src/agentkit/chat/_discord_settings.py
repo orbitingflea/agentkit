@@ -7,11 +7,13 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Required, TypedDict
 
 from agentkit.chat._discord_names import Place
-from agentkit.chat._taskboard import TaskboardConfig
 from agentkit.chat._validate import check_seconds, positive_int, require_str, segment
+
+if TYPE_CHECKING:
+    from agentkit.chat._taskboard import TaskboardConfig
 
 ENV_DISCORD_TOKEN = "AGENTKIT_CHAT_DISCORD_TOKEN"
 ENV_DISCORD_CONFIG = "AGENTKIT_CHAT_DISCORD_CONFIG"
@@ -112,8 +114,11 @@ class DiscordSettings:
         check_seconds(self.send_timeout, "send_timeout", allow_zero=False)
         check_seconds(self.title_hold, "title_hold", allow_zero=True)
         check_respond_mode(self.respond)
-        if not isinstance(self.taskboard, TaskboardConfig | None):
-            raise TypeError("taskboard must be a TaskboardConfig")
+        if self.taskboard is not None:
+            from agentkit.chat._taskboard import TaskboardConfig
+
+            if not isinstance(self.taskboard, TaskboardConfig):
+                raise TypeError("taskboard must be a TaskboardConfig")
         if self.default_channel_id is not None:
             check_snowflake(self.default_channel_id, "default_channel_id")
         for name in ("guild_ids", "allowed_user_ids"):

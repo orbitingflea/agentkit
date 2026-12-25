@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from support.chat import last_prompt_id
 from support.zulip import running
@@ -12,6 +14,8 @@ from support.zulip_server import FakeZulipServer
 from agentkit.chat import Core, MockRuntime
 from agentkit.chat._rpc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
+from agentkit.chat._zulip_events import RealmState
+from agentkit.chat._zulip_typing import TypingManager
 from agentkit.chat.zulip import StreamConfig
 
 
@@ -379,12 +383,6 @@ def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
 def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval() -> (
     None
 ):
-    import threading
-    from typing import Any
-
-    from agentkit.chat._zulip_events import RealmState
-    from agentkit.chat._zulip_typing import TypingManager
-
     events: list[tuple[int, str, str]] = []
     start_entered = threading.Event()
     release_start = threading.Event()
