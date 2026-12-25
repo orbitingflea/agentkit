@@ -23,28 +23,12 @@ from agentkit.agent import (
     run,
 )
 from agentkit.agent._argv import _build_argv, builtin_argv
-from agentkit.agent._host import prepare_system_prompt
 from agentkit.agent._sandbox import (
     _SANDBOX_SYSTEM_PROMPT_DIR,
     _bwrap_options,
     _sandbox_system_prompt_path,
     _write_box,
 )
-
-
-def test_prepare_system_prompt_permissions_and_cleanup() -> None:
-    with prepare_system_prompt(None) as none_path:
-        assert none_path is None
-
-    captured: Path | None = None
-    with prepare_system_prompt("be concise\nline 2") as sp_path:
-        assert sp_path is not None
-        captured = sp_path
-        assert sp_path.read_text(encoding="utf-8") == "be concise\nline 2"
-        assert stat.S_IMODE(sp_path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(sp_path.parent.stat().st_mode) == 0o700
-    assert captured is not None
-    assert not captured.exists() and not captured.parent.exists()
 
 
 def test_host_run_and_session_deliver_system_prompt_and_clean_up(

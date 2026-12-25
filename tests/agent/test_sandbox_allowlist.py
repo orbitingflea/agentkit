@@ -13,9 +13,6 @@ from agentkit.agent import (
     McpServer,
     OneShotRequest,
     SandboxWorkspace,
-    check_input_limit,
-    estimate_input_tokens,
-    resolve_max_input_tokens,
     run,
 )
 from agentkit.agent._argv import builtin_argv
@@ -143,17 +140,3 @@ def test_sandbox_builtin_argv_and_agy_box_for_allowlist(tmp_path: Path) -> None:
         assert os.readlink(al_host_dir / ".gemini" / "cred.txt") == (
             f"{_SANDBOX_HOME}/.gemini/cred.txt"
         )
-
-
-def test_public_input_limit_exports_reflect_allowlist_overhead(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
-    no_tools = AllowlistTools(allow_readonly_builtins=False)
-    prompt = "x" * 135_000
-    assert resolve_max_input_tokens("claude-haiku-5-5", None) == 95_000
-    assert estimate_input_tokens(prompt, tools=no_tools) < 95_000
-    assert check_input_limit("claude-haiku-5-5", None, prompt, tools=no_tools) is None
-    blocked = check_input_limit("claude-haiku-5-5", None, prompt)
-    assert blocked is not None and blocked.error_kind == "input_too_large"

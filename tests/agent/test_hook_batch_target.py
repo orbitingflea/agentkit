@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import base64
-import json
 import os
 from collections import deque
 from pathlib import Path
 
 import pytest
+from fakes import t3_token as _t3_token
 
 from agentkit.agent import (
     FileSessionTarget,
@@ -27,14 +26,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._selector_runtime import target_from_ctx
-
-
-def _t3_token(base_dir: Path, thread_id: str) -> str:
-    raw = json.dumps(
-        {"b": str(base_dir), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    enc = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"{T3_TOKEN_PREFIX}{enc}"
 
 
 def _live_file(path: Path) -> Path:

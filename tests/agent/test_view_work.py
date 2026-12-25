@@ -5,31 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+
+from fakes import claude_assistant as _claude_assistant
+from fakes import claude_user as _claude_user
+from fakes import codex_item as _codex
+from fakes import jsonl as _jsonl
 
 import agentkit.agent
-
-
-def _jsonl(rows: list[dict[str, Any]]) -> bytes:
-    return ("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n").encode(
-        "utf-8"
-    )
-
-
-def _claude_user(content: Any, **extra: Any) -> dict[str, Any]:
-    return {"type": "user", **extra, "message": {"role": "user", "content": content}}
-
-
-def _claude_assistant(content: Any) -> dict[str, Any]:
-    return {"type": "assistant", "message": {"role": "assistant", "content": content}}
-
-
-def _codex(payload: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "type": "response_item",
-        "timestamp": "2026-12-17T10:00:00Z",
-        "payload": payload,
-    }
 
 
 def test_event_work_tokens_counts_full_work_excludes_control_and_handles_cjk() -> None:

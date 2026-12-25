@@ -276,13 +276,9 @@ def test_shared_pack_selects_only_requested_member(tmp_path: Path) -> None:
     with (tmp_path / "packs" / file).open("r+b") as stream:
         stream.seek(offset)
         stream.write(b"!")
-    combined = b"".join(sorted([batch.read_bytes(), child.read_bytes()]))
-    name = sha256(combined).hexdigest() + ".batch"
-    (tmp_path / "packs" / name).write_bytes(combined)
-    index = tmp_path / "index"
-    index.write_text(
-        index.read_text().replace(batch.name, name).replace(child.name, name)
-    )
+    from test_view_archive_attachments import combine
+
+    combine(tmp_path, batch, child)
     assert agentkit.agent.read_session_view(thread_id=NATIVE).events[0].text == "ask"
     with pytest.raises(agentkit.agent.SessionViewError):
         agentkit.agent.read_session_view(path=tmp_path / CHILD)
@@ -382,13 +378,9 @@ def test_newer_sibling_cannot_rank_primary(tmp_path: Path, kind: str) -> None:
     old = packed(tmp_path, tmp_path / NAME, stamp=OLD)
     rel = CHILD if kind == "child" else "tools.bin"
     sibling = packed(tmp_path, tmp_path / rel, kind=kind, rel=rel)
-    combined = b"".join(sorted([old.read_bytes(), sibling.read_bytes()]))
-    name = sha256(combined).hexdigest() + ".batch"
-    (tmp_path / "packs" / name).write_bytes(combined)
-    index = tmp_path / "index"
-    index.write_text(
-        index.read_text().replace(old.name, name).replace(sibling.name, name)
-    )
+    from test_view_archive_attachments import combine
+
+    combine(tmp_path, old, sibling)
     packed(
         tmp_path,
         tmp_path / NAME,

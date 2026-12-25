@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -10,17 +9,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from fakes import sub_ev as _ev
+from fakes import t3_token as _make_t3_token
 
 import agentkit.agent
 from agentkit.agent._cli import main
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _make_t3_token(base_dir: str, thread_id: str) -> str:
-    raw = json.dumps({"b": base_dir, "t": thread_id}, separators=(",", ":")).encode()
-    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"agentkit:t3:v1:{encoded}"
 
 
 def test_allowlist_persisted_v1_compat_intersection_and_name_resolution(
@@ -62,15 +57,7 @@ def test_allowlist_persisted_v1_compat_intersection_and_name_resolution(
     assert loaded_legacy.allowlist is None
     assert loaded_legacy.entries == (str(guide_real), str(unlisted))
 
-    ev = {
-        "event": "SessionStart",
-        "agent": "claude",
-        "launch": "t3-thread",
-        "automated": False,
-        "session_id": "sid-new",
-        "inbox_target": token,
-        "cwd": str(tmp_path),
-    }
+    ev = _ev("claude", "sid-new", tmp_path, launch="t3-thread", inbox_target=token)
     ctx = agentkit.agent.run_restoration(
         ev,
         allowlist=[("spec", str(spec)), ("guide", "~/catalog/guide.md")],
@@ -142,14 +129,7 @@ def test_allowlist_persists_on_empty_defaults_and_stays_unrestricted_when_unset(
     doc_a.write_text("a\n", encoding="utf-8")
     doc_b.write_text("b\n", encoding="utf-8")
 
-    ev_restricted = {
-        "event": "SessionStart",
-        "agent": "claude",
-        "launch": "interactive-cli",
-        "automated": False,
-        "session_id": "sid-restricted",
-        "cwd": str(tmp_path),
-    }
+    ev_restricted = _ev("claude", "sid-restricted", tmp_path)
     ctx = agentkit.agent.run_restoration(
         ev_restricted,
         defaults=[("interactive-cli", str(doc_b))],
@@ -193,16 +173,7 @@ def test_allowlist_cli_flags_and_validation(
             main(["restoration", "--allow", bad])
         assert exc.value.code == 2
 
-    ev = json.dumps(
-        {
-            "event": "SessionStart",
-            "agent": "claude",
-            "launch": "interactive-cli",
-            "automated": False,
-            "session_id": "cli-allow-1",
-            "cwd": str(tmp_path),
-        }
-    )
+    ev = json.dumps(_ev("claude", "cli-allow-1", tmp_path))
     env = {**os.environ, "PYTHONPATH": str(SRC)}
     proc = subprocess.run(
         [
@@ -252,14 +223,7 @@ def test_explicit_empty_allowlist_denies_all_and_replaces_existing(
     doc = tmp_path / "doc.md"
     doc.write_text("strict rule body\n", encoding="utf-8")
 
-    ev_empty = {
-        "event": "SessionStart",
-        "agent": "claude",
-        "launch": "interactive-cli",
-        "automated": False,
-        "session_id": "sid-empty-allow",
-        "cwd": str(tmp_path),
-    }
+    ev_empty = _ev("claude", "sid-empty-allow", tmp_path)
     ctx = agentkit.agent.run_restoration(
         ev_empty,
         defaults=[("interactive-cli", str(doc))],

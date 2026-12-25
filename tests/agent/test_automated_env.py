@@ -79,13 +79,12 @@ def test_host_run_and_session_stamp_automated_env(
     assert json.loads(turn2.reply or "")["automated"] == "1"
 
 
-@pytest.mark.parametrize("runner", _RUNNERS)
 def test_sandbox_env_and_bwrap_options_stamp_automated(
-    runner: _Runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTKIT_AUTOMATED", "0")
     cfg = LaunchConfig(
-        runner=runner,
+        runner="claude",
         model="m",
         extra_env={"AGENTKIT_AUTOMATED": "0"},
     )

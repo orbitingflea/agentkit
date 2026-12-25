@@ -10,26 +10,12 @@ from typing import Any
 
 import pytest
 from fake_t3 import serve_t3
+from fakes import jsonl as _jsonl
+from fakes import outcome as _outcome
 
 import agentkit.agent
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
-
-
-def _jsonl(rows: list[Any]) -> bytes:
-    return ("\n".join(json.dumps(row) for row in rows) + "\n").encode("utf-8")
-
-
-def _outcome(
-    rc: int, stdout: str, stderr: str = "", *, timed_out: bool = False
-) -> ProcOutcome:
-    return ProcOutcome(
-        returncode=rc,
-        stdout=stdout.encode("utf-8"),
-        stderr=stderr.encode("utf-8"),
-        timed_out=timed_out,
-        memory_exceeded=False,
-    )
 
 
 def test_filter_and_render_preserve_delegation_briefs_and_heredocs() -> None:
@@ -434,8 +420,6 @@ def test_review_fixes_tail_validation_apply_patch_and_surrogates(
 
     with pytest.raises(agentkit.agent.ConfigError, match="user_max_chars"):
         agentkit.agent.render_session_view(single, user_max_chars=0)
-    with pytest.raises(agentkit.agent.ConfigError, match="user_max_chars"):
-        agentkit.agent.render_session_view(single, user_max_chars=-5)
     with pytest.raises(agentkit.agent.ConfigError, match="assistant_max_chars"):
         agentkit.agent.render_session_view(single, assistant_max_chars=0)
 

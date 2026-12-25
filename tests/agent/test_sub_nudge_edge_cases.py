@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import time
@@ -10,60 +9,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import append_jsonl as _append_jsonl
+from fakes import claude_tool_result as _claude_result
+from fakes import pending_sentinel as _pending_sentinel
+from fakes import sub_ev as _ev
+from fakes import t3_token as _make_t3_token
 
 import agentkit.agent
 from agentkit.agent import _sub_nudge
 from agentkit.agent._sub_store import prune_idle_subscriptions
-
-
-def _make_t3_token(base_dir: str, thread_id: str) -> str:
-    raw = json.dumps({"b": base_dir, "t": thread_id}, separators=(",", ":")).encode()
-    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"agentkit:t3:v1:{encoded}"
-
-
-def _pending_sentinel(home: Path, token: str) -> Path:
-    scope = agentkit.agent.resolve_subscription_scope(token)
-    return home / ".agentkit" / "state" / "subscriptions" / ".pending" / scope.scope_id
-
-
-def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
-    with open(path, "ab") as fh:
-        fh.write((json.dumps(row) + "\n").encode("utf-8"))
-
-
-def _ev(
-    agent: str, sid: str, cwd: Path, tr: Path | None = None, **extra: Any
-) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "event": "SessionStart",
-        "agent": agent,
-        "launch": "interactive-cli",
-        "automated": False,
-        "session_id": sid,
-        "cwd": str(cwd),
-    }
-    if tr is not None:
-        out["transcript_path"] = str(tr)
-    out.update(extra)
-    return out
-
-
-def _claude_result(content: str, *, call_id: str = "tu-1") -> dict[str, Any]:
-    return {
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": call_id,
-                    "is_error": False,
-                    "content": content,
-                }
-            ],
-        },
-    }
 
 
 def test_codex_code_mode_json_encoded_quotes_backslashes_and_unicode(

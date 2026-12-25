@@ -41,12 +41,17 @@ def companion(home: Path, rel: str = REL, data: bytes = RAW, **fields: Any) -> b
     return (json.dumps([source, frames], separators=(",", ":")) + "\n").encode()
 
 
-def combine(home: Path, batch: Path, *records: bytes) -> None:
-    data = b"".join(sorted([batch.read_bytes(), *records]))
+def combine(home: Path, batch: Path, *records: bytes | Path) -> None:
+    parts = [r.read_bytes() if isinstance(r, Path) else r for r in (batch, *records)]
+    data = b"".join(sorted(parts))
     name = sha256(data).hexdigest() + ".batch"
     (home / "packs" / name).write_bytes(data)
     index = home / "index"
-    index.write_text(index.read_text().replace(batch.name, name))
+    text = index.read_text()
+    for item in (batch, *records):
+        if isinstance(item, Path):
+            text = text.replace(item.name, name)
+    index.write_text(text)
 
 
 def rejected(capsysbinary: pytest.CaptureFixture[bytes], *args: str) -> None:

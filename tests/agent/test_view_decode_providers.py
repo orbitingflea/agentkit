@@ -7,18 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import claude_user as _claude_user
+from fakes import jsonl as _jsonl
 
 import agentkit.agent
-
-
-def _jsonl(rows: list[Any], *, trailing_newline: bool = True) -> bytes:
-    lines = [row if isinstance(row, str) else json.dumps(row) for row in rows]
-    joined = "\n".join(lines) + ("\n" if trailing_newline else "")
-    return joined.encode("utf-8")
-
-
-def _claude_user(content: Any, **extra: Any) -> dict[str, Any]:
-    return {"type": "user", **extra, "message": {"role": "user", "content": content}}
 
 
 def _codex(

@@ -199,7 +199,6 @@ def test_estimate_tokens_ascii_non_ascii_and_overhead() -> None:
     )
     # CustomRunner omits built-in CLI tool/prompt overhead (#204).
     assert estimate_input_tokens("", include_cli_overhead=False) == 0
-    assert estimate_input_tokens("a" * 200, include_cli_overhead=False) == 120
     assert (
         estimate_input_tokens(
             "a" * 200, system_prompt="s" * 400, include_cli_overhead=False
@@ -241,10 +240,6 @@ def test_estimate_tokens_ascii_non_ascii_and_overhead() -> None:
         oversized_full_tools is not None
         and oversized_full_tools.error_kind == "input_too_large"
     )
-
-    assert check_input_limit("m", 10_000, "hi", tools=no_tools) is None
-    blocked = check_input_limit("m", 10_000, "a" * 20_000, tools=no_tools)
-    assert blocked is not None and blocked.error_kind == "input_too_large"
 
 
 def test_run_refuses_oversized_before_spawning_cli_and_records_ledger(

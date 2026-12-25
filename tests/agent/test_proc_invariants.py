@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import kill_pid as _kill_pid
+from fakes import pid_exists as _pid_exists
+from fakes import wait_dead as _wait_dead
+from fakes import write_exe as _write_exe
 
 from agentkit.agent import HostWorkspace, LaunchConfig, _env_hook, _proc, run
 from agentkit.agent._env_hook import (
@@ -24,56 +28,6 @@ from agentkit.agent._proc import run_process
 PY = sys.executable
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-HAS_PROC = Path("/proc/self/status").exists()
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    if not HAS_PROC:
-        return True
-    try:
-        stat_text = Path(f"/proc/{pid}/stat").read_text("ascii", errors="ignore")
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return stat_text[stat_text.rindex(")") + 2] != "Z"
-
-
-def _pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _wait_dead(pid: int, timeout: float = 2.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not _alive(pid):
-            return True
-        time.sleep(0.05)
-    return not _alive(pid)
-
-
-def _kill_pid(pid: int | None) -> None:
-    if pid is None:
-        return
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-
-
-def _write_exe(path: Path, body: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-    path.chmod(0o755)
-    return path
 
 
 def _imports_subprocess(path: Path) -> bool:
@@ -122,43 +76,7 @@ time.sleep(sleep_s)
 """
 
 
-def test_prepare_launch_timeout_kills_sigterm_ignoring_grandchild(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.2)
-    hook = _write_exe(tmp_path / "hook.py", _GRANDCHILD_HOOK)
-    pid_file = tmp_path / "gc.pid"
-    env = {
-        **ENV,
-        "HOOK_GRANDCHILD_PID_FILE": str(pid_file),
-        "HOOK_IGNORE_TERM": "1",
-        "HOOK_KEEP_STDIO": "0",
-        "HOOK_SLEEP_S": "60",
-    }
-    gc_pid: int | None = None
-    try:
-        with pytest.raises(LaunchHookError) as exc:
-            prepare_launch(
-                (PY, str(hook)),
-                session_id="s1",
-                provider="claude",
-                lane="call",
-                model="m",
-                cwd=str(tmp_path),
-                mode="host",
-                ephemeral=True,
-                timeout_seconds=1.0,
-                env=env,
-            )
-        assert exc.value.error_kind == "timed_out"
-        assert pid_file.exists()
-        gc_pid = int(pid_file.read_text("utf-8").strip())
-        assert _wait_dead(gc_pid), f"grandchild {gc_pid} survived prepare timeout"
-    finally:
-        _kill_pid(gc_pid)
-
-
-def test_prepare_launch_timeout_does_not_block_on_inherited_stdio(
+def test_prepare_launch_timeout_kills_sigterm_ignoring_grandchild_with_inherited_stdio(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.2)
@@ -167,7 +85,7 @@ def test_prepare_launch_timeout_does_not_block_on_inherited_stdio(
     env = {
         **ENV,
         "HOOK_GRANDCHILD_PID_FILE": str(pid_file),
-        "HOOK_IGNORE_TERM": "0",
+        "HOOK_IGNORE_TERM": "1",
         "HOOK_KEEP_STDIO": "1",
         "HOOK_SLEEP_S": "12",
     }

@@ -111,7 +111,6 @@ if runner == "agy" and (cfg_dir / "antigravity-cli").exists():
     marker = cfg_dir / "antigravity-cli" / "written.txt"
     marker.write_text("inside-agy-container", encoding="utf-8")
     info["agy_cli_link"] = os.readlink(cfg_dir / "antigravity-cli") if (cfg_dir / "antigravity-cli").is_symlink() else None
-    info["agy_container_cred"] = (cfg_dir / "antigravity-cli").parent.name
 if "--resume" in sys.argv:
     rid = sys.argv[sys.argv.index("--resume") + 1]
     tfile = cfg_dir / f"{rid}.transcript"
@@ -128,10 +127,7 @@ if runner == "claude":
         "num_turns": 1,
     }))
 elif runner == "agy":
-    if "--output-format" in sys.argv and sys.argv[sys.argv.index("--output-format") + 1] == "json":
-        print(json.dumps({"conversation_id": "agy-s1", "status": "SUCCESS", "response": json.dumps(info)}))
-    else:
-        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-s1", "status": "SUCCESS", "response": json.dumps(info)}}))
+    print(json.dumps({"event": "result", "result": {"conversation_id": "agy-s1", "status": "SUCCESS", "response": json.dumps(info)}}))
 """
 
 

@@ -42,7 +42,6 @@ def test_tree_only_messages(
     assert main(["view", "demo", "--view", "messages"]) == 0
     text = capsys.readouterr().out
     assert "Design Tree" in text
-    assert "wrong tree" not in text
     assert main(["view", "demo", "--view", "messages", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["events"] == []

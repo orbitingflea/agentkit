@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from test_session_stream_native_source import _locator, _write
 
 from agentkit._source_hash import (
     format_file_source_locator,
@@ -37,19 +38,6 @@ UID_CLAUDE = "aaaa1111-1111-4111-8111-111111111111"
 UID_CODEX = "bbbb2222-2222-4222-8222-222222222222"
 UID_AGY = "cccc3333-3333-4333-8333-333333333333"
 STAMP = "2026-12-01T00:00:00Z"
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _locator(raw: str, line: int, *, session_id: str | None) -> str:
-    h8 = header_hash8_bytes(raw.encode("utf-8"))
-    return format_file_source_locator(
-        h8, line, line, raw.splitlines()[line - 1], session_id=session_id
-    )
 
 
 def _resolve(

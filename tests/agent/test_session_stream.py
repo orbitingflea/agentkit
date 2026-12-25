@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -8,6 +7,7 @@ from typing import Any
 import pytest
 import test_view_archive_t3 as t3
 from fake_t3 import serve_t3
+from fakes import t3_token as _t3_token
 
 from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
@@ -23,16 +23,7 @@ from agentkit.agent import (
     resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
-from agentkit.agent._sub_scope import T3_TOKEN_PREFIX
 from agentkit.agent._view_archive_config import ARCHIVE_INDEX_ENV
-
-
-def _t3_token(base_dir: Path, thread_id: str) -> str:
-    raw = json.dumps(
-        {"b": str(base_dir), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    enc = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"{T3_TOKEN_PREFIX}{enc}"
 
 
 def test_file_session_stream_incremental_reanchor_pending_and_snapshot_excerpt(
@@ -128,7 +119,6 @@ def test_file_session_stream_incremental_reanchor_pending_and_snapshot_excerpt(
 def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[list[str]] = []
     items_state: list[dict[str, Any]] = [
         {
             "position": 0,
@@ -160,7 +150,6 @@ def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
     ]
 
     def fake_run(cmd: list[str], **_kw: Any) -> ProcOutcome:
-        calls.append(cmd)
         if "--after-position" in cmd:
             after_pos = int(cmd[cmd.index("--after-position") + 1])
             out_items = [it for it in items_state if it["position"] > after_pos]

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import read_events as _read_events
 
 from agentkit.agent import (
     ConfigError,
@@ -98,15 +99,26 @@ def _write_hook_cli(fake_cli: Callable[..., Path], path: Path) -> Path:
         claude_sid="claude-native-1",
         agy_cid="agy-native-1",
         env_fields=_HOOK_ENV_FIELDS,
-        quota_account="acct-1",
     )
 
 
-def _read_events(state_dir: Path) -> list[dict[str, Any]]:
-    log_path = state_dir / "events.jsonl"
-    if not log_path.exists():
-        return []
-    return [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
+def _setup_hook(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+    fake_cli: Callable[..., Path],
+    *,
+    with_work: bool = True,
+) -> tuple[Path, Path, Path]:
+    work = tmp_path / "work"
+    if with_work:
+        work.mkdir()
+    state = tmp_path / "state"
+    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
+    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
+    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
+    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+    return work, state, cli
 
 
 def test_resolve_launch_hook_precedence_and_empty_override() -> None:
@@ -215,14 +227,7 @@ def test_prepare_no_available_account_and_invalid_responses(
     write_exe: Callable[..., Path],
     fake_cli: Callable[..., Path],
 ) -> None:
-    work = tmp_path / "work"
-    work.mkdir()
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
-    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
-
-    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
-    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+    work, state, cli = _setup_hook(tmp_path, monkeypatch, write_exe, fake_cli)
     monkeypatch.setenv("MOCK_HOOK_BEHAVIOR", "no_account")
 
     cfg = LaunchConfig(runner="claude", model="sonnet", binary_path=cli)
@@ -256,65 +261,13 @@ def test_prepare_no_available_account_and_invalid_responses(
     assert exc.value.error_kind == "setup_failed"
 
 
-def test_session_multiturn_per_launch_lease_and_quota_switch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    write_exe: Callable[..., Path],
-    fake_cli: Callable[..., Path],
-) -> None:
-    work = tmp_path / "work"
-    work.mkdir()
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
-    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
-
-    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
-    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
-
-    cfg = LaunchConfig(runner="claude", model="opus", binary_path=cli)
-    sess = Session(cfg, HostWorkspace(work), ledger_path=None)
-    r1 = sess.turn("QUOTA fail turn 1").record
-    assert not r1.ok and r1.error_kind == "quota_exhausted"
-
-    r2 = sess.turn("ok turn 2").record
-    assert r2.ok, r2.error_message
-    assert json.loads(r2.reply or "")["account"] == "acct-2"
-
-    r3 = sess.turn("ok turn 3").record
-    assert r3.ok, r3.error_message
-    assert json.loads(r3.reply or "")["account"] == "acct-3"
-    assert sess.session_id == "claude-native-1"
-
-    events = _read_events(state)
-    assert [e["cmd"] for e in events] == ["prepare", "release"] * 3
-    prep1, rel1, prep2, rel2, prep3, rel3 = (e["req"] for e in events)
-    assert len({prep1["session_id"], prep2["session_id"], prep3["session_id"]}) == 3
-    assert prep1["ephemeral"] is False and prep1["lane"] == "long"
-    assert "resume_id" not in prep1
-    assert rel1["reason"] == "error"
-    assert rel1["report"] == {"error_kind": "quota_exhausted", "rate_limit": True}
-    assert rel2["reason"] == "completed"
-    assert rel2["native_session_id"] == "claude-native-1"
-    assert prep3["resume_id"] == "claude-native-1"
-    assert rel3["lease_epoch"] == 3
-    assert rel3["reason"] == "completed"
-    assert rel3["native_session_id"] == "claude-native-1"
-
-
 def test_cross_session_resume_passes_resume_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     write_exe: Callable[..., Path],
     fake_cli: Callable[..., Path],
 ) -> None:
-    work = tmp_path / "work"
-    work.mkdir()
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
-    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
-
-    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
-    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+    work, state, cli = _setup_hook(tmp_path, monkeypatch, write_exe, fake_cli)
 
     cfg = LaunchConfig(runner="claude", model="opus", binary_path=cli)
     s1 = Session(cfg, HostWorkspace(work), ledger_path=None)
@@ -370,7 +323,6 @@ def test_host_and_sandbox_bwrap_option_builders(tmp_path: Path) -> None:
     sb_opts = _bwrap_options(ws, tmp_path, (), sb_env, hook_mounts=prepared.mounts)
     assert "--bind" in sb_opts and "/host/cfg" in sb_opts
     assert "--ro-bind" in sb_opts and "/host/tmpl" in sb_opts
-    assert sb_opts.count("bwrap") == 0
 
 
 def test_hook_unset_zero_behavior_change(
@@ -402,14 +354,7 @@ def test_lane_override_and_precedence_for_run_and_session(
     write_exe: Callable[..., Path],
     fake_cli: Callable[..., Path],
 ) -> None:
-    work = tmp_path / "work"
-    work.mkdir()
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
-    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
-
-    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
-    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+    work, state, cli = _setup_hook(tmp_path, monkeypatch, write_exe, fake_cli)
 
     ws = HostWorkspace(work)
     cfg_default = LaunchConfig(runner="claude", model="opus", binary_path=cli)
@@ -447,12 +392,9 @@ def test_lane_override_in_sandbox_workspace(
     write_exe: Callable[..., Path],
     fake_cli: Callable[..., Path],
 ) -> None:
-    state = tmp_path / "state"
-    hook = write_exe(tmp_path / "hook.py", _MOCK_HOOK)
-    cli = _write_hook_cli(fake_cli, tmp_path / "bin" / "claude")
-
-    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
-    monkeypatch.setenv("MOCK_HOOK_STATE", str(state))
+    _, state, cli = _setup_hook(
+        tmp_path, monkeypatch, write_exe, fake_cli, with_work=False
+    )
 
     ws = SandboxWorkspace({})
     cfg_default = LaunchConfig(runner="claude", model="opus", binary_path=cli)

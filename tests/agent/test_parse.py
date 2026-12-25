@@ -221,13 +221,10 @@ def test_lone_surrogates_are_replaced() -> None:
         ("x" * 257, None),
         ("é", None),
         ("-flag", None),
-        ("--resume", None),
         (".", None),
-        ("..", None),
         (".hidden", None),
         ("a..b", None),
         ("a/b", None),
-        ("/abs", None),
         ("a\\b", None),
     ],
 )

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
+import test_view_archive as arc_t
 from fake_t3 import serve_t3
+from fakes import outcome as _outcome
 
 import agentkit.agent
-from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._view_archive_config import (
     extract_path_query,
     resolve_archive_config,
@@ -26,39 +26,11 @@ def _write(path: Path, text: str) -> Path:
 
 
 def _agy_full(prompt: str, reply: str) -> str:
-    return (
-        "\n".join(
-            [
-                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": prompt}),
-                json.dumps(
-                    {"step_index": 1, "type": "PLANNER_RESPONSE", "content": reply}
-                ),
-            ]
-        )
-        + "\n"
-    )
+    return arc_t._agy(prompt, reply).decode("utf-8")
 
 
 def _claude(prompt: str, reply: str) -> str:
-    return (
-        "\n".join(
-            [
-                json.dumps(
-                    {"type": "user", "message": {"role": "user", "content": prompt}}
-                ),
-                json.dumps(
-                    {
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{"type": "text", "text": reply}],
-                        },
-                    }
-                ),
-            ]
-        )
-        + "\n"
-    )
+    return arc_t._claude(prompt, reply).decode("utf-8")
 
 
 def test_direct_dir_prefers_transcript_full_over_compact_without_provider_hint(
@@ -73,16 +45,7 @@ def test_direct_dir_prefers_transcript_full_over_compact_without_provider_hint(
     )
     _write(arc / UID / "transcript_full.jsonl", _agy_full("Full hello", "Full reply"))
 
-    def fake_run(*_args: Any, **_kwargs: Any) -> ProcOutcome:
-        return ProcOutcome(
-            returncode=1,
-            stdout=b"",
-            stderr=b"thread not found",
-            timed_out=False,
-            memory_exceeded=False,
-        )
-
-    serve_t3(monkeypatch, fake_run)
+    serve_t3(monkeypatch, lambda *_a, **_kw: _outcome(1, "", "thread not found"))
     view = agentkit.agent.read_session_view(
         thread_id=UID, view="messages", archive_dir=arc
     )
@@ -96,16 +59,7 @@ def test_archive_fallback_error_preserves_original_error_detail(
     monkeypatch.setenv("HOME", str(tmp_path))
     missing_arc = tmp_path / "unmounted-drive"
 
-    def fake_run(*_args: Any, **_kwargs: Any) -> ProcOutcome:
-        return ProcOutcome(
-            returncode=1,
-            stdout=b"",
-            stderr=b"auth token rejected",
-            timed_out=False,
-            memory_exceeded=False,
-        )
-
-    serve_t3(monkeypatch, fake_run)
+    serve_t3(monkeypatch, lambda *_a, **_kw: _outcome(1, "", "auth token rejected"))
     with pytest.raises(agentkit.agent.SessionViewError) as exc_info:
         agentkit.agent.read_session_view(thread_id=UID, archive_dir=missing_arc)
     msg = str(exc_info.value)
