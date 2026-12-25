@@ -18,7 +18,7 @@ KNOWN_OVERSIZED: frozenset[str] = frozenset()
 # Target acyclic layer table (strictly downward: importer layer > imported layer).
 MODULE_LAYERS: dict[str, int] = {
     "__init__": 0,
-    "_fs": 1,
+    "_fs": 0,
     "_config": 1,
     "_launch": 1,
     "_reply": 1,
@@ -307,7 +307,7 @@ def test_layer_guard_rejects_upward_cycle_and_unknown_module(tmp_path: Path) -> 
     )
     (pkg / "_rogue.py").write_text("", encoding="utf-8")
     violations = find_layer_violations(pkg, allowed=frozenset())
-    assert any("_fs(L1) -> _cli(L5)" in v for v in violations)
+    assert any("_fs(L0) -> _cli(L5)" in v for v in violations)
     assert any("undeclared module layer: _rogue" in v for v in violations)
 
 

@@ -17,7 +17,7 @@ from agentkit.agent import (
 )
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
 from agentkit.agent._allowlist import active_server_tools, prepare_allowlist
-from agentkit.agent._host import host_argv
+from agentkit.agent._argv import host_argv
 
 
 def test_mcp_server_freezes_and_validates() -> None:

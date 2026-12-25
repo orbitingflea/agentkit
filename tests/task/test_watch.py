@@ -456,14 +456,10 @@ def test_watcher_poll_and_rollup_keep_separate_baselines(tmp_path: Path) -> None
     assert events[0].new is not None and events[0].new.state == "in_progress"
 
 
-@pytest.mark.parametrize("use_dir_fd", [True, False])
 def test_watcher_require_root_detects_mid_scan_removal_and_replacement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_dir_fd: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentkit.task import _fs
-
-    if not use_dir_fd:
-        monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
 
     # Case 1: root removed mid-scan.
     root_rm = tmp_path / "rm_root"

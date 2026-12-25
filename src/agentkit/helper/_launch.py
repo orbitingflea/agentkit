@@ -66,27 +66,18 @@ def parse_launch_distribution(raw: Any) -> LaunchDistribution:
     return LaunchDistribution(options=options)
 
 
-def sample_launch(
-    dist: LaunchDistribution,
-    *,
-    rng: random.Random | None = None,
-) -> dict[str, Any]:
+def sample_launch(dist: LaunchDistribution) -> dict[str, Any]:
     positive = [opt for opt in dist.options if opt.weight > 0.0]
     if not positive:
         raise ValueError("launch distribution has no positive-weight entries")
     if len(positive) == 1:
         return dict(positive[0].config)
     weights = [opt.weight for opt in positive]
-    picker = random if rng is None else rng
-    return dict(picker.choices(positive, weights=weights, k=1)[0].config)
+    return dict(random.choices(positive, weights=weights, k=1)[0].config)
 
 
-def resolve_launch(
-    raw: Any,
-    *,
-    rng: random.Random | None = None,
-) -> dict[str, Any]:
-    return sample_launch(parse_launch_distribution(raw), rng=rng)
+def resolve_launch(raw: Any) -> dict[str, Any]:
+    return sample_launch(parse_launch_distribution(raw))
 
 
 def _canonical_json(obj: Any) -> str | None:
@@ -115,10 +106,6 @@ def launch_telemetry(launch: Mapping[str, Any]) -> dict[str, str]:
     runner = launch.get("runner")
     if isinstance(runner, str) and runner:
         out["runner"] = runner
-    elif runner is not None:
-        name = getattr(runner, "name", None)
-        if isinstance(name, str) and name:
-            out["runner"] = name
     model = launch.get("model")
     if isinstance(model, str) and model:
         out["model"] = model

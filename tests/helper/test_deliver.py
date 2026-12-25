@@ -459,17 +459,9 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
     assert list((b_root / "queue").glob("*.json")) == []
 
 
-def test_default_inbox_cmd_prefers_native_binary_with_legacy_fallback(
+def test_default_inbox_cmd_runs_the_installed_hooks_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    assert _deliver._default_inbox_cmd() == _deliver.INBOX
-
-    native = tmp_path / ".agentkit" / "hooks-runner" / "agentkit-hooks-runner"
-    native.parent.mkdir(parents=True)
-    native.write_text("#!/bin/sh\n", encoding="utf-8")
-    native.chmod(0o644)
-    assert _deliver._default_inbox_cmd() == _deliver.INBOX
-
-    native.chmod(0o755)
+    native = tmp_path / ".agentkit/hooks-runner/agentkit-hooks-runner"
     assert _deliver._default_inbox_cmd() == [str(native), "inbox", "post"]

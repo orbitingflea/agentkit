@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from agentkit.helper import Config
+from agentkit.helper._fs import safe_repr
 
 IDLE_S = 3300
 MAX_TURNS = 20
@@ -23,12 +24,8 @@ DEFAULT_REQUEST_PARALLELISM = 1
 
 
 def _warn_invalid(field: str, raw: Any, default: int) -> int:
-    try:
-        shown = repr(raw)[:100]
-    except ValueError:
-        shown = f"<{type(raw).__name__}>"
     logging.getLogger(__name__).warning(
-        "invalid %s %s; falling back to %d", field, shown, default
+        "invalid %s %s; falling back to %d", field, safe_repr(raw), default
     )
     return default
 
@@ -52,14 +49,12 @@ def helper_max_context(helper_cfg: Config, default: int = MAX_CONTEXT) -> int:
     return _positive_int(helper_cfg, "max_context", default)
 
 
-def helper_max_rounds(helper_cfg: Config, default: int = DEFAULT_MAX_ROUNDS) -> int:
-    return _positive_int(helper_cfg, "max_rounds", default)
+def helper_max_rounds(helper_cfg: Config) -> int:
+    return _positive_int(helper_cfg, "max_rounds", DEFAULT_MAX_ROUNDS)
 
 
-def helper_request_parallelism(
-    helper_cfg: Config, default: int = DEFAULT_REQUEST_PARALLELISM
-) -> int:
-    return _positive_int(helper_cfg, "request_parallelism", default)
+def helper_request_parallelism(helper_cfg: Config) -> int:
+    return _positive_int(helper_cfg, "request_parallelism", DEFAULT_REQUEST_PARALLELISM)
 
 
 def helper_max_input_tokens(helper_cfg: Config) -> int | None:

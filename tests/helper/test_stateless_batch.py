@@ -225,7 +225,7 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
     handled: list[tuple[BatchResult, ...]] = []
     req_items: list[Any] = [
         BatchRequest("k1", "SYS1", "P1"),
-        ("k2", "", "P2"),
+        BatchRequest("k2", "", "P2"),
         _DuckReq("k3", None, "P3\x00"),
     ]
 

@@ -65,8 +65,8 @@ def test_parse_and_sample_launch_distribution_weights_and_validation() -> None:
         'runner = "agy"\nmodel = "m-zero"\neffort = "high"\nweight = 0\n'
     )
     dist = _launch.parse_launch_distribution(parsed_toml["helper"]["h"]["launch"])
-    rng = random.Random(42)
-    counts = Counter(_launch.sample_launch(dist, rng=rng)["model"] for _ in range(6000))
+    random.seed(42)
+    counts = Counter(_launch.sample_launch(dist)["model"] for _ in range(6000))
     assert "m-zero" not in counts
     assert abs(counts["m-a"] / 6000 - (1 / 6)) < 0.02
     assert abs(counts["m-b"] / 6000 - (2 / 6)) < 0.02
@@ -79,15 +79,10 @@ def test_parse_and_sample_launch_distribution_weights_and_validation() -> None:
         ]
     )
     assert [opt.weight for opt in equal.options] == [1.0, 1.0]
-    eq_rng = random.Random(7)
-    eq_counts = Counter(
-        _launch.sample_launch(equal, rng=eq_rng)["model"] for _ in range(2000)
-    )
+    random.seed(7)
+    eq_counts = Counter(_launch.sample_launch(equal)["model"] for _ in range(2000))
     assert abs(eq_counts["eq-1"] / 2000 - 0.5) < 0.03
 
-    assert _launch.launch_telemetry(
-        {"runner": SimpleNamespace(name="custom-r"), "model": "m-custom"}
-    ) == {"runner": "custom-r", "model": "m-custom"}
     assert _launch.launch_telemetry({"model": "only-m"}) == {"model": "only-m"}
 
     bad_types: list[Any] = [

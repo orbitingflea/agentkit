@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import secrets
 import stat
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from agentkit.task._types import TASK_ID_RE, AgentKitTaskError, ValidationError
 
@@ -16,23 +17,9 @@ _T = TypeVar("_T")
 _ROOT_LOCK_NAME = ".agentkit.task.lock"
 
 _MAX_TMP_ATTEMPTS = 128
-_MAX_READ_RETRIES = 8
-_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-
-_SUPPORTS_DIR_FD: bool = (
-    hasattr(os, "O_DIRECTORY")
-    and os.listdir in os.supports_fd
-    and os.open in os.supports_dir_fd
-    and os.stat in os.supports_dir_fd
-    and os.link in os.supports_dir_fd
-    and os.rename in os.supports_dir_fd
-    and os.unlink in os.supports_dir_fd
-)
-_NON_REGULAR_ERRNOS: frozenset[int] = frozenset(
-    code
-    for name in ("EISDIR", "ENXIO", "EOPNOTSUPP")
-    if (code := getattr(errno, name, None)) is not None
-)
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+_ENTRY_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_NON_REGULAR_ERRNOS = frozenset({errno.EISDIR, errno.ENXIO, errno.EOPNOTSUPP})
 
 
 def _is_task_filename(name: str) -> bool:
@@ -57,61 +44,30 @@ def _not_a_dir(root: Path) -> ValidationError:
     return ValidationError(f"task root is not a directory: {root}")
 
 
-def _import_fcntl() -> Any:
-    try:
-        import fcntl
-    except ImportError as exc:
-        raise AgentKitTaskError(
-            "exclusive file locking is unsupported on this platform"
-        ) from exc
-    return fcntl
-
-
 class PinnedDir:
     def __init__(
         self,
         *,
-        dir_fd: int | None,
-        base_dir: Path,
+        dir_fd: int,
         root: Path,
         root_identity: tuple[int, int],
     ) -> None:
         self._dir_fd = dir_fd
-        self._base_dir = base_dir
         self._root = root
         self._root_identity = root_identity
 
-    def _entry_path(self, name: str) -> Path:
-        return self._base_dir / name
-
     def close(self) -> None:
-        if self._dir_fd is not None:
-            os.close(self._dir_fd)
+        os.close(self._dir_fd)
 
     def list_entries(self) -> list[str]:
-        if self._dir_fd is not None:
-            return os.listdir(self._dir_fd)
-        return os.listdir(self._base_dir)
+        return os.listdir(self._dir_fd)
 
     def list_task_names(self) -> list[str]:
         return [name for name in self.list_entries() if _is_task_filename(name)]
 
     def verify_root_identity(self) -> None:
-        if self._dir_fd is not None:
-            fst = os.fstat(self._dir_fd)
-            if fst.st_nlink == 0:
-                raise AgentKitTaskError(f"task root was removed: {self._root}")
-        else:
-            try:
-                base_st = os.stat(self._base_dir)
-            except OSError as exc:
-                raise AgentKitTaskError(
-                    f"task root is unavailable: {self._root}"
-                ) from exc
-            if (base_st.st_dev, base_st.st_ino) != self._root_identity:
-                raise AgentKitTaskError(
-                    f"task root was replaced during scan: {self._root}"
-                )
+        if os.fstat(self._dir_fd).st_nlink == 0:
+            raise AgentKitTaskError(f"task root was removed: {self._root}")
         try:
             current = os.stat(self._root)
         except FileNotFoundError as exc:
@@ -128,108 +84,41 @@ class PinnedDir:
             return self.list_task_names()
         except FileNotFoundError:
             return []
-        except NotADirectoryError as exc:
-            raise _not_a_dir(self._root) from exc
 
     def ensure_regular_entry(self, name: str) -> os.stat_result:
-        if self._dir_fd is not None:
-            st = os.stat(name, dir_fd=self._dir_fd, follow_symlinks=False)
-        else:
-            st = os.lstat(self._entry_path(name))
+        st = os.stat(name, dir_fd=self._dir_fd, follow_symlinks=False)
         _check_regular_stat(st, name)
         return st
 
     def read_regular_text(self, name: str) -> str:
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
-        attempts = 1 if self._dir_fd is not None else _MAX_READ_RETRIES
-        raw: bytes | None = None
-        for _ in range(attempts):
-            pre_st = self.ensure_regular_entry(name)
-            try:
-                if self._dir_fd is not None:
-                    fd = os.open(name, flags, dir_fd=self._dir_fd)
-                else:
-                    fd = os.open(self._entry_path(name), flags)
-            except FileNotFoundError:
-                raise
-            except OSError as exc:
-                if exc.errno == errno.ELOOP:
-                    raise ValidationError(
-                        f"task file cannot be a symlink: {name}"
-                    ) from exc
-                if exc.errno in _NON_REGULAR_ERRNOS:
-                    raise ValidationError(
-                        f"task path must be a regular file: {name}"
-                    ) from exc
-                raise
-            try:
-                fst = os.fstat(fd)
-                if not stat.S_ISREG(fst.st_mode):
-                    raise ValidationError(f"task path must be a regular file: {name}")
-                if self._dir_fd is None:
-                    if not os.path.samestat(pre_st, fst):
-                        continue
-                    try:
-                        post_st = self.ensure_regular_entry(name)
-                        entry_path = self._entry_path(name)
-                        resolved = Path(os.path.realpath(entry_path, strict=True))
-                    except FileNotFoundError:
-                        continue
-                    except OSError as exc:
-                        if exc.errno == errno.ELOOP:
-                            raise ValidationError(
-                                f"task file cannot be a symlink: {name}"
-                            ) from exc
-                        raise
-                    if not os.path.samestat(fst, post_st):
-                        continue
-                    if resolved != entry_path:
-                        raise ValidationError(
-                            f"task file cannot be a symlink or escape root: {name}"
-                        )
-                chunks: list[bytes] = []
-                while True:
-                    chunk = os.read(fd, 65536)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                raw = b"".join(chunks)
-                break
-            finally:
-                os.close(fd)
-        if raw is None:
-            raise AgentKitTaskError(
-                f"task file changed concurrently during open: {name}"
-            )
+        self.ensure_regular_entry(name)
+        try:
+            fd = os.open(name, os.O_RDONLY | _ENTRY_FLAGS, dir_fd=self._dir_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValidationError(f"task file cannot be a symlink: {name}") from exc
+            if exc.errno in _NON_REGULAR_ERRNOS:
+                raise ValidationError(
+                    f"task path must be a regular file: {name}"
+                ) from exc
+            raise
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValidationError(f"task path must be a regular file: {name}")
+            raw = file.read()
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValidationError(f"task file is not valid UTF-8: {name}") from exc
 
     def write_temp(self, payload: bytes) -> str:
-        flags = (
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd: int | None = None
         tmp_name = ""
         for _ in range(_MAX_TMP_ATTEMPTS):
             tmp_name = f".agentkit-task-tmp-{os.getpid()}-{secrets.token_hex(8)}"
             try:
-                if self._dir_fd is not None:
-                    fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
-                else:
-                    fd = os.open(self._entry_path(tmp_name), flags, 0o600)
+                fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
                 break
             except FileExistsError:
                 continue
@@ -262,37 +151,19 @@ class PinnedDir:
 
     def link(self, src: str, dst: str) -> None:
         self.ensure_regular_entry(src)
-        if os.link in os.supports_follow_symlinks:
-            if self._dir_fd is not None:
-                os.link(
-                    src,
-                    dst,
-                    src_dir_fd=self._dir_fd,
-                    dst_dir_fd=self._dir_fd,
-                    follow_symlinks=False,
-                )
-            else:
-                os.link(
-                    self._entry_path(src),
-                    self._entry_path(dst),
-                    follow_symlinks=False,
-                )
-        elif self._dir_fd is not None:
-            os.link(src, dst, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
-        else:
-            os.link(self._entry_path(src), self._entry_path(dst))
+        os.link(
+            src,
+            dst,
+            src_dir_fd=self._dir_fd,
+            dst_dir_fd=self._dir_fd,
+            follow_symlinks=False,
+        )
 
     def replace(self, src: str, dst: str) -> None:
-        if self._dir_fd is not None:
-            os.replace(src, dst, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
-        else:
-            os.replace(self._entry_path(src), self._entry_path(dst))
+        os.replace(src, dst, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
 
     def unlink(self, name: str) -> None:
-        if self._dir_fd is not None:
-            os.unlink(name, dir_fd=self._dir_fd)
-        else:
-            self._entry_path(name).unlink()
+        os.unlink(name, dir_fd=self._dir_fd)
 
     def unlink_quiet(self, name: str) -> None:
         try:
@@ -301,46 +172,18 @@ class PinnedDir:
             pass
 
     def fsync(self, strict: bool = False) -> None:
-        if self._dir_fd is not None:
-            try:
-                os.fsync(self._dir_fd)
-            except OSError:
-                if strict:
-                    raise
-            return
-        flags = (
-            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-        )
         try:
-            fd = os.open(self._base_dir, flags)
+            os.fsync(self._dir_fd)
         except OSError:
             if strict:
                 raise
-            return
-        try:
-            os.fsync(fd)
-        except OSError:
-            if strict:
-                raise
-        finally:
-            os.close(fd)
 
     @contextmanager
     def lock_root(self) -> Generator[None, None, None]:
-        fcntl = _import_fcntl()
         lock_name = _ROOT_LOCK_NAME
-        flags = (
-            os.O_CREAT
-            | os.O_RDWR
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+        flags = os.O_CREAT | os.O_RDWR | _ENTRY_FLAGS
         try:
-            if self._dir_fd is not None:
-                fd = os.open(lock_name, flags, 0o600, dir_fd=self._dir_fd)
-            else:
-                fd = os.open(self._entry_path(lock_name), flags, 0o600)
+            fd = os.open(lock_name, flags, 0o600, dir_fd=self._dir_fd)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise ValidationError(
@@ -400,34 +243,15 @@ def _stat_dir(root: Path) -> os.stat_result | None:
 
 
 def _open_pinned(root: Path) -> PinnedDir | None:
-    if _SUPPORTS_DIR_FD:
-        dir_fd = _probe_root(root, lambda path: os.open(path, _DIR_FLAGS))
-        if dir_fd is None:
-            return None
-        try:
-            st = os.fstat(dir_fd)
-        except BaseException:
-            os.close(dir_fd)
-            raise
-        return PinnedDir(
-            dir_fd=dir_fd,
-            base_dir=root,
-            root=root,
-            root_identity=(st.st_dev, st.st_ino),
-        )
-    st = _stat_dir(root)
-    if st is None:
+    dir_fd = _probe_root(root, lambda path: os.open(path, _DIR_FLAGS))
+    if dir_fd is None:
         return None
-    base_dir = Path(os.path.realpath(root))
-    base_st = _stat_dir(base_dir)
-    if base_st is None or (base_st.st_dev, base_st.st_ino) != (st.st_dev, st.st_ino):
-        raise AgentKitTaskError(f"task root was replaced during open: {root}")
-    return PinnedDir(
-        dir_fd=None,
-        base_dir=base_dir,
-        root=root,
-        root_identity=(st.st_dev, st.st_ino),
-    )
+    try:
+        st = os.fstat(dir_fd)
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return PinnedDir(dir_fd=dir_fd, root=root, root_identity=(st.st_dev, st.st_ino))
 
 
 @contextmanager
