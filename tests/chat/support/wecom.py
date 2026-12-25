@@ -9,7 +9,7 @@ import json
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -101,12 +101,12 @@ class FakeWeComGateway:
         expected_bot_id: str = "aib-test",
         expected_secret: str = "sec-test",
         fail_send_after: int | None = None,
-        drop_ack_for_send: bool = False,
+        silent_cmds: Collection[str] = (),
     ) -> None:
         self.expected_bot_id = expected_bot_id
         self.expected_secret = expected_secret
         self.fail_send_after = fail_send_after
-        self.drop_ack_for_send = drop_ack_for_send
+        self.silent_cmds = silent_cmds
         self.received: list[dict[str, Any]] = []
         self.uploads: dict[str, dict[str, Any]] = {}
         self.pings = 0
@@ -177,6 +177,8 @@ class FakeWeComGateway:
                 cmd = frame.get("cmd")
                 req_id = frame.get("headers", {}).get("req_id", "")
                 body = frame.get("body") or {}
+                if cmd in self.silent_cmds:
+                    continue
                 if cmd == CMD_SUBSCRIBE:
                     ok = (
                         body.get("bot_id") == self.expected_bot_id
@@ -252,8 +254,6 @@ class FakeWeComGateway:
                     )
                 elif cmd == CMD_SEND_MSG:
                     send_count += 1
-                    if self.drop_ack_for_send:
-                        continue
                     fail = (
                         self.fail_send_after is not None
                         and send_count > self.fail_send_after
