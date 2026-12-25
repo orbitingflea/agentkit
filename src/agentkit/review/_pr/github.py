@@ -16,7 +16,6 @@ from agentkit.review._git import (
     COMMIT_HEX,
     RepoInfo,
     discover_repo,
-    format_alternate_entry,
     infer_github_repo_slug,
     merge_base,
     parse_repo_slug,
@@ -510,11 +509,16 @@ class GhCliGitHubClient:
         )
 
         if matching_local is not None:
-            if matching_local.shallow is None and not _is_partial_clone(matching_local):
+            local_alt = matching_local.common_dir / "objects" / "info" / "alternates"
+            if (
+                matching_local.shallow is None
+                and not local_alt.is_file()
+                and not _is_partial_clone(matching_local)
+            ):
                 alt_file = bare / "objects" / "info" / "alternates"
                 alt_file.parent.mkdir(parents=True, exist_ok=True)
                 alt_file.write_text(
-                    f"{format_alternate_entry(matching_local.common_dir / 'objects')}\n",
+                    f"{matching_local.common_dir / 'objects'}\n",
                     encoding="utf-8",
                 )
             run_git(

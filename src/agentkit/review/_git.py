@@ -339,24 +339,6 @@ def discover_repo(path: Path) -> RepoInfo:
     )
 
 
-def format_alternate_entry(objects_dir: Path) -> str:
-    """Format an object directory path for git objects/info/alternates."""
-    raw = str(objects_dir)
-    if (
-        not raw
-        or raw[0] in ("#", '"')
-        or any(ch in raw for ch in ("\n", "\r", '"', "\\"))
-    ):
-        escaped = (
-            raw.replace("\\", "\\\\")
-            .replace('"', '\\"')
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-        )
-        return f'"{escaped}"'
-    return raw
-
-
 def _unquote_c_path(raw: bytes) -> bytes | None:
     if len(raw) < 2 or raw[0] != ord('"') or raw[-1] != ord('"'):
         return None
@@ -415,7 +397,7 @@ def _object_dirs(common_dir: Path) -> list[Path] | None:
         for raw in raw_lines:
             if not raw or raw.startswith(b"#"):
                 continue
-            if depth >= _MAX_ALTERNATE_DEPTH:
+            if depth > _MAX_ALTERNATE_DEPTH:
                 return None
             if raw.startswith(b'"'):
                 unquoted = _unquote_c_path(raw)

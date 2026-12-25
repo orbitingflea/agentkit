@@ -416,3 +416,51 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
         run_git(dest_partial_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
         == b"payload-0\n"
     )
+
+    shared_partial = tmp_path / "shared_partial"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--shared",
+            str(partial_clone),
+            str(shared_partial),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(shared_partial),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/alice/demo.git",
+        ],
+        check=True,
+    )
+    dest_shared = tmp_path / "dest_shared_partial"
+    dest_shared.mkdir()
+    bare_shared = client.ensure_pr_repo(
+        pr, dest_dir=dest_shared, local_repo=shared_partial
+    )
+    assert not (bare_shared / "objects" / "info" / "alternates").exists()
+    dest_shared_stage = tmp_path / "stage_shared_partial_git"
+    run_git(
+        tmp_path,
+        "init",
+        "-q",
+        "--bare",
+        "--template=",
+        str(dest_shared_stage),
+        safe_config=False,
+    )
+    copy_history(discover_repo(bare_shared), base_sha, dest_shared_stage)
+    run_git(dest_shared_stage, "fsck", "--full", "--strict")
+    assert (
+        run_git(dest_shared_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
+        == b"payload-0\n"
+    )
