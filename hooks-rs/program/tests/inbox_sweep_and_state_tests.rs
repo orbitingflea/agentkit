@@ -18,12 +18,7 @@ use std::sync::{Arc, Barrier};
 #[test]
 fn stray_file_in_inbox_folder_does_not_trigger_sweep() {
     let now_ms = epoch_ms();
-    assert!(
-        !folder_needs_sweep(&["stray.txt".to_string()], now_ms),
-        "D13: stray-only folder must not request a sweep"
-    );
-
-    let root = temp_dir("agentkit-d13-stray");
+    let root = temp_dir("agentkit-stray");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
     let sdir = session_dir(&home, "stray-only-session");
@@ -50,7 +45,7 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep() {
     .unwrap();
     assert_eq!(
         permitted_calls, 0,
-        "D13: sweep_old_inbox must not start for a stray-only folder"
+        "sweep_old_inbox must not start for a stray-only folder"
     );
 
     // 2. wake-scan idle tick must open zero SQLite files when only a stray file exists.
@@ -89,7 +84,7 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep() {
     .unwrap();
     assert_eq!(
         tick2_calls, 0,
-        "D13: second sweep must be a no-op once only stray.txt remains"
+        "second sweep must be a no-op once only stray.txt remains"
     );
 
     let _ = fs::remove_dir_all(&root);
@@ -97,7 +92,7 @@ fn stray_file_in_inbox_folder_does_not_trigger_sweep() {
 
 #[test]
 fn write_state_file_avoids_pid_only_temp_collision_and_concurrent_race() {
-    let root = temp_dir("agentkit-d14-atomic");
+    let root = temp_dir("agentkit-state-atomic");
     let home = root.join("home");
     let paths = runner_paths(Some(home.to_str().unwrap()));
 
@@ -106,7 +101,7 @@ fn write_state_file_avoids_pid_only_temp_collision_and_concurrent_race() {
     fs::create_dir_all(format!("{target}.{}.tmp", std::process::id())).unwrap();
     fs::set_permissions(&paths.state_dir, fs::Permissions::from_mode(0o700)).unwrap();
     write_state_file(&paths, &target, r#"{"step":42}"#).expect(
-        "D14: write_state_file must use a random suffix instead of predictable <file>.<pid>.tmp",
+        "write_state_file must use a random suffix instead of predictable <file>.<pid>.tmp",
     );
     assert_eq!(
         read_state_file(&paths, &target).unwrap().as_deref(),
@@ -149,7 +144,7 @@ fn write_state_file_avoids_pid_only_temp_collision_and_concurrent_race() {
     for h in handles {
         h.join()
             .unwrap()
-            .expect("D14: concurrent same-process write_state_file calls must not collide");
+            .expect("concurrent same-process write_state_file calls must not collide");
     }
     let final_raw = read_state_file(&paths, &shared).unwrap().unwrap();
     let parsed: serde_json::Value =

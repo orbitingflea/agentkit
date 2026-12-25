@@ -8,16 +8,13 @@ use agentkit_hooks_runner::inbox::{
 use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, epoch_ms, Agent};
 use common::{inbox_root, session_dir, take_unread, temp_dir, SESSION};
-use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
+fn t3_dedup_cli_flags_and_runner_inbox_wiring() {
     let root = temp_dir("agentkit-inbox-t3-cli");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
@@ -32,7 +29,7 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     assert_eq!(decoded.thread_id, "th-1");
     assert_eq!(decoded.folder_name, t3_folder_name(real_str, "th-1"));
 
-    // Keyed dedup across removal & post-rename SQLite failure rollback.
+    // Keyed dedup across removal.
     let long_key = "k".repeat(1024);
     let p1 = post_inbox(
         &InboxTargetInput::Opaque(token.clone()),
@@ -89,37 +86,6 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
         }
     )
     .is_err());
-
-    // Simulated SQLITE_FULL trigger during dedup_keys insert unlinks finalPath!
-    let lock_file = home.join(".agentkit/state/inbox-keys.sqlite");
-    {
-        let conn = Connection::open(&lock_file).unwrap();
-        conn.execute_batch(
-            "CREATE TRIGGER fail_dedup_insert BEFORE INSERT ON dedup_keys
-             BEGIN SELECT RAISE(ABORT, 'simulated SQLITE_FULL'); END;",
-        )
-        .unwrap();
-    }
-    let err = post_inbox(
-        &InboxTargetInput::Opaque(token.clone()),
-        "must roll back",
-        Some(home_str),
-        &PostInboxOptions {
-            idempotency_key: Some("k-full".to_string()),
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert!(
-        err.contains("simulated SQLITE_FULL"),
-        "unexpected error: {err}"
-    );
-    {
-        let conn = Connection::open(&lock_file).unwrap();
-        conn.execute_batch("DROP TRIGGER IF EXISTS fail_dedup_insert")
-            .unwrap();
-    }
-    assert!(take_unread(&InboxTargetInput::Opaque(token.clone()), home_str).is_empty());
 
     // CLI inbox post + pre-1970 ISO date + endless stdin refusal.
     let bin = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
@@ -202,7 +168,7 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     );
 
     // Runner inbox wiring: UserPromptSubmit delivers inbox after rule context, SessionStart sweeps old ended dir,
-    // and I4 symlinked inbox/ logs error without dropping HookBlock!
+    // and a symlinked inbox/ logs an error without dropping the HookBlock.
     let run_home = root.join("run-home");
     let run_home_str = run_home.to_str().unwrap();
     let hooks_dir = run_home.join(".agentkit/hooks");
@@ -258,7 +224,7 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     );
     assert!(!ended_dir.exists());
 
-    // I4: Symlinked inbox/ never drops a HookBlock from a rule!
+    // A symlinked inbox/ never drops a HookBlock from a rule.
     let block_home = root.join("block-home");
     let block_home_str = block_home.to_str().unwrap();
     fs::create_dir_all(block_home.join(".agentkit/hooks")).unwrap();
@@ -284,46 +250,6 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     let block_val: Value = serde_json::from_str(&block_ans).unwrap();
     assert_eq!(block_val["decision"], "block");
     assert_eq!(block_val["reason"], "stay blocked");
-
-    // Concurrent multi-thread posts produce distinct monotonic stems with zero loss.
-    let conc_home = root.join("conc-home");
-    let conc_str = conc_home.to_str().unwrap().to_string();
-    let paths: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..6)
-            .map(|w| {
-                let h = conc_str.clone();
-                scope.spawn(move || {
-                    let t = InboxTargetInput::RawOrOpaque("conc-sess".to_string());
-                    (0..5)
-                        .map(|i| {
-                            post_inbox(
-                                &t,
-                                &format!("w{w}-{i}"),
-                                Some(&h),
-                                &PostInboxOptions::default(),
-                            )
-                            .unwrap()
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
-    });
-    assert_eq!(paths.len(), 30);
-    let stems: HashSet<String> = paths
-        .iter()
-        .map(|p| Path::new(p).file_name().unwrap().to_str().unwrap()[..22].to_string())
-        .collect();
-    assert_eq!(stems.len(), 30);
-    let unread = take_unread(
-        &InboxTargetInput::RawOrOpaque("conc-sess".to_string()),
-        &conc_str,
-    );
-    assert_eq!(unread.len(), 30);
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&real_base);

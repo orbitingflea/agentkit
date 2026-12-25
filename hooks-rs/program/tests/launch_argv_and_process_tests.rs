@@ -181,6 +181,23 @@ fn strict_pre_double_dash_option_parsing() {
     ])));
 }
 
+fn entry(pid: i32, ppid: i32, argv: &[&str]) -> ProcessEntry {
+    ProcessEntry {
+        pid,
+        ppid,
+        argv: vec_s(argv),
+    }
+}
+
+fn server(script: &str) -> ProcessEntry {
+    entry(100, 1, &["node", script, "start"])
+}
+
+fn proxy() -> ProcessEntry {
+    let code = "/* NodeChildProcessProxy */";
+    entry(200, 100, &["node", "--input-type=module", "-e", code])
+}
+
 #[test]
 fn direct_t3_server_ancestor_verification() {
     let make_table = |entries: Vec<ProcessEntry>| {
@@ -188,11 +205,7 @@ fn direct_t3_server_ancestor_verification() {
         move |pid: i32| map.get(&pid).cloned()
     };
 
-    let direct = make_table(vec![ProcessEntry {
-        pid: 100,
-        ppid: 1,
-        argv: vec_s(&["node", "/opt/t3code/apps/server/src/bin.ts", "start"]),
-    }]);
+    let direct = make_table(vec![server("/opt/t3code/apps/server/src/bin.ts")]);
     assert!(has_direct_t3_server_ancestor(
         100,
         Agent::Claude,
@@ -200,23 +213,7 @@ fn direct_t3_server_ancestor_verification() {
         direct
     ));
 
-    let via_proxy = make_table(vec![
-        ProcessEntry {
-            pid: 100,
-            ppid: 1,
-            argv: vec_s(&["node", "/opt/t3code/apps/server/src/bin.ts", "start"]),
-        },
-        ProcessEntry {
-            pid: 200,
-            ppid: 100,
-            argv: vec_s(&[
-                "node",
-                "--input-type=module",
-                "-e",
-                "/* NodeChildProcessProxy */",
-            ]),
-        },
-    ]);
+    let via_proxy = make_table(vec![server("/opt/t3code/apps/server/src/bin.ts"), proxy()]);
     assert!(has_direct_t3_server_ancestor(
         200,
         Agent::Codex,
@@ -225,26 +222,9 @@ fn direct_t3_server_ancestor_verification() {
     ));
 
     let via_legacy_agy = make_table(vec![
-        ProcessEntry {
-            pid: 100,
-            ppid: 1,
-            argv: vec_s(&["node", "/opt/t3code/apps/server/dist/bin.mjs", "start"]),
-        },
-        ProcessEntry {
-            pid: 200,
-            ppid: 100,
-            argv: vec_s(&[
-                "node",
-                "--input-type=module",
-                "-e",
-                "/* NodeChildProcessProxy */",
-            ]),
-        },
-        ProcessEntry {
-            pid: 300,
-            ppid: 200,
-            argv: vec_s(&["/usr/local/bin/agy", "acp"]),
-        },
+        server("/opt/t3code/apps/server/dist/bin.mjs"),
+        proxy(),
+        entry(300, 200, &["/usr/local/bin/agy", "acp"]),
     ]);
     assert!(has_direct_t3_server_ancestor(
         300,
@@ -255,21 +235,9 @@ fn direct_t3_server_ancestor_verification() {
 
     // Spoofed via bash shell under T3 outer agent.
     let via_bash = make_table(vec![
-        ProcessEntry {
-            pid: 100,
-            ppid: 1,
-            argv: vec_s(&["node", "/opt/t3code/apps/server/src/bin.ts", "start"]),
-        },
-        ProcessEntry {
-            pid: 200,
-            ppid: 100,
-            argv: vec_s(&["claude", "--input-format", "stream-json"]),
-        },
-        ProcessEntry {
-            pid: 300,
-            ppid: 200,
-            argv: vec_s(&["/bin/bash", "-c", "codex app-server"]),
-        },
+        server("/opt/t3code/apps/server/src/bin.ts"),
+        entry(200, 100, &["claude", "--input-format", "stream-json"]),
+        entry(300, 200, &["/bin/bash", "-c", "codex app-server"]),
     ]);
     assert!(!has_direct_t3_server_ancestor(
         300,
@@ -280,21 +248,9 @@ fn direct_t3_server_ancestor_verification() {
 
     // Nested double agy acp (>1 hop) must be rejected.
     let double_agy = make_table(vec![
-        ProcessEntry {
-            pid: 100,
-            ppid: 1,
-            argv: vec_s(&["node", "/opt/t3code/apps/server/dist/bin.mjs", "start"]),
-        },
-        ProcessEntry {
-            pid: 200,
-            ppid: 100,
-            argv: vec_s(&["/usr/local/bin/agy", "acp"]),
-        },
-        ProcessEntry {
-            pid: 300,
-            ppid: 200,
-            argv: vec_s(&["/usr/local/bin/agy", "acp"]),
-        },
+        server("/opt/t3code/apps/server/dist/bin.mjs"),
+        entry(200, 100, &["/usr/local/bin/agy", "acp"]),
+        entry(300, 200, &["/usr/local/bin/agy", "acp"]),
     ]);
     assert!(!has_direct_t3_server_ancestor(
         300,
@@ -309,36 +265,18 @@ fn agent_walk_passes_through_shells_for_at_most_8_hops() {
     // 7 pass-through shells (pids 9..=3) + agent at hop 8 (pid 2).
     let mut table: HashMap<i32, ProcessEntry> = HashMap::new();
     for p in (3..=9).rev() {
-        table.insert(
-            p,
-            ProcessEntry {
-                pid: p,
-                ppid: p - 1,
-                argv: vec_s(&["/bin/sh", "-c", "exec ..."]),
-            },
-        );
+        table.insert(p, entry(p, p - 1, &["/bin/sh", "-c", "exec ..."]));
     }
     table.insert(
         2,
-        ProcessEntry {
-            pid: 2,
-            ppid: 1,
-            argv: vec_s(&["/usr/bin/claude", "--input-format", "stream-json"]),
-        },
+        entry(2, 1, &["/usr/bin/claude", "--input-format", "stream-json"]),
     );
 
     let found = agent_process_from(Agent::Claude, 9, |pid| table.get(&pid).cloned());
     assert_eq!(found.map(|(a, _)| a.pid), Some(2));
 
     // One more pass-through shell pushes the agent to hop 9 (> MAX_ANCESTORS) and stops.
-    table.insert(
-        11,
-        ProcessEntry {
-            pid: 11,
-            ppid: 9,
-            argv: vec_s(&["/bin/sh", "-c", "exec ..."]),
-        },
-    );
+    table.insert(11, entry(11, 9, &["/bin/sh", "-c", "exec ..."]));
     assert!(agent_process_from(Agent::Claude, 11, |pid| table.get(&pid).cloned()).is_none());
 }
 

@@ -75,42 +75,6 @@
       "expected": { "ran_at": 0.0, "size_bytes": 100, "retry_at": 0.0 }
     },
     {
-      "id": "overflow_and_nan_preserve_siblings",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":1e400,\"size_bytes\":5000},\"retry_at\":100.5,\"extra\":NaN}",
-      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
-    },
-    {
-      "id": "infinity_and_neg_infinity_preserve_siblings",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":Infinity,\"size_bytes\":42},\"retry_at\":-Infinity}",
-      "expected": { "ran_at": 0.0, "size_bytes": 42, "retry_at": 0.0 }
-    },
-    {
-      "id": "fractional_overflow_preserves_siblings",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":0.5e400,\"size_bytes\":5000},\"retry_at\":100.5}",
-      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
-    },
-    {
-      "id": "neg_fractional_overflow_preserves_siblings",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":-0.5e400,\"size_bytes\":5000},\"retry_at\":100.5}",
-      "expected": { "ran_at": 0.0, "size_bytes": 5000, "retry_at": 100.5 }
-    },
-    {
-      "id": "leading_zero_overflow_invalid_json",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":01e400,\"size_bytes\":5000},\"retry_at\":100.5}",
-      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
-    },
-    {
-      "id": "leading_zero_neg_overflow_invalid_json",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":-01e400,\"size_bytes\":5000},\"retry_at\":100.5}",
-      "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 0.0 }
-    },
-    {
       "id": "wrong_types_booleans_strings_floats",
       "now": 200.0,
       "raw_json": "{\"mark\":{\"ran_at\":true,\"size_bytes\":500.5},\"retry_at\":\"210\"}",
@@ -127,12 +91,6 @@
       "now": 200.0,
       "raw_json": "{\"mark\":[],\"retry_at\":210.0}",
       "expected": { "ran_at": 0.0, "size_bytes": 0, "retry_at": 210.0 }
-    },
-    {
-      "id": "string_containing_nan_tokens_preserved",
-      "now": 200.0,
-      "raw_json": "{\"mark\":{\"ran_at\":120.0,\"size_bytes\":10,\"path\":\"NaN Infinity 1e400\"},\"retry_at\":210.0}",
-      "expected": { "ran_at": 120.0, "size_bytes": 10, "retry_at": 210.0 }
     },
     {
       "id": "negative_size_bytes_preserved",

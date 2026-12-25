@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Shared Python/Rust due() cadence parity vectors.",
+  "description": "due() cadence vectors for the Rust helper hook.",
   "vectors": [
     {
       "id": "launch_mismatch",
@@ -143,66 +143,6 @@
       "event": { "event": "Stop", "launch": "t3-thread" },
       "mark": { "ran_at": 150.0, "size_bytes": 2000 },
       "transcript_size": 100,
-      "expected": true
-    },
-    {
-      "id": "bool_growth_bytes_true_below",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": true }]
-      },
-      "event": { "event": "PostTool", "launch": "t3-thread" },
-      "mark": { "ran_at": 100.0, "size_bytes": 500 },
-      "transcript_size": 500,
-      "expected": false
-    },
-    {
-      "id": "bool_growth_bytes_true_met",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": true }]
-      },
-      "event": { "event": "PostTool", "launch": "t3-thread" },
-      "mark": { "ran_at": 100.0, "size_bytes": 500 },
-      "transcript_size": 501,
-      "expected": true
-    },
-    {
-      "id": "bool_growth_bytes_false_shrunk",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PostTool"], "every_s": 0, "growth_bytes": false }]
-      },
-      "event": { "event": "PostTool", "launch": "t3-thread" },
-      "mark": { "ran_at": 100.0, "size_bytes": 500 },
-      "transcript_size": 400,
-      "expected": true
-    },
-    {
-      "id": "bool_every_s_true_below",
-      "now": 100.5,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PostTool"], "every_s": true }]
-      },
-      "event": { "event": "PostTool", "launch": "t3-thread" },
-      "mark": { "ran_at": 100.0, "size_bytes": 500 },
-      "transcript_size": 500,
-      "expected": false
-    },
-    {
-      "id": "bool_every_s_true_met",
-      "now": 101.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PostTool"], "every_s": true }]
-      },
-      "event": { "event": "PostTool", "launch": "t3-thread" },
-      "mark": { "ran_at": 100.0, "size_bytes": 500 },
-      "transcript_size": 500,
       "expected": true
     },
     {

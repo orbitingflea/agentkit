@@ -17,6 +17,10 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::Path;
 
+fn post(target: &InboxTargetInput, text: &str, home: &str) -> String {
+    post_inbox(target, text, Some(home), &PostInboxOptions::default()).unwrap()
+}
+
 #[test]
 fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_injection() {
     let root = temp_dir("agentkit-inbox-sync");
@@ -26,31 +30,22 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     let call_target = InboxCallTarget::Standard(target.clone());
     let sdir = session_dir(&home, SESSION);
 
+    let sync = |facts: &InboxFacts, slot, budget| {
+        sync_inbox(
+            &call_target,
+            facts,
+            Some(claim_for(slot, budget)),
+            Some(home_str),
+            || true,
+            |_| {},
+        )
+        .unwrap()
+    };
+
     // 1. Without transcript: keep until settle(true), rollback on settle(false), hardlink large message.
-    let p_small = post_inbox(
-        &target,
-        "small",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
-    let p_large = post_inbox(
-        &target,
-        &"L".repeat(600),
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
-    let del = sync_inbox(
-        &call_target,
-        &default_facts(),
-        Some(claim_for(InboxSlot::PostTool, 450)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let p_small = post(&target, "small", home_str);
+    let p_large = post(&target, &"L".repeat(600), home_str);
+    let del = sync(&default_facts(), InboxSlot::PostTool, 450).unwrap();
     let parts: Vec<&str> = strip_batch(&del.text).split('|').collect();
     assert_eq!(parts[0], "small");
     assert!(parts[1].starts_with("file "));
@@ -70,16 +65,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     assert!(Path::new(&p_large).exists());
 
     // Re-sync and confirm: removes .msg files and leaves delivered-*.txt behind.
-    let del2 = sync_inbox(
-        &call_target,
-        &default_facts(),
-        Some(claim_for(InboxSlot::PostTool, 450)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let del2 = sync(&default_facts(), InboxSlot::PostTool, 450).unwrap();
     let file_path2 = strip_batch(&del2.text)
         .split('|')
         .nth(1)
@@ -96,27 +82,12 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     let _ = fs::remove_dir(&sdir);
 
     // 2. Broken/symlink/FIFO flight.json and ledger.json never hang and recover cleanly.
-    post_inbox(
-        &target,
-        "after-special",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
+    post(&target, "after-special", home_str);
     let secret = root.join("secret.json");
     fs::write(&secret, r#"{"batchId":"secret"}"#).unwrap();
     symlink(&secret, sdir.join("flight.json")).unwrap();
     symlink(&secret, sdir.join("ledger.json")).unwrap();
-    let d_sym = sync_inbox(
-        &call_target,
-        &default_facts(),
-        Some(claim_for(InboxSlot::PostTool, 1000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let d_sym = sync(&default_facts(), InboxSlot::PostTool, 1000).unwrap();
     assert_eq!(strip_batch(&d_sym.text), "after-special");
     d_sym.settle(true).unwrap();
     assert!(!sdir.exists());
@@ -139,23 +110,8 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         ..turn1.clone()
     };
 
-    post_inbox(
-        &target,
-        "not-due",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
-    assert!(sync_inbox(
-        &call_target,
-        &turn1,
-        Some(claim_for(InboxSlot::Stop, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .is_none());
+    post(&target, "not-due", home_str);
+    assert!(sync(&turn1, InboxSlot::Stop, 10_000).is_none());
 
     post_inbox(
         &target,
@@ -167,16 +123,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         },
     )
     .unwrap();
-    let stop1 = sync_inbox(
-        &call_target,
-        &turn1,
-        Some(claim_for(InboxSlot::Stop, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let stop1 = sync(&turn1, InboxSlot::Stop, 10_000).unwrap();
     assert_eq!(strip_batch(&stop1.text), "not-due|due-now");
     stop1.settle(true).unwrap();
 
@@ -185,31 +132,13 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         &tr_path,
         &json!({"type": "api-request", "timestamp": iso_time(epoch_ms() + 50)}),
     );
-    assert!(sync_inbox(
-        &call_target,
-        &turn1,
-        Some(claim_for(InboxSlot::Stop, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .is_none());
+    assert!(sync(&turn1, InboxSlot::Stop, 10_000).is_none());
     let ledger: Value =
         serde_json::from_str(&fs::read_to_string(sdir.join("ledger.json")).unwrap()).unwrap();
     assert_eq!(ledger["stopGuard"]["turnKey"], "turn-1");
 
     // Proven new turn resets stopGuard -> Stop delivers again and receipt confirms!
-    let stop2 = sync_inbox(
-        &call_target,
-        &turn2,
-        Some(claim_for(InboxSlot::Stop, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let stop2 = sync(&turn2, InboxSlot::Stop, 10_000).unwrap();
     assert_eq!(strip_batch(&stop2.text), "not-due|due-now");
     append_jsonl(
         &tr_path,
@@ -230,13 +159,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
     assert!(!sdir.exists());
 
     // 4. Retry cap per message without dropping fresh sibling.
-    let old_path = post_inbox(
-        &target,
-        "old-stuck",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
+    let old_path = post(&target, "old-stuck", home_str);
     let mut problems: Vec<String> = Vec::new();
     for _ in 0..MAX_INBOX_RETRIES {
         let d = sync_inbox(
@@ -256,13 +179,7 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
             &json!({"type": "api-request", "timestamp": iso_time(epoch_ms() + 100)}),
         );
     }
-    let fresh_path = post_inbox(
-        &target,
-        "fresh-sibling",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
+    let fresh_path = post(&target, "fresh-sibling", home_str);
     let d_fresh = sync_inbox(
         &call_target,
         &turn1,
@@ -288,53 +205,20 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
         &tr_path,
         &json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "PostToolUse", "content": [fresh_text]}}),
     );
-    assert!(sync_inbox(
-        &call_target,
-        &turn1,
-        Some(claim_for(InboxSlot::PostTool, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {}
-    )
-    .unwrap()
-    .is_none());
+    assert!(sync(&turn1, InboxSlot::PostTool, 10_000).is_none());
     assert!(!Path::new(&fresh_path).exists());
     assert!(Path::new(&old_path).exists());
     assert_eq!(take_unread(&target, home_str), vec!["old-stuck"]);
 
     // 5. EXTERNAL_WRITER_MAX_MS recovery (including macOS pidStart = 0).
-    post_inbox(
-        &target,
-        "stuck-mac",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
-    let _held = sync_inbox(
-        &call_target,
-        &default_facts(),
-        Some(claim_for(InboxSlot::PostTool, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    post(&target, "stuck-mac", home_str);
+    let _held = sync(&default_facts(), InboxSlot::PostTool, 10_000).unwrap();
     let fl_path = sdir.join("flight.json");
     let mut fl: Value = serde_json::from_str(&fs::read_to_string(&fl_path).unwrap()).unwrap();
     fl["pidStart"] = json!(0);
     fs::write(&fl_path, fl.to_string()).unwrap();
     age_flight(&sdir, EXTERNAL_WRITER_MAX_MS + 1000);
-    let rec = sync_inbox(
-        &call_target,
-        &default_facts(),
-        Some(claim_for(InboxSlot::PostTool, 10_000)),
-        Some(home_str),
-        || true,
-        |_| {},
-    )
-    .unwrap()
-    .unwrap();
+    let rec = sync(&default_facts(), InboxSlot::PostTool, 10_000).unwrap();
     assert_eq!(strip_batch(&rec.text), "stuck-mac");
     rec.settle(true).unwrap();
     assert!(!sdir.exists());
@@ -344,6 +228,8 @@ fn sync_inbox_no_transcript_hardlink_stop_guard_transcript_retries_and_fault_inj
 
 #[test]
 fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
+    use InboxSlot::{PostTool, Stop};
+
     let root = temp_dir("agentkit-empty-inbox-fastpath");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
@@ -364,78 +250,48 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
         slot: None,
     };
 
+    let needs = |agent, raw: &JsonObject, slot, thread, automated| {
+        answer_inbox_needs_launch_detection(
+            agent,
+            &inbox_ev,
+            raw,
+            Some(slot),
+            Some(t3_base_str),
+            thread,
+            automated,
+            &paths,
+            &record,
+        )
+    };
+
     // Seed inbox root with a message for an unrelated session only (so inbox/ exists, no t3-* dirs).
-    post_inbox(
+    post(
         &InboxTargetInput::RawOrOpaque("other-session".to_string()),
         "unrelated",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
+        home_str,
+    );
 
     // 1. Codex with T3CODE_BASE_DIR set skips launch detection when no t3-* folder exists and raw inbox is empty.
-    assert!(!answer_inbox_needs_launch_detection(
-        Agent::Codex,
-        &inbox_ev,
-        &empty_raw,
-        Some(InboxSlot::PostTool),
-        Some(t3_base_str),
-        None,
-        false,
-        &paths,
-        &record,
-    ));
+    assert!(!needs(Agent::Codex, &empty_raw, PostTool, None, false));
 
     // Seed a T3 inbox for ANOTHER thread (`th-other`) so t3-* folders exist under inbox/.
-    post_inbox(
+    post(
         &InboxTargetInput::T3 {
             thread_id: "th-other".to_string(),
             base_dir: Some(t3_base_str.to_string()),
         },
         "other thread message",
-        Some(home_str),
-        &PostInboxOptions::default(),
-    )
-    .unwrap();
+        home_str,
+    );
 
     for agent in [Agent::Claude, Agent::Agy, Agent::Codex] {
-        assert!(!answer_inbox_needs_launch_detection(
-            agent,
-            &inbox_ev,
-            &empty_raw,
-            Some(InboxSlot::PostTool),
-            Some(t3_base_str),
-            Some("th-self"),
-            false,
-            &paths,
-            &record,
-        ));
+        assert!(!needs(agent, &empty_raw, PostTool, Some("th-self"), false));
         // Also skips when T3CODE_THREAD_ID is unset.
-        assert!(!answer_inbox_needs_launch_detection(
-            agent,
-            &inbox_ev,
-            &empty_raw,
-            Some(InboxSlot::PostTool),
-            Some(t3_base_str),
-            None,
-            false,
-            &paths,
-            &record,
-        ));
+        assert!(!needs(agent, &empty_raw, PostTool, None, false));
     }
 
     // 3. Codex with AGENTKIT_AUTOMATED=1 skips launch detection even when t3-* folders exist.
-    assert!(!answer_inbox_needs_launch_detection(
-        Agent::Codex,
-        &inbox_ev,
-        &empty_raw,
-        Some(InboxSlot::PostTool),
-        Some(t3_base_str),
-        None,
-        true,
-        &paths,
-        &record,
-    ));
+    assert!(!needs(Agent::Codex, &empty_raw, PostTool, None, true));
 
     // Posting a future-deadline message to th-self triggers PostTool, NOT Stop (not overdue),
     // and never triggers for a native subagent.
@@ -452,40 +308,28 @@ fn answer_inbox_skips_launch_detection_when_candidate_inboxes_are_empty() {
         },
     )
     .unwrap();
-    assert!(answer_inbox_needs_launch_detection(
+    assert!(needs(
         Agent::Codex,
-        &inbox_ev,
         &empty_raw,
-        Some(InboxSlot::PostTool),
-        Some(t3_base_str),
+        PostTool,
         Some("th-self"),
-        false,
-        &paths,
-        &record,
+        false
     ));
-    assert!(!answer_inbox_needs_launch_detection(
+    assert!(!needs(
         Agent::Claude,
-        &inbox_ev,
         &empty_raw,
-        Some(InboxSlot::Stop),
-        Some(t3_base_str),
+        Stop,
         Some("th-self"),
-        false,
-        &paths,
-        &record,
+        false
     ));
     let mut sub_raw = JsonObject::new();
     sub_raw.insert("agent_id".to_string(), Value::String("sub-1".to_string()));
-    assert!(!answer_inbox_needs_launch_detection(
+    assert!(!needs(
         Agent::Claude,
-        &inbox_ev,
         &sub_raw,
-        Some(InboxSlot::PostTool),
-        Some(t3_base_str),
+        PostTool,
         Some("th-self"),
-        false,
-        &paths,
-        &record,
+        false
     ));
 
     let _ = fs::remove_dir_all(&root);

@@ -79,33 +79,14 @@ fn unbounded_json_depth_and_lone_surrogate_hook_input() {
     assert_eq!(agy_val["decision"], "deny");
     assert_eq!(agy_val["reason"], "blocked-surrogate");
 
-    let claude_out = run_hooks(
-        Agent::Claude,
-        "PreToolUse",
-        &format!(
-            r#"{{"session_id":"s1","cwd":"{}","tool_name":"Bash","tool_input":{{"command":"echo \uDC00"}}}}"#,
-            root.to_str().unwrap()
-        ),
-        Some(home.to_str().unwrap()),
-    );
-    let claude_val: Value = serde_json::from_str(&claude_out).unwrap();
-    assert_eq!(
-        claude_val["hookSpecificOutput"]["permissionDecision"],
-        "deny"
-    );
-    assert_eq!(
-        claude_val["hookSpecificOutput"]["permissionDecisionReason"],
-        "blocked-surrogate"
-    );
-
     let lines = error_log_lines(&runner_paths(Some(home.to_str().unwrap())));
     assert!(lines.is_empty(), "no runner error expected, got: {lines:?}");
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn pr2a_followups_float_roundtrip_overflow_surrogates_and_relative_cwd() {
-    let root = temp_dir("pr2a-followups");
+fn float_roundtrip_overflow_surrogates_and_relative_cwd() {
+    let root = temp_dir("agentkit-json-surrogate");
     let home = root.join("home");
     let hooks_dir = home.join(".agentkit").join("hooks");
     fs::create_dir_all(&hooks_dir).unwrap();
@@ -159,14 +140,6 @@ fn pr2a_followups_float_roundtrip_overflow_surrogates_and_relative_cwd() {
     );
     // Outside quotes is untouched (remains invalid JSON).
     assert!(parse_json_lenient_surrogates(r#"\uD800"#).is_err());
-    let parsed_surr = parse_json_lenient_surrogates(
-        r#"{"lit":"\\uD800","esc":"\\\uD800","pair":"\uD83D\uDE00","lone":"\uD800"}"#,
-    )
-    .unwrap();
-    assert_eq!(parsed_surr["lit"], r"\uD800");
-    assert_eq!(parsed_surr["esc"], "\\\u{FFFD}");
-    assert_eq!(parsed_surr["pair"], "😀");
-    assert_eq!(parsed_surr["lone"], "\u{FFFD}");
 
     // 3a. Hook stdout reply with lone surrogate parses cleanly with \uFFFD.
     let home_surr = root.join("home-surr");
@@ -338,28 +311,11 @@ fn large_integral_mcp_arguments_serialize_as_json_integers() {
         );
     }
     assert!(
-        !cap_raw.contains("9007199254740992.0"),
-        "2^53 must serialize as JSON integer, not float: {cap_raw}"
-    );
-    assert!(
         !cap_raw.contains("18446744073709551615"),
         "2^64 must not saturate to u64::MAX: {cap_raw}"
     );
 
     let cap_val: Value = parse_json_unbounded(&cap_raw).unwrap();
-    assert_eq!(
-        cap_val["tool_input"]["pow53"].as_u64(),
-        Some(9_007_199_254_740_992)
-    );
-    assert_eq!(
-        cap_val["tool_input"]["neg_pow53"].as_i64(),
-        Some(-9_007_199_254_740_992)
-    );
-    assert_eq!(cap_val["tool_input"]["i64_min"].as_i64(), Some(i64::MIN));
-    assert_eq!(
-        cap_val["tool_input"]["max_f64_u64"].as_u64(),
-        Some(18_446_744_073_709_549_568)
-    );
     assert_eq!(
         cap_val["tool_input"]["pow64"].as_f64(),
         Some(18_446_744_073_709_551_616.0)

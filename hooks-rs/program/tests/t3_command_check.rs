@@ -2,12 +2,11 @@ mod common;
 
 use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, Agent};
-use common::{temp_dir, write_rule};
+use common::{output_with_stdin, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 struct Sandbox {
     root: PathBuf,
@@ -39,19 +38,16 @@ impl Sandbox {
     }
 
     fn invoke(&self, req: &Value) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agentkit-t3-command-check"))
-            .current_dir(&self.work)
-            .env("HOME", &self.home)
-            .env("T3CODE_THREAD_ID", "unrelated")
-            .env_remove("XDG_CONFIG_HOME")
-            .env("T3CODE_BASE_DIR", &self.root)
-            .env_remove("AGENTKIT_AUTOMATED")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{req}").unwrap();
-        child.wait_with_output().unwrap()
+        output_with_stdin(
+            Command::new(env!("CARGO_BIN_EXE_agentkit-t3-command-check"))
+                .current_dir(&self.work)
+                .env("HOME", &self.home)
+                .env("T3CODE_THREAD_ID", "unrelated")
+                .env_remove("XDG_CONFIG_HOME")
+                .env("T3CODE_BASE_DIR", &self.root)
+                .env_remove("AGENTKIT_AUTOMATED"),
+            format!("{req}\n").as_bytes(),
+        )
     }
 
     fn decision(&self, req: &Value) -> Value {

@@ -1,11 +1,14 @@
-use agentkit_hooks_runner::shapes::{parse_iso_date_ms, random_hex, Agent};
+mod common;
+
+use agentkit_hooks_runner::shapes::{parse_iso_date_ms, Agent};
 use agentkit_hooks_runner::transcript::{
     read_delivery, transcript_size, DeliveryEvidence, DeliveryProbe, InboxSlot,
 };
+use common::temp_dir;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TEXT: &str = "[inbox:0123456789ab]\nrule note\n\nrun `a < b && c > d` then \"stop\"";
@@ -26,12 +29,6 @@ const NOTHING: DeliveryEvidence = DeliveryEvidence {
     confirmed: false,
     advanced: false,
 };
-
-fn temp_dir(prefix: &str) -> PathBuf {
-    let dir = PathBuf::from(format!("/tmp/{prefix}-{}", random_hex(6)));
-    fs::create_dir_all(&dir).unwrap();
-    fs::canonicalize(&dir).unwrap_or(dir)
-}
 
 fn write_file(dir: &Path, text: &str) -> String {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);

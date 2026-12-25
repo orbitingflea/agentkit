@@ -3,10 +3,9 @@ use std::os::unix::fs::symlink;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
-use crate::common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
-use agentkit_helper_hook::{
-    atomic_write_bytes, enqueue_bytes, load_state, open_regular, try_probe_lock,
-};
+use crate::common::{make_temp_dir, stop_event, wait_for_file, Home};
+use agentkit_helper_hook::{atomic_write_bytes, enqueue_bytes, load_state, try_probe_lock};
+use agentkit_hook_common::files::open_regular;
 
 fn mkfifo(path: &std::path::Path) {
     use std::ffi::CString;
@@ -30,11 +29,10 @@ fn open_regular_and_try_probe_lock_reject_fifos_symlinks_and_dirs() {
     fs::create_dir(&dir).unwrap();
 
     let started = Instant::now();
-    assert!(open_regular(&fifo, libc::O_RDONLY, 0).is_err());
-    assert!(open_regular(&sym, libc::O_RDONLY, 0).is_err());
-    assert!(open_regular(&dir, libc::O_RDONLY, 0).is_err());
-    let (file, st) = open_regular(&target, libc::O_RDONLY, 0).unwrap();
-    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFREG);
+    assert!(open_regular(&fifo, OpenOptions::new().read(true)).is_err());
+    assert!(open_regular(&sym, OpenOptions::new().read(true)).is_err());
+    assert!(open_regular(&dir, OpenOptions::new().read(true)).is_err());
+    let (file, _) = open_regular(&target, OpenOptions::new().read(true)).unwrap();
     let fd_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
     assert_ne!(fd_flags & libc::FD_CLOEXEC, 0);
     drop(file);
@@ -94,26 +92,8 @@ fn atomic_write_uses_unique_o_excl_temp_and_enqueue_creates_queue() {
 
 #[test]
 fn hook_does_not_hang_on_fifo_or_symlink_state_lock_and_worker_log() {
-    let tmp = make_temp_dir("agentkit-helper-io-hook-fifo");
-    let xdg_cfg = tmp.join("cfg");
-    let xdg_state = tmp.join("state");
-    let fake_bin = tmp.join("bin");
-    fs::create_dir_all(xdg_cfg.join("agentkit-helper")).unwrap();
-    fs::create_dir_all(&xdg_state).unwrap();
-    fs::create_dir_all(&fake_bin).unwrap();
-
-    write_exec_script(&fake_bin.join("systemd-run"), "#!/bin/sh\nexit 1\n");
-    let spawn_log = tmp.join("spawned.txt");
-    let fake_worker = fake_bin.join("agentkit");
-    write_exec_script(
-        &fake_worker,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\n",
-            spawn_log.display()
-        ),
-    );
-    fs::write(
-        xdg_cfg.join("agentkit-helper/config.toml"),
+    let home = Home::new(
+        "agentkit-helper-io-hook-fifo",
         r#"
 [helper.light]
 launches = ["t3-thread"]
@@ -123,82 +103,37 @@ when = [{ events = ["Stop"], every_s = 0 }]
 entry = "demo.plugin"
 helper = "light"
 "#,
-    )
-    .unwrap();
-
-    let sid = "sess-fifo";
-    let root = xdg_state
-        .join("agentkit-helper")
-        .join(hex_encode(sid))
-        .join("light");
+    );
+    let spawn_log = home.logging_worker();
+    let root = home.root("sess-fifo", "light");
     fs::create_dir_all(root.join("queue")).unwrap();
-
-    let secret = tmp.join("secret.txt");
+    let worker_log = root.join("worker.log");
+    let secret = home.tmp.join("secret.txt");
     fs::write(&secret, "untouched").unwrap();
+    let run_promptly = || {
+        let started = Instant::now();
+        home.run(&stop_event("sess-fifo"), &[]);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    };
 
     // FIFO state.json returns default state without blocking.
     mkfifo(&root.join("state.json"));
     assert_eq!(load_state(&root, 200.0).ran_at, 0.0);
 
     // Symlink worker.log + FIFO state.json in full hook invocation: no hang, no secret clobber.
-    symlink(&secret, root.join("worker.log")).unwrap();
-    let ev = serde_json::json!({
-        "event": "Stop",
-        "launch": "t3-thread",
-        "session_id": sid,
-    })
-    .to_string();
-    let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
-    let worker_str = fake_worker.display().to_string();
-    let started = Instant::now();
-    let rc = run_hook(
-        &xdg_cfg,
-        &xdg_state,
-        &ev,
-        &[
-            ("PATH", path_env.as_str()),
-            ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-        ],
-    );
-    assert_eq!(rc, 0);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    symlink(&secret, &worker_log).unwrap();
+    run_promptly();
     assert_eq!(fs::read_to_string(&secret).unwrap(), "untouched");
     assert!(!spawn_log.exists());
 
     // FIFO worker.log also exits promptly without blocking.
-    fs::remove_file(root.join("worker.log")).unwrap();
-    mkfifo(&root.join("worker.log"));
-    let started2 = Instant::now();
-    assert_eq!(
-        run_hook(
-            &xdg_cfg,
-            &xdg_state,
-            &ev,
-            &[
-                ("PATH", path_env.as_str()),
-                ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-            ],
-        ),
-        0
-    );
-    assert!(started2.elapsed() < Duration::from_secs(2));
+    fs::remove_file(&worker_log).unwrap();
+    mkfifo(&worker_log);
+    run_promptly();
 
     // Removing the poisoned worker.log restores normal detached fallback spawn.
-    fs::remove_file(root.join("worker.log")).unwrap();
-    assert_eq!(
-        run_hook(
-            &xdg_cfg,
-            &xdg_state,
-            &ev,
-            &[
-                ("PATH", path_env.as_str()),
-                ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
-            ],
-        ),
-        0
-    );
+    fs::remove_file(&worker_log).unwrap();
+    run_promptly();
     let spawned = wait_for_file(&spawn_log, |s| !s.trim().is_empty());
     assert!(spawned.contains(&format!("helper run {}", root.display())));
-
-    let _ = fs::remove_dir_all(&tmp);
 }

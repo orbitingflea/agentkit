@@ -269,7 +269,7 @@ fn inspect_config_user_projects_and_recent_failures_golden() {
 }
 
 #[test]
-fn inspect_refuses_fifo_and_symlink_error_log_and_derives_home_from_argv0() {
+fn inspect_refuses_fifo_error_log_and_derives_home_from_argv0() {
     let sb = Sandbox::new("agentkit-cli-inspect-state");
     let state_dir = sb.home.join(".agentkit/state");
     fs::create_dir_all(&state_dir).unwrap();

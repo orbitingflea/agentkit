@@ -6,16 +6,16 @@ use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{
     encode_t3_inbox_target, error_log_lines, runner_paths, Agent, AgentLaunch, JsonObject,
 };
-use common::{recorded_payloads, temp_dir, write_rule};
+use common::{entries, output_with_stdin, recorded_payloads, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[test]
-fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
-    let root = temp_dir("agentkit-r2-d10");
+fn oversized_t3_thread_id_logs_and_still_blocks() {
+    let root = temp_dir("agentkit-t3-id-oversized");
     let home = root.join("home");
     let cwd = root.join("work");
     let t3_base = root.join("t3");
@@ -50,41 +50,32 @@ fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
     let mut payload = recorded_payloads()["claude"]["preToolUseShell"].clone();
     payload["cwd"] = Value::String(cwd.to_str().unwrap().to_string());
 
-    let mut child = Command::new(&fake_t3)
-        .args([
-            "-c",
-            r#""$@""#,
-            "_",
-            fake_claude.to_str().unwrap(),
-            "-c",
-            r#"shift 2; "$@""#,
-            "_",
-            "--input-format",
-            "stream-json",
-            bin,
-            "--home",
-            home.to_str().unwrap(),
-            "run",
-            "claude",
-            "PreToolUse",
-        ])
-        .env("T3CODE_BASE_DIR", &t3_base)
-        .env("T3CODE_SESSION", json!({
-            "v": 1, "threadId": oversized_thread, "sessionId": payload["session_id"], "scheduledFresh": false
-        }).to_string())
-        .env_remove("AGENTKIT_AUTOMATED")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.to_string().as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = output_with_stdin(
+        Command::new(&fake_t3)
+            .args([
+                "-c",
+                r#""$@""#,
+                "_",
+                fake_claude.to_str().unwrap(),
+                "-c",
+                r#"shift 2; "$@""#,
+                "_",
+                "--input-format",
+                "stream-json",
+                bin,
+                "--home",
+                home.to_str().unwrap(),
+                "run",
+                "claude",
+                "PreToolUse",
+            ])
+            .env("T3CODE_BASE_DIR", &t3_base)
+            .env("T3CODE_SESSION", json!({
+                "v": 1, "threadId": oversized_thread, "sessionId": payload["session_id"], "scheduledFresh": false
+            }).to_string())
+            .env_remove("AGENTKIT_AUTOMATED"),
+        payload.to_string().as_bytes(),
+    );
 
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -114,11 +105,11 @@ fn d10_oversized_t3_thread_id_logs_and_still_blocks() {
 }
 
 #[test]
-fn d11_unreadable_agy_mcp_dir_logs_and_still_blocks() {
+fn unreadable_agy_mcp_dir_logs_and_still_blocks() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let root = temp_dir("agentkit-r2-d11-mcp");
+    let root = temp_dir("agentkit-agy-mcp-unreadable");
     let home = root.join("home");
     let cwd = root.join("work");
     fs::create_dir_all(&cwd).unwrap();
@@ -164,11 +155,11 @@ fn d11_unreadable_agy_mcp_dir_logs_and_still_blocks() {
 }
 
 #[test]
-fn d11_unreadable_agy_transcript_logs_and_still_blocks_preinvocation_and_stop() {
+fn unreadable_agy_transcript_logs_and_still_blocks_preinvocation_and_stop() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let root = temp_dir("agentkit-r2-d11-transcript");
+    let root = temp_dir("agentkit-agy-transcript-unreadable");
     let home = root.join("home");
     let cwd = root.join("work");
     fs::create_dir_all(&cwd).unwrap();
@@ -243,25 +234,37 @@ fn d11_unreadable_agy_transcript_logs_and_still_blocks_preinvocation_and_stop() 
     let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn d12_agy_pending_read_error_leaves_txt_without_claimed_orphan_and_preserves_other_contexts() {
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
-    let root = temp_dir("agentkit-r2-d12-read");
+/// The root, the home, a `PostInvocation` payload and its empty pending folder.
+fn agy_pending(prefix: &str) -> (PathBuf, PathBuf, Value, PathBuf) {
+    let root = temp_dir(prefix);
     let home = root.join("home");
     let cwd = root.join("work");
     fs::create_dir_all(&cwd).unwrap();
-
     let mut post_inv = recorded_payloads()["agy"]["postInvocation"].clone();
     post_inv["cwd"] = Value::String(cwd.to_str().unwrap().to_string());
-    let conv_id = post_inv["conversationId"].as_str().unwrap().to_string();
-
     let pending = home
         .join(".agentkit/state/agy")
-        .join(&conv_id)
+        .join(post_inv["conversationId"].as_str().unwrap())
         .join("pending");
     fs::create_dir_all(&pending).unwrap();
+    (root, home, post_inv, pending)
+}
+
+fn run_post_invocation(home: &Path, payload: &Value) -> String {
+    run_hooks(
+        Agent::Agy,
+        "PostInvocation",
+        &payload.to_string(),
+        Some(home.to_str().unwrap()),
+    )
+}
+
+#[test]
+fn agy_pending_read_error_leaves_txt_without_claimed_orphan_and_preserves_other_contexts() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (root, home, post_inv, pending) = agy_pending("agentkit-agy-pending-read");
     let f1 = pending.join("00000001-a.txt");
     let f2 = pending.join("00000002-b.txt");
     let f3 = pending.join("00000003-c.txt");
@@ -270,16 +273,8 @@ fn d12_agy_pending_read_error_leaves_txt_without_claimed_orphan_and_preserves_ot
     fs::write(&f3, "third").unwrap();
     fs::set_permissions(&f2, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let out1 = run_hooks(
-        Agent::Agy,
-        "PostInvocation",
-        &post_inv.to_string(),
-        Some(home.to_str().unwrap()),
-    );
-    let remaining: Vec<String> = fs::read_dir(&pending)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let out1 = run_post_invocation(&home, &post_inv);
+    let remaining = entries(&pending);
     for name in &remaining {
         let _ = fs::set_permissions(pending.join(name), fs::Permissions::from_mode(0o600));
     }
@@ -300,12 +295,7 @@ fn d12_agy_pending_read_error_leaves_txt_without_claimed_orphan_and_preserves_ot
         "unreadable pending file must stay as .txt with no .claimed orphan"
     );
 
-    let out2 = run_hooks(
-        Agent::Agy,
-        "PostInvocation",
-        &post_inv.to_string(),
-        Some(home.to_str().unwrap()),
-    );
+    let out2 = run_post_invocation(&home, &post_inv);
     let v2: Value = serde_json::from_str(&out2).unwrap();
     assert_eq!(
         v2,
@@ -321,54 +311,26 @@ fn d12_agy_pending_read_error_leaves_txt_without_claimed_orphan_and_preserves_ot
 }
 
 #[test]
-fn d12_agy_pending_unlink_error_does_not_deliver_and_keeps_txt_for_retry() {
+fn agy_pending_unlink_error_does_not_deliver_and_keeps_txt_for_retry() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let root = temp_dir("agentkit-r2-d12-unlink");
-    let home = root.join("home");
-    let cwd = root.join("work");
-    fs::create_dir_all(&cwd).unwrap();
-
-    let mut post_inv = recorded_payloads()["agy"]["postInvocation"].clone();
-    post_inv["cwd"] = Value::String(cwd.to_str().unwrap().to_string());
-    let conv_id = post_inv["conversationId"].as_str().unwrap().to_string();
-
-    let pending = home
-        .join(".agentkit/state/agy")
-        .join(&conv_id)
-        .join("pending");
-    fs::create_dir_all(&pending).unwrap();
+    let (root, home, post_inv, pending) = agy_pending("agentkit-agy-pending-unlink");
     let f1 = pending.join("00000001-a.txt");
-    let mut file = fs::File::create(&f1).unwrap();
-    file.write_all(b"retry-me").unwrap();
-    drop(file);
+    fs::write(&f1, "retry-me").unwrap();
 
     fs::set_permissions(&pending, fs::Permissions::from_mode(0o500)).unwrap();
-    let out1 = run_hooks(
-        Agent::Agy,
-        "PostInvocation",
-        &post_inv.to_string(),
-        Some(home.to_str().unwrap()),
-    );
+    let out1 = run_post_invocation(&home, &post_inv);
     fs::set_permissions(&pending, fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(out1, "{}", "context must not count when unlink fails");
-    let remaining: Vec<String> = fs::read_dir(&pending)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let remaining = entries(&pending);
     assert_eq!(remaining, vec!["00000001-a.txt"]);
 
     let errs = error_log_lines(&runner_paths(Some(home.to_str().unwrap())));
     assert!(!errs.is_empty(), "expected logged unlink error");
 
-    let out2 = run_hooks(
-        Agent::Agy,
-        "PostInvocation",
-        &post_inv.to_string(),
-        Some(home.to_str().unwrap()),
-    );
+    let out2 = run_post_invocation(&home, &post_inv);
     let v2: Value = serde_json::from_str(&out2).unwrap();
     assert_eq!(
         v2,
@@ -385,7 +347,7 @@ fn d12_agy_pending_unlink_error_does_not_deliver_and_keeps_txt_for_retry() {
 
 #[test]
 fn launch_context_routes_and_memoizes_t3_token_errors() {
-    let root = temp_dir("agentkit-r2-launch-ctx");
+    let root = temp_dir("agentkit-launch-ctx");
     let home = root.join("home");
     let t3_base = root.join("t3");
     fs::create_dir_all(&t3_base).unwrap();

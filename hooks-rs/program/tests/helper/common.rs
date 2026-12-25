@@ -2,35 +2,127 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
-pub fn helper_hook() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentkit-hooks-runner"));
-    cmd.arg("agentkit-helper-hook");
-    cmd
-}
+use agentkit_hook_common::files::{hex_encode, random_hex};
 
 pub fn make_temp_dir(prefix: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}", random_hex(6)));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-pub fn hex_encode(s: &str) -> String {
-    s.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+/// A home folder with a helper config, and a `systemd-run` that fails, so that workers start directly.
+pub struct Home {
+    pub tmp: PathBuf,
+    pub cfg: PathBuf,
+    pub state: PathBuf,
+    pub bin: PathBuf,
 }
 
-pub fn write_exec_script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+impl Home {
+    pub fn new(prefix: &str, config: &str) -> Self {
+        let tmp = make_temp_dir(prefix);
+        let home = Self {
+            cfg: tmp.join("cfg"),
+            state: tmp.join("state"),
+            bin: tmp.join("bin"),
+            tmp,
+        };
+        fs::create_dir_all(home.cfg.join("agentkit-helper")).unwrap();
+        fs::create_dir_all(&home.state).unwrap();
+        fs::create_dir_all(&home.bin).unwrap();
+        fs::write(home.cfg.join("agentkit-helper/config.toml"), config).unwrap();
+        home.script("systemd-run", "exit 1");
+        home
+    }
+
+    pub fn script(&self, name: &str, body: &str) {
+        let path = self.bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Writes an `agentkit` worker that logs its arguments, and returns the log file.
+    pub fn logging_worker(&self) -> PathBuf {
+        let log = self.tmp.join("spawned.txt");
+        self.script(
+            "agentkit",
+            &format!("printf '%s\\n' \"$*\" >> \"{}\"", log.display()),
+        );
+        log
+    }
+
+    /// The folder of one helper in the state of a session.
+    pub fn root(&self, sid: &str, helper: &str) -> PathBuf {
+        self.state
+            .join("agentkit-helper")
+            .join(hex_encode(sid.as_bytes()))
+            .join(helper)
+    }
+
+    pub fn spawn(&self, stdin_text: &str, extra_env: &[(&str, &str)]) -> Child {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentkit-hooks-runner"))
+            .arg("agentkit-helper-hook")
+            .env("HOME", &self.tmp)
+            .env("XDG_CONFIG_HOME", &self.cfg)
+            .env("XDG_STATE_HOME", &self.state)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .env_remove("AGENTKIT_AUTOMATED")
+            .env_remove("AGENTKIT_HELPER_BIN")
+            .env_remove("PYTHONPATH")
+            .envs(extra_env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(stdin_text.as_bytes());
+        child
+    }
+
+    pub fn output(&self, stdin_text: &str, extra_env: &[(&str, &str)]) -> Output {
+        let out = self
+            .spawn(stdin_text, extra_env)
+            .wait_with_output()
+            .unwrap();
+        assert!(out.stdout.is_empty(), "hook must print nothing");
+        out
+    }
+
+    pub fn run(&self, stdin_text: &str, extra_env: &[(&str, &str)]) {
+        let out = self.output(stdin_text, extra_env);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "got: {stderr:?}");
+    }
+
+    /// Runs the hook, which must fail, and returns its error text.
+    pub fn error(&self, stdin_text: &str) -> String {
+        let out = self.output(stdin_text, &[]);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.tmp);
+    }
+}
+
+pub fn stop_event(sid: &str) -> String {
+    serde_json::json!({"event": "Stop", "launch": "t3-thread", "session_id": sid}).to_string()
+}
+
+/// The number of queued events of a helper folder.
+pub fn queued(root: &Path) -> usize {
+    fs::read_dir(root.join("queue")).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .count()
+    })
 }
 
 pub fn wait_for_file<F: Fn(&str) -> bool>(path: &Path, pred: F) -> String {
@@ -43,44 +135,4 @@ pub fn wait_for_file<F: Fn(&str) -> bool>(path: &Path, pred: F) -> String {
         std::thread::sleep(Duration::from_millis(20));
     }
     fs::read_to_string(path).unwrap_or_default()
-}
-
-pub fn run_hook(
-    xdg_cfg: &Path,
-    xdg_state: &Path,
-    stdin_text: &str,
-    extra_env: &[(&str, &str)],
-) -> i32 {
-    run_hook_output(xdg_cfg, xdg_state, stdin_text, extra_env)
-        .status
-        .code()
-        .unwrap_or(-1)
-}
-
-pub fn run_hook_output(
-    xdg_cfg: &Path,
-    xdg_state: &Path,
-    stdin_text: &str,
-    extra_env: &[(&str, &str)],
-) -> Output {
-    let mut cmd = helper_hook();
-    if let Some(home) = xdg_cfg.parent() {
-        cmd.env("HOME", home);
-    }
-    cmd.env("XDG_CONFIG_HOME", xdg_cfg)
-        .env("XDG_STATE_HOME", xdg_state)
-        .env_remove("AGENTKIT_AUTOMATED");
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let _ = child.stdin.take().unwrap().write_all(stdin_text.as_bytes());
-    let out = child.wait_with_output().unwrap();
-    assert!(out.stdout.is_empty(), "hook must print nothing");
-    out
 }

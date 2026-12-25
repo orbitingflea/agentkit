@@ -9,25 +9,7 @@ pub const MAX_T3_THREAD_ID_BYTES: usize = 512;
 pub const T3_TOKEN_PREFIX: &str = "agentkit:t3:v1:";
 
 pub fn js_is_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            | '\u{000A}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000D}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ch == '\u{FEFF}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 
 pub fn js_trim(s: &str) -> &str {
@@ -75,22 +57,12 @@ fn try_resolve_single(path: &str) -> io::Result<String> {
         Ok(normalize_posix_abs(path))
     } else {
         let cwd = try_current_dir_string()?;
-        if path.is_empty() {
-            Ok(normalize_posix_abs(&cwd))
-        } else {
-            Ok(normalize_posix_abs(&format!("{cwd}/{path}")))
-        }
+        Ok(normalize_posix_abs(&format!("{cwd}/{path}")))
     }
 }
 
 pub fn resolve_single(path: &str) -> String {
-    try_resolve_single(path).unwrap_or_else(|_| {
-        if path.is_empty() {
-            "/".to_string()
-        } else {
-            normalize_posix_abs(&format!("/{path}"))
-        }
-    })
+    try_resolve_single(path).unwrap_or_else(|_| normalize_posix_abs(&format!("/{path}")))
 }
 
 pub fn real_path(path: &str) -> io::Result<String> {
@@ -226,13 +198,6 @@ pub fn decode_t3_target(token: &str) -> Result<(String, String, String), String>
             "invalid opaque inbox target (expected prefix {T3_TOKEN_PREFIX})"
         ));
     };
-    if encoded.is_empty()
-        || !encoded
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err("invalid opaque inbox target encoding".to_string());
-    }
     let Some(raw_bytes) = base64url_decode(encoded) else {
         return Err("invalid opaque inbox target encoding".to_string());
     };
