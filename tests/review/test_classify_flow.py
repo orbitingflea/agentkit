@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
 from agentkit.agent import read_call
 from agentkit.review import (
@@ -21,7 +22,6 @@ from agentkit.review import (
     privacy_check,
 )
 from agentkit.review._cli import EXIT_OK, EXIT_PARTIAL, EXIT_USAGE_OR_ERROR, main
-from agentkit.review._store import read_run
 from agentkit.review._workflow import _serialize_outcome, execute_classify
 
 

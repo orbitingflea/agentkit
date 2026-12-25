@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
 from agentkit.review import (
     CODE_MOUNT,
@@ -17,7 +18,6 @@ from agentkit.review import (
     review,
 )
 from agentkit.review._git import clean_env
-from agentkit.review._store import read_run
 from agentkit.review._workspace import freeze_workspace
 from agentkit.review._workspace import inputs as inputs_mod
 

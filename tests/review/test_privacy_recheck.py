@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import (
@@ -25,7 +26,6 @@ from agentkit.review._cli import EXIT_OK, EXIT_USAGE_OR_ERROR, _parser, main
 from agentkit.review._store import (
     PrivacyVerdict,
     read_privacy_verdict_by_id,
-    read_run,
     save_privacy_verdict,
 )
 from agentkit.review._workflow.privacy import format_recheck_hint

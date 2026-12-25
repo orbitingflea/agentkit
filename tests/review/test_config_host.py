@@ -91,9 +91,10 @@ def test_host_config_extra_rules_and_privacy_check(
         "local machine path, internal hostname or URL, or confidential internal detail."
     )
     assert (
-        host.privacy_check.rules_text == f"{expected_builtin_privacy}\n\nREL_PRIV_RULE"
+        host.privacy_check.spec.rules_text
+        == f"{expected_builtin_privacy}\n\nREL_PRIV_RULE"
     )
-    assert len(host.privacy_check.rules_files) == 1
+    assert len(host.privacy_check.spec.rules_files) == 1
     assert DEFAULT_REVIEW_RULE == (
         "Review the change for bugs, regressions, security issues, mismatches with "
         "repository behavior, unnecessary complexity when a simpler change or deletion "
@@ -112,9 +113,9 @@ def test_host_config_extra_rules_and_privacy_check(
         ),
     )
     assert host_rep.extra_rules == "" and host_rep.extra_rules_files == ()
-    assert host_rep.privacy_check.rules_text == "REL_PRIV_RULE"
-    assert host_rep.privacy_check.question == "Custom leak question?"
-    assert [c.name for c in host_rep.privacy_check.choices] == ["bad", "ok"]
+    assert host_rep.privacy_check.spec.rules_text == "REL_PRIV_RULE"
+    assert host_rep.privacy_check.spec.question == "Custom leak question?"
+    assert [c.name for c in host_rep.privacy_check.spec.choices] == ["bad", "ok"]
 
     (cfg_dir / "link.md").symlink_to(outside)
     outside_dir = tmp_path / "outside_dir"
@@ -252,13 +253,6 @@ def test_host_panel_vote_quantile_rejects_bad_value(
 ) -> None:
     with pytest.raises(ConfigError, match=r"panel\.vote_quantile"):
         _load(host_config_writer, extra_toml=f"[panel]\nvote_quantile = {value}\n")
-
-
-def test_host_removed_vote_rule_key_names_its_replacement(
-    host_config_writer: Any,
-) -> None:
-    with pytest.raises(ConfigError, match=r"panel\.vote_rule.*vote_quantile"):
-        _load(host_config_writer, extra_toml='[panel]\nvote_rule = "median"\n')
 
 
 def test_host_reminder_config_loading_and_validation(host_config_writer: Any) -> None:

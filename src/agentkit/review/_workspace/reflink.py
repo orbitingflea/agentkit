@@ -3,40 +3,20 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import os
-import platform
 import shutil
 import stat
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    fcntl = None  # type: ignore[assignment]
-
 from agentkit.review._git import RepoInfo, run_git
 
 # Linux ioctl(FICLONE) = _IOW(0x94, 9, int) for generic asm-generic/ioctl.h arches.
 _FICLONE = 0x40049409
-_FICLONE_ARCHS: frozenset[str] = frozenset(
-    {
-        "x86_64",
-        "amd64",
-        "aarch64",
-        "arm64",
-        "i386",
-        "i686",
-        "armv7l",
-        "riscv64",
-        "s390x",
-        "loongarch64",
-    }
-)
 _HASH_CHUNK_BYTES = 1024 * 1024
 _SMUDGE_ATTRS: tuple[str, ...] = ("eol", "ident", "working-tree-encoding")
 
@@ -51,17 +31,8 @@ class _BlobEntry:
     size: int
 
 
-def _can_ficlone() -> bool:
-    return (
-        fcntl is not None
-        and sys.platform == "linux"
-        and platform.machine().lower() in _FICLONE_ARCHS
-    )
-
-
 def _ficlone(dst_fd: int, src_fd: int) -> None:
     """Clone src_fd data extents into dst_fd via Linux ioctl(FICLONE)."""
-    assert fcntl is not None
     fcntl.ioctl(dst_fd, _FICLONE, src_fd)
 
 
@@ -195,7 +166,7 @@ def _checkout_reflink(
     checked out at diff_base with at least one verified CoW-reflinked file.
     """
     wt = repo.work_tree
-    if wt is None or not _can_ficlone():
+    if wt is None:
         return False
     hash_map: dict[str, tuple[Callable[[bytes], Any], int]] = {
         "sha1": (hashlib.sha1, 20),

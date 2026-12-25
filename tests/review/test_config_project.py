@@ -241,11 +241,6 @@ def test_project_vote_quantile_rejects_bad_value(tmp_path: Path, value: str) -> 
         _load_cr(tmp_path, f"vote_quantile = {value}\n")
 
 
-def test_project_removed_vote_rule_key_names_its_replacement(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"code_review\.vote_rule.*vote_quantile"):
-        _load_cr(tmp_path, 'vote_rule = "lowest"\n')
-
-
 def test_code_review_defaults_are_the_five_label_scheme(tmp_path: Path) -> None:
     spec = _load_cr(tmp_path, "")
     assert spec.verdicts == ("not_real", "pre_existing", "nit", "important")

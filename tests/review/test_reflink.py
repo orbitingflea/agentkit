@@ -30,6 +30,10 @@ def _fake_clone_bytes(dst_fd: int, src_fd: int) -> None:
         written += os.write(dst_fd, data[written:])
 
 
+def _unsupported_clone(_dst_fd: int, _src_fd: int) -> None:
+    raise OSError(errno.EOPNOTSUPP, "unsupported")
+
+
 def _stage_blob(repo: Any, rel: str, data: bytes, mode: str = "100644") -> None:
     blob = (
         subprocess.run(
@@ -109,7 +113,6 @@ def test_reflink_checkout_seeds_clean_files_and_handles_drift_and_branches(
             cloned_inos.add(os.fstat(dst_fd).st_ino)
             _fake_clone_bytes(dst_fd, src_fd)
 
-        monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: True)
         monkeypatch.setattr(reflink_mod, "_ficlone", tracking_clone)
         with freeze_workspace(
             GitTarget(repo=repo, base="main", head="feat"),
@@ -282,8 +285,8 @@ def test_reflink_checkout_smudge_attributes_filters_and_parity(
     # must explicitly catch `working-tree-encoding` (non-vacuous parity check).
     repo.write("enc.txt", b"hi\n")
 
-    # Baseline checkout (`_can_ficlone` disabled).
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: False)
+    # Baseline checkout (clone unsupported).
+    monkeypatch.setattr(reflink_mod, "_ficlone", _unsupported_clone)
     with freeze_workspace(
         GitTarget(repo=repo.path, base="main", head="main"),
         {},
@@ -300,7 +303,6 @@ def test_reflink_checkout_smudge_attributes_filters_and_parity(
         clone_calls += 1
         _fake_clone_bytes(dst_fd, src_fd)
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: True)
     monkeypatch.setattr(reflink_mod, "_ficlone", count_clone)
     with freeze_workspace(
         GitTarget(repo=repo.path, base="main", head="main"),
@@ -377,7 +379,6 @@ def test_reflink_checkout_guards_symlinks_fifos_corrupt_clones_and_sha256(
         clone_calls += 1
         _fake_clone_bytes(dst_fd, src_fd)
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: True)
     monkeypatch.setattr(reflink_mod, "_ficlone", count_clone)
     with freeze_workspace(
         GitTarget(repo=safe_repo.path, base="main", head="main"),
@@ -486,7 +487,7 @@ def test_reflink_checkout_nested_smudged_gitattributes_and_unnormalized_blobs(
     def _read_all(root: Path) -> dict[str, bytes]:
         return {rel: (root / rel).read_bytes() for rel in blobs}
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: False)
+    monkeypatch.setattr(reflink_mod, "_ficlone", _unsupported_clone)
     with freeze_workspace(
         GitTarget(repo=enc_repo.path, base="main", head="main"),
         {},
@@ -494,7 +495,6 @@ def test_reflink_checkout_nested_smudged_gitattributes_and_unnormalized_blobs(
     ) as ws_base:
         expected = _read_all(ws_base.mounts[CODE_MOUNT])
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: True)
     monkeypatch.setattr(reflink_mod, "_ficlone", _fake_clone_bytes)
     has_attr_source = (
         subprocess.run(
@@ -562,7 +562,7 @@ def test_reflink_checkout_nested_smudged_gitattributes_and_unnormalized_blobs(
     sym_attr.write("note.txt", b"a\nb\n")
     sym_attr.write("plain.bin", b"raw-bytes\n")
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: False)
+    monkeypatch.setattr(reflink_mod, "_ficlone", _unsupported_clone)
     with freeze_workspace(
         GitTarget(repo=sym_attr.path, base="main", head="main"),
         {},
@@ -570,7 +570,7 @@ def test_reflink_checkout_nested_smudged_gitattributes_and_unnormalized_blobs(
     ) as ws_sb:
         exp_note = (ws_sb.mounts[CODE_MOUNT] / "note.txt").read_bytes()
 
-    monkeypatch.setattr(reflink_mod, "_can_ficlone", lambda: True)
+    monkeypatch.setattr(reflink_mod, "_ficlone", _fake_clone_bytes)
     with freeze_workspace(
         GitTarget(repo=sym_attr.path, base="main", head="main"),
         {},

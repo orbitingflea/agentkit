@@ -32,9 +32,7 @@ def _seat_entry(seat: SeatProfile) -> list[str]:
     return [seat.name, seat.runner, seat.model, seat.effort]
 
 
-def _seat_slot_entry(slot: SeatProfile | SeatChain) -> object:
-    if isinstance(slot, SeatProfile):
-        return _seat_entry(slot)
+def _seat_slot_entry(slot: SeatChain) -> object:
     if len(slot) == 1:
         return _seat_entry(slot[0])
     return [_seat_entry(seat) for seat in slot]
@@ -44,9 +42,9 @@ def privacy_rules_digest(
     spec: ClassifierSpec,
     *,
     secrets_only: bool,
-    classifiers: Sequence[SeatProfile | SeatChain] = (),
+    classifiers: Sequence[SeatChain] = (),
     min_classifiers: int | None = None,
-    recheck_classifiers: Sequence[SeatProfile | SeatChain] = (),
+    recheck_classifiers: Sequence[SeatChain] = (),
     min_recheck_classifiers: int | None = None,
     mode: PrivacyMode = "sandbox",
     regex_rules: tuple[PrivacyRegexRule, ...] = (),

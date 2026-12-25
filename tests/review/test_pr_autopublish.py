@@ -840,7 +840,7 @@ def test_retry_reuses_cached_review_and_recovers_failed_publish(
         viewer="alice",
     )
     res1 = pr_review(
-        PrRef("Alice/Demo", 12),
+        "Alice/Demo#12",
         host_config=host_path,
         runner_override={"fake": _run_seat},
         github_client=gh,
@@ -867,7 +867,7 @@ def test_retry_reuses_cached_review_and_recovers_failed_publish(
     assert len(gh.review_comments) == 2
 
     with pytest.raises(InputError, match="invalid PR number"):
-        pr_review(PrRef("alice/demo", 0), host_config=host_path, github_client=gh)
+        pr_review("alice/demo#0", host_config=host_path, github_client=gh)
 
 
 def test_stale_head_refresh_error_privacy_error_and_redaction_failure(

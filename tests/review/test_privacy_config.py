@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import (
@@ -34,7 +35,6 @@ from agentkit.review._store import (
     RunRecord,
     read_privacy_verdict,
     read_privacy_verdict_by_id,
-    read_run,
     save_privacy_verdict,
     save_run,
 )
