@@ -180,8 +180,9 @@ def wrapper_exec_targets(program: str, host_path: str) -> list[str]:
         return []
     if b"\0" in raw:
         return []
+    text = raw.decode("utf-8", "replace").replace("\\\r\n", "").replace("\\\n", "")
     targets: list[str] = []
-    for line in raw.decode("utf-8", "replace").splitlines()[1:]:
+    for line in text.splitlines()[1:]:
         cmd = _exec_command(line)
         if not cmd:
             continue
@@ -202,6 +203,7 @@ def _collect_program_binds(
 ) -> tuple[list[Path], list[str]]:
     binds: list[Path] = []
     extra_path_dirs: list[str] = []
+    host_dirs = set(host_path.split(os.pathsep))
     queue = [program]
     seen: set[str] = set()
     while queue and len(seen) < 16:
@@ -216,7 +218,11 @@ def _collect_program_binds(
             continue
         for candidate in _symlink_chain(interp):
             binds += tool_roots_for_binary(candidate)
-        extra_path_dirs.append(os.path.dirname(interp))
+        interp_dir = os.path.dirname(interp)
+        if interp_dir not in host_dirs and not any(
+            Path(interp_dir).is_relative_to(root) for root in _STANDARD_ROOTS
+        ):
+            extra_path_dirs.append(interp_dir)
         if os.path.basename(interp) in _SHELL_NAMES:
             queue.extend(wrapper_exec_targets(current, host_path))
     return list(dict.fromkeys(binds)), list(dict.fromkeys(extra_path_dirs))

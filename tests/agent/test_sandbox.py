@@ -14,6 +14,7 @@ from agentkit.agent._allowlist import toml_str
 from agentkit.agent._argv import builtin_argv
 from agentkit.agent._builtin import classify_error
 from agentkit.agent._sandbox import (
+    _collect_program_binds,
     auth_file_secrets,
     read_auth_files,
     shebang_interpreter,
@@ -307,6 +308,12 @@ def test_wrapper_exec_targets(tmp_path: Path, write_exe: Callable[..., Path]) ->
     )
     assert wrapper_exec_targets(str(flag_wrap), "") == [str(real)]
 
+    cont_wrap = write_exe(
+        tmp_path / "cont_wrap.sh",
+        f'#!/bin/sh\nexec env A=1 \\\n  {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(cont_wrap), "") == [str(real)]
+
     missing_wrap = write_exe(
         tmp_path / "missing.sh",
         f'#!/bin/sh\nexec {tmp_path / "nope"} "$@"\n',
@@ -318,6 +325,17 @@ def test_wrapper_exec_targets(tmp_path: Path, write_exe: Callable[..., Path]) ->
         f"#!/usr/bin/env python3\nexec {real}\n",
     )
     assert wrapper_exec_targets(str(py_script), "/usr/bin:/bin") == []
+
+    nvm_bin = tmp_path / "nvm" / "bin"
+    write_exe(nvm_bin / "node", "#!/bin/sh\n")
+    node_cli = write_exe(tmp_path / "cli" / "bin" / "tool", "#!/usr/bin/env node\n")
+    sh_wrap = write_exe(
+        tmp_path / "wrap" / "tool", f'#!/bin/sh\nexec {node_cli} "$@"\n'
+    )
+    binds, extra_dirs = _collect_program_binds(str(sh_wrap), f"{nvm_bin}:/usr/bin:/bin")
+    assert tmp_path / "nvm" in binds
+    assert tmp_path / "cli" in binds
+    assert extra_dirs == []
 
 
 @pytest.mark.usefixtures("require_bwrap")

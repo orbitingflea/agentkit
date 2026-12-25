@@ -34,10 +34,8 @@ def _is_in_project_folder(path: Path) -> bool:
     like a session below the Claude root shows that the file belongs to that session.
     """
     prov, rel = provider_path(path.parts)
-    if prov is None:
+    if prov is None or "projects" in rel[:-1]:
         return path.parent.parent.name == "projects"
-    if rel and rel[0] == "projects":
-        return len(rel) == 3
     return not any(UUID_RE.fullmatch(part) for part in rel[:-1])
 
 

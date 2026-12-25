@@ -284,6 +284,20 @@ def test_linked_claude_projects_under_unrelated_projects_or_uuid_volume(
     ]
     assert list(iter_native_transcripts([nested_under_uuid])) == []
 
+    nested_projects = tmp_path / "claude" / vol_uuid / "projects"
+    main_nested_projects = _write(nested_projects / "p" / f"{UID}.jsonl", "{}\n")
+    stray_nested_projects = _write(nested_projects / f"{UID_SUB}.jsonl", "{}\n")
+    deep_nested_projects = _write(
+        nested_projects / "p" / "notes" / f"{UID_SUB}.jsonl", "{}\n"
+    )
+    assert list(iter_native_transcripts([nested_projects])) == [
+        ("claude", UID, main_nested_projects)
+    ]
+    assert (
+        list(iter_native_transcripts([stray_nested_projects, deep_nested_projects]))
+        == []
+    )
+
 
 def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(
     monkeypatch: pytest.MonkeyPatch,
