@@ -19,7 +19,6 @@ from agentkit.review import (
     ConfigError,
     RunnerSpec,
     SeatProfile,
-    build_mounts_map,
     classify,
     privacy_check,
     review,
@@ -61,7 +60,7 @@ def test_prompt_size_cap_is_100kb_utf8() -> None:
             check_prompt_size(oversized)
 
 
-def test_validate_mounts_rejects_nested_relative_reserved_and_duplicates(
+def test_validate_mounts_rejects_nested_relative_and_reserved(
     tmp_path: Path,
 ) -> None:
     d, d2 = tmp_path / "d", tmp_path / "d2"
@@ -80,8 +79,6 @@ def test_validate_mounts_rejects_nested_relative_reserved_and_duplicates(
     ):
         with pytest.raises(ConfigError, match=match):
             validate_mounts(bad)
-    with pytest.raises(ConfigError, match="duplicate"):
-        build_mounts_map([(PurePosixPath("/code"), d), (PurePosixPath("/code"), d2)])
 
 
 def _run_code(

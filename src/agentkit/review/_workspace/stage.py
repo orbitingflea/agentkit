@@ -4,28 +4,19 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import os
-import shutil
 import stat
 import tempfile
 from collections.abc import Generator, Iterable, Iterator
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    fcntl = None  # type: ignore[assignment]
+from agentkit.review import ConfigError
 
 _SENTINEL = ".agentkit-review-stage-sentinel"
 _STAGE_PREFIX = "agentkit-review-run-"
-_LEGACY_STAGE_PREFIX = "agentkit-review-stage-"
 _STAGE_ACQUIRE_ATTEMPTS = 5
-_DIR_FLAGS = (
-    getattr(os, "O_RDONLY", 0)
-    | getattr(os, "O_DIRECTORY", 0)
-    | getattr(os, "O_NOFOLLOW", 0)
-    | getattr(os, "O_CLOEXEC", 0)
-)
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 class StageBusy(KeyboardInterrupt):
@@ -207,7 +198,6 @@ def _reap_stale_stages(
     protected_dirs: frozenset[tuple[int, int]] = frozenset(),
 ) -> None:
     """Reclaim unlocked same-UID agentkit-review-run-* stages holding _SENTINEL."""
-    assert fcntl is not None
     with os.scandir(real_staging) as it:
         for entry in it:
             if not entry.name.startswith(_STAGE_PREFIX):
@@ -236,44 +226,17 @@ def _reap_stale_stages(
 
 
 @contextlib.contextmanager
-def _locked_stage(
+def open_stage(
     staging_dir: Path,
     *,
     protected_dirs: frozenset[tuple[int, int]] = frozenset(),
-) -> Generator[Path | None, None, None]:
-    """Acquire an flock-protected agentkit-review-run-* stage, or yield None to fallback."""
-    if fcntl is None or not hasattr(os, "geteuid"):
-        yield None
-        return
-
+) -> Generator[Path, None, None]:
+    """Acquire an flock-protected agentkit-review-run-* stage or raise ConfigError."""
     uid = os.geteuid()
     real_staging = Path(os.path.realpath(staging_dir))
-    probe_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-
-    probe_ok = False
-    sfd = -1
-    try:
-        sfd = os.open(real_staging, probe_flags)
-        with contextlib.suppress(BlockingIOError):
-            fcntl.flock(sfd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        probe_ok = True
-    except OSError:
-        probe_ok = False
-    finally:
-        if sfd != -1:
-            with contextlib.suppress(OSError):
-                os.close(sfd)
-    if not probe_ok:
-        yield None
-        return
-
-    try:
+    with contextlib.suppress(OSError):
         _reap_stale_stages(real_staging, uid, protected_dirs)
-    except OSError:
-        yield None
-        return
 
-    stage: Path | None = None
     fd = -1
     busy = False
 
@@ -287,37 +250,20 @@ def _locked_stage(
 
     try:
         for _ in range(_STAGE_ACQUIRE_ATTEMPTS):
-            cand = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=real_staging))
+            stage = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=real_staging))
             try:
-                fd = os.open(cand, _DIR_FLAGS)
+                fd = os.open(stage, _DIR_FLAGS)
                 st = os.fstat(fd)
-            except (FileNotFoundError, NotADirectoryError):
-                _close_lock()
-                continue
-            except OSError as exc:
-                _close_lock()
-                if exc.errno == errno.ELOOP:
+                if st.st_uid != uid:
+                    _close_lock()
                     continue
-                _remove_empty_candidate(cand, uid)
-                break
-            if st.st_uid != uid:
-                _close_lock()
-                continue
-            try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                lst = os.lstat(cand)
+                lst = os.lstat(stage)
                 if (lst.st_dev, lst.st_ino) != (st.st_dev, st.st_ino) or _listdir_fd(
                     fd
                 ):
                     _close_lock()
                     continue
-            except (BlockingIOError, FileNotFoundError):
-                _close_lock()
-                continue
-            except OSError:
-                _close_lock()
-                break
-            try:
                 os.fchmod(fd, 0o700)
                 s_fd = os.open(
                     _SENTINEL,
@@ -326,85 +272,31 @@ def _locked_stage(
                     dir_fd=fd,
                 )
                 os.close(s_fd)
-            except OSError:
-                with contextlib.suppress(OSError):
-                    os.unlink(_SENTINEL, dir_fd=fd)
-                with contextlib.suppress(OSError):
-                    os.rmdir(cand)
-                _close_lock()
                 break
-            stage = cand
-            break
-
-        if stage is not None:
-            try:
-                yield stage
-            except StageBusy:
-                busy = True
-                raise
-            finally:
-                if not busy:
-                    with contextlib.suppress(OSError):
-                        remove_stage(stage, fd)
+            except (BlockingIOError, FileNotFoundError, NotADirectoryError):
+                _close_lock()
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    _close_lock()
+                    continue
+                _remove_empty_candidate(stage, uid)
+                raise ConfigError(
+                    f"cannot lock a stage in staging_dir {real_staging}: {exc}"
+                ) from exc
+        else:
+            raise ConfigError(
+                f"cannot lock a stage in staging_dir {real_staging}: "
+                f"{_STAGE_ACQUIRE_ATTEMPTS} attempts lost a race"
+            )
+        try:
+            yield stage
+        except StageBusy:
+            busy = True
+            raise
+        finally:
+            if not busy:
+                with contextlib.suppress(OSError):
+                    remove_stage(stage, fd)
     finally:
         if not busy:
             _close_lock()
-
-    if stage is None:
-        yield None
-
-
-def _remove_unmanaged(root: Path) -> None:
-    if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "fchmod"):
-        if (root / _SENTINEL).is_file():
-            shutil.rmtree(root, ignore_errors=False)
-        return
-    try:
-        dir_fd = os.open(root, _DIR_FLAGS)
-    except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-            return
-        raise
-    try:
-        st = os.stat(_SENTINEL, dir_fd=dir_fd, follow_symlinks=False)
-        if stat.S_ISREG(st.st_mode):
-            remove_stage(root, dir_fd)
-    except FileNotFoundError:
-        return
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(dir_fd)
-
-
-@contextlib.contextmanager
-def open_stage(
-    staging_dir: Path,
-    *,
-    protected_dirs: frozenset[tuple[int, int]] = frozenset(),
-) -> Generator[Path, None, None]:
-    """Acquire a stage directory (flock-locked when supported, else unmanaged)."""
-    with _locked_stage(staging_dir, protected_dirs=protected_dirs) as locked:
-        if locked is not None:
-            yield locked
-            return
-    stage = Path(
-        os.path.realpath(tempfile.mkdtemp(prefix=_LEGACY_STAGE_PREFIX, dir=staging_dir))
-    )
-    try:
-        os.chmod(stage, 0o700)
-        (stage / _SENTINEL).write_text(f"{os.getpid()}\n", encoding="ascii")
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(stage / _SENTINEL)
-        with contextlib.suppress(OSError):
-            os.rmdir(stage)
-        raise
-    busy = False
-    try:
-        yield stage
-    except StageBusy:
-        busy = True
-        raise
-    finally:
-        if not busy:
-            _remove_unmanaged(stage)

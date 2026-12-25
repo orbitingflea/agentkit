@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import os
 import signal
 import stat
@@ -16,19 +17,11 @@ from typing import Any
 
 import pytest
 
-from agentkit.review import CODE_MOUNT, GitTarget, PathTarget
+from agentkit.review import CODE_MOUNT, ConfigError, GitTarget, PathTarget
 from agentkit.review._workspace import freeze_workspace
 from agentkit.review._workspace import stage as stage_mod
 
-_POSIX_ONLY = pytest.mark.skipif(
-    os.name != "posix"
-    or not hasattr(os, "geteuid")
-    or not hasattr(os, "fchmod")
-    or not hasattr(signal, "SIGKILL"),
-    reason="POSIX flock stage reaping",
-)
 _P = "agentkit-review-run-"
-_LP = "agentkit-review-stage-"
 
 
 def _open_fd_count() -> int | None:
@@ -70,35 +63,20 @@ def _open_dir(
 
 
 def _assert_locked(path: Path) -> None:
-    import fcntl
-
     with _open_dir(path) as fd, pytest.raises(BlockingIOError):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _track_mkdtemp(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    real_mkdtemp = tempfile.mkdtemp
-    prefixes: list[str] = []
-
-    def _wrapped(*args: Any, **kwargs: Any) -> str:
-        prefixes.append(str(kwargs.get("prefix", "")))
-        return real_mkdtemp(*args, **kwargs)
-
-    monkeypatch.setattr(tempfile, "mkdtemp", _wrapped)
-    return prefixes
 
 
 def _run_stage(
     target: PathTarget,
     staging: Path,
-    prefix: str,
     *,
     sentinel: bool = False,
     check_fds: bool = False,
 ) -> None:
     ctx = _check_fds() if check_fds else contextlib.nullcontext()
     with ctx, freeze_workspace(target, {}, staging_dir=staging) as ws:
-        assert ws.root.name.startswith(prefix)
+        assert ws.root.name.startswith(_P)
         if sentinel:
             assert (ws.root / stage_mod._SENTINEL).is_file()
     assert not ws.root.exists()
@@ -176,15 +154,12 @@ def _spawn_stage_child(
                 stream.close()
 
 
-@_POSIX_ONLY
-def test_reaps_abandoned_stage_after_sigkill_preserving_active_and_legacy(
+def test_reaps_abandoned_stage_after_sigkill_preserving_active_and_other_dirs(
     tmp_path: Path,
 ) -> None:
     target = _plain_target(tmp_path, {"nested/doc.md": "hello\n"})
     staging = _make_dir(tmp_path, "staging")
-    legacy = _make_stage(
-        staging, f"{_LP}legacy", sentinel=None, files={"keep.txt": "legacy\n"}
-    )
+    other = _make_stage(staging, "other", files={"keep.txt": "other\n"})
     child_code = (
         "import sys; from pathlib import Path\n"
         "from agentkit.review import PathTarget; from agentkit.review._workspace import freeze_workspace\n"
@@ -206,11 +181,10 @@ def test_reaps_abandoned_stage_after_sigkill_preserving_active_and_legacy(
     assert abandoned.is_dir()
     with freeze_workspace(target, {}, staging_dir=staging) as next_ws:
         assert not abandoned.exists()
-        assert _text(legacy / "keep.txt") == "legacy\n" and next_ws.root.is_dir()
+        assert _text(other / "keep.txt") == "other\n" and next_ws.root.is_dir()
     assert not next_ws.root.exists()
 
 
-@_POSIX_ONLY
 def test_managed_stage_concurrency_symlinks_hardlinks_and_stubborn_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,7 +252,6 @@ def test_managed_stage_concurrency_symlinks_hardlinks_and_stubborn_entries(
                 os.chmod(stale, 0o700)
 
 
-@_POSIX_ONLY
 def test_empty_dir_fd_handles_deep_readonly_tree_cross_device_and_ascent_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,38 +383,37 @@ def test_empty_dir_fd_handles_deep_readonly_tree_cross_device_and_ascent_mismatc
     assert rmdir_calls == [] and child.is_dir()
 
 
-@_POSIX_ONLY
-def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
+def _assert_stage_refused(target: PathTarget, staging: Path, match: str) -> None:
+    with (
+        _check_fds(),
+        pytest.raises(ConfigError, match=match),
+        freeze_workspace(target, {}, staging_dir=staging),
+    ):
+        pass
+
+
+def test_open_stage_refuses_without_lock_and_retries_races(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import fcntl
-
     target = _plain_target(tmp_path)
-    real_mkdtemp, real_flock, real_rmdir = tempfile.mkdtemp, fcntl.flock, os.rmdir
+    real_mkdtemp, real_rmdir = tempfile.mkdtemp, os.rmdir
 
-    # 1. Pre-probe EOPNOTSUPP falls back without creating any agentkit-review-run-* folder.
+    # 1. A filesystem without flock is refused and the candidate is removed.
+    s_eop = _make_dir(tmp_path, "s_eop")
     with monkeypatch.context() as mp:
-        prefixes = _track_mkdtemp(mp)
         mp.setattr(
             stage_mod.fcntl, "flock", _raises(OSError(errno.EOPNOTSUPP, "no flock"))
         )
-        _run_stage(
-            target, _make_dir(tmp_path, "s_eop"), _LP, sentinel=True, check_fds=True
-        )
-    assert prefixes == [_LP]
+        _assert_stage_refused(target, s_eop, "staging_dir .*no flock")
+    assert list(s_eop.iterdir()) == []
 
-    # 2. Pre-probe BlockingIOError (staging_dir LOCK_EX) still uses managed mode.
+    # 2. LOCK_EX held on staging_dir itself does not block a stage.
     s_busy = _make_dir(tmp_path, "s_busy")
-    with _open_dir(s_busy, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC) as dir_fd:
+    with _open_dir(s_busy) as dir_fd:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _run_stage(target, s_busy, _P, sentinel=True)
+        _run_stage(target, s_busy, sentinel=True)
 
-    # 3. fcntl is None falls back to unmanaged mode.
-    with monkeypatch.context() as mp:
-        mp.setattr(stage_mod, "fcntl", None)
-        _run_stage(target, tmp_path / "s_nofcntl", _LP, sentinel=True)
-
-    # 4. Unscannable real_staging (scandir OSError) falls back to unmanaged mode.
+    # 3. Unscannable staging_dir skips reaping.
     s_scan, real_scandir = _make_dir(tmp_path, "s_scandir"), os.scandir
 
     def fail_scandir(path: Any = ".") -> Any:
@@ -451,45 +423,21 @@ def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
 
     with monkeypatch.context() as mp:
         mp.setattr(stage_mod.os, "scandir", fail_scandir)
-        _run_stage(target, s_scan, _LP)
+        _run_stage(target, s_scan, check_fds=True)
 
-    # 5. Per-stage ENOLCK closes fd WITHOUT rmdir (single-unlinker invariant) and falls back.
-    s_nolck = _make_dir(tmp_path, "s_nolck")
-    rmdir_seen: list[Path] = []
-
-    def flock_enolck(fd: int, op: int) -> None:
-        if op & fcntl.LOCK_EX:
-            raise OSError(errno.ENOLCK, "no locks")
-        real_flock(fd, op)
-
-    def watch_rmdir(path: Any, *, dir_fd: int | None = None) -> None:
-        if dir_fd is None:
-            rmdir_seen.append(Path(path))
-        _call_rmdir(real_rmdir, path, dir_fd)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(stage_mod.fcntl, "flock", flock_enolck)
-        mp.setattr(stage_mod.os, "rmdir", watch_rmdir)
-        _run_stage(target, s_nolck, _LP, check_fds=True)
-    assert not any(p.name.startswith(_P) for p in rmdir_seen)
-    assert any(p.name.startswith(_P) for p in s_nolck.iterdir())
-
-    # 6. os.fchmod failure removes cand WHILE STILL HOLDING LOCK_EX, then closes fd.
-    s_fchmod, events, real_fchmod, real_close, tracked_fd = (
+    # 4. os.fchmod failure removes cand WHILE STILL HOLDING LOCK_EX, then closes fd.
+    s_fchmod, events, real_close, tracked_fd = (
         _make_dir(tmp_path, "s_fchmod"),
         [],
-        os.fchmod,
         os.close,
         -1,
     )
 
-    def fail_first_fchmod(fd: int, mode: int) -> None:
+    def fail_fchmod(fd: int, mode: int) -> None:
         nonlocal tracked_fd
-        if "fchmod_fail" not in events:
-            tracked_fd = fd
-            events.append("fchmod_fail")
-            raise OSError(errno.EPERM, "fchmod denied")
-        real_fchmod(fd, mode)
+        tracked_fd = fd
+        events.append("fchmod_fail")
+        raise OSError(errno.EPERM, "fchmod denied")
 
     def track_rmdir(path: Any, *, dir_fd: int | None = None) -> None:
         if dir_fd is None and Path(path).name.startswith(_P):
@@ -505,29 +453,27 @@ def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
         real_close(fd)
 
     with monkeypatch.context() as mp:
-        mp.setattr(stage_mod.os, "fchmod", fail_first_fchmod)
+        mp.setattr(stage_mod.os, "fchmod", fail_fchmod)
         mp.setattr(stage_mod.os, "rmdir", track_rmdir)
         mp.setattr(stage_mod.os, "close", track_close)
-        _run_stage(target, s_fchmod, _LP, check_fds=True)
+        _assert_stage_refused(target, s_fchmod, "fchmod denied")
     assert events == ["fchmod_fail", "rmdir_while_locked", "close_lock"]
     assert list(s_fchmod.iterdir()) == []
 
-    # 7. Exhausting all 5 acquire retries on BlockingIOError falls back cleanly.
+    # 5. Contention on every attempt is refused after 5 tries.
     ex_attempts = 0
 
     def always_contended(fd: int, op: int) -> None:
         nonlocal ex_attempts
-        if op & fcntl.LOCK_EX:
-            ex_attempts += 1
-            raise BlockingIOError("busy")
-        real_flock(fd, op)
+        ex_attempts += 1
+        raise BlockingIOError("busy")
 
     with monkeypatch.context() as mp:
         mp.setattr(stage_mod.fcntl, "flock", always_contended)
-        _run_stage(target, _make_dir(tmp_path, "s_exhaust"), _LP, check_fds=True)
+        _assert_stage_refused(target, _make_dir(tmp_path, "s_exhaust"), "5 attempts")
     assert ex_attempts == 5
 
-    # 8. Transient races (ENOENT, ELOOP, UID mismatch, non-empty) retry and succeed.
+    # 6. Transient races (ENOENT, ELOOP, UID mismatch, non-empty) retry and succeed.
     attempt, real_open, real_fstat = 0, os.open, os.fstat
 
     def flaky_mkdtemp(*args: Any, **kwargs: Any) -> str:
@@ -554,10 +500,10 @@ def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
         mp.setattr(tempfile, "mkdtemp", flaky_mkdtemp)
         mp.setattr(stage_mod.os, "open", flaky_open)
         mp.setattr(stage_mod.os, "fstat", flaky_fstat)
-        _run_stage(target, _make_dir(tmp_path, "s_retry"), _P, check_fds=True)
+        _run_stage(target, _make_dir(tmp_path, "s_retry"), check_fds=True)
     assert attempt == 5
 
-    # 9. lstat inode mismatch retries in creator and skips in reaper without unlinking.
+    # 7. lstat inode mismatch retries in creator and skips in reaper without unlinking.
     s_ino = _make_dir(tmp_path, "s_ino")
     stale_ino = _make_stage(s_ino, f"{_P}raced", files={"keep.txt": "raced\n"})
     real_lstat, cand_lstat_seen = os.lstat, 0
@@ -576,10 +522,10 @@ def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
 
     with monkeypatch.context() as mp:
         mp.setattr(stage_mod.os, "lstat", mismatched_lstat)
-        _run_stage(target, s_ino, _P, check_fds=True)
+        _run_stage(target, s_ino, check_fds=True)
     assert cand_lstat_seen == 2 and _text(stale_ino / "keep.txt") == "raced\n"
 
-    # 10. Errors from mkdtemp itself (e.g., ENOSPC) propagate directly.
+    # 8. Errors from mkdtemp itself (e.g., ENOSPC) propagate directly.
     with monkeypatch.context() as mp:
         mp.setattr(tempfile, "mkdtemp", _raises(OSError(errno.ENOSPC, "disk full")))
         with (
@@ -590,7 +536,6 @@ def test_locked_stage_fallbacks_retries_and_single_unlinker_invariant(
     assert exc_info.value.errno == errno.ENOSPC
 
 
-@_POSIX_ONLY
 def test_managed_teardown_suppresses_oserror_and_propagates_keyboard_interrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -616,7 +561,6 @@ def test_managed_teardown_suppresses_oserror_and_propagates_keyboard_interrupt(
         assert not ws.root.exists()
 
 
-@_POSIX_ONLY
 def test_locked_stage_rejects_symlink_leaf_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -646,7 +590,6 @@ def test_locked_stage_rejects_symlink_leaf_replacement(
         os.chmod(outside_dir, 0o700)
 
 
-@_POSIX_ONLY
 def test_reap_preserves_unsentinel_dirs_and_active_input_roots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
 ) -> None:
@@ -748,34 +691,28 @@ def _umask(mask: int) -> Generator[None, None, None]:
         os.umask(old)
 
 
-@_POSIX_ONLY
-def test_umask_0400_falls_back_without_leaking_candidates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_open_stage_removes_unreadable_dirs_and_refuses_unreadable_stage(
+    tmp_path: Path,
 ) -> None:
-    staging, prefixes = _make_dir(tmp_path, "staging"), _track_mkdtemp(monkeypatch)
-    expected = [_P] if os.geteuid() == 0 else [_P, _LP]
-    with _check_fds(), _umask(0o400), stage_mod.open_stage(staging) as stage:
-        assert stage.name.startswith(expected[-1])
-        assert [p.name for p in staging.iterdir()] == [stage.name]
+    staging = _make_dir(tmp_path, "staging")
+    with _check_fds(), stage_mod.open_stage(staging) as stage:
         nested = _write_files(stage / "sub" / "nested", {"file.txt": "hi\n"})
         os.chmod(nested, 0o155)
         os.chmod(stage / "sub", 0o155)
-    assert prefixes == expected and list(staging.iterdir()) == []
-
-    src = _write_files(tmp_path / "src", {"sub/a.txt": "hello\n"})
-    with (
-        _check_fds(),
-        _umask(0o400),
-        freeze_workspace(PathTarget(src), {}, staging_dir=staging) as ws,
-    ):
-        assert _text(ws.mounts[CODE_MOUNT] / "sub" / "a.txt") == "hello\n"
     assert list(staging.iterdir()) == []
 
+    if os.geteuid() != 0:
+        with (
+            _check_fds(),
+            _umask(0o400),
+            pytest.raises(ConfigError, match="cannot lock a stage"),
+            stage_mod.open_stage(staging),
+        ):
+            pass
+        assert list(staging.iterdir()) == []
 
-@_POSIX_ONLY
-def test_stage_busy_keeps_stage_locked_until_exit_and_unmanaged_intact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+
+def test_stage_busy_keeps_stage_locked_until_exit(tmp_path: Path) -> None:
     staging = _make_dir(tmp_path, "staging")
     child_code = (
         "import sys; from pathlib import Path\n"
@@ -802,28 +739,7 @@ def test_stage_busy_keeps_stage_locked_until_exit_and_unmanaged_intact(
     with stage_mod.open_stage(staging):
         assert not busy_stage.exists()
 
-    monkeypatch.setattr(stage_mod, "fcntl", None)
-    shared = tmp_path / "shared.txt"
-    shared.write_text("hl\n", encoding="utf-8")
-    os.chmod(shared, 0o400)
-    unmanaged: Path | None = None
-    try:
-        with stage_mod.open_stage(staging) as stg:
-            os.link(shared, stg / "hl.txt")
-        assert not stg.exists() and stat.S_IMODE(shared.stat().st_mode) == 0o400
-        with pytest.raises(stage_mod.StageBusy), stage_mod.open_stage(staging) as stg:
-            unmanaged = stg
-            os.link(shared, stg / "hl.txt")
-            raise stage_mod.StageBusy("draining")
-        assert unmanaged is not None and unmanaged.is_dir()
-        with _open_dir(unmanaged) as rfd:
-            assert stage_mod.remove_stage(unmanaged, rfd)
-        assert not unmanaged.exists() and stat.S_IMODE(shared.stat().st_mode) == 0o400
-    finally:
-        os.chmod(shared, 0o600)
 
-
-@_POSIX_ONLY
 def test_open_stage_rewinds_reused_dir_fd_before_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

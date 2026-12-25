@@ -7,7 +7,7 @@ import importlib.util
 import os
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -76,16 +76,6 @@ def validate_mounts(
     """Validate that mount targets are absolute, normalized, reserved-free, and disjoint."""
     try:
         return agentkit.agent.validate_mounts(mounts)
-    except agentkit.agent.ConfigError as exc:
-        raise ConfigError(str(exc)) from exc
-
-
-def build_mounts_map(
-    entries: Sequence[tuple[PurePosixPath, Path]],
-) -> Mapping[PurePosixPath, Path]:
-    """Reject duplicate targets and return a validated read-only mount mapping."""
-    try:
-        return agentkit.agent.build_mounts_map(entries)
     except agentkit.agent.ConfigError as exc:
         raise ConfigError(str(exc)) from exc
 

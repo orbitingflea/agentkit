@@ -113,6 +113,3 @@ def render_git_wrapper(
     return _WRAPPER_TEMPLATE.replace(
         "__AGENTKIT_BIN__", shlex.quote(resolved_bin)
     ).replace("__HOST_ARG__", host_arg)
-
-
-GIT_WRAPPER_SCRIPT: str = render_git_wrapper()

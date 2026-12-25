@@ -2,7 +2,7 @@
 
 `agentkit review` reviews Git diffs, files, and folders. It returns a JSON report of findings and verdicts. Run `agentkit review --help` for the full command list. The Python API lives in `agentkit.review`.
 
-The main git input requires both `--base` and `--head` as a commit-id, branch, or tag, with optional attachments such as a PR title and body. To review local edits in a git repository, commit them first and pass `--head HEAD`, or use `--path` for plain files or folders. Before any model runs, `agentkit review` builds a read-only copy of the input inside the staging directory and deletes it afterward. For `--path` inputs and folder attachments, symlinks are copied as symlinks and must stay inside that input root at every resolution step (absolute or escaping symlinks fail with exit code `2`); git inputs check out committed symlinks as stored inside the read-only sandbox.
+The main git input requires both `--base` and `--head` as a commit-id, branch, or tag, with optional attachments such as a PR title and body. To review local edits in a git repository, commit them first and pass `--head HEAD`, or use `--path` for plain files or folders. Before any model runs, `agentkit review` builds a read-only copy of the input inside the staging directory and deletes it afterward. The staging directory must be on a filesystem that supports `flock`. For `--path` inputs and folder attachments, symlinks are copied as symlinks and must stay inside that input root at every resolution step (absolute or escaping symlinks fail with exit code `2`); git inputs check out committed symlinks as stored inside the read-only sandbox.
 
 ## Configuration files
 
@@ -104,7 +104,7 @@ Valid values for `vote_quantile` are finite numbers `q` from `0` to `1` inclusiv
 
 With the default labels and `vote_quantile = 0.5`, ballots of `not_real`, `pre_existing`, and `important` give `pre_existing`. Two ballots of `not_real` and `important` give `not_real`. With ballots of `important`, `unsure`, and `unsure`, `agentkit review` leaves out the abstentions and returns `important`. With three `unsure` ballots, `agentkit review` puts the finding in `dropped` with verdict `unsure`.
 
-The `vote_rule` key is not accepted in either file. Use `vote_quantile` instead, with `0` for `"lowest"`, `0.5` for `"median"`, and `1` for `"highest"`. Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting, bad `vote_quantile` value, or `vote_rule` key fails as a config error with exit code `2`.
+Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting or bad `vote_quantile` value fails as a config error with exit code `2`.
 
 ## REVIEW.md
 

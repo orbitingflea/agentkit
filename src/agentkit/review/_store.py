@@ -247,26 +247,6 @@ def _row_to_run(row: tuple[object, ...]) -> RunRecord:
     )
 
 
-def read_run(db_path: Path, run_id: str) -> RunRecord | None:
-    """Read back a review run record by run_id, or None if missing."""
-    if not db_path.is_file():
-        return None
-    with contextlib.closing(
-        sqlite3.connect(str(db_path), timeout=_BUSY_MS / 1000.0)
-    ) as con:
-        row = con.execute(
-            """
-            SELECT run_id, written, command, workflow, loader, input_id,
-                   base_commit, diff_base, head_commit, commits_json,
-                   changed_paths_json, diff_zlib, attachments_json,
-                   config_files_json, call_ids_json, outcome_json
-            FROM review_run WHERE run_id = ?
-            """,
-            (run_id,),
-        ).fetchone()
-    return None if row is None else _row_to_run(row)
-
-
 def read_latest_ok_review(
     db_path: Path,
     input_id: str,
@@ -324,10 +304,6 @@ def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
     )
 
 
-def _has_verdict_table(con: sqlite3.Connection) -> bool:
-    return _has_table(con, "privacy_verdict")
-
-
 def _connect_existing(path: Path) -> sqlite3.Connection | None:
     if not path.exists() and not path.is_symlink():
         return None
@@ -355,7 +331,7 @@ def read_privacy_verdict(
     if con is None:
         return None
     with contextlib.closing(con):
-        if not _has_verdict_table(con):
+        if not _has_table(con, "privacy_verdict"):
             return None
         row = con.execute(
             """
@@ -375,7 +351,7 @@ def read_privacy_verdict_by_id(db_path: Path, verdict_id: str) -> PrivacyVerdict
     if con is None:
         return None
     with contextlib.closing(con):
-        if not _has_verdict_table(con):
+        if not _has_table(con, "privacy_verdict"):
             return None
         row = con.execute(
             """

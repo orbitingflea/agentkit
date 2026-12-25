@@ -330,7 +330,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     )
     seat = SeatProfile(name="s", runner="fake", model="m")
     sandbox_digest = privacy_rules_digest(
-        spec, secrets_only=False, classifiers=(seat,), mode="sandbox"
+        spec, secrets_only=False, classifiers=((seat,),), mode="sandbox"
     )
     legacy_sandbox_payload = json.dumps(
         {
@@ -355,7 +355,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     assert sandbox_digest == expected_sandbox
 
     inline_digest = privacy_rules_digest(
-        spec, secrets_only=False, classifiers=(seat,), mode="inline"
+        spec, secrets_only=False, classifiers=((seat,),), mode="inline"
     )
     legacy_inline_payload = json.dumps(
         {
@@ -382,10 +382,6 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     assert inline_digest != sandbox_digest
 
     alt = SeatProfile(name="alt", runner="fake", model="m2")
-    single_chain_digest = privacy_rules_digest(
-        spec, secrets_only=False, classifiers=((seat,),), mode="sandbox"
-    )
-    assert single_chain_digest == expected_sandbox
     chain_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((seat, alt),), mode="sandbox"
     )

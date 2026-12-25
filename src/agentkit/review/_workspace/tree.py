@@ -76,19 +76,18 @@ def walk_tree(
                 stack.append(entry)
 
 
-def _copy_file_reflink(src: Path, dst: Path) -> bool:
+def _copy_file_reflink(src: Path, dst: Path) -> None:
     """Copy a single file via cp --reflink=auto without following symlinks."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(dst.parent, 0o700)
     cmd = ["cp", "--reflink=auto", "-P", "--preserve=mode,timestamps", "--"]
     proc = subprocess.run([*cmd, str(src), str(dst)], capture_output=True, check=False)
     if proc.returncode == 0:
-        return True
+        return
     try:
         shutil.copy2(src, dst, follow_symlinks=False)
     except OSError as exc:
         raise InputError(f"cannot copy {src}: {exc}") from exc
-    return False
 
 
 def _symlink_within(link: Path, root: Path) -> bool:
@@ -131,7 +130,7 @@ def _symlink_within(link: Path, root: Path) -> bool:
 
 def _copy_plain_tree(
     src: Path, dst: Path, *, max_bytes: int, allow_git_skip: bool
-) -> tuple[int, list[str]]:
+) -> list[str]:
     """Copy a plain file or directory into dst without dereferencing escaping symlinks."""
     real_src = Path(os.path.realpath(src))
     try:
@@ -144,7 +143,7 @@ def _copy_plain_tree(
         if st.st_size > max_bytes:
             raise InputError(f"file {src} exceeds max_bytes {max_bytes}")
         _copy_file_reflink(real_src, dst / real_src.name)
-        return st.st_size, [real_src.name]
+        return [real_src.name]
     if not stat.S_ISDIR(st.st_mode):
         raise InputError(f"unsupported file kind: {src}")
 
@@ -171,7 +170,7 @@ def _copy_plain_tree(
             files.append(entry.rel.as_posix())
         else:
             raise InputError(f"special file refused: {entry.path}")
-    return total, sorted(files)
+    return sorted(files)
 
 
 def _hash_file(path: Path, update: Callable[[bytes], object]) -> None:

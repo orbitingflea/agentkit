@@ -179,14 +179,6 @@ def _read_host_file(
     return data, ConfigFileDigest(str(real), _sha256(data)), real
 
 
-def _reject_vote_rule(tbl: Mapping[str, Any], where: str) -> None:
-    if "vote_rule" in tbl:
-        raise ConfigError(
-            f"{where}.vote_rule: removed; use vote_quantile "
-            "(lowest is 0, median is 0.5, highest is 1)"
-        )
-
-
 def _as_optional_label(val: object, where: str) -> str | None:
     if val is False:
         return None

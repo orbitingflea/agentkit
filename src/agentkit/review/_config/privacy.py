@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentkit._markdown import render
-from agentkit.review import ConfigError, ConfigFileDigest, SeatProfile
+from agentkit.review import ConfigError, SeatProfile
 from agentkit.review._config.project import (
     BUILTIN_PRIVACY_COMMAND,
     ClassifierSpec,
@@ -86,26 +86,6 @@ class PrivacyCheckConfig:
     proxy_allowed_hosts: tuple[str, ...] = DEFAULT_PROXY_ALLOWED_HOSTS
     git_gated_hosts: tuple[str, ...] = DEFAULT_GIT_GATED_HOSTS
     gate_all_git_remotes: bool = False
-
-    @property
-    def name(self) -> str:
-        return self.spec.name
-
-    @property
-    def question(self) -> str:
-        return self.spec.question
-
-    @property
-    def choices(self) -> tuple[ClassifyChoice, ...]:
-        return self.spec.choices
-
-    @property
-    def rules_text(self) -> str:
-        return self.spec.rules_text
-
-    @property
-    def rules_files(self) -> tuple[ConfigFileDigest, ...]:
-        return self.spec.rules_files
 
     def is_secrets_only(self, repo_slug: str | None) -> bool:
         return repo_slug is not None and repo_slug in self.secrets_only_repos

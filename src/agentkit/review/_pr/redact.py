@@ -12,7 +12,6 @@ from agentkit.review import (
     AttachmentInput,
     GitTarget,
     RunnerFn,
-    SeatProfile,
 )
 from agentkit.review._config import HostConfig
 from agentkit.review._runner import preflight_runners
@@ -54,18 +53,13 @@ def redact_finding(
     host: HostConfig,
     scrubber: SecretScrubber,
     runner_override: Mapping[str, RunnerFn] | None = None,
-    seats: tuple[SeatProfile, ...] | None = None,
 ) -> tuple[tuple[str, str] | None, tuple[str, ...], str]:
     """Run one-shot redaction on a privacy-blocked finding.
 
     Returns ((new_location, new_problem) | None, call_ids, error_message).
     """
-    redactor_seats = (
-        seats
-        if seats is not None
-        else host.pr_publish.effective_redactors(
-            host.panel.dedupers, host.panel.finders
-        )
+    redactor_seats = host.pr_publish.effective_redactors(
+        host.panel.dedupers, host.panel.finders
     )
     if not redactor_seats:
         return None, (), "no redactor profile configured"

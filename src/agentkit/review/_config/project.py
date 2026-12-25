@@ -32,7 +32,6 @@ from agentkit.review._config.values import (
     _parse_toml,
     _read_host_file,
     _reject_unknown,
-    _reject_vote_rule,
     _sha256,
 )
 from agentkit.review._git import (
@@ -259,7 +258,6 @@ def _parse_code_review(
     defaults: CodeReviewSpec | None = None,
 ) -> CodeReviewSpec:
     ct = _as_table(raw_tbl, f"{label}.code_review")
-    _reject_vote_rule(ct, "code_review")
     _reject_unknown(
         ct,
         {

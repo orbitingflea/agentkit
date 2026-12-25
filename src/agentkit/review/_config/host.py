@@ -50,7 +50,6 @@ from agentkit.review._config.values import (
     _parse_toml,
     _read_host_file,
     _reject_unknown,
-    _reject_vote_rule,
 )
 from agentkit.review._runner import BuiltinHarnessOptions
 
@@ -307,7 +306,6 @@ def load_host_config(path: Path) -> HostConfig:
         )
 
     panel_tbl = _as_table(doc.get("panel", {}), f"{label}.panel")
-    _reject_vote_rule(panel_tbl, "panel")
     _reject_unknown(
         panel_tbl,
         {

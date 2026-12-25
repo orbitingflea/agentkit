@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 
 if TYPE_CHECKING:
     from agentkit.review._pr.github import GitHubClient
-    from agentkit.review._pr.models import PrRef, PrReviewResult
+    from agentkit.review._pr.models import PrReviewResult
 
 CODE_MOUNT: PurePosixPath = PurePosixPath("/code")
 ATTACHMENTS_ROOT: PurePosixPath = PurePosixPath("/attachments")
@@ -305,7 +305,7 @@ def privacy_recheck(
 
 
 def pr_review(
-    pr: str | PrRef,
+    pr: str,
     *,
     since: str | None = None,
     repo: Path | None = None,
@@ -332,22 +332,6 @@ def pr_review(
         config_ref=config_ref,
         github_client=github_client,
     )
-
-
-def attachment_mount(name: str) -> PurePosixPath:
-    """Validate an attachment name and return its virtual /attachments/<name> path."""
-    from agentkit.review._workspace import validate_attachment_name
-
-    return validate_attachment_name(name)
-
-
-def build_mounts_map(
-    entries: Sequence[tuple[PurePosixPath, Path]],
-) -> Mapping[PurePosixPath, Path]:
-    """Build and validate a non-overlapping absolute mount mapping."""
-    from agentkit.review._runner import build_mounts_map as _build_mounts_map
-
-    return _build_mounts_map(entries)
 
 
 __all__ = [
@@ -381,8 +365,6 @@ __all__ = [
     "StepFailure",
     "Vote",
     "WorkflowKind",
-    "attachment_mount",
-    "build_mounts_map",
     "classify",
     "pr_review",
     "privacy_check",

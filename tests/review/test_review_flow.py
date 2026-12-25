@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
 from agentkit.review import (
     ConfigError,
@@ -21,7 +22,6 @@ from agentkit.review import (
     review,
 )
 from agentkit.review._cli import EXIT_OK, exit_code_for
-from agentkit.review._store import read_run
 from agentkit.review._workflow import _serialize_outcome
 from agentkit.review._workflow.flows import _combine_verdicts
 

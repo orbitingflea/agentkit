@@ -23,12 +23,11 @@ from agentkit.review._git import (
     discover_repo,
     infer_github_repo_slug,
     merge_base,
-    parse_repo_slug,
     resolve_commit,
 )
 from agentkit.review._pr.format import format_pr_attachment
 from agentkit.review._pr.github import GhCliGitHubClient, GitHubClient, parse_pr_ref
-from agentkit.review._pr.models import PrRef, PrReviewResult, scrub_pr_result
+from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._pr.publish import publish_pr_findings
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review
@@ -57,7 +56,7 @@ def _pr_attachment_name(existing: Mapping[str, AttachmentInput]) -> str:
 
 
 def execute_pr_review(
-    pr: str | PrRef,
+    pr: str,
     *,
     since: str | None = None,
     repo: Path | None = None,
@@ -86,15 +85,7 @@ def execute_pr_review(
     )
 
     local_repo, local_slug = _infer_local_repo_and_slug(repo)
-    if isinstance(pr, PrRef):
-        if pr.number < 1:
-            raise InputError(f"invalid PR number: {pr.number!r}")
-        try:
-            ref = PrRef(parse_repo_slug(pr.repo_slug), pr.number)
-        except ValueError as exc:
-            raise InputError(f"invalid PR repo_slug {pr.repo_slug!r}: {exc}") from exc
-    else:
-        ref = parse_pr_ref(pr, default_repo_slug=local_slug)
+    ref = parse_pr_ref(pr, default_repo_slug=local_slug)
     initial_pr = gh.get_pr(ref)
     extra_revs = tuple(dict.fromkeys(r for r in (since, config_ref) if r is not None))
 

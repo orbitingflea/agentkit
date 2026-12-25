@@ -8,11 +8,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from run_reader import read_run
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
 from agentkit.review._runner import BuiltinHarnessOptions, initial_scrubber
-from agentkit.review._store import SCHEMA_VERSION, RunRecord, read_run, save_run
+from agentkit.review._store import SCHEMA_VERSION, RunRecord, save_run
 
 
 def _all_db_bytes(db_path: Path) -> bytes:
@@ -207,12 +208,10 @@ def test_save_run_keeps_json_columns_valid_with_quote_and_backslash_secrets(
     }
 
 
-def test_read_run_round_trips_none_fields_missing_rows_and_rejects_newer_schema(
+def test_save_run_round_trips_none_fields_and_rejects_newer_schema(
     tmp_path: Path,
 ) -> None:
     runs_db = tmp_path / "runs.sqlite"
-    assert read_run(runs_db, "missing") is None
-
     record = RunRecord(
         run_id="r-none",
         written="2026-12-07T00:00:00Z",
@@ -233,7 +232,6 @@ def test_read_run_round_trips_none_fields_missing_rows_and_rejects_newer_schema(
     )
     save_run(runs_db, record, SecretScrubber())
 
-    assert read_run(runs_db, "unknown") is None
     assert read_run(runs_db, "r-none") == record
 
     future_db = tmp_path / "future.sqlite"

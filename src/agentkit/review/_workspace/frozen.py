@@ -240,7 +240,7 @@ def freeze_workspace(
             loader: LoaderKind = "git"
             digest_payload = diff_bytes
         else:
-            _, file_list = _copy_plain_tree(
+            file_list = _copy_plain_tree(
                 resolved.source.real_path,
                 code_dir,
                 max_bytes=max_bytes,

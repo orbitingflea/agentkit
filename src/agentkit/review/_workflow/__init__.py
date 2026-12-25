@@ -6,8 +6,6 @@ from agentkit.review._workflow.privacy import (
     BUILTIN_PRIVACY_RECHECK_COMMAND,
     execute_privacy_check,
     execute_privacy_recheck,
-    format_recheck_hint,
-    privacy_rules_digest,
 )
 from agentkit.review._workflow.run import (
     _serialize_outcome,
@@ -22,6 +20,4 @@ __all__ = [
     "execute_privacy_check",
     "execute_privacy_recheck",
     "execute_review",
-    "format_recheck_hint",
-    "privacy_rules_digest",
 ]
