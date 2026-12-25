@@ -206,8 +206,10 @@ def test_scan_continues_when_dead_letter_rename_fails(tree: Any) -> None:
     root = tree.root_for("s-dead-dir", "light")
     q = root / "queue"
     q.mkdir(parents=True)
-    (q / "1.json").mkdir()
-    (q / "1.dead").touch()
+    (q / "1.json").write_text("{not-json", encoding="utf-8")
+    (q / "1.dead").mkdir()
+    (q / "0.json").mkdir()
+    (q / "0.dead").touch()
     tree.enqueue(
         "s-dead-dir", "light", tree.event(session_id="s-dead-dir"), name="2.json"
     )
@@ -216,3 +218,16 @@ def test_scan_continues_when_dead_letter_rename_fails(tree: Any) -> None:
     _, files, evs = scanned
     assert [f.name for f in files] == ["2.json"]
     assert len(evs) == 1
+    assert not (q / "1.json").exists()
+
+    poison = tree.root_for("s-poison-dir", "light")
+    tree.enqueue(
+        "s-poison-dir", "light", tree.event(session_id="s-poison-dir"), name="1.json"
+    )
+    (poison / "queue" / "1.dead").mkdir()
+    st = Root(poison).load()
+    st["crashes"] = {"1.json": _config.MAX_TRIES}
+    Root(poison).save(st)
+    assert Root(poison).scan() is None
+    assert Root(poison).scan() is None
+    assert not (poison / "queue" / "1.json").exists()
