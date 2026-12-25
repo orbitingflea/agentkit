@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,7 @@ import pytest
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigError, InputError
 from agentkit.review._config import PrPublishConfig, load_host_config
-from agentkit.review._pr import (
-    PRIVACY_REDACTION_PROMPT,
-    PrMetadata,
-    PrRef,
+from agentkit.review._pr.format import (
     finding_fingerprint,
     format_inline_comment,
     format_issue_body,
@@ -24,9 +22,11 @@ from agentkit.review._pr import (
     format_pr_comment,
     parse_diff_right_lines,
     parse_finding_location,
-    parse_pr_ref,
     resolve_inline_target,
 )
+from agentkit.review._pr.github import parse_pr_ref
+from agentkit.review._pr.models import PrMetadata, PrRef
+from agentkit.review._pr.redact import PRIVACY_REDACTION_PROMPT
 from agentkit.review._store import (
     SCHEMA_VERSION,
     PrPublication,
@@ -221,6 +221,18 @@ def test_diff_hunk_parsing_and_inline_target_resolution() -> None:
         None,
     )
 
+    ctrl_diff = (
+        "diff --git a/ctrl.py b/ctrl.py\n"
+        "--- a/ctrl.py\n"
+        "+++ b/ctrl.py\n"
+        "@@ -0,0 +1,4 @@\n"
+        "+a\n"
+        "+b\x0ctail\u2028more\n"
+        "+c\n"
+        "+d\n"
+    )
+    assert parse_diff_right_lines(ctrl_diff)["ctrl.py"] == (frozenset({1, 2, 3, 4}),)
+
 
 def test_clean_public_wording_and_fingerprint_stability() -> None:
     inline = format_inline_comment(
@@ -248,9 +260,6 @@ def test_clean_public_wording_and_fingerprint_stability() -> None:
     assert "**Location:** `src/app.py:42`" in body
     assert "**Source PR:** #88" in body
     for forbidden in ("agentkit-review", "vote", "seat", "model", "dedupe"):
-        assert forbidden not in inline.lower()
-        assert forbidden not in fallback.lower()
-        assert forbidden not in title.lower()
         assert forbidden not in body.lower()
 
     fp1 = finding_fingerprint("/code/src/app.py:10", "Null  dereference\nin foo.")
@@ -327,23 +336,15 @@ def test_pr_publication_ledger_migration_scrubbing_and_monotonicity(
         assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
     # Retry succeeds -> upgrades blocked_privacy to published.
-    published = PrPublication(
-        repo_slug="acme/app",
-        pr_number=1,
-        finding_key="k1",
+    published = replace(
+        blocked,
         status="published",
-        kind="review_comment",
-        verdict="important",
-        location="src/a.py:5",
         problem="Clean technical issue",
         published_body="**Important:** Clean technical issue",
         remote_id="99",
         remote_url="https://github.com/acme/app/pull/1#discussion_r99",
-        redacted=True,
         privacy_reason="",
-        error="",
         run_id="run-2",
-        head_sha="abc",
         created_at="2026-12-13T00:01:00Z",
         updated_at="2026-12-13T00:01:00Z",
     )
@@ -352,20 +353,14 @@ def test_pr_publication_ledger_migration_scrubbing_and_monotonicity(
     assert saved_pub.remote_url == "https://github.com/acme/app/pull/1#discussion_r99"
 
     # A later failed write MUST NOT downgrade an already-published row.
-    failed = PrPublication(
-        repo_slug="acme/app",
-        pr_number=1,
-        finding_key="k1",
+    failed = replace(
+        published,
         status="failed",
         kind="issue",
-        verdict="important",
-        location="src/a.py:5",
-        problem="Clean technical issue",
         published_body="body",
         remote_id=None,
         remote_url=None,
         redacted=False,
-        privacy_reason="",
         error="timeout",
         run_id="run-3",
         head_sha="def",

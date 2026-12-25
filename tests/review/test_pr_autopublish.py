@@ -16,8 +16,7 @@ from agentkit.review._cli import (
     EXIT_USAGE_OR_ERROR,
     main,
 )
-from agentkit.review._pr import (
-    PRIVACY_REDACTION_PROMPT,
+from agentkit.review._pr.models import (
     InlineCommentUnsupportedError,
     PrivacyGateBlockedError,
     PrMetadata,
@@ -25,11 +24,11 @@ from agentkit.review._pr import (
     PrState,
     serialize_pr_outcome,
 )
+from agentkit.review._pr.redact import PRIVACY_REDACTION_PROMPT
 from agentkit.review._store import read_pr_publication
+from tests.review.conftest import ScriptedRunner
 
-
-def _finding_lines(prompt: str) -> list[dict[str, Any]]:
-    return [json.loads(ln) for ln in prompt.splitlines() if ln.startswith('{"id":')]
+_finding_lines = ScriptedRunner.finding_lines
 
 
 @dataclass
@@ -179,12 +178,14 @@ def _host_with_pr_publish(
     host_config_writer: Any,
     tmp_path: Path,
     *,
+    name: str = "host.toml",
+    runs_database: Path | bool | None = None,
     extra_toml: str = "",
 ) -> tuple[Path, Path]:
     runs_db = tmp_path / "runs.sqlite"
     host_path = host_config_writer(
-        "host.toml",
-        runs_database=runs_db,
+        name,
+        runs_database=runs_db if runs_database is None else runs_database,
         profiles={
             "finder": ("fake", "m-find"),
             "voter": ("fake", "m-vote"),
@@ -626,7 +627,7 @@ def test_partial_publish_with_one_shot_verbatim_redaction(
     assert pub_item.redacted is True
     assert pub_item.url is None
 
-    from agentkit.review._pr import finding_fingerprint
+    from agentkit.review._pr.format import finding_fingerprint
 
     fkey = finding_fingerprint(
         blocked_finding.finding.location, blocked_finding.finding.problem
@@ -764,11 +765,6 @@ def test_retry_reuses_cached_review_and_recovers_failed_publish(
         extra_toml='[code_review]\nfail_reminder = "Fix blocking issues"\n',
     )
     meta = _make_pr(base_sha, head_sha, state="open")
-    gh = FakeGitHubClient(
-        repo_path=git_repo.path,
-        pr_states=[meta, meta, meta, meta],
-        viewer="alice",
-    )
 
     finder_calls = 0
 
@@ -812,27 +808,11 @@ def test_retry_reuses_cached_review_and_recovers_failed_publish(
     class _FlakyGitHubClient(FakeGitHubClient):
         fail_once: bool = True
 
-        def create_review_comment(
-            self,
-            ref: PrRef,
-            *,
-            commit_id: str,
-            path: str,
-            line: int,
-            body: str,
-            start_line: int | None = None,
-        ) -> tuple[str, str]:
-            if path == "other.py" and self.fail_once:
+        def create_review_comment(self, ref: PrRef, **kw: Any) -> tuple[str, str]:
+            if kw.get("path") == "other.py" and self.fail_once:
                 self.fail_once = False
                 raise InputError("transient 502")
-            return super().create_review_comment(
-                ref,
-                commit_id=commit_id,
-                path=path,
-                line=line,
-                body=body,
-                start_line=start_line,
-            )
+            return super().create_review_comment(ref, **kw)
 
     gh = _FlakyGitHubClient(
         repo_path=git_repo.path,
@@ -953,18 +933,8 @@ def test_stale_head_refresh_error_privacy_error_and_redaction_failure(
     gh_mix = FakeGitHubClient(
         repo_path=git_repo.path, pr_states=[meta, meta], viewer="alice"
     )
-    no_db_host = host_config_writer(
-        "no_db_host.toml",
-        runs_database=False,
-        profiles={
-            "finder": ("fake", "m-find"),
-            "voter": ("fake", "m-vote"),
-            "priv": ("fake", "m-priv"),
-            "redactor": ("fake", "m-redact"),
-        },
-        panel={"finders": ["finder"], "voters": ["voter"], "classifier": "priv"},
-        retries=(),
-        extra_toml='[privacy_check]\nclassifier = "priv"\n[pr_publish]\nredactor = "redactor"\n',
+    no_db_host, _ = _host_with_pr_publish(
+        host_config_writer, tmp_path, name="no_db_host.toml", runs_database=False
     )
     res_mix = pr_review(
         meta.url,
@@ -983,6 +953,26 @@ def test_stale_head_refresh_error_privacy_error_and_redaction_failure(
     assert by_prob["Issue A."].status == "blocked_privacy"
     assert by_prob["Issue A."].redacted is False
     assert by_prob["Issue B."].status == "failed"
+
+    # 4. Transient gh api user failure reports failed (partial), not skipped_external.
+    class _FailViewerClient(FakeGitHubClient):
+        def viewer_login(self) -> str | None:
+            raise InputError("gh api GET user failed: 503 service unavailable")
+
+    gh_viewer_err = _FailViewerClient(
+        repo_path=git_repo.path, pr_states=[meta], viewer="alice"
+    )
+    res_viewer = pr_review(
+        meta.url,
+        host_config=no_db_host,
+        runner_override={"fake": _review_seats},
+        github_client=gh_viewer_err,
+    )
+    assert res_viewer.status == "partial"
+    assert res_viewer.publish.status == "failed"
+    assert res_viewer.publish.policy_reason == "viewer_login_failed"
+    assert res_viewer.publish.failed_count == 2
+    assert "external repository" not in res_viewer.publish.message
 
 
 def test_since_pins_review_md_to_trusted_merge_base(

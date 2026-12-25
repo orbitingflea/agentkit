@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_pr_autopublish import FakeGitHubClient, _make_pr
 
 from agentkit.review import InputError
-from agentkit.review._pr import (
-    GhCliGitHubClient,
+from agentkit.review._pr.github import GhCliGitHubClient
+from agentkit.review._pr.models import (
     InlineCommentUnsupportedError,
     PrivacyGateBlockedError,
-    PrMetadata,
     PrRef,
 )
 
@@ -56,7 +56,8 @@ def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
         "agentkit.review._pr.github.subprocess.run",
         lambda *_a, **_kw: _proc(1, stderr="not logged in"),
     )
-    assert client.viewer_login() is None
+    with pytest.raises(InputError, match="not logged in"):
+        client.viewer_login()
 
     pr_payload = {
         "html_url": "https://github.com/ExternalOrg/Moved/pull/7",
@@ -71,7 +72,6 @@ def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
         },
         "head": {"sha": "b" * 40, "ref": "fix"},
         "user": {"login": "alice"},
-        "merge_commit_sha": "c" * 40,
     }
     monkeypatch.setattr(
         "agentkit.review._pr.github.subprocess.run",
@@ -82,7 +82,6 @@ def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
     assert meta.state == "merged"
     assert meta.base_sha == "a" * 40
     assert meta.head_sha == "b" * 40
-    assert meta.merge_commit_sha == "c" * 40
 
     # HTTP 422 on inline review comment maps to InlineCommentUnsupportedError.
     monkeypatch.setattr(
@@ -167,18 +166,7 @@ def test_gh_cli_ensure_pr_repo_reuses_local_or_fetches_offline(
     head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
     git_repo.git("remote", "add", "origin", "https://github.com/alice/demo.git")
 
-    pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=1,
-        url="https://github.com/alice/demo/pull/1",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_ref="main",
-        head_ref="feat",
-    )
+    pr = _make_pr(base_sha, head_sha, number=1)
     client = GhCliGitHubClient()
 
     # Local repo already has both commits -> returned read-only without cloning.
@@ -190,18 +178,7 @@ def test_gh_cli_ensure_pr_repo_reuses_local_or_fetches_offline(
     assert not (dest / "pr-repo.git").exists()
 
     # Missing commit triggers clean InputError when remote fetch fails (offline mocked).
-    bad_pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=2,
-        url="https://github.com/alice/demo/pull/2",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha="f" * 40,
-        base_ref="main",
-        head_ref="feat",
-    )
+    bad_pr = _make_pr(base_sha, "f" * 40, number=2)
     monkeypatch.setattr(
         "agentkit.review._pr.github._run_remote_git",
         lambda *_a, **_kw: _proc(128, stderr="remote object not found"),
@@ -226,44 +203,18 @@ def test_gh_cli_ensure_pr_repo_fetches_named_refs_with_git_dir_stripped(
     git_repo.branch("feat")
     head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
 
-    # Create a separate empty local repo whose origin matches alice/demo so
-    # ensure_pr_repo must fetch from the mocked remote URL.
-    empty_local = tmp_path / "empty_local"
-    empty_local.mkdir()
-    subprocess.run(["git", "-C", str(empty_local), "init", "-q"], check=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(empty_local),
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/alice/demo.git",
-        ],
-        check=True,
-    )
+    empty_local = type(git_repo).init(tmp_path / "empty_local")
+    empty_local.git("remote", "add", "origin", "https://github.com/alice/demo.git")
 
     # Set an unrelated inherited GIT_DIR right before calling ensure_pr_repo.
     unrelated = tmp_path / "unrelated.git"
     subprocess.run(["git", "init", "--bare", "-q", str(unrelated)], check=True)
     monkeypatch.setenv("GIT_DIR", str(unrelated))
 
-    pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=5,
-        url="https://github.com/alice/demo/pull/5",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_ref="main",
-        head_ref="feat",
-    )
+    pr = _make_pr(base_sha, head_sha, number=5)
     client = GhCliGitHubClient()
     monkeypatch.setattr(
-        "agentkit.review._pr.github._origin_url", lambda _p: str(git_repo.path)
+        "agentkit.review._pr.github.origin_url", lambda _p: str(git_repo.path)
     )
 
     dest = tmp_path / "dest_refs"
@@ -271,7 +222,7 @@ def test_gh_cli_ensure_pr_repo_fetches_named_refs_with_git_dir_stripped(
     bare = client.ensure_pr_repo(
         pr,
         dest_dir=dest,
-        local_repo=empty_local,
+        local_repo=empty_local.path,
         extra_revs=("main", "v1.0"),
     )
     assert bare == dest / "pr-repo.git"
@@ -294,24 +245,33 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
     base_sha = git_repo.commit("base", files=files)
     git_repo.git("repack", "-adq")
 
-    local_clone = tmp_path / "local_clone"
-    subprocess.run(
-        ["git", "clone", "-q", str(git_repo.path), str(local_clone)],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(local_clone),
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/alice/demo.git",
-        ],
-        check=True,
-    )
-    subprocess.run(["git", "-C", str(local_clone), "repack", "-adq"], check=True)
+    def _clone_with_origin(dest_path: Path, *clone_args: str) -> Path:
+        subprocess.run(["git", "clone", "-q", *clone_args, str(dest_path)], check=True)
+        type(git_repo)(dest_path).git(
+            "remote", "set-url", "origin", "https://github.com/alice/demo.git"
+        )
+        return dest_path
+
+    def _assert_staged_copy(src_bare: Path, stage_name: str) -> None:
+        dest_stage = tmp_path / stage_name
+        run_git(
+            tmp_path,
+            "init",
+            "-q",
+            "--bare",
+            "--template=",
+            str(dest_stage),
+            safe_config=False,
+        )
+        copy_history(discover_repo(src_bare), base_sha, dest_stage)
+        run_git(dest_stage, "fsck", "--full", "--strict")
+        assert (
+            run_git(dest_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
+            == b"payload-0\n"
+        )
+
+    local_clone = _clone_with_origin(tmp_path / "local_clone", str(git_repo.path))
+    type(git_repo)(local_clone).git("repack", "-adq")
     local_packs = {
         p.name for p in (local_clone / ".git" / "objects" / "pack").glob("pack-*.pack")
     }
@@ -320,21 +280,10 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
     git_repo.branch("feat")
     head_sha = git_repo.commit("feat", files={"f0.txt": "updated\n"})
 
-    pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=9,
-        url="https://github.com/alice/demo/pull/9",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_ref="main",
-        head_ref="feat",
-    )
+    pr = _make_pr(base_sha, head_sha, number=9)
     client = GhCliGitHubClient()
     monkeypatch.setattr(
-        "agentkit.review._pr.github._origin_url", lambda _p: str(git_repo.path)
+        "agentkit.review._pr.github.origin_url", lambda _p: str(git_repo.path)
     )
 
     dest = tmp_path / "dest_alt"
@@ -347,52 +296,17 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
     assert not (bare_packs & local_packs)
     assert resolve_commit(bare, base_sha) == base_sha
     assert resolve_commit(bare, head_sha) == head_sha
-
-    dest_stage = tmp_path / "stage_git"
-    run_git(
-        tmp_path,
-        "init",
-        "-q",
-        "--bare",
-        "--template=",
-        str(dest_stage),
-        safe_config=False,
-    )
-    copy_history(discover_repo(bare), base_sha, dest_stage)
-    run_git(dest_stage, "fsck", "--full", "--strict")
-    assert (
-        run_git(dest_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
-        == b"payload-0\n"
-    )
+    _assert_staged_copy(bare, "stage_git")
 
     git_repo.git("config", "uploadpack.allowFilter", "true")
-    partial_clone = tmp_path / "partial_clone"
-    subprocess.run(
-        [
-            "git",
-            "clone",
-            "-q",
-            "--no-checkout",
-            "--filter=blob:none",
-            "--single-branch",
-            "--branch",
-            "main",
-            git_repo.path.as_uri(),
-            str(partial_clone),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(partial_clone),
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/alice/demo.git",
-        ],
-        check=True,
+    partial_clone = _clone_with_origin(
+        tmp_path / "partial_clone",
+        "--no-checkout",
+        "--filter=blob:none",
+        "--single-branch",
+        "--branch",
+        "main",
+        git_repo.path.as_uri(),
     )
     dest_partial = tmp_path / "dest_partial"
     dest_partial.mkdir()
@@ -400,47 +314,10 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
         pr, dest_dir=dest_partial, local_repo=partial_clone
     )
     assert not (bare_partial / "objects" / "info" / "alternates").exists()
-    dest_partial_stage = tmp_path / "stage_partial_git"
-    run_git(
-        tmp_path,
-        "init",
-        "-q",
-        "--bare",
-        "--template=",
-        str(dest_partial_stage),
-        safe_config=False,
-    )
-    copy_history(discover_repo(bare_partial), base_sha, dest_partial_stage)
-    run_git(dest_partial_stage, "fsck", "--full", "--strict")
-    assert (
-        run_git(dest_partial_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
-        == b"payload-0\n"
-    )
+    _assert_staged_copy(bare_partial, "stage_partial_git")
 
-    shared_partial = tmp_path / "shared_partial"
-    subprocess.run(
-        [
-            "git",
-            "clone",
-            "-q",
-            "--no-checkout",
-            "--shared",
-            str(partial_clone),
-            str(shared_partial),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(shared_partial),
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/alice/demo.git",
-        ],
-        check=True,
+    shared_partial = _clone_with_origin(
+        tmp_path / "shared_partial", "--no-checkout", "--shared", str(partial_clone)
     )
     dest_shared = tmp_path / "dest_shared_partial"
     dest_shared.mkdir()
@@ -448,22 +325,7 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
         pr, dest_dir=dest_shared, local_repo=shared_partial
     )
     assert not (bare_shared / "objects" / "info" / "alternates").exists()
-    dest_shared_stage = tmp_path / "stage_shared_partial_git"
-    run_git(
-        tmp_path,
-        "init",
-        "-q",
-        "--bare",
-        "--template=",
-        str(dest_shared_stage),
-        safe_config=False,
-    )
-    copy_history(discover_repo(bare_shared), base_sha, dest_shared_stage)
-    run_git(dest_shared_stage, "fsck", "--full", "--strict")
-    assert (
-        run_git(dest_shared_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
-        == b"payload-0\n"
-    )
+    _assert_staged_copy(bare_shared, "stage_shared_partial_git")
 
 
 def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
@@ -487,64 +349,15 @@ def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
     )
     git_repo.branch("feat")
     head_sha = git_repo.commit("feat", files={"a.py": "x = 2\n"})
-    pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=11,
-        url="https://github.com/alice/demo/pull/11",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_ref="main",
-        head_ref="feat",
-    )
+    pr = _make_pr(base_sha, head_sha, number=11)
     seen_dest_dirs: list[Path] = []
 
-    class _FakeClient:
-        def viewer_login(self) -> str | None:
-            return None
-
-        def get_pr(self, ref: PrRef) -> PrMetadata:
-            assert ref.number == pr.number
-            return pr
-
-        def create_review_comment(
-            self,
-            ref: PrRef,
-            *,
-            commit_id: str,
-            path: str,
-            line: int,
-            body: str,
-            start_line: int | None = None,
-        ) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
-        def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
-        def create_issue(
-            self,
-            ref: PrRef,
-            *,
-            title: str,
-            body: str,
-            labels: tuple[str, ...] = (),
-        ) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
-        def ensure_pr_repo(
-            self,
-            pr: PrMetadata,
-            *,
-            dest_dir: Path,
-            local_repo: Path | None = None,
-            extra_revs: tuple[str, ...] = (),
-        ) -> Path:
+    class _RecordingClient(FakeGitHubClient):
+        def ensure_pr_repo(self, pr: Any, *, dest_dir: Path, **kw: Any) -> Path:
             seen_dest_dirs.append(dest_dir)
-            return git_repo.path
+            return super().ensure_pr_repo(pr, dest_dir=dest_dir, **kw)
 
+    fake_client = _RecordingClient(repo_path=git_repo.path, pr_states=[pr], viewer=None)
     stage_root = tmp_path / "custom_staging"
     host = host_config_writer(
         "pr_stage.toml",
@@ -558,7 +371,7 @@ def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
         repo=git_repo.path,
         host_config=host,
         runner_override=runner.override(),
-        github_client=_FakeClient(),
+        github_client=fake_client,
     )
     assert res.status == "ok"
     assert len(seen_dest_dirs) == 1
@@ -577,7 +390,7 @@ def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
             repo=git_repo.path,
             host_config=bad_host,
             runner_override=runner.override(),
-            github_client=_FakeClient(),
+            github_client=fake_client,
         )
     assert not nested_stage.exists()
 
@@ -603,61 +416,13 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
     git_repo.branch("feat")
     head_sha = git_repo.commit("feat", files={"sub/a.py": "x = 2\n"})
     git_repo.git("remote", "add", "origin", "https://github.com/alice/demo.git")
-    pr = PrMetadata(
-        repo_slug="alice/demo",
-        number=12,
-        url="https://github.com/alice/demo/pull/12",
-        title="t",
-        body="",
-        state="open",
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_ref="main",
-        head_ref="feat",
-    )
+    pr = _make_pr(base_sha, head_sha, number=12)
 
     seen_local_repos: list[Path | None] = []
 
-    class _BareCloneClient:
-        def viewer_login(self) -> str | None:
-            return None
-
-        def get_pr(self, ref: PrRef) -> PrMetadata:
-            assert ref == PrRef("alice/demo", 12)
-            return pr
-
-        def create_review_comment(
-            self,
-            ref: PrRef,
-            *,
-            commit_id: str,
-            path: str,
-            line: int,
-            body: str,
-            start_line: int | None = None,
-        ) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
-        def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
-        def create_issue(
-            self,
-            ref: PrRef,
-            *,
-            title: str,
-            body: str,
-            labels: tuple[str, ...] = (),
-        ) -> tuple[str, str]:
-            raise AssertionError("unexpected")
-
+    class _BareCloneClient(FakeGitHubClient):
         def ensure_pr_repo(
-            self,
-            pr: PrMetadata,
-            *,
-            dest_dir: Path,
-            local_repo: Path | None = None,
-            extra_revs: tuple[str, ...] = (),
+            self, pr: Any, *, dest_dir: Path, local_repo: Path | None = None, **kw: Any
         ) -> Path:
             seen_local_repos.append(local_repo)
             bare = dest_dir / "pr-repo.git"
@@ -666,6 +431,8 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
                 check=True,
             )
             return bare
+
+    bare_client = _BareCloneClient(repo_path=git_repo.path, pr_states=[pr], viewer=None)
 
     dotfiles = type(git_repo).init(tmp_path / "dotfiles_home")
     dotfiles.commit("init", files={".bashrc": "export X=1\n"})
@@ -683,7 +450,7 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
         pr.url,
         host_config=host_dotfiles,
         runner_override=runner.override(),
-        github_client=_BareCloneClient(),
+        github_client=bare_client,
     )
     assert res.status == "ok"
     assert seen_local_repos == [None]
@@ -701,7 +468,7 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
             pr.url,
             host_config=host_sub,
             runner_override=runner.override(),
-            github_client=_BareCloneClient(),
+            github_client=bare_client,
         )
     assert not sibling_stage.exists()
 
@@ -720,6 +487,6 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
             repo=wt,
             host_config=host_wt,
             runner_override=runner.override(),
-            github_client=_BareCloneClient(),
+            github_client=bare_client,
         )
     assert not common_stage.exists()
