@@ -275,6 +275,7 @@ def open_stage(
                 break
             except (BlockingIOError, FileNotFoundError, NotADirectoryError):
                 _close_lock()
+                _remove_empty_candidate(stage, uid)
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
                     _close_lock()

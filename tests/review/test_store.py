@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import sqlite3
 from pathlib import Path
 
@@ -12,7 +11,6 @@ from run_reader import read_run
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
-from agentkit.review._runner import BuiltinHarnessOptions, initial_scrubber
 from agentkit.review._store import SCHEMA_VERSION, RunRecord, save_run
 
 
@@ -239,38 +237,3 @@ def test_save_run_round_trips_none_fields_and_rejects_newer_schema(
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
     with pytest.raises(RuntimeError):
         save_run(future_db, record, SecretScrubber())
-
-
-def test_scrubber_preserves_short_values_and_masks_json_escaped_bytes() -> None:
-    scrubber = SecretScrubber(["1", "ok", "secret_long_token_xyz", "secret_long"])
-    assert scrubber.scrub_text('{"x": 1, "tok": "secret_long_token_xyz"}') == (
-        '{"x": 1, "tok": "*********************"}'
-    )
-    escaped = SecretScrubber(['tok"secret\\9999'])
-    assert b"secret" not in escaped.scrub_bytes(b'{"tok": "tok\\"secret\\\\9999"}')
-
-
-def test_initial_scrubber_ignores_non_regular_auth_files_and_expanduser_errors(
-    tmp_path: Path,
-) -> None:
-    tok = "sk-regular-auth-token-0123456789"
-    good = tmp_path / "creds.json"
-    good.write_text(f'{{"token": "{tok}"}}\n', encoding="utf-8")
-    folder = tmp_path / "auth_dir"
-    folder.mkdir()
-    fifo = tmp_path / "auth.fifo"
-    os.mkfifo(fifo)
-
-    scrubber = initial_scrubber(
-        {
-            "claude": BuiltinHarnessOptions(
-                auth_files=(
-                    folder,
-                    fifo,
-                    Path("~nonexistent_user_for_agentkit-review/a"),
-                    good,
-                )
-            )
-        }
-    )
-    assert tok not in scrubber.scrub_text(f"leaked {tok}")

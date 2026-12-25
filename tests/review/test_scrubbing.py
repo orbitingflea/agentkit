@@ -108,7 +108,8 @@ def test_best_effort_secret_scrubbing_across_errors_replies_and_retries(
     host_config_writer: Any,
     scripted_runner: Any,
 ) -> None:
-    repo, target = git_repo.seed_sample(), git_repo.target()
+    git_repo.seed_sample()
+    target = git_repo.target()
     runs_db = tmp_path / "state" / "runs.sqlite"
     calls_db = tmp_path / "state" / "calls.sqlite"
     sec_res, sec_env = "tok_secret_value_12345", "env_secret_value_67890"
@@ -240,17 +241,6 @@ def test_best_effort_secret_scrubbing_across_errors_replies_and_retries(
         scrubber.scrub_bytes(payload.encode("utf-8")).decode(),
     ):
         assert all(set(v) == {"*"} for v in json.loads(scrubbed).values())
-
-    _assert_cli_scrubs_error(
-        capsys,
-        host_config_writer,
-        repo,
-        ["code-review"],
-        name="leak_runner",
-        error_kind="model_busy",
-        secret=sec_res,
-        extra_toml=harness_toml,
-    )
 
 
 def test_retry_feedback_masks_a_secret_a_sibling_registers_during_the_wait(

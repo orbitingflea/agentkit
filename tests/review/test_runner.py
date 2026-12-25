@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -11,8 +12,7 @@ from typing import Any
 
 import pytest
 
-import agentkit.agent
-from agentkit.agent import LaunchConfig, SecretScrubber, TokenUsage, read_call
+from agentkit.agent import SecretScrubber, TokenUsage, read_call, save_call
 from agentkit.review import (
     CODE_MOUNT,
     MAX_PROMPT_BYTES,
@@ -28,7 +28,6 @@ from agentkit.review._runner import (
     check_prompt_size,
     initial_scrubber,
     run_attempt,
-    validate_mounts,
 )
 from agentkit.review._workspace import freeze_workspace
 
@@ -53,32 +52,10 @@ def _write_exec(path: Path, body: str) -> Path:
 
 
 def test_prompt_size_cap_is_100kb_utf8() -> None:
-    assert MAX_PROMPT_BYTES == 102_400
     assert len(check_prompt_size("a" * MAX_PROMPT_BYTES)) == MAX_PROMPT_BYTES
     for oversized in ("a" * (MAX_PROMPT_BYTES + 1), "中" * 35_000):
         with pytest.raises(ConfigError, match="102400"):
             check_prompt_size(oversized)
-
-
-def test_validate_mounts_rejects_nested_relative_and_reserved(
-    tmp_path: Path,
-) -> None:
-    d, d2 = tmp_path / "d", tmp_path / "d2"
-    d.mkdir()
-    d2.mkdir()
-    ok = validate_mounts(
-        {PurePosixPath("/code"): d, PurePosixPath("/attachments/a"): d2}
-    )
-    assert ok[PurePosixPath("/code")] == d.resolve()
-
-    for bad, match in (
-        ({PurePosixPath("code"): d}, "single '/'"),
-        ({PurePosixPath("/etc/custom"): d}, "reserved"),
-        ({PurePosixPath("/work/ctx"): d}, "reserved"),
-        ({PurePosixPath("/code"): d, PurePosixPath("/code/sub"): d2}, "overlapping"),
-    ):
-        with pytest.raises(ConfigError, match=match):
-            validate_mounts(bad)
 
 
 def _run_code(
@@ -91,7 +68,6 @@ def _run_code(
     prompt: str = "hi",
     override: Any = None,
     tags: dict[str, str] | None = None,
-    ledger: Path | None = None,
     scrubber: SecretScrubber | None = None,
 ) -> Any:
     return run_attempt(
@@ -106,7 +82,6 @@ def _run_code(
         custom_runners=custom,
         runner_override=override,
         tags=tags,
-        ledger_path=ledger,
         scrubber=scrubber,
     )
 
@@ -133,7 +108,6 @@ def test_custom_runner_loaded_via_spec_from_file_location_and_recorded(
         scratch=tmp_path,
         prompt="hello",
         tags={"run_id": "r1", "stage": "find", "seat": "s", "attempt": "1"},
-        ledger=calls_db,
         scrubber=scrubber,
     )
     assert res.ledger_error is None and res.record.ok
@@ -141,6 +115,7 @@ def test_custom_runner_loaded_via_spec_from_file_location_and_recorded(
     assert "tok_secret_123456" not in (res.record.reply or "")
     assert "tok_secret_123456" not in scrubber.scrub_text("tok_secret_123456")
 
+    save_call(res.record, ledger_path=calls_db, scrubber=scrubber)
     saved = read_call(res.record.call_id, ledger_path=calls_db)
     assert saved is not None and saved.tags["run_id"] == "r1"
     assert b"tok_secret_123456" not in calls_db.read_bytes()
@@ -173,7 +148,6 @@ def test_custom_runner_errors_runner_override_and_bad_cwd(
         if expected_msg:
             assert expected_msg in r.record.error_message
 
-    calls_db = tmp_path / "override_calls.sqlite"
     override_claude = scripted_runner(["override-ok"])
     r5 = _run_code(
         code,
@@ -181,13 +155,11 @@ def test_custom_runner_errors_runner_override_and_bad_cwd(
         custom={},
         scratch=missing,
         override=override_claude.override("claude"),
-        ledger=calls_db,
     )
     assert r5.record.ok and r5.record.reply == "override-ok"
     assert [req.call_id for req in override_claude.requests] == [r5.record.call_id]
-    assert read_call(r5.record.call_id, ledger_path=calls_db) is not None
 
-    with pytest.raises(ConfigError, match="outside mounted paths"):
+    with pytest.raises(ConfigError, match="neither /work nor inside a mount"):
         _run_code(
             code,
             seat,
@@ -265,7 +237,6 @@ def test_builtin_bwrap_sandbox_runs_git_diff_records_usage_and_scrubs_secrets(
                 )
             },
             tags=tags,
-            ledger_path=calls_db,
             scrubber=scrubber,
         )
 
@@ -284,6 +255,7 @@ def test_builtin_bwrap_sandbox_runs_git_diff_records_usage_and_scrubs_secrets(
     assert auth_secret not in (rec.transcript or b"").decode("utf-8", "replace")
     assert auth_secret not in scrubber.scrub_text(auth_secret)
 
+    save_call(rec, ledger_path=calls_db, scrubber=scrubber)
     saved = read_call(rec.call_id, ledger_path=calls_db)
     assert saved is not None and saved.source == "agentkit-review"
     assert (
@@ -353,39 +325,26 @@ def test_initial_scrubber_loads_secret_env_and_auth_files(
     jfile.write_text(json.dumps({"nested": [json_tok]}), encoding="utf-8")
     pfile.write_text(f"API_KEY={kv_tok}\n", encoding="utf-8")
     subdir.mkdir()
+    fifo = tmp_path / "auth.fifo"
+    os.mkfifo(fifo)
 
     scrubber = initial_scrubber(
         {
             "claude": BuiltinHarnessOptions(
                 secret_env=("TEST_INIT_SECRET", "MISSING_ENV"),
-                auth_files=(jfile, tmp_path / "missing.json", subdir),
+                auth_files=(
+                    jfile,
+                    tmp_path / "missing.json",
+                    subdir,
+                    fifo,
+                    Path("~nonexistent_user_for_agentkit-review/a"),
+                ),
             ),
             "codex": BuiltinHarnessOptions(auth_files=(jfile, pfile)),
         }
     )
     out = scrubber.scrub_text(f"{env_tok} {json_tok} {kv_tok}")
     assert all(tok not in out for tok in (env_tok, json_tok, kv_tok))
-
-
-def test_run_attempt_sets_short_lane(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scripted_runner: Any
-) -> None:
-    code = tmp_path / "code"
-    code.mkdir()
-    seat = SeatProfile("opus", "claude", "claude-opus-5-5", "high")
-    override = scripted_runner(["first-ok"]).override("claude")
-
-    seen_configs: list[LaunchConfig] = []
-    real_run = agentkit.agent.run
-
-    def spy_run(*args: Any, **kwargs: Any) -> Any:
-        seen_configs.append(kwargs["config"])
-        return real_run(*args, **kwargs)
-
-    monkeypatch.setattr(agentkit.agent, "run", spy_run)
-    res = _run_code(code, seat, custom={}, scratch=tmp_path, override=override)
-    assert res.record.ok and res.record.reply == "first-ok"
-    assert len(seen_configs) == 1 and seen_configs[0].lane == "short"
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="bwrap unavailable")

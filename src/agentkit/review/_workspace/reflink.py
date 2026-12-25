@@ -37,11 +37,7 @@ def _ficlone(dst_fd: int, src_fd: int) -> None:
 
 
 def _is_safe_git_rel_bytes(raw_rel: bytes) -> bool:
-    """Reject empty, absolute, NUL, dot/dot-dot, or .git paths from ls-tree."""
-    if not raw_rel or raw_rel.startswith(b"/") or raw_rel.endswith(b"/"):
-        return False
-    if b"\0" in raw_rel:
-        return False
+    """Reject empty, absolute, dot/dot-dot, or .git paths from ls-tree."""
     return all(
         part not in (b"", b".", b"..") and part.lower() != b".git"
         for part in raw_rel.split(b"/")
@@ -52,8 +48,6 @@ def _smudged_paths(
     stage_code: Path, git_env: dict[str, str], entries: list[_BlobEntry]
 ) -> set[bytes] | None:
     """Return paths whose checkout bytes differ from raw git blob bytes."""
-    if not entries:
-        return set()
     proc = run_git(
         stage_code,
         "check-attr",
@@ -73,11 +67,7 @@ def _smudged_paths(
     flagged: set[bytes] = set()
     for i in range(0, len(parts) - 2, 3):
         rel_b, attr_b, val_b = parts[i], parts[i + 1], parts[i + 2]
-        if attr_b == b"eol" and val_b in (b"unspecified", b"unset", b"lf"):
-            continue
-        if attr_b == b"ident" and val_b in (b"unspecified", b"unset"):
-            continue
-        if attr_b == b"working-tree-encoding" and val_b in (b"unspecified", b"unset"):
+        if val_b in (b"unspecified", b"unset") or (attr_b == b"eol" and val_b == b"lf"):
             continue
         flagged.add(rel_b)
     return flagged
@@ -368,10 +358,6 @@ def _checkout_reflink(
                     fallback_paths.append(entry.raw_rel)
                     continue
                 probed = True
-                close_src = src_fd
-                src_fd = -1
-                with contextlib.suppress(OSError):
-                    os.close(close_src)
                 if _verify_cloned_blob(dst_fd, entry.size, entry.oid_bytes, hash_ctor):
                     created_dst = False
                     cloned_count += 1

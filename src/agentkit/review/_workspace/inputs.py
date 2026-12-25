@@ -20,7 +20,6 @@ from agentkit.review import (
 from agentkit.review._git import RepoInfo, discover_repo, merge_base, resolve_commit
 
 ATTACHMENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_RESERVED_NAMES = frozenset({".", "..", ".git"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,13 +60,7 @@ class ResolvedInputs:
 
 def validate_attachment_name(name: str) -> PurePosixPath:
     """Validate one attachment key and return its /attachments/<name> target."""
-    if (
-        not name
-        or name.lower() in _RESERVED_NAMES
-        or "/" in name
-        or "\0" in name
-        or not ATTACHMENT_NAME_RE.fullmatch(name)
-    ):
+    if not ATTACHMENT_NAME_RE.fullmatch(name):
         raise InputError(f"invalid attachment name {name!r}")
     return ATTACHMENTS_ROOT / name
 

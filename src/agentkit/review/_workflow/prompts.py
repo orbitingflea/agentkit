@@ -125,10 +125,6 @@ def _build_change_block(
     return "\n".join(lines)
 
 
-def _rules_block(rules_text: str) -> str:
-    return render("review/change#rules", text=rules_text)
-
-
 def _finding_json(item: Finding) -> str:
     return json.dumps(
         {
@@ -142,7 +138,9 @@ def _finding_json(item: Finding) -> str:
 
 def _find_prompt(ws: FrozenWorkspace, rules_text: str) -> str:
     return render(
-        "review/find", change=_build_change_block(ws), rules=_rules_block(rules_text)
+        "review/find",
+        change=_build_change_block(ws),
+        rules=render("review/change#rules", text=rules_text),
     )
 
 
@@ -177,7 +175,7 @@ def _vote_prompt(
     return render(
         "review/vote",
         change=_build_change_block(ws),
-        rules=_rules_block(rules_text),
+        rules=render("review/change#rules", text=rules_text),
         findings="".join("\n" + _finding_json(f) for f in items),
         allowed=allowed,
         abstain=(
@@ -199,7 +197,7 @@ def _classify_prompt(
         _, _, repo_name = repo_slug.partition("/")
         parts.append(render("review/change#repository", slug=repo_slug, name=repo_name))
     if spec.rules_text:
-        parts.append(_rules_block(spec.rules_text))
+        parts.append(render("review/change#rules", text=spec.rules_text))
     choices_txt = "\n".join(
         render("review/change#choice", name=c.name, meaning=c.meaning)
         for c in spec.choices

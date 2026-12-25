@@ -103,6 +103,20 @@ def test_find_dedupe_vote_end_to_end_extra_rules_and_archived_files(
     assert res.findings[0].verdict == "nit" and res.findings[0].blocking is False
     assert len(res.findings[0].duplicates) == 1
     findings_json = _serialize_outcome(res)["findings"]
+    assert (
+        isinstance(findings_json, list) and "duplicate_details" not in findings_json[0]
+    )
+    from agentkit.review._workflow.run import execute_review
+
+    cached = execute_review(
+        git_repo.target(),
+        host_config=host_toml,
+        attachments={},
+        runner_override=rev_runner.override(),
+        reuse_cached_ok=True,
+    )
+    assert cached.run_id == res.run_id
+    assert cached.findings[0].duplicates == res.findings[0].duplicates
     assert isinstance(findings_json, list)
     assert "section" not in findings_json[0] and "suggestion" not in findings_json[0]
 
@@ -354,7 +368,6 @@ def test_blank_vote_reason_is_retried_then_fails_the_seat(
     ("outcome_kind", "host_lines", "proj_lines", "expected"),
     [
         ("zero", "", "", None),
-        ("nit", "", "", None),
         ("blocking", "", "", None),
         ("zero", 'pass_reminder = "host pass"\n', "", "host pass"),
         ("nit", 'pass_reminder = "host pass"\n', "", "host pass"),

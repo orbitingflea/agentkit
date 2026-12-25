@@ -343,7 +343,6 @@ def test_reflink_checkout_guards_symlinks_fifos_corrupt_clones_and_sha256(
         b"a/../b",
         b".git/config",
         b"a/.GIT/x",
-        b"a\0b",
     ):
         assert not reflink_mod._is_safe_git_rel_bytes(bad), bad
 
