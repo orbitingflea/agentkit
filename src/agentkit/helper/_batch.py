@@ -351,7 +351,7 @@ class Batch:
         rec: Any,
         *,
         talk: Talk | None,
-        ran_at: float,
+        ran_at: float | None,
         drop_talk: bool = False,
         posts: tuple[Post, ...] | None = None,
     ) -> bool:

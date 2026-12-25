@@ -51,7 +51,7 @@ A plugin exports `PLUGIN` with `preamble`, `prompt`, `handle`, `mcp_tools` and o
 
 Helpers share one bounded trace per batch. Standalone sessions point `cursor.path` at a local transcript; T3 threads and scheduled fresh runs set `cursor.path` to `None` with finalized text in `cursor.delta`. A pending voice message keeps the batch queued. Their hook events omit `prompt` so plugins receive the transcription once.
 
-Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` or `input_too_large`. Stateless helpers set `stateless = true` and use `agentkit.agent.run` for each turn. `requests(ctx)` can produce keyed requests for up to `max_rounds` rounds with `request_parallelism` concurrent calls.[^stateless] Both limits default to one.[^config] `handle(ctx, results)` can return an object with `agentkit_helper_control` set to `retry_batch`.[^reply] A stateless plugin with `requests` can also set it to `more_requests`.[^stateless]
+Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` or `input_too_large`. Stateless helpers set `stateless = true` and use `agentkit.agent.run` for each turn. `requests(ctx)` can produce keyed requests for up to `max_rounds` rounds with `request_parallelism` concurrent calls.[^stateless] Both limits default to one.[^config] `handle(ctx, results)` can return an object with `agentkit_helper_control` set to `retry_batch`.[^reply] A stateless plugin with `requests` can also set it to `more_requests`.[^stateless] `requests(ctx)` can return an object with `agentkit_helper_control` set to `send_posts` and the saved `posts` to finish the batch without a model call.[^stateless]
 
 [^hook]: Helper hook
 [^config]: Helper configuration

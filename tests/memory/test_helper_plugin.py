@@ -229,6 +229,13 @@ def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
     ]
 
 
+def _resumed_posts(ctx: _Ctx) -> Any:
+    """Return the saved posts that `requests` sends without a model call."""
+    resumed: Any = requests(ctx)
+    assert resumed.agentkit_helper_control == "send_posts"
+    return resumed.posts
+
+
 def _large_batch(tmp_path: Path, count: int) -> tuple[_Ctx, Any, list[str], Path]:
     """Return a context, a reply that picks `count` items, their IDs, and the state folder."""
     cfg, synced, _, state_dir = _make_host_config(tmp_path)
@@ -265,7 +272,7 @@ def _delivered_ids(state_dir: Path) -> list[str]:
 
 @pytest.mark.parametrize("receipt_saved", [True, False])
 def test_retry_after_partial_delivery_sends_exactly_the_remaining_posts(
-    tmp_path: Path, receipt_saved: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipt_saved: bool
 ) -> None:
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
     posts = _handle_root(ctx, reply)
@@ -276,10 +283,13 @@ def test_retry_after_partial_delivery_sends_exactly_the_remaining_posts(
     if receipt_saved:
         posts[0].on_delivered()
 
-    # The rerun models choose other items, but the saved plan still decides the posts.
+    # The saved plan is enough for the retry, so it does not read the pool again.
+    monkeypatch.setattr(
+        "agentkit.memory.helper_plugin.load_selector_snapshot",
+        Mock(side_effect=OSError("pool is not readable")),
+    )
     retry_ctx = ctx._replace(delivered_receipts=(posts[0].key,))
-    other_reply = _ok_record(json.dumps({"picks": [[ids[0], 3]]}))
-    retry_posts = _handle_root(retry_ctx, other_reply)
+    retry_posts = _resumed_posts(retry_ctx)
     assert [(p.key, p.text) for p in retry_posts] == [
         (p.key, p.text) for p in posts[1:]
     ]
@@ -311,7 +321,7 @@ def test_unsent_posts_go_out_before_the_posts_of_a_changed_batch(
             "agentkit.memory.helper_plugin.load_selector_snapshot",
             Mock(side_effect=OSError("pool is not readable")),
         )
-        assert requests(grown) == ()
+        assert [p.key for p in _resumed_posts(grown)] == [p.key for p in posts[1:]]
     picks = [[ids[-1], 3], [late_id, 3]]
     retry_posts = _handle_root(grown, _ok_record(json.dumps({"picks": picks})))
     assert [(p.key, p.text) for p in retry_posts[:-1]] == [
@@ -344,7 +354,7 @@ def test_compaction_between_posts_keeps_the_remaining_posts(tmp_path: Path) -> N
     # The replay shows only the delivered cards; the unsent posts still carry the others.
     replayed_ids = sorted(m.id for m in replayed.replayed_items)
     assert replayed_ids == sorted(_delivered_ids(state_dir)) and replayed_ids != ids
-    assert [p.key for p in _handle_root(ctx, reply)] == [p.key for p in posts[1:]]
+    assert [p.key for p in _resumed_posts(ctx)] == [p.key for p in posts[1:]]
     for post in posts[1:]:
         post.on_delivered()
     assert sorted(_delivered_ids(state_dir)) == sorted(ids)

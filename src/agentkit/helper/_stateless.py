@@ -206,12 +206,26 @@ def _run_batch_requests(
         max_input_tokens=b.max_input_tokens,
         delivered_receipts=b.delivered_receipts(name),
     )
+    posts: tuple[Any, ...] | None = None
+    reqs: tuple[BatchRequest, ...] = ()
     try:
-        reqs = _unpack_requests(req_fn(ctx))
+        asked: Any = req_fn(ctx)
+        if getattr(asked, "agentkit_helper_control", None) == "send_posts":
+            posts = tuple(asked.posts)
+        else:
+            reqs = _unpack_requests(asked)
     except Exception:
         b.log.exception("plugin %s requests failed", name)
         return b.retain(f"plugin {name} requests failed", clear_crashes=False)
 
+    if posts is not None:
+        return b.finish_turn(
+            [(name, row, plugin, "", "", ctx)],
+            (),
+            talk=None,
+            ran_at=None,
+            posts=posts,
+        )
     if not reqs:
         b.handled_plugins.append(name)
         return b.finish_idle(talk=None)
