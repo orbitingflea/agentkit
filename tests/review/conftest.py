@@ -294,7 +294,8 @@ class HostConfigWriter:
         for rname, (runner_file, func) in runner_map.items():
             _write_table(lines, f"runners.{rname}", {"file": runner_file, "func": func})
         for pname, (rname, model) in (profiles or {}).items():
-            _write_table(lines, f"profiles.{pname}", {"runner": rname, "model": model})
+            pkey = pname if pname.isidentifier() else json.dumps(pname)
+            _write_table(lines, f"profiles.{pkey}", {"runner": rname, "model": model})
         if panel is not None:
             _write_table(lines, "panel", panel)
         if privacy_rules:
@@ -306,6 +307,12 @@ class HostConfigWriter:
             text += extra_toml if extra_toml.endswith("\n") else extra_toml + "\n"
         path.write_text(text, encoding="utf-8")
         return path
+
+
+@pytest.fixture(autouse=True)
+def _clear_launch_hook_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTKIT_LAUNCH_HOOK", raising=False)
+    monkeypatch.delenv("AGENT_LAUNCH_HOOK", raising=False)
 
 
 @pytest.fixture
