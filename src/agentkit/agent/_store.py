@@ -39,6 +39,22 @@ _META_COLUMNS_V1 = (
 _META_COLUMNS = f"{_META_COLUMNS_V1}, peak_memory_mb"
 _PAYLOAD_COLUMNS = "prompt, reply, transcript_zlib"
 _NO_PAYLOAD = "NULL AS prompt, NULL AS reply, NULL AS transcript_zlib"
+_HAS_PAYLOAD = "prompt IS NOT NULL OR reply IS NOT NULL OR transcript_zlib IS NOT NULL"
+_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS agent_call_written ON agent_call (written)",
+    (
+        "CREATE INDEX IF NOT EXISTS agent_call_source_written"
+        " ON agent_call (source, written)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS agent_call_runner_written"
+        " ON agent_call (runner, written)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS agent_call_payload_written"
+        f" ON agent_call (written) WHERE {_HAS_PAYLOAD}"
+    ),
+)
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agent_call (
     call_id TEXT PRIMARY KEY,
@@ -66,7 +82,7 @@ _SCHEMA = (
     reply TEXT,
     transcript_zlib BLOB
 )""",
-    "CREATE INDEX IF NOT EXISTS agent_call_written ON agent_call (written)",
+    *_INDEXES,
 )
 _FOREIGN_TABLE = (
     "SELECT 1 FROM sqlite_master WHERE type = 'table'"
@@ -75,8 +91,7 @@ _FOREIGN_TABLE = (
 _OWN_TABLE = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_call'"
 _PRUNE = (
     "UPDATE agent_call SET prompt = NULL, reply = NULL, transcript_zlib = NULL"
-    " WHERE written < ? AND (prompt IS NOT NULL OR reply IS NOT NULL"
-    " OR transcript_zlib IS NOT NULL)"
+    f" WHERE written < ? AND ({_HAS_PAYLOAD})"
 )
 
 
@@ -142,7 +157,8 @@ def _ensure_schema(con: sqlite3.Connection, path: Path) -> None:
         else:
             if "peak_memory_mb" not in _table_columns(con):
                 con.execute("ALTER TABLE agent_call ADD COLUMN peak_memory_mb INTEGER")
-            con.execute(_SCHEMA[1])
+            for statement in _INDEXES:
+                con.execute(statement)
         if version < SCHEMA_VERSION:
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         con.execute("COMMIT")
