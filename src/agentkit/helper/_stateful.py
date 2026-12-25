@@ -25,16 +25,9 @@ def _next_talk(
     turns = (tk["turns"] if tk else 0) + 1
     old_sid = tk["resume_id"] if tk else None
     raw_ctx = rec.usage.context_tokens
-    true_ctx = (
-        raw_ctx
-        if rec.status == "ok"
-        and isinstance(raw_ctx, int)
-        and not isinstance(raw_ctx, bool)
-        and raw_ctx > 0
-        else 0
-    )
+    true_ctx = raw_ctx if raw_ctx and raw_ctx > 0 else 0
     used = raw_ctx or rec.usage.cache_read_tokens or 0
-    max_ctx = _config.helper_max_context(b.helper, _config.MAX_CONTEXT)
+    max_ctx = _config.helper_max_context(b.helper)
     prev_ctx = tk.get("context_tokens", 0) if (tk and sid == old_sid) else 0
     ctx_tokens = true_ctx if true_ctx > 0 else prev_ctx
     if sid and turns < _config.MAX_TURNS and max(used, ctx_tokens) < max_ctx:
@@ -57,7 +50,6 @@ def run_stateful(b: Batch) -> bool:
     fp = hashlib.sha256(ident.encode()).hexdigest()
 
     tk = b.talk
-    rotated = False
     chosen_launch: dict[str, Any] | None = None
     if tk is not None:
         if b.now - tk["at"] > _config.IDLE_S or tk["fingerprint"] != fp:
@@ -66,9 +58,7 @@ def run_stateful(b: Batch) -> bool:
             chosen_launch = resumed_launch(b.dist, tk)
             if chosen_launch is None:
                 tk = None
-        if tk is None:
-            rotated = True
-    drop_talk = rotated and not b.failed_plugins
+    drop_talk = b.talk is not None and tk is None and not b.failed_plugins
 
     cur = None
     if b.transcript:

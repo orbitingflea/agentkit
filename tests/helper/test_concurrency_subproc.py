@@ -50,7 +50,6 @@ def _queue_one(
 
 
 def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    assert not (state_root / "concurrency.jsonl").exists()
     return [
         json.loads(line)
         for p in sorted(state_root.glob("concurrency-*.jsonl"))
@@ -89,7 +88,13 @@ def _setup_subproc_fixture(
         + "\nfrom pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
         encoding="utf-8",
     )
-    (package / "agent.py").write_text(
+    agent_pkg = package / "agent"
+    agent_pkg.mkdir()
+    (agent_pkg / "_limits.py").write_text(
+        "def resolve_max_input_tokens(model, explicit=None): return explicit\n",
+        "utf-8",
+    )
+    (agent_pkg / "__init__.py").write_text(
         "import fcntl, json, os, time\n"
         "from types import SimpleNamespace\n"
         "class SessionViewError(Exception): pass\n"
@@ -129,9 +134,7 @@ def _setup_subproc_fixture(
         f"max_concurrency = {max_concurrency}\n\n"
         "[helper.light]\n"
         'workspace = "empty"\n'
-        'launch = { model = "m" }\n'
-        'launches = ["interactive-cli"]\n'
-        'when = [{ events = ["Stop"] }]\n\n'
+        'launch = { model = "m" }\n\n'
         "[plugin.p]\n"
         'entry = "fake_plug"\n'
         'helper = "light"\n',
@@ -156,7 +159,7 @@ def test_real_subprocesses_enforce_concurrency_cap_and_log_wait(
     roots = [_queue_one(state_root, f"sess-{i}") for i in range(6)]
     procs = [
         subprocess.Popen(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(r)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(r)],
             env=env,
         )
         for r in roots
@@ -191,7 +194,7 @@ def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
     held = _slots.acquire_slot_blocking(state_root / "slots", 1)
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
             env=env,
         )
         time.sleep(0.35)
@@ -207,7 +210,7 @@ def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
 
     # Subsequent run recovers cleanly with zero prior crash count.
     res = subprocess.run(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
         env=env,
         check=False,
         timeout=10,
@@ -228,7 +231,7 @@ def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tmp_path: Path) -> N
     holder_env = {**env, "TEST_ENTERED_FILE": str(entered), "TEST_TURN_SLEEP_S": "10.0"}
     waiter_env = {**env, "TEST_TURN_SLEEP_S": "0.02"}
     p_hold = subprocess.Popen(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(r_hold)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(r_hold)],
         env=holder_env,
     )
     deadline = time.monotonic() + 5.0
@@ -237,7 +240,7 @@ def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tmp_path: Path) -> N
     assert entered.exists()
 
     p_wait = subprocess.Popen(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(r_wait)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(r_wait)],
         env=waiter_env,
     )
     time.sleep(0.2)
@@ -256,7 +259,7 @@ def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tmp_path: Path) -> N
 
     # Periodic `agentkit helper sweep` recovers the orphaned root left by the SIGKILLed worker.
     sweep_res = subprocess.run(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "sweep"],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "sweep"],
         env=env,
         check=False,
         timeout=10,

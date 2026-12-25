@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Config
-from agentkit.helper._config import (
-    allow_read_files,
-    helper_max_input_tokens,
-    safe_mcp_env_val,
-)
-from agentkit.helper._launch import LaunchDistribution, resolve_launch
+from agentkit.helper._config import allow_read_files, helper_max_input_tokens
+from agentkit.helper._launch import LaunchDistribution
 
 _BAD_PROMPT_RE = re.compile(r"[\x00\ud800-\udfff]")
 
@@ -28,12 +23,10 @@ def _build_launch(
     from agentkit import agent as aa
 
     d = {"HOME": str(Path.home())}
-    if (xd := os.environ.get("XDG_DATA_HOME")) is not None and safe_mcp_env_val(xd):
-        d["XDG_DATA_HOME"] = xd
     w = aa.HostWorkspace(cwd, False)
     s = {k: aa.McpServer(v["command"], d | v.get("env", {})) for k, v in mcp.items()}
     allow = aa.AllowlistTools(s, tools, allow_read_files(h))
-    launch_kw = resolve_launch(h["launch"])
+    launch_kw = dict(h["launch"])
     lc = aa.LaunchConfig(**launch_kw)
     return aa, lc, w, allow, launch_kw
 
@@ -41,13 +34,11 @@ def _build_launch(
 def resolve_max_input_tokens(
     dist: LaunchDistribution, helper_cfg: Config
 ) -> int | None:
-    try:
-        from agentkit.agent._limits import resolve_max_input_tokens as aa_resolve
-    except ImportError:
-        aa_resolve = None
+    from agentkit.agent._limits import resolve_max_input_tokens as aa_resolve
+
     vals: list[int] = []
     explicit_disabled = False
-    for opt in dist.options:
+    for opt in dist:
         if opt.weight <= 0.0:
             continue
         raw, model = opt.config.get("max_input_tokens"), opt.config.get("model")
@@ -59,12 +50,7 @@ def resolve_max_input_tokens(
         if exp == 0:
             explicit_disabled = True
             continue
-        res: int | None = exp
-        if aa_resolve is not None and isinstance(model, str) and model:
-            try:
-                res = aa_resolve(model, exp)
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-                res = exp
+        res = aa_resolve(model, exp) if isinstance(model, str) and model else exp
         if isinstance(res, int) and res > 0:
             vals.append(res)
     if vals:

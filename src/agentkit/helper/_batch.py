@@ -48,14 +48,11 @@ def deliver_post(
     conf: Config,
     *,
     ordinal: int = 0,
-    root: Root | None = None,
-    log: logging.Logger | None = None,
+    root: Root,
+    log: logging.Logger,
 ) -> None:
     """Deliver one post with cooldown, receipt dedup, state save, and callback."""
-    logger = logging.getLogger(__name__) if log is None else log
-    cooldown_s = _deliver.valid_cooldown_s(
-        getattr(post, "cooldown_s", 0.0), key, logger
-    )
+    cooldown_s = _deliver.valid_cooldown_s(getattr(post, "cooldown_s", 0.0), key, log)
     now = time.time()
     receipt_key = key if post.key else f"{key.removesuffix(':')}:#{ordinal}"
     delivered = state.setdefault("delivered", [])
@@ -66,10 +63,8 @@ def deliver_post(
     _deliver.send(post, _deliver.inbox_target(ev), conf, key=key)
     if post.key:
         state["posted"][key] = now
-    if receipt_key not in delivered:
-        delivered.append(receipt_key)
-    if root is not None:
-        root.save(state)
+    delivered.append(receipt_key)
+    root.save(state)
     if fn := getattr(post, "on_delivered", None):
         fn()
 
@@ -261,14 +256,13 @@ class Batch:
         ev = self.events[-1]
         for post in posts:
             key = f"{name}:{post.key}" if post.key else f"{name}:"
-            ord_i = 0 if post.key else keyless_idx
             deliver_post(
                 post,
                 key,
                 ev,
                 self._state,
                 self.conf,
-                ordinal=ord_i,
+                ordinal=keyless_idx,
                 root=self.root,
                 log=self.log,
             )

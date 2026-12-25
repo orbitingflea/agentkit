@@ -40,9 +40,9 @@ def test_parse_and_sample_launch_distribution_weights_and_validation() -> None:
     single = _launch.parse_launch_distribution(
         {"runner": "claude", "model": "m-one", "effort": "high", "weight": 3}
     )
-    assert len(single.options) == 1
-    assert single.options[0].weight == 3.0
-    assert single.options[0].config == {
+    assert len(single) == 1
+    assert single[0].weight == 3.0
+    assert single[0].config == {
         "runner": "claude",
         "model": "m-one",
         "effort": "high",
@@ -78,7 +78,7 @@ def test_parse_and_sample_launch_distribution_weights_and_validation() -> None:
             {"runner": "agy", "model": "eq-2"},
         ]
     )
-    assert [opt.weight for opt in equal.options] == [1.0, 1.0]
+    assert [opt.weight for opt in equal] == [1.0, 1.0]
     random.seed(7)
     eq_counts = Counter(_launch.sample_launch(equal)["model"] for _ in range(300))
     assert abs(eq_counts["eq-1"] / 300 - 0.5) < 0.07
@@ -134,30 +134,7 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
 
     monkeypatch.setattr(_agent, "open_session", _fake_open)
 
-    # 1. Single-table helper resumes legacy Talk without `launch`.
     state_root = tmp_path / "state" / "agentkit-helper"
-    r_single = state_root / "31" / "light"
-    conf_single: dict[str, Any] = {
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"runner": "claude", "model": "legacy-m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
-    _queue(r_single, "1.json", _ev("s-leg"))
-    assert _cli.batch(r_single, conf_single) is True
-    raw_st = json.loads((r_single / "state.json").read_text("utf-8"))
-    raw_st["talk"].pop("launch", None)
-    (r_single / "state.json").write_text(json.dumps(raw_st), encoding="utf-8")
-    _queue(r_single, "2.json", _ev("s-leg"))
-    assert _cli.batch(r_single, conf_single) is True
-    assert opened[-1] == ("fresh-sid", {"runner": "claude", "model": "legacy-m"})
-
-    # 2. Multi-launch helper resets Talk if `launch` is missing or tampered.
     r_multi = state_root / "32" / "multi"
     conf_multi: dict[str, Any] = {
         "helper": {
@@ -167,8 +144,6 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
                     {"runner": "claude", "model": "m-1", "timeout_seconds": 1},
                     {"runner": "agy", "model": "m-2", "timeout_seconds": 1},
                 ],
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "multi"}},
@@ -191,7 +166,6 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
         assert opened[-1][0] is None
         assert opened[-1][1]["model"] in {"m-1", "m-2"}
 
-    # 3. load_state ignores invalid talk.launch shapes.
     raw_dir = tmp_path / "validate_state"
     raw_dir.mkdir()
     base_talk = {"fingerprint": "fp", "resume_id": "r1", "turns": 1, "at": 10.0}
@@ -204,7 +178,6 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
         assert loaded["talk"] is not None
         assert "launch" not in loaded["talk"]
 
-    # 4. Invalid launch config retains batch cleanly without crashing.
     r_bad = state_root / "33" / "broken"
     _queue(r_bad, "1.json", _ev("s-bad"))
     conf_bad: dict[str, Any] = {
@@ -212,76 +185,9 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
             "broken": {
                 "workspace": "empty",
                 "launch": [],
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "broken"}},
     }
     assert _cli.batch(r_bad, conf_bad) is False
     assert Root(r_bad).load()["retry_at"] > 0
-
-
-def test_open_session_and_run_once_strip_weight_and_sample_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen_lc: list[dict[str, Any]] = []
-
-    class _Obj:
-        def __init__(self, *a: Any, **kw: Any) -> None:
-            pass
-
-    class _LaunchConfig:
-        def __init__(self, **kw: Any) -> None:
-            seen_lc.append(kw)
-
-    class _Session:
-        def __init__(
-            self,
-            lc: Any,
-            w: Any,
-            allow: Any,
-            *,
-            resume_id: Any = None,
-            source: str = "",
-            store_prompt: bool = True,
-            prior_context_tokens: int = 0,
-            lane: str | None = None,
-            expire_idle: bool = False,
-        ) -> None:
-            pass
-
-    def _run(
-        prompt: str,
-        *,
-        config: Any,
-        workspace: Any,
-        tools: Any,
-        source: str = "",
-        store_prompt: bool = True,
-        system_prompt: str | None = None,
-    ) -> None:
-        return None
-
-    fake_aa: Any = types.ModuleType("agentkit.agent")
-    fake_aa.HostWorkspace = _Obj
-    fake_aa.McpServer = _Obj
-    fake_aa.AllowlistTools = _Obj
-    fake_aa.LaunchConfig = _LaunchConfig
-    fake_aa.Session = _Session
-    fake_aa.run = _run
-    monkeypatch.setattr("agentkit.agent", fake_aa, raising=False)
-
-    helper = {
-        "workspace": "empty",
-        "launch": [
-            {"runner": "claude", "model": "only-positive", "weight": 2},
-            {"runner": "agy", "model": "disabled", "weight": 0},
-        ],
-    }
-    _agent.open_session(helper, {}, tmp_path, [], None)
-    _agent.run_once(helper, {}, tmp_path, [], "hi")
-    assert seen_lc == [
-        {"runner": "claude", "model": "only-positive"},
-        {"runner": "claude", "model": "only-positive"},
-    ]

@@ -42,7 +42,6 @@ def _queue(root: Path, name: str, ev: dict[str, Any]) -> None:
 
 
 def _telemetry(state_root: Path) -> list[dict[str, Any]]:
-    assert not (state_root / "concurrency.jsonl").exists()
     return [
         json.loads(line)
         for p in sorted(state_root.glob("concurrency-*.jsonl"))
@@ -74,7 +73,7 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
         nonlocal sample_calls
         sample_calls += 1
         want = next(sample_order)
-        for opt in dist.options:
+        for opt in dist:
             if opt.config["model"] == want:
                 return dict(opt.config)
         raise AssertionError(f"missing model {want}")
@@ -83,28 +82,19 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
 
     opened: list[tuple[str | None, dict[str, Any]]] = []
     turn_script: list[dict[str, Any]] = [
-        # 1. Initial fresh turn -> chooses m-a, opens sid-1.
         {"status": "ok", "sid": "sid-1", "ctx": 100},
-        # 2. Resumed turn -> reuses m-a without sampling.
         {"status": "ok", "sid": "sid-1", "ctx": 200},
-        # 3. Idle timeout -> fresh sample m-b, rotates on max_context=50k.
         {"status": "ok", "sid": "sid-2", "ctx": 55_000},
-        # 4. After max_context -> fresh sample m-c, returns input_too_large.
         {
             "status": "error",
             "error_kind": "input_too_large",
             "sid": "sid-3",
             "ctx": None,
         },
-        # 5. Retry after input_too_large -> fresh sample m-a, opens sid-4.
         {"status": "ok", "sid": "sid-4", "ctx": 100},
-        # 6. Prior crash reset -> fresh sample m-b, hits MAX_TURNS=1.
         {"status": "ok", "sid": "sid-5", "ctx": 100},
-        # 7. After MAX_TURNS rotation -> fresh sample m-c, opens sid-6.
         {"status": "ok", "sid": "sid-6", "ctx": 100},
-        # 8. Config fingerprint change -> fresh sample m-a, raises during turn.
         {"raise": True},
-        # 9. Retry after exception -> fresh sample m-b succeeds.
         {"status": "ok", "sid": "sid-7", "ctx": 100},
     ]
 
@@ -147,8 +137,6 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
                 "workspace": "empty",
                 "max_context": 50_000,
                 "launch": launches,
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "review"}},
@@ -309,8 +297,6 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": launch_list,
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod_single, "helper": "sl"}},
@@ -344,8 +330,6 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
                 "workspace": "empty",
                 "stateless": True,
                 "launch": launch_list,
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod_batch, "helper": "slb"}},

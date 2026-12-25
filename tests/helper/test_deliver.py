@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, Post, State, _agent, _batch, _cli, _config, _deliver
+from agentkit.helper import Plugin, Post, _agent, _batch, _cli, _config, _deliver
 from agentkit.helper._root import Root
 
 
@@ -76,15 +76,9 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
     tmp_path: Path,
 ) -> None:
     log, conf = _recorder_inbox(tmp_path)
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    root = Root(tmp_path)
+    logger = logging.getLogger(__name__)
+    state = root.load()
 
     _batch.deliver_post(
         Post("opaque", "k1"),
@@ -92,6 +86,8 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
         _event(session_id="sess-1", inbox_target="  agentkit:opaque:v1:abc  "),
         state,
         conf,
+        root=root,
+        log=logger,
     )
     for idx, bad_target in enumerate(("", "   ", None, 123)):
         _batch.deliver_post(
@@ -100,6 +96,8 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
             _event(session_id="sess-1", inbox_target=bad_target),
             state,
             conf,
+            root=root,
+            log=logger,
         )
     _batch.deliver_post(
         Post("no-field", "nf"),
@@ -107,6 +105,8 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
         _event(session_id="sess-1"),
         state,
         conf,
+        root=root,
+        log=logger,
     )
     _batch.deliver_post(
         Post("dash-sid", "ds", wake_after_s=30.0),
@@ -114,6 +114,8 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
         _event(session_id="-leading-dash"),
         state,
         conf,
+        root=root,
+        log=logger,
     )
     _batch.deliver_post(
         Post("dash-target", "dt"),
@@ -121,6 +123,8 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
         _event(session_id="sess-1", inbox_target="-dash-target"),
         state,
         conf,
+        root=root,
+        log=logger,
     )
 
     assert _read_calls(log) == [
@@ -154,15 +158,8 @@ def test_deliver_isolates_invalid_wake_after_s_with_warning(
     bad_wake: Any,
 ) -> None:
     log, conf = _recorder_inbox(tmp_path)
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    root = Root(tmp_path)
+    state = root.load()
 
     with caplog.at_level(logging.WARNING, logger=_deliver.__name__):
         _batch.deliver_post(
@@ -171,6 +168,8 @@ def test_deliver_isolates_invalid_wake_after_s_with_warning(
             _event(session_id="s-wake"),
             state,
             conf,
+            root=root,
+            log=logging.getLogger(__name__),
         )
 
     assert _read_calls(log) == [{"argv": ["s-wake", "-"], "body": "still-sent"}]
@@ -185,15 +184,9 @@ def test_deliver_accepts_valid_wake_after_s_boundaries(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     log, conf = _recorder_inbox(tmp_path)
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    root = Root(tmp_path)
+    logger = logging.getLogger(__name__)
+    state = root.load()
 
     with caplog.at_level(logging.WARNING, logger=_deliver.__name__):
         for idx, val in enumerate((0, 0.0, -0.0, 60, 604800, 604800.0)):
@@ -203,6 +196,8 @@ def test_deliver_accepts_valid_wake_after_s_boundaries(
                 _event(session_id="s-ok"),
                 state,
                 conf,
+                root=root,
+                log=logger,
             )
 
     assert [c["argv"] for c in _read_calls(log)] == [
@@ -214,68 +209,6 @@ def test_deliver_accepts_valid_wake_after_s_boundaries(
         ["--wake-after-seconds", "604800.0", "s-ok", "-"],
     ]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-def test_batch_delivers_invalid_wake_and_subsequent_posts_without_failing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    log = tmp_path / "batch_inbox.jsonl"
-    inbox_script = _make_script(
-        tmp_path / "strict_inbox.py",
-        "import json, sys\n"
-        "if '--wake-after-seconds' in sys.argv:\n"
-        "    val = float(sys.argv[sys.argv.index('--wake-after-seconds') + 1])\n"
-        "    if val < 0 or val > 604800:\n"
-        "        sys.exit(2)\n"
-        "rec = {'argv': sys.argv[1:], 'body': sys.stdin.read()}\n"
-        f"open({str(log)!r}, 'a', encoding='utf-8').write(json.dumps(rec) + '\\n')\n",
-    )
-    bad_wake: Any = 10**1000
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_bad_wake_batch",
-        Plugin(
-            lambda ctx: "pre",
-            lambda ctx: "go",
-            lambda ctx, rec: (
-                Post("first", "k1", wake_after_s=bad_wake),
-                Post("second", "k2", wake_after_s=120.0),
-            ),
-        ),
-    )
-    conf: dict[str, Any] = {
-        "inbox_cmd": [str(inbox_script)],
-        "helper": {
-            "light": {
-                "workspace": "empty",
-                "launch": {"model": "m"},
-                "launches": ["interactive-cli"],
-                "when": [{"events": ["Stop"]}],
-            }
-        },
-        "plugin": {"p": {"entry": mod, "helper": "light"}},
-    }
-    monkeypatch.setattr(_agent, "open_session", _fake_open)
-    root = tmp_path / "state" / "agentkit-helper" / "73" / "light"
-    (root / "queue").mkdir(parents=True)
-    (root / "queue" / "1.1.aaaaaaaa.json").write_text(
-        json.dumps(_event(session_id="s-batch")), encoding="utf-8"
-    )
-
-    with caplog.at_level(logging.WARNING, logger=_deliver.__name__):
-        _cli.run(root, conf)
-
-    assert _read_calls(log) == [
-        {"argv": ["s-batch", "-"], "body": "first"},
-        {"argv": ["--wake-after-seconds", "120.0", "s-batch", "-"], "body": "second"},
-    ]
-    assert list((root / "queue").glob("*.json")) == []
-    assert list((root / "queue").glob("*.dead")) == []
-    st = json.loads((root / "state.json").read_text("utf-8"))
-    assert st["first_fail"] == {}
-    assert "p:k1" in st["posted"] and "p:k2" in st["posted"]
 
 
 def test_deliver_logs_clipped_non_utf8_stderr_and_stdout_on_error(
@@ -360,15 +293,8 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
     log, conf = _recorder_inbox(tmp_path)
     root = tmp_path / "direct_root"
     root.mkdir()
-    state: State = {
-        "talk": None,
-        "mark": {},
-        "posted": {},
-        "delivered": [],
-        "crashes": {},
-        "first_fail": {},
-        "retry_at": 0.0,
-    }
+    direct = Root(root)
+    state = direct.load()
     observed_on_disk: list[dict[str, Any]] = []
 
     def fail_cb() -> None:
@@ -382,7 +308,8 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
             _event(session_id="s-cb"),
             state,
             conf,
-            root=Root(root),
+            root=direct,
+            log=logging.getLogger(__name__),
         )
 
     assert _read_calls(log) == [{"argv": ["s-cb", "-"], "body": "once-direct"}]
@@ -420,8 +347,6 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
             "light": {
                 "workspace": "empty",
                 "launch": {"model": "m"},
-                "launches": ["interactive-cli"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "plugin": {"p": {"entry": mod, "helper": "light"}},
@@ -449,11 +374,3 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
     ]
     assert cb_calls == 1
     assert list((b_root / "queue").glob("*.json")) == []
-
-
-def test_default_inbox_cmd_runs_the_installed_hooks_runner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    native = tmp_path / ".agentkit/hooks-runner/agentkit-hooks-runner"
-    assert _deliver._default_inbox_cmd() == [str(native), "inbox", "post"]

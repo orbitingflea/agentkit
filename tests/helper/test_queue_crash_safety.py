@@ -45,7 +45,13 @@ def _write_fake_agentkit(pkg_dir: Path, reply: str = "OK") -> None:
         + "\nfrom pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
         encoding="utf-8",
     )
-    (package / "agent.py").write_text(
+    agent_pkg = package / "agent"
+    agent_pkg.mkdir()
+    (agent_pkg / "_limits.py").write_text(
+        "def resolve_max_input_tokens(model, explicit=None): return explicit\n",
+        encoding="utf-8",
+    )
+    (agent_pkg / "__init__.py").write_text(
         textwrap.dedent(f"""\
             from pathlib import Path
             from types import SimpleNamespace
@@ -173,7 +179,6 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
         (cfg_dir / "config.toml").write_text(
             f"inbox_cmd = [{json.dumps(str(inbox_script))}]\n"
             '[helper.light]\nworkspace = "empty"\nlaunch = { model = "m" }\n'
-            'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
             f'[plugin.p]\nentry = "{plugin_mod}"\nhelper = "light"\n',
             encoding="utf-8",
         )
@@ -191,7 +196,7 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
     base_dir = tmp_path / "base"
     root, seen_log, inbox_log, base_env = setup_case(base_dir)
     res = subprocess.run(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
         env=base_env,
         check=False,
     )
@@ -220,7 +225,7 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
             },
         )
         killed = subprocess.run(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
             env=kill_env,
             check=False,
         )
@@ -233,7 +238,7 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
 
         # Recover with a normal worker (no KILL_AT).
         recov = subprocess.run(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
             env=base_env,
             check=False,
         )
@@ -317,7 +322,7 @@ def test_a2_concurrent_50_hooks_never_drop_or_collide(
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
         res = subprocess.run(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
             env=env,
             check=False,
         )
@@ -367,7 +372,6 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "config.toml").write_text(
         '[helper.light]\nworkspace = "empty"\nlaunch = { model = "m" }\n'
-        'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         '[plugin.p]\nentry = "crash_plugin"\nhelper = "light"\n',
         encoding="utf-8",
     )
@@ -381,7 +385,7 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
 
     for attempt in range(1, _config.MAX_TRIES + 1):
         res = subprocess.run(
-            [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
             env=env,
             check=False,
         )
@@ -391,7 +395,7 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
 
     # 4th start dead-letters the poison file and exits cleanly.
     res4 = subprocess.run(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
         env=env,
         check=False,
     )
@@ -404,7 +408,7 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
         json.dumps(_event(id="good", poison=False)), encoding="utf-8"
     )
     res5 = subprocess.run(
-        [sys.executable, "-B", "-m", "agentkit.helper._cli", "run", str(root)],
+        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(root)],
         env=env,
         check=False,
     )

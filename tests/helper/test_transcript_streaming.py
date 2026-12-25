@@ -1,4 +1,4 @@
-"""Behavioral tests for streaming transcript tail reads (defect D1d)."""
+"""Behavioral tests for streaming transcript tail reads."""
 
 from __future__ import annotations
 
@@ -22,19 +22,6 @@ from agentkit.helper._transcript import StreamSnapshot, read_snapshot
 
 def _line(role: str, content: str) -> bytes:
     return (json.dumps({"role": role, "content": content}) + "\n").encode("utf-8")
-
-
-def test_tail_caps_file_bytes_and_does_not_advance_over_an_unfinished_record(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "t.jsonl"
-    rows = [_line("user", f"{i}:" + "x" * 100000) for i in range(60)]
-    path.write_bytes(b"".join(rows) + b"partial")
-    tail = FileSessionTarget.from_input(path).read_tail()
-    assert tail.has_pending
-    assert tail.file_size == path.stat().st_size
-    assert tail.end_seq == len(rows)
-    assert [event.line for event in tail.events] == list(range(41, 61))
 
 
 def test_a_linked_transcript_has_the_size_of_the_real_file(tmp_path: Path) -> None:

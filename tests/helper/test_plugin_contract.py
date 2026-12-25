@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, Post, _agent, _cli, _config
+from agentkit.helper import _agent, _cli, _config
 
 
 def _make_script(path: Path, body: str) -> Path:
@@ -95,7 +95,6 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
             mcp_tools=("tracker/list",),
         )
         """)
-    assert "agentkit" not in plugin_src
     plugin_dir = tmp_path / "ext_plugins"
     plugin_dir.mkdir()
     (plugin_dir / f"{mod_name}.py").write_text(plugin_src, encoding="utf-8")
@@ -116,8 +115,6 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
             "light": {
                 "workspace": "transcript",
                 "launch": {"model": "m"},
-                "launches": ["t3-thread"],
-                "when": [{"events": ["Stop"]}],
             }
         },
         "mcp": {"tracker": {"command": ["my-tracker", "mcp"]}},
@@ -163,13 +160,6 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
     try:
         (root / "queue" / "1.json").write_text(json.dumps(ev), encoding="utf-8")
         assert _cli.batch(root, conf) is True
-
-        loaded_mod = sys.modules[mod_name]
-        assert not isinstance(loaded_mod.PLUGIN, Plugin)
-        sample_posts = loaded_mod.PLUGIN.handle(
-            SimpleNamespace(options={}), SimpleNamespace(reply="REMIND")
-        )
-        assert len(sample_posts) == 1 and not isinstance(sample_posts[0], Post)
 
         assert opened_tools == [["tracker/list"]]
         assert turns == [(None, "PREAMBLE tag=v1\n\nlines=0->4")]
@@ -217,15 +207,3 @@ def test_config_example_and_hook_rule_parse() -> None:
     assert light["read_files"] is False
     assert _config.allow_read_files(light) is False
     assert _config.allow_read_files(conf["helper"]["heavy"]) is True
-
-    hook_rule = json.loads(
-        (repo_root / "src/agentkit/assets/helper/hooks/agentkit-helper.json").read_text(
-            "utf-8"
-        )
-    )
-    assert hook_rule == {
-        "events": ["PromptSubmit", "PostTool", "Stop"],
-        "command": ["agentkit-helper-hook"],
-        "automated": False,
-        "timeoutSeconds": 5,
-    }

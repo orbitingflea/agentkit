@@ -45,8 +45,8 @@ def _positive_int(helper_cfg: Config, field: str, default: int) -> int:
     return raw
 
 
-def helper_max_context(helper_cfg: Config, default: int = MAX_CONTEXT) -> int:
-    return _positive_int(helper_cfg, "max_context", default)
+def helper_max_context(helper_cfg: Config) -> int:
+    return _positive_int(helper_cfg, "max_context", MAX_CONTEXT)
 
 
 def helper_max_rounds(helper_cfg: Config) -> int:
@@ -74,13 +74,9 @@ def max_concurrency(conf: Config) -> int:
 
 
 def valid_env_name(name: object) -> bool:
-    if not isinstance(name, str) or not name or "=" in name or "\x00" in name:
-        return False
-    try:
-        name.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
+    return (
+        isinstance(name, str) and bool(name) and "=" not in name and "\x00" not in name
+    )
 
 
 def safe_mcp_env_val(val: str) -> bool:
@@ -102,15 +98,11 @@ def forward_env_names(conf: Config) -> tuple[str, ...]:
 
 def effective_mcp(conf: Config) -> Config:
     mcp = conf.get("mcp", {})
-    if not mcp:
-        return mcp
     extra = {
         k: v
         for k in dict.fromkeys(("XDG_DATA_HOME", *forward_env_names(conf)))
         if (v := os.environ.get(k)) is not None and safe_mcp_env_val(v)
     }
-    if not extra:
-        return mcp
     return {
         name: {**row, "env": extra | row.get("env", {})} for name, row in mcp.items()
     }

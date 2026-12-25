@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-import math
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Config, HookEvent, Post
-from agentkit.helper._fs import safe_repr
+from agentkit.helper._fs import finite_nonneg, safe_repr
 
 MAX_WAKE_AFTER_S = 7 * 24 * 60 * 60
 
@@ -27,25 +26,15 @@ def inbox_target(ev: HookEvent) -> str:
 
 
 def _valid_wake_after_s(raw: Any) -> int | float | None:
-    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return None
-    try:
-        val = float(raw)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not (math.isfinite(val) and 0.0 <= val <= MAX_WAKE_AFTER_S):
+    val = finite_nonneg(raw)
+    if val is None or val > MAX_WAKE_AFTER_S:
         return None
     return raw if isinstance(raw, int) else val + 0.0
 
 
 def valid_cooldown_s(raw: Any, key: str, log: logging.Logger) -> float:
-    if not isinstance(raw, bool) and isinstance(raw, (int, float)):
-        try:
-            val = float(raw)
-        except OverflowError:
-            val = math.nan
-        if math.isfinite(val) and val >= 0.0:
-            return val
+    if (val := finite_nonneg(raw)) is not None:
+        return val
     log.warning(
         "invalid cooldown_s %s for %s; falling back to 0.0", safe_repr(raw), key
     )

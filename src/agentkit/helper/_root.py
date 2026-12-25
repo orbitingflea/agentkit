@@ -214,20 +214,11 @@ class Root:
                 os.close(fd)
 
     def save(self, state: State) -> None:
-        posted = state.get("posted")
-        if isinstance(posted, dict) and posted:
+        if posted := state.get("posted"):
             cutoff = time.time() - IDLE_STATE_PRUNE_S
-            kept: dict[str, float] = {}
-            for k, v in posted.items():
-                if not isinstance(k, str) or not is_num(v):
-                    continue
-                try:
-                    ts = float(v)
-                except OverflowError:
-                    continue
-                if math.isfinite(ts) and ts >= cutoff:
-                    kept[k] = v
-            state["posted"] = kept
+            state["posted"] = {
+                k: v for k, v in posted.items() if math.isfinite(v) and v >= cutoff
+            }
         atomic_write_json(self.state_path, state)
 
     def load(self) -> State:

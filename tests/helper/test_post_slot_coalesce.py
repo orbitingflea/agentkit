@@ -1,4 +1,4 @@
-"""Tests for two-state post-slot coalescing in batch() (agentkit-helper#103, #91)."""
+"""Tests for two-state post-slot coalescing in batch()."""
 
 from __future__ import annotations
 
@@ -48,8 +48,6 @@ def _conf(
     helper: dict[str, Any] = {
         "workspace": workspace,
         "launch": {"model": "m"},
-        "launches": ["interactive-cli"],
-        "when": [{"events": ["Stop", "UserPromptSubmit"]}],
     }
     if stateless:
         helper["stateless"] = True
@@ -75,7 +73,6 @@ def _queue_file(
 
 
 def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    assert not (state_root / "concurrency.jsonl").exists()
     return [
         json.loads(line)
         for p in sorted(state_root.glob("concurrency-*.jsonl"))

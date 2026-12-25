@@ -252,13 +252,8 @@ class FakeAgent:
         )
 
     def _build_module(self) -> types.ModuleType:
-        import agentkit.agent as real_agentkit
-
         agent = self
         mod: Any = types.ModuleType("agentkit.agent")
-        mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
-        mod.estimate_event_work_tokens = real_agentkit.estimate_event_work_tokens
-        mod.render_session_view = real_agentkit.render_session_view
 
         class HostWorkspace:
             def __init__(self, cwd: Path, writable: bool) -> None:
@@ -300,7 +295,6 @@ class FakeAgent:
                 self._config, self._workspace, self._tools = config, workspace, tools
                 self._source, self._store_prompt = source, store_prompt
                 self._prior_context_tokens = prior_context_tokens
-                self._lane = lane
                 self.session_id = resume_id
                 agent.session_cwds.append(workspace.cwd)
 
