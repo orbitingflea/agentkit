@@ -3,27 +3,25 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Container, Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.memory import HostConfig, Item, Pool, ValidationError
+from agentkit.memory import CompactorConfig, Item, Pool, ValidationError
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
 from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._compactor_slice import (
-    CompactorSlice,
     build_channel_label_lines,
     build_channel_signal_lines,
     format_conflict_line,
-    format_item_card,
-    paginate_compactor_slices,
 )
 from agentkit.memory._conflicts import reconcile_cross_pool_conflict
-from agentkit.memory._ids import item_id_created_epoch, item_sort_key
+from agentkit.memory._ids import item_id_created_epoch
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._lint import snapshot_pool_v3_files
+from agentkit.memory._publish import PublishResult
 from agentkit.memory._routing import PoolRouting, _load_pool_routing_unlocked
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._selector_format import format_catalog_line
@@ -47,6 +45,21 @@ class PoolSnapshot:
     before_files: dict[str, bytes]
     synced_items: dict[str, Item] = field(default_factory=dict)
 
+    def channels_of(self, item_id: str) -> list[str]:
+        """Return the sorted slugs of the channels that hold `item_id`."""
+        channels = self.routing.channels.items()
+        return sorted(slug for slug, ch in channels if item_id in ch.members)
+
+    def conflict_lines(self, item_ids: Container[str]) -> list[str]:
+        """Render each open conflict that touches one of `item_ids`."""
+        return [
+            format_conflict_line(rec)
+            for rec in self.routing.conflicts
+            if any(
+                i in item_ids for i in (rec.id_a, rec.id_b, *rec.resolved_partner_ids)
+            )
+        ]
+
 
 @dataclass(slots=True)
 class RunAccumulator:
@@ -68,6 +81,18 @@ class RunAccumulator:
     pages_processed: int = 0
     notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+
+    def add(self, step: Mapping[str, Any]) -> None:
+        """Add the counts and the new list entries of one step's telemetry record."""
+        for f in fields(self):
+            value, total = step.get(f.name), getattr(self, f.name)
+            if isinstance(total, int):
+                setattr(self, f.name, total + int(value or 0))
+                continue
+            for entry in value or ():
+                row = tuple(entry) if isinstance(entry, list) else entry
+                if row not in total:
+                    total.append(row)
 
 
 def load_pool_snapshot(
@@ -107,15 +132,7 @@ def load_pool_snapshot(
                     )
                     for rec in pr.conflicts
                 )
-                pr = PoolRouting(
-                    pool=pr.pool,
-                    root=pr.root,
-                    item_ids=pr.item_ids,
-                    channels=pr.channels,
-                    buffer_ids=pr.buffer_ids,
-                    conflicts=reconciled,
-                    redirects=pr.redirects,
-                )
+                pr = replace(pr, conflicts=reconciled)
             except (ValidationError, OSError):
                 synced_items = {}
         return PoolSnapshot(
@@ -179,225 +196,91 @@ def record_plan_telemetry(
     acc: RunAccumulator,
     plan: CompiledCompactorPlan,
     *,
-    initial_items: Mapping[str, Item],
-    initial_buffer: set[str],
-    state_dir: Path,
-    pool: Pool,
-    changed_paths: Sequence[str],
-    deleted_paths: Sequence[str],
-) -> None:
-    """Fold one committed `CompiledCompactorPlan` into `RunAccumulator` stats."""
-    acc.changed_files.extend(f"{pool.value}/{p}" for p in changed_paths)
-    acc.deleted_files.extend(f"{pool.value}/{p}" for p in deleted_paths)
-    acc.created_ids.extend(plan.created_ids)
-    acc.deleted_ids.extend(plan.deleted_ids)
-    seen_del = {iid for iid, _ in acc.deleted_reasons}
-    for iid, reason in plan.deleted_reasons:
-        if iid not in seen_del:
-            seen_del.add(iid)
-            acc.deleted_reasons.append((iid, reason))
-    acc.filed_ids.extend(plan.filed_ids)
-    acc.merged_count += len(plan.merged_pairs)
-    acc.discarded_count += len(plan.discarded_buffer_ids)
-    acc.conflicts_resolved += plan.conflicts_resolved
-    touched_buf = set(plan.filed_ids) | set(plan.discarded_buffer_ids)
-    for src_id, target_id, explicit_redisc in plan.merged_pairs:
-        if src_id in initial_buffer:
-            touched_buf.add(src_id)
-            src_item = initial_items.get(src_id)
-            sessions = (
-                extract_session_ids_from_sources(src_item.sources)
-                if src_item is not None
-                else ()
-            )
-            if sessions:
-                is_redisc = any(
-                    not was_item_delivered_to_session(state_dir, sid, target_id)
-                    for sid in sessions
-                )
-            else:
-                is_redisc = explicit_redisc
-            if is_redisc:
-                acc.rediscovery_merges += 1
-                if target_id not in acc.rediscovery_target_ids:
-                    acc.rediscovery_target_ids.append(target_id)
-    acc.buffer_processed += len(touched_buf)
-
-
-def build_pool_routing_lines(
-    snap: PoolSnapshot, state: CompactorState
-) -> tuple[list[str], list[str]]:
-    """Build channel label lines and canonical global-channel catalog lines for a wake."""
-    streaks = {s: p.small_streak for s, p in state.channels.items()}
-    labels = build_channel_label_lines(snap.routing.channels, streaks)
-    global_ch = snap.routing.channels.get("global")
-    global_lines = [
-        format_catalog_line(mid, it.as_of, it.keywords, it.summary)
-        for mid in (global_ch.members if global_ch is not None else ())
-        if (it := snap.items.get(mid)) is not None
-    ]
-    return labels, global_lines
-
-
-def build_channel_context_data(
     snap: PoolSnapshot,
-    *,
+    state_dir: Path,
+    published: PublishResult,
+) -> None:
+    """Add one committed `CompiledCompactorPlan` to `RunAccumulator` stats."""
+    pool = snap.routing.pool.value
+    initial_buffer = set(snap.routing.buffer_ids)
+    buffered = {*plan.filed_ids, *plan.discarded_buffer_ids}
+    rediscovered: list[str] = []
+    for src_id, target_id, is_rediscovery in plan.merged_pairs:
+        if src_id not in initial_buffer:
+            continue
+        buffered.add(src_id)
+        src = snap.items.get(src_id)
+        sessions = extract_session_ids_from_sources(src.sources) if src else ()
+        if sessions:
+            is_rediscovery = any(
+                not was_item_delivered_to_session(state_dir, sid, target_id)
+                for sid in sessions
+            )
+        if is_rediscovery:
+            rediscovered.append(target_id)
+    acc.add(
+        {
+            "changed_files": [f"{pool}/{p}" for p in published.changed_paths],
+            "deleted_files": [f"{pool}/{p}" for p in published.deleted_paths],
+            "created_ids": plan.created_ids,
+            "deleted_ids": plan.deleted_ids,
+            "deleted_reasons": plan.deleted_reasons,
+            "filed_ids": plan.filed_ids,
+            "merged_count": len(plan.merged_pairs),
+            "rediscovery_merges": len(rediscovered),
+            "rediscovery_target_ids": rediscovered,
+            "discarded_count": len(plan.discarded_buffer_ids),
+            "buffer_processed": len(buffered),
+            "conflicts_resolved": plan.conflicts_resolved,
+            "warnings": published.warnings,
+        }
+    )
+
+
+def routing_sections(snap: PoolSnapshot, state: CompactorState) -> dict[str, list[str]]:
+    """Render the channel labels and the global channel's catalog lines."""
+    streaks = {s: p.small_streak for s, p in state.channels.items()}
+    global_ch = snap.routing.channels.get("global")
+    return {
+        "labels": build_channel_label_lines(snap.routing.channels, streaks),
+        "global_lines": [
+            format_catalog_line(mid, it.as_of, it.keywords, it.summary)
+            for mid in (global_ch.members if global_ch is not None else ())
+            if (it := snap.items.get(mid)) is not None
+        ],
+    }
+
+
+def channel_sections(
+    snap: PoolSnapshot,
     slug: str,
+    *,
     state: CompactorState,
     state_dir: Path,
-    config: HostConfig,
+    policy: CompactorConfig,
     now: float,
-) -> tuple[
-    list[str],
-    list[str],
-    list[str],
-    list[str],
-    list[tuple[str, str]],
-]:
-    """Collect labels, global lines, open conflicts, signals, and item cards for one channel."""
+) -> dict[str, list[str]]:
+    """Render the open conflicts and the maintenance signals of one channel."""
     ch = snap.routing.channels[slug]
-    labels, global_lines = build_pool_routing_lines(snap, state)
-    focus_ids = set(ch.members)
-    conflict_lines = [
-        format_conflict_line(rec)
-        for rec in snap.routing.conflicts
-        if rec.id_a in focus_ids
-        or rec.id_b in focus_ids
-        or any(r in focus_ids for r in rec.resolved_partner_ids)
-    ]
-    item_created_epochs = {
-        iid: item_created_epoch(iid, it) for iid, it in snap.items.items()
-    }
-    signals_map = compute_channel_signals(
+    signal = compute_channel_signals(
         state_dir,
         snap.routing,
         days=14,
         now=now,
-        item_created_epochs=item_created_epochs,
-    )
-    sig = signals_map.get(slug)
-    prog = state.channels.get(slug)
-    signal_lines = build_channel_signal_lines(
-        slug=slug,
-        member_count=len(ch.members),
-        policy=config.compactor,
-        small_streak=prog.small_streak if prog is not None else 0,
-        miss_count_14d=sig.miss_count_14d if sig is not None else 0,
-        zero_read_ids=sig.zero_read_ids if sig is not None else (),
-        rediscovery_ids=sig.rediscovery_ids if sig is not None else (),
-        telemetry_span_days=sig.telemetry_span_days if sig is not None else 0,
-    )
-    item_ch_map: dict[str, list[str]] = {}
-    for c_slug, c_obj in snap.routing.channels.items():
-        for mid in c_obj.members:
-            item_ch_map.setdefault(mid, []).append(c_slug)
-    primary_items = [
-        (
-            mid,
-            format_item_card(
-                snap.items[mid], channels=sorted(item_ch_map.get(mid, ()))
-            ),
-        )
-        for mid in sorted(ch.members, key=item_sort_key)
-        if mid in snap.items
-    ]
-    return (
-        labels,
-        global_lines,
-        conflict_lines,
-        signal_lines,
-        primary_items,
-    )
-
-
-AuxSeenSets = tuple[set[str], set[str], set[str], set[str]]
-
-
-def make_aux_seen() -> AuxSeenSets:
-    """Create the four per-wake deduplication sets for channel aux lines."""
-    return (set(), set(), set(), set())
-
-
-def paginate_next_slice(
-    *,
-    wake_header: str,
-    guide_tokens: int,
-    channel_labels: Sequence[str],
-    global_lines: Sequence[str],
-    conflict_lines: Sequence[str],
-    signal_lines: Sequence[str],
-    primary_items: Sequence[tuple[str, str]],
-    seen_aux: AuxSeenSets,
-    cursor_item_id: str = "",
-    page_offset: int = 0,
-    max_input_tokens: int | None = None,
-) -> CompactorSlice:
-    """Drop already-shown aux lines and return the first paginated slice."""
-    rem_labels = [ln for ln in channel_labels if ln not in seen_aux[0]]
-    rem_globals = [ln for ln in global_lines if ln not in seen_aux[1]]
-    rem_conflicts = [ln for ln in conflict_lines if ln not in seen_aux[2]]
-    rem_signals = [ln for ln in signal_lines if ln not in seen_aux[3]]
-    return paginate_compactor_slices(
-        wake_header=wake_header,
-        guide_tokens=guide_tokens,
-        channel_labels=rem_labels,
-        global_lines=rem_globals,
-        conflict_lines=rem_conflicts,
-        signal_lines=rem_signals,
-        primary_items=primary_items,
-        cursor_item_id=cursor_item_id,
-        page_offset=page_offset,
-        max_input_tokens=max_input_tokens,
-    )[0]
-
-
-def paginate_next_channel_slice(
-    snap: PoolSnapshot,
-    *,
-    slug: str,
-    wake_header: str,
-    guide_tokens: int,
-    state: CompactorState,
-    state_dir: Path,
-    config: HostConfig,
-    now: float,
-    seen_aux: AuxSeenSets,
-    cursor_item_id: str,
-    page_offset: int = 0,
-    max_input_tokens: int | None = None,
-) -> CompactorSlice:
-    """Build channel context, drop already-shown aux lines, and return the next slice."""
-    labels, global_lines, conflict_lines, signal_lines, primary_items = (
-        build_channel_context_data(
-            snap,
-            slug=slug,
-            state=state,
-            state_dir=state_dir,
-            config=config,
-            now=now,
-        )
-    )
-    return paginate_next_slice(
-        wake_header=wake_header,
-        guide_tokens=guide_tokens,
-        channel_labels=labels,
-        global_lines=global_lines,
-        conflict_lines=conflict_lines,
-        signal_lines=signal_lines,
-        primary_items=primary_items,
-        seen_aux=seen_aux,
-        cursor_item_id=cursor_item_id,
-        page_offset=page_offset,
-        max_input_tokens=max_input_tokens,
-    )
-
-
-def record_shown_aux(
-    seen_aux: AuxSeenSets, aux_lines: tuple[tuple[str, ...], ...]
-) -> None:
-    """Mark aux lines emitted on a committed slice as already shown."""
-    for bucket, lines in zip(seen_aux, aux_lines, strict=True):
-        bucket.update(lines)
+        item_created_epochs={
+            iid: item_created_epoch(iid, it) for iid, it in snap.items.items()
+        },
+    )[slug]
+    progress = state.channels.get(slug)
+    return {
+        "conflicts": snap.conflict_lines(set(ch.members)),
+        "signals": build_channel_signal_lines(
+            signal,
+            member_count=len(ch.members),
+            policy=policy,
+            small_streak=progress.small_streak if progress is not None else 0,
+        ),
+    }
 
 
 def log_compactor_run(

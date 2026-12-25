@@ -35,7 +35,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._compactor_scheduler import CompactorState, load_compactor_state
-from agentkit.memory._compactor_slice import paginate_compactor_slices
+from agentkit.memory._compactor_slice import next_slice
 from agentkit.memory._lint import snapshot_pool_v3_files
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from agentkit.memory._quota import (
@@ -259,14 +259,11 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
     assert "soft_band" in COMPACTOR_OPERATING_GUIDE
 
     with pytest.raises(ValidationError, match="too small"):
-        paginate_compactor_slices(
+        next_slice(
             wake_header="Wake: patrol",
             guide_tokens=2000,
-            channel_labels=[],
-            global_lines=[],
-            conflict_lines=[],
-            signal_lines=[],
-            primary_items=[("s-03k9ma10001", "card")],
+            sections={},
+            cards=[("s-03k9ma10001", "card")],
             max_input_tokens=1600,
         )
 

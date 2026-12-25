@@ -37,7 +37,7 @@ from agentkit.memory._compactor_scheduler import (
     record_channel_failure,
     save_compactor_state,
 )
-from agentkit.memory._compactor_slice import paginate_compactor_slices
+from agentkit.memory._compactor_slice import CompactorSlice, next_slice
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
@@ -287,36 +287,33 @@ def test_r6_full_input_context_pagination_bounds_every_section() -> None:
         for i in range(12)
     ]
 
-    slices = paginate_compactor_slices(
-        wake_header="Wake: patrol on `ops`",
-        guide_tokens=guide_tok,
-        channel_labels=labels,
-        global_lines=global_lines,
-        conflict_lines=conflicts,
-        signal_lines=signals,
-        primary_items=items,
-        max_input_tokens=max_tok,
-    )
-    assert len(slices) >= 3
+    sections = {
+        "labels": labels,
+        "global_lines": global_lines,
+        "conflicts": conflicts,
+        "signals": signals,
+    }
+    pages: list[CompactorSlice] = []
+    waiting, shown = items, frozenset[str]()
+    while not pages or not pages[-1].is_final_page:
+        page = next_slice(
+            wake_header="Wake: patrol on `ops`",
+            guide_tokens=guide_tok,
+            sections=sections,
+            cards=waiting,
+            shown=shown,
+            page_number=len(pages) + 1,
+            max_input_tokens=max_tok,
+        )
+        assert page.item_ids or page.shown_lines
+        pages.append(page)
+        shown |= page.shown_lines
+        waiting = [card for card in waiting if card[0] not in page.item_ids]
+    assert len(pages) >= 3
     budget = available_input_tokens(max_tok)
-    for idx, slc in enumerate(slices):
-        assert guide_tok + _est_tokens(slc.section_text) <= budget
-        assert slc.is_final_page == (idx + 1 == len(slices))
-
-    # Resuming after cursor skips already-processed primary items
-    resumed = paginate_compactor_slices(
-        wake_header="Wake: patrol on `ops`",
-        guide_tokens=guide_tok,
-        channel_labels=labels[:2],
-        global_lines=global_lines[:2],
-        conflict_lines=[],
-        signal_lines=[],
-        primary_items=items,
-        cursor_item_id="s-03k9ma10008",
-        max_input_tokens=max_tok,
-    )
-    seen_ids = [iid for s in resumed for iid in s.item_ids]
-    assert seen_ids == ["s-03k9ma10009", "s-03k9ma10010", "s-03k9ma10011"]
+    assert all(guide_tok + _est_tokens(p.section_text) <= budget for p in pages)
+    assert [iid for p in pages for iid in p.item_ids] == [iid for iid, _ in items]
+    assert shown == {line for lines in sections.values() for line in lines}
 
 
 def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(

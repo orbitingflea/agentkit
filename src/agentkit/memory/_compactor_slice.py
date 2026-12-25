@@ -3,35 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
 from agentkit._markdown import render
 from agentkit.memory import CompactorConfig, Item, ValidationError
 from agentkit.memory._conflicts import ConflictRecord
-from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import Channel, channel_sort_key, is_channel_oversized
 from agentkit.memory._selector_format import (
     _est_tokens,
     _pack_entries,
     available_input_tokens,
 )
+from agentkit.memory._stats_signals import ChannelSignal
 
 DEFAULT_COMPACTOR_MAX_INPUT_TOKENS: int = 120_000
 
 
-def _heading(section: str) -> str:
-    return "\n" + render(f"memory/slice#{section}") + "\n"
-
-
-_LABELS = _heading("labels")
-_GLOBAL_LINES = _heading("global_lines")
-_CONFLICTS = _heading("conflicts")
-_SIGNALS = _heading("signals")
-_ITEMS = _heading("items")
-_SECTION_HEADERS_OVERHEAD = sum(
-    _est_tokens("\n" + heading)
-    for heading in (_LABELS, _GLOBAL_LINES, _CONFLICTS, _SIGNALS, _ITEMS)
-)
+SECTIONS = ("labels", "global_lines", "conflicts", "signals")
+_HEADINGS = {
+    name: "\n" + render(f"memory/slice#{name}") + "\n" for name in (*SECTIONS, "items")
+}
+_FRAMING_TOKENS = sum(_est_tokens("\n" + heading) for heading in _HEADINGS.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,11 +33,8 @@ class CompactorSlice:
 
     is_final_page: bool
     item_ids: tuple[str, ...]
-    cursor_item_id: str
     section_text: str
-    aux_lines: tuple[
-        tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]
-    ] = ((), (), (), ())
+    shown_lines: frozenset[str] = frozenset()
 
 
 def format_item_card(
@@ -102,270 +92,114 @@ def format_conflict_line(rec: ConflictRecord) -> str:
     return " ".join(parts)
 
 
-def _paginate_lines(
-    entries: Sequence[tuple[str | None, str]], budget: int
-) -> list[tuple[tuple[str, ...], frozenset[str]]]:
-    if not entries:
-        return [((), frozenset())]
-    packed = _pack_entries(entries, max(1, budget))
-    return packed if packed else [((), frozenset())]
-
-
-def _render_section_block(
-    *,
-    header: str,
-    label_lines: Sequence[str],
-    global_lines: Sequence[str],
-    conflict_lines: Sequence[str],
-    signal_lines: Sequence[str],
-    item_blocks: Sequence[str],
-    page_num: int,
-    total_pages: int,
-) -> str:
-    parts = [f"{header} (page {page_num}/{total_pages})"]
-    if label_lines:
-        parts.append(_LABELS + "\n".join(label_lines))
-    if global_lines:
-        parts.append(_GLOBAL_LINES + "\n".join(global_lines))
-    if conflict_lines:
-        parts.append(_CONFLICTS + "\n".join(conflict_lines))
-    if signal_lines:
-        parts.append(_SIGNALS + "\n".join(signal_lines))
-    if item_blocks:
-        parts.append(_ITEMS + "\n\n".join(item_blocks))
-    return "\n".join(parts)
-
-
-def _aux_block_tokens(lines: Sequence[str], heading: str) -> int:
-    if not lines:
-        return 0
-    return _est_tokens("\n" + heading + "\n".join(lines))
-
-
-def paginate_compactor_slices(
+def next_slice(
     *,
     wake_header: str,
     guide_tokens: int,
-    channel_labels: Sequence[str],
-    global_lines: Sequence[str],
-    conflict_lines: Sequence[str],
-    signal_lines: Sequence[str],
-    primary_items: Sequence[tuple[str, str]],
-    cursor_item_id: str = "",
-    page_offset: int = 0,
+    sections: Mapping[str, Sequence[str]],
+    cards: Sequence[tuple[str, str]],
+    shown: AbstractSet[str] = frozenset(),
+    page_number: int = 1,
     max_input_tokens: int | None = None,
-) -> list[CompactorSlice]:
-    """Paginate ALL Compactor input sections strictly within `max_input_tokens` without cutting items."""
-    effective_max = (
-        max_input_tokens
-        if max_input_tokens is not None
-        else DEFAULT_COMPACTOR_MAX_INPUT_TOKENS
+) -> CompactorSlice:
+    """Fill one page with section lines not in `shown`, then with whole item cards."""
+    limit = (
+        DEFAULT_COMPACTOR_MAX_INPUT_TOKENS
+        if max_input_tokens is None
+        else max_input_tokens
     )
-    total_budget = available_input_tokens(effective_max)
-    verify_headroom = (
-        min(2048, total_budget // 8) if conflict_lines and total_budget >= 4096 else 0
-    )
-    max_section_tok = total_budget - guide_tokens - verify_headroom
-    header_tok = _est_tokens(f"{wake_header} (page 9999/9999)") + 8
-    base_framing = header_tok + _SECTION_HEADERS_OVERHEAD
-    if max_section_tok <= base_framing:
+    available = available_input_tokens(limit)
+    rest = {
+        name: lines
+        for name in SECTIONS
+        if (lines := [ln for ln in sections.get(name, ()) if ln not in shown])
+    }
+    budget = available - guide_tokens
+    if "conflicts" in rest and available >= 4096:
+        budget -= min(2048, available // 8)  # Leave room for source checks.
+    header_tok = _est_tokens(f"{wake_header} (page 9999, more pages follow)") + 8
+    body = budget - header_tok - _FRAMING_TOKENS
+    if body <= 0:
         raise ValidationError(
-            f"max_input_tokens={effective_max} (available={total_budget}) is too small "
-            f"for compactor guide ({guide_tokens} tokens) and page framing ({base_framing} tokens)"
+            f"max_input_tokens={limit} (available={available}) is too small for "
+            f"the compactor guide ({guide_tokens} tokens) and page framing"
         )
-
-    filtered_primary = [
-        (iid, block)
-        for iid, block in primary_items
-        if not cursor_item_id or item_sort_key(iid) > item_sort_key(cursor_item_id)
-    ]
-
-    full_item_cap = max_section_tok - header_tok - _est_tokens("\n" + _ITEMS)
-    for iid, blk in filtered_primary:
-        card_tok = _est_tokens("\n\n" + blk)
-        if card_tok > full_item_cap:
+    items_tok = _est_tokens("\n" + _HEADINGS["items"])
+    card_cap = budget - header_tok - items_tok
+    for iid, card in cards:
+        if (cost := _est_tokens("\n\n" + card)) > card_cap:
             raise ValidationError(
-                f"item {iid} ({card_tok} tokens) exceeds compactor page budget ({full_item_cap} tokens)"
+                f"item {iid} ({cost} tokens) exceeds compactor page budget ({card_cap} tokens)"
             )
 
-    avail_body = max_section_tok - base_framing
-    first_card = filtered_primary[0][1] if filtered_primary else ""
-    first_item_tok = _est_tokens("\n\n" + first_card) if first_card else 0
-    active_aux = max(
-        1,
-        sum(
-            bool(sec)
-            for sec in (channel_labels, global_lines, conflict_lines, signal_lines)
+    section_count = max(1, len(rest))
+    aux_budget = max(4, body // 2)
+    if cards:
+        beside_card = body - _est_tokens("\n\n" + cards[0][1])
+        if beside_card >= section_count * 16:
+            aux_budget = min(aux_budget, beside_card)
+    left = budget - header_tok
+    is_final = True
+    blocks: list[str] = []
+    shown_lines: set[str] = set()
+    for name, lines in rest.items():
+        pages = _pack_entries(
+            [(ln, ln) for ln in lines], max(1, aux_budget // section_count)
+        )
+        if not pages:
+            continue
+        fitted, keys = pages[0]
+        block = _HEADINGS[name] + "\n".join(fitted)
+        blocks.append(block)
+        shown_lines |= keys
+        left -= _est_tokens("\n" + block)
+        is_final = is_final and len(pages) == 1
+
+    left -= items_tok
+    page_cards: list[tuple[str, str]] = []
+    for iid, card in cards:
+        left -= _est_tokens(("\n\n" if page_cards else "") + card)
+        if left < 0:
+            is_final = False
+            break
+        page_cards.append((iid, card))
+    if page_cards:
+        blocks.append(_HEADINGS["items"] + "\n\n".join(card for _, card in page_cards))
+    position = "last page" if is_final else "more pages follow"
+    return CompactorSlice(
+        is_final_page=is_final,
+        item_ids=tuple(iid for iid, _ in page_cards),
+        section_text="\n".join(
+            [f"{wake_header} (page {page_number}, {position})", *blocks]
         ),
+        shown_lines=frozenset(shown_lines),
     )
-    if first_card and (avail_body - first_item_tok) >= active_aux * 16:
-        aux_budget = min(max(4, avail_body // 2), avail_body - first_item_tok)
-    else:
-        aux_budget = max(4, avail_body // 2)
-    per_aux = max(1, aux_budget // active_aux)
-    label_pages = _paginate_lines([(ln, ln) for ln in channel_labels], per_aux)
-    global_pages = _paginate_lines([(ln, ln) for ln in global_lines], per_aux)
-    conflict_pages = _paginate_lines([(ln, ln) for ln in conflict_lines], per_aux)
-    signal_pages = _paginate_lines([(ln, ln) for ln in signal_lines], per_aux)
-
-    aux_page_count = max(
-        len(label_pages),
-        len(global_pages),
-        len(conflict_pages),
-        len(signal_pages),
-    )
-
-    prim_idx = 0
-    raw_pages: list[
-        tuple[
-            tuple[str, ...],
-            tuple[str, ...],
-            tuple[str, ...],
-            tuple[str, ...],
-            tuple[str, ...],
-            tuple[str, ...],
-            tuple[
-                frozenset[str],
-                frozenset[str],
-                frozenset[str],
-                frozenset[str],
-            ],
-        ]
-    ] = []
-
-    base_offset = max(0, page_offset)
-    page_idx = 0
-    while (
-        page_idx < aux_page_count or prim_idx < len(filtered_primary) or not raw_pages
-    ):
-        lbls, lbl_keys = (
-            label_pages[page_idx] if page_idx < len(label_pages) else ((), frozenset())
-        )
-        glbs, glb_keys = (
-            global_pages[page_idx]
-            if page_idx < len(global_pages)
-            else ((), frozenset())
-        )
-        cnfs, cnf_keys = (
-            conflict_pages[page_idx]
-            if page_idx < len(conflict_pages)
-            else ((), frozenset())
-        )
-        sigs, sig_keys = (
-            signal_pages[page_idx]
-            if page_idx < len(signal_pages)
-            else ((), frozenset())
-        )
-
-        used_tok = (
-            header_tok
-            + _aux_block_tokens(lbls, _LABELS)
-            + _aux_block_tokens(glbs, _GLOBAL_LINES)
-            + _aux_block_tokens(cnfs, _CONFLICTS)
-            + _aux_block_tokens(sigs, _SIGNALS)
-        )
-        rem = max_section_tok - used_tok
-
-        it_blocks: list[str] = []
-        it_ids: list[str] = []
-
-        if prim_idx < len(filtered_primary):
-            hdr_p = _est_tokens("\n" + _ITEMS)
-            p_budget = max(0, rem - hdr_p)
-            p_used = 0
-            while prim_idx < len(filtered_primary):
-                iid, blk = filtered_primary[prim_idx]
-                cost = _est_tokens(("\n\n" if it_blocks else "") + blk)
-                if p_used + cost > p_budget:
-                    break
-                it_blocks.append(blk)
-                it_ids.append(iid)
-                p_used += cost
-                prim_idx += 1
-
-        raw_pages.append(
-            (
-                lbls,
-                glbs,
-                cnfs,
-                sigs,
-                tuple(it_blocks),
-                tuple(it_ids),
-                (lbl_keys, glb_keys, cnf_keys, sig_keys),
-            )
-        )
-        page_idx += 1
-
-    page_count = base_offset + len(raw_pages)
-    slices: list[CompactorSlice] = []
-    last_cursor = cursor_item_id
-    for idx, (
-        p_lbls,
-        p_glbs,
-        p_cnfs,
-        p_sigs,
-        p_blocks,
-        p_ids,
-        aux_keys,
-    ) in enumerate(raw_pages):
-        ordered_primary_ids = tuple(sorted(p_ids, key=item_sort_key))
-        if ordered_primary_ids:
-            last_cursor = ordered_primary_ids[-1]
-        section_text = _render_section_block(
-            header=wake_header,
-            label_lines=p_lbls,
-            global_lines=p_glbs,
-            conflict_lines=p_cnfs,
-            signal_lines=p_sigs,
-            item_blocks=p_blocks,
-            page_num=base_offset + idx + 1,
-            total_pages=page_count,
-        )
-        slices.append(
-            CompactorSlice(
-                is_final_page=(idx + 1 == len(raw_pages)),
-                item_ids=ordered_primary_ids,
-                cursor_item_id=last_cursor,
-                section_text=section_text,
-                aux_lines=(
-                    tuple(sorted(aux_keys[0])),
-                    tuple(sorted(aux_keys[1])),
-                    tuple(sorted(aux_keys[2])),
-                    tuple(sorted(aux_keys[3])),
-                ),
-            )
-        )
-    return slices
 
 
 def build_channel_signal_lines(
+    signal: ChannelSignal,
     *,
-    slug: str,
     member_count: int,
     policy: CompactorConfig,
     small_streak: int,
-    miss_count_14d: int,
-    zero_read_ids: Sequence[str],
-    rediscovery_ids: Sequence[str],
-    telemetry_span_days: int = 0,
 ) -> list[str]:
     """Build deterministic code-computed maintenance signal lines for one channel."""
-    span_note = (
-        render("memory/slice#span", telemetry_span_days=telemetry_span_days)
-        if telemetry_span_days >= 14
-        else render("memory/slice#short_span", telemetry_span_days=telemetry_span_days)
+    span = signal.telemetry_span_days
+    span_note = render(
+        "memory/slice#span" if span >= 14 else "memory/slice#short_span",
+        telemetry_span_days=span,
     )
     lines = [
         (
             render(
                 "memory/slice#target",
-                slug=slug,
+                slug=signal.slug,
                 count=member_count,
                 minimum=policy.drawer_soft_min,
                 maximum=policy.drawer_soft_max,
             )
         ),
-        render("memory/slice#misses", count=miss_count_14d),
+        render("memory/slice#misses", count=signal.miss_count_14d),
         span_note,
     ]
     if small_streak > 0:
@@ -382,20 +216,20 @@ def build_channel_signal_lines(
                 "memory/slice#large", count=member_count, maximum=policy.drawer_soft_max
             )
         )
-    if zero_read_ids:
+    if signal.zero_read_ids:
         lines.append(
             render(
                 "memory/slice#unread",
-                count=len(zero_read_ids),
-                items=", ".join(zero_read_ids),
+                count=len(signal.zero_read_ids),
+                items=", ".join(signal.zero_read_ids),
             )
         )
-    if rediscovery_ids:
+    if signal.rediscovery_ids:
         lines.append(
             render(
                 "memory/slice#rediscovered",
-                count=len(rediscovery_ids),
-                items=", ".join(rediscovery_ids),
+                count=len(signal.rediscovery_ids),
+                items=", ".join(signal.rediscovery_ids),
             )
         )
     return lines

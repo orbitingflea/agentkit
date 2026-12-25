@@ -1,16 +1,14 @@
-"""Offline Compactor entrypoints: channel patrol/oversized wakes and `run_compactor`."""
+"""Offline Compactor entrypoint: choose one unit for one pool, run its wake, and sync."""
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from agentkit.memory import HostConfig, Pool, RunnerFn, ValidationError
-from agentkit.memory._compactor_buffer import run_buffer_wake
-from agentkit.memory._compactor_channel import run_channel_wake
+from agentkit.memory import HostConfig, Pool, RunnerFn, SeatProfile, ValidationError
 from agentkit.memory._compactor_context import (
     PoolSnapshot,
     RunAccumulator,
@@ -32,6 +30,7 @@ from agentkit.memory._compactor_scheduler import (
     save_compactor_state,
     sort_buffer_by_age,
 )
+from agentkit.memory._compactor_wake import Wake, WakeError
 from agentkit.memory._git_commit import commit_v3_snapshot
 from agentkit.memory._journal import check_pool_owned, recover_pending_tx
 from agentkit.memory._locks import (
@@ -47,25 +46,25 @@ from agentkit.memory._quota import (
 from agentkit.memory._runners import _resolve_seat_runner
 from agentkit.memory._stats_signals import compute_channel_signals
 from agentkit.memory._store import validate_pool_roots, verify_v3_store
-from agentkit.memory._sync_git import SyncMergeResult, sync_synced_pool
+from agentkit.memory._sync_git import sync_synced_pool
 
 CompactorMode = Literal["auto", "flush", "patrol"]
-_SYNC_FAILURE_STATUSES: frozenset[str] = frozenset({"push_failed", "error"})
+CompactorStatus = Literal[
+    "applied",
+    "noop",
+    "busy",
+    "disabled",
+    "quota_blocked",
+    "runner_failed",
+    "sync_failed",
+]
 
 
 @dataclass(frozen=True, slots=True)
 class CompactorOutcome:
     """Outcome of running one offline Compactor unit on one pool."""
 
-    status: Literal[
-        "applied",
-        "noop",
-        "busy",
-        "disabled",
-        "quota_blocked",
-        "runner_failed",
-        "sync_failed",
-    ]
+    status: CompactorStatus
     pool: Pool
     mode: str = "auto"
     unit_kind: str = ""
@@ -86,188 +85,277 @@ class CompactorOutcome:
     warnings: tuple[str, ...] = ()
 
 
-def _sync_error_detail(sync_res: SyncMergeResult) -> str:
-    return sync_res.error_message or (
-        sync_res.warnings[-1] if sync_res.warnings else sync_res.status
-    )
+class _SyncFailed(Exception):
+    """The git sync of the synced pool ended with an error the user must see."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
-def _sync_failed_outcome(
-    state_dir: Path,
-    *,
-    pool: Pool,
-    mode: str,
-    channel: str | None,
-    t0: float,
-    acc: RunAccumulator,
-    err_kind: str | None,
-    err_msg: str,
-    state: CompactorState,
-    now: float,
-) -> CompactorOutcome:
-    state.last_run_at = now
-    state.last_sync_at = now
-    save_compactor_state(state_dir, pool, state)
-    dur_ms = int((time.monotonic() - t0) * 1000)
-    log_compactor_run(
-        state_dir,
-        pool=pool,
-        mode=mode,
-        unit_kind="sync",
-        channel=channel,
-        status="sync_failed",
-        acc=acc,
-        duration_ms=dur_ms,
-        error_kind=err_kind,
-        error_message=err_msg,
-    )
-    return CompactorOutcome(
-        status="sync_failed",
-        pool=pool,
-        mode=mode,
-        unit_kind="sync",
-        channel=channel,
-        error_kind=err_kind,
-        error_message=err_msg,
-        duration_ms=dur_ms,
-        warnings=tuple(acc.warnings),
-    )
-
-
-def _run_synced_git_step(
-    pool_root: Path,
-    *,
-    state_dir: Path,
-    config: HostConfig,
-    auto_push: bool,
-    acc: RunAccumulator,
-) -> tuple[str, str]:
-    sync_res = sync_synced_pool(
-        pool_root,
-        state_dir=state_dir,
-        config=config,
-        auto_push=auto_push,
-    )
-    acc.warnings.extend(sync_res.warnings)
-    return sync_res.status, _sync_error_detail(sync_res)
-
-
-def _run_post_sync_step(
-    pool_root: Path,
-    *,
-    pool: Pool,
-    state_dir: Path,
-    config: HostConfig,
-    state: CompactorState,
-    pre_sync_status: str,
-    now: float,
-    acc: RunAccumulator,
-) -> tuple[str | None, str]:
-    """Run post-wake synced git push and update `last_sync_at`; return `(err_kind, err_msg)` on failure."""
-    if pre_sync_status in {"no_repo", "no_remote"}:
-        return None, ""
-    if pre_sync_status == "fetch_failed":
-        state.last_sync_at = now
-        save_compactor_state(state_dir, pool, state)
-        return None, ""
-    s_status, s_msg = _run_synced_git_step(
-        pool_root,
-        state_dir=state_dir,
-        config=config,
-        auto_push=True,
-        acc=acc,
-    )
-    if s_status in {"no_repo", "no_remote"}:
-        return None, ""
-    state.last_sync_at = now
-    if s_status == "fetch_failed":
-        acc.warnings.append(f"post-sync skipped (remote unreachable): {s_msg}")
-        save_compactor_state(state_dir, pool, state)
-        return None, ""
-    if s_status in _SYNC_FAILURE_STATUSES:
-        state.last_run_at = now
-        save_compactor_state(state_dir, pool, state)
-        return s_status, s_msg
-    save_compactor_state(state_dir, pool, state)
-    return None, ""
-
-
-def select_auto_unit_for_pool(
-    pool_root: Path,
-    pool: Pool,
-    *,
-    synced_root: Path | None,
-    state: CompactorState,
-    config: HostConfig,
-    state_dir: Path,
-    now: float,
-) -> CompactorUnit | None:
-    """Load pool snapshot, prune stale state, compute 14d signals, and select next auto unit."""
-    snap = load_pool_snapshot(
-        pool_root, pool, synced_root=synced_root, state_dir=state_dir
-    )
-    prune_compactor_state(state, snap.routing)
-    signals = compute_channel_signals(state_dir, snap.routing, days=14, now=now)
-    miss_counts = {s: sig.miss_count_14d for s, sig in signals.items()}
-    return next_unit(
-        snap.routing,
-        state,
-        config.compactor,
-        now,
-        miss_counts=miss_counts,
-        buffer_created_at=buffer_created_map(snap),
-        enforce_min_gap=False,
-    )
-
-
-def _select_unit(
+def select_unit(
     snap: PoolSnapshot,
     *,
-    pool: Pool,
     mode: CompactorMode,
     channel: str | None,
+    state: CompactorState,
     config: HostConfig,
     state_dir: Path,
     now: float,
 ) -> CompactorUnit | None:
+    """Drop state of removed channels and items, then choose the unit to run, if any."""
+    routing, pool = snap.routing, snap.routing.pool
+    prune_compactor_state(state, routing)
     if channel is not None:
-        if channel not in snap.routing.channels:
+        if channel not in routing.channels:
             raise ValidationError(f"channel not found in {pool.value}: {channel!r}")
-        return CompactorUnit(
-            kind="patrol",
-            pool=pool,
-            reason=f"explicit channel patrol ({channel})",
-            channel=channel,
-        )
+        reason = f"explicit channel patrol ({channel})"
+        return CompactorUnit("patrol", pool, reason, channel=channel)
+    created_at = buffer_created_map(snap)
     if mode == "flush":
-        if not snap.routing.buffer_ids:
+        oldest = sort_buffer_by_age(routing.buffer_ids, created_at)
+        batch = tuple(iid for _, iid in oldest[: config.compactor.buffer_batch_size])
+        if not batch:
             return None
-        ordered = [
-            bid
-            for _, bid in sort_buffer_by_age(
-                snap.routing.buffer_ids, buffer_created_map(snap)
-            )[: config.compactor.buffer_batch_size]
-        ]
-        return CompactorUnit(
-            kind="buffer",
-            pool=pool,
-            reason="explicit flush",
-            buffer_ids=tuple(ordered),
+        return CompactorUnit("buffer", pool, "explicit flush", buffer_ids=batch)
+    signals = compute_channel_signals(state_dir, routing, days=14, now=now)
+    miss_counts = {slug: sig.miss_count_14d for slug, sig in signals.items()}
+    if mode == "auto":
+        return next_unit(
+            routing,
+            state,
+            config.compactor,
+            now,
+            miss_counts=miss_counts,
+            buffer_created_at=created_at,
+            enforce_min_gap=False,
         )
-    signals = compute_channel_signals(state_dir, snap.routing, days=14, now=now)
-    miss_counts = {s: sig.miss_count_14d for s, sig in signals.items()}
-    cands = sorted(
-        snap.routing.channels.values(),
-        key=lambda c: patrol_sort_key(c, miss_counts),
-    )
-    if not cands:
+    if not routing.channels:
         return None
-    return CompactorUnit(
-        kind="patrol",
-        pool=pool,
-        reason=f"explicit patrol (checked={cands[0].checked})",
-        channel=cands[0].slug,
+    first = min(
+        routing.channels.values(), key=lambda ch: patrol_sort_key(ch, miss_counts)
     )
+    reason = f"explicit patrol (checked={first.checked})"
+    return CompactorUnit("patrol", pool, reason, channel=first.slug)
+
+
+@dataclass(slots=True)
+class _Run:
+    """One `run_compactor` call on one pool."""
+
+    pool: Pool
+    pool_root: Path
+    synced_root: Path | None
+    state_dir: Path
+    config: HostConfig
+    mode: CompactorMode
+    channel: str | None
+    clock: Callable[[], float]
+    now: float
+    auto_commit: bool
+    acc: RunAccumulator = field(default_factory=RunAccumulator)
+    started_at: float = field(default_factory=time.monotonic)
+
+    def outcome(
+        self,
+        status: CompactorStatus,
+        *,
+        unit_kind: str = "",
+        channel: str | None = None,
+        error_kind: str | None = None,
+        error_message: str = "",
+    ) -> CompactorOutcome:
+        acc = self.acc
+        return CompactorOutcome(
+            status=status,
+            pool=self.pool,
+            mode=self.mode,
+            unit_kind=unit_kind,
+            channel=channel,
+            changed_files=tuple(sorted(acc.changed_files)),
+            deleted_files=tuple(sorted(acc.deleted_files)),
+            created_ids=tuple(acc.created_ids),
+            deleted_ids=tuple(acc.deleted_ids),
+            deleted_reasons=tuple(acc.deleted_reasons),
+            filed_ids=tuple(acc.filed_ids),
+            conflicts_resolved=acc.conflicts_resolved,
+            unverified_conflicts=acc.unverified_conflicts,
+            pages_processed=acc.pages_processed,
+            notes=tuple(acc.notes),
+            error_kind=error_kind,
+            error_message=error_message,
+            duration_ms=int((time.monotonic() - self.started_at) * 1000),
+            warnings=tuple(acc.warnings),
+        )
+
+    def _logged(self, outcome: CompactorOutcome) -> CompactorOutcome:
+        log_compactor_run(
+            self.state_dir,
+            pool=self.pool,
+            mode=self.mode,
+            unit_kind=outcome.unit_kind,
+            channel=outcome.channel,
+            status=outcome.status,
+            acc=self.acc,
+            duration_ms=outcome.duration_ms,
+            error_kind=outcome.error_kind,
+            error_message=outcome.error_message,
+        )
+        return outcome
+
+    def _sync(self, step: str, state: CompactorState, *, push: bool) -> bool:
+        """Sync the pool with its remote; return whether a push may still follow."""
+        res = sync_synced_pool(
+            self.pool_root,
+            state_dir=self.state_dir,
+            config=self.config,
+            auto_push=push,
+        )
+        self.acc.warnings.extend(res.warnings)
+        if res.status in {"no_repo", "no_remote"}:
+            return False
+        detail = res.error_message or (res.warnings or (res.status,))[-1]
+        is_unreachable = res.status == "fetch_failed"
+        is_failed = res.status in {"push_failed", "error"}
+        if is_unreachable:
+            self.acc.warnings.append(
+                f"{step}-sync skipped (remote unreachable): {detail}"
+            )
+        if push or is_unreachable or is_failed:
+            state.last_sync_at = self.now
+            if is_failed:
+                state.last_run_at = self.now
+            save_compactor_state(self.state_dir, self.pool, state)
+        if is_failed:
+            raise _SyncFailed(res.status, detail)
+        return not is_unreachable
+
+    def run_unit(
+        self,
+        seat: SeatProfile,
+        *,
+        enforce_min_gap: bool,
+        auto_push: bool,
+        runner_override: Mapping[str, RunnerFn] | None,
+        max_input_tokens: int | None,
+        repo_root: Path | None,
+    ) -> CompactorOutcome:
+        """Run one unit under the Compactor lock, between the two halves of a sync."""
+        config, policy, now = self.config, self.config.compactor, self.now
+        recover_pending_tx(self.state_dir, self.pool)
+        state = load_compactor_state(self.state_dir, self.pool)
+        is_gated = enforce_min_gap and self.channel is None and self.mode == "auto"
+        if is_gated and is_within_min_gap(state.last_run_at, policy, now):
+            return self.outcome("noop")
+
+        can_push = (
+            auto_push
+            and self.pool is Pool.SYNCED
+            and not (is_gated and is_within_min_gap(state.last_sync_at, policy, now))
+        )
+        unit: CompactorUnit | None = None
+        try:
+            if can_push:
+                can_push = self._sync("pre", state, push=False)
+            unit = select_unit(
+                load_pool_snapshot(
+                    self.pool_root,
+                    self.pool,
+                    synced_root=self.synced_root,
+                    state_dir=self.state_dir,
+                ),
+                mode=self.mode,
+                channel=self.channel,
+                state=state,
+                config=config,
+                state_dir=self.state_dir,
+                now=now,
+            )
+            if unit is None:
+                if can_push:
+                    self._sync("post", state, push=True)
+                return self.outcome("noop")
+
+            runner = _resolve_seat_runner(
+                seat.runner,
+                config,
+                runner_override,
+                reason=f"compactor:{self.pool.value}:{unit.kind}",
+                warnings=self.acc.warnings,
+            )
+            error: WakeError | None = None
+            try:
+                Wake(
+                    unit=unit,
+                    pool_root=self.pool_root,
+                    synced_root=self.synced_root,
+                    state=state,
+                    config=config,
+                    seat=seat,
+                    runner=runner,
+                    state_dir=self.state_dir,
+                    now=now,
+                    acc=self.acc,
+                    max_input_tokens=max_input_tokens,
+                    repo_root=repo_root,
+                ).run()
+            except WakeError as exc:
+                error = exc
+                if is_outage_error_kind(exc.kind):
+                    record_compactor_outage(
+                        self.state_dir,
+                        self.pool,
+                        state,
+                        seat_name=seat.name,
+                        error_kind=exc.kind,
+                        detail=str(exc),
+                        retry_after_s=exc.retry_after_s,
+                        now=self.clock(),
+                    )
+            else:
+                clear_profile_quota_backoff(self.state_dir, seat.name, now=self.clock())
+
+            has_changes = bool(self.acc.changed_files or self.acc.deleted_files)
+            if self.auto_commit and has_changes:
+                committed = commit_v3_snapshot(
+                    self.pool_root,
+                    self.pool,
+                    state_dir=self.state_dir,
+                    message=format_compactor_commit_message(
+                        self.pool, unit.kind, self.acc
+                    ),
+                    auto_push=False,
+                )
+                self.acc.warnings.extend(committed.warnings)
+            if error is not None:
+                return self._logged(
+                    self.outcome(
+                        "runner_failed",
+                        unit_kind=unit.kind,
+                        channel=unit.channel,
+                        error_kind=error.kind,
+                        error_message=str(error),
+                    )
+                )
+            if can_push:
+                self._sync("post", state, push=True)
+            return self._logged(
+                self.outcome(
+                    "applied" if has_changes else "noop",
+                    unit_kind=unit.kind,
+                    channel=unit.channel,
+                )
+            )
+        except _SyncFailed as exc:
+            return self._logged(
+                self.outcome(
+                    "sync_failed",
+                    unit_kind=unit.kind if unit is not None else "sync",
+                    channel=unit.channel if unit is not None else self.channel,
+                    error_kind=exc.kind,
+                    error_message=str(exc),
+                )
+            )
 
 
 def run_compactor(
@@ -288,9 +376,6 @@ def run_compactor(
     now_fn: Callable[[], float] | None = None,
 ) -> CompactorOutcome:
     """Run one starvation-free offline Compactor unit on `pool` via `publish()`."""
-    t0 = time.monotonic()
-    clock = now_fn if now_fn is not None else time.time
-    now = clock()
     if channel is not None and mode == "flush":
         raise ValidationError("--channel cannot be combined with --mode flush")
     if auto_push and not auto_commit:
@@ -302,234 +387,36 @@ def run_compactor(
     check_pool_owned(pool_root)
     real_state = ensure_real_state_dir(state_dir)
     verify_v3_store(pool_root, pool)
-
+    clock = now_fn if now_fn is not None else time.time
+    run = _Run(
+        pool=pool,
+        pool_root=pool_root,
+        synced_root=layout.synced if pool is Pool.LOCAL else None,
+        state_dir=real_state,
+        config=config,
+        mode=mode,
+        channel=channel,
+        clock=clock,
+        now=clock(),
+        auto_commit=auto_commit,
+    )
     seat = config.compactor.profile
     if not config.compactor.enabled or seat is None:
-        return CompactorOutcome(
-            status="disabled",
-            pool=pool,
-            mode=mode,
-            duration_ms=int((time.monotonic() - t0) * 1000),
-        )
-
-    if load_profile_quota_not_before(real_state, seat.name, now=now) is not None:
-        return CompactorOutcome(
-            status="quota_blocked",
-            pool=pool,
-            mode=mode,
-            duration_ms=int((time.monotonic() - t0) * 1000),
-        )
-
+        return run.outcome("disabled")
+    if load_profile_quota_not_before(real_state, seat.name, now=run.now) is not None:
+        return run.outcome("quota_blocked")
     lock_path = compactor_lock_path(real_state, pool)
     lock_fd = _trylock_run(lock_path)
     if lock_fd is None:
-        return CompactorOutcome(
-            status="busy",
-            pool=pool,
-            mode=mode,
-            duration_ms=int((time.monotonic() - t0) * 1000),
-        )
-
-    acc = RunAccumulator()
+        return run.outcome("busy")
     try:
-        recover_pending_tx(real_state, pool)
-        state = load_compactor_state(real_state, pool)
-        auto_gated = enforce_min_gap and channel is None and mode == "auto"
-        if auto_gated and is_within_min_gap(state.last_run_at, config.compactor, now):
-            return CompactorOutcome(
-                status="noop",
-                pool=pool,
-                mode=mode,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-            )
-
-        sync_cooldown = auto_gated and is_within_min_gap(
-            state.last_sync_at, config.compactor, now
-        )
-        pre_sync_status = ""
-        if auto_push and pool is Pool.SYNCED and not sync_cooldown:
-            pre_sync_status, s_msg = _run_synced_git_step(
-                pool_root,
-                state_dir=real_state,
-                config=config,
-                auto_push=False,
-                acc=acc,
-            )
-            if pre_sync_status == "fetch_failed":
-                acc.warnings.append(f"pre-sync skipped (remote unreachable): {s_msg}")
-            elif pre_sync_status in _SYNC_FAILURE_STATUSES:
-                return _sync_failed_outcome(
-                    real_state,
-                    pool=pool,
-                    mode=mode,
-                    channel=channel,
-                    t0=t0,
-                    acc=acc,
-                    err_kind=pre_sync_status,
-                    err_msg=s_msg,
-                    state=state,
-                    now=now,
-                )
-
-        synced_root = layout.synced if pool is Pool.LOCAL else None
-        if channel is None and mode == "auto":
-            unit = select_auto_unit_for_pool(
-                pool_root,
-                pool,
-                synced_root=synced_root,
-                state=state,
-                config=config,
-                state_dir=real_state,
-                now=now,
-            )
-        else:
-            snap = load_pool_snapshot(
-                pool_root, pool, synced_root=synced_root, state_dir=real_state
-            )
-            prune_compactor_state(state, snap.routing)
-            unit = _select_unit(
-                snap,
-                pool=pool,
-                mode=mode,
-                channel=channel,
-                config=config,
-                state_dir=real_state,
-                now=now,
-            )
-        if unit is None:
-            if auto_push and pool is Pool.SYNCED and not sync_cooldown:
-                s_err_kind, s_err_msg = _run_post_sync_step(
-                    pool_root,
-                    pool=pool,
-                    state_dir=real_state,
-                    config=config,
-                    state=state,
-                    pre_sync_status=pre_sync_status,
-                    now=now,
-                    acc=acc,
-                )
-                if s_err_kind is not None:
-                    return _sync_failed_outcome(
-                        real_state,
-                        pool=pool,
-                        mode=mode,
-                        channel=None,
-                        t0=t0,
-                        acc=acc,
-                        err_kind=s_err_kind,
-                        err_msg=s_err_msg,
-                        state=state,
-                        now=now,
-                    )
-            return CompactorOutcome(
-                status="noop",
-                pool=pool,
-                mode=mode,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-                warnings=tuple(acc.warnings),
-            )
-
-        runner = _resolve_seat_runner(
-            seat.runner,
-            config,
-            runner_override,
-            reason=f"compactor:{pool.value}:{unit.kind}",
-            warnings=acc.warnings,
-        )
-
-        wake_fn = run_buffer_wake if unit.kind == "buffer" else run_channel_wake
-        ok, err_kind, err_msg, retry_after_s = wake_fn(
-            unit=unit,
-            pool_root=pool_root,
-            synced_root=synced_root,
-            state=state,
-            config=config,
-            seat=seat,
-            runner=runner,
-            state_dir=real_state,
-            now=now,
+        return run.run_unit(
+            seat,
+            enforce_min_gap=enforce_min_gap,
+            auto_push=auto_push,
+            runner_override=runner_override,
             max_input_tokens=max_input_tokens,
-            acc=acc,
             repo_root=repo_root,
-        )
-        if ok:
-            clear_profile_quota_backoff(real_state, seat.name, now=clock())
-        elif is_outage_error_kind(err_kind):
-            record_compactor_outage(
-                real_state,
-                pool,
-                state,
-                seat_name=seat.name,
-                error_kind=err_kind,
-                detail=err_msg,
-                retry_after_s=retry_after_s,
-                now=clock(),
-            )
-
-        if auto_commit and (acc.changed_files or acc.deleted_files):
-            git_res = commit_v3_snapshot(
-                pool_root,
-                pool,
-                state_dir=real_state,
-                message=format_compactor_commit_message(pool, unit.kind, acc),
-                auto_push=False,
-            )
-            acc.warnings.extend(git_res.warnings)
-
-        final_status: Literal["applied", "noop", "runner_failed", "sync_failed"] = (
-            "runner_failed"
-            if not ok
-            else ("applied" if (acc.changed_files or acc.deleted_files) else "noop")
-        )
-        if ok and auto_push and pool is Pool.SYNCED and not sync_cooldown:
-            s_err_kind, s_err_msg = _run_post_sync_step(
-                pool_root,
-                pool=pool,
-                state_dir=real_state,
-                config=config,
-                state=state,
-                pre_sync_status=pre_sync_status,
-                now=now,
-                acc=acc,
-            )
-            if s_err_kind is not None:
-                final_status = "sync_failed"
-                err_kind = s_err_kind
-                err_msg = s_err_msg
-
-        dur_ms = int((time.monotonic() - t0) * 1000)
-        log_compactor_run(
-            real_state,
-            pool=pool,
-            mode=mode,
-            unit_kind=unit.kind,
-            channel=unit.channel,
-            status=final_status,
-            acc=acc,
-            duration_ms=dur_ms,
-            error_kind=err_kind,
-            error_message=err_msg,
-        )
-        return CompactorOutcome(
-            status=final_status,
-            pool=pool,
-            mode=mode,
-            unit_kind=unit.kind,
-            channel=unit.channel,
-            changed_files=tuple(sorted(set(acc.changed_files))),
-            deleted_files=tuple(sorted(set(acc.deleted_files))),
-            created_ids=tuple(acc.created_ids),
-            deleted_ids=tuple(acc.deleted_ids),
-            deleted_reasons=tuple(acc.deleted_reasons),
-            filed_ids=tuple(acc.filed_ids),
-            conflicts_resolved=acc.conflicts_resolved,
-            unverified_conflicts=acc.unverified_conflicts,
-            pages_processed=acc.pages_processed,
-            notes=tuple(acc.notes),
-            error_kind=err_kind,
-            error_message=err_msg,
-            duration_ms=dur_ms,
-            warnings=tuple(acc.warnings),
         )
     finally:
         _unlock_and_unlink(lock_path, lock_fd)

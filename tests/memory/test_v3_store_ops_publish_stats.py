@@ -317,8 +317,7 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
     def _delete_on_first_page(req: Any) -> OrganizerResult:
         nonlocal calls
         calls += 1
-        assert "(page 1/" in req.prompt
-        assert "(page 1/1)" not in req.prompt
+        assert "(page 1, more pages follow)" in req.prompt
         with CompactorMcpClient(req.mcp_server) as mcp:
             res = mcp.call(
                 "apply_operations",

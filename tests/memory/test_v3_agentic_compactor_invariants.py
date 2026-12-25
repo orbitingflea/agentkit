@@ -113,7 +113,7 @@ def test_i04_mark_channel_checked_gate_error_returns_failure_outcome(
     def _boom_publish(_req: object) -> object:
         raise GateError("simulated delta lint gate failure")
 
-    monkeypatch.setattr("agentkit.memory._compactor_exec.publish", _boom_publish)
+    monkeypatch.setattr("agentkit.memory._compactor_wake.publish", _boom_publish)
     out = run_compactor(
         synced,
         None,

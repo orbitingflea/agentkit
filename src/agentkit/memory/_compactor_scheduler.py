@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from agentkit.memory import CompactorConfig, Pool
 from agentkit.memory._ids import item_id_created_epoch, item_sort_key
@@ -89,6 +89,9 @@ class CompactorState:
     last_sync_at: float = 0.0
 
 
+_Record = TypeVar("_Record", ChannelProgress, ItemBackoff, CompactorState)
+
+
 def _finite_nonneg_float(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
@@ -112,101 +115,64 @@ def compactor_state_path(state_dir: Path, pool: Pool) -> Path:
     return cdir / f"{pool.value}.json"
 
 
+def _load_fields(cls: type[_Record], entry: Mapping[str, Any]) -> _Record:
+    """Build `cls` from the scalar fields of `entry`; a bad value becomes the default."""
+    record = cls()
+    for f in fields(cls):
+        default, value = getattr(record, f.name), entry.get(f.name)
+        if isinstance(default, float):
+            setattr(record, f.name, _finite_nonneg_float(value))
+        elif isinstance(default, int):
+            setattr(record, f.name, nonneg_int(value))
+        elif isinstance(default, str) and isinstance(value, str):
+            setattr(record, f.name, value)
+    return record
+
+
+def _load_records(cls: type[_Record], entries: object) -> dict[str, _Record]:
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        key: _load_fields(cls, entry)
+        for key, entry in entries.items()
+        if key and isinstance(entry, dict)
+    }
+
+
 def load_compactor_state(state_dir: Path, pool: Pool) -> CompactorState:
     """Load persisted Compactor scheduling state for `pool`, resetting safely if absent/corrupt."""
     path = compactor_state_path(state_dir, pool)
     if not path.exists() or path.is_symlink():
         return CompactorState()
-    raw = read_regular_bytes(path)
-    if raw is None:
-        return CompactorState()
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        data = json.loads((read_regular_bytes(path) or b"").decode("utf-8"))
+    except ValueError:
         return CompactorState()
     if not isinstance(data, dict):
         return CompactorState()
-
-    channels: dict[str, ChannelProgress] = {}
-    raw_ch = data.get("channels")
-    if isinstance(raw_ch, dict):
-        for slug, entry in raw_ch.items():
-            if not isinstance(slug, str) or not slug or not isinstance(entry, dict):
-                continue
-            cur_id = entry.get("cursor_item_id")
-            channels[slug] = ChannelProgress(
-                retry_after=_finite_nonneg_float(entry.get("retry_after", 0.0)),
-                failures=nonneg_int(entry.get("failures", 0)),
-                no_progress_until=_finite_nonneg_float(
-                    entry.get("no_progress_until", 0.0)
-                ),
-                no_progress_count=nonneg_int(entry.get("no_progress_count", 0)),
-                cursor_item_id=cur_id if isinstance(cur_id, str) else "",
-                small_streak=nonneg_int(entry.get("small_streak", 0)),
-            )
-
-    buffer_items: dict[str, ItemBackoff] = {}
-    raw_buf = data.get("buffer_items")
-    if isinstance(raw_buf, dict):
-        for iid, entry in raw_buf.items():
-            if not isinstance(iid, str) or not iid or not isinstance(entry, dict):
-                continue
-            buffer_items[iid] = ItemBackoff(
-                flush_retry_after=_finite_nonneg_float(
-                    entry.get("flush_retry_after", 0.0)
-                ),
-                failures=nonneg_int(entry.get("failures", 0)),
-            )
-
-    return CompactorState(
-        last_run_at=_finite_nonneg_float(data.get("last_run_at", 0.0)),
-        last_patrol_at=_finite_nonneg_float(data.get("last_patrol_at", 0.0)),
-        last_sync_at=_finite_nonneg_float(data.get("last_sync_at", 0.0)),
-        channels=channels,
-        buffer_items=buffer_items,
-    )
+    state = _load_fields(CompactorState, data)
+    state.channels = _load_records(ChannelProgress, data.get("channels"))
+    state.buffer_items = _load_records(ItemBackoff, data.get("buffer_items"))
+    return state
 
 
 def save_compactor_state(state_dir: Path, pool: Pool, state: CompactorState) -> None:
     """Persist Compactor scheduling state atomically with file and directory fsync."""
     path = compactor_state_path(state_dir, pool)
-    payload: dict[str, Any] = {
-        "last_run_at": state.last_run_at,
-        "last_patrol_at": state.last_patrol_at,
-        "last_sync_at": state.last_sync_at,
-        "channels": {
-            slug: {
-                "retry_after": ch.retry_after,
-                "failures": ch.failures,
-                "no_progress_until": ch.no_progress_until,
-                "no_progress_count": ch.no_progress_count,
-                "cursor_item_id": ch.cursor_item_id,
-                "small_streak": ch.small_streak,
-            }
-            for slug, ch in sorted(state.channels.items())
-        },
-        "buffer_items": {
-            iid: {
-                "flush_retry_after": it.flush_retry_after,
-                "failures": it.failures,
-            }
-            for iid, it in sorted(state.buffer_items.items())
-        },
-    }
     with file_lock(path.with_suffix(".lock")):
-        atomic_write_json(path, payload)
+        atomic_write_json(path, asdict(state))
 
 
 def prune_compactor_state(state: CompactorState, routing: PoolRouting) -> None:
     """Drop stale backoff entries for channels or buffer items no longer present."""
-    live_channels = set(routing.channels.keys())
-    live_buffer = set(routing.buffer_ids)
-    for slug in list(state.channels.keys()):
-        if slug not in live_channels:
-            del state.channels[slug]
-    for iid in list(state.buffer_items.keys()):
-        if iid not in live_buffer:
-            del state.buffer_items[iid]
+    for slug in state.channels.keys() - routing.channels.keys():
+        del state.channels[slug]
+    for iid in state.buffer_items.keys() - set(routing.buffer_ids):
+        del state.buffer_items[iid]
+
+
+def _delay(backoffs: Sequence[float], tries: int) -> float:
+    return backoffs[min(tries, len(backoffs) - 1)]
 
 
 def record_channel_failure(
@@ -218,10 +184,8 @@ def record_channel_failure(
 ) -> None:
     """Apply exponential per-channel backoff so a failing channel never starves peers."""
     prog = state.channels.setdefault(slug, ChannelProgress())
-    idx = min(prog.failures, len(_FAILURE_BACKOFFS) - 1)
-    delay = _FAILURE_BACKOFFS[idx]
+    prog.retry_after = now + _delay(_FAILURE_BACKOFFS, prog.failures)
     prog.failures += 1
-    prog.retry_after = now + delay
     if cursor_item_id is not None:
         prog.cursor_item_id = cursor_item_id
     state.last_run_at = now
@@ -290,8 +254,9 @@ def record_channel_completed(
         prog.no_progress_until = 0.0
         prog.no_progress_count = 0
     elif was_oversized:
-        idx = min(prog.no_progress_count, len(_NO_PROGRESS_BACKOFFS) - 1)
-        prog.no_progress_until = now + _NO_PROGRESS_BACKOFFS[idx]
+        prog.no_progress_until = now + _delay(
+            _NO_PROGRESS_BACKOFFS, prog.no_progress_count
+        )
         prog.no_progress_count += 1
 
     state.last_run_at = now
@@ -304,10 +269,8 @@ def record_buffer_item_failure(
 ) -> None:
     """Apply exponential per-item `flush_retry_after` backoff preventing HOL blocking."""
     backoff = state.buffer_items.setdefault(item_id, ItemBackoff())
-    idx = min(backoff.failures, len(_FAILURE_BACKOFFS) - 1)
-    delay = _FAILURE_BACKOFFS[idx]
+    backoff.flush_retry_after = now + _delay(_FAILURE_BACKOFFS, backoff.failures)
     backoff.failures += 1
-    backoff.flush_retry_after = now + delay
 
 
 def is_within_min_gap(last_at: float, policy: CompactorConfig, now: float) -> bool:
