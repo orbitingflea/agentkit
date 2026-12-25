@@ -1,3 +1,21 @@
+---
+type: Guide
+title: "Updating an artifact with more than one name"
+description: "Give an artifact several names, and move a name such as latest to a new artifact."
+tags: [store]
+sources:
+  - id: server
+    resource: "../src/agentkit/store/_server.py"
+    title: "Store HTTP server"
+  - id: types
+    resource: "../src/agentkit/_store_access/_types.py"
+    title: "Alias limits"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T08:35:56+00:00
+status: stable
+---
+
 # Updating an artifact with more than one name
 
 An artifact has a permanent random ID. A write with `--alias` selects an existing owned artifact or creates a new one if none of the names match. All existing matches must refer to the same artifact. A different owner cannot replace it or take its names.
@@ -13,6 +31,9 @@ agentkit store get --alias release:latest --out current.tar
 
 The second write leaves the first artifact readable by its ID and `build:1`. Writing to `build:1` again leaves `release:latest` on the second artifact unless the write moves it back explicitly. The previous artifact remains available by ID even if the moved name was its last alias.
 
-`PUT /v1/aliases` accepts repeated `alias` and `move_alias` query parameters. Use at least one `alias`. The same name cannot occur in both groups. Together they accept at most 1024 entries, subject to HTTP request line limits. A successful write returns the target artifact with its complete alias set. The write and all transfers commit together.
+`PUT /v1/aliases` accepts repeated `alias` and `move_alias` query parameters. Use at least one `alias`. The same name cannot occur in both groups. Together they accept at most 1024 entries, subject to HTTP request line limits.[^types] A successful write returns the target artifact with its complete alias set. The write and all transfers commit together.
 
-The optional `if_content_type` condition checks only the artifact selected for replacement. An unmet condition returns HTTP 412. Foreign ownership returns 403 and conflicting fixed aliases return 409. None of these errors transfers any name.
+The optional `if_content_type` condition checks only the artifact selected for replacement. An unmet condition returns HTTP 412. Foreign ownership returns 403 and conflicting fixed aliases return 409. None of these errors transfers any name.[^server]
+
+[^server]: Store HTTP server
+[^types]: Alias limits

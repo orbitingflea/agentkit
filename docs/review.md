@@ -1,3 +1,30 @@
+---
+type: Guide
+title: "agentkit review"
+description: "Configure and run multi-model code review, privacy checks and custom classifiers on Git diffs or files."
+tags: [review]
+sources:
+  - id: host
+    resource: "../src/agentkit/review/_config/host.py"
+    title: "Host configuration parser"
+  - id: project
+    resource: "../src/agentkit/review/_config/project.py"
+    title: "Project configuration parser"
+  - id: review-md
+    resource: "../src/agentkit/review/_config/review_md.py"
+    title: "REVIEW.md loader"
+  - id: proc
+    resource: "../src/agentkit/agent/_proc.py"
+    title: "Runner process and memory cap"
+  - id: sandbox
+    resource: "../src/agentkit/agent/_sandbox.py"
+    title: "Sandbox and secret masking"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T09:33:17+00:00
+status: stable
+---
+
 # agentkit review
 
 `agentkit review` reviews Git diffs, files, and folders. It returns a JSON report of findings and verdicts. Run `agentkit review --help` for the full command list. The Python API lives in `agentkit.review`.
@@ -78,9 +105,11 @@ classifier = "agy"
 
 `limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate go there. Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
 
+`limits.memory_limit_mb` is the memory cap of each runner in MiB. It must be positive and defaults to 1024, so built-in runners also need `memrun` on `PATH` and a running `memgated` ([requirements](agent.md#headless-launcher-python)).[^host][^proc]
+
 Each `[harnesses.<runner>]` table accepts three optional lists of strings:
 
-- `auth_files` lists login files to copy into the throwaway `$HOME` at the same path relative to the home directory. A file outside the host home directory is copied to the top of the throwaway `$HOME` under its file name. Each path is absolute or starts with `~/`. Changes made inside the sandbox are discarded. `agentkit review` reads each host file once before the runner starts and masks values of at least 20 characters in outputs and logs: string values from JSON files and whitespace-separated words from other files. Shorter values and values written or refreshed inside the sandbox are not masked.
+- `auth_files` lists login files to copy into the throwaway `$HOME` at the same path relative to the home directory. A file outside the host home directory is copied to the top of the throwaway `$HOME` under its file name. Each path is absolute or starts with `~/`. Changes made inside the sandbox are discarded. `agentkit review` reads each host file once before the runner starts and masks values of at least 20 characters in outputs and logs: string values from JSON files and whitespace-separated words from other files, without a `KEY=` prefix or quotes.[^sandbox] Shorter values and values written or refreshed inside the sandbox are not masked.
 - `pass_env` lists host environment variable names to copy into the sandbox.
 - `secret_env` copies host environment variables like `pass_env` and adds best-effort masking in outputs and logs. Masking replaces literal values of at least 8 characters and their JSON-escaped form. Use `secret_env` instead of `auth_files` when a runner uses an API key.
 
@@ -109,13 +138,13 @@ Valid values for `vote_quantile` are finite numbers `q` from `0` to `1` inclusiv
 
 With the default labels and `vote_quantile = 0.5`, ballots of `not_real`, `pre_existing`, and `important` give `pre_existing`. Two ballots of `not_real` and `important` give `not_real`. With ballots of `important`, `unsure`, and `unsure`, `agentkit review` leaves out the abstentions and returns `important`. With three `unsure` ballots, `agentkit review` puts the finding in `dropped` with verdict `unsure`.
 
-Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting or bad `vote_quantile` value fails as a config error with exit code `2`.
+Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting or bad `vote_quantile` value fails as a config error with exit code `2`.[^project]
 
 ## REVIEW.md
 
 Inspired by [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/), `agentkit review` loads `REVIEW.md` files automatically for git `code-review` runs (opt out under `[code_review]` with `review_md = false`). `REVIEW.md` supplements the base rules: it is appended after `[code_review].rules` when set, or after the built-in default review instruction when `rules` is omitted or empty (before any host `extra_rules`).
 
-For each changed file, `agentkit review` collects every `REVIEW.md` from the repository root down to that file's directory (skipping test, example, vendor, and generated directories). Outside fenced code blocks, it expands one level of standalone `@path` includes. Both `REVIEW.md` files and includes are read only from the `--base` commit. Total loaded text is capped at 20 KB; excess files are omitted with a short note.
+For each changed file, `agentkit review` collects every `REVIEW.md` from the repository root down to that file's directory (skipping test, example, vendor, and generated directories). Outside fenced code blocks, it expands one level of standalone `@path` includes. Both `REVIEW.md` files and includes are read only from the `--base` commit. Total loaded text is capped at 20,480 bytes; excess files are omitted with a short note.[^review-md]
 
 ## Run a review
 
@@ -146,7 +175,7 @@ When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a 
 
 ## Attachments
 
-Every command accepts read-only attachments mounted at `/attachments/<NAME>`. Attachments have two roles:
+`code-review`, `privacy-check`, `privacy-recheck`, `classify` and `pr` accept read-only attachments mounted at `/attachments/<NAME>`. `privacy-recheck` accepts them only without a verdict id, because a verdict id reuses the attachments of the blocked run. Attachments have two roles:
 
 - Reference attachments (`--attachment NAME=PATH`, `--attachment-text NAME=TEXT`) give context only. Reviewers skip them unless Rules ask to check them.
 - Inspected attachments (`--inspect-attachment NAME=PATH`, `--inspect-attachment-text NAME=TEXT`) are part of the reviewed input. Reviewers check them against Rules alongside `/code`, such as a pull request title and body.
@@ -198,3 +227,9 @@ Review a plain directory or single file outside git:
 agentkit review code-review --path ./docs --project ./agentkit.review.toml
 agentkit review privacy-check --path ./docs
 ```
+
+[^host]: Host configuration parser
+[^project]: Project configuration parser
+[^review-md]: REVIEW.md loader
+[^proc]: Runner process and memory cap
+[^sandbox]: Sandbox and secret masking

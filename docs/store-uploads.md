@@ -1,3 +1,24 @@
+---
+type: Reference
+title: "Uploads"
+description: "How the artifact store sends only changes, compresses content, and answers a bad upload."
+tags: [store]
+sources:
+  - id: delta
+    resource: "../src/agentkit/_store_access/_delta.py"
+    title: "Delta uploads"
+  - id: client
+    resource: "../src/agentkit/_store_access/_client.py"
+    title: "Store client"
+  - id: server
+    resource: "../src/agentkit/store/_server.py"
+    title: "Store HTTP server"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T08:35:56+00:00
+status: stable
+---
+
 # Uploads
 
 An upload that replaces content sends only the parts that changed. An upload of new content sends all of it. Both are compressed.
@@ -8,9 +29,9 @@ This needs [`rdiff`](https://librsync.github.io/page_rdiff.html) 2.3 or later on
 
 1. The client asks for the signature of the old version, a list of checksums of its blocks, with `GET /v1/artifacts/<id>/signature` or `GET /v1/aliases/signature`. The second one takes the same query parameters as `PUT /v1/aliases`.
 2. The client compares the new version with the signature. It sends the changes with the same `PUT` request as for the whole content, and with the headers `Content-Encoding: rdiff, gzip` and `Content-SHA256`, the SHA-256 of the whole new version in hexadecimal.
-3. The server builds the new version from its old version and the changes. It replaces the old version only if the SHA-256 is right, and stores the whole new version.
+3. The server builds the new version from its old version and the changes. It replaces the old version only if the SHA-256 is right, and stores the whole new version.[^delta]
 
-The client sends the whole content instead if `rdiff` is missing on one side, or if the server is too old to know these requests or gives no signature. It also does so if the server answers 422 to the changes, because they do not give the declared content or the old version is gone, or 413, because changes can be a little larger than the content itself. The server does not get an old version back from [cold storage](store-cold-archive.md) for an upload.
+The client sends the whole content instead if `rdiff` is missing on one side, or if the server is too old to know these requests or gives no signature. It also does so if the server answers 422 to the changes, because they do not give the declared content or the old version is gone, or 413, because changes can be a little larger than the content itself. The server does not get an old version back from [cold storage](store-cold-archive.md) for an upload.[^client]
 
 ## Whole content
 
@@ -18,4 +39,8 @@ The client sends the whole content instead if `rdiff` is missing on one side, or
 
 `POST /v1/artifacts`, `PUT /v1/artifacts/<id>` and `PUT /v1/aliases` accept content without `Content-Encoding`, or with `Content-Encoding: identity` or `gzip`. The server stores the uncompressed content. The size, the SHA-256 and all downloads refer to that content. The `--max-bytes` limit of `agentkit store serve` applies to the request body and to the uncompressed content, and also to changes and the version built from them.
 
-The server returns 413 for content over the limit, 400 for damaged gzip data and 415 for any other encoding.
+The server returns 413 for content over the limit, 400 for damaged gzip data and 415 for any other encoding.[^server]
+
+[^delta]: Delta uploads
+[^client]: Store client
+[^server]: Store HTTP server

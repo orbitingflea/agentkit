@@ -1,3 +1,18 @@
+---
+type: Guide
+title: "agentkit task"
+description: "Track work in Markdown task files, and connect a background helper to them."
+tags: [task]
+sources:
+  - id: cli
+    resource: "../src/agentkit/task/_cli.py"
+    title: "Task command line"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T09:33:17+00:00
+status: stable
+---
+
 # agentkit task
 
 `agentkit task` is a flat-file Markdown task board and CLI for coding agents. It requires Python 3.11 or newer and has no third-party runtime dependencies.
@@ -8,7 +23,7 @@
 
 Each task is one Markdown file, such as `<root>/t-1.md`, with YAML frontmatter and a Markdown body. A task stores its current snapshot in one of four states: `todo`, `in_progress`, `blocked`, or `done`. Entering `blocked` requires a one-line `ask` for the user, and leaving `blocked` clears `ask`.
 
-`agentkit task` does not send notifications itself. Mutations and `agentkit task watch` emit change events with a `notify` flag that is `true` only when a task enters `blocked` or changes its `ask` while `blocked`.
+`agentkit task` does not send notifications itself. Mutations and `agentkit task watch` emit change events with a `notify` flag that is `true` only when a task enters `blocked` or changes its `ask` while `blocked`.[^cli]
 
 ## Quick start
 
@@ -40,3 +55,5 @@ If you use a custom task directory, append `"--root", "/path/to/tasks"` to `comm
 ## License
 
 This project is licensed under the [Apache License 2.0](../LICENSE).
+
+[^cli]: Task command line
