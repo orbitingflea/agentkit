@@ -265,26 +265,30 @@ class CdpClient:
         return self._ws
 
     def _drop_locked(self) -> None:
-        ws, self._ws, self._target_ws_url = self._ws, None, ""
+        ws, self._ws = self._ws, None
         if ws is not None:
             try:
                 ws.close()
             except OSError:
                 pass
 
+    def tab(self) -> str:
+        """Connect if needed and return the address of the tab in use."""
+        with self._lock:
+            self._ensure_connected_locked()
+            return self._target_ws_url
+
     def refresh_target(self) -> bool:
         """Leave a tab that shows no meeting if another tab may show it."""
         with self._lock:
             if self._ws is None:
                 return False
-            left = self._target_ws_url
             try:
-                if self._best_page_locked() == left:
+                if self._best_page_locked() == self._target_ws_url:
                     return False
             except CdpError:
                 return False
             self._drop_locked()
-            self._target_ws_url = left
             return True
 
     def command(

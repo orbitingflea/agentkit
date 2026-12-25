@@ -224,9 +224,12 @@ class TaskWatcher:
 
     def poll_thread_rollup(self) -> dict[str, str] | None:
         current, errors = self._scan()
-        if errors and self._last_rollup is None and self._require_root:
-            _, path, exc = errors[0]
-            raise AgentKitTaskError(f"{path.name}: {exc}") from exc
+        if errors and self._last_rollup is None:
+            if self._require_root:
+                _, path, exc = errors[0]
+                raise AgentKitTaskError(f"{path.name}: {exc}") from exc
+            self._report_errors(errors)
+            return None
         failed = self._report_errors(errors)
         next_snapshot: dict[str, Task] = dict(current)
         for task_id, old_task in self._rollup_snapshot.items():

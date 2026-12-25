@@ -24,7 +24,7 @@ from support.discord_title_harness import (
     TitleHarness,
     make_event,
     name_view,
-    rename_by_human,
+    rename_by_agent,
     running_title,
     set_event,
     short_port_timeout,
@@ -79,7 +79,7 @@ def test_landed_ambiguous_title_is_confirmed_on_next_read_without_resending(
         thread = h.thread("Starter")
         calls = _spy_renames(h, monkeypatch)
         _landing_hang(thread, monkeypatch)
-        assert rename_by_human(h, thread, "Landed", auto_stage=1)
+        assert rename_by_agent(h, thread, "Landed", auto_stage=1)
         assert h.title(thread) == "Landed" and title_auto_of(tmp_path, thread) == 1
         assert thread.edit_started.wait(5)
         wait_until(
@@ -110,7 +110,7 @@ def test_unconfirmed_ambiguous_title_rereads_and_retries_unmanaged_thread(
     with running_title(tmp_path) as h:
         thread = h.thread("Starter")
         thread.gate = h.call(make_event())
-        assert rename_by_human(h, thread, "Slow", auto_stage=1)
+        assert rename_by_agent(h, thread, "Slow", auto_stage=1)
         assert h.title(thread) == "Slow" and title_auto_of(tmp_path, thread) == 1
         assert thread.edit_started.wait(5)
         wait_until(
@@ -148,7 +148,7 @@ def test_stale_read_failure_does_not_block_new_title_commit(
 
         monkeypatch.setattr(h.client, "fetch_channel", fetch)
         h.poke(thread, after=30)
-        assert rename_by_human(h, thread, "Better", expected_title="Starter")
+        assert rename_by_agent(h, thread, "Better", expected_title="Starter")
         h.call(set_event(gate))
         wait_until(lambda: thread.edits == ["✅ Better"])
         assert name_view(h, thread).patch_retry_at < h.clock.now
@@ -160,7 +160,7 @@ def test_adoption_serialized_with_set_title_keeps_new_title(tmp_path: Path) -> N
         thread.name = "Human"
         _update(h, thread, "Human").result(5)
         wait_until(lambda: h.title(thread) == "Human")
-        assert rename_by_human(h, thread, "Bot")
+        assert rename_by_agent(h, thread, "Bot")
         wait_until(lambda: thread.name == "Bot")
         assert h.title(thread) == "Bot" and thread.name == "Bot"
 
@@ -170,11 +170,11 @@ def test_human_revert_and_badge_only_edit(tmp_path: Path) -> None:
     dir_rev.mkdir()
     with running_title(dir_rev, status_max_renames=5) as h:
         thread = h.mention("Fix login")
-        assert rename_by_human(
+        assert rename_by_agent(
             h, thread, "Login error", expected_title="Fix login", auto_stage=1
         )
         wait_until(lambda: thread.edits == ["Login error"])
-        assert rename_by_human(
+        assert rename_by_agent(
             h, thread, "OAuth bug", expected_title="Login error", auto_stage=5
         )
         wait_until(lambda: thread.edits == ["Login error", "OAuth bug"])
@@ -192,7 +192,7 @@ def test_human_revert_and_badge_only_edit(tmp_path: Path) -> None:
         h.poke(thread, after=30)
         wait_until(lambda: thread.name == f"{BELL}please fix login")
         h.poke(thread, name="✅ please fix login")
-        assert rename_by_human(
+        assert rename_by_agent(
             h, thread, "Fix login", expected_title="please fix login", auto_stage=1
         )
         wait_until(lambda: thread.name == f"{BELL}Fix login")
@@ -217,7 +217,7 @@ def test_core_adoption_notifies_adapter_and_aborts_prepared_write(
         key = str(thread.id)
         monkeypatch.setattr(Ledger, "save", block_first_save)
         try:
-            assert rename_by_human(h, thread, "Bot") is True
+            assert rename_by_agent(h, thread, "Bot") is True
             assert started.wait(2.0)
             thread.name = "Human"
             assert h.core.on_rename(TITLE_PROJECT, key, key, "Human", adopt_title=True)

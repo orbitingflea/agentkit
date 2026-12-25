@@ -302,7 +302,8 @@ class Root:
                     reason,
                     exc,
                 )
-                path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    path.unlink()
                 quarantined = True
                 return
             logger.warning("dead-letter %s: reason=%s", path, reason)

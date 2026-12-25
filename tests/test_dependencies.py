@@ -28,14 +28,19 @@ NAMED_ELSEWHERE = {
     "doc": {
         "- When moving memory into pages, decide per fact, not per topic. If a fact belongs on a page, update the page if needed, confirm the page states it, then remove it with `agentkit memory move <id> --to <page>` (pass `--keep-body`, `--keep-summary`, and `--keep-keywords` if anything else remains). Leave other facts and workflow rules in memory.",
         'ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"',
+        "Current-state pages keep only verified sourced claims that add information beyond current code and never contradict it; search available archives before deleting unsourced claims, and reconcile overlapping facts with `agentkit memory` if enabled. Historical `Record` pages stay intact except for factual errors or deprecation. Finish by passing `${check_cmd}`, committing explicit paths, and running `${mark_visited_cmd}`.",
     },
     "memory": {
         f'agentkit_helper_control: str = "{control}"'
         for control in ("more_requests", "send_posts", "retry_batch")
+    }
+    | {
+        '"AGENTKIT_STORE_CONFIG",',
+        "Token file written by `agentkit store token issue`.",
     },
 }
 NAME = re.compile(
-    r"(?<![a-z0-9])agentkit[-_. ](agent|chat|doc|helper|memory|review|task)(?![a-z0-9])",
+    rf"(?<![a-z0-9])agentkit[-_. ]({'|'.join(sorted(MODULES))})(?![a-z0-9])",
     re.IGNORECASE,
 )
 
@@ -80,7 +85,8 @@ def test_module_dependencies(module: str) -> None:
 
 
 def lines(module: str) -> Iterator[str]:
-    own = (f"src/agentkit/{module}", f"src/agentkit/assets/{module}")
+    package = ("", "assets/", "templates/")
+    own = (f"src/agentkit/{part}{module}" for part in package)
     for path in (*own, f"hooks-rs/{module}", *EXTRA_FILES.get(module, ())):
         for file in (ROOT / path, *(ROOT / path).rglob("*")):
             if file.is_file() and not {"__pycache__", "node_modules"} & {*file.parts}:

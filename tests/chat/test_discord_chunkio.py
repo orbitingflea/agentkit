@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -177,13 +178,23 @@ def test_chunkio_send_edit_delete_partial_vs_delivery_unknown(
     asyncio.run(run())
 
 
-def test_chunkio_serializes_per_thread_and_caller_expired_skips_rpc() -> None:
-    client = FakeClient()
-    thread = _make_thread(client, channel_id=77)
-    expired = threading.Event()
+LOOP_SUBMIT = LoopBridge.submit
 
-    async def run() -> None:
-        entered, release = asyncio.Event(), asyncio.Event()
+
+def submit_and_give_up(
+    bridge: LoopBridge, make: Any, *, timeout: float, **kwargs: Any
+) -> Any:
+    return LOOP_SUBMIT(bridge, make, timeout=min(timeout, 0.05), **kwargs)
+
+
+def test_chunkio_serializes_per_thread_and_caller_expired_skips_rpc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running(tmp_path / "data", send_timeout=60) as h:
+        h.deliver(h.message("topic", mention=True))
+        (thread,) = h.client.created
+        send = partial(h.adapter.send, h.project(), str(thread.id))
+        entered, release = threading.Event(), asyncio.Event()
         orig_send = thread.send
 
         async def held_send(content: str | None = None, **kwargs: Any) -> Any:
@@ -192,23 +203,21 @@ def test_chunkio_serializes_per_thread_and_caller_expired_skips_rpc() -> None:
                 await release.wait()
             return await orig_send(content, **kwargs)
 
-        thread.send = held_send
-        io = ChunkIO()
-        first = asyncio.create_task(io.send(client, 77, ["first"], 1))
-        await entered.wait()
-        rest = [
-            asyncio.create_task(io.send(client, 77, ["late"], 1, expired=expired)),
-            asyncio.create_task(io.send(client, 77, ["next"], 1)),
-        ]
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert thread.texts == []
-        expired.set()
-        release.set()
-        await asyncio.gather(first, *rest)
-
-    asyncio.run(run())
-    assert thread.texts == ["first", "next"]
+        monkeypatch.setattr(thread, "send", held_send)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(send, "first")
+            assert entered.wait(30)
+            with monkeypatch.context() as patch:
+                patch.setattr(LoopBridge, "submit", submit_and_give_up)
+                with pytest.raises(DeliveryUnknown) as late:
+                    send("late")
+            assert isinstance(late.value.cause, TimeoutError)
+            assert late.value.visible_ext_id is None
+            assert thread.texts == []
+            h.loop.call_soon_threadsafe(release.set)
+            assert first.result(30)
+        send("next")
+        assert thread.texts == ["first", "next"]
 
 
 def test_three_path_fd_cleanup_preschedule_prestep_cancel_and_finally(

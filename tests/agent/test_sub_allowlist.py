@@ -119,6 +119,26 @@ def test_allowlist_persisted_v1_compat_intersection_and_name_resolution(
     )
 
 
+def test_exact_path_wins_over_another_entry_for_the_same_file(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    real = tmp_path / "A.md"
+    real.write_text("rules\n", encoding="utf-8")
+    link = tmp_path / "Z.md"
+    link.symlink_to(real)
+    token = _make_t3_token(str(tmp_path), "thr-alias")
+    agentkit.agent.run_restoration(
+        _ev("claude", "sid", tmp_path, launch="t3-thread", inbox_target=token),
+        allowlist=[("a", str(real)), ("z", str(link))],
+        home=home,
+    )
+    for path in (real, link):
+        assert agentkit.agent.subscribe(token, [path], home=home).entries == (
+            str(path),
+        )
+        agentkit.agent.unsubscribe(token, [path], home=home)
+
+
 def test_allowlist_persists_on_empty_defaults_and_stays_unrestricted_when_unset(
     tmp_path: Path,
 ) -> None:

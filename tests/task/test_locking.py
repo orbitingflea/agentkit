@@ -169,7 +169,7 @@ def test_cross_process_flock_serializes_delete_and_update(
 
     helper = (
         "import fcntl, os, sys; "
-        "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600); "
+        "fd = os.open(sys.argv[1], os.O_RDONLY); "
         "fcntl.flock(fd, fcntl.LOCK_EX); "
         "print('locked', flush=True); "
         "sys.stdin.readline(); "
@@ -177,10 +177,9 @@ def test_cross_process_flock_serializes_delete_and_update(
         "fcntl.flock(fd, fcntl.LOCK_UN); "
         "os.close(fd)"
     )
-    lock_path = tmp_path / ".agentkit.task.lock"
     task_path = tmp_path / f"{task.task_id}.md"
     proc = subprocess.Popen(
-        [sys.executable, "-c", helper, str(lock_path), str(task_path)],
+        [sys.executable, "-c", helper, str(tmp_path), str(task_path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

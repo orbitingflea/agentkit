@@ -319,6 +319,20 @@ def test_write_atomic_cleans_up_temp_file_on_fsync_error(
     assert leftovers == []
 
 
+def test_exclusive_write_keeps_the_new_file_when_temp_removal_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _fs.open_root_dir(tmp_path, create=False) as pinned:
+        assert pinned is not None
+
+        def _fail_unlink(_name: str) -> None:
+            raise OSError(errno.EIO, "unlink failed")
+
+        monkeypatch.setattr(pinned, "unlink", _fail_unlink)
+        pinned.write_atomic("t-1.md", b"abc", exclusive=True)
+    assert (tmp_path / "t-1.md").read_bytes() == b"abc"
+
+
 def test_symlink_loop_root_and_ancestor_raise_oserror(tmp_path: Path) -> None:
     loop_a = tmp_path / "a"
     loop_b = tmp_path / "b"
@@ -369,7 +383,6 @@ def test_lock_and_counter_files_ignored_by_store_list_and_watcher(
     assert watcher.poll() == []
 
     updated = store.update(created.task_id, status="active").new
-    assert (tmp_path / ".agentkit.task.lock").is_file()
     assert (tmp_path / ".next-id").is_file()
     (tmp_path / ".t-99.lock").write_bytes(b"")
 

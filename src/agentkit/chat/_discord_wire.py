@@ -9,9 +9,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._discord_names import DISCORD_MAX_THREAD_NAME, type_value
+from agentkit.chat._outbound_text import split_message
 from agentkit.chat._prompts import snippet
 from agentkit.chat._types import Message
-from agentkit.chat._validate import require_str
 
 if TYPE_CHECKING:
     from agentkit.chat._core import Core
@@ -49,22 +49,6 @@ def thread_title(text: str, *, fallback: str = "chat") -> str:
     return "chat"
 
 
-def split_message(text: str, *, limit: int = DISCORD_MAX_CONTENT) -> list[str]:
-    chunks: list[str] = []
-    current = ""
-    for line in text.splitlines(keepends=True):
-        if len(current) + len(line) > limit:
-            chunks.append(current)
-            current = ""
-            while len(line) > limit:
-                chunks.append(line[:limit])
-                line = line[limit:]
-        current += line
-    chunks.append(current)
-    # Discord rejects whitespace-only message content.
-    return [chunk for chunk in chunks if chunk.strip()]
-
-
 def can_edit_chunks(msg_id: str, text: str, *, allow_append: bool = False) -> bool:
     """Return whether `text` can replace Discord post `msg_id` in place."""
     if not isinstance(text, str) or not text.strip():
@@ -73,7 +57,9 @@ def can_edit_chunks(msg_id: str, text: str, *, allow_append: bool = False) -> bo
         message_ids = parse_message_ids(msg_id)
     except ValueError:
         return False
-    return allow_append or len(split_message(text)) <= len(message_ids)
+    return allow_append or len(split_message(text, limit=DISCORD_MAX_CONTENT)) <= len(
+        message_ids
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,12 +220,6 @@ def parse_message_ids(value: str) -> list[int]:
     if not isinstance(value, str) or not value:
         raise ValueError(f"Invalid Discord message id: {value!r}")
     return [parse_snowflake(part, "message id") for part in value.split(",")]
-
-
-def require_text(text: str) -> str:
-    if not require_str(text, "text", non_empty=False).strip():
-        raise ValueError("Discord message text must not be blank")
-    return text
 
 
 def user_snowflakes(records: Sequence[tuple[Message, str]]) -> list[int]:

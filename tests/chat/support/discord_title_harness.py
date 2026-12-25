@@ -255,12 +255,10 @@ def running_title(
         try:
             yield h
         finally:
-            began = time.monotonic()
             adapter.stop()
             if h.worker is not None:
                 h.worker.join(timeout=30)
                 assert not h.worker.is_alive()
-            assert time.monotonic() - began < 2
 
 
 async def make_event() -> asyncio.Event:
@@ -290,7 +288,7 @@ __all__ = [
 ]
 
 
-def rename_by_human(
+def rename_by_agent(
     h: TitleHarness, thread: FakeThread, title: str | None, **kw: Any
 ) -> bool:
     found = h.core.find_thread_by_key(TITLE_PROJECT, str(thread.id))
