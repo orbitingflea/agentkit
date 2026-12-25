@@ -6,19 +6,6 @@ from pathlib import Path
 
 MAX_FILE_BYTES = 20 * 1024
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".mypy_cache",
-        ".pyrefly",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".venv",
-        "__pycache__",
-        "build",
-        "dist",
-    }
-)
 REFLECTION = (
     "Keep each text file at or under 20 KiB so a reader can review it in one pass. "
     "First remove dead or duplicate code and simplify what remains. "
@@ -27,21 +14,13 @@ REFLECTION = (
 )
 
 
-def _skipped(relative: Path) -> bool:
-    return any(
-        part in SKIP_DIRS or part.endswith(".egg-info") for part in relative.parts
-    )
-
-
 def _candidate_paths(root: Path) -> list[Path]:
     command = ["git", "-C", str(root), "ls-files", "-z"]
     command += ["--cached", "--others", "--exclude-standard"]
     try:
         listed = subprocess.run(command, capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
-        return [
-            path for path in root.rglob("*") if not _skipped(path.relative_to(root))
-        ]
+        return list(root.rglob("*"))
     return [root / os.fsdecode(name) for name in listed.split(b"\0") if name]
 
 

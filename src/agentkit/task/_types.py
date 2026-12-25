@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
@@ -11,7 +11,6 @@ STATES: tuple[TaskState, ...] = ("todo", "in_progress", "blocked", "done")
 _STATE_SET: frozenset[str] = frozenset(STATES)
 
 ENV_ROOT = "AGENTKIT_TASK_ROOT"
-ENV_PROJECT = "AGENTKIT_TASK_PROJECT"
 
 # Reported limits shown in errors; enforcement allows 20% headroom for rounding.
 MAX_TITLE_CHARS = 60
@@ -31,11 +30,10 @@ _LENGTH_LIMITS: tuple[tuple[str, int, int], ...] = tuple(
     )
 )
 
-TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]*)$")
+TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]{0,17})$")
 _TIMESTAMP_RE: re.Pattern[str] = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
 )
-_UTC_EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
 _MAX_UTC: datetime = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
 _MAX_UTC_STR = "9999-12-31T23:59:59.999999Z"
 
@@ -82,20 +80,7 @@ class Task:
     revision: int = 1
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "title": self.title,
-            "overview": self.overview,
-            "state": self.state,
-            "projects": list(self.projects),
-            "thread_key": self.thread_key,
-            "status": self.status,
-            "ask": self.ask,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "revision": self.revision,
-            "body": self.body,
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +91,7 @@ class TaskEvent:
     notify: bool
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "task_id": self.task_id,
-            "old": None if self.old is None else self.old.to_dict(),
-            "new": None if self.new is None else self.new.to_dict(),
-            "notify": self.notify,
-        }
+        return asdict(self)
 
 
 def should_notify(old: Task | None, new: Task | None) -> bool:
@@ -121,15 +101,10 @@ def should_notify(old: Task | None, new: Task | None) -> bool:
 
 
 def task_number(task_id: str) -> int:
-    if not isinstance(task_id, str):
-        raise ValidationError(f"invalid task id: {task_id!r}")
     match = TASK_ID_RE.fullmatch(task_id)
     if match is None:
         raise ValidationError(f"invalid task id: {task_id!r}")
-    try:
-        return int(match.group(1))
-    except ValueError as exc:
-        raise ValidationError(f"invalid task id: {task_id!r}") from exc
+    return int(match.group(1))
 
 
 def validate_task_id(task_id: str) -> str:
@@ -138,7 +113,7 @@ def validate_task_id(task_id: str) -> str:
 
 
 def validate_state(state: str) -> TaskState:
-    if not isinstance(state, str) or state not in _STATE_SET:
+    if state not in _STATE_SET:
         raise ValidationError(f"invalid state {state!r}; expected one of {STATES}")
     return cast(TaskState, state)
 
@@ -159,22 +134,6 @@ _TOO_LONG_HINTS: dict[str, str] = {
 }
 
 
-def _check_max_length(
-    value: str, field: str, *, reported_limit: int, hard_limit: int
-) -> None:
-    if len(value) <= hard_limit:
-        return
-    hint = _TOO_LONG_HINTS.get(field)
-    if hint is None:
-        raise ValidationError(
-            f"{field} exceeds maximum length of {reported_limit} characters "
-            f"(got {len(value)})"
-        )
-    raise ValidationError(
-        f"{field} exceeds {reported_limit} characters (got {len(value)}). {hint}"
-    )
-
-
 def validate_field_lengths(
     *,
     title: str | None = None,
@@ -185,13 +144,15 @@ def validate_field_lengths(
 ) -> None:
     values = (title, overview, status, ask, body)
     for (field, reported, hard), value in zip(_LENGTH_LIMITS, values, strict=True):
-        if value is not None:
-            _check_max_length(value, field, reported_limit=reported, hard_limit=hard)
+        if value is not None and len(value) > hard:
+            hint = _TOO_LONG_HINTS.get(field)
+            suffix = f". {hint}" if hint is not None else ""
+            raise ValidationError(
+                f"{field} exceeds {reported} characters (got {len(value)}){suffix}"
+            )
 
 
 def validate_inline(value: str, field: str) -> str:
-    if not isinstance(value, str):
-        raise ValidationError(f"{field} must be a string")
     if (
         not value.isprintable()
         if value.isascii()
@@ -215,15 +176,9 @@ def validate_optional_inline(value: str | None, field: str) -> str | None:
 def validate_projects(projects: Sequence[str] | None) -> tuple[str, ...]:
     if projects is None:
         return ()
-    if isinstance(projects, (str, bytes, bytearray, memoryview, Mapping)):
-        raise ValidationError("projects must be a sequence of strings")
-    try:
-        items = iter(projects)
-    except TypeError as exc:
-        raise ValidationError("projects must be a sequence of strings") from exc
     result: list[str] = []
     seen: set[str] = set()
-    for raw in items:
+    for raw in projects:
         label = validate_inline(raw, "project")
         if label not in seen:
             seen.add(label)
@@ -232,8 +187,6 @@ def validate_projects(projects: Sequence[str] | None) -> tuple[str, ...]:
 
 
 def validate_body(body: str) -> str:
-    if not isinstance(body, str):
-        raise ValidationError("body must be a string")
     if "\x00" in body:
         raise ValidationError("body must not contain NUL bytes")
     if _has_surrogate(body):
@@ -242,18 +195,12 @@ def validate_body(body: str) -> str:
 
 
 def parse_timestamp(value: str, field: str = "timestamp") -> datetime:
-    if not isinstance(value, str) or _TIMESTAMP_RE.fullmatch(value) is None:
+    if _TIMESTAMP_RE.fullmatch(value) is None:
         raise ValidationError(f"invalid {field}: {value!r}")
     try:
         return datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValidationError(f"invalid {field}: {value!r}") from exc
-
-
-def timestamp_sort_key(value: str, field: str = "timestamp") -> int:
-    dt = parse_timestamp(value, field)
-    delta = dt - _UTC_EPOCH
-    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
 def now_utc() -> str:
@@ -272,7 +219,7 @@ def next_updated_at(previous: str) -> str:
 
 
 def validate_revision(value: int, field: str = "revision") -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if isinstance(value, bool) or value < 0:
         raise ValidationError(f"{field} must be a non-negative integer: {value!r}")
     return value
 
@@ -303,29 +250,20 @@ def make_task(
     ask: str | None = None,
     revision: int = 1,
 ) -> Task:
-    checked_id = validate_task_id(task_id)
-    checked_title = validate_inline(title, "title")
-    checked_overview = validate_optional_inline(overview, "overview")
     checked_state = validate_state(state)
     parse_timestamp(created_at, "created_at")
     parse_timestamp(updated_at, "updated_at")
-    checked_body = validate_body(body)
-    checked_projects = validate_projects(projects)
-    checked_thread = validate_optional_inline(thread_key, "thread_key")
-    checked_status = validate_optional_inline(status, "status")
-    checked_ask = validate_ask_invariant(checked_state, ask)
-    checked_revision = validate_revision(revision)
     return Task(
-        id=checked_id,
-        title=checked_title,
+        id=validate_task_id(task_id),
+        title=validate_inline(title, "title"),
         state=checked_state,
         created_at=created_at,
         updated_at=updated_at,
-        body=checked_body,
-        overview=checked_overview,
-        projects=checked_projects,
-        thread_key=checked_thread,
-        status=checked_status,
-        ask=checked_ask,
-        revision=checked_revision,
+        body=validate_body(body),
+        overview=validate_optional_inline(overview, "overview"),
+        projects=validate_projects(projects),
+        thread_key=validate_optional_inline(thread_key, "thread_key"),
+        status=validate_optional_inline(status, "status"),
+        ask=validate_ask_invariant(checked_state, ask),
+        revision=validate_revision(revision),
     )

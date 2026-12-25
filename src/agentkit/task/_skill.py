@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import errno
 import importlib.resources
 import os
 import secrets
@@ -12,19 +11,14 @@ from agentkit.task._types import ValidationError, _has_surrogate
 
 LOCAL_START = "<!-- agentkit-task:local-start -->"
 LOCAL_END = "<!-- agentkit-task:local-end -->"
-_MAX_TMP_ATTEMPTS = 128
 
 
 def read_default_template() -> str:
-    try:
-        bundled = importlib.resources.files("agentkit").joinpath(
-            "assets", "task", "skills", "agentkit-task", "SKILL.md"
-        )
-        return bundled.read_text(encoding="utf-8")
-    except (FileNotFoundError, ModuleNotFoundError, OSError):
-        raise ValidationError(
-            "default skill template not found; pass --template"
-        ) from None
+    return (
+        importlib.resources.files("agentkit")
+        .joinpath("assets", "task", "skills", "agentkit-task", "SKILL.md")
+        .read_text(encoding="utf-8")
+    )
 
 
 def read_text_arg(raw: str, what: str) -> str:
@@ -73,32 +67,16 @@ def write_atomic(path: Path, text: str) -> None:
         old_st = None
     if old_st is not None and not stat.S_ISREG(old_st.st_mode):
         raise ValidationError(f"output must be a regular file, not a symlink: {path}")
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     create_mode = 0o600 if old_st is not None else 0o666
-    for _ in range(_MAX_TMP_ATTEMPTS):
-        tmp = parent / f".{path.name}.agentkit-task-tmp-{secrets.token_hex(8)}"
-        try:
-            fd = os.open(tmp, flags, create_mode)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise OSError(errno.EEXIST, "failed to allocate temporary output file")
+    tmp = parent / f".{path.name}.agentkit-task-tmp-{secrets.token_hex(8)}"
+    fd = os.open(tmp, flags, create_mode)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(text.encode("utf-8"))
             handle.flush()
             if old_st is not None:
-                fchmod = getattr(os, "fchmod", None)
-                if fchmod is not None:
-                    fchmod(handle.fileno(), stat.S_IMODE(old_st.st_mode))
+                os.fchmod(handle.fileno(), stat.S_IMODE(old_st.st_mode))
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -14,7 +13,6 @@ __all__ = ["PLUGIN", "handle", "preamble", "prompt"]
 
 _DEFAULT_LANGUAGE = "the user's language"
 _DEFAULT_COOLDOWN_S = 1800.0
-_MAX_WAKE_AFTER_S = 604800.0
 _MAX_ASSISTANT_MESSAGE_CHARS = 800
 _ASSISTANT_MESSAGE_HEAD_CHARS = 395
 _ASSISTANT_MESSAGE_TAIL_CHARS = 400
@@ -70,20 +68,6 @@ def _resolve_thread_key(options: Mapping[str, Any], thread_id: str) -> str:
     return output
 
 
-def _parse_nonneg_float(value: Any, *, max_value: float | None = None) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        result = float(value)
-    except OverflowError:
-        return None
-    if not math.isfinite(result) or result < 0.0:
-        return None
-    if max_value is not None and result > max_value:
-        return None
-    return result
-
-
 def preamble(ctx: Any) -> str:
     raw_language = ctx.options.get("language")
     language = (
@@ -113,9 +97,7 @@ def prompt(ctx: Any) -> str | None:
     ev = events[-1]
     if ev.get("stop_hook_active"):
         return None
-    cursor = ctx.cursor
-    raw_delta = getattr(cursor, "delta", "") if cursor is not None else ""
-    delta = raw_delta if isinstance(raw_delta, str) else ""
+    delta = ctx.cursor.delta if ctx.cursor is not None else ""
     last_msg = str(ev.get("last_assistant_message") or "")
     if not delta.strip() and not last_msg.strip():
         return None
@@ -133,16 +115,12 @@ def prompt(ctx: Any) -> str | None:
     return str(_TEXT["turn"]).format(**fields)
 
 
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"invalid JSON constant: {token}")
-
-
 def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
     reply = getattr(record, "reply", None)
     if not isinstance(reply, str):
         return ()
     try:
-        parsed = json.loads(reply.strip(), parse_constant=_reject_json_constant)
+        parsed = json.loads(reply.strip())
     except (ValueError, RecursionError):
         return ()
     if not isinstance(parsed, dict):
@@ -155,11 +133,8 @@ def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
     text = custom_nudges[code] if code in custom_nudges else _TEXT["nudges"].get(code)
     if not isinstance(text, str) or not text:
         return ()
-    raw_cooldown = _parse_nonneg_float(ctx.options.get("nudge_cooldown_s"))
-    cooldown_s = _DEFAULT_COOLDOWN_S if raw_cooldown is None else raw_cooldown
-    wake_after_s = _parse_nonneg_float(
-        ctx.options.get("wake_after_s"), max_value=_MAX_WAKE_AFTER_S
-    )
+    cooldown_s = ctx.options.get("nudge_cooldown_s", _DEFAULT_COOLDOWN_S)
+    wake_after_s = ctx.options.get("wake_after_s")
     return (_Post(text, code, cooldown_s, wake_after_s),)
 
 

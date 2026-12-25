@@ -3,7 +3,7 @@ from __future__ import annotations
 import builtins
 import os
 import re
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -22,17 +22,15 @@ from agentkit.task._types import (
     make_task,
     next_updated_at,
     now_utc,
+    parse_timestamp,
     should_notify,
     task_number,
-    timestamp_sort_key,
     validate_field_lengths,
     validate_inline,
     validate_revision,
     validate_state,
     validate_task_id,
 )
-
-EventCallback = Callable[[TaskEvent], None]
 
 
 class _UnsetType:
@@ -41,7 +39,8 @@ class _UnsetType:
 
 _UNSET = _UnsetType()
 _NEXT_ID_NAME = ".next-id"
-_NEXT_ID_RE: re.Pattern[str] = re.compile(r"^[1-9][0-9]*\Z")
+_NEXT_ID_RE: re.Pattern[str] = re.compile(r"^[1-9][0-9]{0,17}\Z")
+_MAX_SAFE_NEXT_ID = 10**18 - 1
 
 
 def _highest_seen_id(pinned: PinnedDir) -> int:
@@ -58,9 +57,6 @@ def _highest_seen_id(pinned: PinnedDir) -> int:
     return highest
 
 
-_MAX_SAFE_NEXT_ID = (1 << 63) - 1
-
-
 def _read_next_id(pinned: PinnedDir) -> int | None:
     try:
         raw = pinned.read_regular_text(_NEXT_ID_NAME)
@@ -73,13 +69,7 @@ def _read_next_id(pinned: PinnedDir) -> int | None:
     stripped = raw[:-1]
     if _NEXT_ID_RE.fullmatch(stripped) is None:
         raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
-    try:
-        value = int(stripped)
-    except ValueError as exc:
-        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}") from exc
-    if value > _MAX_SAFE_NEXT_ID:
-        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
-    return value
+    return int(stripped)
 
 
 def _write_next_id(pinned: PinnedDir, next_id: int) -> None:
@@ -112,25 +102,16 @@ def default_root() -> Path:
 
 
 class TaskStore:
-    def __init__(
-        self,
-        root: str | Path,
-        *,
-        on_event: EventCallback | None = None,
-    ) -> None:
+    def __init__(self, root: str | Path) -> None:
         self._root = Path(root).expanduser()
-        self._on_event = on_event
 
-    def _emit(self, task_id: str, old: Task | None, new: Task | None) -> TaskEvent:
-        event = TaskEvent(
+    def _event(self, task_id: str, old: Task | None, new: Task | None) -> TaskEvent:
+        return TaskEvent(
             task_id=task_id,
             old=old,
             new=new,
             notify=should_notify(old, new),
         )
-        if self._on_event is not None:
-            self._on_event(event)
-        return event
 
     @contextmanager
     def _open_task(
@@ -189,11 +170,9 @@ class TaskStore:
                     continue
                 tasks.append(task)
 
+        tasks.sort(key=lambda t: task_number(t.id))
         tasks.sort(
-            key=lambda t: (
-                -timestamp_sort_key(t.updated_at, "updated_at"),
-                task_number(t.id),
-            )
+            key=lambda t: parse_timestamp(t.updated_at, "updated_at"), reverse=True
         )
         return tasks
 
@@ -208,7 +187,7 @@ class TaskStore:
         thread_key: str | None = None,
         status: str | None = None,
         ask: str | None = None,
-    ) -> Task:
+    ) -> TaskEvent:
         now = now_utc()
         template = make_task(
             task_id="t-1",
@@ -247,8 +226,7 @@ class TaskStore:
                     exclusive=True,
                 )
 
-        self._emit(task.id, None, task)
-        return task
+        return self._event(task.id, None, task)
 
     def update(
         self,
@@ -263,7 +241,7 @@ class TaskStore:
         status: str | None | _UnsetType = _UNSET,
         ask: str | None | _UnsetType = _UNSET,
         expected_revision: int | None = None,
-    ) -> Task:
+    ) -> TaskEvent:
         if expected_revision is not None:
             validate_revision(expected_revision, "expected_revision")
         with self._open_task(task_id, locked=True) as (pinned, old):
@@ -313,10 +291,9 @@ class TaskStore:
             )
             pinned.write_atomic(target_name, format_task(updated).encode("utf-8"))
 
-        self._emit(updated.id, old, updated)
-        return updated
+        return self._event(updated.id, old, updated)
 
-    def delete(self, task_id: str) -> Task | None:
+    def delete(self, task_id: str) -> TaskEvent:
         checked_id = validate_task_id(task_id)
         target_name = f"{checked_id}.md"
         with open_root_dir(self._root, create=False) as pinned:
@@ -337,12 +314,11 @@ class TaskStore:
                     next_id = max(
                         counter_val or 1, max_seen + 1, task_number(checked_id) + 1
                     )
-                    if next_id <= _MAX_SAFE_NEXT_ID:
+                    if next_id < _MAX_SAFE_NEXT_ID:
                         _write_next_id(pinned, next_id)
                     pinned.unlink(target_name)
                 except FileNotFoundError as exc:
                     raise _not_found(checked_id) from exc
                 pinned.fsync()
 
-        self._emit(checked_id, old, None)
-        return old
+        return self._event(checked_id, old, None)

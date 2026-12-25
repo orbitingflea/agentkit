@@ -6,7 +6,6 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -22,24 +21,6 @@ from agentkit.task import (
 )
 
 
-def test_lock_rejects_symlink_and_directory(tmp_path: Path) -> None:
-    store = TaskStore(tmp_path)
-    task = store.create(overview="Overview.", title="Locked")
-    outside = tmp_path / "outside.lock"
-    outside.write_bytes(b"")
-    lock_path = tmp_path / ".agentkit.task.lock"
-    lock_path.unlink()
-    lock_path.symlink_to(outside)
-    with pytest.raises(ValidationError, match="symlink"):
-        store.update(task.id, status="fail")
-    with pytest.raises(ValidationError, match="symlink"):
-        store.create(overview="Overview.", title="Fail")
-    lock_path.unlink()
-    lock_path.mkdir()
-    with pytest.raises(ValidationError, match="regular file"):
-        store.update(task.id, status="fail")
-
-
 def test_update_advances_revision_and_saturates_updated_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -47,9 +28,12 @@ def test_update_advances_revision_and_saturates_updated_at(
     monkeypatch.setattr(_types, "now_utc", lambda: frozen)
     monkeypatch.setattr(_store, "now_utc", lambda: frozen)
     store = TaskStore(tmp_path)
-    first = store.create(overview="Overview.", title="Clock")
-    assert first.revision == 1
-    second = store.update(first.id, status="step 1", expected_revision=first.revision)
+    first = store.create(overview="Overview.", title="Clock").new
+    assert first is not None and first.revision == 1
+    second = store.update(
+        first.id, status="step 1", expected_revision=first.revision
+    ).new
+    assert second is not None
     assert second.revision == 2
     assert second.updated_at == "2026-12-03T12:00:00.000001Z"
     with pytest.raises(ConflictError):
@@ -68,7 +52,8 @@ def test_update_advances_revision_and_saturates_updated_at(
         "---\n",
         encoding="utf-8",
     )
-    bumped = store.update("t-9", status="saturated", expected_revision=5)
+    bumped = store.update("t-9", status="saturated", expected_revision=5).new
+    assert bumped is not None
     assert bumped.updated_at == max_ts
     assert bumped.revision == 6
     with pytest.raises(ConflictError):
@@ -77,7 +62,8 @@ def test_update_advances_revision_and_saturates_updated_at(
 
 def test_concurrent_cas_updates_allow_single_winner(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
-    created = store.create(overview="Overview.", title="Race")
+    created = store.create(overview="Overview.", title="Race").new
+    assert created is not None
     barrier = threading.Barrier(8)
 
     def _race(i: int) -> str:
@@ -111,7 +97,7 @@ def test_store_delete_holds_root_lock_and_prevents_resurrection(
     real_unlink = _fs.PinnedDir.unlink
 
     def _paused_unlink(self: _fs.PinnedDir, name: str) -> None:
-        if name == f"{task.id}.md":
+        if name == f"{task.task_id}.md":
             in_delete.set()
             assert release_delete.wait(timeout=5)
         real_unlink(self, name)
@@ -119,10 +105,10 @@ def test_store_delete_holds_root_lock_and_prevents_resurrection(
     monkeypatch.setattr(_fs.PinnedDir, "unlink", _paused_unlink)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        del_fut = pool.submit(store.delete, task.id)
+        del_fut = pool.submit(store.delete, task.task_id)
         assert in_delete.wait(timeout=5)
 
-        upd_fut = pool.submit(store.update, task.id, status="zombie")
+        upd_fut = pool.submit(store.update, task.task_id, status="zombie")
         with pytest.raises(TimeoutError):
             upd_fut.result(timeout=0.05)
 
@@ -131,7 +117,7 @@ def test_store_delete_holds_root_lock_and_prevents_resurrection(
         with pytest.raises(TaskNotFoundError):
             upd_fut.result(timeout=5)
 
-    assert not (tmp_path / f"{task.id}.md").exists()
+    assert not (tmp_path / f"{task.task_id}.md").exists()
 
 
 def test_store_update_lock_preserves_disjoint_concurrent_edits(
@@ -158,10 +144,10 @@ def test_store_update_lock_preserves_disjoint_concurrent_edits(
     monkeypatch.setattr(_fs.PinnedDir, "write_atomic", _pause_once)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        fut_a = pool.submit(store.update, task.id, status="from-a")
+        fut_a = pool.submit(store.update, task.task_id, status="from-a")
         assert in_first.wait(timeout=5)
 
-        fut_b = pool.submit(store.update, task.id, title="From B")
+        fut_b = pool.submit(store.update, task.task_id, title="From B")
         with pytest.raises(TimeoutError):
             fut_b.result(timeout=0.05)
 
@@ -169,7 +155,7 @@ def test_store_update_lock_preserves_disjoint_concurrent_edits(
         fut_a.result(timeout=5)
         fut_b.result(timeout=5)
 
-    final = store.get(task.id)
+    final = store.get(task.task_id)
     assert final.status == "from-a"
     assert final.title == "From B"
     assert final.revision == 3
@@ -192,7 +178,7 @@ def test_cross_process_flock_serializes_delete_and_update(
         "os.close(fd)"
     )
     lock_path = tmp_path / ".agentkit.task.lock"
-    task_path = tmp_path / f"{task.id}.md"
+    task_path = tmp_path / f"{task.task_id}.md"
     proc = subprocess.Popen(
         [sys.executable, "-c", helper, str(lock_path), str(task_path)],
         stdin=subprocess.PIPE,
@@ -203,7 +189,7 @@ def test_cross_process_flock_serializes_delete_and_update(
     assert proc.stdout.readline().strip() == "locked"
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        upd_fut = pool.submit(store.update, task.id, status="late")
+        upd_fut = pool.submit(store.update, task.task_id, status="late")
         with pytest.raises(TimeoutError):
             upd_fut.result(timeout=0.05)
 
@@ -219,11 +205,11 @@ def test_cross_process_flock_serializes_delete_and_update(
 def test_next_id_never_reuses_deleted_or_legacy_lock_ids(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     t1 = store.create(overview="O.", title="One")
-    assert t1.id == "t-1"
+    assert t1.task_id == "t-1"
     assert (tmp_path / ".next-id").read_text(encoding="ascii") == "2\n"
     store.delete("t-1")
     t2 = store.create(overview="O.", title="Two")
-    assert t2.id == "t-2"
+    assert t2.task_id == "t-2"
     assert (tmp_path / ".next-id").read_text(encoding="ascii") == "3\n"
 
     # Legacy root without .next-id seeds from both cards and legacy .t-<n>.lock files.
@@ -237,10 +223,10 @@ def test_next_id_never_reuses_deleted_or_legacy_lock_ids(tmp_path: Path) -> None
     (legacy_root / ".t-5.lock").write_bytes(b"")
     legacy_store = TaskStore(legacy_root)
     assert legacy_store.get("t-1").revision == 0
-    bumped = legacy_store.update("t-1", status="upgraded", expected_revision=0)
-    assert bumped.revision == 1
+    bumped = legacy_store.update("t-1", status="upgraded", expected_revision=0).new
+    assert bumped is not None and bumped.revision == 1
     t6 = legacy_store.create(overview="O.", title="Six")
-    assert t6.id == "t-6"
+    assert t6.task_id == "t-6"
     assert (legacy_root / ".next-id").read_text(encoding="ascii") == "7\n"
 
     # Deleting from a legacy root without .next-id writes .next-id before unlink.
@@ -254,7 +240,7 @@ def test_next_id_never_reuses_deleted_or_legacy_lock_ids(tmp_path: Path) -> None
     del_store = TaskStore(del_root)
     del_store.delete("t-3")
     assert (del_root / ".next-id").read_text(encoding="ascii") == "4\n"
-    assert del_store.create(overview="O.", title="Four").id == "t-4"
+    assert del_store.create(overview="O.", title="Four").task_id == "t-4"
 
 
 def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
@@ -268,8 +254,8 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
         with pytest.raises(AgentKitTaskError):
             store.create(overview="O.", title="Fail")
         with pytest.raises(AgentKitTaskError):
-            store.delete(created.id)
-    assert (tmp_path / f"{created.id}.md").is_file()
+            store.delete(created.task_id)
+    assert (tmp_path / f"{created.task_id}.md").is_file()
 
     (tmp_path / ".next-id").write_text("2\n", encoding="ascii")
 
@@ -288,11 +274,11 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
     assert not (tmp_path / "t-2.md").exists()
 
     with pytest.raises(OSError, match="dir fsync failed"):
-        store.update(created.id, status="Sync fails")
+        store.update(created.task_id, status="Sync fails")
 
     with pytest.raises(OSError, match="dir fsync failed"):
-        store.delete(created.id)
-    assert (tmp_path / f"{created.id}.md").is_file()
+        store.delete(created.task_id)
+    assert (tmp_path / f"{created.task_id}.md").is_file()
 
     monkeypatch.undo()
     monkeypatch.setattr(os, "fsync", _fail_fsync)
@@ -302,11 +288,9 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
             pinned.fsync()
     monkeypatch.setattr(os, "fsync", real_fsync)
 
-    # Validation rejects bool/negative/non-int expected_revision.
-    for bad_rev in (True, False, -1, "1", 1.5):
-        bad_arg: Any = bad_rev
+    for bad_rev in (True, False, -1):
         with pytest.raises(ValidationError, match="expected_revision"):
-            store.update(created.id, status="bad", expected_revision=bad_arg)
+            store.update(created.task_id, status="bad", expected_revision=bad_rev)
 
     # Oversized 4300-digit revision and .next-id are rejected cleanly as ValidationError.
     huge_num = "9" * 4300

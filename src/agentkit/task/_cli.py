@@ -2,17 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit.task._format import format_task
 from agentkit.task._mcp import serve_state_mcp
 from agentkit.task._skill import run_render_skill
 from agentkit.task._store import TaskStore, default_root
 from agentkit.task._types import (
-    ENV_PROJECT,
     STATES,
     AgentKitTaskError,
     Task,
@@ -31,13 +30,6 @@ def _read_body_arg(raw: str) -> str:
     return raw
 
 
-def _env_projects() -> list[str]:
-    raw = os.environ.get(ENV_PROJECT, "")
-    if not raw.strip(" "):
-        return []
-    return [part.strip(" ") for part in raw.split(",") if part.strip(" ")]
-
-
 def _format_list_line(task: Task) -> str:
     parts = [task.id, task.state, task.title]
     if task.projects:
@@ -49,33 +41,6 @@ def _format_list_line(task: Task) -> str:
     elif task.status is not None:
         parts.append(f"status: {task.status}")
     return "  ".join(parts)
-
-
-def _format_show(task: Task) -> str:
-    lines = [
-        f"id: {task.id}",
-        f"title: {task.title}",
-    ]
-    if task.overview is not None:
-        lines.append(f"overview: {task.overview}")
-    lines.append(f"state: {task.state}")
-    if task.projects:
-        lines.append(f"projects: {', '.join(task.projects)}")
-    if task.thread_key is not None:
-        lines.append(f"thread_key: {task.thread_key}")
-    if task.status is not None:
-        lines.append(f"status: {task.status}")
-    if task.ask is not None:
-        lines.append(f"ask: {task.ask}")
-    lines.append(f"created_at: {task.created_at}")
-    lines.append(f"updated_at: {task.updated_at}")
-    lines.append(f"revision: {task.revision}")
-    header = "\n".join(lines)
-    if not task.body:
-        return header + "\n"
-    if task.body.endswith("\n"):
-        return f"{header}\n\n{task.body}"
-    return f"{header}\n\n{task.body}\n"
 
 
 def _add_root_arg(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -118,17 +83,11 @@ def _build_parser() -> argparse.ArgumentParser:
     create_p.add_argument("--ask", help="One-line ask (required when blocked).")
     create_p.add_argument("--status", help="One-line live status.")
     create_p.add_argument("--thread", dest="thread_key", help="Loose thread link.")
-    proj_group = create_p.add_mutually_exclusive_group()
-    proj_group.add_argument(
+    create_p.add_argument(
         "--project",
         action="append",
         dest="projects",
         help="Optional display/filter project label (repeatable).",
-    )
-    proj_group.add_argument(
-        "--no-project",
-        action="store_true",
-        help="Ignore AGENTKIT_TASK_PROJECT and leave projects empty.",
     )
     create_p.add_argument("--body", default="", help="Markdown body, or '-' for stdin.")
     create_p.add_argument("--json", action="store_true", help="Emit JSON output.")
@@ -234,10 +193,7 @@ def _dump_json(
     return json.dumps(payload, ensure_ascii=ensure_ascii, sort_keys=sort_keys)
 
 
-_Events = list[TaskEvent]
-
-
-def _cmd_list(args: argparse.Namespace, store: TaskStore, _events: _Events) -> None:
+def _cmd_list(args: argparse.Namespace, store: TaskStore) -> None:
     tasks = store.list(
         include_done=args.all,
         state=args.state,
@@ -251,35 +207,30 @@ def _cmd_list(args: argparse.Namespace, store: TaskStore, _events: _Events) -> N
             print(_format_list_line(task))
 
 
-def _cmd_show(args: argparse.Namespace, store: TaskStore, _events: _Events) -> None:
+def _cmd_show(args: argparse.Namespace, store: TaskStore) -> None:
     task = store.get(args.id)
     if args.json:
         print(_dump_json(task.to_dict()))
     else:
-        sys.stdout.write(_format_show(task))
+        text = format_task(task)
+        sys.stdout.write(text if text.endswith("\n") else text + "\n")
 
 
-def _cmd_create(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
-    if args.no_project:
-        projects: list[str] = []
-    elif args.projects is not None:
-        projects = args.projects
-    else:
-        projects = _env_projects()
-    task = store.create(
+def _cmd_create(args: argparse.Namespace, store: TaskStore) -> None:
+    event = store.create(
         title=args.title,
         overview=args.overview,
         state=args.state,
         body=_read_body_arg(args.body),
-        projects=projects,
+        projects=args.projects or (),
         thread_key=args.thread_key,
         status=args.status,
         ask=args.ask,
     )
-    print(_dump_json(events[-1].to_dict()) if args.json else task.id)
+    print(_dump_json(event.to_dict()) if args.json else event.task_id)
 
 
-def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
+def _cmd_update(args: argparse.Namespace, store: TaskStore) -> None:
     kwargs: dict[str, Any] = {}
     for name in ("title", "overview", "state", "ask"):
         if getattr(args, name) is not None:
@@ -300,23 +251,24 @@ def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> 
         kwargs["body"] = _read_body_arg(args.body)
     if not kwargs:
         raise ValidationError("update requires at least one field flag")
-    task = store.update(
+    event = store.update(
         args.id,
         expected_revision=args.expected_revision,
         **kwargs,
     )
     if args.json:
-        print(_dump_json(events[-1].to_dict()))
+        print(_dump_json(event.to_dict()))
     else:
-        print(_format_list_line(task))
+        assert event.new is not None
+        print(_format_list_line(event.new))
 
 
-def _cmd_delete(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
-    store.delete(args.id)
-    print(_dump_json(events[-1].to_dict()) if args.json else args.id)
+def _cmd_delete(args: argparse.Namespace, store: TaskStore) -> None:
+    event = store.delete(args.id)
+    print(_dump_json(event.to_dict()) if args.json else args.id)
 
 
-_TASK_COMMANDS: dict[str, Callable[[argparse.Namespace, TaskStore, _Events], None]] = {
+_TASK_COMMANDS: dict[str, Callable[[argparse.Namespace, TaskStore], None]] = {
     "list": _cmd_list,
     "show": _cmd_show,
     "create": _cmd_create,
@@ -384,15 +336,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.cmd == "state-mcp":
             _cmd_state_mcp(args)
         else:
-            events: _Events = []
             root = _resolve_root(getattr(args, "root", None))
-            store = TaskStore(root, on_event=events.append)
-            _TASK_COMMANDS[args.cmd](args, store, events)
+            _TASK_COMMANDS[args.cmd](args, TaskStore(root))
     except (AgentKitTaskError, OSError) as exc:
         print(f"agentkit task: {exc}", file=sys.stderr)
         return 1
     return 0
-
-
-def entrypoint() -> int:
-    return main()
