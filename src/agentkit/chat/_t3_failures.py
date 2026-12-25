@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple, TypeGuard
 
 from agentkit.chat._bounded import BoundedDict
+from agentkit.chat._validate import check_seconds
 
 SubRow = tuple[str, int]
 SubLookup = Callable[[str], frozenset[SubRow]]
@@ -37,9 +37,10 @@ class FailureTracker:
     """Pure single-threaded state machine for T3 busy and settled failure notices."""
 
     def __init__(self, settle_delay: float, history_cutoff: datetime) -> None:
-        if not is_delay(settle_delay):
-            raise ValueError("settle_delay must be a finite non-negative number")
-        self._settle_delay, self._history_cutoff = float(settle_delay), history_cutoff
+        self._settle_delay = check_seconds(
+            settle_delay, "settle_delay", allow_zero=True
+        )
+        self._history_cutoff = history_cutoff
         self.pending: dict[str, PendingFailure] = {}
         self.seeded_runs: BoundedDict[_K2, None] = BoundedDict(4096, lru=False)
         self.notified: BoundedDict[_K3, None] = BoundedDict(4096, lru=False)
@@ -267,9 +268,3 @@ def parse_iso_utc(v: object) -> datetime | None:
         return None if dt.utcoffset() is None else dt.astimezone(UTC)
     except (ValueError, OverflowError):
         return None
-
-
-def is_delay(v: object) -> bool:
-    if isinstance(v, bool) or not isinstance(v, int | float):
-        return False
-    return math.isfinite(v) and v >= 0

@@ -56,9 +56,6 @@ def test_discord_list_channels_labels_allowed_parent_channels(tmp_path: Path) ->
         # Excluded guilds stay hidden even when their threads are on disk.
         assert _from_worker(h.core.list_channels) == expected
         assert h.core.list_all_threads() == []
-        assert _from_worker(h.core.format_thread_list) == "\n".join(
-            f"{item.label} ({item.id})" for item in expected
-        )
         for call in (h.core.resolve_thread, h.core.read_thread):
             with pytest.raises(ValueError, match="Unknown thread: 'x1'"):
                 call("x1")

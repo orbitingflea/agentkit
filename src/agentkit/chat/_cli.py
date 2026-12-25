@@ -10,8 +10,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.chat._ipc import IPCError, close_fds, open_regular_file_fd, send_command
+from agentkit.chat._attachments import close_fds, open_regular_file_fd
 from agentkit.chat._listing import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, parse_list_query
+from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 
 _FRONTENDS = {

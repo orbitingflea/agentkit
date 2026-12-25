@@ -32,12 +32,10 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class T3Stack:
-    """Running `Core`, `Router`, `T3Bridge`, and `T3FailureWatcher` handles."""
+    """Running `Core` and `Router` handles."""
 
     core: Core
     router: Router
-    bridge: Any
-    watcher: Any
 
 
 @contextlib.contextmanager
@@ -83,7 +81,7 @@ def open_t3_stack(
                 externals=externals,
             )
         )
-        bridge = stack.enter_context(
+        stack.enter_context(
             bridge_factory(
                 router,
                 socket_path=socket_path,
@@ -91,14 +89,13 @@ def open_t3_stack(
                 validate_bind_session=validate_bind_session,
             )
         )
-        watcher = stack.enter_context(watcher_factory(router, runtime))
-        yield T3Stack(core=core, router=router, bridge=bridge, watcher=watcher)
+        stack.enter_context(watcher_factory(router, runtime))
+        yield T3Stack(core=core, router=router)
 
 
 def start_autotitle(
     stack: contextlib.ExitStack,
     core: Core,
-    data_dir: str | Path,
     config: Mapping[str, Any],
     *,
     project_filter: Callable[[str], bool] | None = None,
@@ -108,18 +105,17 @@ def start_autotitle(
 
     options = dict(config)
     options.pop("title_hold", None)
-    limit: dict[str, Any] = {}
-    if "max_title_chars" in options:
-        limit["max_title_chars"] = options.pop("max_title_chars")
     generator = CommandTitleGenerator(
         options.pop("command"),
-        timeout=options.pop("timeout", 30.0),
-        **limit,
+        **{
+            key: options.pop(key)
+            for key in ("timeout", "max_title_chars")
+            if key in options
+        },
     )
     return stack.enter_context(
         AutoTitleWatcher(
             core,
-            data_dir,
             generate=generator,
             project_filter=project_filter,
             **options,

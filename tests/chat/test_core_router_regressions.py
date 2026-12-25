@@ -12,10 +12,10 @@ from support.chat import chat, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._cli import build_parser, run_cli
-from agentkit.chat._ipc import send_command
 from agentkit.chat._prompts import format_delta, format_reply_tag
 from agentkit.chat._router_core import DeliveryCore
 from agentkit.chat._router_store import RouterStore
+from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, Thread
 from agentkit.chat.testing import RecordingAdapter

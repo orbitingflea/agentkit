@@ -20,7 +20,7 @@ from agentkit.chat import (
     SessionInvalidError,
     Thread,
 )
-from agentkit.chat._ipc import send_command
+from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter

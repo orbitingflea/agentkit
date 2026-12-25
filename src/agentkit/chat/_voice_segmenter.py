@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import logging
 import math
-import sys
 import threading
 import time
 import wave
@@ -27,18 +26,13 @@ __all__ = [
     "format_voice_message",
 ]
 
+from agentkit.chat._validate import check_seconds
+
 logger = logging.getLogger("agentkit.chat.voice_segmenter")
 
 ClipKind = Literal["preliminary", "final"]
 TurnEndpointFn = Callable[[bytes], bool]
 _TIME_EPS = 1e-9
-
-
-def _check_num(value: float, name: str, *, allow_zero: bool = False) -> None:
-    bad = value < 0 if allow_zero else value <= 0
-    if isinstance(value, bool) or not math.isfinite(value) or bad:
-        kind = "non-negative" if allow_zero else "positive"
-        raise ValueError(f"{name} must be a finite {kind} number")
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,9 +67,9 @@ class VoiceSegmenterConfig:
             "max_utterance_s",
             "endpoint_window_s",
         ):
-            _check_num(getattr(self, name), name)
+            check_seconds(getattr(self, name), name)
         for name in ("pre_roll_s", "early_chunk_s"):
-            _check_num(getattr(self, name), name, allow_zero=True)
+            check_seconds(getattr(self, name), name, allow_zero=True)
         for lo, hi in (
             ("speech_rms_continue", "speech_rms_start"),
             ("pause_check_s", "silence_commit_s"),
@@ -145,8 +139,6 @@ def format_voice_message(clip: AudioClip) -> str:
 def _frame_rms(frame: bytes) -> float:
     samples = array("h")
     samples.frombytes(frame)
-    if sys.byteorder != "little":
-        samples.byteswap()
     if not samples:
         return 0.0
     mean_sq = sum(s * s for s in samples) / len(samples)

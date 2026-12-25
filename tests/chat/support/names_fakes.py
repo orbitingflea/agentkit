@@ -243,7 +243,6 @@ class AutoTitleEnv:
         kw.setdefault("start", False)
         return AutoTitleWatcher(
             self.core,
-            self.root,
             generate=gen,
             clock=lambda: self.now,
             on_error=lambda ctx, exc: self.errors.append(f"{ctx}: {exc}"),

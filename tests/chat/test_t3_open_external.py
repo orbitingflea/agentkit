@@ -24,7 +24,7 @@ from support.t3_server import (
 
 import agentkit.chat._t3_client as t3_client_mod
 from agentkit.chat import MockAdapter, MockRuntime, Router, SessionInvalidError
-from agentkit.chat._ipc import IPCError, send_command
+from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
 from agentkit.chat.testing import RecordingAdapter
 

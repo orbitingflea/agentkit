@@ -257,7 +257,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             )
         )
         if config.autotitle is not None:
-            start_autotitle(stack, t3.core, config.data_dir, config.autotitle)
+            start_autotitle(stack, t3.core, config.autotitle)
         adapter.bind(t3.router)
         try:
             adapter.run()

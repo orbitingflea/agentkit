@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 
 from agentkit.chat import _external as E
 from agentkit.chat import _listing as L
 from agentkit.chat import _session as S
+from agentkit.chat._core_outbox import check_opts
 from agentkit.chat._leak_guard import check_outbound_text
-from agentkit.chat._types import Channel, ListedThread
 from agentkit.chat._validate import check_str, opt_bool, opt_str
 
 if TYPE_CHECKING:
@@ -47,9 +46,7 @@ def dispatch(
     **opts: Unpack[DispatchOpts],
 ) -> dict[str, Any]:
     """Run one agent CLI command; see `Router.dispatch_command`."""
-    if extra := opts.keys() - DispatchOpts.__optional_keys__:
-        k = next(iter(extra))
-        raise TypeError(f"dispatch() got unexpected keyword argument {k!r}")
+    check_opts(opts, DispatchOpts, "dispatch")
     sid = "" if session_id is None else check_str(session_id, "session_id")
     res_ch, val_sid = opts.get("resolve_channel"), opts.get("validate_session")
     if cmd == "list":
@@ -62,13 +59,6 @@ def dispatch(
         t = S.open_for(router, sid, *v[:4], ch, v[4], res_open, val_sid)
         return {"thread_id": t.id, "key": t.key}
     return _run(router, sid, cmd, args, res_ch, val_sid)
-
-
-def _list_out(
-    chans: Sequence[Channel], rows: Sequence[ListedThread], q: L.ListQuery
-) -> dict[str, Any]:
-    text, notes, _ = L.render_list(chans, rows, q)
-    return {"text": text, "notes": notes} if notes else {"text": text}
 
 
 def _handle_list(
@@ -92,14 +82,14 @@ def _handle_list(
                 bad = (res or q.channel) if unk else q.channel
                 raise ValueError(L.unknown_channel_error(bad, avail)) from None
             raise
-        return _list_out(chans, rows, replace(q, channel=res))
+        return L.render_list(chans, rows, replace(q, channel=res))
     own = None if q.all_channels else S.sole_channel(router, sid)
     chans, rows = router.core.list_thread_rows(channel=own, status=q.status)
     if own is not None:
-        return _list_out(chans, rows, replace(q, channel=own))
+        return L.render_list(chans, rows, replace(q, channel=own))
     if router.externals:
         return E.list_with_externals_rows(chans, rows, router.externals, q)
-    return _list_out(chans, rows, q)
+    return L.render_list(chans, rows, q)
 
 
 def _dispatch_external(

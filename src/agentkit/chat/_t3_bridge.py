@@ -10,11 +10,7 @@ from typing import Any, Self
 from agentkit.chat._router import Router
 from agentkit.chat._rpc import DEFAULT_IO_TIMEOUT, UnixRpcServer
 
-# Commands a caller may run without any subscribed chat thread; `open-thread`
-# also needs `resolve_open_project`.
-_EXTERNAL_COMMANDS = frozenset(
-    {"list", "read", "open-thread", "subscribe", "unsubscribe"}
-)
+_UNSUBSCRIBED_COMMANDS = frozenset({"list", "read", "subscribe", "unsubscribe"})
 
 
 class T3Bridge:
@@ -47,8 +43,7 @@ class T3Bridge:
             self._handle,
             io_timeout=io_timeout,
             enter_request=self._authorize,
-            prepare_path=True,
-            unlink_socket=True,
+            fixed_path=True,
             thread_name="agentkit-chat-t3-bridge",
             closed_error="T3 bridge is closed",
         )
@@ -88,24 +83,19 @@ class T3Bridge:
         )
 
     def _allow_unsubscribed(self, cmd: str, args: dict[str, Any]) -> bool:
-        if cmd == "post":
-            channel = args.get("channel")
-            thread = args.get("thread")
-            return (
-                isinstance(channel, str)
-                and isinstance(thread, str)
-                and bool(thread)
-                and self._router.match_external(channel) is not None
-            )
+        if cmd in _UNSUBSCRIBED_COMMANDS:
+            return True
+        channel = args.get("channel")
+        is_external = (
+            isinstance(channel, str)
+            and self._router.match_external(channel) is not None
+        )
         if cmd == "open-thread":
-            channel = args.get("channel")
-            if (
-                isinstance(channel, str)
-                and self._router.match_external(channel) is not None
-            ):
-                return True
-            return self._resolve_open_project is not None
-        return cmd in _EXTERNAL_COMMANDS
+            return is_external or self._resolve_open_project is not None
+        thread = args.get("thread")
+        return (
+            cmd == "post" and is_external and isinstance(thread, str) and bool(thread)
+        )
 
     def _resolve_query_channel(self, channel: str | None) -> str | None:
         if channel is None or self._resolve_open_project is None:

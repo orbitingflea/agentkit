@@ -17,7 +17,8 @@ from support.chat import chat, is_msg_id, last_prompt_id, wait_until
 from support.cli import run_cli
 
 from agentkit.chat import MockAdapter, MockRuntime, Thread
-from agentkit.chat._ipc import MAX_LINE_BYTES, IPCError, IPCServer, send_command
+from agentkit.chat._ipc import IPCServer
+from agentkit.chat._rpc import MAX_LINE_BYTES, IPCError, send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter

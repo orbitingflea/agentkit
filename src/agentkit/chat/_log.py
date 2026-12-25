@@ -23,14 +23,12 @@ _FoldFn = Callable[[dict[str, Any], list[LogEntry], dict[str, int], Path, int], 
 
 
 def is_file_names(value: object) -> bool:
-    """Return True when `value` is a list of non-empty attachment filename strings."""
     return isinstance(value, list) and all(
         isinstance(name, str) and name for name in value
     )
 
 
 def encode_add(message: Message, ext_id: str = "") -> dict[str, Any]:
-    """Encode an `add` record matching `ThreadStore`'s JSONL schema."""
     record: dict[str, Any] = {
         "op": "add",
         "id": message.id,
@@ -55,7 +53,6 @@ def encode_add(message: Message, ext_id: str = "") -> dict[str, Any]:
 
 
 def encode_edit(msg_id: str, text: str, *, ext_id: str | None = None) -> dict[str, Any]:
-    """Encode an `edit` record matching `ThreadStore`'s JSONL schema."""
     record: dict[str, Any] = {"op": "edit", "id": msg_id, "text": text}
     if ext_id is not None:
         record["ext_id"] = ext_id
@@ -63,7 +60,6 @@ def encode_edit(msg_id: str, text: str, *, ext_id: str | None = None) -> dict[st
 
 
 def encode_delete(msg_id: str) -> dict[str, Any]:
-    """Encode a `delete` record matching `ThreadStore`'s JSONL schema."""
     return {"op": "delete", "id": msg_id}
 
 

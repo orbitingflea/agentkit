@@ -17,7 +17,6 @@ from agentkit.chat._adapter_port import AdapterPort
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._lifecycle import Lifecycle, gated
-from agentkit.chat._prompts import _snippet
 from agentkit.chat._store import ThreadStore, check_opt_uint
 from agentkit.chat._validate import (
     ThreadStatus,
@@ -27,7 +26,7 @@ from agentkit.chat._validate import (
     segment,
 )
 
-__all__ = ["Core", "_snippet"]
+__all__ = ["Core"]
 _Str = str | None
 _Int = int | None
 _Hit = tuple[str, T.Thread]
@@ -119,7 +118,6 @@ class Core:
         **opts: Unpack[O.ReceiveOpts],
     ) -> _Recv:
         O.check_opts(opts, O.ReceiveOpts, "receive")
-        require_str(key, "Thread key")
         return self._o.receive(project, key, text, title, **opts)
 
     @gated
@@ -244,21 +242,7 @@ class Core:
         segment(p, "project")
         check_str(key, "key")
         check_str(title, "title")
-        if op not in ("record", "unrecord", "confirm"):
-            raise ValueError(f"Invalid title_shown op: {op!r}")
         return self._store.mark_title_shown(p, key, title, op, tid)
-
-    @gated
-    def mark_title_shown(
-        self,
-        project: str,
-        key: str,
-        title: str,
-        *,
-        op: O.TitleShownOp = "confirm",
-        thread_id: _Str = None,
-    ) -> bool:
-        return self._title_shown(project, key, title, op, thread_id)
 
     @gated
     def record_title_shown(
@@ -483,15 +467,6 @@ class Core:
             ]
         rows.sort(key=lambda r: (-r.active_at, r.channel_id, r.id))
         return chans, rows
-
-    @gated
-    def format_thread_list(
-        self, *, channel: _Str = None, status: _ListSt = "open", limit: _Int = None
-    ) -> str:
-        L.validate_limit(limit)
-        return L.format_thread_rows(
-            *self.list_thread_rows(channel=channel, status=status), limit
-        )
 
     @gated
     def list_messages(

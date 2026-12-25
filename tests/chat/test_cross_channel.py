@@ -14,13 +14,11 @@ from support.cli import run_cli
 from agentkit.chat import Channel, MockAdapter, MockRuntime, Thread
 from agentkit.chat._listing import (
     check_list_status,
-    format_thread_rows,
     list_args,
     read_args,
     validate_limit,
 )
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import ListedThread
 
 
 class ChannelAdapter(MockAdapter):
@@ -104,25 +102,6 @@ def test_listing_args_are_checked() -> None:
     _bad(TypeError, "thread must be a string", lambda: read_args({"thread": 7}))
 
 
-def test_format_thread_rows_groups_limits_and_flattens_lines() -> None:
-    channels = [Channel("c b", "#ops\nteam"), Channel("a"), Channel("z")]
-    rows = [
-        ListedThread("c b", "#ops\nteam", "t2", "k 2\nx", "done", "Topic", 3.0),
-        ListedThread("a", "", "t3", "k3", "open", "k3", 2.0),
-        ListedThread("a", "", "t1", "t1", "open", "Hello\n  world", 1.0),
-        ListedThread("ghost", "", "t4", "k4", "open", "", 0.0),
-    ]
-    assert format_thread_rows(channels, rows, None) == (
-        "#ops team (c b)\n- t2 key=k 2 x (done) Topic\na\n- t3 key=k3\n"
-        "- t1 Hello world\nghost\n- t4 key=k4\nz"
-    )
-    # The limit applies across channels; channels left empty keep their header.
-    assert format_thread_rows(channels, rows, 2) == (
-        "#ops team (c b)\n- t2 key=k 2 x (done) Topic\na\n- t3 key=k3\nz"
-    )
-    assert format_thread_rows([], [], None) == ""
-
-
 def test_core_lists_visible_channels_and_threads(tmp_path: Path) -> None:
     adapter = ChannelAdapter(
         (Channel("p1", "#one"), Channel("p3", "#empty"), Channel("hide", "#h")),
@@ -146,25 +125,6 @@ def test_core_lists_visible_channels_and_threads(tmp_path: Path) -> None:
         assert [t.id for _, t in core.list_all_threads(status="done")] == ["a2"]
         assert [t.id for _, t in core.list_all_threads(channel="p2")] == ["b1"]
         assert core.list_all_threads(channel="hide") == []
-        assert core.format_thread_list() == (
-            "#one (p1)\n- a1 key=k-a1 Alpha\np2\n- b1 key=k-b1\n#empty (p3)"
-        )
-        assert core.format_thread_list(status="all", limit=1) == (
-            "#one (p1)\n- a2 key=k-a2 (done)\np2\n#empty (p3)"
-        )
-        assert core.format_thread_list(channel="p3") == "#empty (p3)"
-        assert core.format_thread_list(channel="p2", status="done") == "p2"
-        for bad in ("hide", "nope"):
-            _bad(
-                ValueError,
-                f"Unknown channel: '{bad}'",
-                lambda b=bad: core.format_thread_list(channel=b),
-            )
-        _bad(
-            ValueError,
-            "Invalid status",
-            lambda: core.format_thread_list(status=cast(Any, "closed")),
-        )
         adapter.channels.append("p9")
         _bad(TypeError, "must return Channel items", core.list_channels)
 

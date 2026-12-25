@@ -191,14 +191,6 @@ def test_has_files_forwarding_and_type_validation() -> None:
     kw_port.edit("p1", "k1", ext_id, "c")
     assert kw_adapter.edit_kwargs == [{"has_files": True}, {"has_files": False}]
 
-    with pytest.raises(TypeError, match="has_files must be a bool"):
-        kw_port.edit("p1", "k1", ext_id, "d", has_files=cast(Any, "yes"))
-
-    rec = RecordingAdapter()
-    rec_id = rec.send("p1", "k1", "a")
-    with pytest.raises(TypeError, match="has_files must be a bool"):
-        rec.edit("p1", "k1", rec_id, "b", has_files=cast(Any, 1))
-
     no_files = RecordingAdapter(supports_files=False)
     no_files_port = AdapterPort(no_files)
     buf = io.BufferedReader(io.BytesIO(b"x"))
@@ -338,11 +330,6 @@ def test_edit_append_and_can_edit_capabilities() -> None:
     assert not minimal.supports_edit_append
     assert minimal.can_edit("m-1", "text") is True
     assert minimal.can_edit("m-1", "text", allow_append=True) is True
-    with pytest.raises(TypeError, match="allow_append must be a bool"):
-        minimal.edit("p1", "k1", "m-1", "hi", allow_append=cast(Any, 1))
-    with pytest.raises(TypeError, match="allow_append must be a bool"):
-        minimal.can_edit("m-1", "hi", allow_append=cast(Any, 1))
-
     adapter = _AppendAdapter()
     port = AdapterPort(adapter)
     assert port.supports_edit_append

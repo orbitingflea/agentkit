@@ -73,7 +73,7 @@ class NameSync:
         lim = limits or Limits()
         self._source, self._clock, self._lim = source, clock, lim
         self._reconcile, self._gen, self._stopping = reconcile_status, 0, False
-        self._auto = nt.NameAutomaton(lim, codec, lim.unclear_window)
+        self._auto = nt.NameAutomaton(lim, codec)
         self._ledger, self._ld = led.Ledger(data_dir), LedgerState()
         self._pacer = led.Pacer(
             lim.pacer_rate, lim.pacer_burst, clock=clock, sleep=sleep

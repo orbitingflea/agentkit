@@ -176,7 +176,7 @@ def test_load_config_defaults_and_validation(tmp_path: Path) -> None:
         ({"extra": 1}, "unknown"),
     ]
     for overrides, match in bad_cases:
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises((TypeError, ValueError), match=match):
             load_config(_write_config(tmp_path, **overrides))
     with pytest.raises(TypeError):
         load_config(_write_config(tmp_path, t3code=[]))
@@ -187,11 +187,11 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
 ) -> None:
     import agentkit.chat.t3code as t3code_mod
 
-    made: list[tuple[Any, Any, dict[str, Any]]] = []
+    made: list[tuple[Any, dict[str, Any]]] = []
 
     class FakeWatcher:
-        def __init__(self, core: Any, data_dir: Any, **kwargs: Any) -> None:
-            made.append((core, data_dir, kwargs))
+        def __init__(self, core: Any, **kwargs: Any) -> None:
+            made.append((core, kwargs))
 
         def __enter__(self) -> Self:
             return self
@@ -230,9 +230,8 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
     cfg_default = _write_config(tmp_path, port=0, autotitle={"command": echo_cmd})
     assert cli_entrypoint(["--config", str(cfg_default)]) == 0
 
-    (c_core, c_dir, custom), (d_core, d_dir, default) = made
+    (c_core, custom), (d_core, default) = made
     assert isinstance(c_core, Core) and isinstance(d_core, Core)
-    assert c_dir == str(tmp_path / "data") and d_dir == str(tmp_path / "data")
     custom_gen = custom.pop("generate")
     default_gen = default["generate"]
     assert custom == {"interval": 3, "project_filter": None}

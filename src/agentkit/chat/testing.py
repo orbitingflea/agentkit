@@ -6,10 +6,11 @@ import threading
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import BinaryIO, TypeVar
 
 from agentkit.chat._types import Channel
 
+T = TypeVar("T")
 TurnCallback = Callable[[str, str, Mapping[str, str]], None]
 
 
@@ -117,12 +118,10 @@ class RecordingAdapter:
         next_thread_key: str | None = None,
         on_send: Callable[[str, str, str], None] | None = None,
         on_edit: Callable[[str, str, str, str], str | None] | None = None,
-        on_delete: Callable[[str, str, str], None] | None = None,
         on_notify: Callable[[str, str, str], None] | None = None,
         on_set_busy: Callable[[str, str, bool], None] | None = None,
         on_set_status: Callable[[str, str, str | None], None] | None = None,
         on_change_hook: Callable[[str, str], None] | None = None,
-        on_title_changed: Callable[[str, str], None] | None = None,
         on_create_thread: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self._lock = threading.Lock()
@@ -141,12 +140,10 @@ class RecordingAdapter:
         self.next_thread_key = next_thread_key
         self.on_send = on_send
         self.on_edit = on_edit
-        self.on_delete = on_delete
         self.on_notify = on_notify
         self.on_set_busy = on_set_busy
         self.on_set_status = on_set_status
         self.on_change_hook = on_change_hook
-        self.on_title_changed = on_title_changed
         self.on_create_thread = on_create_thread
         self.reply_tos: list[str | None] = []
         self.files: list[tuple[tuple[str, bytes], ...]] = []
@@ -193,8 +190,6 @@ class RecordingAdapter:
         *,
         has_files: bool = False,
     ) -> str | None:
-        if not isinstance(has_files, bool):
-            raise TypeError("has_files must be a bool")
         rewritten = (
             self.on_edit(project, key, msg_id, text)
             if self.on_edit is not None
@@ -218,8 +213,6 @@ class RecordingAdapter:
             raise KeyError(f"Unknown message {msg_id!r} in project {project!r}")
 
     def delete(self, project: str, key: str, msg_id: str) -> None:
-        if self.on_delete is not None:
-            self.on_delete(project, key, msg_id)
         with self._cond:
             for idx, item in enumerate(self.messages):
                 if item.msg_id == msg_id and item.project == project:
@@ -269,8 +262,6 @@ class RecordingAdapter:
         with self._cond:
             self.title_changes.append((project, key))
             self._cond.notify_all()
-        if self.on_title_changed is not None:
-            self.on_title_changed(project, key)
 
     def list_channels(self) -> list[Channel]:
         with self._lock:
@@ -297,38 +288,27 @@ class RecordingAdapter:
                 self.create_log.append("exit")
                 self._cond.notify_all()
 
+    def _wait_for(
+        self, items: list[T], count: int, what: str, timeout: float
+    ) -> list[T]:
+        with self._cond:
+            if not self._cond.wait_for(lambda: len(items) >= count, timeout):
+                raise TimeoutError(
+                    f"Timed out waiting for {count} {what} (got {len(items)})"
+                )
+            return list(items)
+
     def wait_messages(
         self, count: int, *, timeout: float = 5.0
     ) -> list[RecordedMessage]:
-        with self._cond:
-            if not self._cond.wait_for(
-                lambda: len(self.messages) >= count, timeout=timeout
-            ):
-                raise TimeoutError(
-                    f"Timed out waiting for {count} messages (got {len(self.messages)})"
-                )
-            return list(self.messages)
+        return self._wait_for(self.messages, count, "messages", timeout)
 
     def wait_notices(
         self, count: int, *, timeout: float = 5.0
     ) -> list[tuple[str, str, str]]:
-        with self._cond:
-            if not self._cond.wait_for(
-                lambda: len(self.notices) >= count, timeout=timeout
-            ):
-                raise TimeoutError(
-                    f"Timed out waiting for {count} notices (got {len(self.notices)})"
-                )
-            return list(self.notices)
+        return self._wait_for(self.notices, count, "notices", timeout)
 
     def wait_busy(
         self, count: int, *, timeout: float = 5.0
     ) -> list[tuple[str, str, bool]]:
-        with self._cond:
-            if not self._cond.wait_for(
-                lambda: len(self.busy) >= count, timeout=timeout
-            ):
-                raise TimeoutError(
-                    f"Timed out waiting for {count} busy events (got {len(self.busy)})"
-                )
-            return list(self.busy)
+        return self._wait_for(self.busy, count, "busy events", timeout)

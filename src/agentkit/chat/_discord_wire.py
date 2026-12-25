@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from agentkit.chat._core import _snippet
 from agentkit.chat._discord_names import DISCORD_MAX_THREAD_NAME, type_value
+from agentkit.chat._prompts import snippet
 from agentkit.chat._types import Message
 from agentkit.chat._validate import require_str
 
@@ -161,12 +161,12 @@ def reply_fields(
         and getattr(author, "id", None) not in allowed_user_ids
     ):
         return fields
-    snippet = _snippet(getattr(resolved, "content", "") or "")
-    if not snippet and getattr(resolved, "attachments", None):
-        snippet = "[attachment]"
-    if snippet:
+    excerpt = snippet(getattr(resolved, "content", "") or "")
+    if not excerpt and getattr(resolved, "attachments", None):
+        excerpt = "[attachment]"
+    if excerpt:
         name = getattr(author, "display_name", "") or ""
-        fields["reply_fallback"] = f'{name} "{snippet}"'.lstrip()
+        fields["reply_fallback"] = f'{name} "{excerpt}"'.lstrip()
     return fields
 
 

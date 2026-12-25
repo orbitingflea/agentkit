@@ -17,9 +17,7 @@ from agentkit.chat._app import T3Stack, install_signals, open_t3_stack, start_au
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
-    parse_status_feed,
     parse_t3code,
-    parse_taskboard,
     reject_unknown_keys,
     require_path,
 )
@@ -101,7 +99,7 @@ def test_parse_t3code_attach_only_and_spawn_modes() -> None:
         )
 
 
-def test_parse_autotitle_status_feed_and_taskboard() -> None:
+def test_parse_autotitle() -> None:
     assert parse_autotitle(None) is None
     assert parse_autotitle(False) is None
     at = parse_autotitle(
@@ -120,39 +118,6 @@ def test_parse_autotitle_status_feed_and_taskboard() -> None:
         parse_autotitle({"command": ["echo"], "title_hold": 10}, allow_title_hold=False)
     with pytest.raises(ValueError, match="command is required"):
         parse_autotitle({})
-    with pytest.raises(ValueError, match="milestones"):
-        parse_autotitle({"command": ["echo"], "milestones": [0]})
-    with pytest.raises(ValueError, match="max_title_chars"):
-        parse_autotitle({"command": ["echo"], "max_title_chars": True})
-
-    assert parse_status_feed(None) is None
-    assert parse_status_feed(False) is None
-    sf = parse_status_feed(
-        {"command": ["feed"], "restart_delay": 2, "max_restart_delay": 10}
-    )
-    assert sf is not None and sf["restart_delay"] == 2
-    with pytest.raises(ValueError, match="max_restart_delay must be >= restart_delay"):
-        parse_status_feed(
-            {"command": ["feed"], "restart_delay": 5, "max_restart_delay": 2}
-        )
-    with pytest.raises(ValueError, match="command"):
-        parse_status_feed({"command": ["bad\x00cmd"]})
-
-    assert parse_taskboard(None) is None
-    assert parse_taskboard(False) is None
-    tb = parse_taskboard(
-        {
-            "command": ["tasks"],
-            "command_name": "my-board_1",
-            "timeout": 5,
-            "page_size": 8,
-        }
-    )
-    assert tb is not None and tb["page_size"] == 8
-    with pytest.raises(ValueError, match="command_name"):
-        parse_taskboard({"command": ["tasks"], "command_name": "Bad Name!"})
-    with pytest.raises(ValueError, match="page_size"):
-        parse_taskboard({"command": ["tasks"], "page_size": 9})
 
 
 def test_open_t3_stack_shutdown_order_and_partial_rollback(tmp_path: Path) -> None:
@@ -242,7 +207,6 @@ def test_start_autotitle_and_install_signals(tmp_path: Path) -> None:
         watcher = start_autotitle(
             stack,
             core,
-            tmp_path,
             {
                 "command": [sys.executable, "-c", "print('Short Title')"],
                 "title_hold": 120.0,
