@@ -15,10 +15,6 @@ from agentkit.helper import Plugin, Post, _batch, _cli, _config, _slots
 from agentkit.helper._root import Root
 
 
-class _SimulatedKill(BaseException):
-    """Uncaught BaseException simulating SIGKILL mid-admit."""
-
-
 def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_before_config(
     tree: Any,
     fake_agent: Any,
@@ -31,13 +27,8 @@ def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_bef
 
     # 1. Missing or invalid workspace retains cleanly with backoff (never raises KeyError).
     for bad_helper in (
-        {"launch": {"model": "m"}, "launches": ["t3-thread"], "when": []},
-        {
-            "workspace": "bogus",
-            "launch": {"model": "m"},
-            "launches": ["t3-thread"],
-            "when": [],
-        },
+        {"launch": {"model": "m"}},
+        {"workspace": "bogus", "launch": {"model": "m"}},
     ):
         sid = f"s-ws-{bad_helper.get('workspace', 'missing')}"
         conf = {
@@ -67,11 +58,11 @@ def test_checkpoint_first_admit_retains_missing_workspace_and_persists_crash_bef
     conf_ok = tree.conf({"p": mod}, workspace="transcript")
 
     def _kill_read(*args: Any) -> Any:
-        raise _SimulatedKill("sigkill during read_snapshot")
+        raise tree.Kill("sigkill during read_snapshot")
 
     monkeypatch.setattr(_batch, "read_snapshot", _kill_read)
     for expected in range(1, _config.MAX_TRIES + 1):
-        with pytest.raises(_SimulatedKill):
+        with pytest.raises(tree.Kill):
             _cli.batch(root_k, conf_ok)
         st_k = tree.read_state(root_k)
         assert st_k is not None

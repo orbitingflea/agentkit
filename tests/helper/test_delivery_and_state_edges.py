@@ -128,6 +128,8 @@ def test_edge_cases_surrogate_cooldown_fences_and_delivered_scope(
         'Ran:\n```bash\npytest -q\n```\n\n```json\n{"a": "ok", "b": "ok"}\n```',
         '```json\n{"a": "ok", "b": "ok"}\n```\n```bash\necho 1\n```\n```bash\necho 2\n```',
         '```json\u00a0\n{"a": "ok", "b": "ok"}\n```',
+        'Here is the result: {"a": "ok", "b": "ok"}',
+        '{"a": "partial"}\nFinal: {"a": "ok", "b": "ok"}',
     ):
         assert _reply._parse_merged_reply(text, ("a", "b")) == {"a": "ok", "b": "ok"}
 
@@ -178,10 +180,6 @@ def test_edge_cases_surrogate_cooldown_fences_and_delivered_scope(
         "msg-1-old",
         "msg-2",
     ]
-
-
-class _SimulatedKill(BaseException):
-    """Uncaught BaseException simulating SIGKILL after admit() checkpoint."""
 
 
 def test_d2_delivered_for_unions_coalesced_files_across_ttl_and_max_crashes(
@@ -266,7 +264,7 @@ def test_d2_delivered_for_unions_coalesced_files_across_ttl_and_max_crashes(
     def _kill_handle(ctx: Any, _rec: Any) -> tuple[Post, ...]:
         if kill_once[0]:
             kill_once[0] = False
-            raise _SimulatedKill("sigkill")
+            raise tree.Kill("sigkill")
         return (
             Post("first", "k1", cooldown_s=0.0),
             Post("second", "k2", cooldown_s=0.0),
@@ -289,7 +287,7 @@ def test_d2_delivered_for_unions_coalesced_files_across_ttl_and_max_crashes(
             "crashes": {"1.json": _config.MAX_TRIES - 1},
         },
     )
-    with pytest.raises(_SimulatedKill):
+    with pytest.raises(tree.Kill):
         _cli.run(croot, crash_conf)
     st_killed = Root(croot).load()
     assert st_killed["delivered_for"] == ["1.json", "2.json"]

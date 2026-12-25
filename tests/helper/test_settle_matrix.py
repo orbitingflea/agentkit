@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
-import types
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from agentkit.helper import BatchRequest, Plugin, Post
 from agentkit.helper._cli import entrypoint
-
-
-class _SimulatedKill(BaseException):
-    """Uncaught BaseException simulating SIGKILL before settlement."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +25,6 @@ class MatrixCase:
     crashes: dict[str, int]
     retry_set: bool
     posts: tuple[str, ...]
-    defect: str | None = None
 
 
 CASES: tuple[MatrixCase, ...] = (
@@ -92,81 +85,7 @@ CASES: tuple[MatrixCase, ...] = (
 
 
 def _case_id(case: MatrixCase) -> str:
-    base = f"{case.mode}-{case.fault}"
-    return f"{base}[{case.defect}]" if case.defect else base
-
-
-def _jsonl(text: str) -> str:
-    return json.dumps({"role": "user", "content": text}) + "\n"
-
-
-def _make_record(
-    status: str = "ok",
-    reply: str | None = "ok",
-    error_kind: str | None = None,
-) -> SimpleNamespace:
-    usage = SimpleNamespace(context_tokens=100, cache_read_tokens=0)
-    return SimpleNamespace(
-        status=status,
-        reply=reply,
-        error_kind=error_kind,
-        usage=usage,
-    )
-
-
-def _install_fake_agentkit(
-    monkeypatch: pytest.MonkeyPatch,
-    behavior: dict[str, Any],
-) -> None:
-    import agentkit.agent as real_agentkit
-
-    mod: Any = types.ModuleType("agentkit.agent")
-    mod.decode_transcript_bytes = real_agentkit.decode_transcript_bytes
-    mod.render_session_view = real_agentkit.render_session_view
-    mod.HostWorkspace = lambda cwd, writable: SimpleNamespace(
-        cwd=cwd, writable=writable
-    )
-    mod.McpServer = lambda command, env: SimpleNamespace(command=command, env=env)
-    mod.AllowlistTools = lambda servers, tools, read_files: SimpleNamespace(
-        servers=servers, tools=tools, read_files=read_files
-    )
-    mod.LaunchConfig = lambda **kw: SimpleNamespace(**kw)
-
-    class _Session:
-        def __init__(
-            self,
-            lc: Any,
-            w: Any,
-            allow: Any,
-            *,
-            resume_id: str | None = None,
-            source: str = "",
-            store_prompt: bool = False,
-            prior_context_tokens: int = 0,
-            lane: str | None = None,
-            expire_idle: bool = False,
-        ) -> None:
-            self.session_id = resume_id
-
-        def turn(self, prompt: str) -> SimpleNamespace:
-            self.session_id = self.session_id or "sid-1"
-            return SimpleNamespace(record=behavior["next_turn"](prompt))
-
-    def _run(
-        prompt: str,
-        *,
-        config: Any = None,
-        workspace: Any = None,
-        tools: Any = None,
-        source: str = "",
-        store_prompt: bool = False,
-        system_prompt: str | None = None,
-    ) -> SimpleNamespace:
-        return SimpleNamespace(record=behavior["next_run"](prompt))
-
-    mod.Session = _Session
-    mod.run = _run
-    monkeypatch.setattr("agentkit.agent", mod)
+    return f"{case.mode}-{case.fault}"
 
 
 def _make_inbox(tmp_path: Path) -> tuple[Path, Path, list[str]]:
@@ -227,72 +146,46 @@ def _write_config(
     (cfg_dir / "config.toml").write_text("\n".join(lines), encoding="utf-8")
 
 
-def _register_plugin(
-    monkeypatch: pytest.MonkeyPatch,
-    mod_name: str,
-    plugin: Plugin,
-) -> Any:
-    mod: Any = types.ModuleType(mod_name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, mod_name, mod)
-    return mod
-
-
-def _build_turn_handler(
-    mode: str,
-    phase: dict[str, Any],
-    call_index: list[int],
-) -> Any:
-    def _next(_prompt: str) -> SimpleNamespace:
-        idx = call_index[0]
-        call_index[0] += 1
-        fault = phase["fault"]
-        if fault == "turn_raises":
-            raise RuntimeError("runner crashed")
-        if fault == "turn_not_ok":
-            return _make_record(status="error", reply=None, error_kind="transient")
-        if fault == "input_too_large":
-            return _make_record(
-                status="error", reply=None, error_kind="input_too_large"
-            )
-        if fault == "partial_turn_error":
-            if idx == 0:
-                return _make_record(status="ok", reply="ok")
-            return _make_record(status="error", reply=None, error_kind="transient")
-        if fault == "unparseable_reply":
-            return _make_record(status="ok", reply="not-json")
-        if mode == "merged":
-            return _make_record(
-                status="ok", reply=json.dumps({"p1": "ok1", "p2": "ok2"})
-            )
-        return _make_record(status="ok", reply="ok")
-
-    return _next
+def _queue_step(fake_agent: Any, mode: str, fault: str) -> None:
+    add = (
+        fake_agent.add_run if mode in ("stateless", "requests") else fake_agent.add_turn
+    )
+    if fault == "turn_raises":
+        add(raise_exc=RuntimeError("runner crashed"))
+        if mode == "requests":
+            add(raise_exc=RuntimeError("runner crashed"))
+    elif fault == "turn_not_ok":
+        add(status="error", reply=None, error_kind="transient")
+        if mode == "requests":
+            add(status="error", reply=None, error_kind="transient")
+    elif fault == "input_too_large":
+        add(status="error", reply=None, error_kind="input_too_large")
+        if mode == "requests":
+            add(status="error", reply=None, error_kind="input_too_large")
+    elif fault == "partial_turn_error":
+        add("ok")
+        add(status="error", reply=None, error_kind="transient")
+    elif fault == "unparseable_reply":
+        add("not-json")
+    elif mode == "merged":
+        add(json.dumps({"p1": "ok1", "p2": "ok2"}))
+    else:
+        add("ok")
+        if mode == "requests":
+            add("ok")
 
 
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
 def test_settle_matrix(
     case: MatrixCase,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tree: Any,
+    fake_agent: Any,
+    plugin: Any,
 ) -> None:
-    cfg_home = tmp_path / "cfg"
-    state_home = tmp_path / "state"
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_home))
-    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
-
-    inbox_log, inbox_mode, inbox_cmd = _make_inbox(tmp_path)
-    tx = tmp_path / "transcript.jsonl"
-    tx.write_text(_jsonl("L1"), encoding="utf-8")
-
-    root = state_home / "agentkit-helper" / b"sess-matrix".hex() / "h"
-    queue = root / "queue"
-    queue.mkdir(parents=True)
-
+    inbox_log, inbox_mode, inbox_cmd = _make_inbox(tree.tmp)
+    tx = tree.write_transcript("transcript.jsonl", ["L1"])
+    root = tree.root_for("sess-matrix", "h")
     phase: dict[str, Any] = {"tag": "t1", "fault": "none"}
-    call_index = [0]
-    turn_fn = _build_turn_handler(case.mode, phase, call_index)
-    _install_fake_agentkit(monkeypatch, {"next_turn": turn_fn, "next_run": turn_fn})
 
     def _make_plugin(name: str, *, is_requests: bool = False) -> Plugin:
         def _preamble(_ctx: Any) -> str:
@@ -315,7 +208,7 @@ def test_settle_matrix(
         def _handle(_ctx: Any, rec: Any) -> tuple[Post, ...]:
             f = phase["fault"]
             if f == "kill_before_commit" and name == "p1":
-                raise _SimulatedKill("sigkill")
+                raise tree.Kill("sigkill")
             if f == "handle_error" or (f == "partial_handle_error" and name == "p1"):
                 raise RuntimeError(f"{name} handle boom")
             if is_requests:
@@ -330,53 +223,45 @@ def test_settle_matrix(
             requests=_requests if is_requests else None,
         )
 
-    mod_p1 = _register_plugin(
-        monkeypatch,
-        "matrix_p1",
-        _make_plugin("p1", is_requests=(case.mode == "requests")),
+    plugin.register(
+        _make_plugin("p1", is_requests=(case.mode == "requests")), name="matrix_p1"
     )
     plugin_mods = {"p1": "matrix_p1"}
-    mod_p2 = None
     if case.mode == "merged":
-        mod_p2 = _register_plugin(monkeypatch, "matrix_p2", _make_plugin("p2"))
+        plugin.register(_make_plugin("p2"), name="matrix_p2")
         plugin_mods["p2"] = "matrix_p2"
 
     _write_config(
-        cfg_home / "agentkit-helper",
+        tree.conf_dir,
         mode=case.mode,
         inbox_cmd=inbox_cmd,
         plugin_mods=plugin_mods,
     )
 
-    ev_base = {
-        "event": "Stop",
-        "launch": "interactive-cli",
-        "session_id": "sess-matrix",
-        "transcript_path": str(tx),
-    }
+    ev_base = tree.event(session_id="sess-matrix", transcript_path=str(tx))
 
     # Turn 1: clean baseline commit on line 1 (establishes talk + mark naturally).
-    (queue / "1.json").write_text(json.dumps({**ev_base, "id": "1"}), encoding="utf-8")
+    _queue_step(fake_agent, case.mode, "none")
+    tree.enqueue("sess-matrix", "h", {**ev_base, "id": "1"}, name="1.json")
     assert entrypoint(["run", str(root)]) == 0
-    assert not list(queue.glob("*.json"))
+    assert not tree.queue_files(root)
     if inbox_log.exists():
         inbox_log.unlink()
 
     # Turn 2: append line 2, enqueue 2.json, arm the fault, and run.
-    with tx.open("a", encoding="utf-8") as fh:
-        fh.write(_jsonl("L2"))
-    (queue / "2.json").write_text(json.dumps({**ev_base, "id": "2"}), encoding="utf-8")
+    tree.append_transcript(tx, ["L2"])
+    tree.enqueue("sess-matrix", "h", {**ev_base, "id": "2"}, name="2.json")
 
     phase["tag"] = "t2"
     phase["fault"] = case.fault
-    call_index[0] = 0
+    _queue_step(fake_agent, case.mode, case.fault)
 
     if case.fault == "load_error":
-        del mod_p1.PLUGIN
-        if mod_p2 is not None:
-            del mod_p2.PLUGIN
+        delattr(sys.modules["matrix_p1"], "PLUGIN")
+        if case.mode == "merged":
+            delattr(sys.modules["matrix_p2"], "PLUGIN")
     elif case.fault == "partial_load_error":
-        del mod_p1.PLUGIN
+        delattr(sys.modules["matrix_p1"], "PLUGIN")
     elif case.fault == "inbox_fails":
         inbox_mode.write_text(
             "fail_second" if case.mode == "merged" else "fail_all",
@@ -384,14 +269,15 @@ def test_settle_matrix(
         )
 
     if case.fault == "kill_before_commit":
-        with pytest.raises(_SimulatedKill):
+        with pytest.raises(tree.Kill):
             entrypoint(["run", str(root)])
     else:
         assert entrypoint(["run", str(root)]) == 0
 
     # Assert observable outcomes: remaining queue, disk state.json, and inbox posts.
-    remaining = sorted(p.name for p in queue.glob("*.json"))
-    state = json.loads((root / "state.json").read_text("utf-8"))
+    remaining = tree.queue_files(root)
+    state = tree.read_state(root)
+    assert state is not None
     posts = (
         tuple(json.loads(line) for line in inbox_log.read_text("utf-8").splitlines())
         if inbox_log.exists()

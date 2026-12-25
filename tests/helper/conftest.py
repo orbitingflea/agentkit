@@ -21,15 +21,16 @@ _INBOX_SCRIPT = """import json, pathlib, sys
 log_p, fail_p, args = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3:]
 text = sys.stdin.read()
 if fail_p.exists():
-    raw = fail_p.read_text("utf-8").strip().split()
-    rem, rc = (int(raw[0]) if raw else 0), (int(raw[1]) if len(raw) > 1 else 1)
-    if rem > 0:
-        fail_p.unlink(missing_ok=True) if rem == 1 else fail_p.write_text(f"{rem - 1} {rc}", "utf-8")
-        sys.stderr.write("simulated inbox failure\\n")
-        raise SystemExit(rc)
+    fail_p.unlink(missing_ok=True)
+    sys.stderr.write("simulated inbox failure\\n")
+    raise SystemExit(1)
 with log_p.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({"args": args, "text": text}) + "\\n")
 """
+
+
+class Kill(BaseException):
+    """Sentinel BaseException simulating process termination mid-run."""
 
 
 class FakeClock:
@@ -55,6 +56,8 @@ class FakeClock:
 
 class FakeTree:
     """Isolated XDG config/state/data tree under tmp_path."""
+
+    Kill = Kill
 
     def __init__(self, tmp_path: Path) -> None:
         self.tmp = tmp_path
@@ -88,6 +91,17 @@ class FakeTree:
             self._seq += 1
             name = f"{self._seq:04d}.json"
         return self.enqueue_raw(session_id, helper, json.dumps(dict(event)), name=name)
+
+    def enqueue_root(
+        self,
+        session_id: str,
+        helper: str,
+        event: Mapping[str, Any],
+        *,
+        name: str | None = None,
+    ) -> Path:
+        self.enqueue(session_id, helper, event, name=name)
+        return self.root_for(session_id, helper)
 
     def enqueue_raw(self, session_id: str, helper: str, raw: str, *, name: str) -> Path:
         q = self.root_for(session_id, helper) / "queue"
@@ -170,8 +184,6 @@ class FakeTree:
         plugins: Mapping[str, str],
         *,
         workspace: str = "empty",
-        launches: list[str] | None = None,
-        when: list[dict[str, Any]] | None = None,
         inbox_cmd: list[str] | None = None,
         helper: str = "light",
     ) -> dict[str, Any]:
@@ -180,8 +192,6 @@ class FakeTree:
                 helper: {
                     "workspace": workspace,
                     "launch": {"model": "m"},
-                    "launches": launches or ["interactive-cli", "t3-thread"],
-                    "when": when or [{"events": ["Stop"]}],
                 }
             },
             "plugin": {k: {"entry": v, "helper": helper} for k, v in plugins.items()},
@@ -407,8 +417,8 @@ class FakeInbox:
             str(self._fail),
         ]
 
-    def fail_next(self, count: int = 1, rc: int = 1) -> None:
-        self._fail.write_text(f"{count} {rc}", encoding="utf-8")
+    def fail_next(self) -> None:
+        self._fail.write_text("1", encoding="utf-8")
 
     def records(self) -> list[dict[str, Any]]:
         if not self._log.is_file():

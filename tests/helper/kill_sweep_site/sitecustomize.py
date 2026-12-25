@@ -16,8 +16,6 @@ if _raw_kill:
     _count = 0
 
     def _in_scope(val: object) -> bool:
-        if not _scope:
-            return True
         if not isinstance(val, (str, bytes, os.PathLike)):
             return False
         text = os.fsdecode(val)

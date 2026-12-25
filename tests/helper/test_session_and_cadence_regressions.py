@@ -32,11 +32,7 @@ def test_multi_plugin_shared_session_resumes_across_subsets_and_rotates_pre_prom
     mb = plugin.register(Plugin(lambda c: f"pre-b-{ver[0]}", _p_b, lambda c, r: ()))
     for _ in range(6):
         fake_agent.add_turn(json.dumps({"a": "ok", "b": "ok"}), context_tokens=10)
-    conf = tree.conf(
-        {"a": ma, "b": mb},
-        workspace="transcript",
-        when=[{"events": ["PostTool", "Stop"]}],
-    )
+    conf = tree.conf({"a": ma, "b": mb}, workspace="transcript")
     root = tree.root_for("s-mp", "light")
     dir_a, dir_b = tree.tmp / "dir_a", tree.tmp / "dir_b"
     dir_a.mkdir()
@@ -131,7 +127,7 @@ def test_rotated_session_transient_failure_resets_stale_mark_line(
     _cli.run(root, conf)
 
     clock.advance(_config.IDLE_S + 10.0)
-    inbox.fail_next(1)
+    inbox.fail_next()
     tree.enqueue(
         "s-rot",
         "light",

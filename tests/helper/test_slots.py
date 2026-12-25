@@ -19,8 +19,6 @@ import pytest
 
 from agentkit.helper import _config, _slots
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
 
 def test_max_concurrency_validation(caplog: pytest.LogCaptureFixture) -> None:
     assert _config.max_concurrency({}) == _config.DEFAULT_MAX_CONCURRENCY == 4

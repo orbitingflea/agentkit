@@ -89,11 +89,7 @@ def test_defer_preserves_crashes_for_g3_and_max_tries(
             lambda c, r: (),
         )
     )
-    conf = tree.conf(
-        {"p": mod},
-        workspace="transcript",
-        when=[{"events": ["Stop"]}, {"events": ["PromptSubmit"]}],
-    )
+    conf = tree.conf({"p": mod}, workspace="transcript")
     fake_agent.add_turn("ok", context_tokens=10)
 
     root = tree.root_for("s-defer", "light")

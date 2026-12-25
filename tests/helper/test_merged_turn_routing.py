@@ -113,7 +113,6 @@ def test_merged_turn_zero_one_and_multi_plugin_routing(
     conf = tree.conf(
         {"alpha": alpha, "beta": beta},
         workspace="transcript",
-        when=[{"events": ["Stop"], "every_s": 300}],
         inbox_cmd=inbox.cmd,
     )
     root = tree.root_for("s-merged", "light")

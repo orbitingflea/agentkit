@@ -28,6 +28,47 @@ def _helper_hook_bin() -> str:
     return hook_bin
 
 
+def _hook_env(tree: Any, t3_base: Path) -> dict[str, str]:
+    return {
+        "HOME": str(tree.home),
+        "XDG_CONFIG_HOME": str(tree.config_home),
+        "XDG_STATE_HOME": str(tree.state_home),
+        "XDG_DATA_HOME": str(tree.data_home),
+        "T3CODE_BASE_DIR": str(t3_base),
+        "PATH": "/nonexistent",
+    }
+
+
+def _fire_hook(
+    tree: Any,
+    hook_bin: str,
+    hook_env: dict[str, str],
+    clock: Any,
+    ev: dict[str, Any],
+    tx_path: Path | None = None,
+) -> None:
+    res = subprocess.run(
+        [hook_bin, "agentkit-helper-hook"],
+        input=json.dumps(ev),
+        capture_output=True,
+        text=True,
+        env=hook_env,
+        check=False,
+    )
+    assert res.returncode == 0 and res.stdout == ""
+    if tx_path is not None:
+        os.utime(tx_path, (clock.now, clock.now))
+    for queued in tree.state_root.glob("*/watch/queue/*.json"):
+        os.utime(queued, (clock.now, clock.now))
+
+
+def _t3_token(base_dir: Path, thread_id: str) -> str:
+    raw = json.dumps(
+        {"b": str(base_dir), "t": thread_id}, separators=(",", ":")
+    ).encode()
+    return "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
 def test_t3_session_rotation_reuses_thread_cursor_without_replay(
     tree: Any,
     plugin: Any,
@@ -103,27 +144,10 @@ entry = "{mod}"
 helper = "watch"
 """)
 
-    hook_env = {
-        "HOME": str(tree.home),
-        "XDG_CONFIG_HOME": str(tree.config_home),
-        "XDG_STATE_HOME": str(tree.state_home),
-        "XDG_DATA_HOME": str(tree.data_home),
-        "T3CODE_BASE_DIR": str(link_t3),
-        "PATH": "/nonexistent",
-    }
+    hook_env = _hook_env(tree, link_t3)
 
     def fire_hook(ev: dict[str, Any]) -> None:
-        res = subprocess.run(
-            [hook_bin, "agentkit-helper-hook"],
-            input=json.dumps(ev),
-            capture_output=True,
-            text=True,
-            env=hook_env,
-            check=False,
-        )
-        assert res.returncode == 0 and res.stdout == ""
-        for queued in tree.state_root.glob("*/watch/queue/*.json"):
-            os.utime(queued, (clock.now, clock.now))
+        _fire_hook(tree, hook_bin, hook_env, clock, ev)
 
     def drain() -> None:
         assert _cli.entrypoint(["sweep"]) == 0
@@ -132,18 +156,8 @@ helper = "watch"
         assert len(roots) == 1
         assert _cli.entrypoint(["run", str(roots[0])]) == 0
 
-    raw_tok_link = json.dumps(
-        {"b": str(link_t3), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    tok_link = "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw_tok_link).decode(
-        "ascii"
-    ).rstrip("=")
-    raw_tok_real = json.dumps(
-        {"b": str(real_t3.resolve()), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    tok_real = "agentkit:t3:v1:" + base64.urlsafe_b64encode(raw_tok_real).decode(
-        "ascii"
-    ).rstrip("=")
+    tok_link = _t3_token(link_t3, thread_id)
+    tok_real = _t3_token(real_t3.resolve(), thread_id)
 
     fire_hook(
         tree.event(
@@ -276,29 +290,10 @@ entry = "{mod}"
 helper = "watch"
 """)
 
-    hook_env = {
-        "HOME": str(tree.home),
-        "XDG_CONFIG_HOME": str(tree.config_home),
-        "XDG_STATE_HOME": str(tree.state_home),
-        "XDG_DATA_HOME": str(tree.data_home),
-        "T3CODE_BASE_DIR": str(t3_base),
-        "PATH": "/nonexistent",
-    }
+    hook_env = _hook_env(tree, t3_base)
 
     def fire_hook(ev: dict[str, Any], tx_path: Path | None = None) -> None:
-        res = subprocess.run(
-            [hook_bin, "agentkit-helper-hook"],
-            input=json.dumps(ev),
-            capture_output=True,
-            text=True,
-            env=hook_env,
-            check=False,
-        )
-        assert res.returncode == 0 and res.stdout == ""
-        if tx_path is not None:
-            os.utime(tx_path, (clock.now, clock.now))
-        for queued in tree.state_root.glob("*/watch/queue/*.json"):
-            os.utime(queued, (clock.now, clock.now))
+        _fire_hook(tree, hook_bin, hook_env, clock, ev, tx_path)
 
     def sweep_all() -> None:
         assert _cli.entrypoint(["sweep"]) == 0

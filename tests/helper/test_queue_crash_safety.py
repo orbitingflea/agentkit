@@ -149,19 +149,7 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
         (pkg_dir / f"{plugin_mod}.py").write_text(
             textwrap.dedent(f"""\
                 import json
-                from typing import NamedTuple
-
-                class _Post(NamedTuple):
-                    text: str
-                    key: str = ""
-                    cooldown_s: float = 0.0
-                    wake_after_s: float | None = None
-
-                class _Plugin(NamedTuple):
-                    preamble: object
-                    prompt: object
-                    handle: object
-                    mcp_tools: tuple = ()
+                from agentkit.helper import Plugin, Post
 
                 def _prompt(ctx):
                     ids = [ev["event_id"] for ev in ctx.events]
@@ -170,9 +158,9 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
                     return "check"
 
                 def _handle(ctx, rec):
-                    return (_Post("ping", "k1", 3600.0),)
+                    return (Post("ping", "k1", 3600.0),)
 
-                PLUGIN = _Plugin(lambda ctx: "pre", _prompt, _handle)
+                PLUGIN = Plugin(lambda ctx: "pre", _prompt, _handle)
                 """),
             encoding="utf-8",
         )
@@ -271,13 +259,7 @@ def test_a2_concurrent_50_hooks_never_drop_or_collide(
     (pkg_dir / "conc_plugin.py").write_text(
         textwrap.dedent(f"""\
             import json
-            from typing import NamedTuple
-
-            class _Plugin(NamedTuple):
-                preamble: object
-                prompt: object
-                handle: object
-                mcp_tools: tuple = ()
+            from agentkit.helper import Plugin
 
             def _prompt(ctx):
                 ids = [ev["event_id"] for ev in ctx.events]
@@ -285,7 +267,7 @@ def test_a2_concurrent_50_hooks_never_drop_or_collide(
                     fh.write(json.dumps(ids) + "\\n")
                 return "go"
 
-            PLUGIN = _Plugin(lambda ctx: "pre", _prompt, lambda ctx, rec: ())
+            PLUGIN = Plugin(lambda ctx: "pre", _prompt, lambda ctx, rec: ())
             """),
         encoding="utf-8",
     )
@@ -349,13 +331,7 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
     (pkg_dir / "crash_plugin.py").write_text(
         textwrap.dedent(f"""\
             import os
-            from typing import NamedTuple
-
-            class _Plugin(NamedTuple):
-                preamble: object
-                prompt: object
-                handle: object
-                mcp_tools: tuple = ()
+            from agentkit.helper import Plugin
 
             def _prompt(ctx):
                 if any(ev.get("poison") for ev in ctx.events):
@@ -364,7 +340,7 @@ def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:
                     fh.write(",".join(ev["id"] for ev in ctx.events) + "\\n")
                 return "go"
 
-            PLUGIN = _Plugin(lambda ctx: "pre", _prompt, lambda ctx, rec: ())
+            PLUGIN = Plugin(lambda ctx: "pre", _prompt, lambda ctx, rec: ())
             """),
         encoding="utf-8",
     )

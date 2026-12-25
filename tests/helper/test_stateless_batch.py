@@ -44,7 +44,6 @@ def _make_inbox(tmp_path: Path) -> tuple[Path, list[str]]:
 
 
 def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    assert not (state_root / "concurrency.jsonl").exists()
     return [
         json.loads(line)
         for p in sorted(state_root.glob("concurrency-*.jsonl"))

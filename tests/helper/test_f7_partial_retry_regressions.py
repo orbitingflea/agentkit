@@ -13,10 +13,6 @@ from agentkit.helper import Plugin, Post, _batch, _cli, _config
 from agentkit.helper._root import Root
 
 
-class _SimulatedKill(BaseException):
-    """Uncaught BaseException simulating SIGKILL after checkpoint."""
-
-
 def _enq(tree: Any, sid: str, name: str, tx: Path | None = None, **extra: Any) -> None:
     kw: dict[str, Any] = {"session_id": sid, **extra}
     if tx is not None:
@@ -499,24 +495,24 @@ def test_i08_prior_crash_resets_talk_and_mark_line_at_checkpoint_before_dead_let
 
     def _maybe_kill(*args: Any) -> Any:
         if kill_active[0]:
-            raise _SimulatedKill("hard crash after checkpoint")
+            raise tree.Kill("hard crash after checkpoint")
         return real_read(*args)
 
     monkeypatch.setattr(_batch, "read_snapshot", _maybe_kill)
 
-    with pytest.raises(_SimulatedKill):
+    with pytest.raises(tree.Kill):
         _cli.batch(root, conf)
     st_k1 = tree.read_state(root)
     assert st_k1 is not None and st_k1["crashes"] == {"2.json": 1}
 
     # Attempt 2 sees prior_crash and resets talk + mark.line right at the checkpoint.
-    with pytest.raises(_SimulatedKill):
+    with pytest.raises(tree.Kill):
         _cli.batch(root, conf)
     st_k2 = tree.read_state(root)
     assert st_k2 is not None and st_k2["crashes"] == {"2.json": 2}
     assert st_k2["talk"] is None and st_k2["mark"]["line"] == 0
 
-    with pytest.raises(_SimulatedKill):
+    with pytest.raises(tree.Kill):
         _cli.batch(root, conf)
 
     kill_active[0] = False
