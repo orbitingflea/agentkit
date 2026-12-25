@@ -133,6 +133,22 @@ def wecom_system_prompt(socket_path: str | Path) -> str:
     return render("chat/prompts#wecom", base=base)
 
 
+def meeting_system_prompt(socket_path: str | Path) -> str:
+    base = t3_system_prompt(
+        socket_path,
+        supports_reply=False,
+        supports_files=False,
+        supports_open_thread=False,
+        supports_edit=False,
+    )
+    return render("chat/prompts#meeting", base=base)
+
+
+def meeting_reply_hint(socket_path: str | Path) -> str:
+    reply = t3_reply_hint(socket_path, supports_edit=False)
+    return render("chat/prompts#meeting_reply", reply=reply)
+
+
 def snippet(text: str) -> str:
     flat = " ".join(text.split())
     if len(flat) <= _SNIPPET_CHARS:

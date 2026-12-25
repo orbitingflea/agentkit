@@ -4,7 +4,7 @@
 
 ## Modules
 
-- **[Chat](docs/chat.md)** connects Discord, Zulip, WeCom, and a local web UI to agent sessions backed by T3 Code. Agents post, edit, read, and open threads through one command-line interface.
+- **[Chat](docs/chat.md)** connects Discord, Zulip, WeCom, live Zoom/Google Meet calls (via Attendee), and a local web UI to agent sessions backed by T3 Code. Agents post, edit, read, and open threads through one command-line interface.
 - **[Tasks](docs/task.md)** tracks work in flat Markdown files with `todo`, `in_progress`, `blocked`, and `done` states, plus live status streaming for chat thread titles and dashboards.
 - **[Review](docs/review.md)** runs multi-model code review, privacy checks, and custom classifiers on Git diffs or folders inside read-only sandboxes.
 - **[Agent runtime and sync](docs/agent.md)** runs stateless sandboxed turns, records a local call ledger, and syncs shared instructions, skills, and hooks across Claude Code, Codex, and Antigravity.
@@ -28,7 +28,7 @@ Install optional extras when you use chat bridges:
 ```sh
 python -m pip install '.[discord]'   # Discord bridge (includes T3 Code client)
 python -m pip install '.[discord-voice]'   # Discord voice-channel bridge
-python -m pip install '.[t3code]'    # T3 Code, web UI, Zulip, or WeCom bridge
+python -m pip install '.[t3code]'    # T3 Code, web UI, Zulip, WeCom, or meeting bridge
 ```
 
 Sandboxed runs (`agentkit run` and `agentkit review`) need Linux and Bubblewrap (`bwrap`). External launch hooks stay off unless `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK` is set.
@@ -51,7 +51,7 @@ export AGENTKIT_CHAT_DISCORD_TOKEN="<bot-token>"
 agentkit chat discord --config /path/to/discord.json
 ```
 
-To let an agent listen in Discord voice channels, see [docs/chat-discord-voice.md](docs/chat-discord-voice.md).
+To let an agent listen in Discord voice channels, see [docs/chat-discord-voice.md](docs/chat-discord-voice.md). For Zoom and Google Meet calls via Attendee, see [docs/chat-meeting.md](docs/chat-meeting.md).
 
 ## Optional components
 

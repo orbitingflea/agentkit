@@ -1,0 +1,32 @@
+{
+  "data_dir": "/path/to/agentkit-chat-meeting/data",
+  "socket_path": "/path/to/agentkit-chat-meeting/t3bridge.sock",
+  "control_socket_path": "/path/to/agentkit-chat-meeting/meeting.sock",
+  "project": "meeting",
+  "bot_name": "MeetBot",
+  "attendee_url": "http://127.0.0.1:8000",
+  "webhook_url": "https://meetings.example.com/meeting/webhook",
+  "websocket_url": "wss://meetings.example.com/meeting/audio",
+  "webhook_listen": {
+    "host": "127.0.0.1",
+    "port": 8790
+  },
+  "websocket_listen": {
+    "host": "127.0.0.1",
+    "port": 8789
+  },
+  "zoom_oauth_connection_user_id": null,
+  "use_t3_turn_endpoint": false,
+  "t3code": {
+    "base_url": "http://127.0.0.1:3773",
+    "project_id": "your-t3-project-id",
+    "provider": "claudeAgent",
+    "model": "claude-sonnet-4-5",
+    "runtime_mode": "full-access",
+    "interaction_mode": "default",
+    "title_prefix": "meeting",
+    "tags": [
+      "meeting"
+    ]
+  }
+}
