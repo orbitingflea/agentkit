@@ -80,5 +80,5 @@ def test_log_rows_with_a_separator_stay_whole(tmp_path: Path, mark: str) -> None
         "patrol_channel_rev": None,
     }
     _append_jsonl(tmp_path, "log.jsonl", row)
-    assert _iter_jsonl(tmp_path / "log.jsonl") == [row]
+    assert list(_iter_jsonl(tmp_path / "log.jsonl")) == [row]
     assert fold_telemetry_events(tmp_path / "log.jsonl", RunAccumulator()).is_applied
