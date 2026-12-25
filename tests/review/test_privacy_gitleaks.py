@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from workspace_support import freeze_workspace
 
 from agentkit.review import ConfigError, GitTarget, PathTarget, privacy_check
 from agentkit.review._config import load_host_config
@@ -17,7 +18,6 @@ from agentkit.review._workflow.privacy_regex import (
     extract_added_diff,
     workspace_texts,
 )
-from agentkit.review._workspace import freeze_workspace
 
 STUB = """\
 import json, os, pathlib, sys

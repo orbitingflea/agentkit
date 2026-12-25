@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from run_reader import read_run
+from workspace_support import freeze_workspace
 
 from agentkit.review import (
     CODE_MOUNT,
@@ -18,7 +19,6 @@ from agentkit.review import (
     review,
 )
 from agentkit.review._git import clean_env
-from agentkit.review._workspace import freeze_workspace
 
 
 def test_git_range_uses_merge_base_and_ignores_export_ignore(

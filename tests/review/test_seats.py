@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -20,18 +21,12 @@ from agentkit.review._workspace import StageBusy
 
 
 @contextlib.contextmanager
-def _signal_after(ready: threading.Event, *delays: float) -> Generator[None]:
+def _signal_after(ready: threading.Event, delay: float) -> Generator[None]:
     main_tid = threading.get_ident()
     stop = threading.Event()
 
     def _fire() -> None:
-        if not ready.wait(5):
-            return
-        for delay in delays:
-            if delay > 0 and stop.wait(delay):
-                return
-            if stop.is_set():
-                return
+        if ready.wait(5) and not stop.wait(delay):
             signal.pthread_kill(main_tid, signal.SIGINT)
 
     t = threading.Thread(target=_fire, daemon=True)
@@ -108,7 +103,10 @@ def test_signal_cancels_retry_wait_and_queued_seats_and_cleans_stage(
 
 
 def test_second_signal_during_drain_raises_stage_busy_and_preserves_stage(
-    tmp_path: Path, git_repo: Any, host_config_writer: Any
+    tmp_path: Path,
+    git_repo: Any,
+    host_config_writer: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     git_repo.seed_sample()
     staging = tmp_path / "staging"
@@ -134,8 +132,18 @@ def test_second_signal_during_drain_raises_stage_busy_and_preserves_stage(
         a_done.set()
         return SeatResult(reply='{"issues": []}')
 
+    shutdown = ThreadPoolExecutor.shutdown
+
+    def interrupted_shutdown(pool: ThreadPoolExecutor, **options: bool) -> None:
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                threading.Thread, "join", lambda _: signal.raise_signal(signal.SIGINT)
+            )
+            shutdown(pool, **options)
+
+    monkeypatch.setattr(ThreadPoolExecutor, "shutdown", interrupted_shutdown)
     try:
-        with _signal_after(a_entered, 0.0, 0.1), pytest.raises(StageBusy):
+        with _signal_after(a_entered, 0.05), pytest.raises(StageBusy):
             review(
                 git_repo.target(),
                 host_config=host_toml,
@@ -207,10 +215,11 @@ def test_pre_start_launch_config_error_propagates_without_archiving(
 def test_ask_first_stops_fallback_chain_after_cancellation(
     tmp_path: Path, git_repo: Any, host_config_writer: Any
 ) -> None:
+    from workspace_support import freeze_workspace
+
     from agentkit.agent import SecretScrubber
     from agentkit.review._config import load_host_config
     from agentkit.review._workflow.seats import Failed, SeatRunner
-    from agentkit.review._workspace import freeze_workspace
 
     git_repo.seed_sample()
     host = load_host_config(

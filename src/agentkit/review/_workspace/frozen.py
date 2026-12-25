@@ -14,13 +14,11 @@ from types import MappingProxyType
 
 from agentkit.review import (
     CODE_MOUNT,
-    AttachmentInput,
     InputError,
     LoaderKind,
-    ReviewTarget,
 )
 from agentkit.review._git import copy_history, run_git
-from agentkit.review._workspace.inputs import GitSource, ResolvedInputs, resolve_inputs
+from agentkit.review._workspace.inputs import GitSource, ResolvedInputs
 from agentkit.review._workspace.reflink import _checkout_reflink
 from agentkit.review._workspace.stage import _ancestor_dir_ids, open_stage
 from agentkit.review._workspace.tree import (
@@ -205,18 +203,12 @@ def _compute_input_id(
 
 @contextlib.contextmanager
 def freeze_workspace(
-    target: ReviewTarget | ResolvedInputs,
-    attachments: Mapping[str, AttachmentInput] | None = None,
+    resolved: ResolvedInputs,
     *,
     staging_dir: Path,
     max_bytes: int = 536_870_912,
 ) -> Generator[FrozenWorkspace, None, None]:
     """Create and lock /code and /attachments/<name> mounts; clean up on exit."""
-    resolved = (
-        target
-        if isinstance(target, ResolvedInputs)
-        else resolve_inputs(target, attachments or {})
-    )
     protected_dirs = _ancestor_dir_ids(resolved.raw_input_paths)
     staging_dir.mkdir(parents=True, exist_ok=True)
 

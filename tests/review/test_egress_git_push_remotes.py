@@ -740,30 +740,41 @@ def test_check_reads_published_commits_exactly_and_leaves_the_repository_alone(
     assert checked == {name for name, _, _ in history} - set(published)
 
 
-@pytest.mark.parametrize("fetched_again", [False, True])
-def test_push_from_a_shallow_clone_checks_only_new_commits(
-    tmp_path: Path, host_config_writer: Any, fetched_again: bool
+@pytest.mark.parametrize(
+    ("depth", "change"),
+    [(1, None), (1, "fetched again"), (2, "fetched again"), (1, "other remote")],
+)
+def test_push_from_a_shallow_clone_checks_only_new_commits_or_asks_for_history(
+    tmp_path: Path, host_config_writer: Any, depth: int, change: str | None
 ) -> None:
     bare, work = init_pair(tmp_path)
     commit(work, "old.txt", "old\n", "published SECRET_LEAK")
     commit(work, "tip.txt", "tip\n", "published tip")
     git(work, "push", "origin", "main")
     shallow = tmp_path / "shallow"
-    git(tmp_path, "clone", "--depth=1", "-b", "main", bare.as_uri(), str(shallow))
+    git(
+        tmp_path, "clone", f"--depth={depth}", "-b", "main", bare.as_uri(), str(shallow)
+    )
     git(shallow, "config", "user.name", "Test")
     git(shallow, "config", "user.email", "test@example.com")
     commit(shallow, "new.txt", "new\n", "new work")
-    if fetched_again:  # The new tip of main is now local, but not its link to our base.
+    if change == "fetched again":  # Local main has no link to the new tip of main.
         commit(work, "more.txt", "more\n", "published SECRET_LEAK again")
         commit(work, "last.txt", "last\n", "published last")
         git(work, "push", "origin", "main")
         git(shallow, "fetch", "--depth=1", "origin", "main")
+    elif change == "other remote":
+        other = _make_remote_with_commit(tmp_path, "other", "o.txt", "o\n", "other")
+        git(shallow, "remote", "set-url", "origin", str(other))
 
     prompts: list[str] = []
     host_toml = host_config_writer.privacy(
         runs_database=tmp_path / "runs.sqlite", extra_toml=GATE_ALL_REMOTES
     )
     rc, err = _gate(shallow, host_toml, "origin", "HEAD:new", prompts=prompts)
+    if change:
+        assert rc == 1 and "git fetch --unshallow" in err and not prompts
+        return
     assert rc == 0, err
     assert "new work" in prompts[0] and "published tip" not in prompts[0]
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from workspace_support import freeze_workspace
 
 from agentkit.review import (
     CODE_MOUNT,
@@ -19,7 +20,7 @@ from agentkit.review import (
     InputError,
     PathTarget,
 )
-from agentkit.review._workspace import FrozenWorkspace, freeze_workspace, resolve_inputs
+from agentkit.review._workspace import FrozenWorkspace, resolve_inputs
 from agentkit.review._workspace import reflink as reflink_mod
 from agentkit.review._workspace import tree as tree_mod
 

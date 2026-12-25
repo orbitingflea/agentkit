@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from workspace_support import freeze_workspace
 
 from agentkit.review import CODE_MOUNT, GitTarget
 from agentkit.review._git import clean_env
-from agentkit.review._workspace import freeze_workspace
 from agentkit.review._workspace import reflink as reflink_mod
 
 

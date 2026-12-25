@@ -29,7 +29,6 @@ def _bounded_list(
     format_item: Callable[[str], str],
     max_items: int,
     noun: str,
-    max_bytes: int = _LIST_BYTES_CAP,
 ) -> list[str]:
     if not items:
         return ["(none)"]
@@ -38,7 +37,7 @@ def _bounded_list(
     for item in items[:max_items]:
         line = format_item(item)
         size = len(line.encode("utf-8")) + (1 if out else 0)
-        if used + size > max_bytes:
+        if used + size > _LIST_BYTES_CAP:
             break
         out.append(line)
         used += size
@@ -51,21 +50,14 @@ def _bounded_list(
     return out
 
 
+def _commit_lines(commits: Sequence[str]) -> list[str]:
+    return _bounded_list(commits, _format_commit, _LISTED_COMMITS_CAP, "commits")
+
+
 def _commits_truncated(commits: Sequence[str]) -> bool:
     """Return True if _build_change_block would drop or truncate any commit subject."""
-    if len(commits) > _LISTED_COMMITS_CAP:
-        return True
-    used = 0
-    for idx, commit in enumerate(commits):
-        if len(commit) > _COMMIT_LINE_MAX_CHARS:
-            return True
-        size = len(render("review/change#bullet", value=commit).encode()) + (
-            1 if idx else 0
-        )
-        if used + size > _LIST_BYTES_CAP:
-            return True
-        used += size
-    return False
+    full = [render("review/change#bullet", value=commit) for commit in commits]
+    return bool(commits) and _commit_lines(commits) != full
 
 
 def _build_change_block(
@@ -78,9 +70,7 @@ def _build_change_block(
     if ws.loader == "git":
         lines.append(render("review/change#git", code=code))
         lines.extend(["", render("review/change#commits"), ""])
-        lines.extend(
-            _bounded_list(ws.commits, _format_commit, _LISTED_COMMITS_CAP, "commits")
-        )
+        lines.extend(_commit_lines(ws.commits))
         if commits_mount is not None:
             lines.append(render("review/change#full", path=commits_mount))
         lines.extend(["", render("review/change#changed"), ""])
