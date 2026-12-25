@@ -305,7 +305,10 @@ _KEY_LAYOUTS: dict[str, Callable[[list[str]], str]] = {
 _KEYS = {
     "whole": _pem(_KEY_LINES),
     "encrypted": _pem(_PEM_HEADERS + _KEY_LINES, "RSA PRIVATE KEY"),
-    "pgp": _pem(["Version: GnuPG v2", "", *_KEY_LINES], "PGP PRIVATE KEY BLOCK"),
+    "pgp": _pem(
+        ["Version: Tool v2.0 (https://tool.example)", "", *_KEY_LINES],
+        "PGP PRIVATE KEY BLOCK",
+    ),
     "word in body": _pem(["fAkE" + _KEY_LINES[0], *_KEY_LINES[1:]]),
     "cut off": _pem(_KEY_LINES)[:2],
 }
@@ -314,15 +317,10 @@ _KEYS = {
 @pytest.mark.parametrize("layout", _KEY_LAYOUTS)
 @pytest.mark.parametrize("key", _KEYS)
 def test_blocks_private_keys_in_every_layout(key: str, layout: str) -> None:
-    with pytest.raises(OutboundLeakError, match="private_key"):
-        check_outbound_text(_KEY_LAYOUTS[layout](_KEYS[key]))
-
-
-@pytest.mark.parametrize("layout", ["plain", "json", "quoted", "source code"])
-def test_blocks_private_keys_after_free_text_headers(layout: str) -> None:
-    key = _pem(["Comment: v2.0 (https://tool.example)", "", *_KEY_LINES])
-    with pytest.raises(OutboundLeakError, match="private_key"):
-        check_outbound_text(_KEY_LAYOUTS[layout](key))
+    text = _KEY_LAYOUTS[layout](_KEYS[key])
+    for message in (text, f"mine: {text}\nthanks"):
+        with pytest.raises(OutboundLeakError, match="private_key"):
+            check_outbound_text(message)
 
 
 @pytest.mark.parametrize(
@@ -337,6 +335,12 @@ def test_blocks_private_keys_after_free_text_headers(layout: str) -> None:
         f"`-----BEGIN PRIVATE KEY-----` was added in {_HEX32}.",
         f'"-----BEGIN PRIVATE KEY-----" was added in {_HEX32}.',
         "-----BEGIN PRIVATE KEY----- is the first line of every key file on disk.",
+        '"-----BEGIN PRIVATE KEY-----" in src/agentkit/chat/LeakGuard/PrivateKeyDetector.py',
+        "'-----BEGIN PRIVATE KEY-----', 'OutboundLeakErrorHandler', 'PrivateKeyDetectorRule'",
+        (
+            "-----BEGIN PRIVATE KEY----- https://github.example/Tool/Repo/blob/"
+            f"{_HEX32}/src/Guard/PrivateKeyDetector.py"
+        ),
     ],
 )
 def test_allows_private_key_markers_without_a_key(text: str) -> None:
