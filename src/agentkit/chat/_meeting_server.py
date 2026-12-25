@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hmac
 import http.server
 import json
 import logging
+import socket
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from agentkit.chat._meeting_attendee import ListenAddress
 from agentkit.chat._rpc import UnixRpcServer
+
+if TYPE_CHECKING:
+    from websockets.sync.server import Server
 
 __all__ = ["MeetingReceiverServer", "append_query_token"]
 
@@ -66,85 +69,48 @@ class MeetingReceiverServer:
         on_control: Callable[[str, str, dict[str, Any]], dict[str, Any]],
         tick_interval: float = 0.1,
     ) -> None:
-        if not isinstance(secret_token, str) or not secret_token:
-            raise ValueError("secret_token must be non-empty")
         self._secret = secret_token
         self._on_webhook = on_webhook
         self._on_audio_frame = on_audio_frame
         self._on_tick = on_tick
-        self._on_control = on_control
         self._tick_interval = tick_interval
         self._stop = threading.Event()
-        self._http: http.server.ThreadingHTTPServer | None = None
-        self._http_thread: threading.Thread | None = None
-        self._ws_ready = threading.Event()
-        self._ws_error: BaseException | None = None
-        self._ws_loop: asyncio.AbstractEventLoop | None = None
-        self._ws_stop: asyncio.Event | None = None
-        self._ws_port = websocket_listen.port
-        self._ws_thread: threading.Thread | None = None
-        self._tick_thread: threading.Thread | None = None
-        self._control: UnixRpcServer | None = None
-
-        try:
-            self._http = http.server.ThreadingHTTPServer(
-                (webhook_listen.host, webhook_listen.port),
-                self._make_http_handler(),
+        with contextlib.ExitStack() as stack:
+            webhook = http.server.ThreadingHTTPServer(
+                (webhook_listen.host, webhook_listen.port), self._make_http_handler()
             )
-            self._http_thread = threading.Thread(
-                target=self._http.serve_forever,
-                kwargs={"poll_interval": 0.2},
-                name="agentkit-meeting-webhook",
-                daemon=True,
-            )
-            self._http_thread.start()
+            stack.callback(webhook.server_close)
+            self.webhook_port = webhook.server_address[1]
+            self._start(stack, "webhook", webhook.serve_forever, webhook.shutdown)
 
-            self._ws_thread = threading.Thread(
-                target=self._run_ws_thread,
-                args=(websocket_listen.host, websocket_listen.port),
-                name="agentkit-meeting-ws",
-                daemon=True,
-            )
-            self._ws_thread.start()
-            if not self._ws_ready.wait(timeout=10.0):
-                raise RuntimeError("Timed out starting meeting audio WebSocket server")
-            if self._ws_error is not None:
-                raise RuntimeError(
-                    f"Failed to start meeting audio WebSocket server: {self._ws_error}"
-                ) from self._ws_error
-
-            self._tick_thread = threading.Thread(
-                target=self._tick_loop,
-                name="agentkit-meeting-tick",
-                daemon=True,
-            )
-            self._tick_thread.start()
-
-            self._control = UnixRpcServer(
+            audio = self._listen_for_audio(websocket_listen)
+            self.websocket_port = audio.socket.getsockname()[1]
+            self._start(stack, "ws", audio.serve_forever, audio.shutdown)
+            self._start(stack, "tick", self._tick_loop, self._stop.set)
+            control = UnixRpcServer(
                 control_socket_path,
-                self._on_control,
+                on_control,
                 prepare_path=True,
                 unlink_socket=True,
                 thread_name="agentkit-meeting-control",
                 closed_error="meeting control socket is closed",
             )
-        except BaseException:
-            self.close()
-            raise
+            stack.callback(control.close)
+            self._running = stack.pop_all()
 
-    @property
-    def webhook_port(self) -> int:
-        assert self._http is not None
-        return self._http.server_address[1]
-
-    @property
-    def websocket_port(self) -> int:
-        return self._ws_port
-
-    @property
-    def control_socket_path(self) -> str:
-        assert self._control is not None
-        return self._control.socket_path
+    @staticmethod
+    def _start(
+        stack: contextlib.ExitStack,
+        name: str,
+        serve: Callable[[], None],
+        stop: Callable[[], None],
+    ) -> None:
+        thread = threading.Thread(
+            target=serve, name=f"agentkit-meeting-{name}", daemon=True
+        )
+        thread.start()
+        stack.callback(thread.join, timeout=2.0)
+        stack.callback(stop)
 
     def __enter__(self) -> Self:
         return self
@@ -155,22 +121,7 @@ class MeetingReceiverServer:
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
         self._stop.set()
-        if self._control is not None:
-            self._control.close()
-        if self._http is not None:
-            self._http.shutdown()
-            self._http.server_close()
-        if self._http_thread is not None:
-            self._http_thread.join(timeout=2.0)
-        ws_loop = self._ws_loop
-        ws_stop = self._ws_stop
-        if ws_loop is not None and ws_stop is not None and not ws_loop.is_closed():
-            with contextlib.suppress(RuntimeError):
-                ws_loop.call_soon_threadsafe(ws_stop.set)
-        if self._ws_thread is not None:
-            self._ws_thread.join(timeout=2.0)
-        if self._tick_thread is not None:
-            self._tick_thread.join(timeout=2.0)
+        self._running.close()
 
     def _tick_loop(self) -> None:
         while not self._stop.wait(self._tick_interval):
@@ -236,62 +187,39 @@ class MeetingReceiverServer:
 
         return Handler
 
-    def _run_ws_thread(self, host: str, port: int) -> None:
-        try:
-            import websockets.asyncio.server as ws_server
-        except ImportError as exc:
-            self._ws_error = RuntimeError(
-                "Meeting audio receiver needs the websockets package (agentkit[t3code])"
-            )
-            self._ws_error.__cause__ = exc
-            self._ws_ready.set()
-            return
+    def _listen_for_audio(self, listen: ListenAddress) -> Server:
+        from websockets.exceptions import ConnectionClosed
+        from websockets.sync.server import ServerConnection, serve
 
-        async def _serve() -> None:
-            stop_event = asyncio.Event()
-            self._ws_loop = asyncio.get_running_loop()
-            self._ws_stop = stop_event
-
-            async def _handler(websocket: Any) -> None:
-                req_path = getattr(getattr(websocket, "request", None), "path", "")
-                query = urllib.parse.urlsplit(req_path).query
-                if not _token_matches(query, self._secret):
-                    logger.warning("Rejected meeting WebSocket with invalid token")
-                    await websocket.close(code=1008, reason="unauthorized")
+        def handle(websocket: ServerConnection) -> None:
+            request = websocket.request
+            query = urllib.parse.urlsplit(request.path if request else "").query
+            if not _token_matches(query, self._secret):
+                logger.warning("Rejected meeting WebSocket with invalid token")
+                websocket.close(1008, "unauthorized")
+                return
+            while not self._stop.is_set():
+                try:
+                    frame = websocket.recv(timeout=1)
+                except TimeoutError:
+                    continue
+                except ConnectionClosed:
                     return
-                async for raw_msg in websocket:
-                    if not isinstance(raw_msg, str):
-                        continue
-                    try:
-                        payload = json.loads(raw_msg)
-                    except ValueError:
-                        continue
-                    if isinstance(payload, dict):
-                        try:
-                            await asyncio.to_thread(self._on_audio_frame, payload)
-                        except Exception:
-                            logger.warning(
-                                "Meeting audio frame handler failed", exc_info=True
-                            )
+                try:
+                    self._on_audio_frame(json.loads(frame))
+                except Exception:
+                    logger.warning("Meeting audio frame handler failed", exc_info=True)
 
-            try:
-                async with ws_server.serve(
-                    _handler, host, port, max_size=_MAX_WS_BYTES
-                ) as server:
-                    sockets = server.sockets or ()
-                    if sockets:
-                        self._ws_port = int(sockets[0].getsockname()[1])
-                    self._ws_ready.set()
-                    await stop_event.wait()
-            finally:
-                self._ws_loop = None
-                self._ws_stop = None
-
+        family = socket.AF_INET6 if ":" in listen.host else socket.AF_INET
         try:
-            asyncio.run(_serve())
-        except Exception as exc:
-            if not self._ws_ready.is_set():
-                self._ws_error = exc
-            logger.warning("Meeting WebSocket server stopped", exc_info=True)
-        finally:
-            self._ws_ready.set()
+            return serve(
+                handle,
+                listen.host,
+                listen.port,
+                max_size=_MAX_WS_BYTES,
+                family=family,
+            )
+        except OSError as exc:
+            raise RuntimeError(
+                f"Failed to start meeting audio WebSocket server: {exc}"
+            ) from exc

@@ -55,6 +55,11 @@ class FakeClock:
         return self.now
 
 
+def poll(adapter: ZoomWebAdapter) -> None:
+    adapter.poll_once()
+    adapter.tick_audio()
+
+
 class AudioFileRuntime(MockRuntime):
     max_file_bytes = 10 * 1024 * 1024
 
@@ -112,7 +117,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
     ):
         router_box.append(router)
         adapter.bind(router)
-        adapter.poll_once()
+        poll(adapter)
         adapter.push_audio_pcm(tone(0.3))
         adapter.flush_audio()
         assert core.list_threads("zoom-web") == []
@@ -126,9 +131,9 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             chat_messages=(),
             chat_input_ready=False,
         )
-        adapter.poll_once()
+        poll(adapter)
         assert dom.open_chat_calls == 1
-        adapter.poll_once()
+        poll(adapter)
         assert dom.open_chat_calls == 1
 
         dom.state = ZoomPageState(
@@ -140,13 +145,14 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             chat_messages=(ZoomChatMessage("c1", "Alice Smith", "Old chat"),),
             chat_input_ready=True,
         )
-        adapter.poll_once()
+        poll(adapter)
         assert runtime.calls == []
 
         clock.advance(0.4)
         adapter.push_audio_pcm(tone(0.3))
         clock.advance(0.5)
         adapter.push_audio_pcm(silence(0.5))
+        adapter.tick_audio()
         wait_until(lambda: len(dom.sent) == 1)
         assert core.find_thread_by_key("zoom-web", "zoom-1234567890") is not None
         assert dom.sent == ["Line A\nLine B"]
@@ -167,7 +173,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             ),
             chat_input_ready=True,
         )
-        adapter.poll_once()
+        poll(adapter)
         wait_until(lambda: len(runtime.calls) >= 2)
         assert "[chat] Bob: Link the paper?" in runtime.calls[-1][1]
         assert "Line ALine B" not in runtime.calls[-1][1]
@@ -181,13 +187,44 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         Router(core2, runtime=runtime2, data_dir=tmp_path) as router2,
     ):
         adapter2.bind(router2)
-        adapter2.poll_once()
+        poll(adapter2)
         clock.advance(0.4)
         adapter2.push_audio_pcm(tone(0.3))
         clock.advance(0.5)
         adapter2.push_audio_pcm(silence(0.5))
+        adapter2.tick_audio()
         wait_until(lambda: len(runtime2.calls) == 1)
         assert runtime2.received_files[0][0][1][:4] == b"RIFF"
+
+
+def test_a_slow_post_stops_neither_the_audio_nor_the_page(tmp_path: Path) -> None:
+    posting, go_on = threading.Event(), threading.Event()
+
+    class SlowDom(FakeZoomDom):
+        def send_chat(self, text: str) -> None:
+            posting.set()
+            assert go_on.wait(30)
+
+    chat_line = ZoomChatMessage("c1", "Alice", "Hello")
+    dom = SlowDom(ZoomPageState(in_meeting=True, chat_messages=(chat_line,)))
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
+    with chat(tmp_path, adapter, AudioFileRuntime()) as (core, router):
+        adapter.bind(router)
+        poll(adapter)
+        post = threading.Thread(target=core.post, args=("zoom-web", "zoom-1", "Hi"))
+        post.start()
+        assert posting.wait(10)
+        dom.state = ZoomPageState(in_meeting=True, active_speaker="Bob")
+        adapter.poll_once()
+        adapter.push_audio_pcm(tone(0.6))
+        adapter.poll_once()
+        dom.state = ZoomPageState()
+        adapter.poll_once()
+        assert post.is_alive()
+        go_on.set()
+        post.join(10)
+        adapter.tick_audio()
+        assert "Bob" in core.list_messages("zoom-web", "zoom-1")[-1].text
 
 
 def test_stop_before_run_failed_send_and_partial_delivery() -> None:
@@ -224,18 +261,18 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
         Router(core, runtime=runtime, data_dir=tmp_path) as router,
     ):
         adapter.bind(router)
-        adapter.poll_once()
+        poll(adapter)
         assert runtime.calls == []
 
         dom.state = ZoomPageState(in_meeting=False)
-        adapter.poll_once()
+        poll(adapter)
 
         dom.state = ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,
             chat_messages=(ZoomChatMessage("rejoin-0", "Alice", "rejoin history"),),
         )
-        adapter.poll_once()
+        poll(adapter)
         assert runtime.calls == []
 
         dom.state = ZoomPageState(
@@ -246,7 +283,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
                 ZoomChatMessage("chat-item-container-1", "Bob", "live after rejoin"),
             ),
         )
-        adapter.poll_once()
+        poll(adapter)
         wait_until(lambda: len(runtime.calls) == 1)
         assert "live after rejoin" in runtime.calls[0][1]
 
@@ -258,7 +295,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
         Router(core_r, runtime=runtime_restart, data_dir=tmp_path) as router_r,
     ):
         adapter_restart.bind(router_r)
-        adapter_restart.poll_once()
+        poll(adapter_restart)
         dom_restart.state = ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,
@@ -267,7 +304,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
                 ZoomChatMessage("next-1", "Bob", "next week second"),
             ),
         )
-        adapter_restart.poll_once()
+        poll(adapter_restart)
 
         def is_told(part: str) -> bool:
             return any(part in text for _, text, _ in list(runtime_restart.calls))
@@ -290,8 +327,8 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
         dom2.state = ZoomPageState(
             in_meeting=True, chat_input_ready=True, chat_messages=(history,)
         )
-        adapter2.poll_once()
-        adapter2.poll_once()
+        poll(adapter2)
+        poll(adapter2)
         assert not failures and core2.list_threads("zoom-web") == []
         failures.append(RuntimeError("disk is busy"))
         dom2.state = ZoomPageState(
@@ -303,7 +340,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
             ),
         )
         for _ in range(3):
-            adapter2.poll_once()
+            poll(adapter2)
         stored = [msg.text for msg in core2.list_messages("zoom-web", "zoom-flaky")]
         assert stored == ["[chat] Bob: second", "[chat] Alice: first"]
 
@@ -315,7 +352,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
     adapter3 = ZoomWebAdapter(dom=unknown_dom, meeting_key="zoom-u")
     with chat(tmp_path / "unknown", adapter3, AudioFileRuntime()) as (core3, router3):
         adapter3.bind(router3)
-        adapter3.poll_once()
+        poll(adapter3)
         with pytest.raises(DeliveryUnknown):
             adapter3.send("zoom-web", "zoom-u", "maybe posted")
         unknown_dom.state = ZoomPageState(
@@ -323,7 +360,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
             chat_input_ready=True,
             chat_messages=(ZoomChatMessage("u1", "Agent", "maybe posted"),),
         )
-        adapter3.poll_once()
+        poll(adapter3)
         assert core3.list_threads("zoom-web") == []
 
 
@@ -348,7 +385,7 @@ def test_chat_on_the_page_is_stored_once_through_a_rejoin_and_a_restart(
         with chat(tmp_path, adapter, AudioFileRuntime()) as (core, router):
             adapter.bind(router)
             for dom.state in polls:
-                adapter.poll_once()
+                poll(adapter)
             assert len(core.list_messages("zoom-web", "zoom-1")) == 1
 
 
@@ -371,7 +408,7 @@ def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
             ZoomPageState(in_meeting=True, active_speaker=name)
             for name in ("Bob", "Carol", "Dan")
         ):
-            adapter.poll_once()
+            poll(adapter)
             adapter.push_audio_pcm(tone(0.6))
         stop.set()
         running.join(5)

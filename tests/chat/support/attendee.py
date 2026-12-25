@@ -1,12 +1,51 @@
-"""In-process stand-in for Attendee's bot REST API."""
+"""In-process stand-in for Attendee's bot REST API, and the events it sends."""
 
 from __future__ import annotations
 
+import base64
 import http.server
 import json
 import threading
 import urllib.parse
+from pathlib import Path
 from typing import Any
+
+from agentkit.chat._meeting_attendee import ListenAddress
+from agentkit.chat._meeting_server import MeetingReceiverServer
+from support.audio import tone
+
+
+def event(trigger: str, bot_id: str = "bot_1", **data: object) -> dict[str, Any]:
+    return {"trigger": trigger, "bot_id": bot_id, "data": data}
+
+
+def ended(
+    bot_id: str = "bot_1", state: str = "ended", **data: object
+) -> dict[str, Any]:
+    return event("bot.state_change", bot_id, new_state=state, **data)
+
+
+def speech(speaker: str = "p_alice", bot_id: str = "bot_1") -> dict[str, Any]:
+    chunk = base64.b64encode(tone(0.6)).decode()
+    return event(
+        "realtime_audio.per_participant", bot_id, participant_uuid=speaker, chunk=chunk
+    )
+
+
+def receiver(control_socket_path: Path, **options: Any) -> MeetingReceiverServer:
+    """Return a receiver on free ports that ignores all that `options` do not handle."""
+    ignore: dict[str, Any] = {
+        "secret_token": "tok",
+        "webhook_listen": ListenAddress("127.0.0.1", 0),
+        "websocket_listen": ListenAddress("127.0.0.1", 0),
+        "on_webhook": lambda _payload: None,
+        "on_audio_frame": lambda _frame: None,
+        "on_tick": lambda: None,
+        "on_control": lambda _session, _command, _payload: {},
+    }
+    return MeetingReceiverServer(
+        control_socket_path=control_socket_path, **ignore | options
+    )
 
 
 class FakeAttendee:
