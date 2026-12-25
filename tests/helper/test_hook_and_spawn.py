@@ -73,7 +73,7 @@ def test_workspace_empty_turn1_no_transcript_with_t3_delegate(
         Plugin(
             preamble=lambda ctx: "CATALOG-36K",
             prompt=lambda ctx: (
-                f"prompt={ctx.events[-1]['prompt']}" if ctx.cursor is None else None
+                " ".join(sorted(ctx.events[-1])) if ctx.cursor is None else None
             ),
             handle=lambda ctx, rec: (Post(f"mem:{rec.reply}", "m1", 60.0),),
         )
@@ -99,7 +99,7 @@ def test_workspace_empty_turn1_no_transcript_with_t3_delegate(
     assert fake_agent.session_cwds == [tree.state_root / "empty"]
     assert fake_agent.session_turns[0]["tools"] == []
     assert [(t["resume_id"], t["prompt"]) for t in fake_agent.session_turns] == [
-        (None, "CATALOG-36K\n\nprompt=fix tests")
+        (None, "CATALOG-36K\n\nagent cwd event launch session_id")
     ]
     assert inbox.texts() == ["mem:g-001"]
 

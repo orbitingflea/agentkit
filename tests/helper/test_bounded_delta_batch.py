@@ -304,7 +304,7 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
         "transcript delta extraction failed" in r.message for r in caplog.records
     )
 
-    # I2 / migrated from slot hardening: FIFO and directory do not block or leak FDs.
+    # FIFO and directory do not block or leak FDs, and a link leads to its real file.
     fifo = tmp_path / "pipe.jsonl"
     os.mkfifo(fifo)
     sub_dir = tmp_path / "adir.jsonl"
@@ -313,12 +313,12 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
     link.symlink_to(tx)
     proc_fd = Path("/proc/self/fd")
     before_fds = len(os.listdir(proc_fd)) if proc_fd.is_dir() else None
-    for idx, bad_path in enumerate((fifo, sub_dir, link, sub_dir), start=3):
+    for idx, path in enumerate((fifo, sub_dir, link, sub_dir), start=3):
         (root / "queue" / f"{idx}.json").write_text(
-            json.dumps(_ev(transcript_path=str(bad_path))), encoding="utf-8"
+            json.dumps(_ev(transcript_path=str(path))), encoding="utf-8"
         )
         assert _cli.batch(root, conf_empty) is True
-        assert seen_deltas[-1] == ""
+        assert seen_deltas[-1] == ("User: EmptyWS" if path == link else "")
     if before_fds is not None:
         assert len(os.listdir(proc_fd)) == before_fds
 

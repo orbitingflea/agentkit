@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from itertools import chain
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, NamedTuple, TypeAlias
 
@@ -17,9 +17,12 @@ from agentkit.agent._session_stream_t3 import (
     T3SessionTarget,
     _resolve_t3_source_excerpt,
 )
-from agentkit.agent._session_stream_types import ResolvedSessionExcerpt
+from agentkit.agent._session_stream_types import (
+    ResolvedSessionExcerpt,
+    _clean_nonempty,
+)
 from agentkit.agent._sub_restore import T3_MAIN_LAUNCHES
-from agentkit.agent._sub_scope import T3_TOKEN_PREFIX, resolve_subscription_scope
+from agentkit.agent._sub_scope import resolve_subscription_scope
 
 SessionTarget: TypeAlias = FileSessionTarget | T3SessionTarget
 
@@ -52,65 +55,35 @@ def _is_t3_launch(event: Any) -> bool:
     )
 
 
-def _parse_event_target(event: Any) -> tuple[SessionTarget | None, bool]:
-    """Return `(target, invalid)` for one hook event payload."""
+def _is_unset(value: object) -> bool:
+    return value is None or isinstance(value, str) and not value.strip()
+
+
+def _event_target(event: Any) -> SessionTarget | None:
+    """Return the session that a hook event names, or raise `ConfigError` when the name is not valid."""
     if not isinstance(event, Mapping):
-        return None, False
-    if _is_t3_launch(event):
-        if event.get("scheduled_fresh") is True:
-            t3_tid = event.get("t3_thread_id")
-            t3_run_id = event.get("t3_run_id")
-            raw_base = event.get("t3_base_dir")
-            if raw_base is not None and not isinstance(raw_base, str):
-                return None, True
-            if (
-                isinstance(t3_tid, str)
-                and t3_tid.strip()
-                and isinstance(t3_run_id, str)
-                and t3_run_id.strip()
-            ):
-                try:
-                    return (
-                        T3SessionTarget(
-                            thread_id=t3_tid.strip(),
-                            base_dir=raw_base,
-                            run_id=t3_run_id.strip(),
-                        ),
-                        False,
-                    )
-                except ConfigError:
-                    return None, True
-            return None, True
-        inbox_target = event.get("inbox_target")
-        if isinstance(inbox_target, str) and inbox_target.strip().startswith(
-            T3_TOKEN_PREFIX
-        ):
-            try:
-                scope = resolve_subscription_scope(inbox_target.strip())
-                if scope.kind == "t3" and scope.thread_id:
-                    return (
-                        T3SessionTarget(
-                            thread_id=scope.thread_id, base_dir=scope.base_dir
-                        ),
-                        False,
-                    )
-            except ConfigError:
-                return None, True
-            return None, True
-        t3_tid = event.get("t3_thread_id")
-        if isinstance(t3_tid, str) and t3_tid.strip():
-            try:
-                return T3SessionTarget(thread_id=t3_tid.strip()), False
-            except ConfigError:
-                return None, True
-        return None, True
-    raw_transcript = event.get("transcript_path")
-    if isinstance(raw_transcript, str) and raw_transcript.strip():
-        try:
-            return FileSessionTarget(path=raw_transcript), False
-        except ConfigError:
-            return None, True
-    return None, False
+        return None
+    if not _is_t3_launch(event):
+        path = event.get("transcript_path")
+        if _is_unset(path):
+            return None
+        return FileSessionTarget.from_input(_clean_nonempty(path, "transcript_path"))
+    if event.get("scheduled_fresh") is True:
+        base_dir = event.get("t3_base_dir")
+        if base_dir is not None and not isinstance(base_dir, str):
+            raise ConfigError("t3_base_dir must be a string")
+        run_id = _clean_nonempty(event.get("t3_run_id"), "t3_run_id")
+        thread_id = _clean_nonempty(event.get("t3_thread_id"), "t3_thread_id")
+        return T3SessionTarget(thread_id, base_dir=base_dir, run_id=run_id)
+    inbox = event.get("inbox_target")
+    if _is_unset(inbox):
+        return T3SessionTarget(
+            _clean_nonempty(event.get("t3_thread_id"), "t3_thread_id")
+        )
+    scope = resolve_subscription_scope(_clean_nonempty(inbox, "inbox_target"))
+    if scope.kind != "t3" or scope.thread_id is None:
+        raise ConfigError("inbox_target of a T3 launch must name a T3 thread")
+    return T3SessionTarget(scope.thread_id, base_dir=scope.base_dir)
 
 
 def _hook_batch_targets(
@@ -119,30 +92,22 @@ def _hook_batch_targets(
     fallback_target: SessionTarget | None = None,
 ) -> Iterator[SessionTarget]:
     """Yield authoritative hook targets in priority order before checking availability."""
-    fresh_mode = any(
+    is_t3 = any(map(_is_t3_launch, events))
+    is_fresh = any(
         _is_t3_launch(ev) and ev.get("scheduled_fresh") is True for ev in events
     )
-    t3_mode = any(_is_t3_launch(ev) for ev in events)
-    latest_target, latest_invalid = (
-        _parse_event_target(events[-1]) if events else (None, False)
-    )
-    if latest_invalid:
+    *earlier, latest = events or (None,)
+    try:
+        candidates = [_event_target(latest), fallback_target]
+    except ConfigError:
         return
-    for candidate in chain(
-        (latest_target, fallback_target),
-        (_parse_event_target(ev)[0] for ev in reversed(events[:-1])),
-    ):
-        if (
-            candidate is None
-            or (t3_mode and candidate.kind != "t3")
-            or (
-                fresh_mode
-                and not (
-                    isinstance(candidate, T3SessionTarget)
-                    and candidate.run_id is not None
-                )
-            )
-        ):
+    for event in reversed(earlier):
+        with suppress(ConfigError):
+            candidates.append(_event_target(event))
+    for candidate in candidates:
+        if candidate is None or is_t3 and candidate.kind != "t3":
+            continue
+        if is_fresh and (candidate.kind != "t3" or candidate.run_id is None):
             continue
         yield candidate
 
@@ -156,12 +121,10 @@ class HookBatch(NamedTuple):
 def prepare_hook_batch(events: tuple[Mapping[str, Any], ...]) -> HookBatch:
     """Select the session before it is live and leave T3 text to its finalized trace."""
     target = next(_hook_batch_targets(events), None)
-    if isinstance(target, T3SessionTarget):
-        metadata = tuple(
-            {k: v for k, v in ev.items() if k != "prompt"} for ev in events
-        )
-        return HookBatch(target, metadata, requires_trace=True)
-    return HookBatch(target, events, requires_trace=False)
+    is_t3 = isinstance(target, T3SessionTarget)
+    if is_t3 or any(map(_is_t3_launch, events)):
+        events = tuple({k: v for k, v in ev.items() if k != "prompt"} for ev in events)
+    return HookBatch(target, events, requires_trace=is_t3)
 
 
 def resolve_hook_batch_target(
