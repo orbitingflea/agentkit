@@ -3,6 +3,8 @@
 import ast
 import re
 import tomllib
+from collections.abc import Iterator
+from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
@@ -13,12 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
 MODULES = {"agent", "helper", "chat", "memory", "review", "store", "task"}
 WITHOUT_AGENT = {"chat", "task"}
-FILES = {
+EXTRA_FILES = {
+    "agent": ("src/agentkit/_sync", "docs/agent.md"),
     "helper": (
         "examples/helper.toml",
         "systemd/agentkit-helper-sweep.service",
         "systemd/agentkit-helper-sweep.timer",
-    )
+    ),
 }
 NAMED_ELSEWHERE = {
     "agent": {'CHAT_COMMAND = "agentkit chat"'},
@@ -33,15 +36,14 @@ NAME = re.compile(
 )
 
 
-def targets(source: bytes) -> set[str]:
+def targets(file: Path) -> set[str]:
+    package = ".".join(file.relative_to(PACKAGE.parent).parent.parts)
     names = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(ast.parse(file.read_bytes())):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level == 2:
-                base = f"agentkit.{base}".rstrip(".")
+            base = resolve_name("." * node.level + (node.module or ""), package)
             if base == "agentkit":
                 names.update(f"agentkit.{alias.name}" for alias in node.names)
             else:
@@ -70,28 +72,29 @@ def test_module_dependencies(module: str) -> None:
     directory = PACKAGE / module
     assert (directory / "__init__.py").is_file()
     for file in directory.rglob("*.py"):
-        assert targets(file.read_bytes()) <= allowed(module), file
+        assert targets(file) <= allowed(module), file
+
+
+def lines(module: str) -> Iterator[str]:
+    own = (f"src/agentkit/{module}", f"src/agentkit/assets/{module}")
+    for path in (*own, f"hooks-rs/{module}", *EXTRA_FILES.get(module, ())):
+        for file in (ROOT / path, *(ROOT / path).rglob("*")):
+            if file.is_file() and not {"__pycache__", "node_modules"} & {*file.parts}:
+                yield from file.read_text("utf-8", errors="replace").splitlines()
 
 
 @pytest.mark.parametrize("module", sorted(MODULES))
 def test_module_files_name_no_other_module(module: str) -> None:
-    files = [ROOT / file for file in FILES.get(module, ())]
-    for directory in (PACKAGE / module, PACKAGE / "assets" / module):
-        files += directory.rglob("*")
-    files += (ROOT / "hooks-rs" / module).rglob("*")
     assert {
         line.strip()
-        for file in files
-        if file.is_file() and "__pycache__" not in file.parts
-        for line in file.read_text("utf-8", errors="replace").splitlines()
+        for line in lines(module)
         for name in NAME.findall(line)
         if name.lower() not in allowed(module)
     } == NAMED_ELSEWHERE.get(module, set())
 
 
-def test_task_reads_no_thread_id() -> None:
-    for file in (PACKAGE / "task").rglob("*.py"):
-        assert "T3CODE_THREAD_ID" not in file.read_text("utf-8"), file
+def test_task_files_do_not_name_the_thread_variable() -> None:
+    assert [line for line in lines("task") if "T3CODE_THREAD_ID" in line.upper()] == []
 
 
 def test_stdlib_core() -> None:
