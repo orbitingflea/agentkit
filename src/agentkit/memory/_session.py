@@ -19,7 +19,6 @@ from agentkit.memory import (
 )
 from agentkit.memory._conflicts import (
     ConflictRecord,
-    PartnerSnapshot,
     parse_conflicts_json,
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
@@ -238,31 +237,23 @@ def read_item(
     return detail.item
 
 
-def _find_partner_snapshots(
-    local: Path | None,
-    item_id: str,
-    *,
-    state_dir: Path,
-) -> tuple[PartnerSnapshot, ...]:
+def _find_partner_cards(
+    local: Path | None, item_id: str, *, state_dir: Path
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Return the `(id, rev, sources)` that local conflicts keep of a missing synced card."""
     if local is None or pool_for_item_id(item_id) is not Pool.SYNCED:
-        return ()
-    found: list[PartnerSnapshot] = []
-    seen: set[tuple[str, str, tuple[str, ...]]] = set()
+        return []
     with read_locked_pools(state_dir, local=True):
-        cpath = pool_conflicts_path(local, Pool.LOCAL)
-        if not cpath.exists():
-            return ()
-        raw = read_regular_bytes(cpath)
-        if raw is None:
-            return ()
-        for rec in parse_conflicts_json(raw.decode("utf-8"), pool=Pool.LOCAL):
-            snap = rec.partner_snapshot
-            if rec.id_b == item_id and snap is not None:
-                key = (snap.id, snap.rev, snap.sources)
-                if key not in seen:
-                    seen.add(key)
-                    found.append(snap)
-    return tuple(found)
+        path = pool_conflicts_path(local, Pool.LOCAL)
+        raw = read_regular_bytes(path) if path.exists() else None
+    if raw is None:
+        return []
+    snaps = [
+        rec.partner_snapshot
+        for rec in parse_conflicts_json(raw.decode("utf-8"), pool=Pool.LOCAL)
+        if rec.id_b == item_id and rec.partner_snapshot is not None
+    ]
+    return list(dict.fromkeys((snap.id, snap.rev, snap.sources) for snap in snaps))
 
 
 def show_source(
@@ -277,75 +268,46 @@ def show_source(
     state_dir: Path | None = None,
 ) -> tuple[ResolvedSource, ...]:
     """Resolve an item's anchored sources (issuing Compactor receipts when configured) or one locator."""
-    effective_receipt = receipt_log or (
+    receipts = receipt_log or (
         Path(raw) if (raw := os.environ.get(RECEIPT_LOG_ENV_VAR, "").strip()) else None
     )
 
-    clean_target = target.strip()
-    if ITEM_ID_RE.match(clean_target):
-        try:
-            item = read_item(
-                synced,
-                local,
-                clean_target,
-                state_dir=state_dir,
-                log_telemetry=False,
-            )
-        except _ItemMissingError:
-            effective_state = (
-                state_dir if state_dir is not None else default_state_dir()
-            )
-            snaps = _find_partner_snapshots(
-                local, clean_target, state_dir=effective_state
-            )
-            if not snaps:
-                raise
-            snap_results: list[ResolvedSource] = []
-            for snap in snaps:
-                for src in snap.sources:
-                    res = resolve_source(
-                        src,
-                        transcript_roots=transcript_roots,
-                        repo_root=repo_root,
-                        t3_base_dir=t3_base_dir,
-                    )
-                    if res.verified and effective_receipt is not None:
-                        append_receipt(
-                            effective_receipt,
-                            item_id=snap.id,
-                            item_rev=snap.rev,
-                            allowed_sources=snap.sources,
-                            resolved=res,
-                        )
-                    snap_results.append(res)
-            return tuple(snap_results)
-        results: list[ResolvedSource] = []
-        for src in item.sources:
-            res = resolve_source(
-                src,
-                transcript_roots=transcript_roots,
-                repo_root=repo_root,
-                t3_base_dir=t3_base_dir,
-            )
-            if res.verified and effective_receipt is not None:
-                append_receipt(
-                    effective_receipt,
-                    item_id=item.id,
-                    item_rev=item.revision.sha256,
-                    allowed_sources=item.sources,
-                    resolved=res,
-                )
-            results.append(res)
-        return tuple(results)
-
-    return (
-        resolve_source(
-            target,
+    def resolve(source: str) -> ResolvedSource:
+        return resolve_source(
+            source,
             transcript_roots=transcript_roots,
             repo_root=repo_root,
             t3_base_dir=t3_base_dir,
-        ),
-    )
+        )
+
+    item_id = target.strip()
+    if not ITEM_ID_RE.match(item_id):
+        return (resolve(target),)
+    try:
+        item = read_item(
+            synced, local, item_id, state_dir=state_dir, log_telemetry=False
+        )
+        cards = [(item.id, item.revision.sha256, item.sources)]
+    except _ItemMissingError:
+        cards = _find_partner_cards(
+            local, item_id, state_dir=state_dir or default_state_dir()
+        )
+        if not cards:
+            raise
+    results: list[ResolvedSource] = []
+    for card_id, rev, sources in cards:
+        for source in sources:
+            found = resolve(source)
+            if found.verified and receipts is not None:
+                append_receipt(
+                    receipts,
+                    item_id=card_id,
+                    item_rev=rev,
+                    allowed_sources=sources,
+                    resolved=found,
+                )
+            results.append(found)
+    return tuple(results)
 
 
 __all__ = [
