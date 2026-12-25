@@ -200,8 +200,9 @@ def _check_invocation(
     if is_gated and active_updates:
         if repo_cache[0] is None:
             try:
+                host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
                 repo_cache[0] = _locate_repo(real_git, parsed.global_opts, cwd)
-            except InputError as exc:
+            except (InputError, OSError) as exc:
                 print(f"error: git push blocked: {exc}", file=err_out)
                 return False
         repo_path = repo_cache[0]
@@ -213,7 +214,9 @@ def _check_invocation(
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
-        with tempfile.TemporaryDirectory(prefix="agentkit-review-push-gate-") as td:
+        with tempfile.TemporaryDirectory(
+            prefix="agentkit-review-push-gate-", dir=host.limits.staging_dir
+        ) as td:
             scratch_root = Path(td)
             os.chmod(scratch_root, 0o700)
             for idx, upd in enumerate(active_updates):

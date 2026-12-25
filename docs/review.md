@@ -37,6 +37,9 @@ Install `agentkit` from the repository root with `pip install .`. Put each confi
 Example `~/.config/agentkit-review/host.toml`:
 
 ```toml
+[limits]
+staging_dir = "~/.cache/agentkit-review" # required
+
 [harnesses.claude]
 auth_files = ["~/.claude/.credentials.json"]
 # secret_env = ["ANTHROPIC_API_KEY"] # alternative to auth_files
@@ -72,6 +75,8 @@ classifier = "agy"
 # classifiers = [["agy", "claude"]] # ordered fallback chain for a classifier seat
 # min_classifiers = 1 # optional, defaults to all classifiers
 ```
+
+`limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate go there. Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
 
 Each `[harnesses.<runner>]` table accepts three optional lists of strings:
 

@@ -138,7 +138,9 @@ def test_host_config_extra_rules_and_privacy_check(
         )
     ):
         bad_cfg = cfg_dir / f"bad_{idx}.toml"
-        bad_cfg.write_text(body, encoding="utf-8")
+        bad_cfg.write_text(
+            f'limits = {{staging_dir = "/tmp"}}\n{body}', encoding="utf-8"
+        )
         with pytest.raises(ConfigError, match=match):
             load_host_config(bad_cfg)
 
