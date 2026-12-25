@@ -70,6 +70,11 @@ def test_bad_switches(home: Path, values: dict[str, object]) -> None:
     assert not (home / ".agents").exists()
 
 
+def test_settings_link_to_nothing(home: Path) -> None:
+    (home / ".agentkit/config.json").symlink_to(home / "gone.json")
+    assert "a link to nothing" in cli("task", "list", code=2)
+
+
 def test_disabled_background_work_is_idle(home: Path) -> None:
     switch(home, helper=False, memory=False, doc=False)
     assert cli("helper", "sweep") == ""

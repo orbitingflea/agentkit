@@ -16,7 +16,9 @@ _CREATE_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_SAFE_FLAGS
 
 
 def home(var: str, default: str) -> Path:
-    return Path(os.environ.get(var) or Path.home() / default) / "agentkit-helper"
+    """The helper folder in an XDG base folder. The XDG standard says to ignore a relative value."""
+    base = Path(os.environ.get(var, ""))
+    return (base if base.is_absolute() else Path.home() / default) / "agentkit-helper"
 
 
 def safe_repr(raw: Any) -> str:
