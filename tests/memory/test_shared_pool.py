@@ -48,6 +48,7 @@ from agentkit.store import (
     serve,
     write_client_config,
 )
+from tests.memory._support import append_nocommit
 
 _SHARED = "The shared fact is that water boils at one hundred degrees."
 _LOCAL = "The local fact is that this machine keeps its cache on disk."
@@ -376,16 +377,14 @@ def test_copy_follows_changes_and_deletions(machines: Machines) -> None:
     host = machines.paths("host")
     assert host.layout.synced is not None
     ids = [
-        append_item(
+        append_nocommit(
             host.layout.synced,
             Pool.SYNCED,
             state_dir=host.state_dir,
-            host_tag="a1",
             keywords="fact",
             summary=text,
             sources=["repo:facts.md#L1#sha:0123456789ab"],
             body=text,
-            auto_commit=False,
         )[0]
         for text in (_SHARED, "Ice melts at zero degrees.")
     ]

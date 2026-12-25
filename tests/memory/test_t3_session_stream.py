@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fake_t3 import serve_t3, thread_page
+from fakes import t3_token as _t3_token
 
 from agentkit.agent import FileSessionTarget, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
-from agentkit.agent._sub_scope import T3_TOKEN_PREFIX
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -48,14 +47,6 @@ from agentkit.memory._selector_runtime import (
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import load_selector_snapshot
-
-
-def _t3_token(base_dir: Path, thread_id: str) -> str:
-    raw = json.dumps(
-        {"b": str(base_dir), "t": thread_id}, separators=(",", ":")
-    ).encode()
-    enc = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"{T3_TOKEN_PREFIX}{enc}"
 
 
 def _make_config(local_root: Path, state_dir: Path) -> HostConfig:

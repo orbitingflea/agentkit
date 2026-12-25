@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
 
 import pytest
 
@@ -18,18 +17,11 @@ from agentkit.memory import (
     load_session_context,
 )
 from agentkit.memory.helper_plugin import handle, requests
-from tests.memory._support import BatchResult
+from tests.memory._support import BatchResult, SelectorCtx
 
 S1 = "s-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
-
-
-class _Ctx(NamedTuple):
-    events: tuple[dict[str, Any], ...]
-    cursor: Any
-    options: dict[str, Any]
-    final_round: bool = True
 
 
 def _setup_plugin_env(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -74,7 +66,7 @@ def test_helper_plugin_skips_when_organizer_env_is_truthy(
 ) -> None:
     cfg, _, state_dir = _setup_plugin_env(tmp_path)
     monkeypatch.setenv(ORGANIZER_ENV_VAR, env_value)
-    ctx = _Ctx(
+    ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -86,6 +78,7 @@ def test_helper_plugin_skips_when_organizer_env_is_truthy(
         ),
         cursor=None,
         options={"host_config": str(cfg)},
+        final_round=True,
     )
     assert requests(ctx) == ()
     assert handle(ctx, _ok_results()) == ()
@@ -103,7 +96,7 @@ def test_helper_plugin_skips_automated_and_organizer_prompt(
         ("sess-org-prompt", str(tmp_path), f"{ORGANIZER_PROMPT_PREFIX} run", False),
     ]
     for session_id, cwd, text, automated in organizer_cases:
-        ctx = _Ctx(
+        ctx = SelectorCtx(
             events=(
                 {
                     "event": "PromptSubmit",
@@ -116,12 +109,13 @@ def test_helper_plugin_skips_automated_and_organizer_prompt(
             ),
             cursor=None,
             options={"host_config": str(cfg)},
+            final_round=True,
         )
         assert requests(ctx) == ()
         assert handle(ctx, _ok_results()) == ()
 
     monkeypatch.setenv(ORGANIZER_ENV_VAR, "0")
-    normal_ctx = _Ctx(
+    normal_ctx = SelectorCtx(
         events=(
             {
                 "event": "PromptSubmit",
@@ -134,6 +128,7 @@ def test_helper_plugin_skips_automated_and_organizer_prompt(
         ),
         cursor=None,
         options={"host_config": str(cfg)},
+        final_round=True,
     )
     assert [r.key for r in requests(normal_ctx)] == ["root"]
     posts = handle(normal_ctx, _ok_results())

@@ -16,21 +16,24 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    PublishRequest,
     RedirectEntry,
     StoreLayout,
-    append_item,
     format_redirects,
     init_v3_pool,
     mint_repo_source,
     nudge_organizer,
-    publish,
     show_source,
 )
 from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock
-from tests.memory._support import git, host_config, write_user_turn
+from tests.memory._support import (
+    append_nocommit,
+    git,
+    host_config,
+    put,
+    write_user_turn,
+)
 
 
 def _cfg(
@@ -192,47 +195,40 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
         (code / name).write_text(text + "\n", encoding="utf-8")
         return mint_repo_source(name, 1, 1, text)
 
-    id_s1, _ = append_item(
+    id_s1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s1",
         summary="S1.",
         sources=[_mk("1.txt", "Fact 1")],
         body="S1.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id_s2, _ = append_item(
+    id_s2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s2",
         summary="S2.",
         sources=[_mk("2.txt", "Fact 2")],
         body="S2.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id_s3, _ = append_item(
+    id_s3, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="s3",
         summary="S3.",
         sources=[_mk("3.txt", "Fact 3")],
         body="S3.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id_l1, _ = append_item(
+    id_l1, _ = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l1",
         summary="L1.",
         sources=[_mk("l.txt", "Local")],
@@ -240,7 +236,6 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
         as_of="2026-12-13",
         revises=[id_s1],
         synced_root=synced,
-        auto_commit=False,
     )
 
     rlog = tmp_path / "receipts.jsonl"
@@ -248,32 +243,24 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
     show_source(synced, local, id_s1, repo_root=code, receipt_log=rlog, state_dir=state)
 
     r_split = RedirectEntry(old_id=id_s1, new_ids=(id_s2, id_s3), date="2026-12-13")
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(
-                FileOp(rel_path=f"v3/items/{id_s1}.md", content=None),
-                FileOp(
-                    rel_path="v3/redirects.tsv",
-                    content=format_redirects([r_split]).encode("utf-8"),
-                ),
-            ),
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{id_s1}.md", content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=format_redirects([r_split]).encode("utf-8"),
+        ),
     )
     with pytest.raises(GateError, match=id_s2):
-        publish(
-            PublishRequest(
-                pool=Pool.LOCAL,
-                pool_root=local,
-                state_dir=state,
-                synced_root=synced,
-                receipt_log=rlog,
-                ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-                auto_commit=False,
-            )
+        put(
+            Pool.LOCAL,
+            local,
+            state,
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            synced_root=synced,
+            receipt_log=rlog,
         )
 
     (synced / "v3" / "items" / f"{id_s3}.md").unlink()
@@ -285,16 +272,13 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
         synced, local, id_s1, repo_root=code, receipt_log=rlog2, state_dir=state
     )
     assert snap_res and snap_res[0].verified
-    res_ok = publish(
-        PublishRequest(
-            pool=Pool.LOCAL,
-            pool_root=local,
-            state_dir=state,
-            synced_root=synced,
-            receipt_log=rlog2,
-            ops=(FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),),
-            auto_commit=False,
-        )
+    res_ok = put(
+        Pool.LOCAL,
+        local,
+        state,
+        FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+        synced_root=synced,
+        receipt_log=rlog2,
     )
     assert res_ok.status == "applied"
 
@@ -305,24 +289,13 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
         valid_row + "bad corrupt garbage row\n", encoding="utf-8"
     )
     with pytest.raises(GateError, match="append-only"):
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(FileOp(rel_path="v3/redirects.tsv", content=b""),),
-                auto_commit=False,
-            )
+        put(
+            Pool.SYNCED, synced, state, FileOp(rel_path="v3/redirects.tsv", content=b"")
         )
-    res_rep = publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(
-                FileOp(rel_path="v3/redirects.tsv", content=valid_row.encode("utf-8")),
-            ),
-            auto_commit=False,
-        )
+    res_rep = put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path="v3/redirects.tsv", content=valid_row.encode("utf-8")),
     )
     assert res_rep.status == "applied"

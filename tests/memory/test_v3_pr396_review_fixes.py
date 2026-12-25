@@ -18,7 +18,6 @@ from agentkit.memory import (
     WriteLintConfig,
     append_item,
     commit_v3_snapshot,
-    run_compactor,
 )
 from agentkit.memory._compactor_context import (
     RunAccumulator,
@@ -30,7 +29,14 @@ from agentkit.memory._git_commit import _resolve_pool_repo
 from agentkit.memory._source import mint_repo_source
 from agentkit.memory._store import init_v3_pool, verify_v3_store
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import git, host_config, init_git_repo
+from tests.memory._support import (
+    append_a1,
+    append_nocommit,
+    compact,
+    git,
+    host_config,
+    init_git_repo,
+)
 
 
 def _make_local_config(
@@ -50,16 +56,14 @@ def test_i03_and_i09_ops_validation_rejects_bad_reasons_and_cold_channel(
     local = tmp_path / "local"
     state = tmp_path / "state"
     init_v3_pool(local, Pool.LOCAL)
-    iid, _ = append_item(
+    iid, _ = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Card 1",
         sources=("repo:a.md#L1#sha:0123456789ab",),
         body="Card 1.",
-        auto_commit=False,
     )
     from agentkit.memory._compactor_context import load_pool_snapshot
 
@@ -197,21 +201,19 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
     init_v3_pool(local, Pool.LOCAL)
     cfg = _make_local_config(tmp_path, local=local, state_dir=state, repo_root=repo)
 
-    id_flush, _ = append_item(
+    id_flush, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="flush-card",
         summary="Flush card",
         sources=(src_ref,),
         body="References cfg.txt.",
     )
-    id_patrol, _ = append_item(
+    id_patrol, _ = append_a1(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="patrol-card",
         summary="Patrol card",
         sources=(src_ref,),
@@ -250,13 +252,12 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
             secrets=(runner_secret_r1, runner_secret_r2),
         )
 
-    out_flush = run_compactor(
+    out_flush = compact(
         None,
         local,
         pool=Pool.LOCAL,
         config=cfg,
         state_dir=state,
-        mode="flush",
         runner_override={"fake": _flush_runner},
         enforce_min_gap=False,
         repo_root=repo,
@@ -289,7 +290,7 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
             assert not a_res.is_error, a_res.text
         return OrganizerResult(reply="Patrolled.", secrets=(patrol_secret,))
 
-    out_patrol = run_compactor(
+    out_patrol = compact(
         None,
         local,
         pool=Pool.LOCAL,
@@ -417,13 +418,12 @@ def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triag
             assert res.is_error
         return OrganizerResult(reply="Failed to file.", secrets=(custom_secret,))
 
-    out_buf = run_compactor(
+    out_buf = compact(
         None,
         local,
         pool=Pool.LOCAL,
         config=cfg,
         state_dir=state,
-        mode="flush",
         runner_override={"fake": _flush_err_runner},
         enforce_min_gap=False,
         repo_root=repo,
@@ -446,7 +446,7 @@ def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triag
             secrets=(retry_secret,),
         )
 
-    out_patrol = run_compactor(
+    out_patrol = compact(
         None,
         local,
         pool=Pool.LOCAL,

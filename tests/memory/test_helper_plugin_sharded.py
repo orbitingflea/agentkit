@@ -4,13 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from agentkit.memory import (
     Pool,
-    format_channel,
-    format_item,
-    init_v3_pool,
     load_session_context,
 )
 from agentkit.memory.helper_plugin import handle, requests
@@ -19,11 +15,13 @@ from tests.memory._support import (
     SelectorCtx,
     local_id,
     synced_id,
+    write_channel,
+    write_item,
     write_paths_config,
 )
+from tests.memory._support import ok_record as _ok_record
 
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
-TS = "2026-12-13T20:15:00Z"
 
 
 def _write_item(
@@ -33,22 +31,14 @@ def _write_item(
     keywords: str = "alpha, beta",
     summary: str = "Example summary",
 ) -> Path:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(
-        format_item(
-            item_id,
-            keywords,
-            summary,
-            [SRC],
-            "Durable fact.",
-            as_of="2026-12-13",
-            recorded_at=TS,
-        ),
-        encoding="utf-8",
-    )
-    return path
+    return write_item(
+        pool_root,
+        item_id,
+        keywords=keywords,
+        summary=summary,
+        body="Durable fact.",
+        source=SRC,
+    )[0]
 
 
 def _write_channel(
@@ -60,28 +50,13 @@ def _write_channel(
     scan: str = "matched",
 ) -> None:
     pool = Pool.SYNCED if not members or members[0].startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    scan_lit = "always" if scan == "always" else "matched"
-    (pool_root / "v3" / "channels" / f"{slug}.md").write_text(
-        format_channel(slug, label, scan_lit, "2026-12-13", members, pool=pool),
-        encoding="utf-8",
-    )
-
-
-def _ok_record(reply: str, *, duration_ms: int = 500) -> SimpleNamespace:
-    return SimpleNamespace(
-        status="ok",
-        reply=reply,
-        error_kind=None,
-        error_message="",
-        duration_ms=duration_ms,
-        usage=SimpleNamespace(
-            input_tokens=100,
-            cache_read_tokens=8000,
-            cache_write_tokens=0,
-            output_tokens=25,
-            context_tokens=8100,
-        ),
+    write_channel(
+        pool_root,
+        slug,
+        label,
+        members,
+        pool=pool,
+        scan="always" if scan == "always" else "matched",
     )
 
 

@@ -20,27 +20,21 @@ from agentkit.memory import (
     lint_store,
     publish,
 )
-from tests.memory._support import git
+from tests.memory._support import append_a1, git, write_item
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
 L1 = "l-03k9ma10001"
 L2 = "l-03k9ma10002"
+
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
 
 
 def _seed(pool_dir: Path, item_id: str, body: str = "Base.") -> Path:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_dir, pool)
-    path = pool_dir / "v3" / "items" / f"{item_id}.md"
-    path.write_text(
-        format_item(
-            item_id, "test", "Rule.", [SRC], body, as_of="2026-12-13", recorded_at=TS
-        ),
-        encoding="utf-8",
-    )
-    return path
+    return write_item(
+        pool_dir, item_id, keywords="test", summary="Rule.", body=body, source=SRC
+    )[0]
 
 
 _SETUP_IDENTITY = ("-c", "user.name=Init", "-c", "user.email=init@example.com")
@@ -105,11 +99,10 @@ def test_publish_auto_commits_full_v3_snapshot_preserving_unrelated_files(
     (repo / "unrelated_dirty.txt").write_text("keep dirty\n", encoding="utf-8")
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "bogus.git"))
 
-    new_id, res = append_item(
+    new_id, res = append_a1(
         repo,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="sync, test",
         summary="New synced item.",
         sources=[SRC],
@@ -154,11 +147,10 @@ def test_local_pool_auto_commits_only_when_own_dot_git_exists(
     init_v3_pool(nested_local, Pool.LOCAL)
     _commit(repo, "synced")
 
-    lid, res_nested = append_item(
+    lid, res_nested = append_a1(
         nested_local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="host",
         summary="Host only.",
         sources=[SRC],
@@ -176,11 +168,10 @@ def test_local_pool_auto_commits_only_when_own_dot_git_exists(
     init_v3_pool(own_local, Pool.LOCAL)
     _commit(own_local, ".")
 
-    lid2, res_own = append_item(
+    lid2, res_own = append_a1(
         own_local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="host",
         summary="Local git repo.",
         sources=[SRC],
@@ -243,11 +234,10 @@ def test_failing_pre_commit_hook_warns_and_next_publish_commits_full_snapshot(
     _commit(repo, ".")
     hook = _install_failing_hook(repo)
 
-    id1, res1 = append_item(
+    id1, res1 = append_a1(
         repo,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Keep on disk.",
         sources=[SRC],
@@ -259,11 +249,10 @@ def test_failing_pre_commit_hook_warns_and_next_publish_commits_full_snapshot(
     assert (repo / "v3" / "items" / f"{id1}.md").is_file()
 
     hook.unlink()
-    id2, res2 = append_item(
+    id2, res2 = append_a1(
         repo,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Second item.",
         sources=[SRC],

@@ -16,7 +16,6 @@ from agentkit.memory import (
     SeatProfile,
     SourcesConfig,
     ValidationError,
-    append_item,
     format_item,
     init_v3_pool,
     lint_store,
@@ -25,7 +24,6 @@ from agentkit.memory import (
     load_routing,
     mint_repo_source,
     next_unit,
-    run_compactor,
 )
 from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._compactor_scheduler import CompactorState, load_compactor_state
@@ -37,8 +35,8 @@ from agentkit.memory._quota import (
 )
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
-from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config
+from tests.memory._compactor_mcp_client import CompactorMcpClient, ops_runner
+from tests.memory._support import SMALL_DRAWERS, append_a1, compact, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -63,45 +61,27 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    iid, _ = append_item(
+    iid, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Initial",
         sources=("repo:a.md#L1#sha:111111111111",),
         body="Original body.",
     )
 
-    def _file_iid(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed item.")
+    _file_iid = ops_runner([{"op": "file", "id": iid, "channels": ["global"]}])
 
-    run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _file_iid},
-        enforce_min_gap=False,
+    compact(
+        synced, config=cfg, runner_override={"fake": _file_iid}, enforce_min_gap=False
     )
 
     now = 1_700_000_000.0
     secret = "sk-compactor-secret-12345"
-    out_q1 = run_compactor(
+    out_q1 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={
@@ -125,12 +105,9 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
         encoding="utf-8"
     )
 
-    run_compactor(
+    compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={
@@ -153,12 +130,9 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
             assert bad.is_error
         return OrganizerResult(reply="Unrecovered validation error.")
 
-    out_bad = run_compactor(
+    out_bad = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _bad_tool_runner},
@@ -213,12 +187,9 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
             assert not retry.is_error, retry.text
         return OrganizerResult(reply="Re-read after CAS conflict and updated cleanly.")
 
-    out_retry = run_compactor(
+    out_retry = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _cas_reread_runner},
@@ -297,21 +268,19 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
     rsrc2 = mint_repo_source("doc2.md", 1, 1, "Line two verified repo fact")
     cfg = _make_cfg(tmp_path, synced=synced, repo_root=repo_dir)
 
-    i1, _ = append_item(
+    i1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="repo",
         summary="Repo fact 1",
         sources=(rsrc1,),
         body="Body 1.",
     )
-    i2, _ = append_item(
+    i2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="repo",
         summary="Repo fact 2",
         sources=(rsrc2,),
@@ -374,13 +343,9 @@ def test_i05_i06_i22_i23_i24_i26_i29_i51_guide_slicing_legacy_repo_root_and_plan
         return OrganizerResult(reply="Verified repo sources and resolved conflict.")
 
     monkeypatch.setattr(_SLICE_LIMIT, 4000)
-    out_repo = run_compactor(
+    out_repo = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _repo_verify_runner},
         enforce_min_gap=False,
     )
@@ -393,11 +358,10 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    iid, _ = append_item(
+    iid, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="k1",
         summary="Fact",
         sources=("repo:a.md#L1#sha:111111111111",),
@@ -408,13 +372,9 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
 
     for ts in (now, now + 61.0):
         cur[0] = ts
-        out = run_compactor(
+        out = compact(
             synced,
-            None,
-            pool=Pool.SYNCED,
             config=cfg,
-            state_dir=cfg.paths.state_dir,
-            mode="flush",
             runner_override={
                 "fake": lambda _: OrganizerResult(
                     error_kind="quota_exhausted", error_message="outage"
@@ -429,23 +389,12 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
         cfg.paths.state_dir, "compactor", now=now + 61.0
     ) == pytest.approx(now + 361.0)
 
-    def _file_ok(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed item.")
+    _file_ok = ops_runner([{"op": "file", "id": iid, "channels": ["global"]}])
 
     cur[0] = now + 362.0
-    ok_out = run_compactor(
+    ok_out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _file_ok},
         enforce_min_gap=False,
         now_fn=lambda: cur[0],
@@ -457,12 +406,9 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
     )
 
     cur[0] = now + 400.0
-    out_fresh = run_compactor(
+    out_fresh = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={

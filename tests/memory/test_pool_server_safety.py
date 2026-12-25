@@ -11,6 +11,7 @@ import pytest
 from agentkit.memory import Pool, append_item, lint_store
 from agentkit.memory._compactor_tool_state import verify_requested_sources
 from agentkit.store import StoreClient, StoreHttpError
+from tests.memory._support import append_nocommit
 from tests.memory.test_shared_pool import _SHARED, Machines, _session
 
 
@@ -31,16 +32,14 @@ def _card(item_id: str, **extra: Any) -> dict[str, Any]:
 def test_owner_refuses_unhealthy_pool_and_preserves_copy(machines: Machines) -> None:
     host, remote = machines.paths("host"), machines.paths("remote")
     assert host.layout.synced is not None and remote.layout.synced is not None
-    item_id, _ = append_item(
+    item_id, _ = append_nocommit(
         host.layout.synced,
         Pool.SYNCED,
         state_dir=host.state_dir,
-        host_tag="a1",
         keywords="fact",
         summary=_SHARED,
         sources=["repo:facts.md#L1#sha:0123456789ab"],
         body=_SHARED,
-        auto_commit=False,
     )
     global_ch = host.layout.synced / "v3" / "channels" / "global.md"
     global_ch.write_text(f"{global_ch.read_text().rstrip()}\n{item_id}\n")

@@ -13,7 +13,6 @@ from agentkit.memory import (
     ConfigError,
     Pool,
     RedirectEntry,
-    append_item,
     file_header_hash8,
     format_channel,
     format_redirects,
@@ -26,6 +25,7 @@ from agentkit.memory import (
     resolve_source,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import append_nocommit
 
 
 def test_anchored_source_resolution_ambiguity_guard_and_receipts(
@@ -78,17 +78,15 @@ def test_anchored_source_resolution_ambiguity_guard_and_receipts(
     state = tmp_path / "state"
     receipt_log = tmp_path / "receipts.jsonl"
     init_v3_pool(synced, Pool.SYNCED)
-    item_id, _ = append_item(
+    item_id, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="src, test",
         summary="Anchored source rule.",
         sources=[ref_ambig],
         body="Anchored body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     monkeypatch.setenv(RECEIPT_LOG_ENV_VAR, str(receipt_log))
     rc = cli_main(
@@ -212,29 +210,25 @@ def test_v3_cli_list_views_and_read_redirect(
     (code / "a.txt").write_text("line1\n", encoding="utf-8")
     src = mint_repo_source("a.txt", 1, 1, "line1")
 
-    id1, _ = append_item(
+    id1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Filed global item.",
         sources=[src],
         body="Body 1.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id2, _ = append_item(
+    id2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Buffered item.",
         sources=[src],
         body="Body 2.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "global.md").write_text(
         format_channel("global", "Global rules.", "always", "2026-12-13", [id1]),

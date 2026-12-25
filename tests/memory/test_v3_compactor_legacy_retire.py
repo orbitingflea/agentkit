@@ -17,19 +17,25 @@ from agentkit.memory import (
     Pool,
     PublishRequest,
     SourcesConfig,
-    append_item,
     format_channel,
     format_item,
     init_v3_pool,
     lint_store,
     load_routing,
     publish,
-    run_compactor,
     show_source,
 )
 from agentkit.memory._source import load_receipts
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config, init_git_repo, make_src
+from tests.memory._support import (
+    SMALL_DRAWERS,
+    append_a1,
+    compact,
+    host_config,
+    init_git_repo,
+    make_src,
+    put,
+)
 
 
 def _make_config(tmp_path: Path, *, synced: Path, repo_root: Path) -> HostConfig:
@@ -51,11 +57,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
     cfg = _make_config(tmp_path, synced=synced, repo_root=code)
 
     src_v3 = make_src(code, "v3_rule.txt", "Verified v3 uses port 9090\n")
-    id_leg, _ = append_item(
+    id_leg, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="port, legacy",
         summary="Legacy v2 port 8080",
         sources=("legacy:session:old-v2",),
@@ -63,11 +68,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         as_of="unknown",
         allow_legacy_sources=True,
     )
-    id_v3, _ = append_item(
+    id_v3, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="port, v3",
         summary="Live v3 port 9090",
         sources=(src_v3,),
@@ -102,12 +106,9 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
                 assert a_res.is_error and "H7 conflict gate blocked" in a_res.text
             return OrganizerResult(reply="Blocked.")
 
-        out_wrong = run_compactor(
+        out_wrong = compact(
             synced,
-            None,
-            pool=Pool.SYNCED,
             config=cfg,
-            state_dir=cfg.paths.state_dir,
             mode="patrol",
             channel="global",
             runner_override={"fake": _wrong},
@@ -138,12 +139,9 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
             assert not a_res.is_error, a_res.text
         return OrganizerResult(reply="Retired legacy card with verified v3 receipt.")
 
-    out_ok = run_compactor(
+    out_ok = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _retire_legacy_ok},
@@ -157,11 +155,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
     assert lint_store(synced, None, state_dir=cfg.paths.state_dir).ok
 
     # Single-transaction publish gate blocks stripping verified sources from survivor.
-    id_leg_s, _ = append_item(
+    id_leg_s, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="strip",
         summary="Legacy to retire",
         sources=("legacy:session:strip-1",),
@@ -169,11 +166,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         as_of="unknown",
         allow_legacy_sources=True,
     )
-    id_mix_s, _ = append_item(
+    id_mix_s, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="strip",
         summary="Mixed verified survivor",
         sources=(src_v3, "legacy:session:strip-2"),
@@ -201,43 +197,32 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         recorded_at="2026-12-14T00:00:00Z",
     ).encode("utf-8")
     with pytest.raises(GateError, match="H7 conflict gate blocked"):
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=cfg.paths.state_dir,
-                receipt_log=rlog_strip,
-                ops=(
-                    FileOp(rel_path=f"v3/items/{id_leg_s}.md", content=None),
-                    FileOp(rel_path=f"v3/items/{id_mix_s}.md", content=stripped_body),
-                    FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
-                ),
-                allow_legacy_sources=True,
-                auto_commit=False,
-            )
+        put(
+            Pool.SYNCED,
+            synced,
+            cfg.paths.state_dir,
+            FileOp(rel_path=f"v3/items/{id_leg_s}.md", content=None),
+            FileOp(rel_path=f"v3/items/{id_mix_s}.md", content=stripped_body),
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            receipt_log=rlog_strip,
+            allow_legacy_sources=True,
         )
     # Clean up the temporary conflict before section 5.
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=cfg.paths.state_dir,
-            receipt_log=rlog_strip,
-            ops=(
-                FileOp(rel_path=f"v3/items/{id_leg_s}.md", content=None),
-                FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
-            ),
-            allow_legacy_sources=True,
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        cfg.paths.state_dir,
+        FileOp(rel_path=f"v3/items/{id_leg_s}.md", content=None),
+        FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+        receipt_log=rlog_strip,
+        allow_legacy_sources=True,
     )
 
     # Legacy-vs-legacy conflict remains strictly blocked, with real item revisions.
-    id_leg1, _ = append_item(
+    id_leg1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="leg1",
         summary="Legacy 1",
         sources=("legacy:session:old-1",),
@@ -245,11 +230,10 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
         as_of="unknown",
         allow_legacy_sources=True,
     )
-    _id_leg2, _ = append_item(
+    _id_leg2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="leg2",
         summary="Legacy 2",
         sources=("legacy:session:old-2",),

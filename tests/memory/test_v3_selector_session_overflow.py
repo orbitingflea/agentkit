@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
@@ -15,7 +14,6 @@ from agentkit.memory import (
     Pool,
     StoreLayout,
     ValidationError,
-    append_item,
     format_conflicts_json,
     init_v3_pool,
     load_item,
@@ -38,11 +36,13 @@ from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
+    append_nocommit,
     synced_id,
     write_channel,
     write_item,
     write_paths_config,
 )
+from tests.memory._support import ok_record as _ok
 
 TS = "2026-12-13T20:15:00Z"
 
@@ -52,17 +52,6 @@ class _Cursor(NamedTuple):
     total_lines: int = 1
     committed_line: int = 0
     delta: str = "User: check"
-
-
-def _ok(reply: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        status="ok",
-        reply=reply,
-        error_kind=None,
-        error_message="",
-        duration_ms=25,
-        usage=SimpleNamespace(input_tokens=30, output_tokens=10),
-    )
 
 
 def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
@@ -261,26 +250,23 @@ def test_show_source_resolves_partner_snapshot_when_synced_unavailable(
 
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    id_s, _ = append_item(
+    id_s, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="sync",
         summary="Synced fact.",
         sources=[src_s],
         body="Synced body.",
         as_of="2026-12-10",
-        auto_commit=False,
     )
     rev_s = load_item(
         synced / "v3" / "items" / f"{id_s}.md", pool=Pool.SYNCED
     ).revision.sha256
-    append_item(
+    append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="loc",
         summary="Local override.",
         sources=[src_l],
@@ -288,7 +274,6 @@ def test_show_source_resolves_partner_snapshot_when_synced_unavailable(
         as_of="2026-12-11",
         revises=[id_s],
         synced_root=synced,
-        auto_commit=False,
     )
 
     rlog_none = tmp_path / "receipts_none.jsonl"

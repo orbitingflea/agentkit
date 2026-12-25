@@ -19,12 +19,9 @@ from agentkit.memory import (
     ORGANIZER_ENV_VAR,
     ORGANIZER_PROMPT_PREFIX,
     HostPaths,
-    Pool,
     StoreLayout,
-    format_item,
     git_worktree_main_root,
     handle_agentkit_hook_payload,
-    init_v3_pool,
     is_organizer_payload,
     load_host_paths,
     load_session_context,
@@ -32,25 +29,19 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
 S1 = "s-03k9ma10001"
 L1 = "l-03k9ma10001"
+
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
-TS = "2026-12-13T20:15:00Z"
 
 
 def _seed(pool_root: Path, item_id: str, summary: str, body: str) -> Path:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(
-        format_item(
-            item_id, "test", summary, [SRC], body, as_of="2026-12-13", recorded_at=TS
-        ),
-        encoding="utf-8",
-    )
-    return path
+    return write_item(
+        pool_root, item_id, keywords="test", summary=summary, body=body, source=SRC
+    )[0]
 
 
 def _transcript(path: Path) -> Path:

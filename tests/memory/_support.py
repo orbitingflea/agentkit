@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -9,26 +10,32 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, NamedTuple
 
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
+    FileOp,
     HostConfig,
     HostIdentity,
     HostPaths,
     Pool,
+    PublishRequest,
     SeatProfile,
     SourcesConfig,
     StoreLayout,
     WriteLintConfig,
+    append_item,
     encode_base32,
     format_channel,
     format_item,
     init_v3_pool,
     mint_repo_source,
+    publish,
 )
+from agentkit.memory._compactor import CompactorMode, CompactorOutcome, run_compactor
+from agentkit.memory._publish import PublishResult
 from agentkit.memory._routing import ChannelScan
 from tests.memory._compactor_mcp_client import mcp_test_env
 
@@ -173,13 +180,14 @@ def write_item(
     summary: str = "Summary",
     body: str = "Body text.",
     as_of: str = "2026-12-13",
+    source: str = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab",
 ) -> tuple[Path, str]:
     init_v3_pool(pool_root, Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL)
     raw = format_item(
         item_id,
         keywords,
         summary,
-        ["session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"],
+        [source],
         body,
         as_of=as_of,
         recorded_at="2026-12-13T20:15:00Z",
@@ -296,3 +304,108 @@ class SelectorCtx(NamedTuple):
 class BatchResult(NamedTuple):
     key: str
     record: Any
+
+
+def ok_record(reply: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        status="ok",
+        reply=reply,
+        error_kind=None,
+        error_message="",
+        duration_ms=500,
+        usage=SimpleNamespace(
+            input_tokens=100,
+            cache_read_tokens=8000,
+            cache_write_tokens=0,
+            output_tokens=25,
+            context_tokens=8100,
+        ),
+    )
+
+
+def err_record(kind: str = "timed_out", msg: str = "err") -> SimpleNamespace:
+    return SimpleNamespace(
+        status="error",
+        reply=None,
+        error_kind=kind,
+        error_message=msg,
+        duration_ms=50,
+        usage=SimpleNamespace(),
+    )
+
+
+append_a1 = functools.partial(append_item, host_tag="a1")
+append_nocommit = functools.partial(append_item, host_tag="a1", auto_commit=False)
+
+
+def put(
+    pool: Pool,
+    pool_root: Path,
+    state_dir: Path,
+    *ops: FileOp,
+    auto_commit: bool = False,
+    **kw: Any,
+) -> PublishResult:
+    return publish(
+        PublishRequest(
+            pool=pool,
+            pool_root=pool_root,
+            state_dir=state_dir,
+            ops=ops,
+            auto_commit=auto_commit,
+            **kw,
+        )
+    )
+
+
+def compact(
+    synced: Path | None,
+    local: Path | None = None,
+    *,
+    config: HostConfig,
+    pool: Pool = Pool.SYNCED,
+    mode: CompactorMode = "flush",
+    state_dir: Path | None = None,
+    **kw: Any,
+) -> CompactorOutcome:
+    return run_compactor(
+        synced,
+        local,
+        pool=pool,
+        config=config,
+        state_dir=config.paths.state_dir if state_dir is None else state_dir,
+        mode=mode,
+        **kw,
+    )
+
+
+def seed_alpha_pool(
+    tmp_path: Path, cfg: HostConfig, *, checked_date: str = "1970-01-01"
+) -> tuple[Path, str, str]:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    i1, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        keywords="k1",
+        summary="Item 1",
+        sources=("repo:a.md#L1#sha:0123456789ab",),
+        body="Body 1.",
+    )
+    i2, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        keywords="k2",
+        summary="Item 2",
+        sources=("repo:b.md#L1#sha:abcdef012345",),
+        body="Body 2.",
+    )
+    (synced / "v3" / "channels" / "alpha.md").write_text(
+        format_channel(
+            "alpha", "Alpha", "matched", checked_date, (i1,), pool=Pool.SYNCED
+        ),
+        encoding="utf-8",
+    )
+    return synced, i1, i2

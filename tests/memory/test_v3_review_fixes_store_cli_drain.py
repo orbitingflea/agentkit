@@ -18,7 +18,6 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
     _journal,
-    append_item,
     default_state_dir,
     drain_all,
     format_channel,
@@ -40,7 +39,7 @@ from agentkit.memory._bookmarks import bookmark_path, load_bookmark, target_key
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._ops import _plan_routing_repairs_with_deps
-from tests.memory._support import git
+from tests.memory._support import append_nocommit, git, put
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -64,17 +63,15 @@ def test_i02_i07_i26_cli_read_redirect_and_mixed_initialized_pools(
     src = mint_repo_source("a.txt", 1, 1, "line")
 
     init_v3_pool(synced, Pool.SYNCED)
-    id_s1, _ = append_item(
+    id_s1, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="Synced 1.",
         sources=[src],
         body="Synced 1 body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "global.md").write_text(
         format_channel("global", "Global rules.", "always", "2026-12-13", [id_s1]),
@@ -104,11 +101,10 @@ def test_i02_i07_i26_cli_read_redirect_and_mixed_initialized_pools(
 
     # I02: reading live synced partner & redirected synced target prints accurate partner label.
     init_v3_pool(local, Pool.LOCAL)
-    id_l1, _ = append_item(
+    id_l1, _ = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="kl",
         summary="Local 1.",
         sources=[src],
@@ -116,7 +112,6 @@ def test_i02_i07_i26_cli_read_redirect_and_mixed_initialized_pools(
         as_of="2026-12-13",
         revises=[id_s1],
         synced_root=synced,
-        auto_commit=False,
     )
     assert (
         cli_main(
@@ -138,17 +133,15 @@ def test_i02_i07_i26_cli_read_redirect_and_mixed_initialized_pools(
     assert "redirected ->" not in out_live
 
     # Redirect id_s1 -> id_s2 and read id_s2.
-    id_s2, _ = append_item(
+    id_s2, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Synced 2.",
         sources=[src],
         body="Synced 2 body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     (synced / "v3" / "items" / f"{id_s1}.md").unlink()
     (synced / "v3" / "redirects.tsv").write_text(
@@ -215,17 +208,15 @@ def test_i05_i19_i21_i22_i30_i34_i49_yaml_init_checkout_config_and_lint(
     assert lint_store(clone, None).ok
     assert list_catalog(StoreLayout(synced=clone)).entries == ()
     assert load_routing(clone, None, state_dir=tmp_path / "st_clone").buffer_ids == ()
-    first_id, res_first = append_item(
+    first_id, res_first = append_nocommit(
         clone,
         Pool.SYNCED,
         state_dir=tmp_path / "st_clone",
-        host_tag="a1",
         keywords="first",
         summary="First item.",
         sources=[SRC],
         body="First body.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
     assert res_first.status == "applied"
     assert (clone / "v3" / "items" / f"{first_id}.md").is_file()
@@ -248,26 +239,21 @@ def test_i05_i19_i21_i22_i30_i34_i49_yaml_init_checkout_config_and_lint(
             "apply_committed_journal_locked",
             lambda _p: (_ for _ in ()).throw(_Crash("boom")),
         )
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=default_state_dir(),
-                ops=(
-                    FileOp(
-                        rel_path=f"v3/items/{S3}.md",
-                        content=format_item(
-                            S3,
-                            "rec",
-                            "Recovered.",
-                            [SRC],
-                            "Recovered body.",
-                            as_of="2026-12-13",
-                            recorded_at=TS,
-                        ).encode("utf-8"),
-                    ),
-                ),
-                auto_commit=False,
+        put(
+            Pool.SYNCED,
+            synced,
+            default_state_dir(),
+            FileOp(
+                rel_path=f"v3/items/{S3}.md",
+                content=format_item(
+                    S3,
+                    "rec",
+                    "Recovered.",
+                    [SRC],
+                    "Recovered body.",
+                    as_of="2026-12-13",
+                    recorded_at=TS,
+                ).encode("utf-8"),
             ),
         )
     assert [e.id for e in list_catalog(StoreLayout(synced=synced)).entries] == [S3]
@@ -306,29 +292,25 @@ def test_i10_i14_i28_i47_i53_ops_crlf_split_revises_and_repair_guards(
 
     # I10: CRLF conflicts.json does not break append_item CAS.
     (synced / "v3" / "conflicts.json").write_bytes(b"[\r\n]\r\n")
-    id_a, _ = append_item(
+    id_a, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="a",
         summary="A.",
         sources=[SRC],
         body="A.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
-    id_b, _ = append_item(
+    id_b, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="b",
         summary="B.",
         sources=[SRC],
         body="B.",
         as_of="2026-12-13",
-        auto_commit=False,
     )
 
     # I14: 1-to-2 split redirect creates conflict edges with BOTH surviving targets.
@@ -338,18 +320,16 @@ def test_i10_i14_i28_i47_i53_ops_crlf_split_revises_and_repair_guards(
         ),
         encoding="utf-8",
     )
-    id_c, _ = append_item(
+    id_c, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="c",
         summary="C.",
         sources=[SRC],
         body="C.",
         as_of="2026-12-13",
         revises=[S1],
-        auto_commit=False,
     )
     routing = load_routing(synced, None, state_dir=state)
     pairs = {(c.id_a, c.id_b) for c in routing.conflicts}
@@ -358,18 +338,16 @@ def test_i10_i14_i28_i47_i53_ops_crlf_split_revises_and_repair_guards(
     # I14: If targets[0] (id_a) is deleted, revises=[S1] still resolves to targets[1] (id_b).
     (synced / "v3" / "items" / f"{id_a}.md").unlink()
     (synced / "v3" / "conflicts.json").write_text("[]\n", encoding="utf-8")
-    id_d, _ = append_item(
+    id_d, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="d",
         summary="D.",
         sources=[SRC],
         body="D.",
         as_of="2026-12-13",
         revises=[S1],
-        auto_commit=False,
     )
     routing2 = load_routing(synced, None, state_dir=state)
     assert len(routing2.conflicts) == 1

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from agentkit.memory import (
     ConflictRecord,
@@ -41,30 +40,10 @@ from tests.memory._support import (
     write_item,
     write_paths_config,
 )
+from tests.memory._support import err_record as _err
+from tests.memory._support import ok_record as _ok
 
 TS = "2026-12-13T20:15:00Z"
-
-
-def _ok(reply: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        status="ok",
-        reply=reply,
-        error_kind=None,
-        error_message="",
-        duration_ms=50,
-        usage=SimpleNamespace(input_tokens=40, output_tokens=10),
-    )
-
-
-def _err(kind: str, msg: str = "err") -> SimpleNamespace:
-    return SimpleNamespace(
-        status="error",
-        reply=None,
-        error_kind=kind,
-        error_message=msg,
-        duration_ms=50,
-        usage=SimpleNamespace(),
-    )
 
 
 def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(

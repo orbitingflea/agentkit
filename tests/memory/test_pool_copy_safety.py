@@ -16,12 +16,10 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     ValidationError,
-    append_item,
     commit_v3_snapshot,
     extract_session,
     init_v3_pool,
     list_catalog,
-    run_compactor,
     sync_synced_pool,
 )
 from agentkit.memory._bookmarks import iter_bookmarks
@@ -29,6 +27,7 @@ from agentkit.memory._cli import main as cli_main
 from agentkit.memory._cli_ops import _resolve_store_args
 from agentkit.memory._journal import committed_tx_path
 from agentkit.memory._pool_sync import sync_shared_pool
+from tests.memory._support import append_nocommit, compact
 from tests.memory.test_shared_pool import (
     _SHARED,
     Machines,
@@ -47,16 +46,14 @@ def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
 ) -> None:
     host, remote = machines.paths("host"), machines.paths("remote")
     assert host.layout.synced is not None and remote.layout.synced is not None
-    first_id, _ = append_item(
+    first_id, _ = append_nocommit(
         host.layout.synced,
         Pool.SYNCED,
         state_dir=host.state_dir,
-        host_tag="a1",
         keywords="fact",
         summary=_SHARED,
         sources=["repo:facts.md#L1#sha:0123456789ab"],
         body=_SHARED,
-        auto_commit=False,
     )
     assert machines.sync() == []
 
@@ -66,16 +63,14 @@ def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
     symlink_card.unlink()
     symlink_card.symlink_to(outside)
 
-    append_item(
+    append_nocommit(
         host.layout.synced,
         Pool.SYNCED,
         state_dir=host.state_dir,
-        host_tag="a1",
         keywords="fact",
         summary="Second fact.",
         sources=["repo:facts.md#L2#sha:0123456789ab"],
         body="Second fact.",
-        auto_commit=False,
     )
     (warning,) = machines.sync()
     assert "symlink" in warning
@@ -206,10 +201,8 @@ def test_git_sync_commit_init_and_compactor_refuse_read_only_copy(
     with pytest.raises(ValidationError, match="read-only copy"):
         init_v3_pool(copy_root, Pool.SYNCED)
     with pytest.raises(ValidationError, match="read-only copy"):
-        run_compactor(
+        compact(
             copy_root,
-            None,
-            pool=Pool.SYNCED,
             config=machines.config("remote"),
             state_dir=remote.state_dir,
             auto_push=True,

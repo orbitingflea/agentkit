@@ -16,16 +16,15 @@ from agentkit.memory import (
     ValidationError,
     check_read_freshness,
     encode_base32,
-    format_item,
     format_read_cmd,
     format_read_freshness,
-    init_v3_pool,
     list_catalog,
     load_session_context,
     read_item,
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
 S1 = "s-03k9ma10001"
@@ -34,6 +33,7 @@ S3 = "s-03k9ma10003"
 S4 = "s-03k9ma10004"
 L1 = "l-03k9ma10001"
 L2 = "l-03k9ma10002"
+
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
 
@@ -47,16 +47,15 @@ def _write(
     keywords: str = "tag",
     as_of: str = "2026-12-13",
 ) -> Path:
-    pool = Pool.SYNCED if item_id.startswith("s-") else Pool.LOCAL
-    init_v3_pool(pool_root, pool)
-    path = pool_root / "v3" / "items" / f"{item_id}.md"
-    path.write_text(
-        format_item(
-            item_id, keywords, summary, [SRC], body, as_of=as_of, recorded_at=TS
-        ),
-        encoding="utf-8",
-    )
-    return path
+    return write_item(
+        pool_root,
+        item_id,
+        keywords=keywords,
+        summary=summary,
+        body=body,
+        as_of=as_of,
+        source=SRC,
+    )[0]
 
 
 def test_list_catalog_orders_synced_then_local_and_warns(tmp_path: Path) -> None:

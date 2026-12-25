@@ -9,16 +9,14 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    append_item,
     format_channel,
     format_item,
     init_v3_pool,
     load_item,
     load_routing,
-    run_compactor,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
-from tests.memory._support import host_config
+from tests.memory._support import append_nocommit, compact, host_config, seed_alpha_pool
 
 
 def _make_cfg(tmp_path: Path, *, synced: Path) -> HostConfig:
@@ -34,37 +32,8 @@ def _make_cfg(tmp_path: Path, *, synced: Path) -> HostConfig:
 
 
 def test_concurrent_channel_addition_blocks_mark_checked_cas(tmp_path: Path) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    i1, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k1",
-        summary="Item 1",
-        sources=("repo:a.md#L1#sha:0123456789ab",),
-        body="Body 1.",
-        auto_commit=False,
-    )
-    i2, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k2",
-        summary="Item 2",
-        sources=("repo:b.md#L1#sha:abcdef012345",),
-        body="Body 2.",
-        auto_commit=False,
-    )
-    (synced / "v3" / "channels" / "alpha.md").write_text(
-        format_channel(
-            "alpha", "Alpha", "matched", "1970-01-01", (i1,), pool=Pool.SYNCED
-        ),
-        encoding="utf-8",
-    )
+    cfg = _make_cfg(tmp_path, synced=tmp_path / "synced")
+    synced, i1, i2 = seed_alpha_pool(tmp_path, cfg, checked_date="1970-01-01")
 
     def _runner(req: OrganizerRequest) -> OrganizerResult:
         assert i1 in req.prompt and i2 not in req.prompt
@@ -76,12 +45,9 @@ def test_concurrent_channel_addition_blocks_mark_checked_cas(tmp_path: Path) -> 
         )
         return noop_compactor_runner(req)
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="alpha",
         runner_override={"fake": _runner},
@@ -104,16 +70,14 @@ def test_concurrent_global_card_and_list_channels_edits_trigger_cas(
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
     cfg = _make_cfg(tmp_path, synced=synced)
-    gid, _ = append_item(
+    gid, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="old-rule",
         summary="Stale global summary",
         sources=("repo:g.md#L1#sha:0123456789ab",),
         body="Stale global rule.",
-        auto_commit=False,
     )
     (synced / "v3" / "channels" / "global.md").write_text(
         format_channel(
@@ -127,16 +91,14 @@ def test_concurrent_global_card_and_list_channels_edits_trigger_cas(
         ),
         encoding="utf-8",
     )
-    bid, _ = append_item(
+    bid, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="buf",
         summary="Buffered card",
         sources=("repo:b.md#L1#sha:abcdef012345",),
         body="Buffered card body.",
-        auto_commit=False,
     )
 
     def _runner(req: OrganizerRequest) -> OrganizerResult:
@@ -189,13 +151,9 @@ def test_concurrent_global_card_and_list_channels_edits_trigger_cas(
             assert ren_res.is_error and "CAS mismatch" in ren_res.text
         return OrganizerResult(reply="Caught both concurrent CAS conflicts.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,

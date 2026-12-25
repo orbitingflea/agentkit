@@ -18,13 +18,11 @@ from agentkit.memory import (
     Pool,
     SeatProfile,
     SourcesConfig,
-    append_item,
     format_channel,
     init_v3_pool,
     lint_store,
     load_routing,
     mint_repo_source,
-    run_compactor,
 )
 from agentkit.memory._builtin_runner import _BuiltinPassRunner
 from agentkit.memory._compactor_mcp import (
@@ -36,7 +34,7 @@ from agentkit.memory._compactor_tool_state import (
     verify_requested_sources,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, mcp_test_env
-from tests.memory._support import host_config
+from tests.memory._support import append_nocommit, compact, host_config
 
 
 def _rpc_exchange(
@@ -93,39 +91,33 @@ def test_compactor_mcp_stdio_server_enforces_h5_and_h7_end_to_end(
     src_old = mint_repo_source("old.txt", 1, 1, "Old setting: timeout=10")
     src_new = mint_repo_source("new.txt", 1, 1, "New setting: timeout=30")
 
-    id_old, _ = append_item(
+    id_old, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="timeout",
         summary="Timeout 10s",
         sources=(src_old,),
         body="Use timeout 10s.",
-        auto_commit=False,
     )
-    id_new, _ = append_item(
+    id_new, _ = append_nocommit(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="timeout",
         summary="Timeout 30s",
         sources=(src_new,),
         body="Use timeout 30s.",
         revises=(id_old,),
-        auto_commit=False,
     )
-    id_local, _ = append_item(
+    id_local, _ = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="secret-local",
         summary="Local only fact",
         sources=(src_old,),
         body="Host-only detail.",
-        auto_commit=False,
     )
 
     receipt_log = tmp_path / "receipts.jsonl"
@@ -285,16 +277,14 @@ def test_read_channel_pagination_and_multi_batch_apply_in_one_wake(
     init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-10")
     ids: list[str] = []
     for idx in range(3):
-        iid, _ = append_item(
+        iid, _ = append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords=f"k{idx}",
             summary=f"Card {idx}",
             sources=(f"repo:f{idx}.md#L1#sha:{idx:012d}",),
             body=f"Body {idx}.",
-            auto_commit=False,
         )
         ids.append(iid)
     (synced / "v3" / "channels" / "alpha.md").write_text(
@@ -339,10 +329,8 @@ def test_read_channel_pagination_and_multi_batch_apply_in_one_wake(
             assert not r1.is_error and not r2.is_error
         return OrganizerResult(reply="Updated cards across two batches.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
         state_dir=state,
         mode="patrol",
@@ -365,16 +353,14 @@ def test_verified_excerpts_are_never_truncated_after_receipting(
     for tag, word in (("A", "alpha"), ("B", "beta")):
         txt = f"PARTNER_{tag}_START " + (f"{word} " * 300) + f"PARTNER_{tag}_END\n"
         (repo / f"{tag}.txt").write_text(txt, encoding="utf-8")
-        iid, _ = append_item(
+        iid, _ = append_nocommit(
             synced,
             Pool.SYNCED,
             state_dir=state,
-            host_tag="a1",
             keywords=tag,
             summary=tag,
             sources=(mint_repo_source(f"{tag}.txt", 1, 1, txt),),
             body=f"Body {tag}.",
-            auto_commit=False,
         )
         ids.append(iid)
     excerpts, unv = verify_requested_sources(

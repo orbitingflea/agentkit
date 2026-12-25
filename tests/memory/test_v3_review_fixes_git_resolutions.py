@@ -9,20 +9,24 @@ import pytest
 from agentkit.memory import (
     FileOp,
     Pool,
-    PublishRequest,
     _journal,
-    append_item,
     commit_v3_snapshot,
     format_item,
     init_v3_pool,
-    publish,
     show_source,
 )
 from agentkit.memory._journal import (
     committed_tx_path,
     recover_pending_tx,
 )
-from tests.memory._support import git, init_git_pool, make_src
+from tests.memory._support import (
+    append_a1,
+    append_nocommit,
+    git,
+    init_git_pool,
+    make_src,
+    put,
+)
 
 S1 = "s-03k9ma10001"
 TS = "2026-12-13T20:15:00Z"
@@ -39,22 +43,20 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
 
     repo_a = init_git_pool(tmp_path / "repo_a", Pool.SYNCED)
 
-    id1, _ = append_item(
+    id1, _ = append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k1",
         summary="One.",
         sources=[src1],
         body="Body 1.",
         as_of="2026-12-13",
     )
-    id2, _ = append_item(
+    id2, _ = append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="k2",
         summary="Two.",
         sources=[src2],
@@ -75,18 +77,13 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
 
     with pytest.raises(_Crash), pytest.MonkeyPatch.context() as mp:
         mp.setattr(_journal, "apply_committed_journal_locked", _boom)
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=repo_a,
-                state_dir=state,
-                receipt_log=receipt_log,
-                ops=(
-                    FileOp(rel_path=f"v3/items/{id1}.md", content=None),
-                    FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
-                ),
-                auto_commit=False,
-            ),
+        put(
+            Pool.SYNCED,
+            repo_a,
+            state,
+            FileOp(rel_path=f"v3/items/{id1}.md", content=None),
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            receipt_log=receipt_log,
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert recover_pending_tx(state, Pool.SYNCED) is True
@@ -112,11 +109,10 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
     git(fresh, "config", "branch.main.remote", "origin")
     git(fresh, "config", "branch.main.merge", "refs/heads/main")
     init_v3_pool(fresh, Pool.SYNCED)
-    _, res_init = append_item(
+    _, res_init = append_a1(
         fresh,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="init",
         summary="First item.",
         sources=[src1],
@@ -153,31 +149,26 @@ def test_i09_local_publish_recovers_committed_synced_journal_under_lock(
             "apply_committed_journal_locked",
             lambda _p: (_ for _ in ()).throw(_Crash("boom")),
         )
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(FileOp(rel_path=f"v3/items/{S1}.md", content=raw_s1),),
-                auto_commit=False,
-            ),
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{S1}.md", content=raw_s1),
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert not (synced / "v3" / "items" / f"{S1}.md").exists()
 
     # Local publish referencing S1 recovers the committed synced journal inside write_locked_pool.
-    _, res_l = append_item(
+    _, res_l = append_nocommit(
         local,
         Pool.LOCAL,
         state_dir=state,
-        host_tag="a1",
         keywords="l1",
         summary="Cites S1.",
         sources=[src],
         body=f"Follows {S1}.",
         as_of="2026-12-13",
         synced_root=synced,
-        auto_commit=False,
     )
     assert res_l.status == "applied"
     assert not committed_tx_path(state, Pool.SYNCED).exists()

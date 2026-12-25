@@ -14,12 +14,10 @@ from agentkit.memory import (
     Pool,
     PublishRequest,
     SeatProfile,
-    append_item,
     format_channel,
     init_v3_pool,
     load_routing,
     publish,
-    run_compactor,
 )
 from agentkit.memory._compactor_scheduler import (
     ChannelProgress,
@@ -36,7 +34,7 @@ from agentkit.memory._compactor_slice import CompactorSlice, next_slice
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, host_config
+from tests.memory._support import SMALL_DRAWERS, append_a1, compact, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -334,11 +332,10 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         )
     )
 
-    bid, _ = append_item(
+    bid, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="domain-00, aux",
         summary="Buffered card waiting on full aux labels",
         sources=("repo:aux.md#L1#sha:0123456789ab",),
@@ -359,15 +356,8 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         return OrganizerResult(reply="Processed buffer flush slice.")
 
     monkeypatch.setattr(_SLICE_LIMIT, 4300)
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": runner},
-        enforce_min_gap=False,
+    out = compact(
+        synced, config=cfg, runner_override={"fake": runner}, enforce_min_gap=False
     )
     assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
     assert len(flush_prompts) >= 2
@@ -380,11 +370,10 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
     assert bid in rt.channels["domain-00"].synced_members
     assert rt.buffer_ids == ()
 
-    bid2, _ = append_item(
+    bid2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="domain-00, aux_only",
         summary="Large buffered card after aux-only page 0",
         sources=("repo:aux2.md#L1#sha:0123456789ac",),
@@ -405,13 +394,9 @@ def test_i02_buffer_absorption_paginates_aux_sections_and_keeps_aux_only_page0(
         return OrganizerResult(reply="Processed aux-only slice.")
 
     monkeypatch.setattr(_SLICE_LIMIT, 3450)
-    out2 = run_compactor(
+    out2 = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         runner_override={"fake": runner_aux_only},
         enforce_min_gap=False,
     )

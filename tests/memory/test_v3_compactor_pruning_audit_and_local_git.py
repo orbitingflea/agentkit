@@ -13,10 +13,8 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     ValidationError,
-    append_item,
     commit_v3_snapshot,
     init_v3_pool,
-    run_compactor,
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._compactor_context import load_pool_snapshot
@@ -25,8 +23,8 @@ from agentkit.memory._compactor_ops import (
     compile_compactor_operations,
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
-from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, git, host_config
+from tests.memory._compactor_mcp_client import CompactorMcpClient, ops_runner
+from tests.memory._support import SMALL_DRAWERS, append_a1, compact, git, host_config
 
 
 def _init_git(repo: Path) -> None:
@@ -61,11 +59,10 @@ def test_pruning_guide_reasons_and_cold_drawer_rejection(tmp_path: Path) -> None
     synced = tmp_path / "synced"
     state = tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    iid, _ = append_item(
+    iid, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="retired",
         summary="Retired project setting",
         sources=("repo:old.md#L1#sha:0123456789ab",),
@@ -132,22 +129,20 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
     git(synced, "commit", "-qm", "init v3")
     cfg = _make_config(tmp_path, synced=synced)
 
-    old_id, _ = append_item(
+    old_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="retired, migration",
         summary="Legacy migration step",
         sources=("repo:mig.md#L1#sha:0123456789ab",),
         body="Accurate detail about a finished 2024 migration.",
         as_of="2024-06-01",
     )
-    log_id, _ = append_item(
+    log_id, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="migration, progress",
         summary="Migration progress note",
         sources=("repo:mig.md#L2#sha:0123456789ab",),
@@ -155,29 +150,12 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         as_of="2024-06-01",
     )
 
-    def _file_old(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {"op": "file", "id": iid, "channels": ["global"]}
-                        for iid in (old_id, log_id)
-                    ]
-                },
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed old cards.")
+    _file_old = ops_runner(
+        [{"op": "file", "id": iid, "channels": ["global"]} for iid in (old_id, log_id)]
+    )
 
-    run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _file_old},
-        enforce_min_gap=False,
+    compact(
+        synced, config=cfg, runner_override={"fake": _file_old}, enforce_min_gap=False
     )
 
     attempts = 0
@@ -213,12 +191,9 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
             assert not good.is_error, good.text
         return OrganizerResult(reply="Pruned finished migration card.")
 
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="global",
         runner_override={"fake": _patrol_runner},
@@ -272,11 +247,10 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
     git(cli_local, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
 
     cfg = _make_config(tmp_path, synced=None, local=cli_local)
-    lid, pub_res = append_item(
+    lid, pub_res = append_a1(
         cli_local,
         Pool.LOCAL,
         state_dir=cfg.paths.state_dir,
-        host_tag="a1",
         keywords="local-only",
         summary="Local workstation cache path",
         sources=("repo:local.md#L1#sha:0123456789ab",),
@@ -292,31 +266,22 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
     assert not snap_res.pushed
     assert git(bare, "branch").strip() == ""
 
-    def _delete_local(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "delete_item",
-                            "id": lid,
-                            "reason": "no_longer_useful",
-                        }
-                    ],
-                    "notes": "Host cache moved.",
-                },
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Host cache moved.")
+    _delete_local = ops_runner(
+        [
+            {
+                "op": "delete_item",
+                "id": lid,
+                "reason": "no_longer_useful",
+            }
+        ],
+        notes="Host cache moved.",
+    )
 
-    out_local = run_compactor(
+    out_local = compact(
         None,
         cli_local,
         pool=Pool.LOCAL,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
         auto_push=True,
         runner_override={"fake": _delete_local},
         enforce_min_gap=False,

@@ -17,7 +17,6 @@ from agentkit.memory import (
     format_channel,
     init_v3_pool,
     load_routing,
-    run_compactor,
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._compactor_scheduler import (
@@ -27,10 +26,10 @@ from agentkit.memory._compactor_scheduler import (
 )
 from agentkit.memory._spawn import _compact_cmd
 from tests.memory._compactor_mcp_client import (
-    CompactorMcpClient,
     noop_compactor_runner,
+    ops_runner,
 )
-from tests.memory._support import git, host_config, init_pair
+from tests.memory._support import append_a1, compact, git, host_config, init_pair
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -140,12 +139,9 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
         return noop_compactor_runner(req)
 
     monkeypatch.setattr(_SLICE_LIMIT, 3250)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="topic-00",
         runner_override={"fake": _capture_runner},
@@ -199,21 +195,11 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
         body="Should compact locally even when remote is unreachable.",
     )
 
-    def _file_iid(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]},
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed offline item.")
+    _file_iid = ops_runner([{"op": "file", "id": iid, "channels": ["global"]}])
 
-    out = run_compactor(
+    out = compact(
         repo_b,
-        None,
-        pool=Pool.SYNCED,
         config=cfg_b,
-        state_dir=cfg_b.paths.state_dir,
         mode="auto",
         runner_override={"fake": _file_iid},
         enforce_min_gap=True,
@@ -250,12 +236,10 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
     )
 
     t_fail = now + 700.0
-    res1 = run_compactor(
+    res1 = compact(
         cfg_b.paths.layout.synced,
         cfg_b.paths.layout.local,
-        pool=Pool.SYNCED,
         config=cfg_b,
-        state_dir=cfg_b.paths.state_dir,
         mode="auto",
         runner_override={"fake": noop_compactor_runner},
         auto_push=True,
@@ -267,12 +251,10 @@ def test_270_offline_host_still_compacts_locally_and_sync_failed_sets_last_run_a
     )
 
     # Retry 60s later is gated by min_gap_minutes instead of failing repeatedly
-    res2 = run_compactor(
+    res2 = compact(
         cfg_b.paths.layout.synced,
         cfg_b.paths.layout.local,
-        pool=Pool.SYNCED,
         config=cfg_b,
-        state_dir=cfg_b.paths.state_dir,
         mode="auto",
         runner_override={"fake": noop_compactor_runner},
         auto_push=True,
@@ -292,11 +274,10 @@ def test_276_detached_drain_all_auto_syncs_even_when_no_local_unit_due(
     save_compactor_state(state_b, Pool.SYNCED, CompactorState(last_patrol_at=now))
 
     # Host A pushes a new item; Host B commits 1 local item (below buffer_high=20)
-    id_a, _ = append_item(
+    id_a, _ = append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="remote",
         summary="Remote item",
         sources=("repo:r.md#L1#sha:aaaaaaaaaaaa",),
@@ -427,12 +408,9 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         return noop_compactor_runner(req)
 
     monkeypatch.setattr(_SLICE_LIMIT, 3250)
-    out = run_compactor(
+    out = compact(
         synced,
-        None,
-        pool=Pool.SYNCED,
         config=cfg,
-        state_dir=cfg.paths.state_dir,
         mode="patrol",
         channel="ch-00",
         runner_override={"fake": _capture_i07},
@@ -468,21 +446,11 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         lambda *_a, **kw: sync_calls.append(bool(kw.get("auto_push"))),
     )
 
-    def _file_cd(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {"operations": [{"op": "file", "id": iid_cd, "channels": ["global"]}]},
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed cooldown item.")
+    _file_cd = ops_runner([{"op": "file", "id": iid_cd, "channels": ["global"]}])
 
-    out_cd = run_compactor(
+    out_cd = compact(
         repo_b,
-        None,
-        pool=Pool.SYNCED,
         config=cfg_b,
-        state_dir=cfg_b.paths.state_dir,
         mode="auto",
         runner_override={"fake": _file_cd},
         enforce_min_gap=True,

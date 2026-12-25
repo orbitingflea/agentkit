@@ -14,7 +14,6 @@ from agentkit.memory import (
     Pool,
     PublishRequest,
     _journal,
-    append_item,
     commit_v3_snapshot,
     format_channel,
     format_conflicts_json,
@@ -29,7 +28,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._journal import committed_tx_path, recover_pending_tx
 from agentkit.memory._source import append_receipt
-from tests.memory._support import init_git_pool
+from tests.memory._support import append_a1, init_git_pool, put
 
 TS = "2026-12-13T20:15:00Z"
 
@@ -55,22 +54,20 @@ def test_h7_state_diff_conflict_gate_path_a_path_b_and_r2_newly_discovered(
         tmp_path / "code", "doc_b.txt", "Rule B revising fact\n"
     )
 
-    id_a, _ = append_item(
+    id_a, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="rule-a",
         summary="Original rule A.",
         sources=[src_a],
         body="Use mode A.",
         as_of="2026-12-10",
     )
-    id_b, _ = append_item(
+    id_b, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="rule-b",
         summary="Newer rule B.",
         sources=[src_b],
@@ -177,11 +174,10 @@ def test_h7_state_diff_conflict_gate_path_a_path_b_and_r2_newly_discovered(
     assert load_routing(synced, None, state_dir=state).conflicts == ()
 
     # R2: Newly discovered contradiction declared via resolved_pairs requires both receipts.
-    id_c, _ = append_item(
+    id_c, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="rule-c",
         summary="Rule C.",
         sources=[src_a],
@@ -235,19 +231,12 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
 
     # CAS mismatch fails before writing anything.
     with pytest.raises(ConflictError):
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(
-                    FileOp(
-                        rel_path=f"v3/items/{s1}.md", content=raw1, create_only=True
-                    ),
-                ),
-                read_deps={f"v3/items/{s1}.md": "0" * 64},
-                auto_commit=False,
-            )
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s1}.md", content=raw1, create_only=True),
+            read_deps={f"v3/items/{s1}.md": "0" * 64},
         )
 
     # Crash right after Step 3 (committed.json exists, Step 4 never ran).
@@ -259,21 +248,12 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
 
     with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
         mp.setattr(_journal, "apply_committed_journal_locked", _crash_after_journal)
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(
-                    FileOp(
-                        rel_path=f"v3/items/{s1}.md", content=raw1, create_only=True
-                    ),
-                    FileOp(
-                        rel_path=f"v3/items/{s2}.md", content=raw2, create_only=True
-                    ),
-                ),
-                auto_commit=False,
-            ),
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s1}.md", content=raw1, create_only=True),
+            FileOp(rel_path=f"v3/items/{s2}.md", content=raw2, create_only=True),
         )
     assert committed_tx_path(state, Pool.SYNCED).is_file()
     assert not (synced / "v3" / "items" / f"{s1}.md").exists()
@@ -301,17 +281,12 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
 
     with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
         mp.setattr(_journal, "_safe_pool_target", _crash_before_second)
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(
-                    FileOp(rel_path=f"v3/items/{s1}.md", content=raw1_v2),
-                    FileOp(rel_path=f"v3/items/{s2}.md", content=raw2_v2),
-                ),
-                auto_commit=False,
-            ),
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s1}.md", content=raw1_v2),
+            FileOp(rel_path=f"v3/items/{s2}.md", content=raw2_v2),
         )
     assert (synced / "v3" / "items" / f"{s1}.md").read_bytes() == raw1_v2
     assert (synced / "v3" / "items" / f"{s2}.md").read_bytes() == raw2
@@ -324,14 +299,11 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
     ).encode("utf-8")
     with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
         mp.setattr(_journal, "apply_committed_journal_locked", _crash_after_journal)
-        publish(
-            PublishRequest(
-                pool=Pool.SYNCED,
-                pool_root=synced,
-                state_dir=state,
-                ops=(FileOp(rel_path=f"v3/items/{s1}.md", content=raw1_v3),),
-                auto_commit=False,
-            ),
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s1}.md", content=raw1_v3),
         )
     (synced / "v3" / "items" / f"{s1}.md").write_text(
         "external tamper", encoding="utf-8"
@@ -352,22 +324,20 @@ def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     src3 = _make_verified_source(code, "c.txt", "Fact C\n")
     src4 = _make_verified_source(code, "d.txt", "Fact D\n")
 
-    id1, _ = append_item(
+    id1, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="a",
         summary="A",
         sources=[src1],
         body="A",
         as_of="2026-12-13",
     )
-    id2, _ = append_item(
+    id2, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="b",
         summary="B",
         sources=[src2],
@@ -375,22 +345,20 @@ def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
         as_of="2026-12-13",
         revises=[id1],
     )
-    id3, _ = append_item(
+    id3, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="c",
         summary="C",
         sources=[src3],
         body="C",
         as_of="2026-12-13",
     )
-    id4, _ = append_item(
+    id4, _ = append_a1(
         synced,
         Pool.SYNCED,
         state_dir=state,
-        host_tag="a1",
         keywords="d",
         summary="D",
         sources=[src4],
@@ -412,21 +380,16 @@ def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     # Writer A resolves (id1, id2) and exits before git commit (auto_commit=False).
     routing = load_routing(synced, None, state_dir=state)
     remaining_c = [c for c in routing.conflicts if id1 not in (c.id_a, c.id_b)]
-    publish(
-        PublishRequest(
-            pool=Pool.SYNCED,
-            pool_root=synced,
-            state_dir=state,
-            ops=(
-                FileOp(rel_path=f"v3/items/{id1}.md", content=None),
-                FileOp(
-                    rel_path="v3/conflicts.json",
-                    content=format_conflicts_json(remaining_c).encode("utf-8"),
-                ),
-            ),
-            receipt_log=receipt_log,
-            auto_commit=False,
-        )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{id1}.md", content=None),
+        FileOp(
+            rel_path="v3/conflicts.json",
+            content=format_conflicts_json(remaining_c).encode("utf-8"),
+        ),
+        receipt_log=receipt_log,
     )
     assert not (synced / "v3" / "items" / f"{id1}.md").exists()
 

@@ -26,7 +26,7 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
-from tests.memory._support import git
+from tests.memory._support import append_a1, git
 
 
 def _setup_hosts(
@@ -82,11 +82,10 @@ def test_269_divergent_redirects_merge_preserves_remote_prefix(tmp_path: Path) -
     _, repo_a, pool_a, _, pool_b = _setup_hosts(tmp_path)
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
 
-    target_id, _ = append_item(
+    target_id, _ = append_a1(
         pool_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="k",
         summary="Live target",
         sources=("repo:t.md#L1#sha:111111111111",),
@@ -177,21 +176,19 @@ def test_275_remote_history_redirect_then_delete_target_accepted(
     _, repo_a, pool_a, _, pool_b = _setup_hosts(tmp_path)
     state_a, state_b = tmp_path / "sa", tmp_path / "sb"
 
-    old_id, _ = append_item(
+    old_id, _ = append_a1(
         pool_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="old",
         summary="Old item",
         sources=("repo:old.md#L1#sha:aaaaaaaaaaaa",),
         body="Old body.",
     )
-    target_id, _ = append_item(
+    target_id, _ = append_a1(
         pool_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="tgt",
         summary="Target item",
         sources=("repo:tgt.md#L1#sha:bbbbbbbbbbbb",),
@@ -380,11 +377,10 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     git(repo_b, "remote", "rename", "origin", "team/pool")
     if ignored:  # The pool also keeps a new card that git ignores.
         (repo_b / ".git" / "info" / "exclude").write_text("v3/items/*\n", "utf-8")
-    shared_id, _ = append_item(
+    shared_id, _ = append_a1(
         repo_a,
         Pool.SYNCED,
         state_dir=state_a,
-        host_tag="a1",
         keywords="shared",
         summary="Base",
         sources=("repo:s.md#L1#sha:0123456789ab",),

@@ -9,7 +9,6 @@ import pytest
 
 from agentkit.memory import (
     Pool,
-    append_item,
     init_v3_pool,
     lint_store,
     load_item,
@@ -19,6 +18,7 @@ from agentkit.memory import (
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._routing import format_channel
+from tests.memory._support import append_a1
 
 _SOURCE = mint_repo_source("booking.txt", 1, 1, "booked")
 _KEEP = [
@@ -51,11 +51,10 @@ class _Store:
         )
 
     def append(self, body: str, revises: tuple[str, ...] = ()) -> str:
-        item_id, _ = append_item(
+        item_id, _ = append_a1(
             self.pool,
             Pool.SYNCED,
             state_dir=self.state,
-            host_tag="a1",
             keywords="hotel",
             summary="Hotel booking",
             sources=[_SOURCE],
@@ -147,11 +146,10 @@ def test_move_refuses_a_synced_item_in_a_cross_pool_conflict(
 ) -> None:
     local = tmp_path / "local"
     init_v3_pool(local, Pool.LOCAL)
-    append_item(
+    append_a1(
         local,
         Pool.LOCAL,
         state_dir=store.state,
-        host_tag="a1",
         keywords="hotel",
         summary="Hotel booking",
         sources=[_SOURCE],
