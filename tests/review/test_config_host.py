@@ -294,7 +294,7 @@ def test_host_limits_memory_limit_default_and_override(
 def test_host_limits_require_staging_dir_but_not_scratch_dir(
     host_config_writer: Any, extra_toml: str
 ) -> None:
-    with pytest.raises(ConfigError, match=r"limits\.staging_dir"):
+    with pytest.raises(ConfigError, match=r"limits\.staging_dir: required"):
         _load(host_config_writer, limits={}, extra_toml=extra_toml)
     limits = _load(host_config_writer, limits={"staging_dir": "/srv/stage"}).limits
     assert limits.staging_dir == Path("/srv/stage")

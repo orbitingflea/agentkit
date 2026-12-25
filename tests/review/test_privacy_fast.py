@@ -291,7 +291,7 @@ def test_extract_added_diff_and_digest_invalidation(
     empty.mkdir()
     from agentkit.review._workspace import freeze_workspace
 
-    with freeze_workspace(PathTarget(empty)) as ws:
+    with freeze_workspace(PathTarget(empty), staging_dir=tmp_path / "stage") as ws:
         prompt = build_inline_privacy_prompt(ws, cfg.privacy_check.spec)
         assert "(empty)" in prompt
 
@@ -342,7 +342,9 @@ def test_hunk_tracking_keeps_plus_plus_lines_and_combined_diffs(
     cfg = load_host_config(host_toml)
     from agentkit.review._workspace import freeze_workspace
 
-    with freeze_workspace(GitTarget(repo=repo, base=base, head=head)) as ws:
+    with freeze_workspace(
+        GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "stage"
+    ) as ws:
         hits = scan_workspace_regex(ws, cfg.privacy_check.regex_rules)
         assert hits == ("diff:tok",)
 
@@ -401,7 +403,9 @@ def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
     cfg = load_host_config(host_toml)
     from agentkit.review._workspace import freeze_workspace
 
-    with freeze_workspace(GitTarget(repo=repo, base=base, head=head)) as ws:
+    with freeze_workspace(
+        GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "stage"
+    ) as ws:
         hits = scan_workspace_regex(ws, cfg.privacy_check.regex_rules)
         assert hits == ("diff:after-cr", "diff:after-ff", "diff:crlf-end")
 
@@ -416,6 +420,6 @@ def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
         "+++KEEP_ONE_PLUS\n",
         encoding="utf-8",
     )
-    with freeze_workspace(PathTarget(patch_dir)) as ws:
+    with freeze_workspace(PathTarget(patch_dir), staging_dir=tmp_path / "stage") as ws:
         hits = scan_workspace_regex(ws, cfg.privacy_check.regex_rules)
         assert hits == ("file:anchored-merge", "file:keep-plus")

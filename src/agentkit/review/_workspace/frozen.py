@@ -209,7 +209,7 @@ def freeze_workspace(
     target: ReviewTarget | ResolvedInputs,
     attachments: Mapping[str, AttachmentInput] | None = None,
     *,
-    staging_dir: Path = Path("/tmp"),
+    staging_dir: Path,
     max_bytes: int = 536_870_912,
 ) -> Generator[FrozenWorkspace, None, None]:
     """Create and lock /code and /attachments/<name> mounts; clean up on exit."""
