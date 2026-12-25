@@ -281,11 +281,11 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     base_repo.git("repack", "-adq")
     loose_sha = base_repo.commit("loose-in-base", files={"loose.txt": "from-base\n"})
 
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    target = _branch_target(
-        base_repo.path, loose_sha, [base_sha, up_sha], scratch, "git"
+    scratch = _init_bare(tmp_path / "scratch")
+    (scratch / "objects" / "info" / "alternates").write_text(
+        f"{base_repo.path / '.git' / 'objects'}\n", encoding="utf-8"
     )
+    target = _branch_target(base_repo.path, loose_sha, [base_sha, up_sha], scratch)
     probe_info = discover_repo(target.repo)
     assert (probe_info.common_dir / "objects" / "info" / "alternates").is_file()
 

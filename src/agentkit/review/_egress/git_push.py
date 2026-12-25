@@ -37,8 +37,8 @@ from agentkit.review._egress.git_push_checks import (
 )
 from agentkit.review._egress.git_push_commits import (
     PushRefUpdate,
-    list_other_github_slugs,
     prepare_ref_update,
+    read_published_commits,
 )
 from agentkit.review._workflow.privacy import execute_privacy_check
 
@@ -202,10 +202,6 @@ def _check_invocation(
         if repo_cache[0] is None:
             repo_cache[0] = _locate_repo(real_git, parsed.global_opts, cwd)
         repo_path = repo_cache[0]
-        other_github_slugs = list_other_github_slugs(
-            real_git, parsed.global_opts, cwd, remote_url=remote_url
-        )
-        negotiate_cache: dict[tuple[str, str], tuple[str, ...]] = {}
         active_checks = [
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
@@ -216,19 +212,21 @@ def _check_invocation(
         ) as td:
             scratch_root = Path(td)
             os.chmod(scratch_root, 0o700)
+            published = read_published_commits(
+                repo_path,
+                remote_url=remote_url,
+                real_git=real_git,
+                global_opts=parsed.global_opts,
+                cwd=cwd,
+                scratch_root=scratch_root,
+            )
             for idx, upd in enumerate(active_updates):
                 try:
                     privacy_target, branch = prepare_ref_update(
                         repo_path,
                         upd,
-                        remote_url=remote_url,
-                        other_github_slugs=other_github_slugs,
-                        real_git=real_git,
-                        global_opts=parsed.global_opts,
-                        cwd=cwd,
-                        scratch_root=scratch_root,
-                        ref_index=idx,
-                        negotiate_cache=negotiate_cache,
+                        published,
+                        ref_dir=scratch_root / f"ref-{idx}",
                         check_branch=bool(active_checks),
                     )
                     if branch is not None:
