@@ -13,8 +13,13 @@ from agentkit._source_hash import (
     header_hash8_bytes,
     parse_source_locator,
 )
-from agentkit.agent import FileSessionTarget, resolve_session_source_excerpt
+from agentkit.agent import (
+    FileSessionTarget,
+    iter_native_transcripts,
+    resolve_session_source_excerpt,
+)
 from agentkit.agent._proc import ProcOutcome
+from agentkit.agent._session_stream_file import iter_transcript_paths
 from agentkit.memory import DEFAULT_TRANSCRIPT_ROOTS, resolve_source
 from agentkit.memory._config import default_transcript_roots
 
@@ -212,6 +217,46 @@ def test_wildcard_rejects_intermediate_symlinks_while_explicit_symlink_root_work
         explicit_loc, transcript_roots=(tmp_path / "denied-root", sym_root)
     )
     assert res_with_denied.verified is True
+
+
+def test_wildcard_root_follows_a_link_that_it_names(tmp_path: Path) -> None:
+    text = '{"role":"user","content":"hdr"}\n{"role":"assistant","content":"rule"}\n'
+    transcript = _write(tmp_path / "disk" / UID / "transcript_full.jsonl", text)
+    (tmp_path / "brain").symlink_to(tmp_path / "disk")
+    root = tmp_path / "brain" / "*" / transcript.name
+    assert list(iter_transcript_paths([root])) == [
+        tmp_path / "brain" / UID / transcript.name
+    ]
+
+
+def test_scan_continues_past_a_folder_without_access(tmp_path: Path) -> None:
+    locked = _write(tmp_path / "a-locked" / "x.jsonl", "{}\n").parent
+    found = _write(tmp_path / "b" / "x.jsonl", "{}\n")
+    locked.chmod(0o400)
+    try:
+        assert found in list(iter_transcript_paths([tmp_path]))
+        assert list(iter_transcript_paths([tmp_path / "*" / "x.jsonl"])) == [found]
+        assert list(iter_transcript_paths([locked / "*"])) == []
+    finally:
+        locked.chmod(0o700)
+
+
+def test_only_a_file_in_its_project_folder_is_a_claude_session(tmp_path: Path) -> None:
+    projects = tmp_path / ".claude" / "projects"
+    main = _write(projects / "p" / f"{UID}.jsonl", "{}\n")
+    for folder in ("tool-results", "subagents"):
+        _write(projects / "p" / UID / folder / f"{UID_SUB}.jsonl", "{}\n")
+    _write(projects / f"{UID_SUB}.jsonl", "{}\n")
+    assert list(iter_native_transcripts([projects])) == [("claude", UID, main)]
+
+
+def test_a_linked_projects_folder_can_have_another_name(tmp_path: Path) -> None:
+    history = tmp_path / "disk" / "claude" / "history"
+    main = _write(history / "p" / f"{UID}.jsonl", "{}\n")
+    nested = history / "p" / UID / "tool-results" / f"{UID_SUB}.jsonl"
+    _write(nested, "{}\n")
+    assert list(iter_native_transcripts([main])) == [("claude", UID, main)]
+    assert list(iter_native_transcripts([nested])) == []
 
 
 def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(

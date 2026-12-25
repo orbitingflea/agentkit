@@ -23,6 +23,17 @@ def default_transcript_roots() -> tuple[Path, ...]:
     return tuple(Path(p).expanduser() for p in DEFAULT_TRANSCRIPT_ROOTS)
 
 
+def _is_in_project_folder(path: Path) -> bool:
+    """Tell a main session file from a file that a session keeps in its own folder.
+
+    A resolved link can hide the name ``projects``. Then only a parent folder named
+    like a session shows that the file belongs to that session.
+    """
+    if "projects" in path.parts:
+        return path.parent.parent.name == "projects"
+    return not any(UUID_RE.fullmatch(part) for part in path.parts[:-1])
+
+
 def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, Path]]:
     """Yield provider, native session ID and main transcript path."""
     for path in iter_transcript_paths([root.expanduser().absolute() for root in roots]):
@@ -37,6 +48,7 @@ def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, P
             and path.stem.endswith(session_id)
             or provider == "claude"
             and path.stem == session_id
+            and _is_in_project_folder(path)
             or provider == "antigravity"
             and path.name == "transcript_full.jsonl"
         ):
