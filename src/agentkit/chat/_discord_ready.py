@@ -289,8 +289,6 @@ class ReadySync:
                     return
                 try:
                     await tree.sync(guild=discord.Object(id=gid))
-                except asyncio.CancelledError:
-                    raise
                 except Exception:
                     logger.exception(
                         "Failed to sync Discord slash commands for guild %s", gid

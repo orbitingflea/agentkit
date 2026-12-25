@@ -10,6 +10,7 @@ from typing import Any
 
 from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._bounded import KeyedLocks
+from agentkit.chat._outbound_text import require_text, split_message
 from agentkit.chat._router import Router
 from agentkit.chat._types import Channel, DeliveryUnknown
 from agentkit.chat._validate import require_str
@@ -52,8 +53,6 @@ from agentkit.chat._zulip_wire import (
     neutralize_outbound_mentions,
     parse_message_ids,
     plan_edit,
-    require_text,
-    split_message,
     topic_fold,
 )
 

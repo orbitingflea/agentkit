@@ -24,6 +24,7 @@ from agentkit.chat._discord_settings import (
 )
 from agentkit.chat._discord_voice_room import ChannelFeed, VoiceRoom
 from agentkit.chat._discord_wire import (
+    DISCORD_MAX_CONTENT,
     DISCORD_MAX_FILES,
     USER_MESSAGE_TYPES,
     Inbound,
@@ -32,9 +33,8 @@ from agentkit.chat._discord_wire import (
     parse_inbound,
     parse_message_ids,
     parse_snowflake,
-    require_text,
-    split_message,
 )
+from agentkit.chat._outbound_text import require_text, split_message
 from agentkit.chat._router import Ingested, Router
 from agentkit.chat._validate import check_seconds, require_str, segment
 from agentkit.chat._voice_connector import ingest_clip
@@ -131,7 +131,9 @@ class DiscordVoiceAdapter:
             raise ValueError(f"Discord allows at most {DISCORD_MAX_FILES} files")
         with contextlib.ExitStack() as stack:
             attachments = resolve_attachments(files, stack)
-            chunks = split_message(text if attachments else require_text(text))
+            chunks = split_message(
+                text if attachments else require_text(text), limit=DISCORD_MAX_CONTENT
+            )
             uploads = dup_attachments(attachments)
             visible: list[str | None] = [None]
             return self._submit(
@@ -156,7 +158,7 @@ class DiscordVoiceAdapter:
     ) -> str:
         _, tid = self._target(project, key)
         mids = parse_message_ids(msg_id)
-        chunks = split_message(require_text(text))
+        chunks = split_message(require_text(text), limit=DISCORD_MAX_CONTENT)
         visible: list[str | None] = [msg_id]
         return self._submit(
             lambda c, exp: self._chunks.edit(

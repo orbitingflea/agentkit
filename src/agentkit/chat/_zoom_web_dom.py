@@ -263,9 +263,10 @@ class ZoomWebDom:
         with self._send_lock:
             return bool(self._client.evaluate(_OPEN_CHAT_JS))
 
-    def _clear_input_best_effort(self) -> None:
+    def _clear_input_best_effort(self, tab: str) -> None:
         with suppress(CdpError):
-            self._client.evaluate(_CLEAR_INPUT_JS)
+            if self._client.tab() == tab:
+                self._client.evaluate(_CLEAR_INPUT_JS)
 
     def send_chat(self, text: str) -> None:
         """Type and submit one in-meeting Zoom Web chat message via CDP."""
@@ -284,6 +285,7 @@ class ZoomWebDom:
                 )
             if status != "focused":
                 raise CdpError("Zoom Web chat input is not open")
+            tab = self._client.tab()
             lines = text.splitlines()
             try:
                 for idx, line in enumerate(lines):
@@ -292,7 +294,7 @@ class ZoomWebDom:
                     if idx + 1 < len(lines):
                         self._client.dispatch_enter(shift=True)
             except BaseException:
-                self._clear_input_best_effort()
+                self._clear_input_best_effort(tab)
                 raise
             try:
                 self._client.dispatch_enter(shift=False)
@@ -303,10 +305,10 @@ class ZoomWebDom:
                     if bool(self._client.evaluate(_INPUT_EMPTY_JS)):
                         submit = "empty"
             except CdpError as exc:
-                self._clear_input_best_effort()
+                self._clear_input_best_effort(tab)
                 raise DeliveryUnknown(exc) from exc
             if submit != "empty":
-                self._clear_input_best_effort()
+                self._clear_input_best_effort(tab)
                 raise DeliveryUnknown(
                     CdpError("Zoom Web chat input did not clear after submit")
                 )

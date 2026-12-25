@@ -304,8 +304,6 @@ class DispatchQueue:
                     if router is None:
                         raise RuntimeError("Discord adapter is not bound to a Router")
                     await asyncio.to_thread(router.dispatch_ingested, ingested)
-                except asyncio.CancelledError:
-                    raise
                 except Exception:
                     logger.exception("Failed to dispatch Discord thread %s", tid)
                     if not self._is_stopping():

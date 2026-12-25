@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from agentkit.chat._outbound_text import require_text
 from agentkit.chat._zulip_settings import (
     StreamConfig,
     ZulipSettings,
@@ -40,9 +41,7 @@ from agentkit.chat._zulip_wire import (
     parse_speaker_header,
     pick_topic_name,
     plan_edit,
-    require_text,
     sanitize_display_name,
-    split_message,
     topic_fold,
     topic_title,
 )
@@ -149,10 +148,7 @@ def test_neutralize_outbound_mentions_preserves_users_and_code() -> None:
     )
 
 
-def test_split_message_plan_edit_and_ids() -> None:
-    assert split_message("a\nb\nc\n", limit=3) == ["a\n", "b\n", "c\n"]
-    assert split_message("a\nb\nc", limit=3) == ["a\n", "b\nc"]
-    assert split_message("abcdef", limit=2) == ["ab", "cd", "ef"]
+def test_plan_edit_and_ids() -> None:
     assert parse_message_ids("10,20,30") == [10, 20, 30]
     for bad in ("", "0", "-1", "abc", "10,,20"):
         with pytest.raises(ValueError):
@@ -201,9 +197,9 @@ def test_zuliprc_and_settings_validation(tmp_path: Path) -> None:
     assert s.listen_private_streams is False
     assert s.blocked_stream_ids == frozenset()
     assert stream_project(s.project, 10) == "zulip-10"
-    assert parse_stream_project(s.project, s.stream_ids, "zulip-20") == 20
+    assert parse_stream_project(s.project, frozenset(s.streams), "zulip-20") == 20
     with pytest.raises(ValueError, match="allowed stream"):
-        parse_stream_project(s.project, s.stream_ids, "zulip-99")
+        parse_stream_project(s.project, frozenset(s.streams), "zulip-99")
 
     # Default switches allow empty `streams`, and policy resolves defaults/overrides/blocks.
     pub = ZulipSettings.from_kwargs(

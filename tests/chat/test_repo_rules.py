@@ -15,6 +15,7 @@ MAX_FILE_BYTES = 20_480
 MODULE_LAYERS: dict[str, int] = {
     # 0: shared leaves
     "_validate": 0,
+    "_outbound_text": 0,
     "_bounded": 0,
     "_lifecycle": 0,
     "_fsio": 0,

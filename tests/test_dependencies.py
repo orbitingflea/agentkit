@@ -31,12 +31,12 @@ NAMED_ELSEWHERE = {
         "Current-state pages keep only verified sourced claims that add information beyond current code and never contradict it; search available archives before deleting unsourced claims, and reconcile overlapping facts with `agentkit memory` if enabled. Historical `Record` pages stay intact except for factual errors or deprecation. Finish by passing `${check_cmd}`, committing explicit paths, and running `${mark_visited_cmd}`.",
     },
     "memory": {
+        f'agentkit_helper_control: str = "{control}"'
+        for control in ("more_requests", "send_posts", "retry_batch")
+    }
+    | {
         '"AGENTKIT_STORE_CONFIG",',
         "Token file written by `agentkit store token issue`.",
-        *(
-            f'agentkit_helper_control: str = "{control}"'
-            for control in ("more_requests", "send_posts", "retry_batch")
-        ),
     },
 }
 NAME = re.compile(
@@ -85,7 +85,8 @@ def test_module_dependencies(module: str) -> None:
 
 
 def lines(module: str) -> Iterator[str]:
-    own = (f"src/agentkit{part}/{module}" for part in ("", "/assets", "/templates"))
+    package = ("", "assets/", "templates/")
+    own = (f"src/agentkit/{part}{module}" for part in package)
     for path in (*own, f"hooks-rs/{module}", *EXTRA_FILES.get(module, ())):
         for file in (ROOT / path, *(ROOT / path).rglob("*")):
             if file.is_file() and not {"__pycache__", "node_modules"} & {*file.parts}:

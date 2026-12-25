@@ -305,7 +305,7 @@ class RealmState:
     def allowed_stream_ids(self, settings: ZulipSettings) -> frozenset[int]:
         """Return all stream IDs currently allowed by `settings` and live subscriptions."""
         with self._lock:
-            candidates = settings.stream_ids | self._subscribed_stream_ids
+            candidates = settings.streams.keys() | self._subscribed_stream_ids
             return frozenset(
                 sid
                 for sid in candidates
