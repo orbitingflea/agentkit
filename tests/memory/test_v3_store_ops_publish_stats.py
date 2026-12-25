@@ -442,6 +442,17 @@ def test_iter_jsonl_streaming_reverse_and_since(tmp_path: Path) -> None:
     assert list(_iter_jsonl(log, reverse=True)) == list(reversed(rows))
     cutoff = datetime.datetime(2026, 1, 10, tzinfo=datetime.UTC).timestamp()
     assert [r["n"] for _, r in _iter_jsonl_since(log, cutoff)] == [3, 2]
+    ooo_log = tmp_path / "ooo.jsonl"
+    ooo_rows = [
+        {"ts": "2026-01-09T23:55:00Z", "n": 0},
+        {"ts": "2026-01-10T00:00:05Z", "n": 1},
+        {"ts": "2026-01-09T23:59:55Z", "n": 2},
+        {"ts": "2026-01-10T00:00:20Z", "n": 3},
+    ]
+    ooo_log.write_text(
+        "".join(json.dumps(r) + "\n" for r in ooo_rows), encoding="utf-8"
+    )
+    assert [r["n"] for _, r in _iter_jsonl_since(ooo_log, cutoff)] == [3, 1]
     link = tmp_path / "link.jsonl"
     link.symlink_to(log)
     assert list(_iter_jsonl(link)) == []
@@ -547,3 +558,127 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
     assert stats["recall"]["undelivered_reads"] == 0
     sigs = compute_channel_signals(state, snap.routing, days=14, now=now)
     assert sigs["global"].telemetry_span_days == 30
+
+
+def test_multi_day_session_deliveries_past_cutoff_are_not_miscounted(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    state.mkdir()
+    now = datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC).timestamp()
+
+    def _iso(age_s: float) -> str:
+        dt = datetime.datetime.fromtimestamp(now - age_s, tz=datetime.UTC)
+        return dt.isoformat().replace("+00:00", "Z")
+
+    item_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        host_tag="a1",
+        keywords="k1",
+        summary="Long-lived session card.",
+        sources=(SRC,),
+        body="Body.",
+        recorded_at=_iso(30 * 86400),
+        auto_commit=False,
+    )
+    (synced / "v3" / "channels" / "global.md").write_text(
+        format_channel(
+            "global", "Global", "always", "2026-12-01", (item_id,), pool=Pool.SYNCED
+        ),
+        encoding="utf-8",
+    )
+    sel_rows = [
+        {
+            "ts": _iso(16 * 86400),
+            "session": "s_16d",
+            "status": "ok",
+            "newly_injected": [item_id],
+        },
+        {
+            "ts": _iso(9 * 86400),
+            "session": "s_9d",
+            "status": "ok",
+            "newly_injected": [item_id],
+        },
+        {
+            "ts": _iso(7.5 * 86400),
+            "session": "s_7_5d",
+            "status": "ok",
+            "newly_injected": [item_id],
+        },
+        {
+            "ts": _iso(3 * 86400),
+            "session": "s_3d",
+            "status": "ok",
+            "newly_injected": [item_id],
+        },
+        {
+            "ts": _iso(600),
+            "session": "s_3d",
+            "status": "ok",
+            "newly_injected": [item_id],
+        },
+    ]
+    tel_rows = [
+        {
+            "ts": _iso(6 * 86400),
+            "id": item_id,
+            "session": "s_16d",
+            "pool": "synced",
+        },
+        {
+            "ts": _iso(5 * 86400),
+            "id": item_id,
+            "session": "s_9d",
+            "pool": "synced",
+        },
+        {
+            "ts": _iso(4 * 86400),
+            "id": item_id,
+            "session": "s_7_5d",
+            "pool": "synced",
+        },
+        {
+            "ts": _iso(3600),
+            "id": item_id,
+            "session": "s_3d",
+            "pool": "synced",
+        },
+    ]
+    (state / "selector.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in sel_rows), encoding="utf-8"
+    )
+    (state / "telemetry.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in tel_rows), encoding="utf-8"
+    )
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+
+    stats_7d = compute_stats(synced, None, state_dir=state, days=7, now=now)
+    assert stats_7d["recall"]["reads_total"] == 4
+    assert stats_7d["recall"]["undelivered_reads"] == 0
+
+    stats_1d = compute_stats(synced, None, state_dir=state, days=1, now=now)
+    assert stats_1d["recall"]["reads_total"] == 1
+    assert stats_1d["recall"]["undelivered_reads"] == 0
+
+    sigs_14d = compute_channel_signals(state, snap.routing, days=14, now=now)
+    assert sigs_14d["global"].miss_count_14d == 0
+
+    tel_rows.append(
+        {
+            "ts": _iso(1800),
+            "id": item_id,
+            "session": "s_never",
+            "pool": "synced",
+        }
+    )
+    (state / "telemetry.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in tel_rows), encoding="utf-8"
+    )
+    stats_with_miss = compute_stats(synced, None, state_dir=state, days=7, now=now)
+    assert stats_with_miss["recall"]["undelivered_reads"] == 1
+    sigs_with_miss = compute_channel_signals(state, snap.routing, days=14, now=now)
+    assert sigs_with_miss["global"].miss_count_14d == 1

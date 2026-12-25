@@ -29,7 +29,7 @@ from agentkit.memory._stats_signals import (
     _is_undelivered_read,
     _iter_jsonl,
     _iter_jsonl_since,
-    _selector_deliveries_since,
+    _selector_deliveries,
 )
 from agentkit.memory._store import load_pool_items
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
@@ -208,8 +208,7 @@ def compute_stats(
             reads_sess += 1
             session_reads.append((sid, iid, ts))
     if session_reads:
-        needed_pairs = {(sid, iid) for sid, iid, _ in session_reads}
-        delivered_ts = _selector_deliveries_since(state_dir, cutoff, needed_pairs)
+        delivered_ts = _selector_deliveries(state_dir, session_reads)
         undelivered = sum(
             1
             for sid, iid, ts in session_reads

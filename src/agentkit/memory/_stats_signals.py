@@ -9,7 +9,7 @@ import os
 import stat
 import time
 from collections import Counter
-from collections.abc import Container, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -28,7 +28,7 @@ from agentkit.memory._yaml import parse_iso_epoch
 
 COMPACTOR_LOG_FILENAME = "compactor.jsonl"
 _REVERSE_CHUNK_BYTES = 65536
-_SELECTOR_LOOKBACK_S = 86400.0
+_REVERSE_CUTOFF_SLACK_S = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,37 +103,61 @@ def _iter_jsonl(path: Path, *, reverse: bool = False) -> Iterator[dict[str, Any]
 
 
 def _iter_jsonl_since(
-    path: Path, cutoff: float
+    path: Path, cutoff: float, *, slack_s: float = _REVERSE_CUTOFF_SLACK_S
 ) -> Iterator[tuple[float, dict[str, Any]]]:
+    stop_before = cutoff - max(0.0, slack_s)
     for row in _iter_jsonl(path, reverse=True):
         ts = parse_iso_epoch(row.get("ts"))
         if ts is None:
             continue
-        if ts < cutoff:
+        if ts < stop_before:
             break
-        yield ts, row
+        if ts >= cutoff:
+            yield ts, row
 
 
-def _selector_deliveries_since(
-    state_dir: Path, cutoff: float, pairs: Container[tuple[str, str]]
+def _selector_deliveries(
+    state_dir: Path, read_rows: Sequence[tuple[str, str, float]]
 ) -> dict[tuple[str, str], float]:
+    remaining: dict[tuple[str, str], float] = {}
+    for sid, iid, read_ts in read_rows:
+        if not sid or not iid:
+            continue
+        key = (sid, iid)
+        prev = remaining.get(key)
+        if prev is None or read_ts < prev:
+            remaining[key] = read_ts
+    if not remaining:
+        return {}
+    needed_sessions = {sid for sid, _ in remaining}
     delivered: dict[tuple[str, str], float] = {}
-    for ts, row in _iter_jsonl_since(
-        state_dir / _SELECTOR_LOG_FILENAME, cutoff - _SELECTOR_LOOKBACK_S
-    ):
+    for row in _iter_jsonl(state_dir / _SELECTOR_LOG_FILENAME, reverse=True):
+        if row.get("status") != "ok":
+            continue
         sid, raw_new = row.get("session"), row.get("newly_injected")
         if (
-            row.get("status") != "ok"
-            or not isinstance(sid, str)
-            or not sid
+            not isinstance(sid, str)
+            or sid not in needed_sessions
             or not isinstance(raw_new, list)
         ):
             continue
+        ts = parse_iso_epoch(row.get("ts"))
+        if ts is None:
+            continue
         for iid in raw_new:
-            if isinstance(iid, str) and (key := (sid, iid)) in pairs:
-                prev = delivered.get(key)
-                if prev is None or ts < prev:
-                    delivered[key] = ts
+            if not isinstance(iid, str):
+                continue
+            key = (sid, iid)
+            min_read_ts = remaining.get(key)
+            if min_read_ts is None:
+                continue
+            prev = delivered.get(key)
+            if prev is None or ts < prev:
+                delivered[key] = ts
+            if ts <= min_read_ts:
+                del remaining[key]
+        if not remaining:
+            break
     return delivered
 
 
@@ -265,8 +289,7 @@ def compute_channel_signals(
             session_reads.append((sid, iid, ts))
 
     if session_reads:
-        needed_pairs = {(sid, iid) for sid, iid, _ in session_reads}
-        delivered_ts = _selector_deliveries_since(state_dir, cutoff, needed_pairs)
+        delivered_ts = _selector_deliveries(state_dir, session_reads)
         for sid, iid, ts in session_reads:
             if _is_undelivered_read(delivered_ts, sid, iid, ts):
                 miss_by_item[iid] += 1
@@ -315,7 +338,7 @@ __all__ = [
     "_is_undelivered_read",
     "_iter_jsonl",
     "_iter_jsonl_since",
-    "_selector_deliveries_since",
+    "_selector_deliveries",
     "compute_channel_signals",
     "extract_session_ids_from_sources",
     "find_delivered_session_items",
