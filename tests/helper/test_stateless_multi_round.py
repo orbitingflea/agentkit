@@ -422,6 +422,39 @@ def test_requests_can_send_saved_posts_without_a_model_call(
 
     assert _cli.batch(root, conf) is True
     assert confirmed == ["a", "b"] and not Root(root).queued()
+    assert "ran_at" not in Root(root).load()["mark"]
     assert seen_receipts == [(), ("a",)]
     sent = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
     assert ["post a" in sent[0], "post b" in sent[1], len(sent)] == [True, True, 2]
+
+
+def test_send_posts_without_posts_keeps_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    malformed: Any = SimpleNamespace(agentkit_helper_control="send_posts")
+    mod = _reg(
+        monkeypatch,
+        "mr_send_nothing",
+        Plugin(
+            lambda c: "",
+            lambda c: None,
+            lambda c, r: (),
+            requests=lambda c: malformed,
+        ),
+    )
+    root = tmp_path / "state" / "agentkit-helper" / "7277" / "batch"
+    _queue(root, "1.json", _ev("s-sn"))
+    conf: dict[str, Any] = {
+        "helper": {
+            "batch": {
+                "workspace": "empty",
+                "stateless": True,
+                "launch": {"model": "m"},
+                "launches": ["t3-thread"],
+                "when": [{"events": ["Stop"]}],
+            }
+        },
+        "plugin": {"p": {"entry": mod, "helper": "batch"}},
+    }
+    assert _cli.batch(root, conf) is False
+    assert "requests failed" in caplog.text and Root(root).queued()

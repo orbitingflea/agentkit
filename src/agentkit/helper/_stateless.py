@@ -209,9 +209,9 @@ def _run_batch_requests(
     posts: tuple[Any, ...] | None = None
     reqs: tuple[BatchRequest, ...] = ()
     try:
-        asked = req_fn(ctx)
+        asked: Any = req_fn(ctx)
         if getattr(asked, "agentkit_helper_control", None) == "send_posts":
-            posts = tuple(getattr(asked, "posts", ()))
+            posts = tuple(asked.posts)
         else:
             reqs = _unpack_requests(asked)
     except Exception:
@@ -223,7 +223,7 @@ def _run_batch_requests(
             [(name, row, plugin, "", "", ctx)],
             (),
             talk=None,
-            ran_at=time.time(),
+            ran_at=None,
             posts=posts,
         )
     if not reqs:
