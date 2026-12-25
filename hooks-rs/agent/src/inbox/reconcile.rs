@@ -153,7 +153,6 @@ pub fn reconcile_inbox_folder(
                         failures,
                         stop_guard,
                     };
-                    write_ledger(lock, &next_ledger, &present)?;
                     for name in &names {
                         if next_ledger.failures[name] >= MAX_INBOX_RETRIES {
                             on_problem(&format!(
@@ -162,6 +161,7 @@ pub fn reconcile_inbox_folder(
                             ));
                         }
                     }
+                    write_ledger(lock, &next_ledger, &present)?;
                 }
                 finish(lock, &flight, FinishOutcome::Failed)?;
                 on_problem(&format!(

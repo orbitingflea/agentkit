@@ -141,6 +141,7 @@ fn posts_racing_with_removal_of_the_empty_inbox_are_each_taken_once() {
                 None if all_posted => break,
                 None => {}
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
     });
 
