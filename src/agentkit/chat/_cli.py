@@ -20,6 +20,7 @@ _FRONTENDS = {
     "web": "web",
     "zulip": "zulip",
     "wecom": "wecom",
+    "zoom-web": "zoom_web",
 }
 _QUOTE = render("chat/cli#quote")
 _STDIN = render("chat/cli#stdin")
