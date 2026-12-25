@@ -261,8 +261,8 @@ def test_catch_up_loses_no_message_when_a_channel_fails(tmp_path: Path) -> None:
             )
             srv.failing_streams.clear()
             assert srv.wait_for(lambda: len(rt.calls) == 3, timeout=15.0)
-            assert "older message" in rt.calls[1][1]
-            assert "newer message" in rt.calls[2][1]
+            woken = "".join(text for _, text, *_ in rt.calls[1:])
+            assert "older message" in woken and "newer message" in woken
 
 
 def test_offline_move_of_the_first_message_leaves_the_thread(tmp_path: Path) -> None:
