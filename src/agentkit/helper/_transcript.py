@@ -96,7 +96,7 @@ def read_snapshot(
             context_after = seen
     path = event.get("transcript_path")
     try:
-        size = Path(path).stat(follow_symlinks=False).st_size if path else 0
+        size = Path(path).stat().st_size if path else 0
     except OSError:
         size = 0
     tail = target.read_tail(

@@ -10,9 +10,14 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import DEFAULT_TAIL_MAX_ITEMS, FileSessionTarget
+from agentkit.agent import (
+    DEFAULT_TAIL_MAX_ITEMS,
+    FileSessionTarget,
+    resolve_hook_session_target,
+)
 from agentkit.helper import Plugin, _agent, _cli
 from agentkit.helper._root import Root
+from agentkit.helper._transcript import StreamSnapshot, read_snapshot
 
 
 def _line(role: str, content: str) -> bytes:
@@ -30,6 +35,18 @@ def test_tail_caps_file_bytes_and_does_not_advance_over_an_unfinished_record(
     assert tail.file_size == path.stat().st_size
     assert tail.end_seq == len(rows)
     assert [event.line for event in tail.events] == list(range(41, 61))
+
+
+def test_a_linked_transcript_has_the_size_of_the_real_file(tmp_path: Path) -> None:
+    real, link = tmp_path / "real.jsonl", tmp_path / "link.jsonl"
+    real.write_bytes(_line("user", "x" * 5000))
+    link.symlink_to(real)
+    event: Any = {"transcript_path": str(link)}
+    target = resolve_hook_session_target(event)
+    assert target is not None
+    snapshot = read_snapshot(target, {}, {}, real, event, now=0)
+    assert isinstance(snapshot, StreamSnapshot)
+    assert snapshot.growth_size == real.stat().st_size
 
 
 def test_read_transcript_bounded_peak_memory_on_large_file(tmp_path: Path) -> None:
