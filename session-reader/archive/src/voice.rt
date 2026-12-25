@@ -15,12 +15,13 @@ fn piece(entry: Option<&Value>) -> &str {
     }
 }
 
-/// Joins what several records know about recordings. A transcript wins over a failure, and that over a pending one; then the first record wins.
+/// Joins what several records know about recordings. A non-empty transcript wins over a failure, that over an empty transcript, and that over a pending one; then the first record wins.
 pub fn join<'a>(known: impl IntoIterator<Item = &'a Value>) -> Vec<(String, Value)> {
     let rank = |entry: &Value| match piece(Some(entry)) {
         PENDING => 0,
-        FAILED => 1,
-        _ => 2,
+        text if strip(text).is_empty() => 1,
+        FAILED => 2,
+        _ => 3,
     };
     let mut out: Vec<(String, Value)> = Vec::new();
     for (id, entry) in known.into_iter().filter_map(Value::as_fields).flatten() {
@@ -204,5 +205,17 @@ mod tests {
         assert_eq!(card("  Note  ", Some(&said("  Hi  "))), "Note\n\nHi");
         assert_eq!(card("Note", Some(&said(""))), "Note");
         assert_eq!(card("", Some(&said(""))), "");
+    }
+
+    #[test]
+    fn prefers_spoken_and_failed_over_empty_completed() {
+        let map = |raw: &str| json::parse(raw).unwrap();
+        let empty = map("{\"a\":{\"status\":\"completed\",\"transcript\":\"\"}}");
+        let spoken = map("{\"a\":{\"status\":\"completed\",\"transcript\":\"Spoken\"}}");
+        let failed = map("{\"a\":{\"status\":\"failed\"}}");
+        let pending = map("{\"a\":{\"status\":\"pending\"}}");
+        assert_eq!(piece(join([&empty, &spoken]).first().map(|(_, v)| v)), "Spoken");
+        assert_eq!(piece(join([&empty, &failed]).first().map(|(_, v)| v)), FAILED);
+        assert_eq!(piece(join([&pending, &empty]).first().map(|(_, v)| v)), "");
     }
 }

@@ -1,4 +1,5 @@
 use crate::event::{Event, Kind};
+use crate::outcome::is_failed;
 use crate::text::filled;
 use json::Value;
 
@@ -9,9 +10,7 @@ pub fn decode(item: &Value) -> Result<Event, String> {
         return Err(format!("t3 returned unknown event kind: '{name}'"));
     };
     let status = filled(item.get("status"));
-    let has_failed = status.as_ref().is_some_and(|status| {
-        matches!(status.to_uppercase().as_str(), "FAILED" | "ERROR")
-    });
+    let has_failed = is_failed(status.as_deref());
     let is_error =
         if has_failed { Some(true) } else { item.get("isError").and_then(Value::as_bool) };
     let args = item.get("args");
