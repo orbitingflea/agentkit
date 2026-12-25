@@ -99,32 +99,92 @@ def _read_disk_files(pool_root: Path) -> dict[str, bytes]:
     return files
 
 
+def _parse_cat_file_batch(
+    data: bytes,
+    oid_entries: list[tuple[str, str]],
+    stderr: bytes,
+) -> dict[str, bytes]:
+    blobs: dict[str, bytes] = {}
+    pos = 0
+    total = len(data)
+    stderr_detail = stderr.decode("utf-8", errors="replace").strip()
+    for oid, rel in oid_entries:
+        nl = data.find(b"\n", pos)
+        if nl == -1:
+            detail = stderr_detail or "truncated batch output"
+            raise AgentKitMemoryError(
+                f"git cat-file failed for {rel} ({oid}): {detail}"
+            )
+        header = data[pos:nl].decode("utf-8", errors="replace")
+        parts = header.split()
+        if len(parts) != 3 or parts[0] != oid or parts[1] != "blob":
+            detail = (
+                f"{header}; {stderr_detail}"
+                if stderr_detail
+                else (header or "empty header")
+            )
+            raise AgentKitMemoryError(
+                f"git cat-file failed for {rel} ({oid}): {detail}"
+            )
+        try:
+            size = int(parts[2])
+        except ValueError as exc:
+            raise AgentKitMemoryError(
+                f"git cat-file failed for {rel} ({oid}): invalid size {parts[2]!r}"
+            ) from exc
+        if size < 0:
+            raise AgentKitMemoryError(
+                f"git cat-file failed for {rel} ({oid}): negative size {size}"
+            )
+        start = nl + 1
+        end = start + size
+        if end >= total or data[end : end + 1] != b"\n":
+            detail = stderr_detail or "truncated blob content"
+            raise AgentKitMemoryError(
+                f"git cat-file failed for {rel} ({oid}): {detail}"
+            )
+        blobs[oid] = data[start:end]
+        pos = end + 1
+    if pos != total:
+        raise AgentKitMemoryError(
+            "git cat-file failed: unexpected trailing batch output"
+        )
+    return blobs
+
+
 def read_git_v3_snapshot(
     repo: str, rev: str, env: Mapping[str, str]
 ) -> dict[str, bytes]:
     """Read all `v3/` blobs from git commit `rev`."""
-    files: dict[str, bytes] = {}
     listing = _git(repo, ["ls-tree", "-r", "-z", rev, "--", f"{V3_DIRNAME}/"], env)
+    rel_oids: list[tuple[str, str]] = []
+    unique_oids: dict[str, str] = {}
     for entry in listing.split("\0")[:-1]:
         meta, _, rel = entry.partition("\t")
-        _mode, kind, blob = meta.split()
+        _mode, kind, oid = meta.split()
         if kind != "blob":
             continue
-        cat = subprocess.run(
-            ["git", "-C", repo, "cat-file", "blob", blob],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=30.0,
-            env=dict(env),
-            check=False,
-        )
-        if cat.returncode != 0:
-            detail = cat.stderr.decode("utf-8", errors="replace").strip()
-            raise AgentKitMemoryError(
-                f"git cat-file failed for {rel} ({blob}): {detail}"
-            )
-        files[rel] = cat.stdout
-    return files
+        rel_oids.append((rel, oid))
+        unique_oids.setdefault(oid, rel)
+    if not unique_oids:
+        return {}
+    oid_entries = list(unique_oids.items())
+    batch_input = ("\n".join(oid for oid, _ in oid_entries) + "\n").encode("utf-8")
+    cat = subprocess.run(
+        ["git", "-C", repo, "cat-file", "--batch", "--buffer"],
+        input=batch_input,
+        capture_output=True,
+        timeout=max(30.0, 0.01 * len(oid_entries)),
+        env=dict(env),
+        check=False,
+    )
+    if cat.returncode != 0:
+        detail = (cat.stderr or cat.stdout).decode(
+            "utf-8", errors="replace"
+        ).strip() or f"exit {cat.returncode}"
+        raise AgentKitMemoryError(f"git cat-file failed for {rev}: {detail}")
+    blobs = _parse_cat_file_batch(cat.stdout, oid_entries, cat.stderr)
+    return {rel: blobs[oid] for rel, oid in rel_oids}
 
 
 def _commit_local_changes(pool_root: Path, repo: str, env: Mapping[str, str]) -> None:
