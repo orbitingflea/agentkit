@@ -7,7 +7,15 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, join_thread, start_thread, thread_id_for, wait_until
+from support.chat import (
+    PausedStart,
+    catch,
+    chat,
+    join_thread,
+    start_thread,
+    thread_id_for,
+    wait_until,
+)
 
 from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat._types import ThreadLog
@@ -77,14 +85,9 @@ def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
         router.subscribe("b-sess", "k2")
 
         errors: list[RuntimeError] = []
-
-        def run_k1() -> None:
-            try:
-                router.on_message("p1", "k1", "shared")
-            except RuntimeError as exc:
-                errors.append(exc)
-
-        worker = start_thread(run_k1)
+        worker = start_thread(
+            catch, errors, RuntimeError, router.on_message, "p1", "k1", "shared"
+        )
         assert s1_entered.wait(5)
         # While a-sess is blocked on k1, b-sess is NOT active and wakes at once on k2.
         router.on_message("p1", "k2", "urgent k2")
@@ -202,28 +205,16 @@ def test_spawn_retry_and_out_of_order_dispatch_deliver_all_queued_messages_with_
 ) -> None:
     # 1. Failed first spawn retries all 60 queued messages as unread (with quotes), not history.
     entered, release = threading.Event(), threading.Event()
-    attempts = {"n": 0}
 
-    class _FailOnceStart(MockRuntime):
-        def start(self, system_prompt: str) -> str:
-            attempts["n"] += 1
-            if attempts["n"] == 1:
-                entered.set()
-                assert release.wait(5)
-                raise RuntimeError("transient start failure")
-            return super().start(system_prompt)
+    def fail_once() -> None:
+        raise RuntimeError("transient start failure")
 
-    rt = _FailOnceStart()
+    rt = PausedStart(entered, release, once=True, on_release=fail_once)
     with chat(tmp_path / "retry", RecordingAdapter(), rt) as (_, router):
         errors: list[RuntimeError] = []
-
-        def first() -> None:
-            try:
-                router.on_message("p1", "k1", "initial")
-            except RuntimeError as exc:
-                errors.append(exc)
-
-        w = start_thread(first)
+        w = start_thread(
+            catch, errors, RuntimeError, router.on_message, "p1", "k1", "initial"
+        )
         assert entered.wait(5)
         router.on_message(
             "p1",

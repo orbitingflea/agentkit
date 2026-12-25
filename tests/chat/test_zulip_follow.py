@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from support.chat import last_prompt_id
+from support.chat import last_prompt_id, wait_until
 from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
@@ -17,6 +17,41 @@ from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_typing import TypingManager
 from agentkit.chat.zulip import StreamConfig
+
+
+def _quote_reply(
+    srv: FakeZulipServer, topic: str, msg_id: int, quoted: str, body: str
+) -> None:
+    srv.add_message(
+        10,
+        topic,
+        f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{msg_id}):\n"
+        f"```quote\n{quoted}\n```\n{body}",
+        sender_id=11,
+        flags=[],
+    )
+
+
+def _wait_typing(
+    srv: FakeZulipServer, topic: str, op: str, since: int = 0, *, timeout: float = 5.0
+) -> None:
+    assert srv.wait_for(
+        lambda: (10, topic, op) in srv.typing_events[since:], timeout=timeout
+    )
+
+
+def _pulse_typing(
+    srv: FakeZulipServer, adapter: Any, topic: str, *, expect_events: bool
+) -> None:
+    before = len(srv.typing_events)
+    adapter.set_busy("zulip-10", topic, True)
+    if expect_events:
+        _wait_typing(srv, topic, "start", before)
+    adapter.set_busy("zulip-10", topic, False)
+    if expect_events:
+        _wait_typing(srv, topic, "stop", before)
+    else:
+        assert len(srv.typing_events) == before
 
 
 def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
@@ -70,17 +105,11 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             assert t is not None and (t.status, t.follow) == ("open", True)
 
             # Follow-up non-mention wakes with typing suppressed; agent mutes via CLI IPC.
-            adapter.set_busy("zulip-10", "deploy", True)
-            assert srv.wait_for(lambda: (10, "deploy", "start") in srv.typing_events)
-            adapter.set_busy("zulip-10", "deploy", False)
-            assert srv.wait_for(lambda: (10, "deploy", "stop") in srv.typing_events)
-            typing_before = len(srv.typing_events)
+            _pulse_typing(srv, adapter, "deploy", expect_events=True)
 
             srv.add_message(10, "deploy", "human chatter", sender_id=11)
             assert srv.wait_for(lambda: turns_done == 2)
-            adapter.set_busy("zulip-10", "deploy", True)
-            adapter.set_busy("zulip-10", "deploy", False)
-            assert len(srv.typing_events) == typing_before
+            _pulse_typing(srv, adapter, "deploy", expect_events=False)
 
             # Thread stays open and subscribed, with follow=False.
             t = core.find_thread_by_key("zulip-10", "deploy")
@@ -122,14 +151,7 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             )
             assert len(rt.calls) == 4
 
-            srv.add_message(
-                10,
-                "deploy",
-                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_msg_id}):\n"
-                "```quote\nOn it.\n```\nquote wake",
-                sender_id=11,
-                flags=[],
-            )
+            _quote_reply(srv, "deploy", bot_msg_id, "On it.", "quote wake")
             assert srv.wait_for(lambda: turns_done == 5)
             assert observed_follow_on_turn == [True, True, True, True, True]
             assert "quiet while muted 2" in rt.calls[4][1]
@@ -208,14 +230,7 @@ def test_empty_topic_always_requires_mention_or_quote_even_with_all_topics(
             assert len(rt.calls) == 2
 
             # Quote-reply to bot wakes the empty/default topic with passive context included.
-            srv.add_message(
-                10,
-                "NO TOPIC",
-                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_ext_id}):\n"
-                "```quote\nHi lobby.\n```\nquestion for bot",
-                sender_id=11,
-                flags=[],
-            )
+            _quote_reply(srv, "NO TOPIC", bot_ext_id, "Hi lobby.", "question for bot")
             assert srv.wait_for(lambda: len(rt.calls) == 3)
             assert "just chatting" in rt.calls[2][1]
             assert "question for bot" in rt.calls[2][1]
@@ -280,7 +295,7 @@ def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
             m_init = srv.mention(10, "deploy", "join")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             adapter.set_busy("zulip-10", "deploy", True)
-            assert srv.wait_for(lambda: (10, "deploy", "start") in srv.typing_events)
+            _wait_typing(srv, "deploy", "start")
             sess = router.session("sess-1")
             assert sess is not None
             first_msg = core.list_messages("zulip-10", "deploy")[-1].id
@@ -289,80 +304,54 @@ def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
             adapter.set_busy("zulip-10", "deploy", False)
             assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
 
-            before_mid_mention = len(srv.typing_events)
+            mark = len(srv.typing_events)
             srv.add_message(10, "deploy", "checking logs", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             adapter.set_busy("zulip-10", "deploy", True)
-            assert len(srv.typing_events) == before_mid_mention
+            assert len(srv.typing_events) == mark
 
             srv.mention(10, "deploy", "are you working on it?")
             assert srv.wait_for(lambda: len(rt.calls) == 3)
-            assert srv.wait_for(
-                lambda: (10, "deploy", "start")
-                in srv.typing_events[before_mid_mention:]
-            )
+            _wait_typing(srv, "deploy", "start", mark)
             srv.add_message(10, "deploy", "extra unmentioned context", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             adapter.set_busy("zulip-10", "deploy", False)
-            assert srv.wait_for(
-                lambda: (10, "deploy", "stop") in srv.typing_events[before_mid_mention:]
-            )
+            _wait_typing(srv, "deploy", "stop", mark)
 
-            before_plain = len(srv.typing_events)
             srv.add_message(10, "deploy", "purely unmentioned next turn", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 5)
-            adapter.set_busy("zulip-10", "deploy", True)
-            adapter.set_busy("zulip-10", "deploy", False)
-            assert len(srv.typing_events) == before_plain
+            _pulse_typing(srv, adapter, "deploy", expect_events=False)
 
-            before_quote = len(srv.typing_events)
+            mark = len(srv.typing_events)
             srv.add_message(10, "deploy", "another plain wake", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 6)
             adapter.set_busy("zulip-10", "deploy", True)
-            assert len(srv.typing_events) == before_quote
-            srv.add_message(
-                10,
-                "deploy",
-                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_msg_id}):\n"
-                "```quote\nJoined.\n```\nplease check this",
-                sender_id=11,
-                flags=[],
-            )
+            assert len(srv.typing_events) == mark
+            _quote_reply(srv, "deploy", bot_msg_id, "Joined.", "please check this")
             assert srv.wait_for(lambda: len(rt.calls) == 7)
-            assert srv.wait_for(
-                lambda: (10, "deploy", "start") in srv.typing_events[before_quote:]
-            )
+            _wait_typing(srv, "deploy", "start", mark)
             adapter.set_busy("zulip-10", "deploy", False)
-            assert srv.wait_for(
-                lambda: (10, "deploy", "stop") in srv.typing_events[before_quote:]
-            )
+            _wait_typing(srv, "deploy", "stop", mark)
 
-            before_race = len(srv.typing_events)
+            mark = len(srv.typing_events)
             srv.mention(10, "deploy", "look at this")
             assert srv.wait_for(lambda: len(rt.calls) == 8)
             srv.add_message(10, "deploy", "pasted traceback", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 9)
             adapter.set_busy("zulip-10", "deploy", True)
-            assert srv.wait_for(
-                lambda: (10, "deploy", "start") in srv.typing_events[before_race:]
-            )
+            _wait_typing(srv, "deploy", "start", mark)
             before_ack = len(srv.typing_events)
             adapter.send("zulip-10", "deploy", "Checking now.")
-            assert srv.wait_for(
-                lambda: (10, "deploy", "stop") in srv.typing_events[before_ack:]
-            )
-            assert srv.wait_for(
-                lambda: (10, "deploy", "start") in srv.typing_events[before_ack:],
-                timeout=3.0,
-            )
+            _wait_typing(srv, "deploy", "stop", before_ack)
+            _wait_typing(srv, "deploy", "start", before_ack, timeout=3.0)
             adapter.set_busy("zulip-10", "deploy", False)
             assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
 
-            before_rename = len(srv.typing_events)
+            mark = len(srv.typing_events)
             srv.add_message(10, "deploy", "plain before rename", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 10)
             adapter.set_busy("zulip-10", "deploy", True)
-            assert len(srv.typing_events) == before_rename
+            assert len(srv.typing_events) == mark
             srv.update_topic(
                 [m_init], 10, "deploy", "deploy-v2", propagate_mode="change_all"
             )
@@ -371,13 +360,9 @@ def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
             )
             srv.mention(10, "deploy-v2", "ping renamed")
             assert srv.wait_for(lambda: len(rt.calls) == 11)
-            assert srv.wait_for(
-                lambda: (10, "deploy-v2", "start") in srv.typing_events[before_rename:]
-            )
+            _wait_typing(srv, "deploy-v2", "start", mark)
             adapter.set_busy("zulip-10", "deploy-v2", False)
-            assert srv.wait_for(
-                lambda: (10, "deploy-v2", "stop") in srv.typing_events[before_rename:]
-            )
+            _wait_typing(srv, "deploy-v2", "stop", mark)
 
 
 def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval() -> (
@@ -428,14 +413,10 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
         assert stop_seen.wait(timeout=5.0)
         assert events == [(10, "race", "start"), (10, "race", "stop")]
 
+        deadline = threading.Event()
         mgr.allow(10, "slow")
         mgr.set_busy(10, "slow", True)
-        deadline = threading.Event()
-        for _ in range(50):
-            if (10, "slow", "start") in events:
-                break
-            deadline.wait(0.02)
-        assert (10, "slow", "start") in events
+        wait_until(lambda: (10, "slow", "start") in events)
         with mgr.pause_for_send(10, "slow"):
             assert (10, "slow", "stop") in events
             assert not resumed.wait(timeout=0.1)
@@ -444,11 +425,7 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
 
         mgr.allow(10, "old-name")
         mgr.set_busy(10, "old-name", True)
-        for _ in range(50):
-            if (10, "old-name", "start") in events:
-                break
-            deadline.wait(0.02)
-        assert (10, "old-name", "start") in events
+        wait_until(lambda: (10, "old-name", "start") in events)
 
         def _pause_old() -> None:
             with mgr.pause_for_send(10, "old-name"):
@@ -466,10 +443,7 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
         state.apply_register({"server_typing_started_wait_period_milliseconds": 1_000})
         mgr.allow(10, "inflight")
         mgr.set_busy(10, "inflight", True)
-        for _ in range(50):
-            if (10, "inflight", "start") in events:
-                break
-            deadline.wait(0.02)
+        wait_until(lambda: (10, "inflight", "start") in events)
         inflight = lambda: [e for e in events if e[1] == "inflight"]
         assert inflight() == [(10, "inflight", "start")]
         with mgr.pause_for_send(10, "inflight"):

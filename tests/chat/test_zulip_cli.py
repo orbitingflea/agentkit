@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import pytest
+from support.cli import run_python, spy_t3_stack
 
 import agentkit.chat.zulip
-from agentkit.chat import Core, Router, _app
+from agentkit.chat import Router
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._prompts import t3_reply_hint, zulip_system_prompt
 from agentkit.chat._zulip_cli import load_config
 from agentkit.chat._zulip_settings import ZulipCredentials, ZulipSettings
-from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zulip import (
     ENV_ZULIP_CONFIG,
     ENV_ZULIP_RC,
@@ -234,7 +232,6 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
     t3_overrides: dict[str, Any],
     expected_mode: str,
 ) -> None:
-    import agentkit.chat.t3code as t3code_mod
 
     rc = _write_rc(tmp_path)
     _cli_env(monkeypatch, rc=rc)
@@ -257,33 +254,9 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
     monkeypatch.setenv(ENV_ZULIP_CONFIG, str(_write(tmp_path, cfg)))
     seen: dict[str, Any] = {"lifecycle": [], "watcher_states": []}
 
-    class FakeWatcher:
-        def __init__(self, router: Router, runtime: T3Runtime) -> None:
-            seen["watcher_args"] = (router, runtime)
-
-        def __enter__(self) -> Self:
-            seen["watcher_states"].append("entered")
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            seen["watcher_states"].append("closed")
-
-    def make_runtime(**kwargs: Any) -> T3Runtime:
-        seen["runtime_kwargs"] = kwargs
-        rt = T3Runtime(**kwargs)
-        seen["runtime"] = rt
-        return rt
-
     def make_adapter(**kwargs: Any) -> ZulipAdapter:
         seen["adapter_kwargs"] = kwargs
         return ZulipAdapter(**kwargs)
-
-    def make_router(core: Core, **kwargs: Any) -> Router:
-        seen["core"] = core
-        seen["router_kwargs"] = kwargs
-        router = Router(core, **kwargs)
-        seen["router"] = router
-        return router
 
     orig_bind = ZulipAdapter.bind
 
@@ -296,10 +269,8 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
         seen["lifecycle"].append("run")
         seen["socket_live"] = Path(cfg["socket_path"]).is_socket()
 
-    monkeypatch.setattr(t3code_mod, "T3Runtime", make_runtime)
-    monkeypatch.setattr(t3code_mod, "T3FailureWatcher", FakeWatcher)
+    spy_t3_stack(seen, monkeypatch)
     monkeypatch.setattr(agentkit.chat.zulip, "ZulipAdapter", make_adapter)
-    monkeypatch.setattr(_app, "Router", make_router)
     monkeypatch.setattr(ZulipAdapter, "bind", spy_bind)
     monkeypatch.setattr(ZulipAdapter, "run", fake_run)
 
@@ -345,12 +316,4 @@ def test_import_stays_zero_dependency() -> None:
         "import agentkit.chat.zulip\n"
         "print('websockets' in sys.modules, 'discord' in sys.modules)\n"
     )
-    env = {**os.environ, "PYTHONPATH": _SRC_DIR}
-    out = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert out.stdout == "False\nFalse False\n"
+    assert run_python(code) == "False\nFalse False\n"

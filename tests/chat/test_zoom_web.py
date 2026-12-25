@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 from support.audio import silence, tone
-from support.chat import chat, wait_until
+from support.chat import HearingRuntime, chat, wait_until
 
-from agentkit.chat._attachments import Attachment
 from agentkit.chat._core import Core
 from agentkit.chat._router import Ingested, Router
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat._zoom_web_audio import PcmAudioCapture
 from agentkit.chat._zoom_web_dom import ZoomChatMessage, ZoomPageState
-from agentkit.chat.testing import MockRuntime
 from agentkit.chat.zoom_web import ZoomWebAdapter
 
 
@@ -60,26 +57,6 @@ def poll(adapter: ZoomWebAdapter) -> None:
     adapter.tick_audio()
 
 
-class AudioFileRuntime(MockRuntime):
-    max_file_bytes = 10 * 1024 * 1024
-
-    def __init__(
-        self, on_turn: Callable[[str, str, Mapping[str, str]], None] | None = None
-    ) -> None:
-        super().__init__(on_turn=on_turn)
-        self.received_files: list[list[tuple[str, bytes]]] = []
-
-    def turn(
-        self,
-        session_id: str,
-        input_text: str,
-        env: Mapping[str, str],
-        files: Sequence[Attachment] = (),
-    ) -> None:
-        self.received_files.append([(name, fp.read()) for name, fp in files])
-        super().turn(session_id, input_text, env)
-
-
 def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> None:
     clock = FakeClock(100.0)
     dom = FakeZoomDom(
@@ -110,7 +87,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
             msg_id = re.findall(r"\[(m-\d+-[0-9a-f]+)\]", text)[-1]
             actions.post("Line A\nLine B", after=msg_id)
 
-    runtime = AudioFileRuntime(on_turn=on_turn)
+    runtime = HearingRuntime(on_turn=on_turn)
     with (
         Core(data_dir=tmp_path, adapter=adapter) as core,
         Router(core, runtime=runtime, data_dir=tmp_path) as router,
@@ -156,8 +133,8 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         wait_until(lambda: len(dom.sent) == 1)
         assert core.find_thread_by_key("zoom-web", "zoom-1234567890") is not None
         assert dom.sent == ["Line A\nLine B"]
-        assert len(runtime.received_files[0]) == 1
-        wav_name, wav_bytes = runtime.received_files[0][0]
+        assert len(runtime.audio) == 1
+        wav_name, wav_bytes = runtime.audio[0]
         assert wav_name.endswith(".wav") and wav_bytes[:4] == b"RIFF"
 
         dom.state = ZoomPageState(
@@ -178,7 +155,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         assert "[chat] Bob: Link the paper?" in runtime.calls[-1][1]
         assert "Line ALine B" not in runtime.calls[-1][1]
 
-    runtime2 = AudioFileRuntime()
+    runtime2 = HearingRuntime()
     adapter2 = ZoomWebAdapter(
         dom=dom, meeting_key="zoom-1234567890", segmenter_config=seg_cfg, clock=clock
     )
@@ -194,7 +171,7 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         adapter2.push_audio_pcm(silence(0.5))
         adapter2.tick_audio()
         wait_until(lambda: len(runtime2.calls) == 1)
-        assert runtime2.received_files[0][0][1][:4] == b"RIFF"
+        assert runtime2.audio[0][1][:4] == b"RIFF"
 
 
 def test_a_slow_post_stops_neither_the_audio_nor_the_page(tmp_path: Path) -> None:
@@ -208,7 +185,7 @@ def test_a_slow_post_stops_neither_the_audio_nor_the_page(tmp_path: Path) -> Non
     chat_line = ZoomChatMessage("c1", "Alice", "Hello")
     dom = SlowDom(ZoomPageState(in_meeting=True, chat_messages=(chat_line,)))
     adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
-    with chat(tmp_path, adapter, AudioFileRuntime()) as (core, router):
+    with chat(tmp_path, adapter, HearingRuntime()) as (core, router):
         adapter.bind(router)
         poll(adapter)
         post = threading.Thread(target=core.post, args=("zoom-web", "zoom-1", "Hi"))
@@ -254,7 +231,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
             chat_messages=(ZoomChatMessage("chat-item-container-0", "Alice", "old"),),
         )
     )
-    runtime = AudioFileRuntime()
+    runtime = HearingRuntime()
     adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-static")
     with (
         Core(data_dir=tmp_path, adapter=adapter) as core,
@@ -287,7 +264,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
         wait_until(lambda: len(runtime.calls) == 1)
         assert "live after rejoin" in runtime.calls[0][1]
 
-    runtime_restart = AudioFileRuntime()
+    runtime_restart = HearingRuntime()
     dom_restart = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
     adapter_restart = ZoomWebAdapter(dom=dom_restart, meeting_key="zoom-static")
     with (
@@ -313,7 +290,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
 
     dom2 = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
     adapter2 = ZoomWebAdapter(dom=dom2, meeting_key="zoom-flaky")
-    with chat(tmp_path / "flaky", adapter2, AudioFileRuntime()) as (core2, router2):
+    with chat(tmp_path / "flaky", adapter2, HearingRuntime()) as (core2, router2):
         store, failures = router2.ingest_message, [RuntimeError("disk is busy")]
 
         def flaky_store(*args: Any, **opts: Any) -> Ingested:
@@ -350,7 +327,7 @@ def test_rejoin_resets_initial_chat_and_a_failed_message_is_tried_again(
 
     unknown_dom = UnknownDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
     adapter3 = ZoomWebAdapter(dom=unknown_dom, meeting_key="zoom-u")
-    with chat(tmp_path / "unknown", adapter3, AudioFileRuntime()) as (core3, router3):
+    with chat(tmp_path / "unknown", adapter3, HearingRuntime()) as (core3, router3):
         adapter3.bind(router3)
         poll(adapter3)
         with pytest.raises(DeliveryUnknown):
@@ -382,7 +359,7 @@ def test_chat_on_the_page_is_stored_once_through_a_rejoin_and_a_restart(
     for polls in ((shown, ZoomPageState(), shown), (shown,)):
         dom = FakeZoomDom()
         adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
-        with chat(tmp_path, adapter, AudioFileRuntime()) as (core, router):
+        with chat(tmp_path, adapter, HearingRuntime()) as (core, router):
             adapter.bind(router)
             for dom.state in polls:
                 poll(adapter)
@@ -392,7 +369,7 @@ def test_chat_on_the_page_is_stored_once_through_a_rejoin_and_a_restart(
 def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
     tmp_path: Path,
 ) -> None:
-    class AwayRuntime(AudioFileRuntime):
+    class AwayRuntime(HearingRuntime):
         def turn(self, *_args: object, **_kwargs: object) -> None:
             raise RuntimeError("T3 is away")
 
@@ -414,6 +391,6 @@ def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
         running.join(5)
         assert len(core.list_messages("zoom-web", "zoom-1")) == 3
 
-    runtime = AudioFileRuntime()
+    runtime = HearingRuntime()
     with chat(tmp_path, ZoomWebAdapter(dom=dom, meeting_key="zoom-1"), runtime):
-        wait_until(lambda: sum(map(len, runtime.received_files)) == 3)
+        wait_until(lambda: len(runtime.audio) == 3)

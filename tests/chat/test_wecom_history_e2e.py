@@ -21,12 +21,10 @@ from support.wecom import (
 )
 
 import agentkit.chat.wecom as wecom_mod
-from agentkit.chat import Core, Router
 from agentkit.chat._prompts import wecom_system_prompt
 from agentkit.chat._wecom_history import WeComHistoryTracker
 from agentkit.chat._wecom_mcp import _fmt_beijing
 from agentkit.chat._wecom_wire import WeComHistoryPollConfig
-from agentkit.chat.testing import MockRuntime
 from agentkit.chat.wecom import WeComAdapter
 
 
@@ -107,7 +105,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 lambda: len(seen_turns) >= expected, timeout=timeout
             )
 
-    runtime = MockRuntime(on_turn=_on_turn)
     adapter = WeComAdapter(
         bot_id="aib-test",
         secret="sec-test",
@@ -121,20 +118,13 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             slow_window=900.0,
         ),
     )
-    runner = threading.Thread(target=adapter.run, daemon=True)
     try:
-        with (
-            Core(data_dir=data_dir, adapter=adapter) as core,
-            Router(
-                core,
-                runtime=runtime,
-                data_dir=data_dir,
-                system_prompt=wecom_system_prompt(tmp_path / "t3.sock"),
-            ) as router,
-        ):
-            adapter.bind(router)
-            runner.start()
-            assert adapter.client.wait_ready(15.0)
+        with running_bridge(
+            adapter,
+            data_dir,
+            _on_turn,
+            system_prompt=wecom_system_prompt(tmp_path / "t3.sock"),
+        ) as (core, _router):
             gateway.push_frame(
                 msg_frame(
                     "req-at-1",
@@ -219,8 +209,6 @@ def test_wecom_adapter_backfill_poll_and_resilience(
             assert len(seen_turns) == 4
             assert "still working" in seen_turns[3][1]
     finally:
-        adapter.stop()
-        runner.join(timeout=5.0)
         mcp.stop()
         gateway.stop()
 
@@ -303,7 +291,6 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
         clock.advance(15.0)
         wait_until(lambda: mcp.list_call_count >= calls + 2, timeout=15.0)
 
-    runtime = MockRuntime(on_turn=_on_turn)
     adapter = WeComAdapter(
         bot_id="aib-test",
         secret="sec-test",
@@ -317,20 +304,13 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             slow_window=900.0,
         ),
     )
-    runner = threading.Thread(target=adapter.run, daemon=True)
     try:
-        with (
-            Core(data_dir=data_dir, adapter=adapter) as core,
-            Router(
-                core,
-                runtime=runtime,
-                data_dir=data_dir,
-                system_prompt=wecom_system_prompt(tmp_path / "t3.sock"),
-            ) as router,
+        with running_bridge(
+            adapter,
+            data_dir,
+            _on_turn,
+            system_prompt=wecom_system_prompt(tmp_path / "t3.sock"),
         ):
-            adapter.bind(router)
-            runner.start()
-            assert adapter.client.wait_ready(15.0)
             gateway.push_frame(
                 msg_frame(
                     "req-at-open-id",
@@ -422,8 +402,6 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
             assert late_ws_matched.wait(15.0)
             assert _count("polled first") == 1
     finally:
-        adapter.stop()
-        runner.join(timeout=5.0)
         mcp.stop()
         gateway.stop()
 

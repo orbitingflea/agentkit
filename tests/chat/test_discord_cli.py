@@ -2,25 +2,21 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import pytest
+from support.cli import run_python, spy_t3_stack
 from support.discord_config import discord_config, write_config
 
 import agentkit.chat.discord
-from agentkit.chat import Core, Router, _app, t3code
+from agentkit.chat import Core, Router, t3code
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._discord_cli import load_config
 from agentkit.chat._discord_settings import ENV_DISCORD_CONFIG, ENV_DISCORD_TOKEN
 from agentkit.chat._prompts import discord_system_prompt
 from agentkit.chat.discord import DiscordAdapter, cli_entrypoint
 from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
-
-_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
 
 def _config(tmp_path: Path, sock_dir: Path, **overrides: Any) -> dict[str, Any]:
@@ -207,33 +203,9 @@ def test_cli_wires_core_bridge_and_adapter(
     monkeypatch.setenv(ENV_DISCORD_CONFIG, str(write_config(tmp_path, config)))
     seen: dict[str, Any] = {"watcher_states": [], "lifecycle": []}
 
-    class FakeWatcher:
-        def __init__(self, router: Router, runtime: T3Runtime) -> None:
-            seen["watcher_args"] = (router, runtime)
-
-        def __enter__(self) -> Self:
-            seen["watcher_states"].append("entered")
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            seen["watcher_states"].append("closed")
-
-    def make_runtime(**kwargs: Any) -> T3Runtime:
-        seen["runtime_kwargs"] = kwargs
-        rt = T3Runtime(**kwargs)
-        seen["runtime"] = rt
-        return rt
-
     def make_adapter(**kwargs: Any) -> DiscordAdapter:
         seen["adapter_kwargs"] = kwargs
         return DiscordAdapter(**kwargs)
-
-    def make_router(core: Core, **kwargs: Any) -> Router:
-        seen["core"] = core
-        seen["router_kwargs"] = kwargs
-        router = Router(core, **kwargs)
-        seen["router"] = router
-        return router
 
     orig_bind = DiscordAdapter.bind
 
@@ -252,13 +224,11 @@ def test_cli_wires_core_bridge_and_adapter(
         seen["bridge_kwargs"] = kwargs
         return T3Bridge(router, **kwargs)
 
-    monkeypatch.setattr(t3code, "T3Runtime", make_runtime)
+    spy_t3_stack(seen, monkeypatch)
     monkeypatch.setattr(agentkit.chat.discord, "DiscordAdapter", make_adapter)
-    monkeypatch.setattr(_app, "Router", make_router)
     monkeypatch.setattr(DiscordAdapter, "bind", spy_bind)
     monkeypatch.setattr(DiscordAdapter, "run", fake_run)
     monkeypatch.setattr(t3code, "T3Bridge", bridge)
-    monkeypatch.setattr(t3code, "T3FailureWatcher", FakeWatcher)
     assert cli_entrypoint([]) == 0
     assert seen["lifecycle"] == ["bind", "run"]
     assert seen["bound_router"] is seen["router"]
@@ -309,14 +279,7 @@ def test_import_stays_free_of_optional_modules() -> None:
         " 'agentkit.chat._taskboard'}\n"
         "print(optional & sys.modules.keys())\n"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        text=True,
-        capture_output=True,
-        env={**os.environ, "PYTHONPATH": _SRC_DIR},
-        check=True,
-    )
-    assert result.stdout == "False\nset()\n"
+    assert run_python(code) == "False\nset()\n"
 
 
 def test_cli_wires_taskboard_config(

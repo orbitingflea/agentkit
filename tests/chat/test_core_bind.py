@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat, last_prompt_id, wait_until
+from support.chat import catch, chat, last_prompt_id, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, Thread, ThreadSummary
 from agentkit.chat._rpc import send_command
@@ -296,14 +296,12 @@ def test_on_message_rejects_session_claimed_during_start(tmp_path: Path) -> None
     runtime = _SlowStartRuntime()
     errors: list[ValueError] = []
 
-    def run_turn() -> None:
-        try:
-            router.on_message("p1", "k1", "hi")
-        except ValueError as exc:
-            errors.append(exc)
-
     with _chat(tmp_path, adapter, runtime, core_ref) as (_, router):
-        worker = threading.Thread(target=run_turn, daemon=True)
+        worker = threading.Thread(
+            target=catch,
+            args=(errors, ValueError, router.on_message, "p1", "k1", "hi"),
+            daemon=True,
+        )
         worker.start()
         assert started.wait(timeout=5.0)
         router.bind_thread("p1", "k2", claimed_sid)

@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import logging
-import os
-import subprocess
-import sys
 import time
 import traceback
 from typing import Any
 
 import pytest
-from support.cli import SRC_DIR
+from support.cli import run_python
 from support.t3_server import (
     DISPATCH_TAG,
     PROJECTION_TAG,
@@ -308,16 +305,7 @@ def test_core_import_stays_free_of_t3_and_websockets() -> None:
         "import agentkit.chat.t3code\n"
         "print('websockets' in sys.modules)\n"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = SRC_DIR
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=True,
-    )
-    assert result.stdout == "[]\nFalse\n"
+    assert run_python(code) == "[]\nFalse\n"
 
 
 @pytest.mark.parametrize(

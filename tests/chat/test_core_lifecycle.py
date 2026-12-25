@@ -10,11 +10,14 @@ from typing import Any, cast
 
 import pytest
 from support.chat import (
+    PausedStart,
+    catch,
     chat,
     is_msg_id,
     last_prompt_id,
     send_cli,
     socket_closed,
+    start_thread,
     wait_until,
 )
 
@@ -242,25 +245,13 @@ def test_close_during_start_aborts_before_persisting_or_running_turn(
     in_start = threading.Event()
     closed = threading.Event()
 
-    class BlockingStartRuntime(MockRuntime):
-        def start(self, system_prompt: str) -> str:
-            in_start.set()
-            assert closed.wait(timeout=3.0)
-            return super().start(system_prompt)
-
-    runtime = BlockingStartRuntime()
+    runtime = PausedStart(in_start, closed)
     core = Core(data_dir=tmp_path, adapter=MockAdapter())
     router = Router(core, runtime=runtime, data_dir=tmp_path)
     errors: list[BaseException] = []
-
-    def run_msg() -> None:
-        try:
-            router.on_message("p1", "k1", "hello")
-        except RuntimeError as exc:
-            errors.append(exc)
-
-    worker = threading.Thread(target=run_msg)
-    worker.start()
+    worker = start_thread(
+        catch, errors, RuntimeError, router.on_message, "p1", "k1", "hello"
+    )
     assert in_start.wait(timeout=2.0)
     closer = threading.Thread(target=router.close)
     closer.start()
@@ -303,15 +294,9 @@ def test_close_during_cold_rebuild_start_aborts_before_rebuild_turn(
     router = Router(core, runtime=runtime, data_dir=tmp_path)
     router.on_message("p1", "k1", "first")
     errors: list[BaseException] = []
-
-    def run_second() -> None:
-        try:
-            router.on_message("p1", "k1", "second")
-        except RuntimeError as exc:
-            errors.append(exc)
-
-    worker = threading.Thread(target=run_second)
-    worker.start()
+    worker = start_thread(
+        catch, errors, RuntimeError, router.on_message, "p1", "k1", "second"
+    )
     assert in_start.wait(timeout=2.0)
     closer = threading.Thread(target=router.close)
     closer.start()

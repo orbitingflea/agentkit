@@ -6,7 +6,7 @@ import asyncio
 import math
 import threading
 from array import array
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from functools import cache
@@ -17,11 +17,10 @@ from typing import Any
 import av
 import discord
 
-from agentkit.chat import Core, MockRuntime, Router
-from agentkit.chat._attachments import Attachment
+from agentkit.chat import Core, Router
 from agentkit.chat.discord_voice import DiscordVoiceAdapter
 from agentkit.chat.testing import TurnCallback
-from support.chat import chat, wait_until
+from support.chat import HearingRuntime, chat, wait_until
 from support.discord_harness import (
     FakeChannel,
     FakeClient,
@@ -106,26 +105,6 @@ class FakeVoiceChannel(FakeChannel):
         self.connect_options = options
         voice = self.voice_guild.voice_client = FakeVoice(self)
         return voice
-
-
-class HearingRuntime(MockRuntime):
-    """Mock runtime that takes audio attachments, like the T3 Code runtime."""
-
-    max_file_bytes = 10_000_000
-
-    def __init__(self, on_turn: TurnCallback | None) -> None:
-        super().__init__(on_turn)
-        self.audio: list[tuple[str, bytes]] = []
-
-    def turn(
-        self,
-        session_id: str,
-        input_text: str,
-        env: Mapping[str, str],
-        files: Sequence[Attachment] = (),
-    ) -> None:
-        self.audio += [(name, fp.read()) for name, fp in files]
-        super().turn(session_id, input_text, env)
 
 
 class VoiceHarness:

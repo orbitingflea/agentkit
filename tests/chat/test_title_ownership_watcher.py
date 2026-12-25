@@ -2,42 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from support.chat import wait_until
 from support.discord_title_harness import TITLE_PROJECT, running_title
+from support.names_fakes import AutoTitleEnv
+from support.names_fakes import TitleGen as _Gen
 
-from agentkit.chat import Core, Message, MockRuntime, Router, Thread
+from agentkit.chat import Core, MockRuntime, Router, Thread
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.autotitle import (
-    AutoTitleWatcher,
-    KeepTitle,
-    NoResult,
-    SetTitle,
-    count_agent_blocks,
-)
+from agentkit.chat.autotitle import AutoTitleWatcher, NoResult, SetTitle
 from agentkit.chat.testing import RecordingAdapter
 
 P = "proj"
-
-
-class _Gen:
-    def __init__(self, *replies: object) -> None:
-        self.replies = list(replies)
-        self.calls: list[tuple[str, int, bool]] = []
-        self.hook: Callable[[], object] | None = None
-
-    def __call__(self, title: str, msgs: Sequence[Message], initial: bool) -> Any:
-        self.calls.append((title, count_agent_blocks(msgs), initial))
-        if self.hook is not None:
-            self.hook()
-        reply = self.replies.pop(0) if self.replies else KeepTitle()
-        if isinstance(reply, Exception):
-            raise reply
-        return SetTitle(reply) if isinstance(reply, str) else reply
 
 
 def _t(root: Path, key: str, project: str = P) -> Thread:
@@ -46,11 +26,12 @@ def _t(root: Path, key: str, project: str = P) -> Thread:
     return thread
 
 
-class _Life:
+class _Life(AutoTitleEnv):
     """One data dir surviving Core and watcher restarts."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.project = P
         self.store = ThreadStore(root)
         self.now = 0.0
         self.errors: list[str] = []
@@ -60,16 +41,6 @@ class _Life:
         self.router = Router(self.core, runtime=MockRuntime(), data_dir=root)
         self.w = self.watcher(self.gen)
 
-    def watcher(self, gen: Any, **kw: Any) -> AutoTitleWatcher:
-        kw.setdefault("start", False)
-        return AutoTitleWatcher(
-            self.core,
-            generate=gen,
-            clock=lambda: self.now,
-            on_error=lambda ctx, exc: self.errors.append(f"{ctx}: {exc}"),
-            **kw,
-        )
-
     def restart(self) -> None:
         self.w.close()
         self.router.close()
@@ -78,26 +49,14 @@ class _Life:
         self.router = Router(self.core, runtime=MockRuntime(), data_dir=self.root)
         self.w = self.watcher(self.gen)
 
-    def add(self, tid: str, roles: str = "") -> None:
-        if self.store.load(P, tid) is None:
-            self.store.save(P, Thread(tid, f"k-{tid}", tid, "", "open", 0))
-        for r in roles:
-            self.store.append_message(P, tid, "user" if r == "U" else "agent", r)
-
-    def title(self, tid: str) -> str:
-        thread = self.store.load(P, tid)
-        assert thread is not None
-        return thread.title
-
     def reply(self, key: str, n: int = 1) -> None:
         tid = _t(self.root, key).id
         for _ in range(n):
             self.store.append_message(P, tid, "user", "u")
             self.store.append_message(P, tid, "agent", "a")
 
-    def poll(self, advance: float = 0.0, w: AutoTitleWatcher | None = None) -> int:
-        self.now += advance
-        return (w or self.w).poll_once()
+    def step(self, advance: float = 0.0, w: AutoTitleWatcher | None = None) -> int:
+        return self.poll(w or self.w, advance)
 
     def close(self) -> None:
         self.w.close()
@@ -125,9 +84,9 @@ def test_restart_before_first_milestone(life: _Life) -> None:
     life.gen.replies = [SetTitle("First")]
     life.router.on_message(P, "k", "hi", "starter")
     life.reply("k")
-    assert life.poll(10) == 0
+    assert life.step(10) == 0
     life.restart()
-    assert life.poll(10) == 0 and life.poll(25) == 1
+    assert life.step(10) == 0 and life.step(25) == 1
     assert life.gen.calls == [("starter", 1, True)]
     assert _t(life.root, "k").title_auto == 1
 
@@ -136,14 +95,14 @@ def test_restart_between_milestones_preserves_progress(life: _Life) -> None:
     life.gen.replies = [SetTitle("First"), SetTitle("Fifth")]
     life.router.on_message(P, "k", "hi", "starter")
     life.reply("k")
-    assert life.poll(0) == 0 and life.poll(30) == 1
+    assert life.step(0) == 0 and life.step(30) == 1
     assert (_t(life.root, "k").title, _t(life.root, "k").title_auto) == ("First", 1)
     assert life.adapter.title_changes == [(P, "k")]
     life.reply("k", 3)
     life.restart()
-    assert life.poll(30) == 0 and life.poll(30) == 0 and len(life.gen.calls) == 1
+    assert life.step(30) == 0 and life.step(30) == 0 and len(life.gen.calls) == 1
     life.reply("k")
-    assert life.poll() == 0 and life.poll(30) == 1
+    assert life.step() == 0 and life.step(30) == 1
     assert life.gen.calls[-1] == ("First", 5, False)
     assert (_t(life.root, "k").title, _t(life.root, "k").title_auto) == ("Fifth", 5)
 
@@ -157,11 +116,11 @@ def test_fixed_titles_stay_untouched_across_restarts(life: _Life) -> None:
     life.core.on_rename(P, "renamed", "renamed", "Human")
     for key in ("legacy", "opened", "adopted", "renamed"):
         life.reply(key)
-    assert life.poll(30) == 0
+    assert life.step(30) == 0
     life.restart()
     for key in ("legacy", "opened", "adopted", "renamed"):
         life.reply(key, 4)
-    assert life.poll() == 0 and life.poll(30) == 0 and life.gen.calls == []
+    assert life.step() == 0 and life.step(30) == 0 and life.gen.calls == []
 
 
 def test_discord_metadata_update_after_restart_keeps_owner(tmp_path: Path) -> None:
@@ -182,10 +141,10 @@ def test_generator_error_backs_off_without_burning(life: _Life) -> None:
     gen = _Gen(RuntimeError("a"), NoResult(), SetTitle("Done"))
     w = life.watcher(gen, quiet_seconds=0)
     life.add("t", "UA")
-    assert life.poll(0, w) == 0 and life.poll(29, w) == 0 and len(gen.calls) == 1
-    assert life.poll(1, w) == 0 and len(gen.calls) == 2
-    assert life.poll(59, w) == 0 and len(gen.calls) == 2
-    assert life.poll(1, w) == 1
+    assert life.step(0, w) == 0 and life.step(29, w) == 0 and len(gen.calls) == 1
+    assert life.step(1, w) == 0 and len(gen.calls) == 2
+    assert life.step(59, w) == 0 and len(gen.calls) == 2
+    assert life.step(1, w) == 1
     assert [c[2] for c in gen.calls] == [True] * 3
     assert (life.title("t"), _auto(life)) == ("Done", 1)
 
@@ -196,7 +155,7 @@ def test_stop_during_generate_records_nothing(life: _Life, reply: object) -> Non
     w = life.watcher(gen, quiet_seconds=0)
     gen.hook = w.close
     life.add("t", "UA")
-    assert life.poll(0, w) == 0
+    assert life.step(0, w) == 0
     assert life.errors == [] and _auto(life) == 0
     assert life.title("t") == "t" and life.adapter.title_changes == []
 
@@ -216,13 +175,13 @@ def test_block_read_errors_retry_and_dedupe(
         return real(core, project, tid)
 
     monkeypatch.setattr(Core, "thread_log", flaky)
-    assert life.poll(0, w) == 0 and len(life.errors) == 1
-    assert life.poll(0, w) == 1 and life.title("t") == "Auto"
+    assert life.step(0, w) == 0 and len(life.errors) == 1
+    assert life.step(0, w) == 1 and life.title("t") == "Auto"
     life.add("bad", "UA")
     with life.root.joinpath(P, "threads", "bad.jsonl").open("a") as handle:
         handle.write("{\n")
     for _ in range(3):
-        life.poll(30, w)
+        life.step(30, w)
     assert sum("bad" in e for e in life.errors) == 1 and len(gen.calls) == 1
 
 
@@ -230,5 +189,5 @@ def test_jump_past_first_milestone_is_initial(life: _Life) -> None:
     gen = _Gen(SetTitle("Auto"))
     w = life.watcher(gen, quiet_seconds=0)
     life.add("t", "UA" * 6)
-    assert life.poll(0, w) == 1
+    assert life.step(0, w) == 1
     assert gen.calls == [("t", 6, True)] and _auto(life) == 5

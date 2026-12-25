@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import PausedStart, catch, chat, start_thread, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, ThreadSummary
 from agentkit.chat._store import ThreadStore
@@ -287,25 +287,20 @@ def test_close_waits_for_in_flight_eager_turn_and_rejects_new_work(
 
 def test_open_thread_eager_respects_racing_bind_thread(tmp_path: Path) -> None:
     started, release = threading.Event(), threading.Event()
-
-    class SlowStartRuntime(MockRuntime):
-        def start(self, system_prompt: str) -> str:
-            started.set()
-            assert release.wait(timeout=5)
-            return super().start(system_prompt)
-
-    runtime = SlowStartRuntime()
+    runtime = PausedStart(started, release)
     errors: list[RuntimeError] = []
 
-    def run_open() -> None:
-        try:
-            router.open_thread(P, "Race", "hi", prompt="work")
-        except RuntimeError as exc:
-            errors.append(exc)
-
     with chat(tmp_path, RecordingAdapter(), runtime) as (_, router):
-        worker = threading.Thread(target=run_open)
-        worker.start()
+        worker = start_thread(
+            catch,
+            errors,
+            RuntimeError,
+            router.open_thread,
+            P,
+            "Race",
+            "hi",
+            prompt="work",
+        )
         assert started.wait(timeout=5)
         router.bind_thread(P, "t-1", "bound-ext")
         release.set()

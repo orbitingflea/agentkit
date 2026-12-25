@@ -7,14 +7,15 @@ import sys
 import threading
 import time
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.names_fakes import AutoTitleEnv as Env
+from support.names_fakes import TitleGen as Gen
 
-from agentkit.chat import Core, Message, MockAdapter, Thread
-from agentkit.chat._store import ThreadStore
+from agentkit.chat import Message, Thread
 from agentkit.chat.autotitle import (
     AutoTitleWatcher,
     CommandTitleGenerator,
@@ -196,66 +197,6 @@ def test_command_stop_and_timeout_are_prompt_and_clean() -> None:
 def test_command_validation(args: Any, kwargs: Any, error: type[Exception]) -> None:
     with pytest.raises(error):
         CommandTitleGenerator(args, **kwargs)
-
-
-class Gen:
-    def __init__(self, *replies: object) -> None:
-        self.replies = list(replies)
-        self.calls: list[tuple[str, int, bool]] = []
-        self.hook: Callable[[], object] | None = None
-
-    def __call__(self, title: str, msgs: Sequence[Message], initial: bool) -> Any:
-        self.calls.append((title, count_agent_blocks(msgs), initial))
-        if self.hook is not None:
-            self.hook()
-        reply = self.replies.pop(0) if self.replies else KeepTitle()
-        if isinstance(reply, Exception):
-            raise reply
-        if isinstance(reply, str):
-            return SetTitle(reply)
-        return reply
-
-
-class Env:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.store = ThreadStore(root)
-        self.now = 0.0
-        self.errors: list[str] = []
-        self.core = Core(data_dir=root, adapter=MockAdapter())
-
-    def add(
-        self,
-        tid: str,
-        roles: str = "",
-        title: str = "",
-        status: Any = "open",
-        auto: int | None = 0,
-    ) -> None:
-        if self.store.load(P, tid) is None:
-            thread = Thread(tid, f"k-{tid}", title or tid, "", status, auto)
-            self.store.save(P, thread)
-        for r in roles:
-            self.store.append_message(P, tid, "user" if r == "U" else "agent", r)
-
-    def title(self, tid: str) -> str:
-        thread = self.store.load(P, tid)
-        assert thread is not None
-        return thread.title
-
-    def watcher(self, gen: Any, **kw: Any) -> AutoTitleWatcher:
-        kw.setdefault("start", False)
-        return AutoTitleWatcher(
-            self.core,
-            generate=gen,
-            clock=lambda: self.now,
-            on_error=lambda ctx, exc: self.errors.append(f"{ctx}: {exc}"),
-            **kw,
-        )
-
-    def poll(self, w: AutoTitleWatcher, advance: float = 0.0) -> int:
-        self.now += advance
-        return w.poll_once()
 
 
 @pytest.fixture
