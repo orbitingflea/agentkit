@@ -191,22 +191,25 @@ def test_native_session_is_uploaded_and_read_back(
     assert other.reason == "excerpt_not_in_store"
 
 
+@pytest.mark.parametrize(
+    ("cut_at", "reason"), [(0, "line_range_out_of_bounds"), (20, "digest_mismatch")]
+)
 def test_incomplete_local_transcript_falls_back_to_the_store(
-    client: StoreClient, tmp_path: Path
+    client: StoreClient, tmp_path: Path, cut_at: int, reason: str
 ) -> None:
     session = "9d31c937-7188-4fd7-b70f-65bdaac0df13"
     path = tmp_path / ".claude" / "projects" / "p" / f"{session}.jsonl"
     path.parent.mkdir(parents=True)
     header = json.dumps({"type": "user", "message": {"content": "x" * 4096}})
-    path.write_text(f"{header}\n")
     cited = json.dumps({"type": "user", "message": {"content": "a cited fact"}})
+    path.write_text(f"{header}\n{cited[:cut_at]}")
     ref = (
         f"session:{session}@{file_header_hash8(path)}#L2"
         f"#sha:{full_excerpt_sha256(cited)[:12]}"
     )
 
     missing = resolve_source(ref, transcript_roots=[path.parent])
-    assert missing.reason == "line_range_out_of_bounds"
+    assert missing.reason == reason
     client.upsert_bytes_by_aliases(
         [f"native-trace:{session}"], f"{header}\n{cited}\n".encode()
     )
