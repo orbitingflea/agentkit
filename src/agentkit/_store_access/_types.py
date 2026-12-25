@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import itertools
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 _ALIAS_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _MAX_ALIAS_KEY_LEN = 512
@@ -85,15 +84,7 @@ class Artifact:
     aliases: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "artifact_id": self.artifact_id,
-            "owner": self.owner,
-            "size": self.size,
-            "sha256": self.sha256,
-            "content_type": self.content_type,
-            "created_at": self.created_at,
-            "aliases": list(self.aliases),
-        }
+        return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> Artifact:
@@ -112,15 +103,9 @@ class Artifact:
             or not isinstance(sha256, str)
             or not isinstance(content_type, str)
             or not isinstance(created_at, str)
-            or not isinstance(raw_aliases, list)
+            or not isinstance(raw_aliases, (list, tuple))
             or not all(isinstance(item, str) for item in raw_aliases)
         ):
-            raise StoreError("invalid artifact metadata payload")
-        try:
-            aliases = tuple(validate_alias(item) for item in raw_aliases)
-        except StoreValidationError as exc:
-            raise StoreError("invalid artifact metadata payload") from exc
-        if any(a >= b for a, b in itertools.pairwise(aliases)):
             raise StoreError("invalid artifact metadata payload")
         return cls(
             artifact_id=artifact_id,
@@ -129,7 +114,7 @@ class Artifact:
             sha256=sha256,
             content_type=content_type,
             created_at=created_at,
-            aliases=aliases,
+            aliases=tuple(raw_aliases),
         )
 
 
@@ -151,9 +136,4 @@ class SyncResult:
     evicted_bytes: int
 
     def to_dict(self) -> dict[str, int]:
-        return {
-            "uploaded_blobs": self.uploaded_blobs,
-            "skipped_blobs": self.skipped_blobs,
-            "evicted_blobs": self.evicted_blobs,
-            "evicted_bytes": self.evicted_bytes,
-        }
+        return asdict(self)

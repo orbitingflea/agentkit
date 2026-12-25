@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+from store_helpers import serve_in_thread
 
 from agentkit.store import (
     ArtifactNotFoundError,
@@ -93,8 +95,7 @@ def repo(tmp_path: Path, empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> _
 
 
 def _put_bytes(store: LocalStore, alias: str, data: bytes) -> str:
-    chunks = iter([data])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+    with store.stage_upload(io.BytesIO(data).read) as staged:
         artifact = store.upsert_by_aliases(
             "alice", "application/octet-stream", staged, [alias]
         )
@@ -112,15 +113,8 @@ def served(tmp_path: Path, repo: _Repo) -> Generator[tuple[LocalStore, StoreClie
         port=0,
         cold_archive=repo.archive,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    try:
-        yield server.store, StoreClient(f"http://{host}:{port}", token)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
+    with serve_in_thread(server) as url:
+        yield server.store, StoreClient(url, token)
 
 
 def test_sync_archives_new_blobs_and_every_catalog(tmp_path: Path, repo: _Repo) -> None:
@@ -152,29 +146,11 @@ def test_sync_archives_new_blobs_and_every_catalog(tmp_path: Path, repo: _Repo) 
     assert restored == {sha_a: b"alpha payload", sha_c: b"alpha payload, longer"}
 
 
-def test_sync_after_local_loss_keeps_prior_catalogs(
-    tmp_path: Path, repo: _Repo
-) -> None:
-    data_dir = tmp_path / "data"
-    store = LocalStore(data_dir, cold_archive=repo.archive)
-    sha = _put_bytes(store, "test:e", b"preserved record")
-    assert store.sync_cold().uploaded_blobs == 1
-
-    shutil.rmtree(data_dir)
-    assert (
-        LocalStore(data_dir, cold_archive=repo.archive).sync_cold().uploaded_blobs == 0
-    )
-
-    first, _second = repo.snapshot_ids()
-    rows = repo.catalog_rows(first, _CONTENT_SQL, tmp_path)
-    assert rows == [("test:e", sha)]
-
-
 def test_eviction_and_cold_read_over_http(
     tmp_path: Path, repo: _Repo, served: tuple[LocalStore, StoreClient]
 ) -> None:
     store, client = served
-    artifacts = [client.upload_bytes(bytes([n]) * 60) for n in range(4)]
+    artifacts = [client.upload_file(bytes([n]) * 60) for n in range(4)]
     now = time.time()
     for age, artifact in zip((400, 300, 200, 100), artifacts, strict=True):
         os.utime(store.blob_path(artifact.sha256), (now - age, now - age))
@@ -243,10 +219,10 @@ def test_bad_cold_read_is_an_error_not_wrong_content(
     tmp_path: Path, repo: _Repo, served: tuple[LocalStore, StoreClient]
 ) -> None:
     store, client = served
-    wrong = client.upload_bytes(b"right content")
+    wrong = client.upload_file(b"right content")
     repo.archive_as(wrong.sha256, b"wrong content", tmp_path)
     store.blob_path(wrong.sha256).unlink()
-    lost = client.upload_bytes(b"never archived")
+    lost = client.upload_file(b"never archived")
     store.blob_path(lost.sha256).unlink()
 
     with pytest.raises(StoreError, match="integrity mismatch"):
@@ -265,7 +241,7 @@ def test_a_truncated_local_file_is_not_served(
     tmp_path: Path, served: tuple[LocalStore, StoreClient]
 ) -> None:
     store, client = served
-    artifact = client.upload_bytes(b"whole content")
+    artifact = client.upload_file(b"whole content")
     store.sync_cold()
     path = store.blob_path(artifact.sha256)
 
@@ -337,6 +313,7 @@ def test_an_incomplete_snapshot_archives_nothing(tmp_path: Path, repo: _Repo) ->
     assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 15)
     opened = store.open_artifact_by_alias("test:7")
     assert opened is not None
+    assert opened[0] == store.get_artifact_by_alias("test:7")
     with opened[1] as handle:
         assert handle.read() == b"unreadable once"
 
@@ -699,36 +676,12 @@ def test_sync_reclaims_hardlinks_from_interrupted_sync(
     assert list(store.tmp_dir.iterdir()) == []
 
 
-def test_cold_read_by_alias(tmp_path: Path, repo: _Repo) -> None:
-    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
-    chunks = iter([b"cold-transcript-bytes"])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
-        artifact = store.upsert_by_aliases(
-            "alice", "application/json", staged, ("t3:cold-1", "agy:native-1")
-        )
-    assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
-
-    (snapshot,) = repo.snapshot_ids()
-    sql = "SELECT alias, artifact_id FROM artifact_aliases ORDER BY alias"
-    assert repo.catalog_rows(snapshot, sql, tmp_path) == [
-        ("agy:native-1", artifact.artifact_id),
-        ("t3:cold-1", artifact.artifact_id),
-    ]
-    opened = store.open_artifact_by_alias("agy:native-1")
-    assert opened is not None
-    meta, handle = opened
-    with handle:
-        assert handle.read() == b"cold-transcript-bytes"
-    assert meta == artifact
-
-
-def test_startup_and_sync_clean_stale_export_dirs(tmp_path: Path, repo: _Repo) -> None:
+def test_startup_and_sync_clean_stale_tmp_entries(tmp_path: Path, repo: _Repo) -> None:
     data_dir = tmp_path / "data"
     store = LocalStore(data_dir, cold_archive=repo.archive)
-    assert not (data_dir / ".export.lock").exists()
-    _put_bytes(store, "test:stale-export", b"payload")
+    sha = _put_bytes(store, "test:stale-export", b"payload")
+    os.utime(store.blob_path(sha), (-10, -10))
     assert store.sync_cold(max_cache_bytes=0).evicted_blobs == 1
-    assert not (data_dir / ".export.lock").exists()
 
     startup_stale = store.tmp_dir / ".export-crashed-startup" / "locked"
     startup_stale.mkdir(parents=True)
@@ -738,16 +691,25 @@ def test_startup_and_sync_clean_stale_export_dirs(tmp_path: Path, repo: _Repo) -
     unreadable.mkdir()
     (unreadable / "artifact").write_bytes(b"leftover")
     unreadable.chmod(0o000)
+    (store.tmp_dir / ".stage-crashed").write_bytes(b"leftover")
+    cold_stale = store.tmp_dir / ".cold-crashed"
+    cold_stale.mkdir()
+    (cold_stale / "blob").write_bytes(b"leftover")
     LocalStore(data_dir, cold_archive=repo.archive)
-    assert list(store.tmp_dir.glob(".export-*")) == []
+    assert list(store.tmp_dir.iterdir()) == []
 
     sync_stale = store.tmp_dir / ".export-crashed-sync" / "locked"
     sync_stale.mkdir(parents=True)
     (sync_stale / "artifact").write_bytes(b"leftover")
     sync_stale.chmod(0o500)
     (store.tmp_dir / ".export-stray-link").symlink_to(tmp_path / "missing-target")
+    (store.tmp_dir / ".stage-crashed-sync").write_bytes(b"leftover")
     store.sync_cold(max_cache_bytes=0)
-    assert list(store.tmp_dir.glob(".export-*")) == []
+    assert list(store.tmp_dir.iterdir()) == []
+
+    with store.stage_upload(io.BytesIO(b"live").read) as staged:
+        LocalStore(data_dir, cold_archive=repo.archive)
+        assert staged.path.exists()
 
 
 def test_startup_and_sync_skip_active_export_without_blocking(

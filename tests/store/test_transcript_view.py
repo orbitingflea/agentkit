@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
-import threading
+from functools import partial
 from pathlib import Path
 
 import pytest
+from store_helpers import run_store_cli, serve_in_thread
 
 from agentkit.agent import SessionViewError
 from agentkit.store import (
@@ -105,11 +104,7 @@ def test_remote_transcript_view_over_http_and_cli(tmp_path: Path) -> None:
     tokens_path = tmp_path / "tokens.json"
     alice_tok, bob_tok = issue_token(tokens_path, "a"), issue_token(tokens_path, "b")
     srv = serve(data_dir=tmp_path / "data", tokens_path=tokens_path, port=0)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    host, port = srv.server_address[:2]
-    url = f"http://{host}:{port}"
-    try:
+    with serve_in_thread(srv) as url:
         alice, bob = StoreClient(url, alice_tok), StoreClient(url, bob_tok)
         t3_art = alice.upsert_bytes_by_aliases(
             ("t3:thr-1", "codex:s9"), _T3_RAW, content_type=T3_TRANSCRIPT_CONTENT_TYPE
@@ -126,18 +121,7 @@ def test_remote_transcript_view_over_http_and_cli(tmp_path: Path) -> None:
 
         cfg = tmp_path / "bob.json"
         env = {**os.environ, "HOME": str(tmp_path), "AGENTKIT_STORE_CONFIG": str(cfg)}
-
-        def run_cli(*args: str, code: int = 0, stdin: str | None = None):
-            proc = subprocess.run(
-                [sys.executable, "-m", "agentkit", "store", *args],
-                env=env,
-                input=stdin,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            assert proc.returncode == code, proc.stdout + proc.stderr
-            return proc
+        run_cli = partial(run_store_cli, env)
 
         run_cli("login", "--url", url, stdin=f"{bob_tok}\n")
         out = run_cli("view", "--alias", "t3:thr-1", "--view", "messages", "--json")
@@ -153,7 +137,3 @@ def test_remote_transcript_view_over_http_and_cli(tmp_path: Path) -> None:
         run_cli("view", code=1)
         run_cli("view", t3_art.artifact_id, "--alias", "t3:thr-1", code=1)
         run_cli("view", "--alias", "missing-colon", code=1)
-    finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=5.0)

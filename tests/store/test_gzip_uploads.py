@@ -4,11 +4,13 @@ import gzip
 import hashlib
 import http.client
 import json
-import threading
+import os
+import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from store_helpers import serve_in_thread
 
 from agentkit.store import StoreClient, StoreServer
 
@@ -50,7 +52,6 @@ def test_client_compresses_only_for_a_server_that_accepts_gzip(
                     "size": len(_TRANSCRIPT),
                     "sha256": hashlib.sha256(_TRANSCRIPT).hexdigest(),
                     "created_at": "2026-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z",
                     "aliases": [],
                 }
             )
@@ -62,21 +63,14 @@ def test_client_compresses_only_for_a_server_that_accepts_gzip(
 
     source = tmp_path / "session.jsonl"
     source.write_bytes(b"skipped" + _TRANSCRIPT)
-    httpd = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        client = StoreClient(f"http://127.0.0.1:{httpd.server_port}", "token")
-        client.upload_bytes(_TRANSCRIPT)
-        client.replace_bytes("a" * 32, _TRANSCRIPT)
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), Handler)) as url:
+        client = StoreClient(url, "token")
+        client.upload_file(_TRANSCRIPT)
+        client.replace_file("a" * 32, _TRANSCRIPT)
         client.upsert_bytes_by_aliases(["t3:one"], _TRANSCRIPT)
         with source.open("rb") as handle:
             handle.seek(len(b"skipped"))
             client.upsert_file_by_aliases(["t3:one"], handle)
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5.0)
 
     assert len(uploads) == 4
     for encoding, body in uploads:
@@ -158,3 +152,83 @@ def test_server_rejects_bad_or_oversized_content(
     data_dir = Path(str(running_server["data_dir"]))
     assert list((data_dir / "tmp").iterdir()) == []
     assert [path for path in data_dir.glob("blobs/*/*")] == []
+
+
+def test_incompressible_upload_sent_uncompressed_and_alias_bind_omits_gzip_header(
+    running_server: dict[str, object],
+) -> None:
+    client = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+    incompressible = os.urandom(1024)
+    assert len(gzip.compress(incompressible)) > 1024
+    created = client.upload_file(incompressible)
+    assert client.download_bytes(created.artifact_id) == incompressible
+
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5.0)
+    try:
+        body = json.dumps({"aliases": ["doc:one"]}).encode()
+        conn.request(
+            "POST",
+            f"/v1/artifacts/{created.artifact_id}/aliases",
+            body=body,
+            headers={
+                "Authorization": f"Bearer {running_server['alice']}",
+                "Content-Type": "application/json",
+            },
+        )
+        response = conn.getresponse()
+        assert response.status == 200
+        assert "Accept-Encoding" not in response.headers
+    finally:
+        conn.close()
+
+
+def test_uncompressed_upload_needs_no_temp_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[bytes] = []
+
+    class OldServerHandler(BaseHTTPRequestHandler):
+        def _reply(self, payload: dict[str, object], status: int = 200) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if "/signature" in self.path:
+                self._reply({"error": "not found"}, 404)
+                return
+            self._reply({"status": "ok"})
+
+        def do_POST(self) -> None:
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append(data)
+            self._reply(
+                {
+                    "artifact_id": "a" * 32,
+                    "owner": "alice",
+                    "content_type": "application/octet-stream",
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "aliases": [],
+                }
+            )
+
+        do_PUT = do_POST
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    def fail_temp(*_args: object, **_kwargs: object) -> object:
+        raise OSError("read-only tmp")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", fail_temp)
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), OldServerHandler)) as url:
+        client = StoreClient(url, "token")
+        client.upload_file(b"hello old server")
+        client.replace_file("a" * 32, b"updated old server")
+    assert seen == [b"hello old server", b"updated old server"]

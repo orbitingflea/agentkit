@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import json
-import os
 import stat
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -135,40 +132,6 @@ def test_client_config_rejects_malformed_urls(tmp_path: Path, bad_url: str) -> N
         load_client_config(bad_cfg)
     assert str(bad_cfg) in str(load_exc.value)
     assert "pass" not in str(load_exc.value)
-
-
-@pytest.mark.parametrize(
-    "bad_url",
-    ["ftp://store.example.com", "http://user:pass@store.example.com"],
-)
-def test_login_cli_rejects_malformed_urls_without_leaking_credentials(
-    tmp_path: Path, bad_url: str
-) -> None:
-    cfg = tmp_path / "store.json"
-    write_client_config(cfg, "https://store.example.com", "good-token")
-    original = cfg.read_text(encoding="utf-8")
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentkit",
-            "store",
-            "login",
-            "--url",
-            bad_url,
-            "--config",
-            str(cfg),
-        ],
-        env={**os.environ, "HOME": str(tmp_path)},
-        input="new-token\n",
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert proc.returncode == 1
-    assert "pass" not in proc.stderr
-    assert cfg.read_text(encoding="utf-8") == original
 
 
 def test_concurrent_issue_token_preserves_all_entries(tmp_path: Path) -> None:

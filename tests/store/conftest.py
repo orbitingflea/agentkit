@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import threading
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+from store_helpers import serve_in_thread
 
 from agentkit.store import issue_token, serve
 
 
 @pytest.fixture
-def running_server(tmp_path: Path):
+def running_server(tmp_path: Path) -> Generator[dict[str, object]]:
     tokens_path = tmp_path / "tokens.json"
     data_dir = tmp_path / "data"
     alice = issue_token(tokens_path, "alice")
@@ -21,11 +22,7 @@ def running_server(tmp_path: Path):
         port=0,
         max_bytes=1024,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    url = f"http://{host}:{port}"
-    try:
+    with serve_in_thread(server) as url:
         yield {
             "server": server,
             "url": url,
@@ -34,7 +31,3 @@ def running_server(tmp_path: Path):
             "alice": alice,
             "bob": bob,
         }
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)

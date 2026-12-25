@@ -28,6 +28,16 @@ from agentkit.store._server import DEFAULT_MAX_BYTES, serve
 from agentkit.store._storage import LocalStore
 
 
+def _add_cold_repo(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
+    parser.add_argument(
+        "--cold-repo",
+        nargs=2,
+        metavar=("REPOSITORY", "PASSWORD_FILE"),
+        required=required,
+        help="Initialized restic URL or absolute path, and its password file.",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentkit store",
@@ -41,39 +51,25 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--host", default="127.0.0.1")
     serve_cmd.add_argument("--port", type=int, default=8765)
     serve_cmd.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
-    serve_cmd.add_argument(
-        "--cold-repo",
-        nargs=2,
-        metavar=("REPOSITORY", "PASSWORD_FILE"),
-        help="Read evicted blobs from this restic URL or absolute path.",
-    )
+    _add_cold_repo(serve_cmd)
+    serve_cmd.set_defaults(run=_cmd_serve)
 
     sync_cmd = sub.add_parser(
         "sync",
         help="Back up local store blobs and catalog to cold storage and evict hot cache.",
     )
     sync_cmd.add_argument("--data-dir", type=Path, required=True)
-    sync_cmd.add_argument(
-        "--cold-repo",
-        nargs=2,
-        metavar=("REPOSITORY", "PASSWORD_FILE"),
-        required=True,
-        help="Back up to this initialized restic URL or absolute path.",
-    )
+    _add_cold_repo(sync_cmd, required=True)
     sync_cmd.add_argument("--max-cache-bytes", type=int, default=None)
     sync_cmd.add_argument("--json", action="store_true", dest="as_json")
+    sync_cmd.set_defaults(run=_cmd_sync)
 
     merge_cmd = sub.add_parser(
         "merge-packs", help="Merge small files in cold storage into large ones."
     )
     merge_cmd.add_argument("--data-dir", type=Path, required=True)
-    merge_cmd.add_argument(
-        "--cold-repo",
-        nargs=2,
-        metavar=("REPOSITORY", "PASSWORD_FILE"),
-        required=True,
-        help="Merge files in this restic URL or absolute path.",
-    )
+    _add_cold_repo(merge_cmd, required=True)
+    merge_cmd.set_defaults(run=_cmd_merge_packs)
 
     export_cmd = sub.add_parser(
         "export",
@@ -83,12 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "before the next batch. The exit status is the highest one of all batches.",
     )
     export_cmd.add_argument("--data-dir", type=Path, required=True)
-    export_cmd.add_argument(
-        "--cold-repo",
-        nargs=2,
-        metavar=("REPOSITORY", "PASSWORD_FILE"),
-        help="Read evicted blobs from this restic URL or absolute path.",
-    )
+    _add_cold_repo(export_cmd)
     export_cmd.add_argument(
         "--ids",
         type=Path,
@@ -96,8 +87,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Export only the artifact IDs in this file. Default: every artifact.",
     )
     export_cmd.add_argument("program", nargs="+", metavar="COMMAND")
+    export_cmd.set_defaults(run=_cmd_export)
 
     token_cmd = sub.add_parser("token", help="Manage server access tokens.")
+    token_cmd.set_defaults(run=_cmd_token)
     token_sub = token_cmd.add_subparsers(dest="token_command", required=True)
 
     issue_cmd = token_sub.add_parser("issue", help="Issue or rotate a named token.")
@@ -117,6 +110,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     login_cmd.add_argument("--url", required=True)
     login_cmd.add_argument("--config", type=Path, default=None)
+    login_cmd.set_defaults(run=_cmd_login)
 
     put_cmd = sub.add_parser("put", help="Upload, upsert, or overwrite an artifact.")
     put_cmd.add_argument("file", type=Path)
@@ -131,16 +125,19 @@ def _build_parser() -> argparse.ArgumentParser:
     put_cmd.add_argument("--content-type", default="application/octet-stream")
     put_cmd.add_argument("--config", type=Path, default=None)
     put_cmd.add_argument("--json", action="store_true", dest="as_json")
+    put_cmd.set_defaults(run=_cmd_put)
 
     get_cmd = sub.add_parser("get", help="Download an artifact by ID or alias.")
     get_cmd.add_argument("artifact_id", nargs="?", default=None)
     get_cmd.add_argument("--alias", default=None)
     get_cmd.add_argument("--out", type=Path, default=None)
     get_cmd.add_argument("--config", type=Path, default=None)
+    get_cmd.set_defaults(run=_cmd_get)
 
     alias_cmd = sub.add_parser(
         "alias", help="Bind or resolve external artifact aliases."
     )
+    alias_cmd.set_defaults(run=_cmd_alias)
     alias_sub = alias_cmd.add_subparsers(dest="alias_command", required=True)
 
     bind_cmd = alias_sub.add_parser(
@@ -173,6 +170,7 @@ def _build_parser() -> argparse.ArgumentParser:
     view_cmd.add_argument("--max-chars", type=int, default=None)
     view_cmd.add_argument("--json", action="store_true", dest="as_json")
     view_cmd.add_argument("--config", type=Path, default=None)
+    view_cmd.set_defaults(run=_cmd_view)
 
     return parser
 
@@ -206,6 +204,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             f"evicted={result.evicted_blobs} "
             f"evicted_bytes={result.evicted_bytes}"
         )
+    return 0
+
+
+def _cmd_merge_packs(args: argparse.Namespace) -> int:
+    LocalStore(args.data_dir, cold_archive=_open_archive(args.cold_repo)).merge_packs()
     return 0
 
 
@@ -335,29 +338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
-        if args.command == "serve":
-            return _cmd_serve(args)
-        if args.command == "sync":
-            return _cmd_sync(args)
-        if args.command == "merge-packs":
-            archive = _open_archive(args.cold_repo)
-            LocalStore(args.data_dir, cold_archive=archive).merge_packs()
-            return 0
-        if args.command == "export":
-            return _cmd_export(args)
-        if args.command == "token":
-            return _cmd_token(args)
-        if args.command == "login":
-            return _cmd_login(args)
-        if args.command == "put":
-            return _cmd_put(args)
-        if args.command == "get":
-            return _cmd_get(args)
-        if args.command == "alias":
-            return _cmd_alias(args)
-        if args.command == "view":
-            return _cmd_view(args)
+        return args.run(args)
     except (StoreError, AgentKitAgentError, OSError) as exc:
         print(f"agentkit store: {exc}", file=sys.stderr)
         return 1
-    return 2

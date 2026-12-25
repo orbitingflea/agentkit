@@ -29,7 +29,7 @@ class _Steps:
         data_dir: Path,
         archive: ResticArchive,
         work: Path,
-        store_lock: Callable[[], contextlib.AbstractContextManager[None]],
+        store_lock: Callable[[], contextlib.AbstractContextManager[object]],
     ) -> None:
         self._data_dir = data_dir
         self._archive = archive
@@ -115,7 +115,7 @@ class _Steps:
                 report += (
                     path.name,
                     str(stat.st_size),
-                    str(stat.st_mtime_ns),
+                    str(max(0, stat.st_mtime_ns)),
                     _flag(path.name in archived),
                 )
         return report
@@ -133,7 +133,7 @@ def sync(
     data_dir: Path,
     archive: ResticArchive,
     work: Path,
-    store_lock: Callable[[], contextlib.AbstractContextManager[None]],
+    store_lock: Callable[[], contextlib.AbstractContextManager[object]],
     max_cache_bytes: int | None,
 ) -> SyncResult:
     """Archive new content with the catalog, then delete what the limit asks for."""

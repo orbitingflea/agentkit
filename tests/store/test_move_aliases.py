@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import http.client
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from store_helpers import raw_request
 
 from agentkit.store import Artifact, LocalStore, StoreClient, StoreHttpError
 
@@ -155,16 +155,17 @@ def test_concurrent_publishers_preserve_their_own_bytes(
 
 def test_get_cannot_transfer_an_alias(running_server: dict[str, object]) -> None:
     url = urlsplit(str(running_server["url"]))
-    conn = http.client.HTTPConnection(url.netloc, timeout=5)
-    try:
-        conn.request(
+    assert url.hostname is not None and url.port is not None
+    assert (
+        raw_request(
+            url.hostname,
+            url.port,
             "GET",
             "/v1/aliases?alias=doc:a&move_alias=label:b",
-            headers={"Authorization": f"Bearer {running_server['alice']}"},
+            [("Authorization", f"Bearer {running_server['alice']}")],
         )
-        assert conn.getresponse().status == 400
-    finally:
-        conn.close()
+        == 400
+    )
 
 
 def test_moving_the_last_name_preserves_id_only_access(

@@ -8,12 +8,13 @@ import io
 import json
 import os
 import shutil
+import ssl
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import IO, Any, BinaryIO
 
@@ -31,6 +32,62 @@ from agentkit._store_access._types import (
 
 _CHUNK_SIZE = 64 * 1024
 _GZIP_LEVEL = 6
+_TIMEOUT = 60.0
+_EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
+
+
+class _EarlyHTTPConnection(http.client.HTTPConnection):
+    _early_stop = False
+
+    def send(self, data: Any) -> None:
+        if self._early_stop:
+            return
+        try:
+            super().send(data)
+        except _EARLY_CLOSE_ERRORS:
+            self._early_stop = True
+
+
+class _EarlyHTTPSConnection(http.client.HTTPSConnection):
+    _early_stop = False
+
+    def send(self, data: Any) -> None:
+        if self._early_stop:
+            return
+        try:
+            super().send(data)
+        except _EARLY_CLOSE_ERRORS:
+            self._early_stop = True
+
+
+class _EarlyHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_EarlyHTTPConnection, req)
+
+
+class _EarlyHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(
+            _EarlyHTTPSConnection, req, context=getattr(self, "_context", None)
+        )
+
+
+class _ExactReader:
+    def __init__(self, source: BinaryIO, remaining: int) -> None:
+        self._source = source
+        self._remaining = remaining
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            if self._source.read(1):
+                raise StoreError("upload source changed during transfer")
+            return b""
+        limit = self._remaining + 1 if size < 0 or size >= self._remaining else size
+        chunk = self._source.read(limit)
+        if not chunk or len(chunk) > self._remaining:
+            raise StoreError("upload source changed during transfer")
+        self._remaining -= len(chunk)
+        return chunk
 
 
 def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
@@ -86,7 +143,7 @@ def _extract_error_message(exc: urllib.error.HTTPError) -> str:
     fallback = exc.reason if isinstance(exc.reason, str) else ""
     try:
         raw = exc.read().decode("utf-8", errors="replace").strip()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return fallback
     if not raw:
         return fallback
@@ -102,22 +159,18 @@ def _extract_error_message(exc: urllib.error.HTTPError) -> str:
 class StoreClient:
     """HTTP client for uploading, replacing, and downloading store artifacts."""
 
-    def __init__(self, url: str, token: str, *, timeout: float = 60.0) -> None:
+    def __init__(self, url: str, token: str) -> None:
         self.url = url.rstrip("/")
         self._token = token
-        self._timeout = timeout
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._opener = urllib.request.build_opener(
+            _NoRedirect, _EarlyHTTPHandler, _EarlyHTTPSHandler
+        )
 
     @classmethod
-    def from_config(
-        cls,
-        config_path: Path | None = None,
-        *,
-        timeout: float = 60.0,
-    ) -> StoreClient:
+    def from_config(cls, config_path: Path | None = None) -> StoreClient:
         """Build a client from the configured store credential file."""
         cfg = resolve_client_config(config_path)
-        return cls(cfg.url, cfg.token, timeout=timeout)
+        return cls(cfg.url, cfg.token)
 
     def _auth_headers(
         self,
@@ -133,7 +186,7 @@ class StoreClient:
         method: str,
         path: str,
         *,
-        body: bytes | IO[bytes] | None = None,
+        body: bytes | IO[bytes] | _ExactReader | None = None,
         size: int | None = None,
         content_type: str | None = None,
         content_encoding: str | None = None,
@@ -155,7 +208,7 @@ class StoreClient:
             method=method,
         )
         try:
-            with self._opener.open(req, timeout=self._timeout) as resp:
+            with self._opener.open(req, timeout=_TIMEOUT) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
@@ -187,9 +240,7 @@ class StoreClient:
 
     def _accepts_gzip(self) -> bool:
         try:
-            with self._opener.open(
-                f"{self.url}/healthz", timeout=self._timeout
-            ) as resp:
+            with self._opener.open(f"{self.url}/healthz", timeout=_TIMEOUT) as resp:
                 return resp.headers.get("Accept-Encoding") == "gzip"
         except urllib.error.HTTPError:
             return False
@@ -202,11 +253,11 @@ class StoreClient:
         """Send only the changes, or return None if the server needs the whole content."""
         parts = urllib.parse.urlsplit(path)
         signature_path = parts._replace(path=f"{parts.path}/signature").geturl()
+        try:
+            signature = self._download_with_content_type(signature_path)[0]
+        except StoreHttpError:
+            return None
         with tempfile.TemporaryFile() as delta, tempfile.TemporaryFile() as packed:
-            try:
-                signature = self._download_with_content_type(signature_path)[0]
-            except StoreHttpError:
-                return None
             try:
                 sha256 = write_delta(signature, source, delta)
             except (OSError, StoreError):
@@ -242,67 +293,61 @@ class StoreClient:
             opened = source.open("rb")
         else:
             opened = nullcontext(source)
-        with opened as body, tempfile.TemporaryFile() as packed:
-            if method == "PUT" and can_delta() and body.seekable():
+        with opened as body:
+            seekable = body.seekable()
+            if method == "PUT" and can_delta() and seekable:
                 start = body.tell()
                 artifact = self._upload_delta(path, body, content_type)
                 if artifact is not None:
                     return artifact
                 body.seek(start)
-            content_encoding = None
+            start = body.tell() if seekable else 0
+            raw_size = (body.seek(0, os.SEEK_END) - start) if seekable else None
+            if seekable:
+                body.seek(start)
             if self._accepts_gzip():
-                _pack(body, packed)
-                body = packed
-                content_encoding = "gzip"
-            start = body.tell()
-            size = body.seek(0, os.SEEK_END) - start
-            body.seek(start)
+                with tempfile.TemporaryFile() as packed:
+                    _pack(body, packed)
+                    packed_size = os.fstat(packed.fileno()).st_size
+                    if raw_size is None or packed_size < raw_size:
+                        payload = self._request(
+                            method,
+                            path,
+                            body=packed,
+                            size=packed_size,
+                            content_type=content_type,
+                            content_encoding="gzip",
+                        )
+                        return Artifact.from_dict(payload)
+                body.seek(start)
+            if raw_size is None:
+                raise StoreError("uncompressed upload requires a seekable source")
             payload = self._request(
                 method,
                 path,
-                body=body,
-                size=size,
+                body=_ExactReader(body, raw_size),
+                size=raw_size,
                 content_type=content_type,
-                content_encoding=content_encoding,
             )
             return Artifact.from_dict(payload)
 
-    def upload_bytes(
-        self,
-        data: bytes,
-        *,
-        content_type: str = "application/octet-stream",
-    ) -> Artifact:
-        """Upload raw bytes as a new artifact and return its metadata."""
-        return self._upload("POST", "/v1/artifacts", data, content_type)
-
     def upload_file(
         self,
-        path: Path,
+        path: Path | bytes,
         *,
         content_type: str = "application/octet-stream",
     ) -> Artifact:
-        """Stream a local file as a new artifact and return its metadata."""
+        """Stream a local file or raw bytes as a new artifact and return its metadata."""
         return self._upload("POST", "/v1/artifacts", path, content_type)
-
-    def replace_bytes(
-        self,
-        artifact_id: str,
-        data: bytes,
-        *,
-        content_type: str = "application/octet-stream",
-    ) -> Artifact:
-        """Overwrite an existing artifact owned by this token with raw bytes."""
-        return self._upload("PUT", f"/v1/artifacts/{artifact_id}", data, content_type)
 
     def replace_file(
         self,
         artifact_id: str,
-        path: Path,
+        path: Path | bytes,
         *,
         content_type: str = "application/octet-stream",
     ) -> Artifact:
-        """Overwrite an existing artifact owned by this token from a local file."""
+        """Overwrite an existing artifact owned by this token from a local file or bytes."""
         return self._upload("PUT", f"/v1/artifacts/{artifact_id}", path, content_type)
 
     def upsert_bytes_by_aliases(
@@ -355,58 +400,58 @@ class StoreClient:
         payload = self.request_json("GET", f"/v1/aliases{_alias_query((alias,))}")
         return Artifact.from_dict(payload)
 
-    def _download_with_content_type(self, path: str) -> tuple[bytes, str]:
+    @contextmanager
+    def _open_download(self, path: str) -> Generator[Any]:
         req = urllib.request.Request(
             f"{self.url}{path}",
             headers=self._auth_headers(),
             method="GET",
         )
         try:
-            with self._opener.open(req, timeout=self._timeout) as resp:
-                return resp.read(), resp.headers.get("Content-Type", "")
+            with self._opener.open(req, timeout=_TIMEOUT) as resp:
+                yield resp
         except urllib.error.HTTPError as exc:
             raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ) as exc:
             raise StoreError(f"store download failed: {exc}") from exc
 
+    def _download_with_content_type(self, path: str) -> tuple[bytes, str]:
+        with self._open_download(path) as resp:
+            return resp.read(), resp.headers.get("Content-Type", "")
+
     def _download_file(self, path: str, out_path: Path) -> int:
-        req = urllib.request.Request(
-            f"{self.url}{path}",
-            headers=self._auth_headers(),
-            method="GET",
-        )
-        try:
-            with self._opener.open(req, timeout=self._timeout) as resp:
-                raw_length = resp.headers.get("Content-Length")
-                expected = (
-                    int(raw_length)
-                    if raw_length is not None and raw_length.isdigit()
-                    else None
-                )
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(
-                    prefix=".download-",
-                    dir=out_path.parent,
-                )
-                tmp_path = Path(tmp_name)
-                try:
-                    with os.fdopen(fd, "wb") as handle:
-                        shutil.copyfileobj(resp, handle, _CHUNK_SIZE)
-                        handle.flush()
-                        written = handle.tell()
-                    if expected is not None and written != expected:
-                        raise StoreError(
-                            f"incomplete download: expected {expected} bytes, got {written}"
-                        )
-                    os.replace(tmp_path, out_path)
-                    return written
-                except BaseException:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
-        except urllib.error.HTTPError as exc:
-            raise StoreHttpError(exc.code, _extract_error_message(exc)) from exc
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
-            raise StoreError(f"store download failed: {exc}") from exc
+        with self._open_download(path) as resp:
+            raw_length = resp.headers.get("Content-Length")
+            expected = (
+                int(raw_length)
+                if raw_length is not None and raw_length.isdigit()
+                else None
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".download-",
+                dir=out_path.parent,
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    shutil.copyfileobj(resp, handle, _CHUNK_SIZE)
+                    handle.flush()
+                    written = handle.tell()
+                if expected is not None and written != expected:
+                    raise StoreError(
+                        f"incomplete download: expected {expected} bytes, got {written}"
+                    )
+                os.replace(tmp_path, out_path)
+                return written
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
 
     def download_with_content_type(self, artifact_id: str) -> tuple[bytes, str]:
         """Download an artifact's raw bytes and Content-Type header by ID."""

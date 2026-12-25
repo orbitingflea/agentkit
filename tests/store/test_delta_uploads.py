@@ -62,7 +62,7 @@ def store(running_server: dict[str, object], monkeypatch: pytest.MonkeyPatch) ->
 
 
 def _replace_bytes(client: StoreClient, artifact_id: str, path: Path) -> None:
-    client.replace_bytes(artifact_id, path.read_bytes())
+    client.replace_file(artifact_id, path.read_bytes())
 
 
 def _replace_file(client: StoreClient, artifact_id: str, path: Path) -> None:
@@ -96,7 +96,7 @@ def test_an_update_sends_only_the_changes(
     source.write_bytes(new)
     update(store.client, created.artifact_id, source)
 
-    assert store.encodings == ["gzip", "rdiff, gzip"]
+    assert store.encodings == [None, "rdiff, gzip"]
     assert store.uploads[1][1] < 20_000
     artifact = store.client.resolve_alias("build:one")
     assert artifact.artifact_id == created.artifact_id
@@ -144,37 +144,37 @@ def test_a_version_that_changed_after_the_signature_gives_a_full_upload(
     monkeypatch.setattr(_client, "write_delta", replace_then_write_delta)
     store.client.upsert_bytes_by_aliases(["build:one"], _NEW)
 
-    assert store.encodings == ["gzip", "rdiff, gzip", "gzip"]
+    assert store.encodings == [None, "rdiff, gzip", None]
     assert store.client.download_bytes_by_alias("build:one") == _NEW
 
 
 def test_an_update_without_a_local_old_version_is_a_full_upload(store: _Store) -> None:
-    created = store.client.upload_bytes(_OLD)
+    created = store.client.upload_file(_OLD)
     store.server.store.blob_path(created.sha256).unlink()
-    store.client.replace_bytes(created.artifact_id, _NEW)
+    store.client.replace_file(created.artifact_id, _NEW)
 
-    assert store.encodings == ["gzip", "gzip"]
+    assert store.encodings == [None, None]
     assert store.client.download_bytes(created.artifact_id) == _NEW
 
 
 def test_an_update_fits_if_only_its_changes_are_over_the_limit(store: _Store) -> None:
-    created = store.client.upload_bytes(_OLD)
+    created = store.client.upload_file(_OLD)
     new = b"other" * 200_000
     store.server.max_bytes = len(new)
-    store.client.replace_bytes(created.artifact_id, new)
+    store.client.replace_file(created.artifact_id, new)
 
-    assert store.encodings == ["gzip", "rdiff, gzip", "gzip"]
+    assert store.encodings == [None, "rdiff, gzip", "gzip"]
     assert store.client.download_bytes(created.artifact_id) == new
 
 
 def test_an_update_from_a_machine_without_rdiff_is_a_full_upload(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    created = store.client.upload_bytes(_OLD)
+    created = store.client.upload_file(_OLD)
     monkeypatch.setattr(_client, "can_delta", lambda: False)
-    store.client.replace_bytes(created.artifact_id, _NEW)
+    store.client.replace_file(created.artifact_id, _NEW)
 
-    assert store.encodings == ["gzip", "gzip"]
+    assert store.encodings == [None, None]
     assert store.client.download_bytes(created.artifact_id) == _NEW
 
 
@@ -210,7 +210,7 @@ def _delta(old: bytes, new: bytes) -> bytes:
 def test_the_old_version_stays_if_the_changes_do_not_give_the_declared_content(
     store: _Store, make_delta: Callable[[], bytes], declared: bytes, expected: int
 ) -> None:
-    created = store.client.upload_bytes(_OLD)
+    created = store.client.upload_file(_OLD)
     conn = http.client.HTTPConnection("127.0.0.1", store.server.server_port, timeout=5)
     headers = {
         "Authorization": f"Bearer {store.token}",

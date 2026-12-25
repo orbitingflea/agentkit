@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -84,6 +85,8 @@ def _turn(
         stdin.write(_line(report))
         stdin.flush()
     except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            stdin.close()
         return None
     line = stdout.readline()
     return _fields(line) if line else None
