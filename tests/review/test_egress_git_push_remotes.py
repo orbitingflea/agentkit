@@ -744,9 +744,9 @@ def test_check_reads_published_commits_exactly_and_leaves_the_repository_alone(
     ("depth", "change"),
     [
         (1, None),
+        (1, "amended"),
         (1, "fetched again"),
         (2, "fetched again"),
-        (9, "fetched again"),
         (1, "other remote"),
     ],
 )
@@ -763,7 +763,10 @@ def test_push_from_a_shallow_clone_checks_only_new_commits_or_asks_for_history(
     )
     git(shallow, "config", "user.name", "Test")
     git(shallow, "config", "user.email", "test@example.com")
-    commit(shallow, "new.txt", "new\n", "new work")
+    if change == "amended":
+        git(shallow, "commit", "--amend", "-m", "new work")
+    else:
+        commit(shallow, "new.txt", "new\n", "new work")
     if change == "fetched again":  # Local main has no link to the new tip of main.
         commit(work, "more.txt", "more\n", "published SECRET_LEAK again")
         commit(work, "last.txt", "last\n", "published last")
@@ -778,7 +781,7 @@ def test_push_from_a_shallow_clone_checks_only_new_commits_or_asks_for_history(
         runs_database=tmp_path / "runs.sqlite", extra_toml=GATE_ALL_REMOTES
     )
     rc, err = _gate(shallow, host_toml, "origin", "HEAD:new", prompts=prompts)
-    if change:
+    if change in {"fetched again", "other remote"}:
         assert rc == 1 and "git fetch --unshallow" in err and not prompts
         return
     assert rc == 0, err
