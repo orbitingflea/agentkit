@@ -22,7 +22,6 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     PublishRequest,
-    PublishResult,
     SeatProfile,
     SourcesConfig,
     StoreLayout,
@@ -43,6 +42,7 @@ from agentkit.memory._compactor_context import (
 )
 from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._conflicts import RedirectEntry, format_redirects
+from agentkit.memory._publish import PublishResult
 from agentkit.memory._stats_signals import compute_channel_signals
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
