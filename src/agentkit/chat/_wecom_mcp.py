@@ -274,6 +274,7 @@ class WeComMsgMcpClient:
 
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            parsed: dict[str, Any] = {}
             for attempt in range(2):
                 if self._session_id is None:
                     self._initialize_locked()
@@ -289,8 +290,6 @@ class WeComMsgMcpClient:
                     self._session_id = None
                     if attempt == 1:
                         raise
-            else:
-                raise RuntimeError("WeCom Message MCP call failed")
         result = parsed.get("result")
         if not isinstance(result, dict):
             raise TypeError(f"WeCom Message MCP {name} returned no result")
