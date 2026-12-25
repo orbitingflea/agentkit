@@ -289,7 +289,7 @@ def test_dataclass_fields_defaults_and_immutability(
         agentkit.agent.HostWorkspace: "cwd writable memory_limit_mb",
         agentkit.agent.OneShotRequest: (
             "call_id config workspace tools prompt timeout_seconds"
-            " persist_session resume_id system_prompt"
+            " persist_session resume_id system_prompt expire_idle"
         ),
         agentkit.agent.RunnerResult: (
             "reply error_kind error_message usage native_session_id"
@@ -438,6 +438,7 @@ def test_public_callable_signatures() -> None:
         _kw("system_prompt", None),
         _kw("prior_context_tokens", 0),
         _kw("lane", None),
+        _kw("expire_idle", False),
     )
     assert _sig(agentkit.agent.Session.turn) == (
         _pos("self"),
