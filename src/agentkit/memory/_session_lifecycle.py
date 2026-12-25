@@ -9,16 +9,14 @@ from agentkit._markdown import render
 from agentkit.agent import SessionTarget
 from agentkit.memory import (
     CatalogEntry,
-    Pool,
     ReadFreshness,
     StoreLayout,
-    ValidationError,
 )
 from agentkit.memory._delivery_state import pending_posts, settle_posts
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
-from agentkit.memory._routing import RoutingSnapshot, load_pool_redirect_targets
+from agentkit.memory._routing import RoutingSnapshot, resolve_pool_redirect
 from agentkit.memory._selector_snapshot import (
     _load_snapshot_unlocked,
     _resolve_target_ids,
@@ -32,6 +30,7 @@ from agentkit.memory._session_state import (
     format_read_cmd,
 )
 from agentkit.memory._store import (
+    initialized_pools,
     pool_items_dir,
     resolve_target_pools,
     validate_pool_roots,
@@ -66,31 +65,20 @@ def check_read_freshness(
         if resolved_target is not None:
             state.target = resolved_target
 
-        redir_cache: dict[Pool, dict[str, tuple[str, ...]]] = {}
+        pools = initialized_pools(layout)
         updated_read: list[CatalogEntry] = []
         redirected_read: list[tuple[str, tuple[str, ...]]] = []
         deleted_read: list[str] = []
 
         for item_id in sorted(state.read, key=item_sort_key):
-            try:
-                pool = pool_for_item_id(item_id)
-            except ValidationError:
-                del state.read[item_id]
-                continue
+            pool = pool_for_item_id(item_id)
             root = layout.pool_root(pool)
-            if root is None:
+            # The cards of a missing pool are not deleted; check them when it is back.
+            if root is None or pool not in pools:
                 continue
             path = pool_items_dir(root, pool) / f"{item_id}.md"
             if not (path.exists() or path.is_symlink()):
-                if pool not in redir_cache:
-                    redir_cache[pool] = {
-                        old_id: live
-                        for old_id, (_, live) in load_pool_redirect_targets(
-                            root, pool
-                        ).items()
-                        if live
-                    }
-                targets = redir_cache[pool].get(item_id)
+                _, targets = resolve_pool_redirect(root, pool, item_id)
                 if targets:
                     redirected_read.append((item_id, targets))
                 else:
