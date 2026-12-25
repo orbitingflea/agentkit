@@ -105,6 +105,69 @@ def test_duplicate_classifiers_vote_by_plurality(
     assert res.status == "ok" and res.choice == "hold" and len(res.ballots) == 3
 
 
+def test_classifier_ballot_keys_do_not_collide_with_profile_names(
+    git_repo: Any, host_config_writer: Any, scripted_runner: Any
+) -> None:
+    git_repo.seed_sample()
+    host_toml = host_config_writer(
+        "host_collide.toml",
+        retries=(),
+        profiles={
+            "a": ("fake", "m1"),
+            "b": ("fake", "m2"),
+            "b#1": ("fake", "m3"),
+        },
+        panel={"classifiers": [["a", "b"], "b", "b#1"]},
+    )
+    runner = scripted_runner(
+        by_seat={
+            "a": SeatResult(error_kind="model_busy", error_message="down"),
+            "b": {"choice": "hold", "reason": "needs review"},
+            "b#1": {"choice": "merge", "reason": "ok"},
+        }
+    )
+    res = classify(
+        "risk",
+        git_repo.target(),
+        host_config=host_toml,
+        runner_override=runner.override(),
+    )
+    assert res.status == "ok"
+    assert res.choice == "hold"
+    assert res.reason == "needs review"
+    assert len(res.ballots) == 3
+    assert sorted(res.ballots.values()) == ["hold", "hold", "merge"]
+    assert [(f.stage, f.seat) for f in res.step_failures] == [("classify", "a")]
+
+    host_adv = host_config_writer(
+        "host_adv.toml",
+        retries=(),
+        profiles={
+            "b": ("fake", "m1"),
+            "b#1": ("fake", "m2"),
+            "#1:b": ("fake", "m3"),
+        },
+        panel={"classifiers": ["b", "b", "b#1", "#1:b"]},
+    )
+    runner_adv = scripted_runner(
+        by_seat={
+            "b": {"choice": "hold", "reason": "hold"},
+            "b#1": {"choice": "hold", "reason": "hold"},
+            "#1:b": {"choice": "merge", "reason": "merge"},
+        }
+    )
+    res_adv = classify(
+        "risk",
+        git_repo.target(),
+        host_config=host_adv,
+        runner_override=runner_adv.override(),
+    )
+    assert res_adv.status == "ok"
+    assert res_adv.choice == "hold"
+    assert len(res_adv.ballots) == 4
+    assert sorted(res_adv.ballots.values()) == ["hold", "hold", "hold", "merge"]
+
+
 def test_host_owned_privacy_check_ignores_repo_and_rejects_project_flags(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

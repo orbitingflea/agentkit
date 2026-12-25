@@ -97,8 +97,6 @@ def _tally_classify_reports(
     *,
     choice_order: Mapping[str, int],
     req_classifiers: int,
-    stage: str = "classify",
-    ballot_suffix: str = "",
 ) -> tuple[
     Literal["ok", "partial", "failed"],
     str | None,
@@ -106,32 +104,32 @@ def _tally_classify_reports(
     dict[str, str],
     list[StepFailure],
 ]:
-    seat_counts = Counter(rep.seat.name for reps in slot_reports for rep in reps)
-    ballots: dict[str, str] = {}
-    reasons: dict[str, str] = {}
+    votes: list[tuple[int, str, str, str]] = []
     failures: list[StepFailure] = []
     for idx, reps in enumerate(slot_reports, start=1):
         for rep in reps:
-            base_key = (
-                rep.seat.name
-                if seat_counts[rep.seat.name] == 1
-                else f"{rep.seat.name}#{idx}"
-            )
-            key = f"{base_key}{ballot_suffix}" if ballot_suffix else base_key
             if isinstance(rep.outcome, Ok):
                 ch, rsn = rep.outcome.value
-                ballots[key] = ch
-                reasons[key] = rsn
+                votes.append((idx, rep.seat.name, ch, rsn))
             else:
-                failures.append(StepFailure(stage, base_key, rep.outcome.error))
-    if not ballots:
+                failures.append(
+                    StepFailure("classify", rep.seat.name, rep.outcome.error)
+                )
+    if not votes:
         reason = "; ".join(f"{f.seat}: {f.error}" for f in failures)
-        return "failed", None, reason, ballots, failures
-    counts = Counter(ballots.values())
+        return "failed", None, reason, {}, failures
+    name_counts = Counter(name for _, name, _, _ in votes)
+    keys = [
+        name if name_counts[name] == 1 else f"{name}#{idx}" for idx, name, _, _ in votes
+    ]
+    if len(set(keys)) < len(keys):
+        keys = [f"#{idx}:{name}" for idx, name, _, _ in votes]
+    ballots = {key: ch for key, (_, _, ch, _) in zip(keys, votes, strict=True)}
+    counts = Counter(ch for _, _, ch, _ in votes)
     choice = min(counts, key=lambda c: (-counts[c], choice_order[c]))
-    reason = next((reasons[s] for s, c in ballots.items() if c == choice), "")
+    reason = next((rsn for _, _, ch, rsn in votes if ch == choice), "")
     status: Literal["ok", "partial", "failed"] = (
-        "ok" if len(ballots) >= req_classifiers else "partial"
+        "ok" if len(votes) >= req_classifiers else "partial"
     )
     return status, choice, reason, ballots, failures
 
