@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 _MAX_HEADER_BYTES = 64 * 1024
+_STREAM_CHUNK_BYTES = 64 * 1024
 _DEFAULT_UPSTREAM_TIMEOUT = 60.0
 _LOCAL_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
 _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
@@ -405,6 +406,39 @@ def default_https_forwarder(
         raise
 
 
+def response_may_be_json(headers: Iterable[tuple[str, str]]) -> bool:
+    """Return True when Content-Type is missing, application/json, or a +json media type."""
+    ctype = next((v for k, v in headers if k.lower() == "content-type"), "")
+    media = ctype.split(";", 1)[0].strip().lower()
+    return not media or media == "application/json" or media.endswith("+json")
+
+
+def read_bounded_response(
+    body: http.client.HTTPResponse,
+    limit: int,
+) -> tuple[bytes | None, tuple[bytes, ...]]:
+    """Read a response up to limit bytes, or return prefix chunks for streaming."""
+    if body.length is not None:
+        if body.length > limit:
+            return None, ()
+        return body.read(), ()
+    chunks: list[bytes] = []
+    total = 0
+    while total <= limit:
+        chunk = body.read(min(_STREAM_CHUNK_BYTES, limit + 1 - total))
+        if not chunk:
+            return (chunks[0] if len(chunks) == 1 else b"".join(chunks)), ()
+        chunks.append(chunk)
+        total += len(chunk)
+    return None, tuple(chunks)
+
+
+def _write_chunk(wfile: Any, chunk: bytes) -> None:
+    wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+    wfile.write(chunk)
+    wfile.write(b"\r\n")
+
+
 def write_http_response(
     wfile: Any,
     *,
@@ -412,9 +446,11 @@ def write_http_response(
     reason: str,
     headers: Iterable[tuple[str, str]],
     body: bytes | http.client.HTTPResponse,
+    prefix: Iterable[bytes] = (),
     omit_body: bool = False,
 ) -> None:
     """Write one HTTP/1.1 response preserving upstream Content-Length on HEAD."""
+    prefix_chunks = tuple(chunk for chunk in prefix if chunk)
     lines: list[bytes] = [f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1")]
     no_body_status = status in (204, 304) or (100 <= status < 200)
     for name, val in headers:
@@ -424,7 +460,9 @@ def write_http_response(
         if low == "content-length" and (not omit_body or no_body_status):
             continue
         lines.append(f"{name}: {val}\r\n".encode("latin-1"))
-    length = len(body) if isinstance(body, bytes) else body.length
+    prefix_len = sum(len(chunk) for chunk in prefix_chunks)
+    raw_length = len(body) if isinstance(body, bytes) else body.length
+    length = None if raw_length is None else prefix_len + raw_length
     if not omit_body and not no_body_status:
         if length is None:
             lines.append(b"Transfer-Encoding: chunked\r\n")
@@ -434,13 +472,17 @@ def write_http_response(
     wfile.write(b"".join(lines))
     if not omit_body and not no_body_status:
         if isinstance(body, bytes):
+            for chunk in prefix_chunks:
+                wfile.write(chunk)
             wfile.write(body)
         elif length is not None:
-            shutil.copyfileobj(body, wfile, length=64 * 1024)
-        else:
-            while chunk := body.read(64 * 1024):
-                wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+            for chunk in prefix_chunks:
                 wfile.write(chunk)
-                wfile.write(b"\r\n")
+            shutil.copyfileobj(body, wfile, length=_STREAM_CHUNK_BYTES)
+        else:
+            for chunk in prefix_chunks:
+                _write_chunk(wfile, chunk)
+            while chunk := body.read(_STREAM_CHUNK_BYTES):
+                _write_chunk(wfile, chunk)
             wfile.write(b"0\r\n\r\n")
     wfile.flush()

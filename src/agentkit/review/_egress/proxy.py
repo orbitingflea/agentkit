@@ -24,6 +24,7 @@ from agentkit.review._config import (
     load_host_config,
 )
 from agentkit.review._egress.github_http import (
+    _OBSERVE_RESPONSE_CAP,
     MalformedWriteError,
     RepoNodeCache,
     format_block_response,
@@ -36,8 +37,10 @@ from agentkit.review._egress.http_wire import (
     UpstreamRequest,
     UpstreamResponse,
     default_https_forwarder,
+    read_bounded_response,
     read_http_request,
     resolve_public_addrs,
+    response_may_be_json,
     write_http_response,
 )
 from agentkit.review._workflow.privacy import execute_privacy_check
@@ -193,15 +196,17 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         reason: str,
         headers: Iterable[tuple[str, str]],
         body: bytes | http.client.HTTPResponse,
+        prefix: Iterable[bytes] = (),
         omit_body: bool = False,
     ) -> None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, http.client.HTTPException):
             write_http_response(
                 self.wfile,
                 status=status,
                 reason=reason,
                 headers=headers,
                 body=body,
+                prefix=prefix,
                 omit_body=omit_body,
             )
 
@@ -333,17 +338,31 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                     request = redirect
                     observe = False
                 payload = response.body
-                if observe and 200 <= response.status < 300:
-                    if not isinstance(payload, bytes):
-                        payload = payload.read()
-                    encodings = [
-                        v
-                        for k, v in response.headers
-                        if k.lower() == "content-encoding"
-                    ]
-                    proxy.node_cache.observe_response(
-                        path, ", ".join(encodings) or None, payload
-                    )
+                prefix: tuple[bytes, ...] = ()
+                if (
+                    observe
+                    and request.method != "HEAD"
+                    and 200 <= response.status < 300
+                    and response.status != 204
+                    and response_may_be_json(response.headers)
+                ):
+                    observed: bytes | None
+                    if isinstance(payload, bytes):
+                        observed = payload
+                    else:
+                        observed, prefix = read_bounded_response(
+                            payload, _OBSERVE_RESPONSE_CAP
+                        )
+                    if observed is not None:
+                        payload = observed
+                        encodings = [
+                            v
+                            for k, v in response.headers
+                            if k.lower() == "content-encoding"
+                        ]
+                        proxy.node_cache.observe_response(
+                            path, ", ".join(encodings) or None, observed
+                        )
             except BlockedHostError as exc:
                 self._send_json_error(
                     403,
@@ -372,6 +391,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
                 reason=response.reason,
                 headers=response.headers,
                 body=payload,
+                prefix=prefix,
                 omit_body=request.method == "HEAD",
             )
 
