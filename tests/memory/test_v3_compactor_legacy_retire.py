@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from types import MappingProxyType
 
@@ -35,6 +37,7 @@ from agentkit.memory import (
     run_compactor,
     show_source,
 )
+from agentkit.memory._source import load_receipts
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
@@ -345,3 +348,17 @@ def test_one_way_legacy_retirement_gate_and_sync_merge_verification(
                 ),
             )
         )
+
+
+def test_damaged_receipt_lines_do_not_count(tmp_path: Path) -> None:
+    good = {
+        "item_id": "s-3fka0v10000",
+        "item_rev": "a" * 64,
+        "source_ref": "repo:a.md#L1#sha:0123456789ab",
+        "excerpt_sha256": "b" * 64,
+    }
+    damaged = [{**good, "source_ref": "docs/x.md"}, {**good, "item_rev": 1}, {}, []]
+    log = tmp_path / "receipts.jsonl"
+    rows = "".join(json.dumps(row) + "\n" for row in [*damaged, good])
+    log.write_text(f"\n{{\n{rows}", encoding="utf-8")
+    assert [asdict(receipt) for receipt in load_receipts(log)] == [good]

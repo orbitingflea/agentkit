@@ -127,7 +127,6 @@ def publish(
         verify_v3_store(req.pool_root, req.pool)
 
         synced_files: dict[str, bytes] = {}
-        synced_live_revs: dict[str, str] = {}
         synced_redirects: dict[str, RedirectEntry] = {}
         synced_loaded = False
         if need_synced_sh and req.synced_root is not None:
@@ -145,11 +144,6 @@ def publish(
                 synced_loaded = not s_fs_issues
             except (AgentKitMemoryError, OSError):
                 synced_loaded = False
-            prefix = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
-            for rel, data in s_files.items():
-                if rel.startswith(prefix) and rel.endswith(".md"):
-                    iid = Path(rel).stem
-                    synced_live_revs[iid] = sha256_bytes(data) or ""
             s_redir_raw = s_files.get(f"{V3_DIRNAME}/{REDIRECTS_FILENAME}")
             if s_redir_raw is not None:
                 try:
@@ -230,7 +224,6 @@ def publish(
             pool=req.pool,
             before_files=before_files,
             after_files=after_files,
-            synced_live_revs=synced_live_revs,
             synced_redirects=synced_redirects,
             receipt_log=req.receipt_log,
             resolved_pairs=req.resolved_pairs,

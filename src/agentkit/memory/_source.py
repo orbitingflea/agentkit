@@ -7,7 +7,6 @@ import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 from agentkit._source_hash import (
     SourceKind,
@@ -258,35 +257,16 @@ def load_receipts(receipt_log: Path | None) -> tuple[SourceReceipt, ...]:
         return ()
     receipts: list[SourceReceipt] = []
     for line in raw.decode("utf-8", errors="replace").splitlines():
-        if not line.strip():
-            continue
         try:
-            obj: Any = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        item_id = obj.get("item_id")
-        item_rev = obj.get("item_rev")
-        source_ref = obj.get("source_ref")
-        excerpt_sha256 = obj.get("excerpt_sha256")
-        if (
-            isinstance(item_id, str)
-            and isinstance(item_rev, str)
-            and HEX64_RE.match(item_rev)
-            and isinstance(source_ref, str)
-            and source_ref.strip()
-            and isinstance(excerpt_sha256, str)
-            and HEX64_RE.match(excerpt_sha256)
-        ):
-            receipts.append(
-                SourceReceipt(
-                    item_id=item_id,
-                    item_rev=item_rev,
-                    source_ref=source_ref,
-                    excerpt_sha256=excerpt_sha256,
-                )
+            receipt = SourceReceipt(**json.loads(line))
+            parse_source_ref(receipt.source_ref)
+            is_valid = HEX64_RE.match(receipt.item_rev) and HEX64_RE.match(
+                receipt.excerpt_sha256
             )
+        except (ValueError, TypeError, AttributeError, ValidationError):
+            continue
+        if is_valid:
+            receipts.append(receipt)
     return tuple(receipts)
 
 

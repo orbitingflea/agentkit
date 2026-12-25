@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit.memory import (
@@ -36,44 +37,61 @@ from agentkit.memory._source import (
 from agentkit.memory._store import item_rel_path, parse_item_text
 
 
-def item_is_all_legacy(raw: bytes | None, *, pool: Pool, item_id: str) -> bool:
+def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
     """Return True iff `raw` parses as an item whose `sources` are all `legacy:`."""
     if raw is None:
         return False
     try:
         item = parse_item_text(
             raw.decode("utf-8"),
-            pool=pool,
+            pool=pool_for_item_id(item_id),
             expected_id=item_id,
             path=Path(item_rel_path(item_id)),
             revision=_dummy_rev(raw),
         )
+        return bool(item.sources) and all(
+            parse_source_ref(src).is_legacy for src in item.sources
+        )
     except (UnicodeDecodeError, ValidationError):
         return False
-    if not item.sources:
-        return False
-    for src in item.sources:
-        try:
-            if not parse_source_ref(src).is_legacy:
-                return False
-        except ValidationError:
-            return False
-    return True
 
 
-def _receipt_is_non_legacy(
-    rec: SourceReceipt,
-    raw: bytes | None,
-    *,
-    pool: Pool,
-    item_id: str,
-) -> bool:
-    try:
-        if parse_source_ref(rec.source_ref).is_legacy:
-            return False
-    except ValidationError:
-        return False
-    return raw is None or not item_is_all_legacy(raw, pool=pool, item_id=item_id)
+@dataclass(frozen=True, slots=True)
+class _Side:
+    """One card of a conflict pair: its bytes around the write, and its source receipt."""
+
+    item_id: str
+    rev: str
+    before: bytes | None
+    after: bytes | None
+    receipt: SourceReceipt | None
+
+    def may_retire_for(self, winner: _Side) -> bool:
+        """Return True for a legacy card deleted in favor of a card with a real source."""
+        return (
+            self.after is None
+            and _is_all_legacy(self.before, self.item_id)
+            and winner.receipt is not None
+            and not parse_source_ref(winner.receipt.source_ref).is_legacy
+            and winner.after is not None
+            and not _is_all_legacy(winner.before, winner.item_id)
+            and not _is_all_legacy(winner.after, winner.item_id)
+        )
+
+
+def _require_receipts(card: _Side, partners: Sequence[_Side], reason: str) -> None:
+    """Refuse a conflict edit unless each card has a receipt or may retire without one."""
+    missing = [p for p in partners if p.receipt is None]
+    if card.receipt is None:
+        if partners and all(card.may_retire_for(p) for p in partners):
+            return
+        missing.insert(0, card)
+    elif all(p.may_retire_for(card) for p in missing):
+        return
+    raise GateError(
+        f"H7 conflict gate blocked ({reason}): missing tool-issued source receipt(s) "
+        f"for {', '.join(f'{m.item_id}@{m.rev[:12]}' for m in missing)}"
+    )
 
 
 def select_blocking_lint_issues(
@@ -183,266 +201,91 @@ def evaluate_conflict_gate(
     pool: Pool,
     before_files: Mapping[str, bytes],
     after_files: Mapping[str, bytes],
-    synced_live_revs: Mapping[str, str],
     synced_redirects: Mapping[str, RedirectEntry],
     receipt_log: Path | None,
     resolved_pairs: Sequence[tuple[str, str]],
     synced_files: Mapping[str, bytes],
     synced_loaded: bool,
 ) -> None:
-    """Enforce H7 state-diff conflict gate (Path A unchanged vs Path B verified receipts)."""
-    conflicts_rel = f"{V3_DIRNAME}/{CONFLICTS_FILENAME}"
-    before_raw = before_files.get(conflicts_rel)
-    after_raw = after_files.get(conflicts_rel)
-    before_conflicts = (
-        parse_conflicts_json(before_raw.decode("utf-8"), pool=pool)
-        if before_raw is not None
-        else ()
-    )
-    after_conflicts = (
-        parse_conflicts_json(after_raw.decode("utf-8"), pool=pool)
-        if after_raw is not None
-        else ()
-    )
-    after_by_pair: dict[tuple[str, str], ConflictRecord] = {
-        (rec.id_a, rec.id_b): rec for rec in after_conflicts
-    }
+    """Enforce H7: a conflict stays as it was, or each of its cards has a receipt."""
     receipts = load_receipts(receipt_log)
-    seen_pairs: set[tuple[str, str]] = set()
 
-    def _find_direct_receipt(
-        id_y: str,
-        revs_y: Sequence[str],
-    ) -> SourceReceipt | None:
-        for rev in revs_y:
-            rec_y = find_valid_receipt(receipts, item_id=id_y, item_rev=rev)
-            if rec_y is not None:
-                return rec_y
-        return None
+    def conflicts(files: Mapping[str, bytes]) -> tuple[ConflictRecord, ...]:
+        raw = files.get(f"{V3_DIRNAME}/{CONFLICTS_FILENAME}")
+        return () if raw is None else parse_conflicts_json(raw.decode(), pool=pool)
 
-    def _verify_conflict_receipts(
-        id_x: str,
-        rev_x: str,
-        id_y: str,
-        rev_y: str,
-        reason: str,
-        *,
-        x_before_bytes: bytes | None,
-        x_after_bytes: bytes | None,
-        y_before_bytes: bytes | None,
-        y_after_bytes: bytes | None,
-        y_survives: bool,
-        alt_direct_rev_y: str | None = None,
-        redirect_targets_y: Sequence[tuple[str, str]] = (),
-        redirect_missing_y: Sequence[str] = (),
-        orphaned_synced_partner: bool = False,
-        allow_orphaned_closeout: bool = False,
-    ) -> None:
-        rec_x = find_valid_receipt(receipts, item_id=id_x, item_rev=rev_x)
-        x_is_legacy = item_is_all_legacy(x_before_bytes, pool=pool, item_id=id_x)
-        if redirect_targets_y and not redirect_missing_y:
-            found_targets: list[tuple[str, SourceReceipt]] = []
-            missing_targets: list[str] = []
-            for tid, trev in redirect_targets_y:
-                trec = find_valid_receipt(receipts, item_id=tid, item_rev=trev)
-                if trec is None:
-                    missing_targets.append(f"{tid}@{trev[:12]}")
-                else:
-                    found_targets.append((tid, trec))
-            if rec_x is not None and not missing_targets:
-                return
-            if (
-                rec_x is None
-                and not missing_targets
-                and x_after_bytes is None
-                and x_is_legacy
-                and all(
-                    _receipt_is_non_legacy(
-                        trec,
-                        synced_files.get(item_rel_path(tid)),
-                        pool=Pool.SYNCED,
-                        item_id=tid,
-                    )
-                    for tid, trec in found_targets
-                )
-            ):
-                return
-            missing: list[str] = []
-            if rec_x is None:
-                missing.append(f"{id_x}@{rev_x[:12]}")
-            missing.extend(missing_targets)
-            raise GateError(
-                f"H7 conflict gate blocked ({reason}): missing tool-issued source receipt(s) "
-                f"for {', '.join(missing)}"
-            )
-
-        direct_revs = (
-            (rev_y, alt_direct_rev_y)
-            if alt_direct_rev_y is not None and alt_direct_rev_y != rev_y
-            else (rev_y,)
+    def side(item_id: str, recorded_rev: str = "") -> _Side:
+        """Read one card; a receipt may name its live or its recorded revision."""
+        rel = item_rel_path(item_id)
+        is_own = pool_for_item_id(item_id) is pool
+        before = (before_files if is_own else synced_files).get(rel)
+        live_rev = sha256_bytes(before) or ""
+        revs = (live_rev or recorded_rev,) if is_own else (recorded_rev, live_rev)
+        found = (
+            find_valid_receipt(receipts, item_id=item_id, item_rev=r) for r in revs if r
         )
-        rec_y = _find_direct_receipt(id_y, direct_revs)
-        if rec_x is not None and rec_y is not None:
-            return
-
-        if orphaned_synced_partner and allow_orphaned_closeout:
-            if rec_x is not None:
-                return
-            if x_is_legacy and (
-                x_after_bytes is None
-                or (x_before_bytes is not None and x_after_bytes == x_before_bytes)
-            ):
-                return
-            raise GateError(
-                f"H7 conflict gate blocked ({reason}): missing tool-issued source receipt(s) "
-                f"for {id_x}@{rev_x[:12]}"
-            )
-
-        pool_y = pool_for_item_id(id_y)
-        if (
-            rec_x is None
-            and rec_y is not None
-            and x_after_bytes is None
-            and y_survives
-            and x_is_legacy
-            and _receipt_is_non_legacy(rec_y, y_before_bytes, pool=pool_y, item_id=id_y)
-            and not item_is_all_legacy(y_after_bytes, pool=pool_y, item_id=id_y)
-        ):
-            return
-        if (
-            rec_x is not None
-            and rec_y is None
-            and pool_y is pool
-            and not y_survives
-            and x_after_bytes is not None
-            and item_is_all_legacy(y_before_bytes, pool=pool_y, item_id=id_y)
-            and _receipt_is_non_legacy(rec_x, x_before_bytes, pool=pool, item_id=id_x)
-            and not item_is_all_legacy(x_after_bytes, pool=pool, item_id=id_x)
-        ):
-            return
-
-        missing = []
-        if rec_x is None:
-            missing.append(f"{id_x}@{rev_x[:12]}")
-        if rec_y is None:
-            missing.append(f"{id_y}@{rev_y[:12]}")
-        raise GateError(
-            f"H7 conflict gate blocked ({reason}): missing tool-issued source receipt(s) "
-            f"for {', '.join(missing)}"
+        return _Side(
+            item_id=item_id,
+            rev=revs[0] or live_rev,
+            before=before,
+            after=after_files.get(rel) if is_own else before,
+            receipt=next((r for r in found if r is not None), None),
         )
 
-    for rec in before_conflicts:
+    after_by_pair = {(rec.id_a, rec.id_b): rec for rec in conflicts(after_files)}
+    checked: set[tuple[str, str]] = set()
+    for rec in conflicts(before_files):
         pair = (rec.id_a, rec.id_b)
         after_rec = after_by_pair.get(pair)
-        a_rel = item_rel_path(rec.id_a)
-        b_rel = item_rel_path(rec.id_b)
-        a_before_bytes = before_files.get(a_rel)
-        a_after_bytes = after_files.get(a_rel)
-        a_before = sha256_bytes(a_before_bytes)
-        a_after = sha256_bytes(a_after_bytes)
-        same_pool_b = pool_for_item_id(rec.id_b) is pool
-        if same_pool_b:
-            b_before_bytes = before_files.get(b_rel)
-            b_after_bytes = after_files.get(b_rel)
-            b_before = sha256_bytes(b_before_bytes)
-            b_after = sha256_bytes(b_after_bytes)
-            b_unchanged = b_before is not None and b_before == b_after
-            rev_b_check = b_before or rec.rev_b
-            b_survives = b_after_bytes is not None
-        else:
-            b_before_bytes = synced_files.get(b_rel)
-            b_after_bytes = b_before_bytes
-            b_unchanged = True
-            rev_b_check = rec.rev_b
-            b_survives = rec.id_b in synced_live_revs
-
+        card, partner = side(rec.id_a, rec.rev_a), side(rec.id_b, rec.rev_b)
+        is_cross_pool = pool_for_item_id(rec.id_b) is not pool
         if (
             after_rec is not None
-            and after_rec.rev_a == rec.rev_a
-            and after_rec.rev_b == rec.rev_b
+            and (after_rec.rev_a, after_rec.rev_b) == (rec.rev_a, rec.rev_b)
             and after_rec.partner_snapshot == rec.partner_snapshot
-            and a_before is not None
-            and a_before == a_after
-            and b_unchanged
+            and card.before is not None
+            and card.before == card.after
+            and (is_cross_pool or partner.before is not None)
+            and partner.before == partner.after
         ):
             continue
-        rev_a_check = a_before or rec.rev_a
-        alt_direct_rev_y: str | None = None
-        redirect_targets_y: list[tuple[str, str]] = []
-        redirect_missing_y: list[str] = []
-        orphaned_synced = False
-        if not same_pool_b:
-            live_b = synced_live_revs.get(rec.id_b)
-            if live_b is not None and live_b != rev_b_check:
-                alt_direct_rev_y = live_b
-            redir_ok = True
+        checked.add(pair)
+        partners = [partner]
+        if is_cross_pool:
             try:
-                redir_targets = resolve_redirect(rec.id_b, synced_redirects)
+                targets = [
+                    side(t) for t in resolve_redirect(rec.id_b, synced_redirects)
+                ]
+                is_resolved = synced_loaded
             except ValidationError:
-                redir_targets = ()
-                redir_ok = False
-            for target_id in redir_targets:
-                target_rev = synced_live_revs.get(target_id)
-                if target_rev is not None:
-                    redirect_targets_y.append((target_id, target_rev))
-                else:
-                    redirect_missing_y.append(target_id)
-            orphaned_synced = (
-                synced_loaded and redir_ok and live_b is None and not redirect_targets_y
-            )
-        _verify_conflict_receipts(
-            rec.id_a,
-            rev_a_check,
-            rec.id_b,
-            rev_b_check,
-            f"unresolved conflict ({rec.id_a}, {rec.id_b})",
-            x_before_bytes=a_before_bytes,
-            x_after_bytes=a_after_bytes,
-            y_before_bytes=b_before_bytes,
-            y_after_bytes=b_after_bytes,
-            y_survives=b_survives,
-            alt_direct_rev_y=alt_direct_rev_y,
-            redirect_targets_y=redirect_targets_y,
-            redirect_missing_y=redirect_missing_y,
-            orphaned_synced_partner=orphaned_synced,
-            allow_orphaned_closeout=(after_rec is None),
+                targets, is_resolved = [], False
+            if targets and all(t.before is not None for t in targets):
+                partners = targets
+            elif (
+                is_resolved
+                and after_rec is None
+                and partner.before is None
+                and not any(t.before is not None for t in targets)
+            ):
+                # The synced card is gone, so only the local card can have a receipt.
+                if card.after in (None, card.before) and _is_all_legacy(
+                    card.before, card.item_id
+                ):
+                    continue
+                partners = []
+        _require_receipts(
+            card, partners, f"unresolved conflict ({rec.id_a}, {rec.id_b})"
         )
-        seen_pairs.add(pair)
 
-    for raw_x, raw_y in resolved_pairs:
-        id_a, id_b = canonical_conflict_pair(raw_x, raw_y)
-        if (id_a, id_b) in seen_pairs:
+    for pair in dict.fromkeys(canonical_conflict_pair(x, y) for x, y in resolved_pairs):
+        if pair in checked:
             continue
-        a_rel = item_rel_path(id_a)
-        b_rel = item_rel_path(id_b)
-        a_before_bytes = before_files.get(a_rel)
-        a_after_bytes = after_files.get(a_rel)
-        rev_a = sha256_bytes(a_before_bytes)
-        if rev_a is None:
-            raise GateError(f"H7 resolved_pairs item {id_a} missing in pre-op state")
-        same_pool_b = pool_for_item_id(id_b) is pool
-        if same_pool_b:
-            b_before_bytes = before_files.get(b_rel)
-            b_after_bytes = after_files.get(b_rel)
-            rev_b = sha256_bytes(b_before_bytes)
-            b_survives = b_after_bytes is not None
-        else:
-            b_before_bytes = synced_files.get(b_rel)
-            b_after_bytes = b_before_bytes
-            rev_b = synced_live_revs.get(id_b)
-            b_survives = rev_b is not None
-        if rev_b is None:
-            raise GateError(f"H7 resolved_pairs item {id_b} missing in pre-op state")
-        _verify_conflict_receipts(
-            id_a,
-            rev_a,
-            id_b,
-            rev_b,
-            f"newly discovered conflict ({id_a}, {id_b})",
-            x_before_bytes=a_before_bytes,
-            x_after_bytes=a_after_bytes,
-            y_before_bytes=b_before_bytes,
-            y_after_bytes=b_after_bytes,
-            y_survives=b_survives,
+        card, partner = side(pair[0]), side(pair[1])
+        for s in (card, partner):
+            if s.before is None:
+                raise GateError(
+                    f"H7 resolved_pairs item {s.item_id} missing in pre-op state"
+                )
+        _require_receipts(
+            card, [partner], f"newly discovered conflict ({pair[0]}, {pair[1]})"
         )
-        seen_pairs.add((id_a, id_b))
