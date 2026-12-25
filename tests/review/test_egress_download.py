@@ -602,3 +602,113 @@ def test_proxy_redacts_redirect_hop_exception_detail(
     assert resp.status == 502
     assert b"InvalidURL" in body
     assert b"secret_token_123" not in body
+
+
+def test_proxy_head_error_responses_omit_body_on_wire(
+    tmp_path: Path,
+    host_config_writer: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: list(_PUBLIC_ADDR_INFO))
+    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+
+    def loop_redirect(req: UpstreamRequest) -> UpstreamResponse:
+        return UpstreamResponse(
+            302, "Found", (("Location", "https://hop.example.org/loop"),), b""
+        )
+
+    def send_raw_head(srv: PrivacyProxyServer, sock_path: Path, host: str) -> bytes:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
+            raw.connect(str(sock_path))
+            raw.sendall(
+                f"HEAD /file HTTP/1.1\r\nHost: {host}\r\n\r\n".encode("latin-1")
+            )
+            srv.handle_request()
+            chunks: list[bytes] = []
+            while chunk := raw.recv(4096):
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        sock_path = Path(folder) / "proxy.sock"
+        with PrivacyProxyServer(
+            sock_path, host_config=config, forwarder=loop_redirect
+        ) as srv:
+            raw_502 = send_raw_head(srv, sock_path, "api.github.com")
+            raw_403 = send_raw_head(srv, sock_path, "127.0.0.1")
+
+    head_502, sep_502, body_502 = raw_502.partition(b"\r\n\r\n")
+    assert sep_502 == b"\r\n\r\n"
+    assert head_502.startswith(b"HTTP/1.1 502 Bad Gateway")
+    assert body_502 == b""
+
+    head_403, sep_403, body_403 = raw_403.partition(b"\r\n\r\n")
+    assert sep_403 == b"\r\n\r\n"
+    assert head_403.startswith(b"HTTP/1.1 403 Forbidden")
+    assert body_403 == b""
+
+
+@pytest.mark.parametrize(
+    "relative_loc,expected_host,expected_target",
+    [
+        ("/v2/archive.zip?sig=2", "storage.example.com", "/v2/archive.zip?sig=2"),
+        ("part2.zip", "storage.example.com", "/dir/part2.zip"),
+        ("//cdn2.example.com/final.zip", "cdn2.example.com", "/final.zip"),
+    ],
+)
+def test_proxy_follows_relative_redirect_after_cross_host_hop(
+    relative_loc: str,
+    expected_host: str,
+    expected_target: str,
+    tmp_path: Path,
+    host_config_writer: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: list(_PUBLIC_ADDR_INFO))
+    forwarded: list[UpstreamRequest] = []
+
+    def forward(req: UpstreamRequest) -> UpstreamResponse:
+        forwarded.append(req)
+        if len(forwarded) == 1:
+            return UpstreamResponse(
+                302,
+                "Found",
+                (("Location", "https://storage.example.com/dir/part1.zip?sig=1"),),
+                b"",
+            )
+        if len(forwarded) == 2:
+            return UpstreamResponse(
+                302,
+                "Found",
+                (("Location", relative_loc),),
+                b"",
+            )
+        return UpstreamResponse(200, "OK", (), b"final-bytes")
+
+    config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        sock_path = Path(folder) / "proxy.sock"
+        with PrivacyProxyServer(
+            sock_path, host_config=config, forwarder=forward
+        ) as srv:
+            conn = _UnixHTTPConnection(sock_path, "api.github.com")
+            conn.request(
+                "GET",
+                "/repos/acme/app/actions/artifacts/7/zip",
+                headers={"Authorization": "Bearer secret"},
+            )
+            srv.handle_request()
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+
+    assert resp.status == 200
+    assert body == b"final-bytes"
+    assert [(r.host, r.target) for r in forwarded] == [
+        ("api.github.com", "/repos/acme/app/actions/artifacts/7/zip"),
+        ("storage.example.com", "/dir/part1.zip?sig=1"),
+        (expected_host, expected_target),
+    ]
+    assert all(
+        "authorization" not in {k.lower() for k, _ in r.headers} for r in forwarded[1:]
+    )
