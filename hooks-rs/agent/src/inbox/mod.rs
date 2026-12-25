@@ -23,8 +23,8 @@ pub use lock::{
 };
 pub use names::{
     classify_entries, classify_entry, inbox_deadline, inbox_wake_at, is_temp_file,
-    message_expire_at, parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp,
-    unread_names, Entry, ParsedMessageName,
+    parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp, unread_names, Entry,
+    ParsedMessageName,
 };
 pub use post::{post_inbox, Deadline, PostInboxOptions};
 pub use reconcile::reconcile_inbox_folder;

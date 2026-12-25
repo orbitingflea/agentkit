@@ -102,10 +102,6 @@ pub fn parsed_message_expire_at(parsed: ParsedMessageName) -> i64 {
     }
 }
 
-pub fn message_expire_at(name: &str) -> Option<i64> {
-    parse_message_name(name).map(parsed_message_expire_at)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry<'a> {
     Message {
