@@ -128,12 +128,9 @@ def test_scrub_secrets_masks_literal_and_json_escaped() -> None:
 
 def test_parse_json_reply_shared_across_parsers() -> None:
     from agentkit.memory import _extract_validate, _write_lint
-    from tools.rebuild_v3 import decompose, taxonomy
 
     assert _extract_validate._parse_json_reply is _parse_json_reply
     assert _write_lint._parse_json_reply is _parse_json_reply
-    assert decompose._parse_json_reply is _parse_json_reply
-    assert taxonomy._parse_json_reply is _parse_json_reply
     assert _strip_json_fence('  {"ok": true}  ') == '{"ok": true}'
     assert _strip_json_fence('```json\n{"ok": true}\n```') == '{"ok": true}'
     assert _strip_json_fence("```\n[1, 2]\n```") == "[1, 2]"

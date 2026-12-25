@@ -55,8 +55,5 @@ ${body}
 <!-- items -->
 ## Items on this page
 
-<!-- extra -->
-## Additional context
-
 <!-- source -->
   - ${value}
