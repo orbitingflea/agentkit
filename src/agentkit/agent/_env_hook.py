@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +25,10 @@ __all__ = [
     "PreparedLaunch",
     "find_mount",
     "host_bwrap_options",
+    "mark_container_ephemeral",
     "prepare_launch",
     "release_launch",
+    "remove_hook_container",
     "resolve_launch_hook",
     "watch_launch",
     "write_bwrap_args",
@@ -39,6 +42,8 @@ _HOOK_ENV_FALLBACK = "AGENT_LAUNCH_HOOK"
 _PREPARE_MAX_TIMEOUT_S = 30.0
 _RELEASE_TIMEOUT_S = 10.0
 _WATCH_EOF_GRACE_S = 1.0
+_HOOK_PROVIDER_SUBDIRS = frozenset({"claude", "codex", "gemini"})
+_EPHEMERAL_MARKER = ".ephemeral"
 _log = logging.getLogger("agentkit")
 
 
@@ -402,6 +407,79 @@ def release_launch(
             outcome.returncode,
             f": {detail}" if detail else "",
         )
+
+
+def _container_dir_from_host_config(
+    host_config_dir: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Path | None:
+    if (
+        not host_config_dir
+        or "\0" in host_config_dir
+        or not os.path.isabs(host_config_dir)
+    ):
+        return None
+    cfg_path = Path(os.path.normpath(host_config_dir))
+    if cfg_path.name not in _HOOK_PROVIDER_SUBDIRS or os.path.islink(cfg_path):
+        return None
+    container_dir = cfg_path.parent
+    name = container_dir.name
+    if (
+        container_dir == container_dir.parent
+        or not name
+        or name.startswith(("_", "."))
+        or not os.path.isdir(container_dir)
+        or os.path.islink(container_dir)
+    ):
+        return None
+    home = (os.environ if env is None else env).get("HOME")
+    if home and os.path.realpath(container_dir) == os.path.realpath(home):
+        return None
+    return container_dir
+
+
+def mark_container_ephemeral(
+    host_config_dir: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Create or refresh ``.ephemeral`` in the hook container directory (best-effort)."""
+    container_dir = _container_dir_from_host_config(host_config_dir, env=env)
+    if container_dir is None:
+        return False
+    marker = container_dir / _EPHEMERAL_MARKER
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(marker, flags, 0o600)
+        try:
+            os.utime(fd, None)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        _log.warning("cannot mark launch hook container ephemeral: %s", exc)
+        return False
+    return True
+
+
+def remove_hook_container(
+    host_config_dir: str,
+    *,
+    expected_names: Sequence[str],
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Remove a newly created hook container matching ``expected_names`` (best-effort)."""
+    container_dir = _container_dir_from_host_config(host_config_dir, env=env)
+    if container_dir is None or container_dir.name not in expected_names:
+        return False
+    try:
+        shutil.rmtree(container_dir)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _log.warning("cannot remove launch hook container: %s", exc)
+        return False
+    return True
 
 
 def host_bwrap_options(
