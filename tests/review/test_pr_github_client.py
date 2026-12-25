@@ -580,3 +580,146 @@ def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
             github_client=_FakeClient(),
         )
     assert not nested_stage.exists()
+
+
+def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+    scripted_runner: Any,
+) -> None:
+    from agentkit.review import RefusalError
+    from agentkit.review._pr.run import execute_pr_review
+
+    base_sha = git_repo.commit(
+        "base",
+        files={
+            "rules.md": "No bugs.\n",
+            "agentkit.review.toml": '[code_review]\nrules = ["rules.md"]\n',
+            "sub/a.py": "x = 1\n",
+        },
+    )
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("feat", files={"sub/a.py": "x = 2\n"})
+    git_repo.git("remote", "add", "origin", "https://github.com/alice/demo.git")
+    pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=12,
+        url="https://github.com/alice/demo/pull/12",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha=head_sha,
+        base_ref="main",
+        head_ref="feat",
+    )
+
+    seen_local_repos: list[Path | None] = []
+
+    class _BareCloneClient:
+        def viewer_login(self) -> str | None:
+            return None
+
+        def get_pr(self, ref: PrRef) -> PrMetadata:
+            assert ref == PrRef("alice/demo", 12)
+            return pr
+
+        def create_review_comment(
+            self,
+            ref: PrRef,
+            *,
+            commit_id: str,
+            path: str,
+            line: int,
+            body: str,
+            start_line: int | None = None,
+        ) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def create_issue(
+            self,
+            ref: PrRef,
+            *,
+            title: str,
+            body: str,
+            labels: tuple[str, ...] = (),
+        ) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def ensure_pr_repo(
+            self,
+            pr: PrMetadata,
+            *,
+            dest_dir: Path,
+            local_repo: Path | None = None,
+            extra_revs: tuple[str, ...] = (),
+        ) -> Path:
+            seen_local_repos.append(local_repo)
+            bare = dest_dir / "pr-repo.git"
+            subprocess.run(
+                ["git", "clone", "-q", "--bare", str(git_repo.path), str(bare)],
+                check=True,
+            )
+            return bare
+
+    dotfiles = type(git_repo).init(tmp_path / "dotfiles_home")
+    dotfiles.commit("init", files={".bashrc": "export X=1\n"})
+    dotfiles.git("remote", "add", "origin", "https://github.com/alice/dotfiles.git")
+    host_dotfiles = host_config_writer(
+        "pr_dotfiles.toml",
+        runs_database=dotfiles.path / "runs.sqlite",
+        limits={"staging_dir": tmp_path / "stage_ok"},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    monkeypatch.chdir(dotfiles.path)
+    runner = scripted_runner({"issues": []})
+    res = execute_pr_review(
+        pr.url,
+        host_config=host_dotfiles,
+        runner_override=runner.override(),
+        github_client=_BareCloneClient(),
+    )
+    assert res.status == "ok"
+    assert seen_local_repos == [None]
+
+    sibling_stage = git_repo.path / "sibling_stage"
+    host_sub = host_config_writer(
+        "pr_sub_stage.toml",
+        limits={"staging_dir": sibling_stage},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    monkeypatch.chdir(git_repo.path / "sub")
+    with pytest.raises(RefusalError, match="staging_dir"):
+        execute_pr_review(
+            pr.url,
+            host_config=host_sub,
+            runner_override=runner.override(),
+            github_client=_BareCloneClient(),
+        )
+    assert not sibling_stage.exists()
+
+    wt = tmp_path / "linked_wt"
+    git_repo.git("worktree", "add", "-q", "-b", "wt-branch", str(wt), base_sha)
+    common_stage = git_repo.path / ".git" / "common_stage"
+    host_wt = host_config_writer(
+        "pr_wt_stage.toml",
+        limits={"staging_dir": common_stage},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    with pytest.raises(RefusalError, match="staging_dir"):
+        execute_pr_review(
+            pr.url,
+            repo=wt,
+            host_config=host_wt,
+            runner_override=runner.override(),
+            github_client=_BareCloneClient(),
+        )
+    assert not common_stage.exists()

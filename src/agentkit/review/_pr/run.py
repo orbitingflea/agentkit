@@ -21,28 +21,42 @@ from agentkit.review._config import (
     load_host_config,
 )
 from agentkit.review._git import (
+    RepoInfo,
     discover_repo,
     infer_github_repo_slug,
     merge_base,
     resolve_commit,
 )
 from agentkit.review._pr.format import format_pr_attachment
-from agentkit.review._pr.github import GhCliGitHubClient, GitHubClient, parse_pr_ref
+from agentkit.review._pr.github import (
+    GhCliGitHubClient,
+    GitHubClient,
+    _has_pr_history,
+    parse_pr_ref,
+)
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._pr.publish import publish_pr_findings
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review
 
 
-def _infer_local_repo_and_slug(repo: Path | None) -> tuple[Path | None, str | None]:
+def _infer_local_repo_and_slug(
+    repo: Path | None,
+) -> tuple[Path | None, RepoInfo | None, str | None]:
     candidate = repo if repo is not None else Path.cwd()
     try:
         info = discover_repo(candidate)
     except InputError:
         if repo is not None:
             raise
-        return None, None
-    return candidate, infer_github_repo_slug(info.git_dir)
+        return None, None, None
+    return candidate, info, infer_github_repo_slug(info.git_dir)
+
+
+def _repo_roots(info: RepoInfo) -> tuple[Path, ...]:
+    if info.work_tree is not None:
+        return (info.given, info.git_dir, info.common_dir, info.work_tree)
+    return (info.given, info.git_dir, info.common_dir)
 
 
 def _pr_attachment_name(existing: Mapping[str, AttachmentInput]) -> str:
@@ -85,13 +99,22 @@ def execute_pr_review(
         github_client if github_client is not None else GhCliGitHubClient()
     )
 
-    local_repo, local_slug = _infer_local_repo_and_slug(repo)
+    local_repo, local_info, local_slug = _infer_local_repo_and_slug(repo)
     ref = parse_pr_ref(pr, default_repo_slug=local_slug)
     initial_pr = gh.get_pr(ref)
     extra_revs = tuple(dict.fromkeys(r for r in (since, config_ref) if r is not None))
 
-    if local_repo is not None:
-        check_boundaries(host, None, (local_repo,))
+    if (
+        repo is None
+        and local_info is not None
+        and local_slug != initial_pr.repo_slug
+        and not _has_pr_history(local_info.git_dir, initial_pr, extra_revs)
+    ):
+        local_repo = None
+        local_info = None
+
+    if local_info is not None:
+        check_boundaries(host, None, _repo_roots(local_info))
     host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="agentkit-review-pr-repo-", dir=host.limits.staging_dir
