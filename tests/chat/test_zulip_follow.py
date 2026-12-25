@@ -263,3 +263,114 @@ def test_done_and_muted_topic_reopens_and_resumes_follow_on_mention(
             # Plain follow-up now wakes again.
             srv.add_message(10, "task", "one more detail", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 3)
+
+
+def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "team")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10]) as (core, router, adapter, rt):
+            m_init = srv.mention(10, "deploy", "join")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert srv.wait_for(lambda: (10, "deploy", "start") in srv.typing_events)
+            sess = router.session("sess-1")
+            assert sess is not None
+            first_msg = core.list_messages("zulip-10", "deploy")[-1].id
+            sess.post("Joined.", after=first_msg)
+            bot_msg_id = srv.sent_messages[-1]["id"]
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
+
+            before_mid_mention = len(srv.typing_events)
+            srv.add_message(10, "deploy", "checking logs", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 2)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_mid_mention
+
+            srv.mention(10, "deploy", "are you working on it?")
+            assert srv.wait_for(lambda: len(rt.calls) == 3)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start")
+                in srv.typing_events[before_mid_mention:]
+            )
+            srv.add_message(10, "deploy", "extra unmentioned context", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 4)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_mid_mention:]
+            )
+
+            before_plain = len(srv.typing_events)
+            srv.add_message(10, "deploy", "purely unmentioned next turn", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 5)
+            adapter.set_busy("zulip-10", "deploy", True)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert len(srv.typing_events) == before_plain
+
+            before_quote = len(srv.typing_events)
+            srv.add_message(10, "deploy", "another plain wake", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 6)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_quote
+            srv.add_message(
+                10,
+                "deploy",
+                f"@_**AgentKitChat Bot|5** [said]({srv.url}/#narrow/near/{bot_msg_id}):\n"
+                "```quote\nJoined.\n```\nplease check this",
+                sender_id=11,
+                flags=[],
+            )
+            assert srv.wait_for(lambda: len(rt.calls) == 7)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_quote:]
+            )
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_quote:]
+            )
+
+            before_race = len(srv.typing_events)
+            srv.mention(10, "deploy", "look at this")
+            assert srv.wait_for(lambda: len(rt.calls) == 8)
+            srv.add_message(10, "deploy", "pasted traceback", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 9)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_race:]
+            )
+            before_ack = len(srv.typing_events)
+            adapter.send("zulip-10", "deploy", "Checking now.")
+            assert srv.wait_for(
+                lambda: (10, "deploy", "stop") in srv.typing_events[before_ack:]
+            )
+            assert srv.wait_for(
+                lambda: (10, "deploy", "start") in srv.typing_events[before_ack:],
+                timeout=3.0,
+            )
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert srv.wait_for(lambda: srv.typing_events[-1] == (10, "deploy", "stop"))
+
+            before_rename = len(srv.typing_events)
+            srv.add_message(10, "deploy", "plain before rename", sender_id=11)
+            assert srv.wait_for(lambda: len(rt.calls) == 10)
+            adapter.set_busy("zulip-10", "deploy", True)
+            assert len(srv.typing_events) == before_rename
+            srv.update_topic(
+                [m_init], 10, "deploy", "deploy-v2", propagate_mode="change_all"
+            )
+            assert srv.wait_for(
+                lambda: core.find_thread_by_key("zulip-10", "deploy-v2") is not None
+            )
+            srv.mention(10, "deploy-v2", "ping renamed")
+            assert srv.wait_for(lambda: len(rt.calls) == 11)
+            assert srv.wait_for(
+                lambda: (10, "deploy-v2", "start") in srv.typing_events[before_rename:]
+            )
+            adapter.set_busy("zulip-10", "deploy-v2", False)
+            assert srv.wait_for(
+                lambda: (10, "deploy-v2", "stop") in srv.typing_events[before_rename:]
+            )
