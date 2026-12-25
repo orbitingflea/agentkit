@@ -147,20 +147,65 @@ def test_sync_needs_gitleaks_and_the_configured_branch(
     assert _git(remote, "for-each-ref", "--format=%(objectname)") == published
 
 
-def test_ignored_local_files_are_never_replaced(tmp_path: Path, remote: Path) -> None:
+@pytest.mark.parametrize(
+    ("mine", "theirs"),
+    [("draft", "draft"), ("draft", "draft/a.md"), ("draft/mine.md", "draft")],
+)
+def test_ignored_local_files_are_never_replaced(
+    tmp_path: Path, remote: Path, mine: str, theirs: str
+) -> None:
     one = _machine(tmp_path, "one", remote)
-    two = _machine(tmp_path, "two", remote)
-    (one.path / "draft.md").write_text("theirs\n", encoding="utf-8")
+    behind = _machine(tmp_path, "behind", remote)
+    diverged = _machine(tmp_path, "diverged", remote)
+    (diverged.path / "local.md").write_text("local\n", encoding="utf-8")
+    (one.path / theirs).parent.mkdir(exist_ok=True)
+    (one.path / theirs).write_text("theirs\n", encoding="utf-8")
     sync_repo(one)
     fresh = RepoConfig(name="wiki", path=tmp_path / "fresh", remote=str(remote))
     fresh.path.mkdir()
     _git(fresh.path, "init", "-q")
-    for repo, act in ((two, sync_repo), (fresh, init_repo)):
-        (repo.path / ".git/info/exclude").write_text("draft.md\n", encoding="utf-8")
-        (repo.path / "draft.md").write_text("mine\n", encoding="utf-8")
-        with pytest.raises(DocError, match="ignored local files.*draft.md"):
+    for repo, act in ((behind, sync_repo), (diverged, sync_repo), (fresh, init_repo)):
+        (repo.path / ".git/info/exclude").write_text("draft\n", encoding="utf-8")
+        (repo.path / mine).parent.mkdir(exist_ok=True)
+        (repo.path / mine).write_text("mine\n", encoding="utf-8")
+        with pytest.raises(DocError, match="untracked"):
             act(repo)
-        assert (repo.path / "draft.md").read_text(encoding="utf-8") == "mine\n"
+        assert (repo.path / mine).read_text(encoding="utf-8") == "mine\n"
+
+
+def test_init_can_be_repeated_until_the_first_push_succeeds(
+    tmp_path: Path, remote: Path
+) -> None:
+    repo = RepoConfig(name="wiki", path=tmp_path / "wiki", remote=str(remote))
+    repo.path.mkdir()
+    index = repo.path / "index.md"
+    index.write_text("LEAKED\n", encoding="utf-8")
+    with pytest.raises(DocError, match="gitleaks blocked"):
+        init_repo(repo)
+    index.write_text("clean\n", encoding="utf-8")
+    remote.rename(tmp_path / "offline.git")
+    with pytest.raises(DocError):
+        init_repo(repo)
+    (tmp_path / "offline.git").rename(remote)
+    hook = remote / "hooks/pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    with pytest.raises(DocError):
+        init_repo(repo)
+    hook.unlink()
+    assert init_repo(repo).status == "existing"
+    assert _git(remote, "show", "main:index.md") == "clean"
+
+
+def test_sync_of_an_empty_repository_asks_for_init(
+    tmp_path: Path, remote: Path
+) -> None:
+    _machine(tmp_path, "one", remote)
+    empty = RepoConfig(name="wiki", path=tmp_path / "empty", remote=str(remote))
+    empty.path.mkdir()
+    _git(empty.path, "init", "-q", "-b", "main")
+    with pytest.raises(DocError, match="has no commits"):
+        sync_repo(empty)
 
 
 @pytest.fixture

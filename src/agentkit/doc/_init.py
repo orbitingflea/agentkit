@@ -16,7 +16,6 @@ from agentkit.doc._git import (
 )
 from agentkit.doc._state import normalize_folder
 from agentkit.doc._sync import (
-    ensure_ignored_files_kept,
     ensure_private_remote,
     fetch_branch,
     sync_repo,
@@ -37,20 +36,18 @@ def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
     if repo.remote is not None:
         ensure_private_remote(repo.remote)
         if remote_sha := fetch_branch(root, repo.remote, repo.branch):
-            ensure_ignored_files_kept(root, remote_sha)
-            _run_git(root, ["merge", "--quiet", "--ff-only", remote_sha])
+            options = ["--quiet", "--no-overwrite-ignore", "-B", repo.branch]
+            _run_git(root, ["checkout", *options, remote_sha])
             return "cloned"
     index = root / repo.subdir / "index.md"
     if not index.exists():
         index.parent.mkdir(parents=True, exist_ok=True)
         text = render("doc/init_index", name=repo.name)
         index.write_text(f"{text}\n", encoding="utf-8")
-    _run_git(root, ["add", "--", str(index)])
-    _run_git(
-        root,
-        ["commit", "--quiet", "-m", "Initialize documentation", "--", str(index)],
-    )
-    sync_repo(repo)
+    if repo.remote is None:
+        _run_git(root, ["add", "--", str(index)])
+        message = "Initialize documentation"
+        _run_git(root, ["commit", "--quiet", "-m", message, "--", str(index)])
     return "created"
 
 
@@ -73,6 +70,8 @@ def init_repo(repo: RepoConfig) -> InitResult:
         status = "existing" if head_sha(root) else _populate(repo, root)
         for link, folder in repo.links:
             _link_folder(repo, root, link, folder)
+        if repo.remote and fetch_branch(root, repo.remote, repo.branch) is None:
+            sync_repo(repo)
     except OSError as exc:
         raise DocError(f"cannot initialize {repo.name!r}: {exc}") from exc
     return InitResult(repo.name, root, status)

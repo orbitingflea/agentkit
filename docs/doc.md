@@ -78,7 +78,7 @@ State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-
 
 All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
-- `agentkit doc init [--repo <name>] [--json]`: creates each configured repository and pushes its first commit, or fetches it when the remote already has the branch. It also creates missing links and their target folders. It keeps existing repositories and files, and it stops when a link path is already in use.[^doc-init]
+- `agentkit doc init [--repo <name>] [--json]`: creates each configured repository, or fetches it when the remote already has the branch. When the remote does not have the branch yet, `init` ends with a sync that pushes it. It also creates missing links and their target folders. It keeps existing repositories and files, and it stops when a link path is already in use.[^doc-init]
 - `agentkit doc sync [--repo <name>] [--json]`: commits all local changes, merges the remote branch, and pushes. Run it from a timer for continuous backup. Exits `1` when any repository fails.[^doc-sync]
 - `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 and size checks on Markdown pages that neither Git nor `ignore` excludes (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets, except targets that start with `$`, such as `$repo/page.md`). Exits `0` when clean and `1` when issues are found.[^doc-check]
 - `agentkit doc status [--repo <name>] [--json]`: shows the recorded checkpoint SHA, unconfirmed commits and dirty files above the checkpoint, and the oldest-unvisited folder per repository.[^doc-cli]
