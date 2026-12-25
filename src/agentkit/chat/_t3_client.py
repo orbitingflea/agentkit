@@ -6,7 +6,6 @@ import io
 import json
 import logging
 import math
-import mimetypes
 import os
 import time
 import urllib.error
@@ -27,8 +26,23 @@ if TYPE_CHECKING:
 
 _TICKET_PATH = "/api/auth/websocket-ticket/rpc"
 _HTTP_MAX_BYTES = 64 * 1024
-_IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
-_MIME_TYPES = {**mimetypes.MimeTypes().types_map[True], ".webp": "image/webp"}
+_MIME_TYPES = {
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".oga": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+    ".weba": "audio/webm",
+    ".pdf": "application/pdf",
+}
 _R = TypeVar("_R")
 _WS_MAX_BYTES = 32 * 1024 * 1024
 _OVERSIZE_RETRY_DELAY = 300.0
@@ -173,7 +187,7 @@ class T3Client:
         size = os.fstat(fp.fileno()).st_size
         mime = _MIME_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
         record = {
-            "type": "image" if mime in _IMAGE_TYPES else "file",
+            "type": "image" if mime.startswith("image/") else "file",
             "name": name,
             "mimeType": mime,
             "sizeBytes": size,

@@ -139,6 +139,7 @@ def test_each_upload_has_its_own_deadline(fake: FakeT3, tmp_path: Path) -> None:
     ("name", "kind", "mime"),
     [
         ("a.WEBP", "image", "image/webp"),
+        ("voice.wav", "file", "audio/wav"),
         ("photo.png.gz", "file", "application/octet-stream"),
     ],
 )
