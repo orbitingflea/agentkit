@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+import pytest
+
 from agentkit.memory import (
     Pool,
     format_item,
@@ -14,14 +16,11 @@ from agentkit.memory import (
     load_session_context,
     replay_session,
 )
-from agentkit.memory.helper_plugin import PLUGIN, handle, preamble, prompt, requests
+from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 
 S1 = "s-03k9ma10001"
-S2 = "s-03k9ma10002"
-S10 = "s-03k9ma1000a"
 S999 = "s-03k9ma1zzzz"
 L1 = "l-03k9ma10001"
-L5 = "l-03k9ma10005"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
 
@@ -39,6 +38,19 @@ class _Ctx(NamedTuple):
     events: tuple[dict[str, Any], ...]
     cursor: Any
     options: dict[str, Any]
+    delivered_receipts: tuple[str, ...] = ()
+    final_round: bool = True
+
+
+class _BatchResult(NamedTuple):
+    key: str
+    record: Any
+
+
+def _handle_root(ctx: _Ctx, record: Any) -> Any:
+    """Build Wave 0, answer its only `root` request with `record`, and handle the reply."""
+    assert [r.key for r in requests(ctx)] == ["root"]
+    return handle(ctx, (_BatchResult("root", record),))
 
 
 def _write_item(
@@ -124,27 +136,16 @@ def _read_selector_log(state_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def test_plugin_contract_and_preamble_order(tmp_path: Path) -> None:
+def test_plugin_needs_its_own_stateless_helper(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     assert PLUGIN.mcp_tools == ()
-    assert PLUGIN.preamble is preamble
-    assert PLUGIN.prompt is prompt
     assert PLUGIN.handle is handle
     assert PLUGIN.requests is requests
-
-    cfg, synced, local, _ = _make_host_config(tmp_path)
-    _write_item(synced, S10, keywords="ten", summary="Tenth synced")
-    _write_item(synced, S2, keywords="two", summary="Second synced")
-    _write_item(local, L5, keywords="five", summary="Fifth local")
-    _write_item(local, L1, keywords="one", summary="First local")
-
-    text = preamble(_Ctx(events=(), cursor=None, options={"host_config": str(cfg)}))
-    item_lines = [line for line in text.splitlines() if line.startswith("- ")]
-    assert item_lines == [
-        f"- {S2}: two | Second synced",
-        f"- {S10}: ten | Tenth synced",
-        f"- {L1}: one | First local",
-        f"- {L5}: five | Fifth local",
-    ]
+    ctx = _Ctx(events=(), cursor=None, options={})
+    assert PLUGIN.preamble(ctx) == ""
+    assert PLUGIN.prompt(ctx) is None
+    assert "needs its own helper with stateless = true" in caplog.text
 
 
 def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
@@ -168,14 +169,16 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
         cursor=_Cursor(transcript, 2, 100, 0, delta="User: Check rules"),
         options={"host_config": str(cfg)},
     )
-    posts1 = handle(ctx1, _ok_record(json.dumps({"ids": [S1, S999]})))
+    posts1 = _handle_root(ctx1, _ok_record(json.dumps({"picks": [[S1, 2], [S999, 2]]})))
     assert len(posts1) == 1
     assert S1 in posts1[0].text
     assert S999 not in posts1[0].text
     posts1[0].on_delivered()
     assert load_session_context("sess-rot", state_dir=state_dir).injected == (S1,)
 
-    posts2 = handle(ctx1, _ok_record(f'```json\n{{"ids": ["{S1}", "{L1}"]}}\n```'))
+    posts2 = _handle_root(
+        ctx1, _ok_record(f'```json\n{{"picks": ["{S1}", "{L1}"]}}\n```')
+    )
     assert len(posts2) == 1
     assert S1 not in posts2[0].text
     assert L1 in posts2[0].text
@@ -192,7 +195,9 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
     assert logs[1]["newly_injected"] == [L1]
 
 
-def test_error_and_empty_reply_fail_open_and_log_audit_row(tmp_path: Path) -> None:
+def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
+    tmp_path: Path,
+) -> None:
     cfg, synced, _, state_dir = _make_host_config(tmp_path)
     _write_item(synced, S1)
     ctx = _Ctx(
@@ -208,13 +213,17 @@ def test_error_and_empty_reply_fail_open_and_log_audit_row(tmp_path: Path) -> No
         cursor=None,
         options={"host_config": str(cfg)},
     )
-    assert handle(ctx, _err_record("timed_out", "60s timeout")) == ()
-    assert handle(ctx, _ok_record("   ")) == ()
+    for record in (_err_record("timed_out", "60s timeout"), _ok_record("   ")):
+        retry = _handle_root(ctx, record)
+        assert retry.agentkit_helper_control == "retry_batch"
+        assert retry.reason == "partial_scan: root"
     assert load_session_context("sess-err", state_dir=state_dir).injected == ()
     logs = _read_selector_log(state_dir)
-    assert [(r["status"], r["error_kind"]) for r in logs] == [
+    assert [(r["status"], r.get("error_kind")) for r in logs] == [
         ("error", "timed_out"),
+        ("partial_scan", None),
         ("error", "empty_reply"),
+        ("partial_scan", None),
     ]
 
 
@@ -250,7 +259,7 @@ def test_large_delivery_chunks_for_transport_and_reconciles_partial_crash(
         cursor=None,
         options={"host_config": str(cfg)},
     )
-    posts = handle(ctx, _ok_record(json.dumps({"picks": picks})))
+    posts = _handle_root(ctx, _ok_record(json.dumps({"picks": picks})))
     assert len(posts) >= 2
     combined = "\n".join(p.text for p in posts)
     assert len(combined) > 8500
@@ -264,13 +273,8 @@ def test_large_delivery_chunks_for_transport_and_reconciles_partial_crash(
     for item_id in all_ids:
         assert item_id in combined
 
-    ctx_retry = SimpleNamespace(
-        events=ctx.events,
-        cursor=ctx.cursor,
-        options=ctx.options,
-        delivered_receipts=(posts[0].key,),
-    )
-    retry_posts = handle(ctx_retry, _ok_record(json.dumps({"picks": picks})))
+    ctx_retry = ctx._replace(delivered_receipts=(posts[0].key,))
+    retry_posts = _handle_root(ctx_retry, _ok_record(json.dumps({"picks": picks})))
     assert len(retry_posts) == len(posts) - 1
     assert g3_id not in "\n".join(p.text for p in retry_posts)
     for post in retry_posts:

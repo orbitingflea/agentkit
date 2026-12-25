@@ -31,7 +31,6 @@ class SnapshotItem(_CatalogLineMixin):
     sources: tuple[str, ...]
     rev: str
     is_buffer: bool
-    channels: tuple[str, ...] = ()
 
     @property
     def line_hash(self) -> str:
@@ -45,7 +44,6 @@ class SelectorSnapshot:
 
     routing: RoutingSnapshot
     items: Mapping[str, SnapshotItem]
-    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +59,6 @@ class ConflictGroupSpec:
 def _load_snapshot_items_unlocked(
     routing: RoutingSnapshot,
     target_ids: set[str],
-    warnings: list[str],
 ) -> dict[str, SnapshotItem]:
     buf_set = set(routing.buffer_ids)
     loaded: dict[str, SnapshotItem] = {}
@@ -78,8 +75,7 @@ def _load_snapshot_items_unlocked(
             continue
         try:
             item = load_item(path, pool=pool)
-        except ValidationError as exc:
-            warnings.append(f"{pool.value}/{path.name}: {exc}")
+        except ValidationError:
             continue
         loaded[item.id] = SnapshotItem(
             id=item.id,
@@ -90,7 +86,6 @@ def _load_snapshot_items_unlocked(
             sources=item.sources,
             rev=item.revision.sha256,
             is_buffer=(item.id in buf_set),
-            channels=routing.item_channels.get(item.id, ()),
         )
     return loaded
 
@@ -121,14 +116,13 @@ def _load_snapshot_unlocked(
     *,
     select_wanted: Callable[[RoutingSnapshot], set[str]],
 ) -> SelectorSnapshot:
-    warnings: list[str] = []
     routing = _load_routing_unlocked(
         layout, target_pools, skip_uninitialized=(len(target_pools) > 1)
     )
     wanted = select_wanted(routing)
     wanted.update(_conflict_referenced_ids(routing))
-    items = _load_snapshot_items_unlocked(routing, wanted, warnings)
-    return SelectorSnapshot(routing=routing, items=items, warnings=tuple(warnings))
+    items = _load_snapshot_items_unlocked(routing, wanted)
+    return SelectorSnapshot(routing=routing, items=items)
 
 
 def _load_snapshot_locked(
@@ -146,25 +140,14 @@ def _load_snapshot_locked(
         )
 
 
-def load_selector_snapshot(
-    layout: StoreLayout,
-    *,
-    state_dir: Path,
-    include_wave0: bool = True,
-    include_all: bool = False,
-) -> SelectorSnapshot:
-    """Load routing plus pinned `SnapshotItem`s under one `LOCK_SH(synced -> local)`."""
+def load_selector_snapshot(layout: StoreLayout, *, state_dir: Path) -> SelectorSnapshot:
+    """Load routing plus the pinned Wave 0 items under one `LOCK_SH(synced -> local)`."""
 
     def _select(routing: RoutingSnapshot) -> set[str]:
-        wanted: set[str] = set()
-        if include_all:
-            for pr in routing.pools.values():
-                wanted.update(pr.item_ids)
-        elif include_wave0:
-            wanted.update(routing.buffer_ids)
-            for ch in routing.channels.values():
-                if ch.scan == "always":
-                    wanted.update(ch.all_members)
+        wanted = set(routing.buffer_ids)
+        for ch in routing.channels.values():
+            if ch.scan == "always":
+                wanted.update(ch.all_members)
         return wanted
 
     return _load_snapshot_locked(layout, state_dir=state_dir, select_wanted=_select)

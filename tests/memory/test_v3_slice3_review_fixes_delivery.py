@@ -85,9 +85,7 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
         ),
         encoding="utf-8",
     )
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_all=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     # Order A vs Order B: both must pick max((1, 2), (3, 1)) == (3, 1) -> s_tgt before s_mid.
     meta_a = {
@@ -230,15 +228,11 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
     s_read, s_legacy = _sid(1), _sid(2)
     _, rev1 = _write_item(synced, s_read, summary="Same summary", body="Old body.")
     _write_item(synced, s_legacy, summary="Legacy item")
-    snap_v1 = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap_v1 = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh_v1 = snap_v1.items[s_read].line_hash
 
     _write_item(synced, s_read, summary="Same summary", body="New updated body.")
-    snap_v2 = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap_v2 = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh_v2 = snap_v2.items[s_read].line_hash
     assert lh_v2 != lh_v1
 
@@ -265,7 +259,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         seen_conflicts={},
         turn_key="r3",
     )
-    assert p3.text == ""
+    assert p3.chunks == ()
 
     p_leg_11 = plan_delivery(
         [CandidatePick(id=s_legacy, grade=2, source_key="buffer", source_rank=0)],
@@ -277,7 +271,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         seen_conflicts={},
         turn_key="l11",
     )
-    assert p_leg_11.text == ""
+    assert p_leg_11.chunks == ()
 
     p_leg_12 = plan_delivery(
         [CandidatePick(id=s_legacy, grade=2, source_key="buffer", source_rank=0)],
@@ -317,7 +311,7 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
     )
     p_s.unlink()
     snap = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state, include_wave0=True
+        StoreLayout(synced=synced, local=local), state_dir=state
     )
 
     rp = plan_replay(
@@ -341,7 +335,10 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         seen_conflicts={},
         turn_key="k14",
     )
-    assert "[CONFLICT" in dp.text and "Orphaned synced claim" in dp.text
+    assert (
+        "[CONFLICT" in dp.chunks[0].text
+        and "Orphaned synced claim" in dp.chunks[0].text
+    )
 
 
 def test_i19_oversized_redirect_reports_alongside_later_redirects(

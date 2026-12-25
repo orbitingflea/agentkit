@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 
 from agentkit._markdown import render
@@ -36,46 +36,6 @@ from agentkit.memory._store import (
 )
 
 
-def _freshness_sections(
-    session: str,
-    updated_read: Sequence[CatalogEntry],
-    redirected_read: Sequence[tuple[str, tuple[str, ...]]],
-    deleted_read: Sequence[str],
-    *,
-    host_config: Path | None = None,
-) -> tuple[
-    tuple[str, list[tuple[CatalogEntry, str]]],
-    tuple[str, list[tuple[tuple[str, tuple[str, ...]], str]]],
-    tuple[str, list[tuple[str, str]]],
-]:
-    read_cmd = format_read_cmd(session, host_config=host_config)
-    return (
-        (
-            render("memory/freshness#updated", command=read_cmd),
-            [
-                (e, render("memory/selector#entry", id=e.id, line=e.catalog_line))
-                for e in updated_read
-            ],
-        ),
-        (
-            render("memory/freshness#redirected", command=read_cmd),
-            [
-                (
-                    (oid, tgts),
-                    render(
-                        "memory/freshness#redirect", id=oid, targets=", ".join(tgts)
-                    ),
-                )
-                for oid, tgts in redirected_read
-            ],
-        ),
-        (
-            render("memory/freshness#deleted"),
-            [(iid, render("memory/selector#bullet", text=iid)) for iid in deleted_read],
-        ),
-    )
-
-
 def check_read_freshness(
     synced: Path | None,
     local: Path | None,
@@ -83,10 +43,8 @@ def check_read_freshness(
     session: str,
     state_dir: Path,
     target: SessionTarget | None = None,
-    host_config: Path | None = None,
 ) -> ReadFreshness:
     """Check previously read items for updates, redirects, or deletions."""
-    del host_config
     _validate_session_id(session)
     layout = validate_pool_roots(synced, local)
     resolved_target = target.to_dict() if target is not None else None
@@ -163,18 +121,25 @@ def format_read_freshness(
     """Format one-shot stale, redirected, or deleted read notices, or `''` if unchanged."""
     if not freshness.has_changes:
         return ""
-    sections = _freshness_sections(
-        freshness.session,
-        freshness.updated_read,
-        freshness.redirected_read,
-        freshness.deleted_read,
-        host_config=host_config,
-    )
+    read_cmd = format_read_cmd(freshness.session, host_config=host_config)
     lines: list[str] = []
-    for hdr, rows in sections:
-        if rows:
-            lines.append(hdr)
-            lines.extend(line for _, line in rows)
+    if freshness.updated_read:
+        lines.append(render("memory/freshness#updated", command=read_cmd))
+        lines.extend(
+            render("memory/selector#entry", id=e.id, line=e.catalog_line)
+            for e in freshness.updated_read
+        )
+    if freshness.redirected_read:
+        lines.append(render("memory/freshness#redirected", command=read_cmd))
+        lines.extend(
+            render("memory/freshness#redirect", id=old_id, targets=", ".join(targets))
+            for old_id, targets in freshness.redirected_read
+        )
+    if freshness.deleted_read:
+        lines.append(render("memory/freshness#deleted"))
+        lines.extend(
+            render("memory/selector#bullet", text=iid) for iid in freshness.deleted_read
+        )
     return "\n".join(lines)
 
 

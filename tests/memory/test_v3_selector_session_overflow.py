@@ -188,7 +188,8 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
         options={"host_config": str(cfg)},
         final_round=True,
     )
-    posts = handle(ctx, _ok(json.dumps({"picks": [[s1, 3]]})))
+    assert [r.key for r in requests(ctx)] == ["root"]
+    posts = handle(ctx, (_BatchResult("root", _ok(json.dumps({"picks": [[s1, 3]]}))),))
     assert len(posts) == 1
     posts[0].on_delivered()
     assert load_session_context("sess-154", state_dir=state).target == (
@@ -204,9 +205,7 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
     _write_item(synced, s_buf, summary="Buffered 244")
     _write_item(synced, s_glob, summary="Global 244")
     _write_channel(synced, "global", "Global", [s_glob], scan="always")
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
     inserted_keys: list[tuple[str, str, str]] = []
     try:

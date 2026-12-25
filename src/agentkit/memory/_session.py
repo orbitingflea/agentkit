@@ -53,11 +53,7 @@ from agentkit.memory._store import (
 
 
 class _ItemMissingError(ValidationError):
-    """Raised when an item file is missing (or redirected only to deleted targets)."""
-
-
-class _ItemRedirectedError(_ItemMissingError):
-    """Raised when an item was redirected to one or more live targets."""
+    """Raised when an item file is missing or redirected."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +232,7 @@ def read_item(
         log_telemetry=log_telemetry,
     )
     if detail.item is None:
-        raise _ItemRedirectedError(
+        raise _ItemMissingError(
             f"item {item_id} redirected to {', '.join(detail.redirected_to)}"
         )
     return detail.item

@@ -145,6 +145,8 @@ entry = "agentkit.memory.helper_plugin"
 helper = "memory"
 ```
 
+The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory.
+
 ## Periodic drain and compaction
 
 `agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool. On systemd hosts, install the shipped user units:

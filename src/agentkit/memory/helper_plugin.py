@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -14,11 +15,7 @@ from agentkit.memory._delivery_state import (
     reconcile_delivered_receipts,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
-from agentkit.memory._selector_format import (
-    format_catalog_system,
-    format_turn_context,
-    format_turn_prompt,
-)
+from agentkit.memory._selector_format import format_turn_context
 from agentkit.memory._selector_parse import merge_channel_nominations
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
@@ -32,10 +29,9 @@ from agentkit.memory._selector_runtime import (
     extract_turn_text,
     finalize_delivery,
     is_int,
-    load_catalog_entries,
     make_common_log,
-    make_fallback_turn_context,
     parse_wave_batch,
+    resolve_repo_name,
     safe_log_selector,
     target_from_ctx,
 )
@@ -44,7 +40,7 @@ from agentkit.memory._selector_snapshot import (
     load_selector_snapshot,
 )
 
-__all__ = ["PLUGIN", "handle", "preamble", "prompt", "requests"]
+__all__ = ["PLUGIN", "handle", "requests"]
 
 
 class _Post(NamedTuple):
@@ -138,26 +134,6 @@ def _retry_partial(
     return _RetryBatch(reason=f"partial_scan: {', '.join(failed_keys)}")
 
 
-def _is_batch_sequence(obj: Any) -> bool:
-    return (
-        isinstance(obj, Sequence)
-        and not isinstance(obj, (str, bytes, bytearray))
-        and not hasattr(obj, "status")
-    )
-
-
-def _unpack_batch_result(item: Any) -> tuple[str, Any]:
-    if hasattr(item, "key") and hasattr(item, "record"):
-        return str(item.key), item.record
-    if (
-        isinstance(item, Sequence)
-        and not isinstance(item, (str, bytes, bytearray))
-        and len(item) == 2
-    ):
-        return str(item[0]), item[1]
-    raise TypeError(f"invalid batch result item: {type(item).__name__}")
-
-
 def _session_from_ctx(
     ctx: Any,
 ) -> tuple[HostPaths, Sequence[Any], Mapping[str, Any], str] | None:
@@ -180,25 +156,16 @@ def _session_from_ctx(
     return host_paths, events, last_ev, session_id
 
 
-def preamble(ctx: Any) -> str:
-    """Return session-independent selector instructions and sorted catalog (single-turn fallback)."""
-    host_paths = _host_paths_from_ctx(ctx)
-    if host_paths is None:
-        return ""
-    entries = load_catalog_entries(host_paths)
-    return format_catalog_system(entries) if entries else ""
+def _empty_preamble(_ctx: Any) -> str:
+    return ""
 
 
-def prompt(ctx: Any) -> str | None:
-    """Build per-turn workspace, prompt, and delta input without `already_injected`."""
-    resolved = _session_from_ctx(ctx)
-    if resolved is None:
-        return None
-    host_paths, events, last_ev, _ = resolved
-    if not load_catalog_entries(host_paths):
-        return None
-    turn = extract_turn_text(events, getattr(ctx, "cursor", None), last_ev)
-    return format_turn_prompt(*turn) if turn is not None else None
+def _skip_shared_turn(_ctx: Any) -> None:
+    """Skip a turn of a stateful or shared helper, which cannot run the two waves."""
+    logging.getLogger(__name__).error(
+        "agentkit.memory.helper_plugin delivers no memory: "
+        "it needs its own helper with stateless = true"
+    )
 
 
 def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
@@ -219,9 +186,7 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
     cwd, repo, prompts_text, delta_text = turn
     try:
         snapshot = load_selector_snapshot(
-            host_paths.layout,
-            state_dir=host_paths.state_dir,
-            include_wave0=True,
+            host_paths.layout, state_dir=host_paths.state_dir
         )
     except (ValidationError, OSError):
         return ()
@@ -248,7 +213,7 @@ def requests(ctx: Any) -> tuple[_BatchRequest, ...]:
     return tuple(_BatchRequest(s.key, s.system_prompt, s.user_prompt) for s in specs)
 
 
-def handle(ctx: Any, record: Any) -> Any:
+def handle(ctx: Any, results: Sequence[Any]) -> Any:
     """Handle Wave 0/1 selector replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
     resolved = _session_from_ctx(ctx)
     if resolved is None:
@@ -263,56 +228,33 @@ def handle(ctx: Any, record: Any) -> Any:
         cache_pop(cache_key)
         return ()
 
-    is_batch = _is_batch_sequence(record)
-    batch_items: list[tuple[str | None, Any]] = (
-        [_unpack_batch_result(item) for item in record]
-        if is_batch
-        else [(None, record)]
-    )
-    if not batch_items:
+    if not results:
         cache_pop(cache_key)
         return ()
 
     run = cache_get(cache_key)
     if run is None:
-        if is_batch and all(
-            isinstance(k, str) and k.startswith("channel:") for k, _ in batch_items
-        ):
-            cwd, repo, _ = make_fallback_turn_context(events, cursor, last_ev)
-            return _retry_partial(
-                host_paths.state_dir,
-                make_common_log(session_id, last_ev, cwd=cwd, repo=repo, wave=1),
-                ["wave0_state_lost"],
-            )
-        if not host_paths.layout.is_configured:
-            return ()
-        try:
-            snap = load_selector_snapshot(
-                host_paths.layout,
-                state_dir=host_paths.state_dir,
-                include_all=True,
-            )
-        except (ValidationError, OSError):
-            return ()
-        cwd, repo, t_ctx = make_fallback_turn_context(events, cursor, last_ev)
-        run = SelectorRunState(snapshot=snap, cwd=cwd, repo=repo, turn_context=t_ctx)
+        cwd = str(last_ev.get("cwd") or "").strip()
+        return _retry_partial(
+            host_paths.state_dir,
+            make_common_log(
+                session_id,
+                last_ev,
+                cwd=cwd,
+                repo=resolve_repo_name(cwd),
+                wave=int(results[0].key.startswith("channel:")),
+            ),
+            ["wave0_state_lost"],
+        )
 
     common_log = make_common_log(
         session_id, last_ev, cwd=run.cwd, repo=run.repo, wave=run.wave_index
     )
-    parsed = parse_wave_batch(
-        batch_items,
-        run.snapshot,
-        common_log,
-        allowed_ids_by_key=run.page_item_ids or None,
-    )
+    parsed = parse_wave_batch(results, run.page_item_ids, common_log)
     for err_row in parsed.error_rows:
         safe_log_selector(host_paths.state_dir, err_row)
 
     if parsed.failed_keys:
-        if not is_batch:
-            cache_pop(cache_key)
-            return ()
         if not parsed.all_permanent:
             return _retry_partial(
                 host_paths.state_dir, common_log, parsed.failed_keys, cache_key
@@ -325,12 +267,7 @@ def handle(ctx: Any, record: Any) -> Any:
     run.picks.extend(parsed.picks)
     run.ok_rows.extend(parsed.ok_rows)
 
-    is_final = (
-        bool(ctx.final_round)
-        if hasattr(ctx, "final_round")
-        else (run.wave_index > 0 or not parsed.saw_root)
-    )
-    if run.wave_index == 0 and parsed.saw_root and not is_final:
+    if run.wave_index == 0 and parsed.saw_root and not ctx.final_round:
         valid_matched = {
             slug
             for slug, ch in run.snapshot.routing.channels.items()
@@ -421,4 +358,4 @@ def handle(ctx: Any, record: Any) -> Any:
     )
 
 
-PLUGIN = _Plugin(preamble, prompt, handle, (), requests)
+PLUGIN = _Plugin(_empty_preamble, _skip_shared_turn, handle, (), requests)

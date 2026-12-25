@@ -83,9 +83,7 @@ def test_selector_root_places_l0_buffer_in_system_prompt_before_turn_context(
     _write_item(synced, s_ch, keywords="backend", summary="Backend fact")
     _write_channel(synced, "backend", "Backend services", [s_ch])
 
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced), state_dir=state, include_wave0=True
-    )
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     buf_items = [
         (
             s_buf,

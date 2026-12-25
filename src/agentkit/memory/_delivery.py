@@ -60,11 +60,9 @@ class DeliveryChunk:
 class DeliveryPlan:
     """Complete output of `plan_delivery()`."""
 
-    text: str
     next_round: int
     delivered_items: tuple[DeliveredItemMeta, ...]
-    delivered_conflicts: Mapping[str, str]
-    chunks: tuple[DeliveryChunk, ...] = ()
+    chunks: tuple[DeliveryChunk, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,12 +327,9 @@ def plan_delivery(
         cont_header=cont_header,
         items=snapshot.items,
     )
-    text = "\n\n".join(c.text for c in chunks)
-    delivered_items, delivered_conflicts = _extract_delivered(units, snapshot.items)
+    delivered_items, _ = _extract_delivered(units, snapshot.items)
     return DeliveryPlan(
-        text=text,
         next_round=next_round,
         delivered_items=delivered_items,
-        delivered_conflicts=delivered_conflicts,
         chunks=chunks,
     )

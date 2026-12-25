@@ -10,16 +10,8 @@ from fake_t3 import serve_t3
 from agentkit.agent import T3SessionCursor, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    StoreLayout,
-    WriteLintConfig,
     init_v3_pool,
     resolve_source,
 )
@@ -30,25 +22,7 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._drain import _drain_transcript
-
-
-def _make_config(local_root: Path, state_dir: Path) -> HostConfig:
-    seat = SeatProfile(name="fake", runner="fake", model="fake")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="ab"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=None, local=local_root),
-            state_dir=state_dir,
-        ),
-        extractor=ExtractorConfig(
-            profile=seat,
-            delta_tokens_threshold=1,
-            idle_fallback_seconds=1.0,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(enabled=False),
-        custom_runners={},
-    )
+from tests.memory.test_t3_session_stream import _make_config
 
 
 def _item(
