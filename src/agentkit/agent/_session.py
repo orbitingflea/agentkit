@@ -43,6 +43,7 @@ from agentkit.agent._types import (
     Tools,
     _check_count,
     _check_name,
+    _check_type,
     check_tags,
 )
 
@@ -109,6 +110,7 @@ class Session:
         if prior_context_tokens is None:
             raise ConfigError("prior_context_tokens must be a non-negative int")
         _check_name(source, "source")
+        _check_type(expire_idle, bool, "expire_idle")
         frozen_tags = check_tags({} if tags is None else tags, "tags")
         clean_resume: str | None = None
         if resume_id is not None:

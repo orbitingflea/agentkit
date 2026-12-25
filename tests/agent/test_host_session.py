@@ -306,6 +306,7 @@ def test_session_custom_runner_transitions_and_validation(tmp_path: Path) -> Non
         {"config": cfg, "workspace": ws, "ledger_path": bad},
         {"config": cfg, "workspace": ws, "scrubber": bad},
         {"config": cfg, "workspace": ws, "source": ""},
+        {"config": cfg, "workspace": ws, "expire_idle": "yes"},
     ]
     for kwargs in cases:
         with pytest.raises(ConfigError):

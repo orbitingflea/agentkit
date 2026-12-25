@@ -357,7 +357,6 @@ class OneShotRequest:
     expire_idle: bool = False
 
     def __post_init__(self) -> None:
-        _check_type(self.expire_idle, bool, "OneShotRequest.expire_idle")
         if self.expire_idle and not self.persist_session:
             raise ConfigError("expire_idle requires persist_session")
         if isinstance(self.workspace, SandboxWorkspace) and (

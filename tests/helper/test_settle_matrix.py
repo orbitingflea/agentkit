@@ -144,6 +144,7 @@ def _install_fake_agentkit(
             store_prompt: bool = False,
             prior_context_tokens: int = 0,
             lane: str | None = None,
+            expire_idle: bool = False,
         ) -> None:
             self.session_id = resume_id
 

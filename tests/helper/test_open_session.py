@@ -48,6 +48,7 @@ def test_open_session_passes_store_prompt_false(
             store_prompt: bool = True,
             prior_context_tokens: int = 0,
             lane: str | None = None,
+            expire_idle: bool = False,
         ) -> None:
             captured.clear()
             captured.update(
@@ -59,6 +60,7 @@ def test_open_session_passes_store_prompt_false(
                 store_prompt=store_prompt,
                 prior_context_tokens=prior_context_tokens,
                 lane=lane,
+                expire_idle=expire_idle,
             )
 
     run_captured: dict[str, Any] = {}

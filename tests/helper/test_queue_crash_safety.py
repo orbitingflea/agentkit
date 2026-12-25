@@ -88,6 +88,7 @@ def _write_fake_agentkit(pkg_dir: Path, reply: str = "OK") -> None:
                     store_prompt=True,
                     prior_context_tokens=0,
                     lane=None,
+                    expire_idle=False,
                 ):
                     self.session_id = resume_id
                     self.store_prompt = store_prompt
