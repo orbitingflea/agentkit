@@ -15,12 +15,8 @@ from agentkit.review._egress.github_http import (
     inspect_github_request,
     is_graphql_mutation,
 )
-from agentkit.review._egress.proxy import (
-    PrivacyProxyServer,
-    UpstreamRequest,
-    UpstreamResponse,
-    serve_privacy_proxy,
-)
+from agentkit.review._egress.http_wire import UpstreamRequest, UpstreamResponse
+from agentkit.review._egress.proxy import PrivacyProxyServer, serve_privacy_proxy
 
 __all__ = [
     "PUSH_REBUTTAL_ENV",
