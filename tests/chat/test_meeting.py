@@ -102,11 +102,13 @@ class FakeAttendee:
                     return
                 if self.path.endswith("/send_chat_message"):
                     bot_id = self.path.split("/")[4]
-                    code, msg_id = stub.record_chat(bot_id, body)
+                    code, _msg_id = stub.record_chat(bot_id, body)
                     if code != 200:
                         self._json(code, {"detail": "send failed"})
                     else:
-                        self._json(200, {"id": msg_id})
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
                     return
                 self._json(404, {"detail": "not found"})
 
@@ -286,7 +288,7 @@ def test_meeting_adapter_join_audio_chat_echo_and_close_end_to_end(
             )
 
             sent_msg_id = adapter.send("meeting", "bot_1", "Sure, checking now.")
-            assert sent_msg_id == "chat_1"
+            assert sent_msg_id == ""
             assert fake_attendee.sent_chats == [
                 ("bot_1", {"message": "Sure, checking now.", "to": "everyone"})
             ]
@@ -410,11 +412,29 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
         fake_attendee.chat_statuses.extend([200, 500])
         with pytest.raises(PartialDelivery) as partial:
             adapter1.send("meeting", "bot_1", "firstpart secondpart")
-        assert partial.value.ext_id == "chat_1"
+        assert partial.value.ext_id == ""
 
         fake_attendee.chat_statuses.append(500)
         with pytest.raises(AttendeeError):
             adapter1.send("meeting", "bot_1", "short")
+
+        # Meeting chat is non-editable, so similar follow-up posts must not fail.
+        ing1 = router.ingest_message("meeting", "bot_1", "[chat] Alice: Question?")
+        router.wake(ing1.thread.id, sync=True)
+        post_text = (
+            "Here is a detailed answer about the meeting topic that is long enough "
+            "to trigger the duplicate repost check if the adapter claimed to support edits."
+        )
+        m1 = router.post_for(
+            "meeting", ing1.thread.id, sid, post_text, after=ing1.message.id
+        )
+        router.post_for("meeting", ing1.thread.id, sid, post_text, after=m1)
+        assert (
+            sum(
+                1 for m in core.list_messages("meeting", "bot_1") if m.text == post_text
+            )
+            == 2
+        )
 
         bad_client = AttendeeClient(
             base_url="http://127.0.0.1:1", api_key="att-secret", timeout=0.5
@@ -459,3 +479,23 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
         assert rejoined["bot_id"] == "bot_2"
         t2 = core.find_thread_by_key("meeting", "bot_2")
         assert t2 is not None and t2.title == "Followup" and t2.title_auto is None
+
+        # A bot that fails to join notifies the bound T3 thread before closing.
+        adapter2.handle_webhook(
+            {
+                "bot_id": "bot_2",
+                "trigger": "bot.state_change",
+                "data": {
+                    "new_state": "fatal_error",
+                    "event_type": "could_not_join_meeting",
+                    "event_sub_type": "waiting_room_timeout",
+                },
+            }
+        )
+        assert any(
+            "waiting_room_timeout" in cmd["text"]
+            for cmd in fake_t3.commands("message.dispatch")
+        )
+        closed2 = core.find_thread_by_key("meeting", "bot_2")
+        assert closed2 is not None and closed2.status == "done"
+        assert not router.subscriptions_for(sid)

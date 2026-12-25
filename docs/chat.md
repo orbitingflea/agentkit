@@ -99,7 +99,7 @@ To run the Discord bridge against a local T3 Code server:
 ### Meetings (`agentkit chat meeting`)
 
 - `MeetingAdapter` connects an external Attendee server to Zoom (with optional `zoom_oauth_connection_user_id` for OBF tokens) and Google Meet (guest join), segmenting per-participant 16 kHz audio into WAV attachments via `MultiSpeakerSegmenter` and posting replies only in meeting chat.
-- `agentkit chat meeting --config <path>` (or `AGENTKIT_CHAT_MEETING_CONFIG`, see `examples/meeting.json`) requires `agentkit[t3code]`, `AGENTKIT_CHAT_ATTENDEE_API_KEY`, reachable `webhook_url` and `websocket_url` endpoints, and optional `AGENTKIT_CHAT_MEETING_SECRET` and `AGENTKIT_CHAT_T3_TOKEN`. Set `"use_t3_turn_endpoint": true` only against a T3 Code fork that exposes `/api/fork/voice/turn-endpoint`.
+- `agentkit chat meeting --config <path>` (or `AGENTKIT_CHAT_MEETING_CONFIG`, see `examples/meeting.json`) requires `agentkit[t3code]`, `AGENTKIT_CHAT_ATTENDEE_API_KEY`, reachable `webhook_url` and `websocket_url` endpoints, and optional `AGENTKIT_CHAT_T3_TOKEN`. Set a fixed `AGENTKIT_CHAT_MEETING_SECRET` to keep active bots authenticated across bridge restarts; omitting it generates a random per-process token. Set `"use_t3_turn_endpoint": true` only against a T3 Code fork that exposes `/api/fork/voice/turn-endpoint`.
 - Invite a bot into a call with `agentkit chat meeting join <url>` (using `--socket` or `AGENTKIT_CHAT_MEETING_SOCKET`), which binds `T3CODE_THREAD_ID` by default or starts a new thread with `--new-thread`.
 
 ### Auto-Title (`agentkit.chat.autotitle`) and Status Feed (`status_feed`)

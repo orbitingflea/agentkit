@@ -240,20 +240,24 @@ class MeetingAdapter:
                 for chunk in chunks:
                     meeting.sent_echoes.append((now, chunk))
         sent_ids: list[str] = []
-        for chunk in chunks:
+        for sent_count, chunk in enumerate(chunks):
             try:
                 resp = self._client.send_chat_message(key, chunk)
             except AttendeeError as exc:
                 visible = ",".join(sent_ids)
                 if exc.status is None:
                     raise DeliveryUnknown(exc, visible or None) from exc
-                if visible:
+                if sent_count > 0:
                     raise PartialDelivery(visible, exc) from exc
                 raise
             msg_id = resp.get("id")
             if isinstance(msg_id, str) and msg_id:
                 sent_ids.append(msg_id)
         return ",".join(sent_ids)
+
+    def can_edit(self, ext_id: str, text: str, *, allow_append: bool = False) -> bool:
+        """Meeting chat messages cannot be edited in place."""
+        return False
 
     def edit(self, project: str, key: str, msg_id: str, text: str) -> str | None:
         raise ValueError("Meeting chat does not support editing messages")
@@ -292,7 +296,25 @@ class MeetingAdapter:
         if trigger == "bot.state_change":
             new_state = data.get("new_state")
             if isinstance(new_state, str) and new_state in _TERMINAL_BOT_STATES:
-                self._close_meeting(bot_id, router)
+                event_type = data.get("event_type")
+                sub_type = data.get("event_sub_type")
+                failed = (
+                    new_state == "fatal_error" or event_type == "could_not_join_meeting"
+                )
+                detail = "/".join(
+                    part
+                    for part in (new_state, event_type, sub_type)
+                    if isinstance(part, str) and part
+                )
+                notice: str | None = None
+                if failed:
+                    logger.warning("Meeting bot %s failed (%s)", bot_id, detail)
+                    notice = (
+                        f"[meeting] Bot failed to join or left with error ({detail})."
+                    )
+                else:
+                    logger.info("Meeting bot %s ended (%s)", bot_id, detail)
+                self._close_meeting(bot_id, router, failure_notice=notice)
 
     def handle_audio_frame(self, payload: Mapping[str, Any]) -> None:
         """Ingest one Attendee WebSocket audio frame and dispatch finalized clips."""
@@ -429,7 +451,10 @@ class MeetingAdapter:
         meeting: _ActiveMeeting,
         router: Router,
         clips: Sequence[AudioClip],
+        *,
+        sync: bool = False,
     ) -> None:
+        last_tid: str | None = None
         for clip in clips:
             text = format_voice_message(clip)
             if clip.wav_bytes:
@@ -454,16 +479,39 @@ class MeetingAdapter:
                     meeting.bot_id,
                     text,
                 )
-            router.wake(ingested.thread.id, sync=False)
+            last_tid = ingested.thread.id
+            if not sync:
+                router.wake(last_tid, sync=False)
+        if sync and last_tid is not None:
+            try:
+                router.wake(last_tid, sync=True)
+            except Exception:
+                logger.warning(
+                    "Final meeting wake failed for %s", meeting.bot_id, exc_info=True
+                )
 
-    def _close_meeting(self, bot_id: str, router: Router) -> None:
+    def _close_meeting(
+        self,
+        bot_id: str,
+        router: Router,
+        *,
+        failure_notice: str | None = None,
+    ) -> None:
         with self._lock:
             meeting = self._meetings.pop(bot_id, None)
         if meeting is None:
             return
         clips = meeting.segmenter.flush_all()
         if clips:
-            self._dispatch_clips(meeting, router, clips)
+            self._dispatch_clips(meeting, router, clips, sync=True)
+        if failure_notice:
+            ingested = router.ingest_message(self._project, bot_id, failure_notice)
+            try:
+                router.wake(ingested.thread.id, sync=True)
+            except Exception:
+                logger.warning(
+                    "Delivering failure notice for %s failed", bot_id, exc_info=True
+                )
         router.core.on_close(self._project, bot_id)
         if thread := router.core.find_thread_by_key(self._project, bot_id):
             for sub in router.subscribers_of(thread.id):

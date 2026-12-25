@@ -193,6 +193,7 @@ class MeetingReceiverServer:
             def do_POST(self) -> None:
                 parts = urllib.parse.urlsplit(self.path)
                 if not _token_matches(parts.query, secret):
+                    logger.warning("Rejected meeting webhook with invalid token")
                     self._send(403, b'{"error":"forbidden"}', "application/json")
                     return
                 raw_len = self.headers.get("Content-Length") or "0"
@@ -255,6 +256,7 @@ class MeetingReceiverServer:
                 req_path = getattr(getattr(websocket, "request", None), "path", "")
                 query = urllib.parse.urlsplit(req_path).query
                 if not _token_matches(query, self._secret):
+                    logger.warning("Rejected meeting WebSocket with invalid token")
                     await websocket.close(code=1008, reason="unauthorized")
                     return
                 async for raw_msg in websocket:
