@@ -81,10 +81,11 @@ def _draft(
     return out
 
 
-def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
+def test_i09_builtin_runner_exceptions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_agentkit: Any = ModuleType("agentkit.agent")
+    fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
     fake_agentkit.CallResult = SimpleNamespace
     fake_agentkit.ConfigError = KeyError
     fake_agentkit.HostWorkspace = lambda **kw: SimpleNamespace(**kw)
@@ -106,11 +107,6 @@ def test_i01_i09_builtin_toolless_fail_closed_and_runner_exceptions(
                 prompt="p",
                 timeout_seconds=5.0,
             )
-            res_tl = runner(req)
-            assert res_tl.error_kind == "setup_failed"
-            assert "AllowlistTools" in res_tl.error_message
-
-            fake_agentkit.AllowlistTools = lambda **kw: SimpleNamespace(**kw)
             res_err = runner(req)
             assert res_err.error_kind == "runner_error"
             assert "boom" in res_err.error_message

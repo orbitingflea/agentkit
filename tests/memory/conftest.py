@@ -20,9 +20,7 @@ def _isolate_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("T3CODE_BASE_DIR", raising=False)
     monkeypatch.delenv("T3CODE_HOME", raising=False)
-    monkeypatch.setattr(
-        "agentkit.memory._builtin_runner._default_ledger_path", lambda: None
-    )
+    monkeypatch.setattr("agentkit.agent.default_ledger_path", lambda: None)
 
 
 @dataclass(frozen=True, slots=True)

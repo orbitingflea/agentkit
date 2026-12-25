@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import TypeGuard
 
 from agentkit import agent
@@ -20,10 +19,6 @@ from agentkit.memory._quota import parse_retry_after_seconds
 from agentkit.memory._runners import _scrub_secret_text, _WindowRunner
 
 _MAX_TAG_REASON_CHARS = 200
-
-
-def _default_ledger_path() -> Path | None:
-    return agent.default_ledger_path()
 
 
 def _clean_text(value: str) -> str:
@@ -79,24 +74,14 @@ def _launch_config(req: OrganizerRequest) -> LaunchConfig:
 
 
 def _tools_for_request(req: OrganizerRequest) -> agent.AllowlistTools:
-    allowlist = getattr(agent, "AllowlistTools", None)
-    if not callable(allowlist):
-        raise AgentKitAgentConfigError(
-            "toolless execution requires agentkit.agent.AllowlistTools"
-        )
-    if req.mcp_server is not None:
-        mcp_server_cls = getattr(agent, "McpServer", None)
-        if not callable(mcp_server_cls):
-            raise AgentKitAgentConfigError(
-                "MCP tool execution requires agentkit.agent.McpServer"
-            )
-        srv = req.mcp_server
-        return allowlist(
-            mcp_servers={srv.name: mcp_server_cls(srv.command)},
-            allowed_mcp_tools=tuple(f"{srv.name}/{tool}" for tool in srv.tool_names),
-            allow_readonly_builtins=False,
-        )
-    return allowlist(allow_readonly_builtins=False)
+    srv = req.mcp_server
+    if srv is None:
+        return agent.AllowlistTools(allow_readonly_builtins=False)
+    return agent.AllowlistTools(
+        mcp_servers={srv.name: agent.McpServer(srv.command)},
+        allowed_mcp_tools=tuple(f"{srv.name}/{tool}" for tool in srv.tool_names),
+        allow_readonly_builtins=False,
+    )
 
 
 class _BuiltinPassRunner(_WindowRunner):
@@ -111,68 +96,59 @@ class _BuiltinPassRunner(_WindowRunner):
         self._reason = reason
         self._warnings = warnings
 
+    def _attempt(self, call: Callable[[], CallResult]) -> OrganizerResult:
+        try:
+            return _to_organizer_result(call(), warnings=self._warnings)
+        except Exception as exc:  # noqa: BLE001
+            is_setup = isinstance(exc, AgentKitAgentConfigError)
+            return OrganizerResult(
+                error_kind="setup_failed" if is_setup else "runner_error",
+                error_message=_scrub_secret_text(str(exc)),
+            )
+
     def open_window(self, req: OrganizerRequest) -> Callable[[str], OrganizerResult]:
         """Start fresh for each window and supply its context only on a fresh turn."""
         tags = _build_tags(req, self._reason)
         context = _clean_text(req.prompt)
         native: agent.Session | None = None
 
-        def turn(prompt: str) -> OrganizerResult:
+        def start(prompt: str) -> CallResult:
             nonlocal native
+            native = agent.Session(
+                _launch_config(req),
+                HostWorkspace(cwd=req.stage_dir, writable=False),
+                tools=_tools_for_request(req),
+                source="agentkit-memory",
+                ledger_path=agent.default_ledger_path(),
+                lane="short",
+                expire_idle=True,
+            )
+            return native.turn(prompt + context, tags=tags)
+
+        def turn(prompt: str) -> OrganizerResult:
             prompt = _clean_text(prompt)
-            try:
-                if native is not None and native.session_id:
-                    call = native.turn(prompt, tags=tags)
-                    result = _to_organizer_result(call, warnings=self._warnings)
-                    if result.error_kind != "session_invalid":
-                        return result
-                    if self._warnings is not None:
-                        self._warnings.append(
-                            "Session expired. Retrying the correction with the original window."
-                        )
-                native = agent.Session(
-                    _launch_config(req),
-                    HostWorkspace(cwd=req.stage_dir, writable=False),
-                    tools=_tools_for_request(req),
-                    source="agentkit-memory",
-                    ledger_path=_default_ledger_path(),
-                    lane="short",
-                    expire_idle=True,
-                )
-                return _to_organizer_result(
-                    native.turn(prompt + context, tags=tags), warnings=self._warnings
-                )
-            except AgentKitAgentConfigError as exc:
-                return OrganizerResult(
-                    error_kind="setup_failed",
-                    error_message=_scrub_secret_text(str(exc)),
-                )
-            except Exception as exc:  # noqa: BLE001
-                return OrganizerResult(
-                    error_kind="runner_error",
-                    error_message=_scrub_secret_text(str(exc)),
-                )
+            session = native
+            if session is not None and session.session_id:
+                result = self._attempt(lambda: session.turn(prompt, tags=tags))
+                if result.error_kind != "session_invalid":
+                    return result
+                if self._warnings is not None:
+                    self._warnings.append(
+                        "Session expired. Retrying the correction with the original window."
+                    )
+            return self._attempt(lambda: start(prompt))
 
         return turn
 
     def __call__(self, req: OrganizerRequest) -> OrganizerResult:
-        prompt = _clean_text(req.prompt)
-        tags = _build_tags(req, self._reason)
-        resolved_ledger = _default_ledger_path()
-        try:
-            launch_cfg = _launch_config(req)
-            workspace = HostWorkspace(cwd=req.stage_dir, writable=False)
-            call_res = agent.run(
-                prompt,
-                config=launch_cfg,
-                workspace=workspace,
+        return self._attempt(
+            lambda: agent.run(
+                _clean_text(req.prompt),
+                config=_launch_config(req),
+                workspace=HostWorkspace(cwd=req.stage_dir, writable=False),
                 source="agentkit-memory",
-                tags=tags,
-                ledger_path=resolved_ledger,
+                tags=_build_tags(req, self._reason),
+                ledger_path=agent.default_ledger_path(),
                 tools=_tools_for_request(req),
             )
-            return _to_organizer_result(call_res, warnings=self._warnings)
-        except AgentKitAgentConfigError as exc:
-            return OrganizerResult(error_kind="setup_failed", error_message=str(exc))
-        except Exception as exc:  # noqa: BLE001
-            return OrganizerResult(error_kind="runner_error", error_message=str(exc))
+        )
