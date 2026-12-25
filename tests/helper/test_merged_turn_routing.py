@@ -157,13 +157,14 @@ def test_merged_turn_zero_one_and_multi_plugin_routing(
     assert got_alpha == [("RAW_ALPHA", "ok", 42)]
     assert got_beta == []
 
-    # 3) Two active prompts -> RESUMES same shared session (no thrash), ONE merged turn, fenced JSON.
+    # 3) Two active prompts -> RESUMES same shared session (no thrash), ONE merged turn, JSON in prose.
     clock.advance(301.0)
     tx.write_text("{}\n" * 6, encoding="utf-8")
     mode["alpha"] = "check alpha 2"
     mode["beta"] = "check beta 2"
     fake_agent.add_turn(
-        '```json\n{"alpha": {"nudge": "sync"}, "beta": "BETA_STR"}\n```',
+        'Draft: {"alpha": "partial"}\n'
+        'Final: {"alpha": {"nudge": "sync"}, "beta": "BETA_STR"} [done]',
         context_tokens=50,
         duration_ms=42,
     )

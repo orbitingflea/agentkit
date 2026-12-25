@@ -208,6 +208,8 @@ def test_scan_continues_when_dead_letter_rename_fails(tree: Any) -> None:
     q.mkdir(parents=True)
     (q / "1.json").write_text("{not-json", encoding="utf-8")
     (q / "1.dead").mkdir()
+    (q / "0.json").mkdir()
+    (q / "0.dead").touch()
     tree.enqueue(
         "s-dead-dir", "light", tree.event(session_id="s-dead-dir"), name="2.json"
     )
