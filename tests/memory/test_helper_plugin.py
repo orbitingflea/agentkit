@@ -10,7 +10,6 @@ from typing import Any, NamedTuple
 import pytest
 
 from agentkit.memory import (
-    ConfigError,
     Pool,
     format_item,
     init_v3_pool,
@@ -137,14 +136,16 @@ def _read_selector_log(state_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def test_plugin_needs_its_own_stateless_helper() -> None:
+def test_plugin_needs_its_own_stateless_helper(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     assert PLUGIN.mcp_tools == ()
     assert PLUGIN.handle is handle
     assert PLUGIN.requests is requests
     ctx = _Ctx(events=(), cursor=None, options={})
-    for unsupported in (PLUGIN.preamble, PLUGIN.prompt):
-        with pytest.raises(ConfigError, match="needs its own helper"):
-            unsupported(ctx)
+    assert PLUGIN.preamble(ctx) == ""
+    assert PLUGIN.prompt(ctx) is None
+    assert "needs its own helper with stateless = true" in caplog.text
 
 
 def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:

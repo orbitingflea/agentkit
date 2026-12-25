@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NamedTuple
 
 from agentkit.memory import AgentKitMemoryError, ConfigError, HostPaths, ValidationError
 from agentkit.memory._config import load_host_paths
@@ -155,10 +156,15 @@ def _session_from_ctx(
     return host_paths, events, last_ev, session_id
 
 
-def _reject_shared_turn(_ctx: Any) -> NoReturn:
-    """Fail this plugin when its helper is stateful or also runs another plugin."""
-    raise ConfigError(
-        "agentkit.memory.helper_plugin needs its own helper with stateless = true"
+def _empty_preamble(_ctx: Any) -> str:
+    return ""
+
+
+def _skip_shared_turn(_ctx: Any) -> None:
+    """Skip a turn of a stateful or shared helper, which cannot run the two waves."""
+    logging.getLogger(__name__).error(
+        "agentkit.memory.helper_plugin delivers no memory: "
+        "it needs its own helper with stateless = true"
     )
 
 
@@ -352,4 +358,4 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     )
 
 
-PLUGIN = _Plugin(_reject_shared_turn, _reject_shared_turn, handle, (), requests)
+PLUGIN = _Plugin(_empty_preamble, _skip_shared_turn, handle, (), requests)
