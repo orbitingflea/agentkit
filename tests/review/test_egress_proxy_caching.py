@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from egress_support import serving
 
 from agentkit.review._egress import (
     PrivacyProxyServer,
@@ -50,21 +51,16 @@ def _serve_proxy(
         contextlib.redirect_stderr(stderr_buf),
     ):
         sock_path = Path(folder) / "proxy.sock"
-        with PrivacyProxyServer(
-            sock_path,
-            host_config=host_toml,
-            forwarder=forwarder,
-            client_timeout=client_timeout,
-        ) as srv:
-            thread = threading.Thread(
-                target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
-            )
-            thread.start()
-            try:
-                yield srv, sock_path, stderr_buf
-            finally:
-                srv.shutdown()
-                thread.join(timeout=5.0)
+        with (
+            PrivacyProxyServer(
+                sock_path,
+                host_config=host_toml,
+                forwarder=forwarder,
+                client_timeout=client_timeout,
+            ) as srv,
+            serving(srv),
+        ):
+            yield srv, sock_path, stderr_buf
 
 
 def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(

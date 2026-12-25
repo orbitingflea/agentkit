@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,26 +37,6 @@ from agentkit.review._store import (
 )
 
 
-def _write_host(
-    hcw: Any,
-    name: str = "host.toml",
-    *,
-    runs_db: Path | None = None,
-    extra_toml: str = "",
-) -> Path:
-    return hcw(
-        name,
-        runs_database=runs_db,
-        profiles={
-            "fast": ("fake", "m-fast"),
-            "strong": ("fake", "m-strong"),
-            "alt": ("fake", "m-alt"),
-        },
-        panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
-        extra_toml=extra_toml,
-    )
-
-
 def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
@@ -64,8 +45,7 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
     (cfg_dir / "priv.md").write_text("FULL_PRIV_RULE\n", encoding="utf-8")
     (cfg_dir / "secrets.md").write_text("SECRETS_ONLY_RULE\n", encoding="utf-8")
 
-    host_path = _write_host(
-        host_config_writer,
+    host_path = host_config_writer.privacy(
         "cfg/host.toml",
         extra_toml=(
             "[privacy_check]\n"
@@ -109,7 +89,7 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
     with pytest.raises(RefusalError, match="host config file"):
         check_boundaries(host, None, {cfg_dir})
 
-    fallback_host = load_host_config(_write_host(host_config_writer, "cfg/fb.toml"))
+    fallback_host = load_host_config(host_config_writer.privacy("cfg/fb.toml"))
     assert fallback_host.privacy_check.effective_classifiers(
         fallback_host.panel.classifiers, fallback_host.panel.min_classifiers
     ) == (
@@ -191,7 +171,7 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
     ):
         with pytest.raises(ConfigError, match=match):
             load_host_config(
-                _write_host(host_config_writer, f"cfg/bad_{idx}.toml", extra_toml=extra)
+                host_config_writer.privacy(f"cfg/bad_{idx}.toml", extra_toml=extra)
             )
 
 
@@ -211,7 +191,7 @@ def test_privacy_recheck_name_reserved_and_snapshot_dir_in_owned_paths(
     folder.mkdir()
     (folder / "a.txt").write_text("hi\n", encoding="utf-8")
     runs_db = tmp_path / "state" / "runs.sqlite"
-    host_toml = _write_host(host_config_writer, runs_db=runs_db)
+    host_toml = host_config_writer.privacy(runs_database=runs_db)
     with pytest.raises(RefusalError, match="host-owned"):
         classify("privacy-recheck", PathTarget(folder), host_config=host_toml)
 
@@ -261,9 +241,8 @@ def test_decoupled_seats_secrets_only_and_repo_context_in_prompt(
     (tmp_path / "priv.md").write_text("FULL_RULE_MARKER\n", encoding="utf-8")
     (tmp_path / "secrets.md").write_text("SECRETS_ONLY_MARKER\n", encoding="utf-8")
     runs_db = tmp_path / "runs.sqlite"
-    host_toml = _write_host(
-        host_config_writer,
-        runs_db=runs_db,
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
         extra_toml=(
             "[privacy_check]\n"
             'rules = ["priv.md"]\n'
@@ -381,35 +360,15 @@ def test_store_v1_to_v2_migration_and_monotonic_verdict_upsert(tmp_path: Path) -
 
     stored_dup = save_privacy_verdict(
         db,
-        PrivacyVerdict(
-            "h1",
-            "d1",
-            "o/r",
-            "bbbbbbbbbbbbbbbb",
-            "fast",
-            "clean",
-            "flip",
-            "r2",
-            "t2",
-            "t2",
-        ),
+        replace(v_fast, verdict_id="bbbbbbbbbbbbbbbb", choice="clean", reason="flip"),
         scrubber,
     )
     assert stored_dup.verdict_id == "aaaaaaaaaaaaaaaa" and stored_dup.choice == "leak"
 
     stored_re = save_privacy_verdict(
         db,
-        PrivacyVerdict(
-            "h1",
-            "d1",
-            "o/r",
-            "cccccccccccccccc",
-            "recheck",
-            "leak",
-            "confirmed",
-            "r3",
-            "t3",
-            "t3",
+        replace(
+            v_fast, verdict_id="cccccccccccccccc", stage="recheck", reason="confirmed"
         ),
         scrubber,
     )
@@ -418,17 +377,12 @@ def test_store_v1_to_v2_migration_and_monotonic_verdict_upsert(tmp_path: Path) -
 
     stored_reroll = save_privacy_verdict(
         db,
-        PrivacyVerdict(
-            "h1",
-            "d1",
-            "o/r",
-            "dddddddddddddddd",
-            "recheck",
-            "clean",
-            "reroll",
-            "r4",
-            "t4",
-            "t4",
+        replace(
+            v_fast,
+            verdict_id="dddddddddddddddd",
+            stage="recheck",
+            choice="clean",
+            reason="reroll",
         ),
         scrubber,
     )
