@@ -147,7 +147,7 @@ def test_validation_and_limits(running_server: dict[str, object]) -> None:
         )
         == 400
     )
-    nested = b"[" * 2000 + b"]" * 2000
+    nested = b"[" * 100_000 + b"]" * 100_000
     server.max_bytes = 256 * 1024
     assert (
         raw_request(

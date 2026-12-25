@@ -48,16 +48,8 @@ class _EarlyHTTPConnection(http.client.HTTPConnection):
             self._early_stop = True
 
 
-class _EarlyHTTPSConnection(http.client.HTTPSConnection):
-    _early_stop = False
-
-    def send(self, data: Any) -> None:
-        if self._early_stop:
-            return
-        try:
-            super().send(data)
-        except _EARLY_CLOSE_ERRORS:
-            self._early_stop = True
+class _EarlyHTTPSConnection(http.client.HTTPSConnection, _EarlyHTTPConnection):
+    pass
 
 
 class _EarlyHTTPHandler(urllib.request.HTTPHandler):

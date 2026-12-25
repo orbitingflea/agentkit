@@ -93,7 +93,9 @@ def _scan_secrets(root: Path, *args: str) -> None:
             check=False,
         )
     except OSError as exc:
-        raise DocError(f"cannot run gitleaks (8.19.1 or later required): {exc}") from exc
+        raise DocError(
+            f"cannot run gitleaks (8.19.1 or later required): {exc}"
+        ) from exc
     if proc.returncode != 0:
         detail = f"{proc.stdout}\n{proc.stderr}".strip()
         raise DocError(f"gitleaks blocked the sync of {root}:\n{detail}")
