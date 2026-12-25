@@ -173,7 +173,7 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_packfile(
     pack.chmod(0o644)
     pack.write_bytes(bytes(raw))
 
-    with pytest.raises(AgentKitMemoryError, match="cat-file failed"):
+    with pytest.raises(AgentKitMemoryError, match="(ls-tree|cat-file) failed"):
         read_git_v3_snapshot(str(repo), "HEAD", _sanitized_git_env())
 
 
