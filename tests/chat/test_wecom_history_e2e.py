@@ -461,10 +461,10 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
         if "slow follow-up" in text:
             slow_may_end.wait(15.0)
 
-    def follow_up(group: str, text: str, ts: float) -> None:
+    def follow_up(group: str, text: str) -> None:
         mcp.messages[group] = [
             {
-                "send_time": _fmt_beijing(ts),
+                "send_time": _fmt_beijing(time.time() + 2),
                 "userid": "wo-alice",
                 "user_name": "Alice",
                 "msg_type": "text",
@@ -482,8 +482,8 @@ def test_slow_turn_of_one_group_delays_no_poll_of_another(
                     text_frame(f"m-{idx}", "@bot hi", user="alice", group=group, ts=now)
                 )
                 assert _wait_until(lambda want=idx + 1: len(turns) >= want)
-            follow_up("wr-a", "slow follow-up", now + 1)
-            follow_up("wr-b", "quick follow-up", now + 1)
+            follow_up("wr-a", "slow follow-up")
+            follow_up("wr-b", "quick follow-up")
             slow_may_end.set()
     finally:
         slow_may_end.set()
