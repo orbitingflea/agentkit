@@ -99,7 +99,9 @@ def test_host_config_extra_rules_and_privacy_check(
         "repository behavior, unnecessary complexity when a simpler change or deletion "
         "works, and unnecessary annotations or comments that bypass static or lint "
         "checks. The repository must stay self-contained, without undeclared "
-        "dependencies on other repositories or local environments."
+        "dependencies on other repositories or local environments. Treat only declared "
+        "security boundaries as adversarial; do not flag bypasses of a documented "
+        "best-effort mistake guardrail."
     )
 
     host_rep = _load(
