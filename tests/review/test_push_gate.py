@@ -590,7 +590,7 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
 
     git_wrapper = bin_dir / "git"
     git_wrapper.write_text(
-        render_git_wrapper(host_config=host_toml, agentkit_bin=str(agentkit_shim)),
+        render_git_wrapper(host_config=host_toml),
         encoding="utf-8",
     )
     os.chmod(git_wrapper, 0o755)

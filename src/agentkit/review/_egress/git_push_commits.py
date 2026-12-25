@@ -27,7 +27,6 @@ _DIFF_TREE_ARGS = (
     "--no-textconv",
     "--no-color",
 )
-_GITHUB_PUBLIC_HOSTS: tuple[str, ...] = ("github.com", "ssh.github.com")
 _REMOTE_TIMEOUT_SECONDS = 60.0
 _TEMP_REMOTE = "agentkit-published"
 # Neither the user's refs nor their settings may take part in the fetch.
@@ -108,7 +107,7 @@ def _other_github_slugs(
     """Return the owner/repo of each configured GitHub fetch remote other than remote_url."""
 
     def github_slug(url: str) -> str | None:
-        return classify_git_remote(url, gated_hosts=_GITHUB_PUBLIC_HOSTS)[1]
+        return classify_git_remote(url, gated_hosts=("github.com",))[1]
 
     remotes = _remote_git([*git, "remote", "-v"], cwd=cwd, env=os.environ) or ""
     slugs = {
