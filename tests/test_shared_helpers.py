@@ -21,9 +21,11 @@ def test_finite_number_handles_overflow_across_callers(tmp_path: Path) -> None:
 
     ledger_path = tmp_path / "names.json"
     ledger_path.write_text(
-        json.dumps({"v": 2, "global_retry_at": huge}), encoding="utf-8"
+        json.dumps({"v": 2, "global_retry_at": huge, "slots": {"c1": [10.0, huge]}}),
+        encoding="utf-8",
     )
-    assert Ledger(ledger_path).load(0.0, Limits()).global_retry_at == float("-inf")
+    loaded = Ledger(tmp_path).load(0.0, Limits())
+    assert loaded.global_retry_at == float("-inf") and loaded.slots == {"c1": [10.0]}
 
     quota_path = tmp_path / "quota.json"
     quota_path.write_text(
