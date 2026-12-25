@@ -2,43 +2,17 @@
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
-from support.chat import chat, last_prompt_id
+from support.chat import last_prompt_id
+from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Core, MockRuntime, Router
+from agentkit.chat import Core, MockRuntime
 from agentkit.chat._ipc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
-from agentkit.chat.zulip import StreamConfig, ZulipAdapter
-
-
-@contextmanager
-def _running(
-    tmp_path: Path,
-    srv: FakeZulipServer,
-    *,
-    streams: Sequence[int | StreamConfig | Mapping[str, Any]],
-    runtime: MockRuntime | None = None,
-) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
-    rt = runtime if runtime is not None else MockRuntime()
-    adapter = ZulipAdapter(
-        credentials=srv.credentials, streams=streams, poll_timeout=2.0
-    )
-    with chat(tmp_path, adapter, rt) as (core, router):
-        adapter.bind(router)
-        thread = threading.Thread(target=adapter.run, daemon=True)
-        thread.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
-            yield core, router, adapter, rt
-        finally:
-            adapter.stop()
-            thread.join(timeout=5.0)
+from agentkit.chat.zulip import StreamConfig
 
 
 def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
@@ -76,7 +50,7 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             turns_done += 1
 
         rt = MockRuntime(on_turn=on_turn)
-        with _running(tmp_path, srv, streams=[10], runtime=rt) as (
+        with running(tmp_path, srv, streams=[10], runtime=rt) as (
             core,
             router,
             adapter,
@@ -85,13 +59,7 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             core_ref.append(core)
             # Bare stream ID defaults to respond="all", all_topics=False.
             srv.add_message(10, "deploy", "unadopted plain chat", sender_id=11)
-            srv.add_message(
-                10,
-                "deploy",
-                "@**AgentKitChat Bot|5** start work",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "deploy", "start work")
             assert srv.wait_for(lambda: turns_done == 1)
             bot_msg_id = srv.sent_messages[-1]["id"]
             t = core.find_thread_by_key("zulip-10", "deploy")
@@ -117,20 +85,8 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
 
             # While muted, non-mentions and ineligible mentions log passively with no wake.
             srv.add_message(10, "deploy", "still muted note", sender_id=11)
-            srv.add_message(
-                10,
-                "deploy",
-                "@**AgentKitChat Bot|5** guest ping",
-                sender_id=12,
-                flags=["mentioned"],
-            )
-            srv.add_message(
-                10,
-                "deploy",
-                "@**AgentKitChat Bot|5** bot ping",
-                sender_id=13,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "deploy", "guest ping", sender_id=12)
+            srv.mention(10, "deploy", "bot ping", sender_id=13)
             assert srv.wait_for(
                 lambda: len(core.list_messages("zulip-10", "deploy")) == 7
             )
@@ -141,13 +97,7 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             assert t is not None and t.follow is False
 
             # Eligible @mention automatically sets follow=True before ingest/wake.
-            srv.add_message(
-                10,
-                "deploy",
-                "@**AgentKitChat Bot|5** back to you",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "deploy", "back to you")
             assert srv.wait_for(lambda: turns_done == 3)
             assert observed_follow_on_turn == [True, True, True]
             assert "still muted note" in rt.calls[2][1]
@@ -188,7 +138,7 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
 
         # Restart adapter against same data_dir: muted state survives restart.
         rt2 = MockRuntime()
-        with _running(tmp_path, srv, streams=[10], runtime=rt2) as (core2, _, _, _):
+        with running(tmp_path, srv, streams=[10], runtime=rt2) as (core2, _, _, _):
             t2 = core2.find_thread_by_key("zulip-10", "deploy")
             assert t2 is not None and t2.follow is False
             before_n = len(core2.list_messages("zulip-10", "deploy"))
@@ -207,7 +157,7 @@ def test_empty_topic_always_requires_mention_or_quote_even_with_all_topics(
         srv.add_stream(10, "lobby")
         srv.add_user(11, "Alice")
 
-        with _running(
+        with running(
             tmp_path,
             srv,
             streams=[StreamConfig(10, respond="all", all_topics=True)],
@@ -226,13 +176,7 @@ def test_empty_topic_always_requires_mention_or_quote_even_with_all_topics(
             assert core.find_thread_by_key("zulip-10", "\u2714 no topic") is None
 
             # Explicit @mention adopts the empty/default topic.
-            srv.add_message(
-                10,
-                "",
-                "@**AgentKitChat Bot|5** hello lobby",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "", "hello lobby")
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             t_empty = core.find_thread_by_key("zulip-10", "No Topic")
             assert t_empty is not None and (t_empty.status, t_empty.follow) == (
@@ -273,13 +217,7 @@ def test_empty_topic_always_requires_mention_or_quote_even_with_all_topics(
             assert "question for bot" in rt.calls[2][1]
 
             # Resolved empty topic also requires explicit mention and stays passive on plain messages.
-            srv.add_message(
-                10,
-                "\u2714 No Topic",
-                "@**AgentKitChat Bot|5** check resolved",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "\u2714 No Topic", "check resolved")
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             before_res = len(core.list_messages("zulip-10", "\u2714 No Topic"))
             srv.add_message(10, "\u2714 no topic", "resolved chatter", sender_id=11)
@@ -300,14 +238,8 @@ def test_done_and_muted_topic_reopens_and_resumes_follow_on_mention(
         srv.add_stream(10, "team")
         srv.add_user(11, "Alice")
 
-        with _running(tmp_path, srv, streams=[10]) as (core, router, _, rt):
-            srv.add_message(
-                10,
-                "task",
-                "@**AgentKitChat Bot|5** start",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+        with running(tmp_path, srv, streams=[10]) as (core, router, _, rt):
+            srv.mention(10, "task", "start")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             sess = router.session("sess-1")
             assert sess is not None
@@ -323,13 +255,7 @@ def test_done_and_muted_topic_reopens_and_resumes_follow_on_mention(
             assert len(rt.calls) == 1
 
             # Eligible @mention re-enables follow=True AND reopens status="open".
-            srv.add_message(
-                10,
-                "task",
-                "@**AgentKitChat Bot|5** reopen please",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "task", "reopen please")
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             t = core.find_thread_by_key("zulip-10", "task")
             assert t is not None and (t.status, t.follow) == ("open", True)

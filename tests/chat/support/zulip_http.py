@@ -93,9 +93,6 @@ def select_messages(
     if raw_anchor == "newest":
         selected = msgs[-num_before:] if num_before else []
         found_newest = True
-    elif raw_anchor == "oldest":
-        selected = msgs[:num_after] if num_after else []
-        found_newest = len(msgs) <= num_after
     else:
         anchor = int(raw_anchor)
         before = [m for m in msgs if m["id"] < anchor]
@@ -197,7 +194,7 @@ def make_zulip_handler(srv: Any) -> type[BaseHTTPRequestHandler]:
                 upload = parse_multipart_upload(ctype, raw_body)
             elif raw_body:
                 form = parse_qs_flat(raw_body.decode("utf-8", errors="replace"))
-            status, payload, hdrs = srv.dispatch_http(
+            status, payload = srv.dispatch_http(
                 method,
                 parsed.path,
                 parse_qs_flat(parsed.query),
@@ -218,8 +215,6 @@ def make_zulip_handler(srv: Any) -> type[BaseHTTPRequestHandler]:
             self.send_response(int(status))
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
-            for k, v in hdrs.items():
-                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
 

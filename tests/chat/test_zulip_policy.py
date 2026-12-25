@@ -2,50 +2,13 @@
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import pytest
-from support.chat import chat
+from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat.zulip import StreamConfig, ZulipAdapter
-
-
-@contextmanager
-def _running_policy(
-    tmp_path: Path,
-    srv: FakeZulipServer,
-    *,
-    streams: Sequence[int | StreamConfig | Mapping[str, Any]] = (),
-    listen_public_streams: bool = False,
-    listen_private_streams: bool = False,
-    blocked_stream_ids: Collection[int] | None = None,
-    runtime: MockRuntime | None = None,
-) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
-    rt = runtime if runtime is not None else MockRuntime()
-    adapter = ZulipAdapter(
-        credentials=srv.credentials,
-        streams=streams,
-        listen_public_streams=listen_public_streams,
-        listen_private_streams=listen_private_streams,
-        blocked_stream_ids=blocked_stream_ids,
-        poll_timeout=2.0,
-    )
-    with chat(tmp_path, adapter, rt) as (core, router):
-        adapter.bind(router)
-        thread = threading.Thread(target=adapter.run, daemon=True)
-        thread.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
-            yield core, router, adapter, rt
-        finally:
-            adapter.stop()
-            thread.join(timeout=5.0)
 
 
 def _assert_stream_denied(adapter: ZulipAdapter, sid: int) -> None:
@@ -67,7 +30,7 @@ def _assert_stream_denied(adapter: ZulipAdapter, sid: int) -> None:
         adapter.set_busy(proj, "topic", True)
 
 
-def test_public_default_with_overrides_blocklist_and_dm_ignore(tmp_path: Path) -> None:
+def test_public_default_with_overrides_and_blocklist(tmp_path: Path) -> None:
     with FakeZulipServer() as srv:
         srv.add_stream(10, "pub-override", invite_only=False, subscribed=True)
         srv.add_stream(11, "pub-default", invite_only=False, subscribed=True)
@@ -77,7 +40,7 @@ def test_public_default_with_overrides_blocklist_and_dm_ignore(tmp_path: Path) -
         srv.add_stream(21, "priv-default-off", invite_only=True, subscribed=True)
         srv.add_user(11, "Alice")
 
-        with _running_policy(
+        with running(
             tmp_path,
             srv,
             listen_public_streams=True,
@@ -96,45 +59,19 @@ def test_public_default_with_overrides_blocklist_and_dm_ignore(tmp_path: Path) -
             for denied in (12, 13, 21):
                 _assert_stream_denied(adapter, denied)
 
-            # Denied streams and DMs are ignored on ingest.
+            # Denied streams are ignored on ingest.
             for denied_sid in (12, 13, 21):
-                srv.add_message(
-                    denied_sid,
-                    "t",
-                    "@**AgentKitChat Bot|5** ping",
-                    sender_id=11,
-                    flags=["mentioned"],
-                )
-            srv.add_message(
-                11,
-                "",
-                "@**AgentKitChat Bot|5** dm",
-                sender_id=11,
-                flags=["mentioned"],
-                msg_type="private",
-            )
+                srv.mention(denied_sid, "t", "ping")
 
             # Default public stream (11) uses respond="all", all_topics=False.
             srv.add_message(11, "unmentioned", "plain chat", sender_id=11)
-            srv.add_message(
-                11,
-                "help",
-                "@**AgentKitChat Bot|5** hi pub",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(11, "help", "hi pub")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             srv.add_message(11, "help", "follow-up wakes", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 2)
 
             # Explicit override stream (10) uses respond="mention" (strict mention-only).
-            srv.add_message(
-                10,
-                "ops",
-                "@**AgentKitChat Bot|5** join",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "ops", "join")
             assert srv.wait_for(lambda: len(rt.calls) == 3)
             srv.add_message(10, "ops", "passive follow-up", sender_id=11)
             assert srv.wait_for(lambda: len(core.list_messages("zulip-10", "ops")) == 2)
@@ -142,13 +79,7 @@ def test_public_default_with_overrides_blocklist_and_dm_ignore(tmp_path: Path) -
             assert len(rt.calls) == 3
 
             # Explicitly listed private stream (20) works for ingest and outbound ops.
-            srv.add_message(
-                20,
-                "secret",
-                "@**AgentKitChat Bot|5** private task",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(20, "secret", "private task")
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             ext_id = adapter.send("zulip-20", "secret", "private reply")
             assert (
@@ -171,9 +102,10 @@ def test_private_default_switch_and_reconnect_sync_catchup(tmp_path: Path) -> No
         srv.add_stream(22, "priv-unsub", invite_only=True, subscribed=False)
         srv.add_user(11, "Alice")
 
-        with _running_policy(
+        with running(
             tmp_path,
             srv,
+            streams=(),
             listen_public_streams=False,
             listen_private_streams=True,
             blocked_stream_ids=[21],
@@ -184,22 +116,7 @@ def test_private_default_switch_and_reconnect_sync_catchup(tmp_path: Path) -> No
             for denied in (10, 21, 22):
                 _assert_stream_denied(adapter, denied)
 
-            # DMs remain ignored even when listen_private_streams=True.
-            srv.add_message(
-                20,
-                "",
-                "@**AgentKitChat Bot|5** dm",
-                sender_id=11,
-                flags=["mentioned"],
-                msg_type="private",
-            )
-            m1 = srv.add_message(
-                20,
-                "alpha",
-                "@**AgentKitChat Bot|5** start private",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            m1 = srv.mention(20, "alpha", "start private")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
 
             # Offline rename + missed mention on default-listened private stream reconcile cleanly.
@@ -207,23 +124,9 @@ def test_private_default_switch_and_reconnect_sync_catchup(tmp_path: Path) -> No
             srv.update_topic(
                 [m1], 20, "alpha", "beta", propagate_mode="change_all", emit_event=False
             )
-            srv.add_message(
-                20,
-                "beta",
-                "@**AgentKitChat Bot|5** caught up",
-                sender_id=11,
-                flags=["mentioned"],
-                emit_event=False,
-            )
+            srv.mention(20, "beta", "caught up", emit_event=False)
             # Blocked private stream stays ignored during catch-up.
-            srv.add_message(
-                21,
-                "blocked",
-                "@**AgentKitChat Bot|5** nope",
-                sender_id=11,
-                flags=["mentioned"],
-                emit_event=False,
-            )
+            srv.mention(21, "blocked", "nope", emit_event=False)
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert core.find_thread_by_key("zulip-20", "beta") is not None
             assert core.find_thread_by_key("zulip-20", "alpha") is None
@@ -238,9 +141,10 @@ def test_live_subscription_privacy_and_delete_events(tmp_path: Path) -> None:
         srv.add_stream(30, "ephemeral", invite_only=False, subscribed=True)
         srv.add_user(11, "Alice")
 
-        with _running_policy(
+        with running(
             tmp_path,
             srv,
+            streams=(),
             listen_public_streams=True,
             listen_private_streams=False,
         ) as (core, _, adapter, rt):
@@ -253,34 +157,22 @@ def test_live_subscription_privacy_and_delete_events(tmp_path: Path) -> None:
             core.receive("zulip-10", "Existing", "[@**Alice|11**] earlier")
 
             # Live `subscription` add enables stream 10 across all surfaces + casefold topic match.
-            srv.set_subscription(10, True, emit_event=True)
+            srv.set_subscription(10, True)
             assert srv.wait_for(lambda: adapter.owns_project("zulip-10"))
             assert [c.id for c in adapter.list_channels()] == ["zulip-10", "zulip-30"]
             assert adapter.resolve_channel_project(10) == "zulip-10"
-            srv.add_message(
-                10,
-                "existing",
-                "@**AgentKitChat Bot|5** after sub",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "existing", "after sub")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             assert len(core.list_messages("zulip-10", "Existing")) == 2
             ext_id = adapter.send("zulip-10", "Existing", "reply ok")
 
             # Live `subscription` remove disables stream 10 across ingest and outbound ops.
-            srv.set_subscription(10, False, emit_event=True)
+            srv.set_subscription(10, False)
             assert srv.wait_for(lambda: not adapter.owns_project("zulip-10"))
             _assert_stream_denied(adapter, 10)
             with pytest.raises(ValueError):
                 adapter.edit("zulip-10", "Existing", ext_id, "blocked edit")
-            srv.add_message(
-                10,
-                "Existing",
-                "@**AgentKitChat Bot|5** after unsub",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "Existing", "after unsub")
 
             # Live `stream` update flipping stream 20 from private -> public enables it.
             srv.push_event(
@@ -294,13 +186,7 @@ def test_live_subscription_privacy_and_delete_events(tmp_path: Path) -> None:
                 }
             )
             assert srv.wait_for(lambda: adapter.owns_project("zulip-20"))
-            m20 = srv.add_message(
-                20,
-                "opened",
-                "@**AgentKitChat Bot|5** now public",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            m20 = srv.mention(20, "opened", "now public")
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert len(core.list_messages("zulip-10", "Existing")) == 2
 

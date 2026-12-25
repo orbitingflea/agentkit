@@ -32,7 +32,7 @@ _BATCH_IDS_LIMIT = 100
 _CATCHUP_PAGE_SIZE = 100
 _CATCHUP_MAX_PAGES = 100
 
-MessageHandler = Callable[[Mapping[str, Any], Sequence[str], "Core", "Router"], None]
+MessageHandler = Callable[[Mapping[str, Any], Any, "Core", "Router"], None]
 
 __all__ = [
     "apply_same_stream_rename",
@@ -215,23 +215,16 @@ def _fetch_anchor_messages(
     stop: threading.Event,
 ) -> dict[int, dict[str, Any]]:
     fetched: dict[int, dict[str, Any]] = {}
-    if not anchor_ids:
-        return fetched
     if state.feature_level >= _BATCH_FEATURE_LEVEL:
-        try:
-            for idx in range(0, len(anchor_ids), _BATCH_IDS_LIMIT):
-                chunk = anchor_ids[idx : idx + _BATCH_IDS_LIMIT]
-                msgs, _ = client.get_messages(
-                    message_ids=chunk, timeout=settings.send_timeout
-                )
-                for m in msgs:
-                    if (mid := opt_int(m.get("id"))) is not None:
-                        fetched[mid] = m
-            return fetched
-        except ZulipApiError as exc:
-            if exc.status != 400:
-                raise
-            logger.info("Batch message_ids unsupported; falling back to single fetch")
+        for idx in range(0, len(anchor_ids), _BATCH_IDS_LIMIT):
+            chunk = anchor_ids[idx : idx + _BATCH_IDS_LIMIT]
+            msgs, _ = client.get_messages(
+                message_ids=chunk, timeout=settings.send_timeout
+            )
+            for m in msgs:
+                if (mid := opt_int(m.get("id"))) is not None:
+                    fetched[mid] = m
+        return fetched
     for mid in anchor_ids:
         if stop.is_set():
             break
@@ -242,6 +235,40 @@ def _fetch_anchor_messages(
                 continue
             raise
     return fetched
+
+
+def _left_behind(
+    core: Core,
+    client: ZulipClient,
+    settings: ZulipSettings,
+    state: RealmState,
+    stream_id: int,
+    project: str,
+    key: str,
+    anchor: int,
+) -> bool:
+    """Return whether later messages of the thread are still in its old topic."""
+    recorded = {
+        part
+        for _, ext_id in core.list_message_records(project, key)
+        for part in ext_id.split(",")
+    }
+    msgs, _ = client.get_messages(
+        anchor=anchor,
+        num_before=0,
+        num_after=_CATCHUP_PAGE_SIZE,
+        narrow=[
+            {"operator": "stream", "operand": stream_id},
+            {"operator": "topic", "operand": key},
+        ],
+        timeout=settings.send_timeout,
+    )
+    empty_name = state.empty_topic_display_name
+    return any(
+        str(m.get("id")) in recorded
+        and normalize_topic(str(m.get("subject", "")), empty_name) == key
+        for m in msgs
+    )
 
 
 def reconcile_offline_renames(
@@ -270,13 +297,18 @@ def reconcile_offline_renames(
         msg = fetched.get(anchor)
         if msg is None or (new_sid := opt_int(msg.get("stream_id"))) is None:
             continue
-        if new_sid != sid:
-            core.on_close(project, thread.key)
-            continue
         new_topic = normalize_topic(
             str(msg.get("subject", "")), state.empty_topic_display_name
         )
-        if new_topic != thread.key:
+        if new_sid != sid and thread.status == "done":
+            continue
+        if (new_sid, new_topic) == (sid, thread.key) or _left_behind(
+            core, client, settings, state, sid, project, thread.key, anchor
+        ):
+            continue
+        if new_sid != sid:
+            core.on_close(project, thread.key)
+        else:
             renames.append((sid, project, thread, new_topic, anchor))
     moving = {(sid, topic_fold(t.key)) for sid, _, t, _, _ in renames}
     ordered = sorted(renames, key=lambda item: (item[0], topic_fold(item[3])) in moving)
@@ -295,13 +327,20 @@ def catch_up_streams(
     stop: threading.Event,
     on_message: MessageHandler,
 ) -> None:
-    for sid in sorted(state.allowed_stream_ids(settings)):
-        if stop.is_set():
-            continue
-        project = stream_project(settings.project, sid)
-        watermark = state.highest_user_ext_id(core, project)
-        if watermark is None:
-            continue
+    """Read messages the bridge missed, stream by stream.
+
+    Message IDs grow across the whole server, so a stream with no saved message
+    starts after the newest message saved for any stream.
+    """
+    marks = {
+        sid: state.highest_user_ext_id(core, stream_project(settings.project, sid)) or 0
+        for sid in sorted(state.allowed_stream_ids(settings))
+    }
+    newest = max(marks.values(), default=0)
+    if not newest:
+        return
+    for sid, mark in marks.items():
+        watermark = mark or newest
         narrow = [{"operator": "stream", "operand": sid}]
         for _ in range(_CATCHUP_MAX_PAGES):
             if stop.is_set():
@@ -322,13 +361,7 @@ def catch_up_streams(
                 key=lambda m: int(m["id"]),
             )
             for m in newer:
-                raw_flags = m.get("flags")
-                flags = (
-                    [f for f in raw_flags if isinstance(f, str)]
-                    if isinstance(raw_flags, list)
-                    else []
-                )
-                on_message(m, flags, core, router)
+                on_message(m, m.get("flags"), core, router)
             if newer:
                 watermark = int(newer[-1]["id"])
             if found_newest or not newer:

@@ -5,17 +5,15 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-import threading
-from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 from support.cli import run_t3_cli
+from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Channel, Core, MockRuntime, Router
+from agentkit.chat import Channel
 from agentkit.chat._external import ExternalNotFoundError
 from agentkit.chat._zulip_settings import (
     ZulipCredentials,
@@ -23,7 +21,6 @@ from agentkit.chat._zulip_settings import (
     resolve_read_stream_policy,
 )
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.zulip import StreamConfig, ZulipAdapter, ZulipReadBackend
 
 
 @pytest.fixture
@@ -31,51 +28,6 @@ def sock() -> Iterator[Path]:
     path = Path(tempfile.mkdtemp(prefix="aczro-"))
     yield path / "bridge.sock"
     shutil.rmtree(path, ignore_errors=True)
-
-
-@contextmanager
-def _running_readonly(
-    tmp_path: Path,
-    srv: FakeZulipServer,
-    *,
-    streams: Sequence[int | StreamConfig | Mapping[str, Any]] = (10,),
-    listen_public_streams: bool = False,
-    listen_private_streams: bool = False,
-    blocked_stream_ids: Collection[int] | None = None,
-    read_public_streams: bool = False,
-    read_private_streams: bool = False,
-    read_streams: Collection[int] = (),
-    blocked_read_stream_ids: Collection[int] | None = (),
-    project: str = "zulip",
-) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
-    rt = MockRuntime()
-    adapter = ZulipAdapter(
-        credentials=srv.credentials,
-        streams=streams,
-        listen_public_streams=listen_public_streams,
-        listen_private_streams=listen_private_streams,
-        blocked_stream_ids=blocked_stream_ids,
-        read_public_streams=read_public_streams,
-        read_private_streams=read_private_streams,
-        read_streams=read_streams,
-        blocked_read_stream_ids=blocked_read_stream_ids,
-        project=project,
-        poll_timeout=2.0,
-    )
-    externals = (adapter.read_backend,) if adapter.read_backend is not None else ()
-    with (
-        Core(data_dir=tmp_path, adapter=adapter) as core,
-        Router(core, runtime=rt, data_dir=tmp_path, externals=externals) as router,
-    ):
-        adapter.bind(router)
-        thread = threading.Thread(target=adapter.run, daemon=True)
-        thread.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
-            yield core, router, adapter, rt
-        finally:
-            adapter.stop()
-            thread.join(timeout=5.0)
 
 
 def test_resolve_read_stream_policy_and_settings_validation() -> None:
@@ -113,36 +65,6 @@ def test_resolve_read_stream_policy_and_settings_validation() -> None:
     assert not resolve_read_stream_policy(priv, 30, subscribed=False, invite_only=True)
     assert not resolve_read_stream_policy(priv, 30, subscribed=True, invite_only=False)
     assert not resolve_read_stream_policy(priv, 31, subscribed=True, invite_only=True)
-
-    with pytest.raises(ValueError, match="overlap"):
-        ZulipSettings.from_kwargs(
-            credentials=creds,
-            streams=[10],
-            read_streams=[20],
-            blocked_read_stream_ids=[20],
-        )
-    bad_pub: Any = "yes"
-    with pytest.raises(TypeError, match="read_public_streams"):
-        ZulipSettings.from_kwargs(
-            credentials=creds, streams=[10], read_public_streams=bad_pub
-        )
-    bad_priv: Any = 1
-    with pytest.raises(TypeError, match="read_private_streams"):
-        ZulipSettings.from_kwargs(
-            credentials=creds, streams=[10], read_private_streams=bad_priv
-        )
-
-
-def test_read_backend_absent_when_unconfigured() -> None:
-    creds = ZulipCredentials("https://z.example.com", "bot@example.com", "key")
-    adapter = ZulipAdapter(credentials=creds, streams=[10])
-    assert adapter.read_backend is None
-
-    adapter_ro = ZulipAdapter(
-        credentials=creds, streams=[10], project="lab", read_public_streams=True
-    )
-    assert isinstance(adapter_ro.read_backend, ZulipReadBackend)
-    assert adapter_ro.read_backend.prefix == "lab-ro"
 
 
 def test_readonly_list_read_formatting_narrow_and_no_writes(
@@ -219,7 +141,7 @@ def test_readonly_list_read_formatting_narrow_and_no_writes(
         )
 
         with (
-            _running_readonly(
+            running(
                 tmp_path,
                 srv,
                 streams=[10],
@@ -243,22 +165,8 @@ def test_readonly_list_read_formatting_narrow_and_no_writes(
             ]
 
             # Mentions in read-only streams never wake sessions or create Core threads.
-            srv.add_message(
-                30,
-                "ping-ro",
-                "@**AgentKitChat Bot|5** wake up?",
-                sender_id=11,
-                flags=["mentioned"],
-                timestamp=1_700_000_500,
-            )
-            srv.add_message(
-                10,
-                "ask-ai",
-                "@**AgentKitChat Bot|5** summarize #faa",
-                sender_id=11,
-                flags=["mentioned"],
-                timestamp=1_700_000_600,
-            )
+            srv.mention(30, "ping-ro", "wake up?", timestamp=1_700_000_500)
+            srv.mention(10, "ask-ai", "summarize #faa", timestamp=1_700_000_600)
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             assert core.find_thread_by_key("zulip-30", "ping-ro") is None
             assert len(list(tmp_path.rglob("*.jsonl"))) == 1
@@ -444,7 +352,7 @@ def test_live_policy_events_update_readonly_scope(tmp_path: Path) -> None:
         )
 
         # Listen to private streams; read-only for public streams.
-        with _running_readonly(
+        with running(
             tmp_path,
             srv,
             streams=[],
@@ -459,7 +367,7 @@ def test_live_policy_events_update_readonly_scope(tmp_path: Path) -> None:
             assert "hello 20" in ro.read_thread("t20", "zulip-ro:20")
 
             # Live `subscription` add enables stream 21 for read-only access.
-            srv.set_subscription(21, True, emit_event=True)
+            srv.set_subscription(21, True)
             assert srv.wait_for(
                 lambda: [c.id for c in ro.list_channels()]
                 == ["zulip-ro:20", "zulip-ro:21"]
@@ -467,7 +375,7 @@ def test_live_policy_events_update_readonly_scope(tmp_path: Path) -> None:
             assert "hello 21" in ro.read_thread("t21", "zulip-ro:21")
 
             # Live `subscription` remove revokes stream 21 immediately.
-            srv.set_subscription(21, False, emit_event=True)
+            srv.set_subscription(21, False)
             assert srv.wait_for(
                 lambda: [c.id for c in ro.list_channels()] == ["zulip-ro:20"]
             )

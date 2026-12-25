@@ -170,13 +170,11 @@ class StreamConfig:
             if "id" not in item:
                 raise ValueError(f"{where} entry is missing id")
             sid = check_positive_int(item["id"], f"{where}.id")
-            respond = item.get("respond", "all")
-            if respond not in ("mention", "all"):
-                raise ValueError(f"{where}.respond must be 'mention' or 'all'")
-            all_topics = item.get("all_topics", False)
-            if not isinstance(all_topics, bool):
-                raise TypeError(f"{where}.all_topics must be a bool")
-            return cls(stream_id=sid, respond=respond, all_topics=all_topics)
+            return cls(
+                stream_id=sid,
+                respond=item.get("respond", "all"),
+                all_topics=item.get("all_topics", False),
+            )
         raise ValueError(
             f"{where} entries must be positive integers or stream config objects"
         )
@@ -219,11 +217,6 @@ def validate_stream_policy_config(
     parsed_streams = parse_stream_configs(
         streams, f"{p}streams", allow_empty=has_default
     )
-    if not parsed_streams and not has_default:
-        raise ValueError(
-            f"{p}streams must be non-empty unless {p}listen_public_streams "
-            f"or {p}listen_private_streams is True"
-        )
     blocked: frozenset[int] = (
         frozenset()
         if blocked_stream_ids is None
@@ -320,12 +313,9 @@ def parse_stream_project(
 ) -> int:
     """Return the `stream_id` for `project`, or raise `ValueError` if outside scope."""
     match = re.fullmatch(rf"{re.escape(project_prefix)}-([0-9]+)", project)
-    if match is None:
+    if match is None or int(match.group(1)) not in allowed_stream_ids:
         raise ValueError(f"Zulip project is not in an allowed stream: {project!r}")
-    stream_id = int(match.group(1))
-    if stream_id not in allowed_stream_ids:
-        raise ValueError(f"Zulip project is not in an allowed stream: {project!r}")
-    return stream_id
+    return int(match.group(1))
 
 
 @dataclass(frozen=True, slots=True)

@@ -104,16 +104,16 @@ class RealmState:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._bot_user_id: int = 0
-        self._bot_full_name: str = ""
-        self._max_message_length: int = ZULIP_DEFAULT_MAX_CONTENT
-        self._max_topic_length: int = ZULIP_DEFAULT_MAX_TOPIC
+        self.bot_user_id: int = 0
+        self.bot_full_name: str = ""
+        self.max_message_length: int = ZULIP_DEFAULT_MAX_CONTENT
+        self.max_topic_length: int = ZULIP_DEFAULT_MAX_TOPIC
         self._max_file_upload_size_mib: int = ZULIP_DEFAULT_MAX_UPLOAD_MIB
-        self._allow_message_editing: bool = True
-        self._edit_limit_seconds: int | None = None
-        self._empty_topic_display_name: str = "general chat"
-        self._typing_started_wait_ms: int = 10_000
-        self._feature_level: int = 0
+        self.allow_message_editing: bool = True
+        self.edit_limit_seconds: int | None = None
+        self.empty_topic_display_name: str = "general chat"
+        self.typing_started_wait_ms: int = 10_000
+        self.feature_level: int = 0
         self._users: dict[int, UserInfo] = {}
         self._streams: dict[int, StreamInfo] = {}
         self._subscribed_stream_ids: set[int] = set()
@@ -128,90 +128,45 @@ class RealmState:
         self._topic_keys: dict[tuple[int, str], str] = {}
 
     @property
-    def bot_user_id(self) -> int:
-        with self._lock:
-            return self._bot_user_id
-
-    @property
-    def bot_full_name(self) -> str:
-        with self._lock:
-            return self._bot_full_name
-
-    @property
-    def max_message_length(self) -> int:
-        with self._lock:
-            return self._max_message_length
-
-    @property
-    def max_topic_length(self) -> int:
-        with self._lock:
-            return self._max_topic_length
-
-    @property
     def max_file_upload_bytes(self) -> int:
         with self._lock:
             return self._max_file_upload_size_mib * 1024 * 1024
-
-    @property
-    def allow_message_editing(self) -> bool:
-        with self._lock:
-            return self._allow_message_editing
-
-    @property
-    def edit_limit_seconds(self) -> int | None:
-        with self._lock:
-            return self._edit_limit_seconds
-
-    @property
-    def empty_topic_display_name(self) -> str:
-        with self._lock:
-            return self._empty_topic_display_name
-
-    @property
-    def typing_started_wait_ms(self) -> int:
-        with self._lock:
-            return self._typing_started_wait_ms
-
-    @property
-    def feature_level(self) -> int:
-        with self._lock:
-            return self._feature_level
 
     def _apply_realm_limits_locked(
         self, data: Mapping[str, Any], *, prefix: str = ""
     ) -> None:
         if (ml := opt_int(data.get("max_message_length"))) is not None and ml > 0:
-            self._max_message_length = ml
+            self.max_message_length = ml
         if (tl := opt_int(data.get("max_topic_length"))) is not None and tl > 0:
-            self._max_topic_length = tl
+            self.max_topic_length = tl
         if (
             ul := opt_int(data.get("max_file_upload_size_mib"))
         ) is not None and ul >= 0:
             self._max_file_upload_size_mib = ul
         allow_edit = data.get(f"{prefix}allow_message_editing")
         if isinstance(allow_edit, bool):
-            self._allow_message_editing = allow_edit
+            self.allow_message_editing = allow_edit
         lim_key = f"{prefix}message_content_edit_limit_seconds"
         if lim_key in data:
             raw_lim = data[lim_key]
             if raw_lim is None:
-                self._edit_limit_seconds = None
+                self.edit_limit_seconds = None
             elif (iv := opt_int(raw_lim)) is not None:
-                self._edit_limit_seconds = iv if iv > 0 else None
+                self.edit_limit_seconds = iv if iv > 0 else None
         empty_name = data.get(f"{prefix}empty_topic_display_name")
         if isinstance(empty_name, str) and empty_name:
-            self._empty_topic_display_name = empty_name
+            self.empty_topic_display_name = empty_name
 
     def apply_register(self, data: Mapping[str, Any]) -> None:
         with self._lock:
             if (uid := opt_int(data.get("user_id"))) is not None and uid > 0:
-                self._bot_user_id = uid
+                self.bot_user_id = uid
             if (fl := opt_int(data.get("zulip_feature_level"))) is not None and fl >= 0:
-                self._feature_level = fl
+                self.feature_level = fl
             self._apply_realm_limits_locked(data, prefix="realm_")
             tw = opt_int(data.get("server_typing_started_wait_period_milliseconds"))
             if tw is not None and tw > 0:
-                self._typing_started_wait_ms = tw
+                self.typing_started_wait_ms = tw
 
             self._users.clear()
             for key in ("realm_users", "realm_non_active_users", "cross_realm_bots"):
@@ -220,8 +175,8 @@ class RealmState:
                     for entry in raw_list:
                         if isinstance(entry, Mapping) and (u := _parse_user(entry)):
                             self._users[u.user_id] = u
-            if self._bot_user_id in self._users:
-                self._bot_full_name = self._users[self._bot_user_id].full_name
+            if self.bot_user_id in self._users:
+                self.bot_full_name = self._users[self.bot_user_id].full_name
 
             self._streams.clear()
             self._subscribed_stream_ids.clear()
@@ -252,8 +207,8 @@ class RealmState:
             if op == "add":
                 if u := _parse_user(person):
                     self._users[u.user_id] = u
-                    if u.user_id == self._bot_user_id:
-                        self._bot_full_name = u.full_name
+                    if u.user_id == self.bot_user_id:
+                        self.bot_full_name = u.full_name
             elif op == "update":
                 prev = self._users.get(uid)
                 name = str(person.get("full_name", prev.full_name if prev else ""))
@@ -265,8 +220,8 @@ class RealmState:
                     else bool(person.get("is_guest", prev.is_guest if prev else False))
                 )
                 self._users[uid] = UserInfo(uid, name, is_bot, is_guest)
-                if uid == self._bot_user_id:
-                    self._bot_full_name = name
+                if uid == self.bot_user_id:
+                    self.bot_full_name = name
 
     def _upsert_streams_locked(self, raw: object, *, subscribe: bool = False) -> None:
         if not isinstance(raw, list):
@@ -274,9 +229,7 @@ class RealmState:
         for item in raw:
             if not isinstance(item, Mapping):
                 continue
-            sid = opt_int(item.get("stream_id"))
-            if sid is None or sid <= 0:
-                continue
+            sid = opt_int(item.get("stream_id")) or 0
             if s := _parse_stream(item, self._streams.get(sid)):
                 self._streams[s.stream_id] = s
                 if subscribe:

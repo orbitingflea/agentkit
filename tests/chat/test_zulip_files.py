@@ -1,48 +1,17 @@
-"""Phase 2 Zulip parity tests: quote-replies, uploads, open-thread, local_id, heartbeat."""
+"""Tests for Zulip: quote-replies, uploads, open-thread, local_id, heartbeat."""
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from support.chat import chat
+from support.zulip import connected, running
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Core, DeliveryUnknown, MockRuntime, Router
+from agentkit.chat import DeliveryUnknown, MockRuntime
 from agentkit.chat.zulip import ZulipAdapter, ZulipClient
-
-
-@contextmanager
-def _running(
-    tmp_path: Path,
-    srv: FakeZulipServer,
-    *,
-    streams: list[int] | None = None,
-    operator_user_id: int | None = None,
-    local_echo_timeout: float = 1.0,
-    runtime: MockRuntime | None = None,
-) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
-    rt = runtime if runtime is not None else MockRuntime()
-    adapter = ZulipAdapter(
-        credentials=srv.credentials,
-        streams=streams if streams is not None else [10],
-        operator_user_id=operator_user_id,
-        local_echo_timeout=local_echo_timeout,
-        poll_timeout=2.0,
-    )
-    with chat(tmp_path, adapter, rt) as (core, router):
-        adapter.bind(router)
-        thread = threading.Thread(target=adapter.run, daemon=True)
-        thread.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
-            yield core, router, adapter, rt
-        finally:
-            adapter.stop()
-            thread.join(timeout=5.0)
 
 
 def test_heartbeat_gap_does_not_drop_subsequent_events(tmp_path: Path) -> None:
@@ -59,21 +28,15 @@ def test_heartbeat_gap_does_not_drop_subsequent_events(tmp_path: Path) -> None:
         ev2 = client.get_events(qid, ev1[-1]["id"])
         assert ev2 == [{"type": "heartbeat", "id": 1}]
         srv.add_message(10, "ping", "after gap", sender_id=11)
-        ev3 = client.get_events(qid, ev2[-1]["id"], dont_block=True)
+        ev3 = client.get_events(qid, ev2[-1]["id"])
         assert len(ev3) == 1 and ev3[0]["type"] == "message" and ev3[0]["id"] == 2
         client.delete_event_queue(qid)
 
         # Full adapter check: multiple quiet heartbeats followed by a mention still wakes.
-        with _running(tmp_path, srv) as (core, _, _, rt):
+        with running(tmp_path, srv) as (core, _, _, rt):
             before_hb = srv.heartbeats_sent
             assert srv.wait_for(lambda: srv.heartbeats_sent >= before_hb + 2)
-            srv.add_message(
-                10,
-                "quiet",
-                "@**AgentKitChat Bot|5** still alive?",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "quiet", "still alive?")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             assert core.find_thread_by_key("zulip-10", "quiet") is not None
 
@@ -85,14 +48,8 @@ def test_quote_reply_inbound_outbound_and_edit_preservation_across_restart(
         srv.add_stream(10, "dev")
         srv.add_user(11, "Alice")
 
-        with _running(tmp_path, srv) as (core, router, _, rt):
-            m1_ext = srv.add_message(
-                10,
-                "bug",
-                "@**AgentKitChat Bot|5** check error [log](/user_uploads/1/a.log)",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+        with running(tmp_path, srv) as (core, router, _, rt):
+            m1_ext = srv.mention(10, "bug", "check error [log](/user_uploads/1/a.log)")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             msgs = core.list_messages("zulip-10", "bug")
             assert f"{srv.url}/user_uploads/1/a.log" in msgs[0].text
@@ -128,7 +85,7 @@ def test_quote_reply_inbound_outbound_and_edit_preservation_across_restart(
             assert srv.edited_messages[-1][1] == f"{expected_prefix}\nFixed in PR #43."
 
         # Restart with a fresh adapter: editing the same reply fetches & keeps prefix!
-        with _running(tmp_path, srv) as (core2, _, _, _):
+        with running(tmp_path, srv) as (core2, _, _, _):
             core2.edit("zulip-10", "bug", reply_id, "Fixed in PR #44.")
             assert srv.edited_messages[-1][1] == f"{expected_prefix}\nFixed in PR #44."
 
@@ -150,10 +107,7 @@ def test_file_uploads_429_retry_limits_and_edit_preservation(tmp_path: Path) -> 
         )
         with chat(tmp_path / "data", adapter, MockRuntime()) as (core, router):
             adapter.bind(router)
-            t = threading.Thread(target=adapter.run, daemon=True)
-            t.start()
-            assert adapter.wait_ready(timeout=5.0)
-            try:
+            with connected(adapter):
                 core.receive("zulip-10", "files", "[@**Alice|11**] share logs")
                 # Inject 429 on first upload to verify fp.seek(0) retry preserves bytes.
                 srv.queue_fault(
@@ -196,12 +150,9 @@ def test_file_uploads_429_retry_limits_and_edit_preservation(tmp_path: Path) -> 
                 big.write_bytes(b"x" * (1024 * 1024 + 1))
                 with pytest.raises(ValueError, match="exceeds the Zulip limit"):
                     core.post("zulip-10", "files", "too big", files=[str(big)])
-            finally:
-                adapter.stop()
-                t.join(timeout=5.0)
 
         # After restart, editing a file-bearing message still preserves upload links.
-        with _running(tmp_path / "data", srv) as (core2, _, _, _):
+        with running(tmp_path / "data", srv) as (core2, _, _, _):
             core2.edit("zulip-10", "files", mid, "Caption after restart:")
             assert srv.edited_messages[-1][1] == (
                 f"Caption after restart:\n[notes.txt]({u1})\n[data \\[1\\].bin]({u2})"
@@ -210,7 +161,7 @@ def test_file_uploads_429_retry_limits_and_edit_preservation(tmp_path: Path) -> 
     # Realm with uploads disabled (`max_file_upload_size_mib=0`) rejects attachments.
     with FakeZulipServer(max_file_upload_size_mib=0) as srv_no_up:
         srv_no_up.add_stream(10, "dev")
-        with _running(tmp_path / "no_up", srv_no_up) as (core_no, _, _, _):
+        with running(tmp_path / "no_up", srv_no_up) as (core_no, _, _, _):
             core_no.receive("zulip-10", "files", "[@**Alice|11**] upload?")
             with pytest.raises(ValueError, match="file uploads disabled"):
                 core_no.post("zulip-10", "files", "nope", files=[str(f1)])
@@ -226,7 +177,7 @@ def test_open_thread_dedup_operator_ping_and_create_gate(tmp_path: Path) -> None
         srv.add_user(99, "Ops Lead")
         srv.add_topic(10, "Deploy Check")
 
-        with _running(tmp_path, srv, streams=[10, 20, 30], operator_user_id=99) as (
+        with running(tmp_path, srv, streams=[10, 20, 30], operator_user_id=99) as (
             core,
             router,
             adapter,
@@ -292,13 +243,7 @@ def test_open_thread_dedup_operator_ping_and_create_gate(tmp_path: Path) -> None
             worker = threading.Thread(target=hold_create, daemon=True)
             worker.start()
             assert entered.wait(timeout=5.0)
-            srv.add_message(
-                10,
-                "Gated Topic",
-                "@**AgentKitChat Bot|5** racing reply",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "Gated Topic", "racing reply")
             release.set()
             worker.join(timeout=5.0)
             assert created_key == ["Gated Topic"]
@@ -319,7 +264,7 @@ def test_local_id_echo_reconciles_uncertain_sends_and_times_out_on_true_loss(
     with FakeZulipServer(max_message_length=15) as srv:
         srv.add_stream(10, "dev")
 
-        with _running(tmp_path, srv, local_echo_timeout=0.35) as (
+        with running(tmp_path, srv, local_echo_timeout=0.35) as (
             core,
             _,
             adapter,
@@ -329,21 +274,9 @@ def test_local_id_echo_reconciles_uncertain_sends_and_times_out_on_true_loss(
 
             # 1. Server accepts message, emits `local_message_id`, then drops TCP connection.
             srv.queue_fault("POST", "/api/v1/messages", "accept_then_drop")
-            post_reqs_before = len(
-                [
-                    r
-                    for r in srv.requests
-                    if r["method"] == "POST" and r["path"] == "/api/v1/messages"
-                ]
-            )
+            post_reqs_before = srv.count("POST", "/api/v1/messages")
             ext1 = adapter.send("zulip-10", "ops", "chunk-one")
-            post_reqs_after = len(
-                [
-                    r
-                    for r in srv.requests
-                    if r["method"] == "POST" and r["path"] == "/api/v1/messages"
-                ]
-            )
+            post_reqs_after = srv.count("POST", "/api/v1/messages")
             assert post_reqs_after - post_reqs_before == 1
             assert ext1 == str(srv.sent_messages[-1]["id"])
             assert srv.sent_messages[-1]["queue_id"] is not None

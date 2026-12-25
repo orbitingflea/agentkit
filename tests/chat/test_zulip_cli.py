@@ -19,7 +19,7 @@ import agentkit.chat.zulip
 from agentkit.chat import Core, Router
 from agentkit.chat._prompts import t3_reply_hint, zulip_system_prompt
 from agentkit.chat._zulip_cli import load_config
-from agentkit.chat.t3code import T3Bridge, T3Runtime
+from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zulip import (
     ENV_T3_TOKEN,
     ENV_ZULIP_CONFIG,
@@ -318,7 +318,6 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
 
     monkeypatch.setattr(t3code_mod, "T3Runtime", make_runtime)
     monkeypatch.setattr(t3code_mod, "T3FailureWatcher", FakeWatcher)
-    monkeypatch.setattr(t3code_mod, "T3Bridge", T3Bridge)
     monkeypatch.setattr(agentkit.chat.zulip, "ZulipAdapter", make_adapter)
     monkeypatch.setattr(zulip_cli, "Router", make_router)
     monkeypatch.setattr(ZulipAdapter, "bind", spy_bind)

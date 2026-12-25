@@ -11,7 +11,7 @@ from typing import Any
 from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._router import Router
-from agentkit.chat._types import Channel, DeliveryUnknown, PartialDelivery
+from agentkit.chat._types import Channel, DeliveryUnknown
 from agentkit.chat._validate import require_str
 from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_http import ZulipApiError, ZulipClient, ZulipTransportError
@@ -23,7 +23,7 @@ from agentkit.chat._zulip_outbound import (
     compose_outbound_body,
     delete_message_ids,
     format_operator_ping,
-    is_uncertain_write_error,
+    raise_incomplete_write,
     resolve_edit_decorations,
     send_chunk_with_reconcile,
     upload_attachments,
@@ -232,10 +232,10 @@ class ZulipAdapter:
         if (core := self._ingest.core) is not None:
             existing.update(topic_fold(s.key) for s in core.list_threads(project))
         try:
-            remote_topics = self._client.get_stream_topics(
+            remote_topics = self._client.get_stream_topic_entries(
                 sid, timeout=self._settings.send_timeout
             )
-            existing.update(topic_fold(name) for name in remote_topics)
+            existing.update(topic_fold(name) for name, _ in remote_topics)
         except ZulipApiError as exc:
             if exc.status not in (400, 404):
                 raise
@@ -277,21 +277,13 @@ class ZulipAdapter:
         sid = self._require_stream(project)
         topic = require_str(key, "thread key", non_empty=True)
         target_id = parse_message_ids(reply_to)[0] if reply_to is not None else None
-        if isinstance(files, str) or not isinstance(files, Sequence):
-            raise TypeError(
-                "files must be a sequence of path strings or (name, file) pairs"
-            )
         deadline = time.monotonic() + self._settings.send_timeout
         with contextlib.ExitStack() as stack:
             atts = resolve_attachments(files, stack)
-            raw_text = (
+            if atts:
                 require_str(text, "text", non_empty=False)
-                if atts
-                else require_text(text)
-            )
-            safe_text = (
-                neutralize_outbound_mentions(raw_text) if raw_text.strip() else ""
-            )
+            else:
+                require_text(text)
             reply_prefix = (
                 build_reply_prefix(
                     site=self._settings.credentials.site,
@@ -307,9 +299,7 @@ class ZulipAdapter:
             )
             needs_op_ping = self._create_gate.has_operator_ping(sid, topic)
             op_mention = (
-                format_operator_ping(
-                    self._state, self._settings.operator_user_id, safe_text
-                )
+                format_operator_ping(self._state, self._settings.operator_user_id, text)
                 if needs_op_ping
                 else None
             )
@@ -320,13 +310,12 @@ class ZulipAdapter:
                 sleep=self._sleep,
                 deadline=deadline,
             )
-        composed = compose_outbound_body(
-            safe_text,
+        chunks = self._chunks(
+            text,
             reply_prefix=reply_prefix,
             operator_mention=op_mention,
             file_links=file_links,
         )
-        chunks = split_message(composed, limit=self._state.max_message_length)
         self._typing.stop_sync(sid, topic)
         sent: list[int] = []
         with self._topic_locks.acquire((sid, topic_fold(topic))):
@@ -362,6 +351,14 @@ class ZulipAdapter:
             self._state.record_file_links(sent[0], file_links)
         return ",".join(map(str, sent))
 
+    def _chunks(self, text: str, **decorations: Any) -> list[str]:
+        """Return the messages that show `text`, with no active wildcard mention."""
+        limit = self._state.max_message_length
+        composed = compose_outbound_body(text, **decorations)
+        return split_message(
+            neutralize_outbound_mentions(composed, limit=limit), limit=limit
+        )
+
     def can_edit(self, msg_id: str, text: str, *, allow_append: bool = False) -> bool:
         _ = allow_append
         if not self._state.allow_message_editing:
@@ -372,15 +369,11 @@ class ZulipAdapter:
             mids = parse_message_ids(msg_id)
         except ValueError:
             return False
-        safe = neutralize_outbound_mentions(text)
-        cached_reply = self._state.get_reply_prefix(mids[0])
-        cached_files = self._state.get_file_links(mids[0])
-        composed = compose_outbound_body(
-            safe,
-            reply_prefix=cached_reply if cached_reply else None,
-            file_links=cached_files if cached_files else (),
+        chunks = self._chunks(
+            text,
+            reply_prefix=self._state.get_reply_prefix(mids[0]),
+            file_links=self._state.get_file_links(mids[0]) or (),
         )
-        chunks = split_message(composed, limit=self._state.max_message_length)
         if len(chunks) > len(mids):
             return False
         limit_s = self._state.edit_limit_seconds
@@ -404,9 +397,7 @@ class ZulipAdapter:
         sid = self._require_stream(project)
         topic = require_str(key, "thread key", non_empty=True)
         mids = parse_message_ids(msg_id)
-        if not isinstance(has_files, bool):
-            raise TypeError("has_files must be a bool")
-        safe = neutralize_outbound_mentions(require_text(text))
+        require_text(text)
         deadline = time.monotonic() + self._settings.send_timeout
         reply_prefix, file_links = resolve_edit_decorations(
             mids,
@@ -415,11 +406,9 @@ class ZulipAdapter:
             client=self._client,
             timeout=max(0.1, deadline - time.monotonic()),
         )
-        composed = compose_outbound_body(
-            safe, reply_prefix=reply_prefix, file_links=file_links
+        plan = plan_edit(
+            mids, self._chunks(text, reply_prefix=reply_prefix, file_links=file_links)
         )
-        chunks = split_message(composed, limit=self._state.max_message_length)
-        plan = plan_edit(mids, chunks)
         surv = list(mids)
         with self._topic_locks.acquire((sid, topic_fold(topic))):
             for idx, (mid, chunk) in enumerate(plan.edits):
@@ -432,11 +421,7 @@ class ZulipAdapter:
                         sleep=self._sleep,
                     )
                 except Exception as exc:
-                    vis = ",".join(map(str, surv))
-                    if is_uncertain_write_error(exc):
-                        raise DeliveryUnknown(exc, visible_ext_id=vis or None) from exc
-                    if idx > 0:
-                        raise PartialDelivery(vis, exc) from exc
+                    raise_incomplete_write(exc, surv, partial=idx > 0)
                     raise
             if plan.drops:
                 delete_message_ids(
@@ -472,8 +457,6 @@ class ZulipAdapter:
     def set_busy(self, project: str, key: str, busy: bool) -> None:
         sid = self._require_stream(project)
         topic = require_str(key, "thread key", non_empty=True)
-        if not isinstance(busy, bool):
-            raise TypeError("busy must be a bool")
         self._typing.set_busy(sid, topic, busy)
 
     def wait_ready(self, timeout: float = 5.0) -> bool:
@@ -482,7 +465,6 @@ class ZulipAdapter:
 
     def run(self) -> None:
         """Run the Zulip event loop until `stop()` is called."""
-        self._typing.reopen()
         try:
             self._ingest.run()
         finally:

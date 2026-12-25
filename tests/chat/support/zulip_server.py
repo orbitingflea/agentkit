@@ -7,10 +7,9 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, Self
 
 from agentkit.chat.zulip import ZulipCredentials
@@ -42,10 +41,6 @@ class FakeZulipServer:
     def __init__(
         self,
         *,
-        email: str = "bot@example.com",
-        api_key: str = "test-api-key",
-        bot_user_id: int = 5,
-        bot_full_name: str = "AgentKitChat Bot",
         feature_level: int = 350,
         max_message_length: int = 10_000,
         max_topic_length: int = 60,
@@ -53,11 +48,10 @@ class FakeZulipServer:
         allow_message_editing: bool = True,
         edit_limit_seconds: int | None = 600,
         empty_topic_display_name: str = "general chat",
-        typing_started_wait_ms: int = 1000,
         heartbeat_wait_seconds: float = 1.0,
     ) -> None:
-        self.email, self.api_key = email, api_key
-        self.bot_user_id, self.bot_full_name = bot_user_id, bot_full_name
+        self.email, self.api_key = "bot@example.com", "test-api-key"
+        self.bot_user_id, self.bot_full_name = 5, "AgentKitChat Bot"
         self.feature_level = feature_level
         self.max_message_length = max_message_length
         self.max_topic_length = max_topic_length
@@ -65,11 +59,11 @@ class FakeZulipServer:
         self.allow_message_editing = allow_message_editing
         self.edit_limit_seconds = edit_limit_seconds
         self.empty_topic_display_name = empty_topic_display_name
-        self.typing_started_wait_ms = typing_started_wait_ms
+        self.typing_started_wait_ms = 1000
         self.heartbeat_wait_seconds = heartbeat_wait_seconds
         self.reject_batch_message_ids = False
 
-        raw_auth = f"{email}:{api_key}".encode()
+        raw_auth = f"{self.email}:{self.api_key}".encode()
         self._expected_auth = f"Basic {base64.b64encode(raw_auth).decode('ascii')}"
         self._cond = threading.Condition()
         self._closed = False
@@ -77,9 +71,9 @@ class FakeZulipServer:
         self._next_queue_seq = 1
         self._next_upload_seq = 1
         self.users: dict[int, dict[str, Any]] = {
-            bot_user_id: {
-                "user_id": bot_user_id,
-                "full_name": bot_full_name,
+            self.bot_user_id: {
+                "user_id": self.bot_user_id,
+                "full_name": self.bot_full_name,
                 "is_bot": True,
                 "is_guest": False,
                 "role": 400,
@@ -90,9 +84,7 @@ class FakeZulipServer:
         self.messages: dict[int, dict[str, Any]] = {}
         self._extra_topics: dict[int, list[str]] = {}
         self._queues: dict[str, _QueueState] = {}
-        self._faults: deque[
-            tuple[str, str, Any, dict[str, Any] | None, dict[str, str]]
-        ] = deque()
+        self._faults: deque[tuple[str, str, Any, dict[str, Any] | None]] = deque()
         self.requests: list[dict[str, Any]] = []
         self.sent_messages: list[dict[str, Any]] = []
         self.edited_messages: list[tuple[int, str]] = []
@@ -120,12 +112,8 @@ class FakeZulipServer:
     def credentials(self) -> ZulipCredentials:
         return ZulipCredentials(site=self.url, email=self.email, api_key=self.api_key)
 
-    def write_zuliprc(self, path: Path) -> Path:
-        path.write_text(
-            f"[api]\nemail={self.email}\nkey={self.api_key}\nsite={self.url}\n",
-            encoding="utf-8",
-        )
-        return path
+    def count(self, method: str, path: str) -> int:
+        return sum(r["method"] == method and r["path"] == path for r in self.requests)
 
     def __enter__(self) -> Self:
         return self
@@ -177,33 +165,20 @@ class FakeZulipServer:
             else:
                 self.subscribed_streams.discard(stream_id)
 
-    def set_subscription(
-        self, stream_id: int, subscribed: bool, *, emit_event: bool = True
-    ) -> None:
+    def set_subscription(self, stream_id: int, subscribed: bool) -> None:
         with self._cond:
             stream = self.streams[stream_id]
             if subscribed:
                 self.subscribed_streams.add(stream_id)
-                if emit_event:
-                    self._push_event_locked(
-                        {
-                            "type": "subscription",
-                            "op": "add",
-                            "subscriptions": [dict(stream)],
-                        }
-                    )
             else:
                 self.subscribed_streams.discard(stream_id)
-                if emit_event:
-                    self._push_event_locked(
-                        {
-                            "type": "subscription",
-                            "op": "remove",
-                            "subscriptions": [
-                                {"stream_id": stream_id, "name": stream["name"]}
-                            ],
-                        }
-                    )
+            self._push_event_locked(
+                {
+                    "type": "subscription",
+                    "op": "add" if subscribed else "remove",
+                    "subscriptions": [dict(stream)],
+                }
+            )
 
     def add_topic(self, stream_id: int, name: str) -> None:
         """Seed an existing topic name in `stream_id` for `GET /users/me/{id}/topics`."""
@@ -217,7 +192,6 @@ class FakeZulipServer:
         content: str,
         *,
         sender_id: int = 10,
-        sender_full_name: str | None = None,
         flags: Sequence[str] = (),
         msg_type: str = "stream",
         emit_event: bool = True,
@@ -226,18 +200,14 @@ class FakeZulipServer:
         with self._cond:
             mid = self._next_msg_id
             self._next_msg_id += 1
-            if sender_full_name is None:
-                user = self.users.get(sender_id)
-                sender_full_name = (
-                    str(user["full_name"]) if user else f"User {sender_id}"
-                )
+            user = self.users.get(sender_id)
             msg: dict[str, Any] = {
                 "id": mid,
                 "type": msg_type,
                 "stream_id": stream_id,
                 "subject": topic,
                 "sender_id": sender_id,
-                "sender_full_name": sender_full_name,
+                "sender_full_name": user["full_name"] if user else f"User {sender_id}",
                 "content": content,
                 "timestamp": int(time.time()) if timestamp is None else timestamp,
                 "flags": list(flags),
@@ -252,6 +222,25 @@ class FakeZulipServer:
                     }
                 )
             return mid
+
+    def mention(
+        self,
+        stream_id: int,
+        topic: str,
+        text: str,
+        *,
+        sender_id: int = 11,
+        **options: Any,
+    ) -> int:
+        """Add a message that mentions the bot before `text`."""
+        return self.add_message(
+            stream_id,
+            topic,
+            f"@**{self.bot_full_name}|{self.bot_user_id}** {text}",
+            sender_id=sender_id,
+            flags=["mentioned"],
+            **options,
+        )
 
     def update_topic(
         self,
@@ -316,12 +305,9 @@ class FakeZulipServer:
         path_prefix: str,
         status: int | str,
         body: dict[str, Any] | None = None,
-        headers: Mapping[str, str] | None = None,
     ) -> None:
         with self._cond:
-            self._faults.append(
-                (method, path_prefix, status, body, dict(headers or {}))
-            )
+            self._faults.append((method, path_prefix, status, body))
 
     def wait_for(self, predicate: Callable[[], bool], *, timeout: float = 5.0) -> bool:
         deadline = time.monotonic() + timeout
@@ -333,12 +319,12 @@ class FakeZulipServer:
 
     def _pop_fault(
         self, method: str, path: str
-    ) -> tuple[Any, dict[str, Any] | None, dict[str, str]] | None:
+    ) -> tuple[Any, dict[str, Any] | None] | None:
         with self._cond:
-            for idx, (m, pfx, st, body, hdrs) in enumerate(self._faults):
+            for idx, (m, pfx, st, body) in enumerate(self._faults):
                 if m == method and path.startswith(pfx):
                     del self._faults[idx]
-                    return st, body, hdrs
+                    return st, body
         return None
 
     def dispatch_http(
@@ -350,7 +336,7 @@ class FakeZulipServer:
         authorization: str,
         *,
         upload: tuple[str, bytes, str] | None = None,
-    ) -> tuple[int | str, dict[str, Any] | None, dict[str, str]]:
+    ) -> tuple[int | str, dict[str, Any] | None]:
         with self._cond:
             self.requests.append(
                 {
@@ -362,42 +348,42 @@ class FakeZulipServer:
                 }
             )
         if authorization != self._expected_auth:
-            return 401, _err("UNAUTHORIZED", "Invalid API key"), {}
+            return 401, _err("UNAUTHORIZED", "Invalid API key")
         if (fault := self._pop_fault(method, path)) is not None:
-            st, body, hdrs = fault
+            st, body = fault
             if st in ("accept_then_drop", "accept_then_502") and (
                 method == "POST" and path == "/api/v1/messages"
             ):
                 self._do_send_message(form)
                 if st == "accept_then_drop":
-                    return "drop", None, hdrs
-                return 502, body or _err("ERROR", "bad gateway"), hdrs
+                    return "drop", None
+                return 502, body or _err("ERROR", "bad gateway")
             if st in ("drop", "redirect"):
-                return st, None, hdrs
-            return int(st), body or _err("ERROR", "fault"), hdrs
+                return st, None
+            return int(st), body or _err("ERROR", "fault")
         if method == "POST" and path == "/api/v1/register":
-            return 200, self._do_register(form), {}
+            return 200, self._do_register(form)
         if method == "GET" and path == "/api/v1/events":
-            return (*self._do_get_events(query), {})
+            return self._do_get_events(query)
         if method == "DELETE" and path == "/api/v1/events":
-            return 200, self._do_delete_queue(query), {}
+            return 200, self._do_delete_queue(query)
         if method == "GET" and path == "/api/v1/messages":
-            return (*self._do_get_messages(query), {})
+            return self._do_get_messages(query)
         if method == "GET" and path.startswith("/api/v1/messages/"):
-            return (*self._do_get_single_message(path), {})
+            return self._do_get_single_message(path)
         if method == "POST" and path == "/api/v1/messages":
-            return 200, self._do_send_message(form), {}
+            return 200, self._do_send_message(form)
         if method == "PATCH" and path.startswith("/api/v1/messages/"):
-            return (*self._do_edit_message(path, form), {})
+            return self._do_edit_message(path, form)
         if method == "DELETE" and path.startswith("/api/v1/messages/"):
-            return (*self._do_delete_message(path), {})
+            return self._do_delete_message(path)
         if method == "POST" and path == "/api/v1/typing":
-            return 200, self._do_typing(form), {}
+            return 200, self._do_typing(form)
         if method == "POST" and path == "/api/v1/user_uploads":
-            return (*self._do_upload_file(upload), {})
+            return self._do_upload_file(upload)
         if method == "GET" and (m := _TOPICS_PATH_RE.match(path)):
-            return (*self._do_get_stream_topics(int(m.group(1))), {})
-        return 404, _err("NOT_FOUND", path), {}
+            return self._do_get_stream_topics(int(m.group(1)))
+        return 404, _err("NOT_FOUND", path)
 
     def _do_register(self, form: dict[str, str]) -> dict[str, Any]:
         with self._cond:
@@ -410,10 +396,7 @@ class FakeZulipServer:
     def _do_get_events(self, query: dict[str, str]) -> tuple[int, dict[str, Any]]:
         qid = query.get("queue_id", "")
         last_id = int(query.get("last_event_id", "-1"))
-        dont_block = query.get("dont_block", "false") == "true"
-        deadline = time.monotonic() + (
-            0.0 if dont_block else self.heartbeat_wait_seconds
-        )
+        deadline = time.monotonic() + self.heartbeat_wait_seconds
         with self._cond:
             while True:
                 q = self._queues.get(qid)
