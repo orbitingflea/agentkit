@@ -142,18 +142,18 @@ def test_store_update_lock_preserves_disjoint_concurrent_edits(
 
     in_first = threading.Event()
     release_first = threading.Event()
-    real_write_temp = _fs.PinnedDir.write_temp
+    real_write_atomic = _fs.PinnedDir.write_atomic
     paused = False
 
-    def _pause_once(self: _fs.PinnedDir, payload: bytes) -> str:
+    def _pause_once(self: _fs.PinnedDir, name: str, payload: bytes) -> None:
         nonlocal paused
         if not paused and b"from-a" in payload:
             paused = True
             in_first.set()
             assert release_first.wait(timeout=5)
-        return real_write_temp(self, payload)
+        real_write_atomic(self, name, payload)
 
-    monkeypatch.setattr(_fs.PinnedDir, "write_temp", _pause_once)
+    monkeypatch.setattr(_fs.PinnedDir, "write_atomic", _pause_once)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_a = pool.submit(store.update, task.id, status="from-a")
@@ -277,9 +277,8 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
 
     real_fsync = os.fsync
 
-    def _fail_dir_fsync(self: _fs.PinnedDir, strict: bool = False) -> None:
-        if strict:
-            raise OSError("dir fsync failed")
+    def _fail_dir_fsync(self: _fs.PinnedDir) -> None:
+        raise OSError("dir fsync failed")
 
     monkeypatch.setattr(_fs.PinnedDir, "fsync", _fail_dir_fsync)
     with pytest.raises(OSError, match="dir fsync failed"):
@@ -287,17 +286,18 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
     assert not (tmp_path / "t-2.md").exists()
 
     with pytest.raises(OSError, match="dir fsync failed"):
+        store.update(created.id, status="Sync fails")
+
+    with pytest.raises(OSError, match="dir fsync failed"):
         store.delete(created.id)
     assert (tmp_path / f"{created.id}.md").is_file()
 
-    # Verify real PinnedDir.fsync(strict=True) propagates OSError.
     monkeypatch.undo()
     monkeypatch.setattr(os, "fsync", _fail_fsync)
     with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
-        pinned.fsync()
         with pytest.raises(OSError, match="disk fsync failed"):
-            pinned.fsync(strict=True)
+            pinned.fsync()
     monkeypatch.setattr(os, "fsync", real_fsync)
 
     # Validation rejects bool/negative/non-int expected_revision.

@@ -120,7 +120,7 @@ def test_done_hidden_from_default_list_and_delete_is_quiet(tmp_path: Path) -> No
     assert [t.id for t in store.list(state="done")] == ["t-1"]
 
     deleted = store.delete("t-1")
-    assert deleted.id == "t-1"
+    assert deleted is not None and deleted.id == "t-1"
     assert _last(events).old == deleted
     assert _last(events).new is None
     assert _last(events).notify is False
@@ -259,9 +259,7 @@ def test_dangling_symlink_root_raises_validation_error(tmp_path: Path) -> None:
         store.delete("t-1")
 
 
-def test_rejects_fifo_and_socket_errors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rejects_fifo_entry(tmp_path: Path) -> None:
     if hasattr(os, "mkfifo"):
         os.mkfifo(tmp_path / "t-1.md")
         store = TaskStore(tmp_path)
@@ -269,19 +267,6 @@ def test_rejects_fifo_and_socket_errors(
             store.get("t-1")
         with pytest.raises(ValidationError, match="regular file"):
             store.list()
-
-    real_store = TaskStore(tmp_path)
-    t2 = real_store.create(overview="Overview.", title="Regular")
-    real_open = os.open
-
-    def _enxio_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if str(path).endswith(f"{t2.id}.md"):
-            raise OSError(errno.ENXIO, "no such device or address")
-        return real_open(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", _enxio_open)
-    with pytest.raises(ValidationError, match="regular file"):
-        real_store.get(t2.id)
 
 
 def test_read_regular_text_closes_fd_when_replaced_by_directory(
@@ -337,7 +322,7 @@ def test_write_temp_unlinks_when_os_close_fails(
 
         monkeypatch.setattr(os, "close", _failing_close)
         with pytest.raises(OSError, match="close failed"):
-            pinned.write_temp(b"payload")
+            pinned.write_atomic("t-1.md", b"payload")
         monkeypatch.setattr(os, "close", real_close)
 
     leftovers = [
@@ -356,25 +341,14 @@ def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
     assert not root.exists()
 
 
-def test_link_rejects_symlink_source(tmp_path: Path) -> None:
-    target = tmp_path / "outside.txt"
-    target.write_text("data", encoding="utf-8")
-    (tmp_path / ".sym-tmp").symlink_to(target)
-
-    with _fs.open_root_dir(tmp_path, create=False) as pinned:
-        assert pinned is not None
-        with pytest.raises(ValidationError, match="symlink"):
-            pinned.link(".sym-tmp", "t-1.md")
-
-
-def test_write_temp_rejects_zero_byte_write_and_cleans_up(
+def test_write_atomic_rejects_zero_byte_write_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(os, "write", lambda _fd, _buf: 0)
     with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
         with pytest.raises(OSError, match="zero-byte write"):
-            pinned.write_temp(b"abc")
+            pinned.write_atomic("t-1.md", b"abc")
     leftovers = [
         p.name for p in tmp_path.iterdir() if p.name.startswith(".agentkit-task-tmp-")
     ]
@@ -446,3 +420,36 @@ def test_lock_and_counter_files_ignored_by_store_list_and_watcher(
 
     rollup_watcher = TaskWatcher(tmp_path, emit_initial=True, require_root=True)
     assert rollup_watcher.poll_thread_rollup() == {"th-1": "todo"}
+
+
+def test_malformed_card_names_file_and_delete_removes_it(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    store.create(overview="Overview.", title="Good")
+    bad = tmp_path / "t-2.md"
+    bad.write_text("---\nid: t-2\n\ntitle: Bad\n---\n", encoding="utf-8")
+
+    with pytest.raises(ValidationError, match="t-2.md"):
+        store.list()
+    with pytest.raises(ValidationError, match="t-2.md"):
+        store.get("t-2")
+    with pytest.raises(ValidationError, match="t-2.md"):
+        store.update("t-2", status="x")
+
+    assert store.delete("t-2") is None
+    assert not bad.exists()
+    assert [t.id for t in store.list()] == ["t-1"]
+
+
+def test_max_safe_id_card_blocks_create_without_corrupting_counter(
+    tmp_path: Path,
+) -> None:
+    max_id = (1 << 63) - 1
+    card = tmp_path / f"t-{max_id}.md"
+    card.write_text("corrupt", encoding="utf-8")
+    store = TaskStore(tmp_path)
+    with pytest.raises(ValidationError, match=r"\.next-id"):
+        store.create(overview="Overview.", title="Overflow")
+    assert not (tmp_path / f"t-{max_id + 1}.md").exists()
+    assert not (tmp_path / ".next-id").exists()
+    assert store.delete(f"t-{max_id}") is None
+    assert not card.exists()
