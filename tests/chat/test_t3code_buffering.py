@@ -169,7 +169,7 @@ def test_background_wait_shows_typing_and_dispatches_immediately(
 def test_typing_failure_does_not_block_immediate_dispatch(
     fake: FakeT3, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail_busy(_project: str, _key: str, busy_of: bool) -> None:
+    def fail_busy(_project: str, _key: str, _busy: bool) -> None:
         raise RuntimeError("typing failed")
 
     adapter = RecordingAdapter(on_set_busy=fail_busy)

@@ -110,7 +110,7 @@ def test_watcher_clears_busy_on_disconnect_and_close(
 def test_watcher_busy_failures_do_not_block_failure_notices(
     fake: FakeT3, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail_busy(_project: str, _key: str, busy_of: bool) -> None:
+    def fail_busy(_project: str, _key: str, _busy: bool) -> None:
         raise RuntimeError("typing failed")
 
     adapter = RecordingAdapter(on_set_busy=fail_busy)

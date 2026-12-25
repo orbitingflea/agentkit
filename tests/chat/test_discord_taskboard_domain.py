@@ -87,6 +87,11 @@ def test_codec_preserves_long_cjk_and_overlong_project() -> None:
     assert len(tilde_cid) <= CUSTOM_ID_MAX_LEN
     assert decode_action(tilde_cid) == tilde_state
 
+    # Buttons of older messages percent-encode the whole project name.
+    assert decode_action("tb:t:t-1:a:0:1:proj%3Aa%2Fb%20%E4%B8%AD") == BoardState(
+        filter="active", page=0, expanded="t-1", project="proj:a/b 中"
+    )
+
     # Overlong project names fall back to a project hash instead of dropping scope.
     long_project = "proj-" + "x" * 120
     state = BoardState(filter="active", page=1, expanded="t-7", project=long_project)
