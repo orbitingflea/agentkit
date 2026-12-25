@@ -264,7 +264,7 @@ def test_reader_notices_a_write_mid_read(tmp_path: Path) -> None:
     try:
         # Some reads end before any write.
         read = FileSessionTarget.from_input(path).read
-        assert any(read() is None for _ in range(1000))
+        assert any(read() is None for _ in range(50))
     finally:
         is_done.set()
         writer.join()
