@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,11 @@ from agentkit.memory import (
     SourcesConfig,
     StoreLayout,
     WriteLintConfig,
+    _extract_io,
     append_item,
     extract_session,
     init_v3_pool,
+    load_pool_items,
     load_routing,
     load_session_context,
     mint_repo_source,
@@ -305,3 +308,54 @@ def test_extractor_prompt_encodes_epistemic_delta_primary_evidence_and_contrast(
     assert "l-3fkdxv1001a" in prompt
     for forbidden_hardcode in ("scheduled-task", "cron"):
         assert forbidden_hardcode not in lower
+
+
+def test_next_run_knows_the_cards_written_before_a_store_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    rules = {"Use port 8080.": 1, "Keep logs for 30 days.": 2}
+    transcript = _write_transcript(
+        tmp_path / "chat.jsonl",
+        [{"role": "user", "content": rule} for rule in rules],
+    )
+    append, has_failed = _extract_io.append_item, False
+
+    def _fail_once(*args: Any, **kwargs: Any) -> Any:
+        nonlocal has_failed
+        if kwargs["summary"] == "Keep logs for 30 days." and not has_failed:
+            has_failed = True
+            raise OSError("no space left on device")
+        return append(*args, **kwargs)
+
+    def _run(req: OrganizerRequest) -> OrganizerResult:
+        drafts = [
+            {
+                "pool": "synced",
+                "keywords": "ops, rule",
+                "summary": rule,
+                "body": f"The user said: {rule}",
+                "evidence": [{"line_start": line, "line_end": line, "quote": rule}],
+            }
+            for rule, line in rules.items()
+            if not re.search(rf"- s-\w+: {re.escape(rule)}", req.prompt)
+        ]
+        return OrganizerResult(reply=json.dumps(drafts))
+
+    monkeypatch.setattr(_extract_io, "append_item", _fail_once)
+    runs = [
+        extract_session(
+            synced,
+            None,
+            targets=[FileSessionTarget.from_input(transcript)],
+            config=_make_cfg(synced, None, state),
+            state_dir=state,
+            runner_override={"fake": _run},
+            auto_commit=False,
+        )
+        for _ in range(3)
+    ]
+    assert [run.error_kind for run in runs] == ["store_error", None, None]
+    items = load_pool_items(synced, Pool.SYNCED)
+    assert [item.summary for item in items] == list(rules)

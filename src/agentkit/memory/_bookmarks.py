@@ -328,7 +328,11 @@ class TranscriptBatch:
         self.path = path
         self.request = bm
         self.stream = stream
-        self.summaries = list(bm.extracted_summaries) if stream.through_seq > 0 else []
+        # A session that starts again from line one is a new text.
+        is_restart = (
+            stream.through_seq == 0 and bm.cursor != stream.target.initial_cursor()
+        )
+        self.summaries = [] if is_restart else list(bm.extracted_summaries)
 
     def publish(
         self,
