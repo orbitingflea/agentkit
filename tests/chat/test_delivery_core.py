@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.chat import chat
 
 from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat._attachments import Attachment
+from agentkit.chat._types import ENV_SOCKET
 from agentkit.chat.testing import RecordingAdapter
 
 Act = Callable[[int, str], None]
@@ -103,3 +106,51 @@ def test_file_of_a_failed_turn_comes_after_later_posts(tmp_path: Path) -> None:
         _post(core, router, "sess-1", "two", first)
         router.on_message("p1", "k1", "next")
     assert runtime.files[-1] == ["a.txt"]
+
+
+@pytest.mark.parametrize("is_killed", [False, True])
+def test_close_leaves_nothing_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_killed: bool
+) -> None:
+    programs: list[subprocess.Popen[bytes]] = []
+
+    class Popen(subprocess.Popen[bytes]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            programs.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    runtime = MockRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (_, router):
+        router.on_message("p1", "k1", "hi")
+        (program,), socket = programs, Path(runtime.calls[0][2][ENV_SOCKET])
+        assert program.poll() is None and socket.exists()
+        if is_killed:
+            program.kill()
+            program.wait()
+            with pytest.raises(RuntimeError, match="has stopped"):
+                router.on_message("p1", "k1", "again")
+    assert program.poll() is not None
+    assert not socket.exists()
+    assert router.snapshot().closed
+
+
+def test_nobody_follows_a_thread_that_cannot_be_read(tmp_path: Path) -> None:
+    runtime = MockRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p1", "k1", "old")
+        thread = core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        path = tmp_path / "data" / "p1" / "threads" / f"{thread.id}.jsonl"
+        log = path.read_bytes()
+        path.write_bytes(log + b"{\n")
+        with pytest.raises(RuntimeError, match="unreadable"):
+            router.subscribe("sess-2", thread.id)
+        path.write_bytes(log)
+        assert [sub.session_id for sub in router.subscribers_of(thread.id)] == [
+            "sess-1"
+        ]
+        router.subscribe("sess-2", thread.id)
+        router.on_message("p1", "k1", "new")
+    prompts = [prompt for sid, prompt, *_ in runtime.calls if sid == "sess-2"]
+    assert len(prompts) == 1 and "old" not in prompts[0]

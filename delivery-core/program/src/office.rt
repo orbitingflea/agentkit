@@ -231,7 +231,9 @@ impl Office {
             }
             ["open", thread, works] => {
                 let thread = thread.to_string();
-                let log = caller.log(&thread)?.unwrap_or_default();
+                let Some(log) = caller.log(&thread)? else {
+                    return Ok("\t0".to_string());
+                };
                 match open(arrive(self.desk.clone(), &thread, 0), &thread, &log, flag(works)?) {
                     Some(after) => Ok(format!("\t{}", bit(self.commit(after, caller)?))),
                     None => Ok("\t0".to_string()),
@@ -240,7 +242,9 @@ impl Office {
             ["unused", session] => Ok(format!("\t{}", bit(is_unused(&self.desk, &Owner::Session(session.to_string()))))),
             ["join", thread, session, alone] => {
                 let thread = thread.to_string();
-                let log = caller.log(&thread)?.unwrap_or_default();
+                let Some(log) = caller.log(&thread)? else {
+                    return Ok("\tgone".to_string());
+                };
                 Ok(match join(self.desk.clone(), &thread, &session.to_string(), &log, flag(alone)?) {
                     Joined::Already => "\talready".to_string(),
                     Joined::Taken => "\ttaken".to_string(),
@@ -269,7 +273,10 @@ impl Office {
             ["first", kind, name, thread] => {
                 let owner = owner(kind, name)?;
                 let thread = thread.to_string();
-                let view = View { log: caller.log(&thread)?.unwrap_or_default(), thread };
+                let Some(log) = caller.log(&thread)? else {
+                    return Ok("\tnone".to_string());
+                };
+                let view = View { thread, log };
                 match pick_first(self.desk.clone(), &owner, &view.thread, &view.log, self.limit) {
                     None => Ok("\tnone".to_string()),
                     next => self.step(&owner, &[view], next),
@@ -498,6 +505,16 @@ mod tests {
         check(&mut office, &mut desktop, &[
             ("wake\tt", "\tsession\ts"),
             ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t0\t0\t1"),
+        ]);
+    }
+
+    #[test]
+    fn nobody_follows_a_thread_that_cannot_be_read() {
+        let (mut office, mut desktop) = started();
+        check(&mut office, &mut desktop, &[
+            ("join\tother\ts\t0", "\tgone"),
+            ("open\tother\t1", "\t0"),
+            ("rows\tthread\tother", ""),
         ]);
     }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import shutil
@@ -94,8 +95,12 @@ class DeliveryCore:
 
     def _say(self, fields: Iterable[Field]) -> None:
         assert self._proc.stdin is not None
-        self._proc.stdin.write(("\t".join(map(_text, fields)) + "\n").encode())
-        self._proc.stdin.flush()
+        line = ("\t".join(map(_text, fields)) + "\n").encode()
+        try:
+            self._proc.stdin.write(line)
+            self._proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"{PROGRAM} has stopped") from exc
 
     def _hear(self) -> list[str]:
         assert self._proc.stdout is not None
@@ -104,5 +109,5 @@ class DeliveryCore:
         return [unquote(field) for field in line.decode().rstrip("\n").split("\t")]
 
     def close(self) -> None:
-        with self._lock, self._proc:
+        with self._lock, contextlib.suppress(OSError), self._proc:
             pass

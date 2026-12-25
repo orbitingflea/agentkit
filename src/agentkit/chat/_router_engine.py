@@ -56,7 +56,7 @@ class DeliveryEngine:
             self._desk.close()
             raise
         self._cond = threading.Condition()
-        self.life = Lifecycle(self._cond, "Router", idle=lambda: self.says("idle"))
+        self.life = Lifecycle(self._cond, "Router", idle=self._is_idle)
         self._ipc = IPCServer(dispatch_command)
         self._executor = ThreadPoolExecutor(
             32, thread_name_prefix="agentkit-chat-router"
@@ -118,9 +118,26 @@ class DeliveryEngine:
             if is_allowed:
                 self.wake(tid)
 
+    def _is_idle(self) -> bool:
+        try:
+            return self.says("idle")
+        except RuntimeError:  # The program has stopped, so nothing can begin.
+            return True
+
+    def status(self) -> list[str]:
+        try:
+            return self.ask("status")
+        except RuntimeError:
+            return ["closed", ""]
+
+    def _mark_closed(self) -> None:
+        with contextlib.suppress(RuntimeError):
+            self.ask("close")
+
     def close(self) -> None:
-        self.life.close(on_mark=lambda: self.ask("close"), after_mark=self._ipc.close)
+        self.life.close(on_mark=self._mark_closed, after_mark=self._ipc.close)
         self._executor.shutdown(wait=True)
+        self._desk.close()
 
     def _settle(self) -> None:
         with self._cond:
@@ -161,8 +178,10 @@ class DeliveryEngine:
 
     def quit(self, owner: Owner) -> None:
         """End the work of `owner`, and let others do what still waits in its threads."""
-        threads = self.ask("quit", *owner)
-        self._settle()
+        try:
+            threads = self.ask("quit", *owner)
+        finally:
+            self._settle()
         for tid in threads:
             try:
                 self.wake(tid)

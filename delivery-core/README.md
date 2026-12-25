@@ -11,12 +11,12 @@ A row is one session in one thread, or the place for the first session of a thre
 `desk/specs/World.antt` describes the logs, the program and the disk, and everything that can happen: new messages, deleted messages, questions in any order, failed turns, and a stop of the program at any moment. `desk/lemmas/Story.antt` proves the first five rules for every sequence of such steps.
 
 - No message is lost: an agent moves past a message that calls it only after a turn with that message ended well, after the agent named that message or a later one in a post, or if the agent began to follow the thread after it.
-- An agent moves past a message with files only after a turn with it ended well. To name it in a post is not enough.
+- To name a message with files in a post is not enough to move past it, unless the agent posts from the turn that gives it the files and can only post from there.
 - A waiting message always has somebody who will handle it: a session at work, or a look at its thread that is still due. The exceptions are a closed router, and a turn that failed. The messages of a failed turn wait for the next message.
 - A thread has at most one row for a session, no free place beside a session, and no session does two things at a time.
 - A restart keeps all this, also if it comes between a change and its save.
 - Each turn makes progress: it has at least one entry, and an entry after everything that the session read or failed with before.
-- A turn has at most as many files as the runtime takes, unless one message alone has more. The thread whose first waiting message is the oldest comes first.
+- A turn has at most as many files as the runtime takes, unless one message alone has more. The thread whose first waiting message is the oldest comes first. Times count in whole seconds, and threads with the same time come in any order.
 - An agent can name its own earlier post in a new one. Then no message up to the one that it named for the earlier post stops the new one. A message with files is no exception.
 - An entry stays out of its turn only if it is deleted, or if the session wrote it. A session that replaced another one gets the posts of the old one too, in as many turns as it takes and also after a restart (`is_news` in `history/src/lib.rt`, `renew` in `desk/src/lib.rt`).
 - After `close`, no turn begins and no thread gets a new session.
@@ -66,7 +66,7 @@ A row is seven fields: thread, session, author name of its posts, the place befo
 | `fail`, owner | `1` if the owner still follows the thread of the turn |
 | `quit`, owner | The threads to `wake` |
 | `open`, thread, `1` if its work begins now | `1` if it worked |
-| `join`, thread, session, `1` if both must be free | `now`, `already`, `taken` or `in_use` |
+| `join`, thread, session, `1` if both must be free | `now`, `already`, `taken`, `in_use`, or `gone` if nobody can read the log now |
 | `leave`, thread, session | `1` if it followed the thread |
 | `unused`, session | `1` if it follows no thread and does no work |
 | `rows`, `thread` or `session`, name | The rows |

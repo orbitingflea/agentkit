@@ -125,7 +125,7 @@ class Router:
         return self._project_rows("thread", thread_id)
 
     def snapshot(self) -> RouterSnapshot:
-        pairs = groups(self._engine.ask("status"), 2)
+        pairs = groups(self._engine.status(), 2)
         names = lambda kind: frozenset(name for key, name in pairs if key == kind)
         return RouterSnapshot(
             bool(names("closed")),
@@ -146,6 +146,8 @@ class Router:
 
     def _join(self, tid: str, sid: str, *, alone: bool = False) -> str:
         answer = self._engine.ask("join", tid, sid, alone)[0]
+        if answer == "gone":
+            raise RuntimeError(f"Thread {tid!r} is unreadable")
         if answer == "taken":
             raise ValueError(f"Thread {tid!r} already has a session")
         if answer == "in_use":

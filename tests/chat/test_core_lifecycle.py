@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import threading
 from collections.abc import Mapping
@@ -23,6 +24,11 @@ from agentkit.chat._ipc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter
+
+
+def _saved_sessions(data_dir: Path) -> list[str | None]:
+    path = data_dir / "router" / "subscriptions.json"
+    return [row["session_id"] for row in json.loads(path.read_text())["rows"]]
 
 
 def _cli(env: Mapping[str, str], cmd: str, **args: object) -> dict[str, object]:
@@ -281,7 +287,7 @@ def test_close_during_start_aborts_before_persisting_or_running_turn(
     saved = store.find_by_key("p1", "k1")
     assert saved is not None
     assert [m.text for m in store.list_messages("p1", saved.id)] == ["hello"]
-    assert router.subscribers_of(saved.id) == []
+    assert _saved_sessions(tmp_path) == [None]
 
 
 def test_close_during_cold_rebuild_start_aborts_before_rebuild_turn(
@@ -334,9 +340,7 @@ def test_close_during_cold_rebuild_start_aborts_before_rebuild_turn(
         ("sess-1", f"[{msgs[0].id}] first"),
         ("sess-1", f"[{msgs[1].id}] second"),
     ]
-    saved = ThreadStore(tmp_path).find_by_key("p1", "k1")
-    assert saved is not None
-    assert [sub.session_id for sub in router.subscribers_of(saved.id)] == ["sess-1"]
+    assert _saved_sessions(tmp_path) == ["sess-1"]
 
 
 def test_concurrent_core_close_waits_for_in_flight_adapter_send(
