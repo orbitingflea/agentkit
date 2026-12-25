@@ -17,6 +17,7 @@ from agentkit.review import (
 from agentkit.review._config import (
     DEFAULT_HOST_CONFIG,
     _expand_abs_path,
+    check_boundaries,
     load_host_config,
 )
 from agentkit.review._git import (
@@ -89,7 +90,12 @@ def execute_pr_review(
     initial_pr = gh.get_pr(ref)
     extra_revs = tuple(dict.fromkeys(r for r in (since, config_ref) if r is not None))
 
-    with tempfile.TemporaryDirectory(prefix="agentkit-review-pr-repo-") as tmp_dir:
+    if local_repo is not None:
+        check_boundaries(host, None, (local_repo,))
+    host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix="agentkit-review-pr-repo-", dir=host.limits.staging_dir
+    ) as tmp_dir:
         repo_path = gh.ensure_pr_repo(
             initial_pr,
             dest_dir=Path(tmp_dir),

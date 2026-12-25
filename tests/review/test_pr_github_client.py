@@ -464,3 +464,119 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
         run_git(dest_shared_stage, "cat-file", "-p", f"{base_sha}:f0.txt").stdout
         == b"payload-0\n"
     )
+
+
+def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any, scripted_runner: Any
+) -> None:
+    from agentkit.review import RefusalError
+    from agentkit.review._pr.run import execute_pr_review
+
+    base_sha = git_repo.commit(
+        "base",
+        files={
+            "rules.md": "No bugs.\n",
+            "agentkit.review.toml": (
+                '[code_review]\nrules = ["rules.md"]\nvote_quantile = 0\n'
+                'verdicts = ["not_real", "pre_existing", "nit", "important"]\n'
+                'blocking = ["important"]\ndrop_verdict = "not_real"\n'
+                'pass_reminder = "Review passed"\n'
+            ),
+            "a.py": "x = 1\n",
+        },
+    )
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("feat", files={"a.py": "x = 2\n"})
+    pr = PrMetadata(
+        repo_slug="alice/demo",
+        number=11,
+        url="https://github.com/alice/demo/pull/11",
+        title="t",
+        body="",
+        state="open",
+        base_sha=base_sha,
+        head_sha=head_sha,
+        base_ref="main",
+        head_ref="feat",
+    )
+    seen_dest_dirs: list[Path] = []
+
+    class _FakeClient:
+        def viewer_login(self) -> str | None:
+            return None
+
+        def get_pr(self, ref: PrRef) -> PrMetadata:
+            assert ref.number == pr.number
+            return pr
+
+        def create_review_comment(
+            self,
+            ref: PrRef,
+            *,
+            commit_id: str,
+            path: str,
+            line: int,
+            body: str,
+            start_line: int | None = None,
+        ) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def create_issue(
+            self,
+            ref: PrRef,
+            *,
+            title: str,
+            body: str,
+            labels: tuple[str, ...] = (),
+        ) -> tuple[str, str]:
+            raise AssertionError("unexpected")
+
+        def ensure_pr_repo(
+            self,
+            pr: PrMetadata,
+            *,
+            dest_dir: Path,
+            local_repo: Path | None = None,
+            extra_revs: tuple[str, ...] = (),
+        ) -> Path:
+            seen_dest_dirs.append(dest_dir)
+            return git_repo.path
+
+    stage_root = tmp_path / "custom_staging"
+    host = host_config_writer(
+        "pr_stage.toml",
+        limits={"staging_dir": stage_root},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    runner = scripted_runner({"issues": []})
+    res = execute_pr_review(
+        pr.url,
+        repo=git_repo.path,
+        host_config=host,
+        runner_override=runner.override(),
+        github_client=_FakeClient(),
+    )
+    assert res.status == "ok"
+    assert len(seen_dest_dirs) == 1
+    assert seen_dest_dirs[0].parent == stage_root
+
+    nested_stage = git_repo.path / "nested_pr_stage"
+    bad_host = host_config_writer(
+        "pr_bad_stage.toml",
+        limits={"staging_dir": nested_stage},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    with pytest.raises(RefusalError, match="staging_dir"):
+        execute_pr_review(
+            pr.url,
+            repo=git_repo.path,
+            host_config=bad_host,
+            runner_override=runner.override(),
+            github_client=_FakeClient(),
+        )
+    assert not nested_stage.exists()
