@@ -381,6 +381,8 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
     state_a, state_b = tmp_path / "state_a", tmp_path / "state_b"
     _git(repo_b, "remote", "rename", "origin", "team/pool")
+    if step == "commit":  # The merge also keeps a new card that git ignores.
+        (repo_b / ".git" / "info" / "exclude").write_text("v3/items/*\n", "utf-8")
     shared_id, _ = append_item(
         repo_a,
         Pool.SYNCED,
@@ -419,4 +421,35 @@ def test_a_sync_stopped_during_a_merge_is_finished_by_the_next_one(
     assert len(bodies) == 2 and "Remote body." in (repo_b / shared).read_text("utf-8")
     assert any("Local body." in body for body in bodies)
     assert not _git(repo_b, "status", "--porcelain")
+    assert len(_git(repo_b, "ls-files", "v3/items").splitlines()) == 2
     assert len(json.loads((repo_b / "v3" / "conflicts.json").read_text("utf-8"))) == 1
+
+
+def test_a_merge_keeps_ignored_cards_and_files_it_does_not_know(tmp_path: Path) -> None:
+    _, repo_a, _, repo_b, _ = _setup_hosts(tmp_path)
+    states = {repo_a: tmp_path / "state_a", repo_b: tmp_path / "state_b"}
+    (repo_b / "v3" / "notes.txt").write_text("local notes\n", "utf-8")
+    _git(repo_b, "add", "v3/notes.txt")
+    _git(repo_b, "commit", "-qm", "notes")
+    ids = [
+        append_item(
+            repo,
+            Pool.SYNCED,
+            state_dir=state,
+            host_tag="a1" if repo == repo_a else "b1",
+            keywords="card",
+            summary=repo.name,
+            sources=("repo:s.md#L1#sha:0123456789ab",),
+            body="Body.",
+            auto_commit=True,
+            auto_push=repo == repo_a,
+        )[0]
+        for repo, state in states.items()
+    ]
+    (repo_b / ".git" / "info" / "exclude").write_text("v3/items/*\n", "utf-8")
+
+    res = sync_synced_pool(repo_b, state_dir=states[repo_b])
+    assert res.status == "merged", res.error_message
+    kept = {"v3/notes.txt", *(f"v3/items/{item_id}.md" for item_id in ids)}
+    assert kept <= set(_git(repo_b, "ls-files").splitlines())
+    assert all((repo_b / rel).is_file() for rel in kept)

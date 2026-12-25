@@ -177,12 +177,13 @@ def _merge_commit(
                 raise AgentKitMemoryError(
                     f"git merge failed for {repo}: {_git_detail(merge)}"
                 )
-            _git(tree, ["rm", "-r", "-q", "-f", "--", V3_DIRNAME], env)
+            for rel in _read_disk_files(Path(tree)):
+                Path(tree, rel).unlink()
             for rel, content in merged_files.items():
                 path = Path(tree, rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            _git(tree, ["add", "-A", "--", V3_DIRNAME], env)
+            _git(tree, ["add", "-A", "-f", "--", V3_DIRNAME], env)
             unmerged = _git(tree, ["diff", "--name-only", "--diff-filter=U"], env)
             if unmerged:
                 raise AgentKitMemoryError(
