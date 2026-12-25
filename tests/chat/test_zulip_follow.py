@@ -436,8 +436,9 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
                 break
             deadline.wait(0.02)
         assert (10, "slow", "start") in events
-        mgr.stop_sync(10, "slow")
-        assert (10, "slow", "stop") in events
+        with mgr.pause_for_send(10, "slow"):
+            assert (10, "slow", "stop") in events
+            assert not resumed.wait(timeout=0.1)
         assert resumed.wait(timeout=5.0)
         mgr.set_busy(10, "slow", False)
 
@@ -448,7 +449,12 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
                 break
             deadline.wait(0.02)
         assert (10, "old-name", "start") in events
-        stop_thread = threading.Thread(target=mgr.stop_sync, args=(10, "old-name"))
+
+        def _pause_old() -> None:
+            with mgr.pause_for_send(10, "old-name"):
+                pass
+
+        stop_thread = threading.Thread(target=_pause_old)
         stop_thread.start()
         assert rename_stop_entered.wait(timeout=5.0)
         mgr.rename(10, "old-name", "new-name")
@@ -456,6 +462,23 @@ def test_typing_stops_after_inflight_start_and_resumes_quickly_on_30s_interval()
         stop_thread.join(timeout=5.0)
         assert renamed_started.wait(timeout=5.0)
         mgr.set_busy(10, "new-name", False)
+
+        state.apply_register({"server_typing_started_wait_period_milliseconds": 1_000})
+        mgr.allow(10, "inflight")
+        mgr.set_busy(10, "inflight", True)
+        for _ in range(50):
+            if (10, "inflight", "start") in events:
+                break
+            deadline.wait(0.02)
+        inflight = lambda: [e for e in events if e[1] == "inflight"]
+        assert inflight() == [(10, "inflight", "start")]
+        with mgr.pause_for_send(10, "inflight"):
+            assert inflight() == [(10, "inflight", "start"), (10, "inflight", "stop")]
+            deadline.wait(1.2)
+            assert inflight() == [(10, "inflight", "start"), (10, "inflight", "stop")]
+        mgr.set_busy(10, "inflight", False)
+        deadline.wait(0.1)
+        assert inflight() == [(10, "inflight", "start"), (10, "inflight", "stop")]
     finally:
         release_start.set()
         release_rename_stop.set()

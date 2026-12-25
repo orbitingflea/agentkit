@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
+from collections.abc import Generator
 from typing import Literal
 
 from agentkit.chat._zulip_events import RealmState
@@ -90,8 +92,9 @@ class TypingManager:
                     self._ensure_thread_locked()
                     self._cond.notify_all()
 
-    def stop_sync(self, stream_id: int, topic: str) -> None:
-        """Stop typing before outbound `send`, resuming after the wait if still busy."""
+    @contextlib.contextmanager
+    def pause_for_send(self, stream_id: int, topic: str) -> Generator[None]:
+        """Stop typing for an outbound send and schedule resume only after it finishes."""
         slot = (stream_id, topic_fold(topic))
         stop_topic: str | None = None
         with self._cond:
@@ -100,20 +103,23 @@ class TypingManager:
                 stop_topic = prev[0]
         if stop_topic is not None:
             self._send_typing(stream_id, stop_topic, "stop")
-        delay = min(
-            _POST_SEND_RESUME_DELAY,
-            max(1.0, self._state.typing_started_wait_ms / 1000.0),
-        )
-        with self._cond:
-            if (
-                not self._closed
-                and slot in self._busy
-                and self._mode.get(slot) != "suppressed"
-                and slot not in self._active
-            ):
-                self._activate_locked(
-                    slot, self._busy[slot], due_at=time.monotonic() + delay
-                )
+        try:
+            yield
+        finally:
+            delay = min(
+                _POST_SEND_RESUME_DELAY,
+                max(1.0, self._state.typing_started_wait_ms / 1000.0),
+            )
+            with self._cond:
+                if (
+                    not self._closed
+                    and slot in self._busy
+                    and self._mode.get(slot) != "suppressed"
+                    and slot not in self._active
+                ):
+                    self._activate_locked(
+                        slot, self._busy[slot], due_at=time.monotonic() + delay
+                    )
 
     def rename(self, stream_id: int, old_topic: str, new_topic: str) -> None:
         old_slot = (stream_id, topic_fold(old_topic))
