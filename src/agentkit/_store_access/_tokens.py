@@ -9,11 +9,16 @@ import json
 import os
 import secrets
 import tempfile
+import urllib.parse
 from collections.abc import Generator
 from pathlib import Path
 
 from agentkit._store_access._core import ask, unknown_answer
-from agentkit._store_access._types import ClientConfig, StoreError
+from agentkit._store_access._types import (
+    ClientConfig,
+    StoreError,
+    StoreValidationError,
+)
 
 
 def _hash_token(token: str) -> str:
@@ -107,9 +112,33 @@ def default_client_config_path() -> Path:
     return Path.home() / ".config" / "agentkit" / "store.json"
 
 
+def _validate_client_url(url: str) -> str:
+    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise StoreValidationError(f"invalid store url: {url!r}")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise StoreValidationError(f"invalid store url: {url!r}") from exc
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or port == 0
+        or parts.username is not None
+        or parts.password is not None
+        or "?" in url
+        or "#" in url
+    ):
+        raise StoreValidationError(f"invalid store url: {url!r}")
+    return url.rstrip("/")
+
+
 def write_client_config(out_path: Path, url: str, token: str) -> None:
     """Write a client store URL and bearer token to out_path with 0600 permissions."""
-    write_private_json(out_path, {"url": url.rstrip("/"), "token": token})
+    clean_url = _validate_client_url(url)
+    if not token.strip():
+        raise StoreValidationError("bearer token must not be empty")
+    write_private_json(out_path, {"url": clean_url, "token": token})
 
 
 def load_client_config(path: Path) -> ClientConfig:
@@ -122,8 +151,9 @@ def load_client_config(path: Path) -> ClientConfig:
         raise StoreError(f"invalid client config {path}: expected JSON object")
     url = raw.get("url")
     token = raw.get("token")
-    if not isinstance(url, str) or not url.strip():
+    if not isinstance(url, str):
         raise StoreError(f"invalid client config {path}: missing url")
+    clean_url = _validate_client_url(url)
     if not isinstance(token, str) or not token.strip():
         raise StoreError(f"invalid client config {path}: missing token")
-    return ClientConfig(url=url.rstrip("/"), token=token)
+    return ClientConfig(url=clean_url, token=token)

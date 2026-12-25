@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -115,6 +116,12 @@ class Artifact:
             or not all(isinstance(item, str) for item in raw_aliases)
         ):
             raise StoreError("invalid artifact metadata payload")
+        try:
+            aliases = tuple(validate_alias(item) for item in raw_aliases)
+        except StoreValidationError as exc:
+            raise StoreError("invalid artifact metadata payload") from exc
+        if any(a >= b for a, b in itertools.pairwise(aliases)):
+            raise StoreError("invalid artifact metadata payload")
         return cls(
             artifact_id=artifact_id,
             owner=owner,
@@ -122,7 +129,7 @@ class Artifact:
             sha256=sha256,
             content_type=content_type,
             created_at=created_at,
-            aliases=tuple(raw_aliases),
+            aliases=aliases,
         )
 
 
