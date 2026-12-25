@@ -12,11 +12,11 @@ import {
   makeAgyConversation as makeAgyConversationWithTemp,
   makeHookSandbox,
   recorded,
-  runHooksWithin10Seconds,
   reply,
   useTempFolder,
   userInput,
 } from "./kit.ts";
+import { runHooksWithin10Seconds } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");

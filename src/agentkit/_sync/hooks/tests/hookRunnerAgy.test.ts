@@ -14,12 +14,12 @@ import {
   named,
   recorded,
   reply,
-  runHooksWithin10Seconds,
   stopHookContinued,
   toolResult,
   useTempFolder,
   userInput,
 } from "./kit.ts";
+import { runHooksWithin10Seconds } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");

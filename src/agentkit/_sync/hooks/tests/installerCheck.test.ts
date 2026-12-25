@@ -6,10 +6,10 @@ import {
   json,
   makeInstallerHome,
   recorded,
-  runHooks,
   takeCodexContextLimitOut,
   useTempFolder,
 } from "./kit.ts";
+import { runHooks } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");

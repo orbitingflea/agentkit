@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import { SetupHooks } from "./index.ts";
-import { canonicalizeBaseDir, postInbox } from "./tests/kit.ts";
+import { postInbox } from "./tests/inbox.ts";
+import { canonicalizeBaseDir } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");

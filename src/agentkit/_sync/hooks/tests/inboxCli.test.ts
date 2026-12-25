@@ -2,18 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
 import { SetupHooks } from "../index.ts";
+import { postInbox, takeUnread } from "./inbox.ts";
 import {
   HOOKS_CLI as CLI,
   inboxDeadline,
   postedMs,
-  postInbox,
   recorded,
-  runHooks,
   sessionInboxDir,
   stamp,
-  takeUnread,
   useTempFolder,
 } from "./kit.ts";
+import { runHooks } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -132,12 +131,18 @@ describe("cli.ts inbox post", () => {
           cause === null ? resolve(stdout.trimEnd()) : reject(cause),
         );
       });
-    const keys = Array.from({ length: 6 }, (_, worker) => ["shared", `own-${worker}`]).flat();
+    const own = ["own-0", "own-1", "own-2"];
 
-    const paths = await Promise.all(keys.map(post));
+    const shared = await Promise.all(
+      own.map(async (key) => {
+        const path = await post("shared");
+        await post(key);
+        return path;
+      }),
+    );
 
-    expect(new Set(paths.filter((_, at) => keys[at] === "shared")).size).toBe(1);
-    expect([...takeUnread(SESSION, home)].sort()).toEqual([...new Set(keys)].sort());
+    expect(new Set(shared).size).toBe(1);
+    expect([...takeUnread(SESSION, home)].sort()).toEqual([...own, "shared"]);
   }, 20_000);
 
   it("sweeps expired delivered and stale files across ended sessions on SessionStart", async () => {

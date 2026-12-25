@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
+import { postInbox, takeUnread } from "./inbox.ts";
 import {
   type HookStub as Stub,
   type TranscriptStep,
@@ -10,12 +11,10 @@ import {
   makeAgyConversation as makeAgyConversationWithTemp,
   makeHookSandbox,
   modelCallsTool,
-  postInbox,
   recorded,
   reply,
   sessionFolderName,
   toolResult,
-  takeUnread,
   useTempFolder,
   userInput,
 } from "./kit.ts";

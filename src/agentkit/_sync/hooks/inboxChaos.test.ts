@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "./bridge.ts";
-import { postInbox } from "./tests/kit.ts";
+import { postInbox } from "./tests/inbox.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeCrypto = process.getBuiltinModule("node:crypto");

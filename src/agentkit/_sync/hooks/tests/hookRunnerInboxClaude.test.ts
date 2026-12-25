@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
+import { postInbox } from "./inbox.ts";
 import {
   type HookStub as Stub,
   blockOutput as block,
   contextOutput as context,
   makeHookSandbox,
-  postInbox,
   recorded,
   sessionFolderName,
   useTempFolder,

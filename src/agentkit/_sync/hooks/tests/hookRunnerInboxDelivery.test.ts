@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { postInbox, takeUnread } from "./inbox.ts";
 import {
   HOOKS_CLI,
   type HookStub as Stub,
@@ -8,10 +9,8 @@ import {
   contextOutput as context,
   encodeT3InboxTarget,
   makeHookSandbox,
-  postInbox,
   recorded,
   sessionFolderName,
-  takeUnread,
   useTempFolder,
 } from "./kit.ts";
 
