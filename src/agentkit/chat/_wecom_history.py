@@ -103,7 +103,7 @@ def _pair_key(msg_type: str, text: str) -> str:
 def _take(
     unpaired: list[Unpaired], ts: int, key: str, sources: Collection[str]
 ) -> Unpaired | None:
-    """Remove and return the other side of a message: one of about the same second, else the earliest."""
+    """Remove and return the other side of a message, preferring nearly equal times."""
     matches = [
         entry
         for entry in unpaired
