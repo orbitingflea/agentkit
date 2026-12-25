@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from agentkit.agent import (
     FileSessionTarget,
     T3SessionTarget,
     parse_session_target,
+    prepare_hook_batch,
     resolve_hook_batch_target,
     resolve_hook_session_target,
 )
@@ -104,6 +106,35 @@ def test_resolve_hook_batch_target_precedence_and_empty_events(
             == fb_file
         )
         assert resolve_hook_batch_target(({"transcript_path": str(unusable)},)) is None
+
+
+def test_a_target_that_is_not_valid_never_selects_another_session(
+    tmp_path: Path,
+) -> None:
+    fallback = FileSessionTarget.from_input(_live_file(tmp_path / "old.jsonl"))
+    for inbox in ("garbage", "a:b", 3):
+        event = {"launch": "t3-thread", "inbox_target": inbox, "t3_thread_id": "other"}
+        assert resolve_hook_session_target(event) is None
+    for path in (3, ["old.jsonl"]):
+        events = deque([{"transcript_path": fallback.path}, {"transcript_path": path}])
+        assert resolve_hook_batch_target(events, fallback_target=fallback) is None
+    events = deque([{"transcript_path": fallback.path}, {"transcript_path": None}])
+    assert resolve_hook_batch_target(events) == fallback
+
+
+def test_a_linked_transcript_path_selects_the_real_file(tmp_path: Path) -> None:
+    real = _live_file(tmp_path / "real.jsonl")
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(real)
+    target = resolve_hook_session_target({"transcript_path": str(link)})
+    assert target == FileSessionTarget(path=str(real.resolve()))
+
+
+def test_t3_text_stays_out_of_a_batch_without_a_target() -> None:
+    event = {"launch": "t3-thread", "event": "PromptSubmit", "prompt": "raw voice"}
+    batch = prepare_hook_batch((event,))
+    assert batch.target is None and not batch.requires_trace
+    assert batch.events == ({"launch": "t3-thread", "event": "PromptSubmit"},)
 
 
 def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
