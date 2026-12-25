@@ -1,6 +1,5 @@
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], false, length, true, ℕ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from Rattle.catalog.specs use In, Text
 from Rattle.sync.types use
     ArchiveDamage, BackUp, BackedUp, Capture, Captured, Content, Counts, Delete, Deleted, Event, Fail, Failure, File, Finish,
     Hash, Hashed, Link, Linked, LocalDamage, OutOfOrder, Overlap, Phase, ReadBack, Restored, Survey, Surveyed, Sync, TooLarge

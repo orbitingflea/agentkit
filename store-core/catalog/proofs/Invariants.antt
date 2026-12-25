@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use false, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use false, true, ◌≡◌, ◌⊎◌
 from Rattle.catalog.crate.given use all_stay-given, first_foreign-given, fixed_holder-given
 from Rattle.catalog.specs use In, Is, Leads
 from Rattle.catalog.types use Artifact, Name

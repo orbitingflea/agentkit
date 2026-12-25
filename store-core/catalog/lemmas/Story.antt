@@ -1,7 +1,7 @@
 -- What the rules for one change promise about every history of changes.
 from RattleGenerated.Prelude use None, Option, Some, false, inl, inr, true, ◌≡◌, ◌≢◌
 from Rattle.catalog.specs use AllOwned, ChosenFrom, In, Resolved, Stale, Text
-from Rattle.catalog.specs.World use Binds, Row, Run, Sees, Shows, Step, Stores, World, bind, insert, next, replace, row, start
+from Rattle.catalog.specs.World use Binds, Row, Run, Sees, Shows, Step, World, bind, insert, next, replace, row, start
 from Rattle.catalog.types use Artifact, Exact, Name, Named, New, Request, Target
 from std.Path use ap, subst, sym, ◌∙◌
 

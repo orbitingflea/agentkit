@@ -4,7 +4,7 @@ use sync::{Content, Event, Failure, File, Phase, Sync, begin};
 
 use crate::question::flag;
 
-fn number(text: &str) -> Result<u64, String> {
+pub fn number(text: &str) -> Result<u64, String> {
     text.parse::<u64>().map_err(|_| format!("not a number: {text}"))
 }
 

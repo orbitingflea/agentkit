@@ -2,11 +2,8 @@
 
 use reads::{Keep, Look, Token, keep, look, owner_of};
 
+use crate::conversation::number;
 use crate::question::flag;
-
-fn size(text: &str) -> Result<u64, String> {
-    text.parse().map_err(|_| format!("not a size: {text}"))
-}
 
 fn token(line: &str) -> Result<Token, String> {
     match line.split_once('\t') {
@@ -33,10 +30,10 @@ pub fn answer<'a>(question: &[&str], mut lines: impl Iterator<Item = &'a str>) -
         ["look", wanted, has_archive, local @ ..] => {
             let local = match local {
                 [] => None,
-                [found] => Some(size(found)?),
+                [found] => Some(number(found)?),
                 _ => return Err("too many sizes".to_string()),
             };
-            match look(size(wanted)?, local, flag(has_archive)?) {
+            match look(number(wanted)?, local, flag(has_archive)?) {
                 Look::Serve => "serve\n",
                 Look::Fetch => "fetch\n",
                 Look::Lost => "lost\n",
