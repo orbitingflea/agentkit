@@ -29,6 +29,7 @@ from agentkit.chat._wecom_ws import (
     CMD_EVENT_CALLBACK,
     CMD_MSG_CALLBACK,
     CMD_SEND_MSG,
+    CMD_UPLOAD_INIT,
     WeComApiError,
     WeComWSClient,
 )
@@ -230,6 +231,26 @@ def test_displaced_before_the_subscribe_reply_stops_at_once() -> None:
         gateway.stop()
 
 
+def test_unanswered_upload_step_keeps_the_connection() -> None:
+    gateway = FakeWeComGateway(silent_cmds=(CMD_UPLOAD_INIT,))
+    gateway.start()
+    client = WeComWSClient(
+        bot_id="aib-test", secret="sec-test", ws_url=gateway.url, send_timeout=2.0
+    )
+    runner = threading.Thread(target=client.run_forever, daemon=True)
+    try:
+        runner.start()
+        assert client.wait_ready(15.0)
+        with pytest.raises(TimeoutError, match="waiting for ack"):
+            client.upload_and_send_media("alice", "a.txt", b"hello")
+        assert client.send_markdown("alice", "still here")
+        assert gateway.connections == 1
+    finally:
+        client.stop()
+        runner.join(timeout=10.0)
+        gateway.stop()
+
+
 def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
     bad_gw = FakeWeComGateway(expected_bot_id="right", expected_secret="right")
     bad_gw.start()
@@ -274,7 +295,7 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
         t.join(timeout=5.0)
         partial_gw.stop()
 
-    timeout_gw = FakeWeComGateway(drop_ack_for_send=True)
+    timeout_gw = FakeWeComGateway(silent_cmds=(CMD_SEND_MSG,))
     timeout_gw.start()
     t_adapter = WeComAdapter(
         bot_id="aib-test",

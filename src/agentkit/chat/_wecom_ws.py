@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -317,8 +316,9 @@ class WeComWSClient:
         )
         try:
             return fut.result(timeout=wait + 5.0)
-        except concurrent.futures.TimeoutError as exc:
-            fut.cancel()
+        except TimeoutError as exc:
+            if not fut.cancel():
+                return fut.result()
             if not loop.is_closed():
                 loop.call_soon_threadsafe(
                     lambda sock=ws: asyncio.ensure_future(sock.close())
