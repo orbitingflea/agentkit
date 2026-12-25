@@ -72,6 +72,7 @@ MODULE_LAYERS: dict[str, int] = {
     "zulip": 5,
     "_meeting_*": 5,
     "meeting": 5,
+    "_zoom_web_*": 5,
     "_status_feed": 5,
     "_autotitle_*": 5,
     "autotitle": 5,
