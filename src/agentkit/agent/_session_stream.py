@@ -121,10 +121,9 @@ class HookBatch(NamedTuple):
 def prepare_hook_batch(events: tuple[Mapping[str, Any], ...]) -> HookBatch:
     """Select the session before it is live and leave T3 text to its finalized trace."""
     target = next(_hook_batch_targets(events), None)
-    is_t3 = isinstance(target, T3SessionTarget)
-    if is_t3 or any(map(_is_t3_launch, events)):
+    if any(map(_is_t3_launch, events)):
         events = tuple({k: v for k, v in ev.items() if k != "prompt"} for ev in events)
-    return HookBatch(target, events, requires_trace=is_t3)
+    return HookBatch(target, events, requires_trace=isinstance(target, T3SessionTarget))
 
 
 def resolve_hook_batch_target(
