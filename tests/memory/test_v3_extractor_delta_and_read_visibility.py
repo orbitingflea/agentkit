@@ -22,6 +22,7 @@ from agentkit.memory import (
     SeatProfile,
     SourcesConfig,
     StoreLayout,
+    ValidationError,
     WriteLintConfig,
     _extract_io,
     append_item,
@@ -324,8 +325,11 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         nonlocal has_failed
         if kwargs["summary"] == "Keep logs for 30 days." and not has_failed:
             has_failed = True
-            raise OSError("no space left on device")
+            raise ValidationError("bad card")
         return append(*args, **kwargs)
+
+    def _full_disk(*args: Any, **kwargs: Any) -> None:
+        raise OSError("no space left on device")
 
     def _run(req: OrganizerRequest) -> OrganizerResult:
         drafts = [
@@ -342,6 +346,7 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         return OrganizerResult(reply=json.dumps(drafts))
 
     monkeypatch.setattr(_extract_io, "append_item", _fail_once)
+    monkeypatch.setattr(_extract_io, "append_review_needed", _full_disk)
     texts = [list(rules)] * 3
     if is_replaced:
         texts.insert(0, ["An older chat."])
