@@ -15,8 +15,6 @@
     "host": "127.0.0.1",
     "port": 8789
   },
-  "zoom_oauth_connection_user_id": null,
-  "use_t3_turn_endpoint": false,
   "t3code": {
     "base_url": "http://127.0.0.1:3773",
     "project_id": "your-t3-project-id",
