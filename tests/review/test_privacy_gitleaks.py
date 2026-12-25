@@ -13,6 +13,8 @@ from agentkit.review import ConfigError, GitTarget, PathTarget, privacy_check
 from agentkit.review._config import load_host_config
 from agentkit.review._gitleaks import scan_gitleaks
 from agentkit.review._workflow.privacy import _policy_for_slug
+from agentkit.review._workflow.privacy_regex import workspace_texts
+from agentkit.review._workspace import freeze_workspace
 
 STUB = """\
 import json, os, pathlib, sys
@@ -107,12 +109,38 @@ def test_gitleaks_failure_stops_the_check(
         )
 
     stub_gitleaks.write_text("#!/bin/sh\necho broken >&2\nexit 1\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match="exited with 1: broken"):
+    with pytest.raises(ConfigError, match="exit code 1: broken"):
+        check()
+    stub_gitleaks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="needs gitleaks 8.24"):
         check()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    with pytest.raises(ConfigError, match="cannot run gitleaks"):
+    with pytest.raises(ConfigError, match="No such file"):
         check()
     assert runner.requests == []
+
+
+def test_patch_files_are_scanned_by_changed_file_inside_the_scan_folder(
+    tmp_path: Path, stub_gitleaks: Path
+) -> None:
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    outside = tmp_path / "outside"
+    names = ("go.sum", "../../../../outside", str(outside), "x" * 300)
+    (payload / "diff.patch").write_text(
+        "".join(
+            f"diff --git a/{n} b/{n}\n+++ b/{n}\n@@ -0,0 +1 @@\n+added {i}\n"
+            for i, n in enumerate(names)
+        ),
+        encoding="utf-8",
+    )
+    with freeze_workspace(PathTarget(payload), staging_dir=tmp_path / "stage") as ws:
+        texts = workspace_texts(ws, whole_patches=False)
+    assert [(t.path, t.text) for t in texts if t.scope == "file"] == [
+        (n, f"added {i}") for i, n in enumerate(names)
+    ]
+    assert scan_gitleaks(texts, scratch_dir=tmp_path / "scratch") == ()
+    assert not outside.exists()
 
 
 def test_gitleaks_setting_changes_the_policy_digest(host_config_writer: Any) -> None:

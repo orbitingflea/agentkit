@@ -231,8 +231,13 @@ class ScanText(NamedTuple):
     text: str
 
 
-def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
-    """Return the added diff, commits, paths, files, and inspected attachments."""
+def workspace_texts(
+    ws: FrozenWorkspace, *, whole_patches: bool = True
+) -> list[ScanText]:
+    """Return the added diff, commits, paths, files, and inspected attachments.
+
+    A patch file gives its added lines by changed file, and with `whole_patches` also its full text.
+    """
     texts: list[ScanText] = []
     if ws.loader == "git" and ws.commits:
         texts.append(ScanText("commit", "commits.txt", "\n".join(ws.commits)))
@@ -245,12 +250,15 @@ def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
         )
     else:
         for rel, txt in iter_path_texts(ws.mounts[CODE_MOUNT]):
-            texts.append(ScanText("file", rel, txt))
+            added = {}
             if rel.lower().endswith((".patch", ".diff")):
                 _, added = _iter_added_diff(txt)
-                texts.extend(
-                    ScanText("file", rel, "\n".join(lines)) for lines in added.values()
-                )
+            if whole_patches or not added:
+                texts.append(ScanText("file", rel, txt))
+            texts.extend(
+                ScanText("file", path, "\n".join(lines))
+                for path, lines in added.items()
+            )
 
     for att_name in sorted(ws.inspected_attachments):
         texts.append(ScanText("attachment", "name.txt", att_name))

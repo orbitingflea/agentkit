@@ -26,6 +26,11 @@ _COMMAND = (
 )
 
 
+def _safe_parts(path: str) -> list[str]:
+    """Return relative path parts that fit any file system and keep the end of each name."""
+    return [part[-60:] for part in path.split("/") if part.strip(".")] or ["text"]
+
+
 def scan_gitleaks(
     texts: Iterable[tuple[str, str, str]], *, scratch_dir: Path
 ) -> tuple[str, ...]:
@@ -33,35 +38,32 @@ def scan_gitleaks(
 
     The scanned input cannot supply its own gitleaks config, ignore file, or allow comment.
     """
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix="agentkit-review-gitleaks-", dir=scratch_dir
-    ) as root:
-        for idx, (scope, path, text) in enumerate(texts):
-            dst = Path(root, scope, str(idx), path)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(text.encode("utf-8", "replace"))
-        try:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
+    try:
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="agentkit-review-gitleaks-", dir=scratch_dir
+        ) as root:
+            for idx, (scope, path, text) in enumerate(texts):
+                dst = Path(root, scope, str(idx), *_safe_parts(path))
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(text.encode("utf-8", "replace"))
             proc = subprocess.run(
                 _COMMAND,
                 cwd=root,
-                env={
-                    k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")
-                },
+                env=env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=False,
             )
-        except OSError as exc:
-            raise ConfigError(
-                f"[privacy_check].gitleaks: cannot run gitleaks: {exc}"
-            ) from exc
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", "replace").strip()
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip()
+            raise OSError(f"exit code {proc.returncode}: {detail}")
+        findings = json.loads(proc.stdout)
+    except (OSError, ValueError) as exc:
         raise ConfigError(
-            f"[privacy_check].gitleaks: gitleaks exited with {proc.returncode}: {detail}"
-        )
-    findings = json.loads(proc.stdout)
+            f"[privacy_check].gitleaks: scan failed (needs gitleaks 8.24 or later on PATH): {exc}"
+        ) from exc
     return tuple(
         sorted({f"{f['File'].partition('/')[0]}:{f['RuleID']}" for f in findings})
     )

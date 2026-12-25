@@ -215,7 +215,7 @@ pattern = '\binternal\.example\.com\b'
 
 The regex rules and [gitleaks](https://github.com/gitleaks/gitleaks) are two pre-scans. Each one that is configured runs before any model, on the added lines, commit subjects, changed paths, files, and inspected attachments. If either one finds a match, the result is a leak and no model runs. The reason names the rules that matched and does not repeat the matched text.
 
-`gitleaks = true` needs `gitleaks` 8.24 or later on `PATH`. If `gitleaks` is missing or fails, the privacy check fails with exit code `2`. The scan always uses the built-in rules of gitleaks. It ignores `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments in the checked input.[^gitleaks]
+`gitleaks = true` needs `gitleaks` 8.24 or later on `PATH`. If `gitleaks` is missing or fails, the privacy check fails with exit code `2`. The scan always uses the built-in rules of gitleaks. It ignores `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments in the checked input. In a `.patch` or `.diff` file, gitleaks scans only the added lines, under the name of each changed file.[^gitleaks]
 
 Example output (metadata omitted):
 
