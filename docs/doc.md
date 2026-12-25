@@ -1,0 +1,61 @@
+---
+okf_version: "0.2"
+type: Reference
+title: agentkit doc
+description: Manage standalone OKF v0.2 documentation repositories with deterministic checks, git checkpoints, and scheduled patrols.
+generated: { by: agentkit, at: 2026-12-25T17:50:33Z }
+sources:
+  - id: doc-cli
+    resource: ../src/agentkit/doc/_cli.py
+  - id: doc-config
+    resource: ../src/agentkit/doc/_config.py
+  - id: doc-check
+    resource: ../src/agentkit/doc/_check.py
+  - id: doc-patrol
+    resource: ../src/agentkit/doc/_patrol.py
+  - id: doc-skill
+    resource: ../src/agentkit/assets/doc/skills/agentkit-doc/SKILL.md
+---
+
+# agentkit doc
+
+`agentkit doc` manages standalone Open Knowledge Format (OKF v0.2) documentation repositories (separate git repositories, not `docs/` folders inside code repositories).[^doc-cli] Working agents edit documentation pages directly; commits and uncommitted changes above the recorded git checkpoint stay unconfirmed until a patrol reviews them and advances the checkpoint.[^doc-patrol]
+
+The module packages the `agentkit-doc` skill and full OKF v0.2 specification, synced automatically by `agentkit sync` unless `"doc": false` is set in `~/.agentkit/config.json`.[^doc-skill]
+
+## Configuration and state
+
+Configuration lives in `~/.config/agentkit-doc/config.toml` (override with `--config`, `AGENTKIT_DOC_CONFIG`, or `XDG_CONFIG_HOME`).[^doc-config]
+
+```toml
+[patrol]
+runner = "claude"
+model = "<model-id>"
+effort = "high"
+timeout_seconds = 1800
+
+[repos.handbook]
+path = "/path/to/handbook-docs"
+code_roots = ["/path/to/app"]
+transcript_roots = ["/path/to/recent-transcripts"]
+transcript_archives = ["/path/to/transcript-archives"]
+```
+
+State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-dir`, `AGENTKIT_DOC_STATE_DIR`, or `XDG_STATE_HOME`) and stores each repository's recorded `checkpoint` commit SHA and per-folder `folder_visits` UTC timestamps.[^doc-config]
+
+## Commands
+
+All subcommands accept `--config` and `--state-dir`.[^doc-cli]
+
+- `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 lint checks on non-ignored Markdown pages (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets). Exits `0` when clean and `1` when issues are found.[^doc-check]
+- `agentkit doc status [--repo <name>] [--json]`: shows the recorded checkpoint SHA, unconfirmed commits and dirty files above the checkpoint, and the oldest-unvisited folder per repository.[^doc-cli]
+- `agentkit doc checkpoint [--repo <name>] [--commit <sha>]`: records `HEAD` (or `--commit`) as the repository checkpoint after validating every selected repository.[^doc-cli]
+- `agentkit doc mark-visited <folder> [--repo <name>]`: records the current UTC timestamp for a repository-relative folder (`.` for the repository root).[^doc-cli]
+- `agentkit doc patrol incremental [--repo <name>] [--dry-run]`: exits cleanly without running an agent when no selected repository has unconfirmed changes; otherwise runs a host-workspace patrol agent with full tools and `AGENTKIT_MEMORY_ORGANIZER=1` over the diff since the checkpoint and working-tree changes.[^doc-patrol]
+- `agentkit doc patrol refresh [--repo <name>] [--folder <folder>] [--dry-run]`: selects the single oldest-unvisited folder (never-visited first, then oldest UTC timestamp) and runs a host-workspace patrol agent scoped to that folder.[^doc-patrol]
+
+[^doc-cli]: CLI subcommands and exit status handling in `src/agentkit/doc/_cli.py`.
+[^doc-config]: Config file schema and environment overrides in `src/agentkit/doc/_config.py`.
+[^doc-check]: Deterministic OKF v0.2 page checks in `src/agentkit/doc/_check.py`.
+[^doc-patrol]: Incremental and folder-refresh patrol execution in `src/agentkit/doc/_patrol.py`.
+[^doc-skill]: Packaged OKF v0.2 documentation skill in `src/agentkit/assets/doc/skills/agentkit-doc/SKILL.md`.
