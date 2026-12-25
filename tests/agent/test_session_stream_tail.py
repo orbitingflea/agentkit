@@ -340,14 +340,17 @@ def test_t3_command_batch_stops_at_earliest_pending_position(
     serve_t3(monkeypatch, show)
     target = T3SessionTarget(thread_id="voice", base_dir=str(tmp_path))
     batch = target.read()
+    assert batch is not None
     assert batch.has_pending
     assert batch.end_cursor == T3SessionCursor(position=0)
     assert [event.seq for event in batch.events] == [1]
     same = target.read(cursor=batch.end_cursor, min_work=1000)
+    assert same is not None
     assert same.unread_work_tokens == 0 and same.has_pending
 
     items[1] = _t3_item(2, "user", "transcribed")
     resumed = target.read(cursor=batch.end_cursor)
+    assert resumed is not None
     assert [event.seq for event in resumed.events] == [1, 3, 4]
     assert resumed.end_cursor == T3SessionCursor(position=3)
 
