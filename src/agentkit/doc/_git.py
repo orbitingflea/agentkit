@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from agentkit.doc._config import DocError, RepoConfig
 from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso_epoch
@@ -54,6 +55,12 @@ class RepoStatus:
     folders: tuple[str, ...]
     oldest_unvisited_folder: str | None
     oldest_unvisited_at: str | None
+
+
+class _DocTree(NamedTuple):
+    root: Path
+    subdir: str
+    pathspec: tuple[str, ...]
 
 
 def _git_env() -> dict[str, str]:
@@ -111,40 +118,51 @@ def resolve_commit(repo_path: Path, ref: str) -> str:
     return proc.stdout.strip()
 
 
-def list_markdown_files(repo_path: Path) -> tuple[str, ...]:
-    """Return sorted relative paths of existing, non-ignored, non-hidden Markdown files."""
-    root = repo_path.resolve()
+def _doc_tree(repo: RepoConfig) -> _DocTree:
+    root = ensure_git_repo(repo.path)
+    subdir = _resolve_folder(root, repo.subdir)
+    if subdir == "." and not repo.ignore:
+        return _DocTree(root, subdir, ())
+    excludes = (f":(exclude,glob){pattern}" for pattern in repo.ignore)
+    return _DocTree(root, subdir, ("--", f":(literal){subdir}", *excludes))
+
+
+def _is_hidden(rel: str, subdir: str) -> bool:
+    parts = PurePosixPath(rel).relative_to(subdir).parts
+    return any(part.startswith(".") for part in parts)
+
+
+def list_markdown_files(repo: RepoConfig) -> tuple[str, ...]:
+    """Return sorted repository-relative paths of the documentation tree's pages."""
+    root, subdir, pathspec = _doc_tree(repo)
     proc = _run_git(
         root,
-        ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"],
+        ["ls-files", "-z", "--cached", "--others", "--exclude-standard", *pathspec],
     )
     paths: set[str] = set()
     for rel in proc.stdout.split("\0"):
-        if not rel:
-            continue
-        parts = PurePosixPath(rel).parts
-        if any(part.startswith(".") for part in parts):
+        if not rel.endswith(".md") or _is_hidden(rel, subdir):
             continue
         if (root / rel).is_file():
             paths.add(rel)
     return tuple(sorted(paths))
 
 
-def discover_folders(repo_path: Path) -> tuple[str, ...]:
+def discover_folders(repo: RepoConfig) -> tuple[str, ...]:
     """Return sorted relative folder names containing non-ignored Markdown files."""
     folders: set[str] = set()
-    for rel in list_markdown_files(repo_path):
+    for rel in list_markdown_files(repo):
         parent = PurePosixPath(rel).parent.as_posix()
         folders.add("." if parent in ("", ".") else parent)
     return tuple(sorted(folders))
 
 
-def list_folder_markdown_files(repo_path: Path, folder: str) -> tuple[str, ...]:
+def list_folder_markdown_files(repo: RepoConfig, folder: str) -> tuple[str, ...]:
     """Return sorted Markdown paths directly inside one normalized folder."""
     normalized = normalize_folder(folder)
     return tuple(
         rel
-        for rel in list_markdown_files(repo_path)
+        for rel in list_markdown_files(repo)
         if PurePosixPath(rel).parent.as_posix() == normalized
     )
 
@@ -157,10 +175,9 @@ def select_global_oldest_unvisited(
         tuple[tuple[int, float, str, str], RepoConfig, str, str | None]
     ] = []
     for repo in repos:
-        root = ensure_git_repo(repo.path)
         repo_state = state.repos.get(repo.name)
         visits = repo_state.folder_visits if repo_state is not None else {}
-        for folder in discover_folders(root):
+        for folder in discover_folders(repo):
             stamp = visits.get(folder)
             epoch = parse_iso_epoch(stamp)
             key = (
@@ -176,10 +193,10 @@ def select_global_oldest_unvisited(
 
 
 def collect_unconfirmed_diff(
-    repo_path: Path, status: RepoStatus, *, max_chars: int = 60_000
+    repo: RepoConfig, status: RepoStatus, *, max_chars: int = 60_000
 ) -> str:
     """Build a bounded unified diff covering commits above checkpoint and dirty files."""
-    root = ensure_git_repo(repo_path)
+    root, subdir, pathspec = _doc_tree(repo)
     diff_base = ("-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff")
     parts: list[str] = []
 
@@ -187,7 +204,7 @@ def collect_unconfirmed_diff(
         if status.checkpoint is not None and not status.checkpoint_missing:
             if status.head != status.checkpoint:
                 diff_out = _run_git(
-                    root, [*diff_base, status.checkpoint, status.head]
+                    root, [*diff_base, status.checkpoint, status.head, *pathspec]
                 ).stdout.strip()
                 if diff_out:
                     parts.append(diff_out)
@@ -196,24 +213,24 @@ def collect_unconfirmed_diff(
                 root, ["hash-object", "-t", "tree", "/dev/null"]
             ).stdout.strip()
             diff_out = _run_git(
-                root, [*diff_base, empty_tree, status.head]
+                root, [*diff_base, empty_tree, status.head, *pathspec]
             ).stdout.strip()
             if diff_out:
                 parts.append(diff_out)
-        dirty_diff = _run_git(root, [*diff_base, status.head]).stdout.strip()
+        dirty_diff = _run_git(root, [*diff_base, status.head, *pathspec]).stdout.strip()
         if dirty_diff:
             parts.append(dirty_diff)
     else:
         for args in ([*diff_base, "--cached"], [*diff_base]):
-            out = _run_git(root, args).stdout.strip()
+            out = _run_git(root, [*args, *pathspec]).stdout.strip()
             if out:
                 parts.append(out)
 
     untracked_proc = _run_git(
-        root, ["ls-files", "-z", "--others", "--exclude-standard"]
+        root, ["ls-files", "-z", "--others", "--exclude-standard", *pathspec]
     )
     for rel in sorted(p for p in untracked_proc.stdout.split("\0") if p):
-        if any(part.startswith(".") for part in PurePosixPath(rel).parts):
+        if _is_hidden(rel, subdir):
             continue
         file_path = root / rel
         if file_path.is_symlink():
@@ -249,13 +266,20 @@ def collect_unconfirmed_diff(
     return combined
 
 
-def resolve_repo_folder(repo_path: Path, folder: str) -> str:
-    """Normalize folder and verify it exists inside repo_path."""
+def _resolve_folder(root: Path, folder: str) -> str:
     normalized = normalize_folder(folder)
-    root = repo_path.resolve()
     target = root if normalized == "." else (root / normalized).resolve(strict=False)
     if not target.is_relative_to(root) or not target.is_dir():
         raise DocError(f"folder {normalized!r} does not exist in {root}")
+    return normalized
+
+
+def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
+    """Normalize a repository-relative folder and verify it is in the documentation tree."""
+    root, subdir, _ = _doc_tree(repo)
+    normalized = _resolve_folder(root, folder)
+    if not PurePosixPath(normalized).is_relative_to(subdir):
+        raise DocError(f"folder {normalized!r} is outside subdir {subdir!r}")
     return normalized
 
 
@@ -277,9 +301,10 @@ def select_oldest_unvisited(
     return best, stamp if parse_iso_epoch(stamp) is not None else None
 
 
-def _status_entries(repo_path: Path) -> list[str]:
+def _status_entries(repo_path: Path, pathspec: tuple[str, ...]) -> list[str]:
     proc = _run_git(
-        repo_path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
+        repo_path,
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all", *pathspec],
     )
     tokens = proc.stdout.split("\0")
     dirty: list[str] = []
@@ -299,12 +324,23 @@ def _status_entries(repo_path: Path) -> list[str]:
 
 
 def _read_commits(
-    repo_path: Path, rev_range: str
+    repo_path: Path, rev_range: str, pathspec: tuple[str, ...]
 ) -> tuple[tuple[CommitSummary, ...], int]:
-    total = int(_run_git(repo_path, ["rev-list", "--count", rev_range]).stdout.strip())
+    total = int(
+        _run_git(
+            repo_path, ["rev-list", "--count", rev_range, *pathspec]
+        ).stdout.strip()
+    )
     proc = _run_git(
         repo_path,
-        ["log", f"-n{_MAX_COMMIT_LIST}", "-z", "--format=%H%x1f%s", rev_range],
+        [
+            "log",
+            f"-n{_MAX_COMMIT_LIST}",
+            "-z",
+            "--format=%H%x1f%s",
+            rev_range,
+            *pathspec,
+        ],
     )
     commits = tuple(
         CommitSummary(sha=item.partition("\x1f")[0], subject=item.partition("\x1f")[2])
@@ -316,11 +352,11 @@ def _read_commits(
 
 def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoStatus:
     """Inspect git checkpoint, unconfirmed commits, dirty state, and oldest folder."""
-    resolved = ensure_git_repo(repo.path)
+    resolved, _, pathspec = _doc_tree(repo)
     head = head_sha(resolved)
     checkpoint = repo_state.checkpoint if repo_state is not None else None
     visits = repo_state.folder_visits if repo_state is not None else {}
-    dirty_files = _status_entries(resolved)
+    dirty_files = _status_entries(resolved, pathspec)
     commits: tuple[CommitSummary, ...] = ()
     commit_count = 0
     missing = False
@@ -328,7 +364,7 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
 
     if head is not None:
         if checkpoint is None:
-            commits, commit_count = _read_commits(resolved, head)
+            commits, commit_count = _read_commits(resolved, head, pathspec)
         elif head != checkpoint:
             exists = (
                 _run_git(
@@ -340,7 +376,7 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
             )
             if not exists:
                 missing = True
-                commits, commit_count = _read_commits(resolved, head)
+                commits, commit_count = _read_commits(resolved, head, pathspec)
             else:
                 anc = (
                     _run_git(
@@ -351,16 +387,18 @@ def inspect_repo_status(repo: RepoConfig, repo_state: RepoState | None) -> RepoS
                     == 0
                 )
                 diverged = not anc
-                commits, commit_count = _read_commits(resolved, f"{checkpoint}..{head}")
+                commits, commit_count = _read_commits(
+                    resolved, f"{checkpoint}..{head}", pathspec
+                )
 
     has_unconfirmed = bool(
         dirty_files
         or commit_count
         or missing
         or diverged
-        or (checkpoint is not None and head != checkpoint)
+        or (checkpoint is not None and head is None)
     )
-    folders = discover_folders(resolved)
+    folders = discover_folders(repo)
     oldest, oldest_at = select_oldest_unvisited(folders, visits)
     return RepoStatus(
         repo=repo.name,

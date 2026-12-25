@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 
 from agentkit._markdown import render
@@ -31,6 +32,7 @@ from agentkit.doc._git import (
 from agentkit.doc._state import load_state
 
 ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"
+_SKILL_PATH = files("agentkit").joinpath("assets/doc/skills/agentkit-doc/SKILL.md")
 _TILDE_RUN_RE = re.compile(r"~+")
 
 
@@ -78,7 +80,7 @@ def build_incremental_prompt(
     state_dir: Path | None = None,
 ) -> str:
     """Render the verbatim incremental patrol prompt for one repository."""
-    diff = collect_unconfirmed_diff(status.path, status)
+    diff = collect_unconfirmed_diff(repo, status)
     shown = len(status.unconfirmed_commits)
     total = status.unconfirmed_commit_count
     commit_count = f"{shown} of {total}" if total > shown else str(total)
@@ -88,6 +90,7 @@ def build_incremental_prompt(
     )
     context = render(
         "doc/patrol_context#incremental",
+        skill_path=_SKILL_PATH,
         repo_name=repo.name,
         repo_path=str(status.path),
         checkpoint=status.checkpoint or "none",
@@ -126,9 +129,10 @@ def build_refresh_prompt(
     state_dir: Path | None = None,
 ) -> str:
     """Render the verbatim folder-refresh patrol prompt for one repository folder."""
-    folder_files = list_folder_markdown_files(repo_path, target_folder)
+    folder_files = list_folder_markdown_files(repo, target_folder)
     context = render(
         "doc/patrol_context#refresh",
+        skill_path=_SKILL_PATH,
         repo_name=repo.name,
         repo_path=str(repo_path),
         target_folder=target_folder,
@@ -274,8 +278,7 @@ def run_patrol_refresh(
         target_repo = resolve_single_repo(
             config, repo_name, context="patrol refresh --folder"
         )
-        repo_path = ensure_git_repo(target_repo.path)
-        target_folder = resolve_repo_folder(repo_path, folder)
+        target_folder = resolve_repo_folder(target_repo, folder)
         repo_state = state.repos.get(target_repo.name)
         last_visited = (
             repo_state.folder_visits.get(target_folder) if repo_state else None
@@ -285,8 +288,8 @@ def run_patrol_refresh(
         if picked is None:
             return None
         target_repo, target_folder, last_visited = picked
-        repo_path = ensure_git_repo(target_repo.path)
 
+    repo_path = ensure_git_repo(target_repo.path)
     prompt = build_refresh_prompt(
         target_repo,
         repo_path,

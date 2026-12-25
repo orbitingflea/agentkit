@@ -22,7 +22,14 @@ _MAX_CONFIG_BYTES = 1_048_576
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _TOP_KEYS = frozenset({"repos", "patrol"})
 _REPO_KEYS = frozenset(
-    {"path", "code_roots", "transcript_roots", "transcript_archives"}
+    {
+        "path",
+        "subdir",
+        "ignore",
+        "code_roots",
+        "transcript_roots",
+        "transcript_archives",
+    }
 )
 _PATROL_KEYS = frozenset({"runner", "model", "effort", "timeout_seconds"})
 
@@ -41,6 +48,8 @@ class RepoConfig:
 
     name: str
     path: Path
+    subdir: str = "."
+    ignore: tuple[str, ...] = ()
     code_roots: tuple[Path, ...] = ()
     transcript_roots: tuple[Path, ...] = ()
     transcript_archives: tuple[Path, ...] = ()
@@ -119,6 +128,14 @@ def _resolve_paths(raw: Any, base_dir: Path, field: str) -> tuple[Path, ...]:
     return tuple(_resolve_path(v, base_dir, f"{field}[{i}]") for i, v in enumerate(raw))
 
 
+def _parse_ignore(raw: Any, field: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not all(
+        isinstance(pattern, str) and pattern.strip() for pattern in raw
+    ):
+        raise ConfigError(f"{field} must be a list of non-empty glob strings")
+    return tuple(raw)
+
+
 def _parse_patrol(raw: Any) -> PatrolConfig:
     tbl = _table(raw, "patrol", _PATROL_KEYS)
     runner = _req_str(tbl, "runner", "patrol")
@@ -167,6 +184,10 @@ def load_config(path: Path | None = None) -> DocConfig:
         repos[name] = RepoConfig(
             name=name,
             path=_resolve_path(entry["path"], base_dir, f"repos.{name}.path"),
+            subdir=(
+                _req_str(entry, "subdir", f"repos.{name}") if "subdir" in entry else "."
+            ),
+            ignore=_parse_ignore(entry.get("ignore", []), f"repos.{name}.ignore"),
             code_roots=_resolve_paths(
                 entry.get("code_roots"), base_dir, f"repos.{name}.code_roots"
             ),

@@ -3,12 +3,14 @@ okf_version: "0.2"
 type: Reference
 title: agentkit doc
 description: Manage standalone OKF v0.2 documentation repositories with deterministic checks, git checkpoints, and scheduled patrols.
-generated: { by: agentkit, at: 2026-12-25T17:50:33Z }
+generated: { by: agentkit, at: 2026-12-25T18:27:47Z }
 sources:
   - id: doc-cli
     resource: ../src/agentkit/doc/_cli.py
   - id: doc-config
     resource: ../src/agentkit/doc/_config.py
+  - id: doc-git
+    resource: ../src/agentkit/doc/_git.py
   - id: doc-check
     resource: ../src/agentkit/doc/_check.py
   - id: doc-patrol
@@ -36,10 +38,19 @@ timeout_seconds = 1800
 
 [repos.handbook]
 path = "/path/to/handbook-docs"
+subdir = "docs"
+ignore = ["docs/drafts/**", "**/README.md"]
 code_roots = ["/path/to/app"]
 transcript_roots = ["/path/to/recent-transcripts"]
 transcript_archives = ["/path/to/transcript-archives"]
 ```
+
+`path` is the git repository root, which checkpoints and internal link targets use. Two optional keys limit what `check`, `status`, `mark-visited`, and the patrols cover.[^doc-git]
+
+- `subdir`: the repository-relative folder that holds the documentation tree (default: the repository root). Links from it to other files in the same repository stay valid.
+- `ignore`: Git glob patterns to leave out. Patterns are relative to the repository root, not to `subdir`; `*` stays within one path segment and `**/` matches any depth.
+
+Folder names in commands, output, and state are always relative to the repository root.[^doc-git]
 
 State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-dir`, `AGENTKIT_DOC_STATE_DIR`, or `XDG_STATE_HOME`) and stores each repository's recorded `checkpoint` commit SHA and per-folder `folder_visits` UTC timestamps.[^doc-config]
 
@@ -47,7 +58,7 @@ State lives in `~/.local/state/agentkit-doc/state.json` (override with `--state-
 
 All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
-- `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 lint checks on non-ignored Markdown pages (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets). Exits `0` when clean and `1` when issues are found.[^doc-check]
+- `agentkit doc check [--repo <name>] [--json]`: runs deterministic OKF v0.2 lint checks on Markdown pages that neither Git nor `ignore` excludes (YAML frontmatter `type` and `description` on non-reserved pages, 1:1 `sources[].id` and body footnote correspondence, and internal Markdown link targets, except targets that start with `$`, such as `$repo/page.md`). Exits `0` when clean and `1` when issues are found.[^doc-check]
 - `agentkit doc status [--repo <name>] [--json]`: shows the recorded checkpoint SHA, unconfirmed commits and dirty files above the checkpoint, and the oldest-unvisited folder per repository.[^doc-cli]
 - `agentkit doc checkpoint [--repo <name>] [--commit <sha>]`: records `HEAD` (or `--commit`) as the repository checkpoint after validating every selected repository.[^doc-cli]
 - `agentkit doc mark-visited <folder> [--repo <name>]`: records the current UTC timestamp for a repository-relative folder (`.` for the repository root).[^doc-cli]
@@ -56,6 +67,7 @@ All subcommands accept `--config` and `--state-dir`.[^doc-cli]
 
 [^doc-cli]: CLI subcommands and exit status handling in `src/agentkit/doc/_cli.py`.
 [^doc-config]: Config file schema and environment overrides in `src/agentkit/doc/_config.py`.
+[^doc-git]: Documentation tree scope and change detection in `src/agentkit/doc/_git.py`.
 [^doc-check]: Deterministic OKF v0.2 page checks in `src/agentkit/doc/_check.py`.
 [^doc-patrol]: Incremental and folder-refresh patrol execution in `src/agentkit/doc/_patrol.py`.
 [^doc-skill]: Packaged OKF v0.2 documentation skill in `src/agentkit/assets/doc/skills/agentkit-doc/SKILL.md`.
