@@ -117,7 +117,7 @@ fn resolve_helper_root(state_home: &Path, bucket: &str, sid: &str, h_name: &str)
 }
 
 /// Queue one event for each due helper and wake its worker.
-/// Returns an error naming every queue that could not store the event.
+/// Returns an error when the event is unreadable, or naming every queue that could not store it.
 pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
     if raw.trim().is_empty() {
         return Ok(());
@@ -131,10 +131,7 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
     if disabled.contains("helper") {
         return Ok(());
     }
-    let ev: Value = match parse_json_unbounded(raw) {
-        Ok(v) => v,
-        Err(_) => return Ok(()),
-    };
+    let ev = parse_json_unbounded(raw).map_err(|err| format!("event not queued: {err}"))?;
     let Some(ev_map) = ev.as_object() else {
         return Ok(());
     };

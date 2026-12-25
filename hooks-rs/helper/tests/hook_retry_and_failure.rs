@@ -134,3 +134,20 @@ helper = "working"
 
     fs::remove_dir_all(home.tmp).unwrap();
 }
+
+#[test]
+fn an_event_nested_too_deep_for_the_worker_is_reported() {
+    let home = home_with_config("agentkit-helper-deep", "");
+    let deep = format!(
+        r#"{{"event":"Stop","session_id":"s","tool_input":{}{}}}"#,
+        "[".repeat(1_010),
+        "]".repeat(1_010)
+    );
+    let out = run_hook_output(&home.cfg, &home.state, &deep, &[]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("nesting depth"), "got: {stderr:?}");
+
+    fs::remove_dir_all(home.tmp).unwrap();
+}
