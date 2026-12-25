@@ -29,7 +29,7 @@ The runner looks up the program, `command[0]`, as follows. It never looks in the
 
 - An absolute path is used as it is.
 - A relative path with a folder part, such as `checks/size.py` or `./size.py`, is taken from the hooks folder of the rule file.
-- A bare name is taken from the hooks folder of the rule file when it is there, and from `PATH` when it is not.
+- A bare name is taken from the hooks folder of the rule file when it is there, and from `PATH` when it is not. The names that `agentkit-hooks-runner inspect --json` lists under `builtInPrograms` run inside the runner, so they are not looked up on `PATH`.
 - A leading `~` or `~/` in the program or an argument is the home folder.
 
 A file is invalid when it is not a JSON object, a list is empty, a value is not one of those above, `command[0]` is empty, or it has a key that is not in the table. `tools`, `timeout`, `enabled`, `version` and `hooks` are such keys. An invalid file is skipped, and the other files of the folder still run. The runner writes one line for it to `~/.agentkit/state/errors.jsonl` when a session starts, and `check` lists it.

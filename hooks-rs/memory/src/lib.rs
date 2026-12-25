@@ -2,8 +2,6 @@ mod config;
 mod path_util;
 mod policy;
 
-use std::path::Path;
-
 use agentkit_hook_common::json::parse_json_unbounded;
 use serde_json::Value;
 
@@ -14,7 +12,7 @@ pub use policy::{blocked_write_reason, format_block_reply, is_protected_shell_wr
 /// Process one decoded `agentkit` hook JSON payload from stdin.
 /// Returns `Some(json_line_with_newline)` when a write must be blocked, else `None`.
 /// Allows the write when the payload or `host.toml` cannot be read.
-pub fn handle_stdin(raw: &str, host_config: Option<&Path>) -> Option<String> {
+pub fn handle_stdin(raw: &str) -> Option<String> {
     if raw.trim().is_empty() {
         return None;
     }
@@ -28,7 +26,7 @@ pub fn handle_stdin(raw: &str, host_config: Option<&Path>) -> Option<String> {
         return None;
     }
 
-    let roots = load_protected_roots(host_config)?;
+    let roots = load_protected_roots()?;
 
     let mut raw_paths: Vec<&str> = Vec::new();
     let mut cmd: Option<&str> = None;

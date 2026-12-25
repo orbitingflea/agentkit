@@ -1,11 +1,10 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Python hooks and workers read the same events. On Python 3.11 their JSON reader and its callers
-/// share a limit of 1,000 levels.
-pub const MAX_JSON_DEPTH: usize = 900;
+const MAX_JSON_DEPTH: usize = 1024;
 
-fn check_json_depth(text: &str, max_depth: usize) -> Result<(), String> {
+/// Fails when arrays and objects of `text` are nested more than `max_depth` levels.
+pub fn check_json_depth(text: &str, max_depth: usize) -> Result<(), String> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut depth = 0usize;

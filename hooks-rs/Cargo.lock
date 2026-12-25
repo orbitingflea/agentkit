@@ -22,13 +22,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentkit-hooks-runner"
+name = "agentkit-hooks"
 version = "0.1.0"
 dependencies = [
  "agentkit-hook-common",
  "libc",
  "rusqlite",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agentkit-hooks-runner"
+version = "0.1.0"
+dependencies = [
+ "agentkit-helper-hook",
+ "agentkit-hook-common",
+ "agentkit-hooks",
+ "agentkit-memory-write-guard",
+ "libc",
+ "rusqlite",
  "serde_json",
 ]
 

@@ -1,6 +1,7 @@
 mod exec;
 mod handoff;
 mod inbox_answer;
+mod parts;
 mod reply;
 mod rules;
 mod t3_command;
@@ -8,6 +9,8 @@ mod t3_command;
 pub use exec::{run_child_with_timeout, ChildOutcome};
 pub use handoff::{fit_context, fit_whole, inline_context_limit};
 pub use inbox_answer::answer_inbox_needs_launch_detection;
+pub(crate) use parts::part_names;
+pub use parts::{run_part, Part};
 pub(crate) use rules::configured_rules;
 pub use rules::{
     load_hook_rules, load_user_rules, parse_rule, resolve_program, rule_file, HookRules,

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentkit_hook_common::home::current_home;
-use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hook_common::json::{check_json_depth, parse_json_unbounded};
 use agentkit_hook_common::modules::load_disabled_modules;
 use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
 use serde_json::{Map, Value};
@@ -18,6 +18,10 @@ pub use spawn::{resolve_worker_bin, spawn_workers_with_env};
 pub use state::{
     clamp_deadline_ts, due, load_state, normalize_json_nonfinite_numbers, HelperState,
 };
+
+/// The worker reads the queued event with Python, whose JSON reader and its callers share a limit of
+/// 1,000 levels.
+const MAX_QUEUED_JSON_DEPTH: usize = 900;
 
 pub fn agentkit_helper_home(env_var: &str, default_rel: &str) -> Option<PathBuf> {
     if let Some(val) = std::env::var_os(env_var) {
@@ -131,7 +135,9 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
     if disabled.contains("helper") {
         return Ok(());
     }
-    let ev = parse_json_unbounded(raw).map_err(|err| format!("event not queued: {err}"))?;
+    let ev = check_json_depth(raw, MAX_QUEUED_JSON_DEPTH)
+        .and_then(|()| parse_json_unbounded(raw))
+        .map_err(|err| format!("event not queued: {err}"))?;
     let Some(ev_map) = ev.as_object() else {
         return Ok(());
     };

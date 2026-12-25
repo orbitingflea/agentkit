@@ -1,10 +1,10 @@
-mod common;
-
 use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::time::Duration;
 
-use common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
+use crate::common::{
+    helper_hook, hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script,
+};
 
 #[test]
 fn idle_zero_io_due_queueing_lock_check_and_fallback_spawn() {
@@ -339,7 +339,7 @@ helper = "light"
         ("PATH", path_env.as_str()),
         ("AGENTKIT_HELPER_BIN", worker_str.as_str()),
     ];
-    let mut cmd = std::process::Command::new(common::bin_path());
+    let mut cmd = helper_hook();
     cmd.env("HOME", &tmp)
         .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)

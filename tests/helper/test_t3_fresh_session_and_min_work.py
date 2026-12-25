@@ -22,8 +22,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _helper_hook_bin() -> str:
-    built = _REPO_ROOT / "hooks-rs/target/release/agentkit-helper-hook"
-    hook_bin = str(built) if built.is_file() else shutil.which("agentkit-helper-hook")
+    built = _REPO_ROOT / "hooks-rs/target/release/agentkit-hooks-runner"
+    hook_bin = str(built) if built.is_file() else shutil.which("agentkit-hooks-runner")
     assert hook_bin is not None
     return hook_bin
 
@@ -114,7 +114,7 @@ helper = "watch"
 
     def fire_hook(ev: dict[str, Any]) -> None:
         res = subprocess.run(
-            [hook_bin],
+            [hook_bin, "agentkit-helper-hook"],
             input=json.dumps(ev),
             capture_output=True,
             text=True,
@@ -287,7 +287,7 @@ helper = "watch"
 
     def fire_hook(ev: dict[str, Any], tx_path: Path | None = None) -> None:
         res = subprocess.run(
-            [hook_bin],
+            [hook_bin, "agentkit-helper-hook"],
             input=json.dumps(ev),
             capture_output=True,
             text=True,

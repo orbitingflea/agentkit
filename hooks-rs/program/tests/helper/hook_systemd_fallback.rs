@@ -1,12 +1,12 @@
-mod common;
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::{bin_path, hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
+use crate::common::{
+    helper_hook, hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script,
+};
 
 const TWO_HELPER_CONFIG: &str = r#"
 [helper.alpha]
@@ -63,7 +63,7 @@ fn stalled_systemd_run_queues_all_helpers_and_shares_timeout_budget() {
 
     let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
     let started = Instant::now();
-    let mut child = Command::new(bin_path())
+    let mut child = helper_hook()
         .env("HOME", &tmp)
         .env("XDG_CONFIG_HOME", &xdg_cfg)
         .env("XDG_STATE_HOME", &xdg_state)

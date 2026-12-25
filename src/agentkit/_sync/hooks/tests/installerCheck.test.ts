@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { inspectHooks } from "../inspect.ts";
 import {
   foreignHandler,
   inHooksChildProcess as inChildProcess,
@@ -135,6 +136,18 @@ describe("CheckHooks", () => {
       ...cannotStart,
       `${projectHooks}/absent.json: project_rules.sh is not in the hooks folder and not on PATH`,
     ]);
+  });
+
+  it("accepts the hook programs inside the runner", () => {
+    vi.stubEnv("PATH", "/nonexistent");
+    const sandbox = makeHome();
+    sandbox.setup();
+    const inspected = inspectHooks(sandbox.home);
+    const programs = inspected.ok ? (inspected.report.builtInPrograms ?? []) : [];
+    programs.forEach((program, i) => sandbox.rule(`part${i}`, { events: ["Stop"], command: [program] }));
+
+    expect(programs).toHaveLength(2);
+    expect(sandbox.check().problems).toEqual([]);
   });
 
   it("does not list a hook script that an agent's own hook file also names", () => {

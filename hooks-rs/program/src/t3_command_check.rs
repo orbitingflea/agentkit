@@ -1,8 +1,13 @@
+mod parts;
+
 use agentkit_hooks_runner::cli::{runner_home_from_argv0, write_bytes_to_stdout};
-use agentkit_hooks_runner::runner::check_t3_command;
+use agentkit_hooks_runner::runner::{check_t3_command, run_part};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    if let Some(code) = run_part(&parts::PARTS) {
+        return code;
+    }
     let mut args = std::env::args_os();
     let argv0 = args.next();
     if args.next().is_some() {

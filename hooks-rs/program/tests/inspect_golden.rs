@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_agentkit-hooks-runner");
+const BUILT_IN_PROGRAMS: [&str; 2] = ["agentkit-helper-hook", "agentkit-memory-write-guard"];
 const INSPECT_USAGE: &str = "inspect --json [--user] [--project-of <dir>]...";
 
 struct Sandbox {
@@ -107,7 +108,8 @@ fn inspect_empty_home_and_usage_errors() {
             },
             "user": null,
             "projects": [],
-            "recentFailures": []
+            "recentFailures": [],
+            "builtInPrograms": BUILT_IN_PROGRAMS
         }),
     );
 
@@ -127,7 +129,8 @@ fn inspect_empty_home_and_usage_errors() {
                 "allNames": []
             },
             "projects": [],
-            "recentFailures": []
+            "recentFailures": [],
+            "builtInPrograms": BUILT_IN_PROGRAMS
         }),
     );
 
@@ -322,7 +325,8 @@ fn inspect_config_user_projects_and_recent_failures_golden() {
                     "conflicts": []
                 }
             ],
-            "recentFailures": lines[2..]
+            "recentFailures": lines[2..],
+            "builtInPrograms": BUILT_IN_PROGRAMS
         }),
     );
 

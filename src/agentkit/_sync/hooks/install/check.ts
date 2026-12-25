@@ -45,7 +45,10 @@ const ruleProblem = (line: string): HookProblem => {
 };
 
 /** The invalid rule files of the rule sets, then the rules whose program cannot run. */
-const ruleProblems = (sets: ReadonlyArray<RuleSet>): ReadonlyArray<HookProblem> => {
+const ruleProblems = (
+  sets: ReadonlyArray<RuleSet>,
+  builtInPrograms: ReadonlyArray<string> = [],
+): ReadonlyArray<HookProblem> => {
   const pathFolders = (process.env.PATH ?? "")
     .split(NodePath.delimiter)
     .filter((folder) => folder !== "");
@@ -54,10 +57,10 @@ const ruleProblems = (sets: ReadonlyArray<RuleSet>): ReadonlyArray<HookProblem> 
     ...sets
       .flatMap((set) => set.rules)
       .flatMap((loaded) => {
-        const problem = programProblem(
-          resolveProgram(loaded.rule.command[0] ?? "", loaded.dir),
-          pathFolders,
-        );
+        const program = resolveProgram(loaded.rule.command[0] ?? "", loaded.dir);
+        const problem = builtInPrograms.includes(program)
+          ? null
+          : programProblem(program, pathFolders);
         return problem === null ? [] : [{ path: ruleFile(loaded), text: problem }];
       }),
   ];
@@ -97,7 +100,7 @@ export const hookRuleCheckup = (
           }));
   return {
     conflicts,
-    problems: ruleProblems(once),
+    problems: ruleProblems(once, report.builtInPrograms),
     notes,
     recentFailures: report.recentFailures,
   };
@@ -126,10 +129,10 @@ export const checkHooks = (cwd: string, homeFolder?: string): HookCheckup => {
   problems.push(...report.config.problems.map(problemLine));
   if (user !== null) problems.push(...user.conflicts.map(problemLine));
   problems.push(
-    ...ruleProblems([
-      ...(user === null ? [] : [user]),
-      ...(project === undefined ? [] : [project]),
-    ]).map(problemLine),
+    ...ruleProblems(
+      [...(user === null ? [] : [user]), ...(project === undefined ? [] : [project])],
+      report.builtInPrograms,
+    ).map(problemLine),
   );
   return { problems, recentFailures: report.recentFailures };
 };

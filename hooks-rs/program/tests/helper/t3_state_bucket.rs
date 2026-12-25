@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 
-use common::{hex_encode, make_temp_dir, run_hook};
+use crate::common::{hex_encode, make_temp_dir, run_hook};
 
 fn b64url(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

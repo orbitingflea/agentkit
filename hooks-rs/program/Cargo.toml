@@ -1,0 +1,25 @@
+[package]
+name = "agentkit-hooks-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "agentkit-hooks-runner"
+
+[[bin]]
+name = "agentkit-hooks-runner"
+path = "src/main.rs"
+
+[[bin]]
+name = "agentkit-t3-command-check"
+path = "src/t3_command_check.rs"
+
+[dependencies]
+agentkit-helper-hook = { path = "../helper" }
+agentkit-hooks = { path = "../agent" }
+agentkit-memory-write-guard = { path = "../memory" }
+libc = "0.2"
+
+[dev-dependencies]
+agentkit-hook-common = { path = "../common" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }

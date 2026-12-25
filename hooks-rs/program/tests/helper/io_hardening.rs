@@ -1,14 +1,12 @@
-mod common;
-
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::symlink;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
+use crate::common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
 use agentkit_helper_hook::{
     atomic_write_bytes, enqueue_bytes, load_state, open_regular, try_probe_lock,
 };
-use common::{hex_encode, make_temp_dir, run_hook, wait_for_file, write_exec_script};
 
 fn mkfifo(path: &std::path::Path) {
     use std::ffi::CString;

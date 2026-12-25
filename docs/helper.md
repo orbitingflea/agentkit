@@ -27,7 +27,7 @@ status: stable
 
 # Background helpers
 
-`agentkit-helper-hook` reads a session event from standard input. It queues work for each matching helper and starts a worker. Plugins share that helper's workspace, launch settings and allowed tools.
+`agentkit-helper-hook`, a part of `agentkit-hooks-runner`, reads a session event from standard input. It queues work for each matching helper and starts a worker. Plugins share that helper's workspace, launch settings and allowed tools.
 
 ## Setup
 
@@ -35,7 +35,7 @@ status: stable
 2. Set the model, launch types and event rules in `[helper.<name>]`. Replace the example tracker with an installed plugin: in `[plugin.<name>]`, set `entry` to its module and `helper` to the helper. The package includes `agentkit.task.helper_plugin` and `agentkit.memory.helper_plugin`, which needs [its own stateless helper](memory.md).
 3. Run `agentkit sync` to install [the hook](../src/agentkit/assets/helper/hooks/agentkit-helper.json) for enabled helpers. Run `agentkit helper sweep` every minute with cron, or install the [service](../systemd/agentkit-helper-sweep.service) and [timer](../systemd/agentkit-helper-sweep.timer) as user units and enable `agentkit-helper-sweep.timer`. Include `agentkit` and the agent CLIs in the service's `PATH`.
 
-Build `agentkit-helper-hook` with `cargo build --release --manifest-path hooks-rs/Cargo.toml -p agentkit-helper-hook` and put it on `PATH`. It starts `agentkit helper run <dir>`, except for a helper with `work_tokens`, which only the sweep starts. The hook skips automated and subagent events.[^hook] Set `AGENTKIT_HELPER_BIN` to the path of the `agentkit` executable to override lookup.
+Install the runner with `cargo install --locked --path hooks-rs/program`. `agentkit-helper-hook` starts `agentkit helper run <dir>`, except for a helper with `work_tokens`, which only the sweep starts. The hook skips automated and subagent events.[^hook] Set `AGENTKIT_HELPER_BIN` to the path of the `agentkit` executable to override lookup.
 
 ## Work and recovery
 

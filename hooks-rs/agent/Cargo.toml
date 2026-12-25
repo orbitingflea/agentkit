@@ -1,17 +1,12 @@
 [package]
-name = "agentkit-hooks-runner"
+name = "agentkit-hooks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-default-run = "agentkit-hooks-runner"
 
 [lib]
 name = "agentkit_hooks_runner"
 path = "src/lib.rs"
-
-[[bin]]
-name = "agentkit-hooks-runner"
-path = "src/main.rs"
 
 [dependencies]
 agentkit-hook-common = { path = "../common" }
