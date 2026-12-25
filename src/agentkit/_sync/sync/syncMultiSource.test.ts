@@ -98,6 +98,14 @@ describe("SyncConfig and CheckConfig with multi-source ~/.agentkit/config.json",
       NodePath.join(srcB, "skills", "shared-skill"),
     );
     expect(CheckConfig({ scope: "global" }, home).findings).toEqual([]);
+
+    // A link stays ours while its source is a dead link.
+    const statePath = NodePath.join(home, ".agentkit", "state", "synced-skills.json");
+    const recorded = NodeFS.readFileSync(statePath, "utf8");
+    NodeFS.rmSync(NodePath.join(srcB, "skills", "shared-skill"), { recursive: true });
+    NodeFS.symlinkSync("/nonexistent", NodePath.join(srcA, "skills", "shared-skill"));
+    expect("changed" in SyncConfig({ scope: "global" }, home)).toBe(true);
+    expect(NodeFS.readFileSync(statePath, "utf8")).toBe(recorded);
   });
 
   it("refuses on duplicate skills across sources, external skill collisions, non-generated AGENTS.md, and duplicate hooks", () => {

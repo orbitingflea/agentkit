@@ -196,7 +196,11 @@ export const splitToml = (
  */
 export const codexHooksOff = (text: string): boolean => {
   const features = new Map<string, TomlValue>();
-  for (const segment of splitToml(text).segments) {
+  // `features = { a = 1, b = 2 }` says the same as `features.a = 1` and `features.b = 2`.
+  const dotted = text.replace(/^[ \t]*features[ \t]*=[ \t]*\{([^{}]*)\}/gm, (_, entries: string) =>
+    entries.split(",").map((entry) => `features.${entry.trim()}`).join("\n"),
+  );
+  for (const segment of splitToml(dotted).segments) {
     for (const line of segment.lines) {
       const entry = segment.tableKeys !== null && line.kind === "entry" ? tomlEntry(line.text) : null;
       const [table, name, ...rest] = [...(segment.tableKeys ?? []), ...(entry?.keys ?? [])];

@@ -14,6 +14,7 @@ import {
   makeInstallerHome,
   refusal,
   useTempFolder,
+  writeFile,
 } from "./kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
@@ -202,6 +203,19 @@ describe("TeardownHooks", () => {
 
     expect(sandbox.teardown()).toEqual({ changedFiles: [] });
     expect(sandbox.tree()).toEqual(start);
+  });
+
+  it("keeps empty hook lists of the user", () => {
+    const sandbox = makeHome();
+    writeFile(sandbox.files.claude, '{ "hooks": {} }\n');
+    writeFile(sandbox.files.codexHooks, '{ "hooks": { "Notification": [] } }\n');
+    const start = sandbox.tree();
+    expect(sandbox.teardown()).toEqual({ changedFiles: [] });
+    expect(sandbox.tree()).toEqual(start);
+
+    sandbox.setup();
+    sandbox.teardown();
+    expect(JSON.parse(NodeFS.readFileSync(sandbox.files.codexHooks, "utf8"))).toEqual({ hooks: { Notification: [] } });
   });
 
   it("keeps the user's hooks, project hooks, the state folder and the other entries", () => {

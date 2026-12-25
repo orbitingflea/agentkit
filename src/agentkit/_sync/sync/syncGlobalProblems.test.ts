@@ -230,7 +230,9 @@ describe("SyncConfig, global scope (source and config problems)", () => {
     writeFile(NodePath.join(codexB, "config.toml"), "features.codex_hooks = false\n");
     const codexC = tempFolder("agentkit-sync-codex-c-");
     writeFile(NodePath.join(codexC, "config.toml"), "[features]\ncodex_hooks = false\nhooks = true\n");
-    const targets = { codex: [sandbox.codex, codexB, codexC] };
+    const codexD = tempFolder("agentkit-sync-codex-d-");
+    writeFile(NodePath.join(codexD, "config.toml"), "features = { web = true, hooks = false } # off\n");
+    const targets = { codex: [sandbox.codex, codexB, codexC, codexD] };
     const off = (agent: string, path: string) =>
       expect.objectContaining({ level: "problem", kind: "hooks", agent, path, text: expect.stringContaining("runs no hook") });
     const offFindings = (findings: ReadonlyArray<Finding>) => findings.filter((finding) => finding.text.includes("runs no hook"));
@@ -240,7 +242,10 @@ describe("SyncConfig, global scope (source and config problems)", () => {
     expect(isRefusal(result)).toBe(false);
     expect(JSON.parse(NodeFS.readFileSync(settings, "utf8"))).toMatchObject({ disableAllHooks: true });
     expect(NodeFS.readFileSync(config, "utf8")).toMatch(/^\[features\]\nhooks = false\n/);
-    const expected = [off("claude", settings), off("codex", config), off("codex", NodePath.join(codexB, "config.toml"))];
+    const expected = [
+      off("claude", settings),
+      ...[sandbox.codex, codexB, codexD].map((dir) => off("codex", NodePath.join(dir, "config.toml"))),
+    ];
     expect(offFindings(sandbox.check({ scope: "global", targets }).findings)).toEqual(expected);
     const folder = tempFolder("agentkit-sync-plain-");
     expect(offFindings(sandbox.check({ scope: "project", folder, targets }).findings)).toEqual(expected);
