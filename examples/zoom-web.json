@@ -1,0 +1,20 @@
+{
+  "data_dir": "/path/to/agentkit-chat-zoom-web/data",
+  "socket_path": "/path/to/agentkit-chat-zoom-web/t3bridge.sock",
+  "project": "zoom-web",
+  "meeting_url": "https://app.zoom.us/wc/home",
+  "audio_capture": true,
+  "poll_interval": 0.5,
+  "speaker_hold_seconds": 1.5,
+  "max_chat_chars": 1000,
+  "t3code": {
+    "base_url": "http://127.0.0.1:3773",
+    "project_id": "your-t3-project-id",
+    "provider": "claudeAgent",
+    "model": "claude-sonnet-4-5",
+    "runtime_mode": "approval-required",
+    "interaction_mode": "default",
+    "title_prefix": "zoom-web",
+    "tags": ["zoom-web"]
+  }
+}

@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -42,6 +42,7 @@ __all__ = [
     "DEFAULT_SPEAKER_HOLD_SECONDS",
     "ZoomWebAdapter",
     "ZoomWebDomPort",
+    "cli_entrypoint",
     "zoom_web_system_prompt",
 ]
 
@@ -522,3 +523,14 @@ class ZoomWebAdapter:
     def stop(self) -> None:
         """Signal the poll and audio loops to stop cleanly."""
         self._stop.set()
+
+
+def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
+    """Run `agentkit chat zoom-web`, connecting a visible Chrome Zoom Web tab to T3 Code."""
+    from agentkit.chat._zoom_web_cli import run
+
+    return run(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_entrypoint())
