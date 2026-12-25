@@ -19,9 +19,12 @@ sources:
   - id: sandbox
     resource: "../src/agentkit/agent/_sandbox.py"
     title: "Sandbox and secret masking"
+  - id: gitleaks
+    resource: "../src/agentkit/review/_gitleaks.py"
+    title: "gitleaks pre-scan"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T15:43:40+00:00
+  at: 2026-12-25T19:15:48+00:00
 status: stable
 ---
 
@@ -203,7 +206,16 @@ Customize privacy rules inside `~/.config/agentkit-review/host.toml`:
 [privacy_check]
 rules = ["privacy/org.md"] # explicit file paths: relative to host.toml dir, or absolute / ~/
 # include_builtin = false  # optional: replace the built-in rule instead of appending
+gitleaks = true # optional, defaults to false: scan for secrets with gitleaks
+
+[[privacy_check.regex_rules]] # optional: your own patterns
+name = "internal-domain"
+pattern = '\binternal\.example\.com\b'
 ```
+
+The regex rules and [gitleaks](https://github.com/gitleaks/gitleaks) are two pre-scans. Each one that is configured runs before any model, on the added lines, commit subjects, changed paths, files, and inspected attachments. If either one finds a match, the result is a leak and no model runs. The reason names the rules that matched and does not repeat the matched text.
+
+`gitleaks = true` needs `gitleaks` 8.24 or later on `PATH`. If `gitleaks` is missing or fails, the privacy check fails with exit code `2`. The scan always uses the built-in rules of gitleaks. It ignores `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments in the checked input.[^gitleaks]
 
 Example output (metadata omitted):
 
@@ -233,3 +245,4 @@ agentkit review privacy-check --path ./docs
 [^review-md]: REVIEW.md loader
 [^proc]: Runner process and memory cap
 [^sandbox]: Sandbox and secret masking
+[^gitleaks]: gitleaks pre-scan

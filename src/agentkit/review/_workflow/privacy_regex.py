@@ -1,13 +1,14 @@
-"""Deterministic regex pre-scan, added-diff extraction, and policy digest helpers."""
+"""Deterministic pre-scan inputs, regex rules, block result, and policy digest helpers."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 from agentkit.review import CODE_MOUNT, ClassifyResult, SeatProfile
 from agentkit.review._config import (
@@ -49,6 +50,7 @@ def privacy_rules_digest(
     min_recheck_classifiers: int | None = None,
     mode: PrivacyMode = "sandbox",
     regex_rules: tuple[PrivacyRegexRule, ...] = (),
+    gitleaks: bool = False,
 ) -> str:
     """Return a deterministic SHA-256 digest of the active privacy-check policy and seats."""
     eff_min = len(classifiers) if min_classifiers is None else min_classifiers
@@ -72,6 +74,8 @@ def privacy_rules_digest(
         "rules_text": spec.rules_text,
         "secrets_only": secrets_only,
     }
+    if gitleaks:
+        payload["gitleaks"] = True
     raw = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
@@ -97,10 +101,11 @@ def _parse_hunk_header(line: str) -> tuple[int, list[int], int] | None:
     return prefix_len, old_rems, new_rem
 
 
-def _iter_added_diff(diff_text: str) -> tuple[list[str], list[str]]:
-    """Parse unified/combined diffs with hunk tracking; return (filtered_diff_lines, added_contents)."""
+def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
+    """Parse unified/combined diffs with hunk tracking; return (filtered_diff_lines, added_by_path)."""
     out: list[str] = []
-    added_contents: list[str] = []
+    added_by_path: dict[str, list[str]] = {}
+    cur_path = ""
     cur_file_hdr: list[str] = []
     cur_hunk_hdr: str | None = None
     cur_hunk_adds: list[str] = []
@@ -147,7 +152,7 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], list[str]]:
                             old_rems[idx] -= 1
                     if "+" in prefix:
                         cur_hunk_adds.append(line)
-                        added_contents.append(line[prefix_len:])
+                        added_by_path.setdefault(cur_path, []).append(line[prefix_len:])
                 if new_rem == 0 and all(r == 0 for r in old_rems):
                     _flush_hunk()
                 continue
@@ -168,6 +173,7 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], list[str]]:
             file_emitted = False
         elif line.startswith("+++ "):
             cur_file_hdr.append(line)
+            cur_path = line[4:].rstrip("\t").strip('"').removeprefix("b/")
         elif (parsed_hunk := _parse_hunk_header(line)) is not None:
             _flush_hunk()
             cur_hunk_hdr = line
@@ -178,7 +184,7 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], list[str]]:
             _emit_file_hdr()
             out.append(line)
     _flush_hunk()
-    return out, added_contents
+    return out, added_by_path
 
 
 def extract_added_diff(diff_text: str) -> str:
@@ -217,48 +223,59 @@ def _self_repo_tokens(repo_slug: str | None) -> frozenset[str]:
     )
 
 
+class ScanText(NamedTuple):
+    """One text of the checked input, with the scope and path that name it in a pre-scan."""
+
+    scope: str
+    path: str
+    text: str
+
+
+def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
+    """Return the added diff, commits, paths, files, and inspected attachments."""
+    texts: list[ScanText] = []
+    if ws.loader == "git" and ws.commits:
+        texts.append(ScanText("commit", "commits.txt", "\n".join(ws.commits)))
+    if ws.changed_paths:
+        texts.append(ScanText("path", "paths.txt", "\n".join(ws.changed_paths)))
+    if ws.loader == "git":
+        _, added = _iter_added_diff(ws.diff_bytes.decode("utf-8", "replace"))
+        texts.extend(
+            ScanText("diff", path, "\n".join(lines)) for path, lines in added.items()
+        )
+    else:
+        for rel, txt in iter_path_texts(ws.mounts[CODE_MOUNT]):
+            texts.append(ScanText("file", rel, txt))
+            if rel.lower().endswith((".patch", ".diff")):
+                _, added = _iter_added_diff(txt)
+                texts.extend(
+                    ScanText("file", rel, "\n".join(lines)) for lines in added.values()
+                )
+
+    for att_name in sorted(ws.inspected_attachments):
+        texts.append(ScanText("attachment", "name.txt", att_name))
+        texts.extend(
+            ScanText("attachment", label, txt)
+            for label, txt in iter_path_texts(
+                ws.mounts[ws.attachments[att_name]], prefix=att_name
+            )
+        )
+    return texts
+
+
 def scan_workspace_regex(
     ws: FrozenWorkspace,
     rules: Sequence[PrivacyRegexRule],
     *,
     repo_slug: str | None = None,
 ) -> tuple[str, ...]:
-    """Deterministically scan added diff, commits, paths, files, and inspected attachments."""
+    """Return a `scope:rule` hit for each regex rule that matches a workspace text."""
     self_tokens = _self_repo_tokens(repo_slug)
-    scopes: list[tuple[str, str]] = []
-    if ws.loader == "git":
-        if ws.commits:
-            scopes.append(("commit", "\n".join(ws.commits)))
-        if ws.changed_paths:
-            scopes.append(("path", "\n".join(ws.changed_paths)))
-        if ws.diff_bytes:
-            diff_text = ws.diff_bytes.decode("utf-8", "replace")
-            _, added_lines = _iter_added_diff(diff_text)
-            if added_lines:
-                scopes.append(("diff", "\n".join(added_lines)))
-    else:
-        if ws.changed_paths:
-            scopes.append(("path", "\n".join(ws.changed_paths)))
-        file_texts = iter_path_texts(ws.mounts[CODE_MOUNT])
-        if file_texts:
-            scopes.append(("file", "\n".join(txt for _, txt in file_texts)))
-            for rel, txt in file_texts:
-                if rel.lower().endswith((".patch", ".diff")):
-                    _, added_lines = _iter_added_diff(txt)
-                    if added_lines:
-                        scopes.append(("file", "\n".join(added_lines)))
-
-    for att_name in sorted(ws.inspected_attachments):
-        mount = ws.attachments[att_name]
-        scopes.append(("attachment", att_name))
-        att_texts = iter_path_texts(ws.mounts[mount], prefix=att_name)
-        if att_texts:
-            scopes.append(("attachment", "\n".join(txt for _, txt in att_texts)))
-
+    texts = workspace_texts(ws)
     hits: list[str] = []
     seen: set[str] = set()
     for rule in rules:
-        for scope, text in scopes:
+        for scope, _, text in texts:
             hit_label = f"{scope}:{rule.name}"
             if hit_label in seen:
                 continue
@@ -277,13 +294,13 @@ def scan_workspace_regex(
     return tuple(hits)
 
 
-def regex_block_result(
+def prescan_block_result(
     run_id: str,
     spec: ClassifierSpec,
     ws: FrozenWorkspace,
-    hits: Sequence[str],
+    hits: Mapping[str, Sequence[str]],
 ) -> ClassifyResult:
-    """Build a fail-closed ClassifyResult for deterministic regex pre-scan matches."""
+    """Build a fail-closed ClassifyResult from the `scope:rule` hits of each pre-scan."""
     choice_names = [c.name for c in spec.choices]
     block_choice = (
         "leak"
@@ -296,7 +313,10 @@ def regex_block_result(
         input_id=ws.input_id,
         status="ok",
         choice=block_choice,
-        reason=f"Matched configured privacy regex rule(s): {', '.join(hits)}",
-        ballots=MappingProxyType({"regex": block_choice}),
+        reason="; ".join(
+            f"Matched {scanner} rule(s): {', '.join(found)}"
+            for scanner, found in hits.items()
+        ),
+        ballots=MappingProxyType(dict.fromkeys(hits, block_choice)),
         reminder=_choice_reminder(spec, "ok", block_choice),
     )
