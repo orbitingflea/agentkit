@@ -29,6 +29,7 @@ _GIT_ENV_STRIP = (
     "GIT_ICASE_PATHSPECS",
 )
 _GIT_TIMEOUT_SECONDS = 30.0
+GIT_ERRORS = (OSError, AgentKitMemoryError, subprocess.TimeoutExpired)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,14 +48,6 @@ def _resolve_pool_repo(pool_root: Path) -> str | None:
     if marker.is_symlink() or not (marker.is_dir() or marker.is_file()):
         return None
     return os.path.realpath(pool_root)
-
-
-def _resolve_rel_v3(pool_root: Path, real_repo: str) -> str | None:
-    real_v3 = Path(os.path.realpath(pool_root / V3_DIRNAME))
-    try:
-        return real_v3.relative_to(Path(real_repo)).as_posix()
-    except ValueError:
-        return None
 
 
 def _sanitized_git_env() -> dict[str, str]:
@@ -81,160 +74,94 @@ def _git_detail(proc: subprocess.CompletedProcess[str]) -> str:
     return (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
 
 
+def _git(
+    repo: str,
+    args: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    config: Sequence[str] = (),
+) -> str:
+    """Run git and return its output, or raise with what git said."""
+    proc = _run_git(repo, [*config, *args], env)
+    if proc.returncode != 0:
+        raise AgentKitMemoryError(
+            f"git {args[0]} failed for {repo}: {_git_detail(proc)}"
+        )
+    return proc.stdout
+
+
+def _git_lookup(repo: str, args: Sequence[str], env: Mapping[str, str]) -> str:
+    """Return what git found, or "" when it found nothing."""
+    proc = _run_git(repo, args, env)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _rev(repo: str, ref: str, env: Mapping[str, str]) -> str:
+    return _git_lookup(repo, ["rev-parse", "--verify", "--quiet", ref], env)
+
+
 def _identity_args(repo: str, env: Mapping[str, str]) -> list[str]:
     args: list[str] = []
     for key, fallback in (
         ("user.name", "agentkit-memory"),
         ("user.email", "agentkit-memory@localhost"),
     ):
-        if not _git_config_get(repo, key, env):
+        if not _git_lookup(repo, ["config", "--get", key], env):
             args.extend(["-c", f"{key}={fallback}"])
     return args
 
 
-def _has_head(repo: str, env: Mapping[str, str]) -> bool:
-    return _run_git(repo, ["rev-parse", "--verify", "HEAD"], env).returncode == 0
-
-
-def _head_sha(repo: str, env: Mapping[str, str]) -> str:
-    proc = _run_git(repo, ["rev-parse", "HEAD"], env)
-    return proc.stdout.strip() if proc.returncode == 0 else ""
-
-
-def _v3_tree_matches_head(repo: str, rel_v3: str, env: Mapping[str, str]) -> bool:
-    diff = _run_git(repo, ["diff", "--quiet", "HEAD", "--", rel_v3], env)
-    if diff.returncode != 0:
-        return False
-    status = _run_git(
-        repo,
-        ["status", "--porcelain", "--untracked-files=all", "--", rel_v3],
-        env,
-    )
-    return status.returncode == 0 and not status.stdout.strip()
-
-
-def _git_config_get(repo: str, key: str, env: Mapping[str, str]) -> str:
-    proc = _run_git(repo, ["config", "--get", key], env)
-    return proc.stdout.strip() if proc.returncode == 0 else ""
-
-
-def _resolve_push_target(
-    repo: str, env: Mapping[str, str]
-) -> tuple[list[str] | None, str | None]:
-    """Return `(push_args, error_reason)` for the checked-out branch's configured upstream."""
-    branch_proc = _run_git(repo, ["symbolic-ref", "-q", "--short", "HEAD"], env)
-    if branch_proc.returncode != 0 or not branch_proc.stdout.strip():
-        return None, "HEAD is detached; cannot auto-push"
-    branch = branch_proc.stdout.strip()
-    sha_proc = _run_git(
-        repo,
-        ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
-        env,
-    )
-    if sha_proc.returncode != 0 or not sha_proc.stdout.strip():
-        return None, f"cannot resolve commit for branch {branch!r}"
-    commit_sha = sha_proc.stdout.strip()
-    branch_remote = _git_config_get(repo, f"branch.{branch}.remote", env)
-    if not branch_remote:
-        return None, f"no configured push remote for branch {branch!r}"
-    branch_merge = _git_config_get(repo, f"branch.{branch}.merge", env)
-    if branch_merge not in {f"refs/heads/{branch}", branch}:
-        return (
-            None,
-            (
-                f"branch {branch!r} tracks {branch_merge or '(none)'}; "
-                "push manually to avoid mismatched upstream push"
-            ),
+def _push_args(repo: str, env: Mapping[str, str]) -> list[str]:
+    """Push the checked-out branch, by commit id, to the upstream configured for it."""
+    branch = _git_lookup(repo, ["symbolic-ref", "-q", "--short", "HEAD"], env)
+    if not branch:
+        raise AgentKitMemoryError("HEAD is detached; cannot auto-push")
+    commit_sha = _rev(repo, f"refs/heads/{branch}^{{commit}}", env)
+    if not commit_sha:
+        raise AgentKitMemoryError(f"cannot resolve commit for branch {branch!r}")
+    remote = _git_lookup(repo, ["config", "--get", f"branch.{branch}.remote"], env)
+    if not remote:
+        raise AgentKitMemoryError(f"no configured push remote for branch {branch!r}")
+    merge = _git_lookup(repo, ["config", "--get", f"branch.{branch}.merge"], env)
+    if merge not in {f"refs/heads/{branch}", branch}:
+        raise AgentKitMemoryError(
+            f"branch {branch!r} tracks {merge or '(none)'}; "
+            "push manually to avoid mismatched upstream push"
         )
-    return ["push", branch_remote, f"{commit_sha}:refs/heads/{branch}"], None
+    return ["push", remote, f"{commit_sha}:refs/heads/{branch}"]
 
 
-def _attempt_auto_push(
-    repo: str,
-    pool: Pool,
-    env: Mapping[str, str],
-    warnings: list[str],
-) -> tuple[bool, str]:
+def _auto_push(repo: str, pool: Pool, env: Mapping[str, str]) -> str:
+    """Push to the configured upstream; return why it did not happen, or ""."""
     try:
-        push_args, reason = _resolve_push_target(repo, env)
-        if push_args is None:
-            msg = f"auto-push skipped for {pool.value}: {reason}"
-            warnings.append(msg)
-            return False, msg
-        proc = _run_git(repo, push_args, env)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        msg = f"git push failed for {pool.value}; local commit preserved: {exc}"
-        warnings.append(msg)
-        return False, msg
-    if proc.returncode == 0:
-        return True, ""
-    detail = _git_detail(proc)
-    msg = f"git push rejected for {pool.value}; local commit preserved: {detail}"
-    warnings.append(msg)
-    return False, msg
+        _git(repo, _push_args(repo, env), env)
+    except GIT_ERRORS as exc:
+        return f"auto-push failed for {pool.value}; local commit preserved: {exc}"
+    return ""
 
 
-def _commit_v3_snapshot_locked(
-    real_repo: str,
-    rel_v3: str,
-    pool_root: Path,
-    pool: Pool,
-    *,
-    message: str,
-    env: Mapping[str, str],
-    warnings: list[str],
-) -> tuple[bool, bool]:
-    """Commit staged `rel_v3` snapshot while locks are already held."""
-    git_marker = Path(real_repo) / ".git"
-    if git_marker.is_symlink():
-        warnings.append(
-            f"git commit skipped: {pool.value} pool .git cannot be a symlink: {git_marker}"
-        )
-        return False, False
-    top = _run_git(real_repo, ["rev-parse", "--show-toplevel"], env)
-    if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != real_repo:
-        warnings.append(f"git commit skipped for {real_repo}: {_git_detail(top)}")
-        return False, False
-
-    add_proc = _run_git(real_repo, ["add", "-A", "--", rel_v3], env)
-    if add_proc.returncode != 0:
-        warnings.append(f"git add failed for {real_repo}: {_git_detail(add_proc)}")
-        return False, False
-
-    has_head = _has_head(real_repo, env)
-    diff_args = (
-        ["diff", "--cached", "--no-renames", "--name-only", "-z", "--", rel_v3]
-        if has_head
-        else ["ls-files", "--cached", "-z", "--", rel_v3]
+def _commit_v3_locked(
+    pool_root: Path, pool: Pool, *, message: str, env: Mapping[str, str]
+) -> bool:
+    """Commit `v3/` as it is on disk, under the caller's locks; False when unchanged."""
+    for path in (pool_root, pool_root / ".git", pool_root / V3_DIRNAME):
+        if path.is_symlink():
+            raise ValidationError(f"{pool.value} pool {path} cannot be a symlink")
+    repo = os.path.realpath(pool_root)
+    top = _git(repo, ["rev-parse", "--show-toplevel"], env).strip()
+    if os.path.realpath(top) != repo:
+        raise AgentKitMemoryError(f"{repo} is inside another git repository: {top}")
+    _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
+    staged = ["diff", "--cached", "--no-renames", "--name-only", "--", V3_DIRNAME]
+    if not _git(repo, staged, env):
+        return False
+    _git(
+        repo,
+        ["commit", "--only", "-m", message, "--", V3_DIRNAME],
+        env,
+        config=_identity_args(repo, env),
     )
-    diff_proc = _run_git(real_repo, diff_args, env)
-    if diff_proc.returncode != 0:
-        warnings.append(f"git diff failed for {real_repo}: {_git_detail(diff_proc)}")
-        return False, False
-    staged_files = [p for p in diff_proc.stdout.split("\0") if p]
-
-    if staged_files:
-        subject = message.strip() or f"agentkit-memory: update {pool.value} v3 snapshot"
-        commit_proc = _run_git(
-            real_repo,
-            [
-                *_identity_args(real_repo, env),
-                "commit",
-                "--only",
-                "-m",
-                subject,
-                "--",
-                rel_v3,
-            ],
-            env,
-        )
-        if commit_proc.returncode != 0:
-            warnings.append(
-                f"git commit failed for {real_repo}: {_git_detail(commit_proc)}"
-            )
-            return False, False
-        return True, True
-    return False, has_head
+    return True
 
 
 def ensure_local_pool_git_repo(pool_root: Path) -> bool:
@@ -247,17 +174,12 @@ def ensure_local_pool_git_repo(pool_root: Path) -> bool:
         raise ValidationError(f"local pool .git cannot be a symlink: {marker}")
     if marker.is_dir() or marker.is_file():
         return False
-    env = _sanitized_git_env()
     try:
-        proc = _run_git(os.path.realpath(pool_root), ["init", "-q"], env)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        _git(os.path.realpath(pool_root), ["init", "-q"], _sanitized_git_env())
+    except GIT_ERRORS as exc:
         raise AgentKitMemoryError(
             f"failed to initialize local pool git repo at {pool_root}: {exc}"
         ) from exc
-    if proc.returncode != 0:
-        raise AgentKitMemoryError(
-            f"failed to initialize local pool git repo at {pool_root}: {_git_detail(proc)}"
-        )
     return True
 
 
@@ -271,36 +193,11 @@ def commit_v3_snapshot(
 ) -> GitCommitResult:
     """Stage complete `v3/` snapshot under `LOCK_SH(apply)` + `LOCK_EX(.git.lock)`."""
     check_pool_owned(pool_root)
-    real_repo = _resolve_pool_repo(pool_root)
-    if real_repo is None:
-        if pool_root.is_symlink():
-            return GitCommitResult(
-                warnings=(
-                    f"git commit skipped: {pool.value} pool directory cannot be a symlink: {pool_root}",
-                )
-            )
-        marker = pool_root / ".git"
-        if marker.is_symlink():
-            return GitCommitResult(
-                warnings=(
-                    f"git commit skipped: {pool.value} pool .git cannot be a symlink: {marker}",
-                )
-            )
+    if not os.path.lexists(pool_root / ".git"):
         return GitCommitResult()
-
-    rel_v3 = _resolve_rel_v3(pool_root, real_repo)
-    if rel_v3 is None:
-        return GitCommitResult(
-            warnings=(
-                f"v3 directory {os.path.realpath(pool_root / V3_DIRNAME)} is outside git repo {real_repo}",
-            )
-        )
-
+    repo = os.path.realpath(pool_root)
     env = _sanitized_git_env()
-    warnings: list[str] = []
     committed = False
-    pushed = False
-
     try:
         with (
             read_locked_pools(
@@ -308,26 +205,26 @@ def commit_v3_snapshot(
                 synced=(pool is Pool.SYNCED),
                 local=(pool is Pool.LOCAL),
             ),
-            file_lock(git_lock_path(state_dir, real_repo)),
+            file_lock(git_lock_path(state_dir, repo)),
         ):
-            committed, has_head = _commit_v3_snapshot_locked(
-                real_repo,
-                rel_v3,
+            committed = _commit_v3_locked(
                 pool_root,
                 pool,
-                message=message,
+                message=message.strip()
+                or f"agentkit-memory: update {pool.value} v3 snapshot",
                 env=env,
-                warnings=warnings,
             )
-            if auto_push and pool is Pool.SYNCED and has_head:
-                pushed, _ = _attempt_auto_push(real_repo, pool, env, warnings)
-    except (OSError, AgentKitMemoryError, subprocess.TimeoutExpired) as exc:
-        warnings.append(f"git commit failed for {real_repo}: {exc}")
-
+            if not (auto_push and pool is Pool.SYNCED and _rev(repo, "HEAD", env)):
+                return GitCommitResult(committed=committed)
+            push_error = _auto_push(repo, pool, env)
+    except GIT_ERRORS as exc:
+        return GitCommitResult(
+            committed=committed, warnings=(f"git commit failed: {exc}",)
+        )
     return GitCommitResult(
         committed=committed,
-        pushed=pushed,
-        warnings=tuple(warnings),
+        pushed=not push_error,
+        warnings=(push_error,) if push_error else (),
     )
 
 

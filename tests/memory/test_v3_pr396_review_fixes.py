@@ -410,29 +410,14 @@ def test_pr412_i04_i05_synced_symlink_pool_and_nested_repo_git_symlink_rejected(
     assert res_sym.committed is False
     assert any("cannot be a symlink" in w for w in res_sym.warnings)
 
-    # I04: nested synced pool whose ancestor real_repo/.git is a symlink must be rejected under lock
-    outer = tmp_path / "outer"
-    nested = outer / "subpool"
-    nested.mkdir(parents=True)
-    init_v3_pool(nested, Pool.SYNCED, checked_date="2026-12-14")
-    (outer / ".git").symlink_to(target_repo / ".git")
-    from agentkit.memory._git_commit import (
-        _commit_v3_snapshot_locked,
-        _sanitized_git_env,
-    )
-
-    warnings: list[str] = []
-    ok, _ = _commit_v3_snapshot_locked(
-        os.path.realpath(outer),
-        "subpool/v3",
-        nested,
-        Pool.SYNCED,
-        message="nested skip",
-        env=_sanitized_git_env(),
-        warnings=warnings,
-    )
-    assert ok is False
-    assert any(".git cannot be a symlink" in w for w in warnings)
+    # A symlinked `v3/` must be rejected too, not committed as a link.
+    linked_v3 = tmp_path / "linked-v3"
+    linked_v3.mkdir()
+    _git(linked_v3, "init", "-q")
+    (linked_v3 / "v3").symlink_to(target_repo)
+    res_v3 = commit_v3_snapshot(linked_v3, Pool.SYNCED, state_dir=state)
+    assert res_v3.committed is False
+    assert any("v3 cannot be a symlink" in w for w in res_v3.warnings)
 
 
 def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triage_errors(

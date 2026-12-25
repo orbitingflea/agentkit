@@ -460,7 +460,5 @@ def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     # R7: Auto-push with broken/missing remote fails loud without wedging future syncs.
     res_push = commit_v3_snapshot(synced, Pool.SYNCED, state_dir=state, auto_push=True)
     assert not res_push.pushed
-    assert any(
-        "auto-push skipped" in w or "push rejected" in w for w in res_push.warnings
-    )
+    assert any("auto-push failed" in w for w in res_push.warnings)
     assert not (state / "sync" / "push-paused-synced.json").exists()

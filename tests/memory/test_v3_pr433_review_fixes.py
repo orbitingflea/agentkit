@@ -47,7 +47,7 @@ from agentkit.memory import (
 from agentkit.memory._quota import load_profile_quota_not_before
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._stats_signals import compute_channel_signals
-from agentkit.memory._sync_git_ops import read_git_v3_snapshot
+from agentkit.memory._sync_git import read_git_v3_snapshot
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 from agentkit.memory.helper_plugin import handle, requests
@@ -444,7 +444,7 @@ def test_i15_git_blob_read_failure_fails_loud(
         auto_commit=True,
     )
 
-    import agentkit.memory._sync_git_ops as sgo_mod
+    import agentkit.memory._sync_git as sgo_mod
 
     orig_sub_run = sgo_mod.subprocess.run
 
@@ -458,7 +458,7 @@ def test_i15_git_blob_read_failure_fails_loud(
 
     monkeypatch.setattr(sgo_mod.subprocess, "run", _fail_cat_file)
     with pytest.raises(AgentKitMemoryError, match="cat-file failed"):
-        read_git_v3_snapshot(str(repo_b), "HEAD", "v3", {})
+        read_git_v3_snapshot(str(repo_b), "HEAD", {})
 
     head_before = _git(repo_b, "rev-parse", "HEAD")
     res = sync_synced_pool(repo_b, state_dir=state_b)

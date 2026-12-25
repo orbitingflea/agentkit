@@ -356,7 +356,7 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
     # Timed-out git fetch returns fetch_failed instead of raising TimeoutExpired
     _git(repo_b, "checkout", "-q", branch)
     real_run_git = __import__(
-        "agentkit.memory._sync_git", fromlist=["_run_git"]
+        "agentkit.memory._git_commit", fromlist=["_run_git"]
     )._run_git
 
     def _timeout_on_fetch(
@@ -366,7 +366,7 @@ def test_review_fixes_git_push_guards_and_fetch_timeout(
             raise subprocess.TimeoutExpired(cmd=["git", "fetch"], timeout=30.0)
         return real_run_git(repo, args, env)
 
-    monkeypatch.setattr("agentkit.memory._sync_git._run_git", _timeout_on_fetch)
+    monkeypatch.setattr("agentkit.memory._git_commit._run_git", _timeout_on_fetch)
     res_to = sync_synced_pool(pool_b, state_dir=state_b)
     assert res_to.status == "fetch_failed"
     assert "timed out" in res_to.error_message.lower()
