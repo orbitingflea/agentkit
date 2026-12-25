@@ -118,13 +118,9 @@ def _resolve_store_args(
             or (raw_synced is not None and default_exists)
         )
         if need_host:
-            try:
-                host_paths = load_host_paths(
-                    args.host if args.host is not None else default_path
-                )
-            except ConfigError:
-                if args.host is not None or (require_store and not has_cli_pools):
-                    raise
+            host_paths = load_host_paths(
+                args.host if args.host is not None else default_path
+            )
     layout = (
         cli_layout
         if has_cli_pools
@@ -379,10 +375,12 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     comp_cfg: CompactorConfig | None = None
     host_paths: HostPaths | None = None
     if args.host is not None or default_host_config_path().is_file():
-        with contextlib.suppress(ConfigError):
+        try:
             cfg = load_host_config(args.host)
             host_paths = cfg.paths
             comp_cfg = cfg.compactor
+        except ConfigError as exc:
+            print(f"warning: default drawer limits used: {exc}", file=sys.stderr)
     store = _resolve_store_args(args, host_paths=host_paths, require_store=False)
     pools = _parse_pool_filters(args.pools)
     stats = compute_stats(

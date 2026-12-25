@@ -22,7 +22,6 @@ from agentkit.memory import (
     STORE_VERSION,
     TMP_DIRNAME,
     V3_DIRNAME,
-    AgentKitMemoryError,
     Item,
     Pool,
     RevisionMarker,
@@ -252,12 +251,7 @@ def init_v3_pool(
     if not redirects.exists():
         atomic_write_bytes(redirects, b"", tmp_dir=tmp_dir, mode=0o644)
     if pool is Pool.LOCAL:
-        try:
-            ensure_local_pool_git_repo(pool_root)
-        except ValidationError:
-            raise
-        except AgentKitMemoryError:
-            pass
+        ensure_local_pool_git_repo(pool_root)
 
 
 def _validate_single_line_field(name: str, value: str, max_chars: int) -> str:

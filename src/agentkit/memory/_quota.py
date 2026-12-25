@@ -29,7 +29,7 @@ _MAX_RETRY_AFTER_SECONDS: float = 24.0 * 3600.0
 
 _RETRY_AFTER_SEC_RE = re.compile(
     r"(?:retry[_\s-]*after(?:_(?:s|sec|secs|seconds))?|try again in|wait|reset(?:s)? in)\s*[=:]?\s*(\d+(?:\.\d+)?)\s*"
-    r"(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)\b",
+    r"(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)(?![a-z])",
     re.IGNORECASE,
 )
 _RETRY_AFTER_BARE_SEC_RE = re.compile(
@@ -77,6 +77,8 @@ def parse_retry_after_seconds(message: str) -> float | None:
             sec = val * 60.0
         elif unit.startswith("h"):
             sec = val * 3600.0
+        elif unit.startswith("d"):
+            sec = val * 24.0 * 3600.0
         else:
             sec = val
         if math.isfinite(sec) and sec > 0.0:
@@ -88,11 +90,8 @@ def parse_retry_after_seconds(message: str) -> float | None:
             return min(sec, _MAX_RETRY_AFTER_SECONDS)
     m_iso = _ISO_RESET_RE.search(message)
     if m_iso is not None:
-        raw_ts = m_iso.group(1)
-        if raw_ts.endswith("Z"):
-            raw_ts = raw_ts[:-1] + "+00:00"
         try:
-            dt = datetime.datetime.fromisoformat(raw_ts)
+            dt = datetime.datetime.fromisoformat(m_iso.group(1))
         except ValueError:
             return None
         if dt.tzinfo is not None:
