@@ -86,7 +86,7 @@ def test_transient_errors_retry_with_backoff_on_their_own(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     kwargs: dict[str, Any] = {"status_delay": 0.05, "status_max_renames": 3}
-    with running_title(tmp_path, start=False, _clock=time.monotonic, **kwargs) as h:
+    with running_title(tmp_path, start=False, clock=time.monotonic, **kwargs) as h:
         thread = h.thread()
         thread.errors += [
             http_error(discord.HTTPException, 400, 50035),
@@ -243,7 +243,7 @@ def test_sync_none_for_unmanaged_thread_does_not_fetch_or_register(
         start=False,
         reconcile_status=True,
         status_delay=0.02,
-        _clock=time.monotonic,
+        clock=time.monotonic,
     ) as h:
         thread = h.thread("historical")
         h.core.sync_display_statuses({})
@@ -296,7 +296,7 @@ def test_empty_snapshot_clears_stale_prefix_after_ready_listing_failure(
         start=False,
         reconcile_status=True,
         status_delay=0.03,
-        _clock=time.monotonic,
+        clock=time.monotonic,
     ) as h:
         thread = h.thread("✅ stale")
         h.client.guild.active = [thread]

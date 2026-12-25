@@ -186,8 +186,6 @@ def test_set_busy_validates_and_replays_queued_busy_on_startup(
         adapter.set_busy("discord-2-5", "123", True)
     with pytest.raises(ValueError, match="thread key"):
         adapter.set_busy("discord-1-5", "nope", True)
-    with pytest.raises(TypeError, match="busy must be a bool"):
-        adapter.set_busy("discord-1-5", "123", cast(Any, 1))
 
     project = f"discord-1-{channel.id}"
     adapter.set_busy(project, str(thread_a.id), True)

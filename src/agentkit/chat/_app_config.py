@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
@@ -39,11 +38,8 @@ AUTOTITLE_KEYS = AUTOTITLE_BASE_KEYS | frozenset({"title_hold"})
 STATUS_FEED_KEYS = frozenset(
     {"command", "startup_timeout", "restart_delay", "max_restart_delay"}
 )
-TASKBOARD_KEYS = frozenset({"command", "command_name", "timeout", "page_size"})
 _VOICE_INT_KEYS = frozenset({"sample_rate", "frame_ms"})
 _VOICE_ZERO_KEYS = frozenset({"pre_roll_s", "early_chunk_s"})
-
-_TASKBOARD_COMMAND_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 __all__ = [
     "AUTOTITLE_BASE_KEYS",
@@ -52,12 +48,10 @@ __all__ = [
     "T3_ATTACH_KEYS",
     "T3_SPAWN_KEYS",
     "T3_SPAWN_REQUIRED_KEYS",
-    "TASKBOARD_KEYS",
     "load_object",
     "parse_autotitle",
     "parse_status_feed",
     "parse_t3code",
-    "parse_taskboard",
     "parse_voice",
     "reject_unknown_keys",
     "require_path",
@@ -75,7 +69,7 @@ def load_object(path: str | Path) -> dict[str, Any]:
     return data
 
 
-_SECRET_WORDS = ("token", "secret", "api_key", "password")
+_SECRET_WORDS = ("token", "secret", "key", "password", "bot_id", "mcp_url")
 
 
 def reject_unknown_keys(
@@ -197,29 +191,6 @@ def parse_status_feed(
     max_restart_delay = float(value.get("max_restart_delay", 30.0))
     if max_restart_delay < restart_delay:
         raise ValueError(f"{where}.max_restart_delay must be >= restart_delay")
-    return dict(value)
-
-
-def parse_taskboard(
-    value: object,
-    *,
-    where: str = "config.taskboard",
-) -> dict[str, Any] | None:
-    """Validate an optional `taskboard` config section (`None`/`False` disables)."""
-    if value is None or value is False:
-        return None
-    if not isinstance(value, dict):
-        raise TypeError(f"{where} must be an object")
-    reject_unknown_keys(value, TASKBOARD_KEYS, where)
-    validate_command(value.get("command"), f"{where}.command")
-    if "command_name" in value:
-        name = value["command_name"]
-        if not isinstance(name, str) or not _TASKBOARD_COMMAND_NAME_RE.fullmatch(name):
-            raise ValueError(f"{where}.command_name must match ^[a-z0-9_-]{{1,32}}$")
-    if "timeout" in value:
-        check_seconds(value["timeout"], f"{where}.timeout", allow_zero=False)
-    if "page_size" in value:
-        positive_int(value["page_size"], f"{where}.page_size", max_value=8)
     return dict(value)
 
 

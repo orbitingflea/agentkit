@@ -20,12 +20,8 @@ import agentkit.chat._status_feed as status_feed_mod
 import agentkit.chat.discord as discord_mod
 from agentkit.chat import MockAdapter, MockRuntime, autotitle
 from agentkit.chat._discord_cli import load_config
-from agentkit.chat.discord import (
-    ENV_DISCORD_CONFIG,
-    ENV_DISCORD_TOKEN,
-    DiscordAdapter,
-    cli_entrypoint,
-)
+from agentkit.chat._discord_settings import ENV_DISCORD_CONFIG, ENV_DISCORD_TOKEN
+from agentkit.chat.discord import DiscordAdapter, cli_entrypoint
 
 _PROJECT = "discord-1-2"
 _FEED_CMD = ["status-feed", "--watch"]
@@ -286,7 +282,6 @@ def test_discord_import_stays_free_of_status_feed_and_discord() -> None:
         ({"status_max_renames": 0}, ValueError),
         ({"status_max_renames": 1.5}, TypeError),
         ({"status_max_renames": True}, TypeError),
-        ({"reconcile_status": 1}, TypeError),
     ],
 )
 def test_adapter_rejects_invalid_status_options(

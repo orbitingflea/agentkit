@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +23,7 @@ from support.t3_server import (
     shell_updated,
 )
 
-from agentkit.chat import DeliveryUnknown, PartialDelivery
+from agentkit.chat import DeliveryUnknown, PartialDelivery, t3code
 from agentkit.chat._app import open_t3_stack
 from agentkit.chat.t3code import T3FailureWatcher
 from agentkit.chat.testing import RecordingAdapter
@@ -124,7 +125,9 @@ def test_discord_to_core_partial_delivery_end_to_end(
         assert tail_id not in {m.id for m in h.core.list_messages(project, key)}
 
 
-def test_open_t3_stack_end_to_end_close_barrier_and_unwind(tmp_path: Path) -> None:
+def test_open_t3_stack_end_to_end_close_barrier_and_unwind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """open_t3_stack coordinates Core, Router, T3Bridge, and T3FailureWatcher through close."""
     in_notify = threading.Event()
     release_notify = threading.Event()
@@ -138,6 +141,11 @@ def test_open_t3_stack_end_to_end_close_barrier_and_unwind(tmp_path: Path) -> No
 
     adapter = RecordingAdapter(on_notify=slow_notify)
     try:
+        monkeypatch.setattr(
+            t3code,
+            "T3FailureWatcher",
+            partial(T3FailureWatcher, settle_delay=0.05, reconnect_delays=(0.0,)),
+        )
         runtime = make_t3_runtime(fake, system_prompt="Use post --after <msg_id>.")
         stack_cm = open_t3_stack(
             data_dir=tmp_path / "data",
@@ -145,9 +153,6 @@ def test_open_t3_stack_end_to_end_close_barrier_and_unwind(tmp_path: Path) -> No
             runtime=runtime,
             socket_path=sock_path,
             system_prompt="Use post --after <msg_id>.",
-            watcher_factory=lambda r, rt: T3FailureWatcher(
-                r, rt, settle_delay=0.05, reconnect_delays=(0.0,)
-            ),
         )
         handles = stack_cm.__enter__()
         closed = False

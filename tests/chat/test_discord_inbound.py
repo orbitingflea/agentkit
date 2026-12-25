@@ -40,25 +40,13 @@ def test_thread_title() -> None:
 
 
 def test_format_inbound() -> None:
-    assert format_inbound("alice", "hi") == "[alice] hi"
-    assert format_inbound("", "hi") == "hi"
-    assert format_inbound("alice", "", ()) == ""
-    assert format_inbound("alice", "see", ["https://x/a.png", "https://x/b"]) == (
-        "[alice] see\n[attachment] https://x/a.png\n[attachment] https://x/b"
-    )
-    assert format_inbound("alice", "", ["https://x/a.png"]) == (
-        "[alice] [attachment] https://x/a.png"
-    )
-
-
-def test_format_inbound_tags_author_id() -> None:
-    assert format_inbound("alice", "hi", author_id=7) == "[alice <@7>] hi"
-    assert format_inbound("", "hi", author_id=7) == "[<@7>] hi"
-    assert format_inbound("alice", "hi", author_id=None) == "[alice] hi"
-    assert format_inbound("alice", "", author_id=7) == ""
-    assert format_inbound("", "", ["https://x/a.png"], author_id=7) == (
-        "[<@7>] [attachment] https://x/a.png"
-    )
+    urls = ["https://x/a.png", "https://x/b"]
+    lines = "[attachment] https://x/a.png\n[attachment] https://x/b"
+    assert format_inbound("alice", "hi", [], 7) == "[alice <@7>] hi"
+    assert format_inbound("", "hi", [], 7) == "[<@7>] hi"
+    assert format_inbound("alice", "", [], 7) == ""
+    assert format_inbound("alice", "see", urls, 7) == f"[alice <@7>] see\n{lines}"
+    assert format_inbound("", "", urls, 7) == f"[<@7>] {lines}"
 
 
 def test_mention_in_channel_creates_thread_and_reaches_core(tmp_path: Path) -> None:

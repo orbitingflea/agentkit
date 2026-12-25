@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import argparse
-import contextlib
 import importlib
 import os
-import sys
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import open_t3_stack, start_logging
+from agentkit.chat._app import (
+    CliError,
+    chat_command,
+    cli_errors,
+    open_runtime,
+    run_bridge,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_t3code,
@@ -21,14 +23,11 @@ from agentkit.chat._app_config import (
 )
 from agentkit.chat._discord_settings import (
     ENV_DISCORD_TOKEN,
-    ENV_T3_TOKEN,
     check_snowflakes,
 )
-from agentkit.chat._prompts import discord_voice_system_prompt, t3_reply_hint
+from agentkit.chat._prompts import discord_voice_system_prompt
 from agentkit.chat.discord_voice import ENV_DISCORD_VOICE_CONFIG, DiscordVoiceAdapter
-from agentkit.chat.t3code import T3Runtime
 
-_PROG = "agentkit chat discord-voice"
 _CONFIG_KEYS = frozenset(
     {
         "data_dir",
@@ -70,65 +69,28 @@ def load_config(path: str | Path) -> DiscordVoiceConfig:
     )
 
 
-def _fail(message: object) -> int:
-    print(f"{_PROG}: {message}", file=sys.stderr)
-    return 2
-
-
-def run(argv: Sequence[str] | None = None) -> int:
+@chat_command(
+    "agentkit chat discord-voice",
+    "Run the Discord voice channel to T3 Code bridge.",
+    ENV_DISCORD_VOICE_CONFIG,
+)
+def run(config_path: str) -> None:
     """Run the bridge connecting Discord voice channels to T3 Code."""
-    parser = argparse.ArgumentParser(
-        prog=_PROG, description="Run the Discord voice channel to T3 Code bridge."
-    )
-    parser.add_argument(
-        "--config",
-        help=f"Path to the JSON config file (defaults to {ENV_DISCORD_VOICE_CONFIG}).",
-    )
-    args = parser.parse_args(argv)
-    config_path = args.config or os.environ.get(ENV_DISCORD_VOICE_CONFIG, "")
-    token = os.environ.get(ENV_DISCORD_TOKEN, "")
-    if not config_path:
-        return _fail(f"pass --config or set {ENV_DISCORD_VOICE_CONFIG}")
+    token = os.environ.get(ENV_DISCORD_TOKEN, "").strip()
     if not token:
-        return _fail(f"{ENV_DISCORD_TOKEN} must be set")
+        raise CliError(f"{ENV_DISCORD_TOKEN} must be set")
     try:
         importlib.import_module("agentkit.chat._discord_voice_audio")
     except ImportError as exc:
-        return _fail(f"install the 'discord-voice' extra ({exc})")
-    try:
+        raise CliError(f"install the 'discord-voice' extra ({exc})") from exc
+    with cli_errors():
         config = load_config(config_path)
         prompt = discord_voice_system_prompt(config.socket_path)
-        t3_kwargs: dict[str, Any] = {
-            "runtime_mode": "approval-required",
-            **config.t3code,
-        }
-        runtime = T3Runtime(
-            **t3_kwargs,
-            token=os.environ.get(ENV_T3_TOKEN, ""),
-            system_prompt=prompt,
-            reply_hint=t3_reply_hint(config.socket_path),
-        )
+        runtime = open_runtime(config, prompt)
         adapter = DiscordVoiceAdapter(
             token=token,
             guild_ids=config.guild_ids,
             allowed_user_ids=config.allowed_user_ids,
             project=config.project,
         )
-    except (OSError, TypeError, ValueError) as exc:
-        return _fail(exc)
-    start_logging()
-    with open_t3_stack(
-        data_dir=config.data_dir,
-        adapter=adapter,
-        runtime=runtime,
-        socket_path=config.socket_path,
-        system_prompt=prompt,
-        validate_bind_session=runtime.validate_session,
-    ) as t3:
-        adapter.bind(t3.router)
-        try:
-            with contextlib.suppress(KeyboardInterrupt):
-                adapter.run()
-        except RuntimeError as exc:
-            return _fail(exc)
-    return 0
+    run_bridge(config, adapter, runtime, prompt)

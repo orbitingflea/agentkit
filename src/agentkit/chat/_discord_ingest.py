@@ -61,10 +61,6 @@ class _Worker:
     backoff_wake: asyncio.Event | None = None
 
 
-def _opt_int(val: object) -> int | None:
-    return val if isinstance(val, int) and not isinstance(val, bool) else None
-
-
 def _finish(item: QueueItem) -> None:
     if item.settled is not None:
         item.settled.set()
@@ -102,7 +98,7 @@ class ThreadIngest:
     ) -> None:
         self.settings, self.index = settings, index
         self._names, self._bridge = names, bridge
-        self._creator: ThreadCreator | None = None
+        self._creator: ThreadCreator
         self._sync: BoundedDict[int, cu.ThreadSyncState] = BoundedDict(sync_max)
         self._workers: dict[int, _Worker] = {}
         self._ingest_futs: dict[asyncio.Future[Ingested], Any] = {}
@@ -410,14 +406,13 @@ class ThreadIngest:
             proj, key = self.index.channel_project(ev.guild_id, ev.parent_id), str(
                 ev.thread_id
             )
-            if self._creator:
-                await self._creator.await_creations(ev.parent_id)
+            await self._creator.await_creations(ev.parent_id)
             if not await self.index.is_known_key(core, proj, key):
                 return
             self.index.remember_place(key, (ev.guild_id, ev.parent_id))
             if not item.hinted and ev.name is not None:
                 self._names.thread_update(key, archived=ev.archived)
-            act = self.sync_state(tid).decide_update(ev, self._epoch, True)
+            act = self.sync_state(tid).decide_update(ev, self._epoch)
             if act in ("unarchive_catchup", "unarchive"):
                 if act == "unarchive_catchup":
                     await run_catchup(self, tid, worker, proj, item, name=ev.name)
@@ -449,19 +444,15 @@ class ThreadIngest:
                 return
             ev = ev._replace(
                 channel=ch,
-                parent_id=_opt_int(getattr(ch, "parent_id", None)),
-                raw_kind=_opt_int(type_value(getattr(ch, "type", None))),
+                parent_id=ev_mod.opt_int(getattr(ch, "parent_id", None)),
+                raw_kind=ev_mod.opt_int(type_value(getattr(ch, "type", None))),
             )
             item.ev = ev
         kind = ev_mod.classify_channel_kind(ev.raw_kind)
         if kind == "parent":
-            if ev.parsed.mentioned and self._creator is not None:
+            if ev.parsed.mentioned:
                 ch, ing = await self._creator.handle_starter(
-                    core,
-                    ev,
-                    lambda c, pr, t, n, b, f, fl: self.ingest_message(
-                        c, pr, t, n, b, f, adoption_floor=fl
-                    ),
+                    core, ev, self.ingest_message
                 )
                 if ing is not None:
                     item.dispatch_dones.append(self.schedule_dispatch(ch, ing))
@@ -472,8 +463,7 @@ class ThreadIngest:
         proj, key = self.index.channel_project(p.guild_id, ev.parent_id), str(
             ev.channel_id
         )
-        if self._creator:
-            await self._creator.await_creations(ev.parent_id)
+        await self._creator.await_creations(ev.parent_id)
         known = await self.index.is_known_key(core, proj, key)
         act = self.sync_state(tid).decide_message(ev, self._epoch, known)
         if act == "ignore":
@@ -493,7 +483,7 @@ class ThreadIngest:
                 self.index.remember_place(key, (p.guild_id, ev.parent_id))
                 self.index.add_known_key(proj, key)
                 self._names.created(key, ch.name)
-                self._sync[tid] = self.sync_state(tid).mark_adopted(
+                self._sync[tid] = self.sync_state(tid).mark_created(
                     ev.epoch, ev.received_mono
                 )
                 self._clear_prefix(key, ch.name)
@@ -519,7 +509,6 @@ class ThreadIngest:
         self,
         *,
         typing: TypingLoops,
-        names: NameSync,
         taskboard: Any = None,
         ready_sync: Any = None,
     ) -> None:
@@ -553,7 +542,7 @@ class ThreadIngest:
         cancelled = await self._dispatch.drain(cancelled)
         cancelled = await drain_futures(self._adopt_futs) or cancelled
         try:
-            await names.stop()
+            await self._names.stop()
         except asyncio.CancelledError as exc:
             cancelled = exc
         if cancelled is not None:

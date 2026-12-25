@@ -89,10 +89,10 @@ def test_web_cli_passes_reply_hint_to_t3_runtime(
                 pass
 
         def fake_install_signals(
-            stack: contextlib.ExitStack, stop: threading.Event
+            stack: contextlib.ExitStack, stop: Callable[[], None]
         ) -> None:
             _ = stack
-            stop.set()
+            stop()
 
         import agentkit.chat.t3code as t3code_mod
 

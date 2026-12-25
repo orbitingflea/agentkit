@@ -370,7 +370,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
 
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
-        install_signals(stack, stop)
+        install_signals(stack, stop.set)
         t3_stack = stack.enter_context(
             open_t3_stack(
                 data_dir=cfg.data_dir,

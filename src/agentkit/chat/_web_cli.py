@@ -129,7 +129,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         return 2
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
-        install_signals(stack, stop)
+        install_signals(stack, stop.set)
         try:
             t3 = stack.enter_context(
                 open_t3_stack(

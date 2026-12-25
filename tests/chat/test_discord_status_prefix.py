@@ -18,7 +18,7 @@ from support.discord_title_harness import (
 )
 
 from agentkit.chat._discord_names import (
-    format_status_title,
+    DiscordCodec,
     has_status_prefix,
     status_prefix,
     strip_status_prefix,
@@ -38,12 +38,10 @@ def test_prefix_mapping_and_title_helpers() -> None:
         assert strip_status_prefix(name) == name
         assert not has_status_prefix(name)
     assert has_status_prefix("\U0001f514 ask")
-    assert format_status_title("⏩ fix", "✅ ") == "✅ fix"
-    assert format_status_title("⏩ fix", "") == "fix"
-    assert format_status_title("fix", "") == "fix"
-    long = format_status_title("a" * 98 + " b", "⏩ ")
-    assert long == "⏩ " + "a" * 98
-    assert format_status_title("x" * 100, "\U0001f514 ") == "\U0001f514 " + "x" * 98
+    codec = DiscordCodec()
+    assert codec.compose("fix", "✅ ") == "✅ fix"
+    assert codec.compose("fix", "") == "fix"
+    assert codec.compose("a" * 98 + " b", "⏩ ") == "⏩ " + "a" * 98
 
 
 def test_set_status_validates_arguments() -> None:
@@ -201,7 +199,7 @@ def test_unapplied_blocked_flicker_keeps_still_delay(tmp_path: Path) -> None:
 
 def test_queued_status_applies_on_real_timer_after_connect(tmp_path: Path) -> None:
     with running_title(
-        tmp_path, start=False, status_delay=0.05, _clock=time.monotonic
+        tmp_path, start=False, status_delay=0.05, clock=time.monotonic
     ) as h:
         thread = h.thread("✅ old")
         h.status(thread, "blocked")

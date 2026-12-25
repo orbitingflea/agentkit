@@ -73,7 +73,7 @@ def run_ingest_bfs(
             dlog=(1, 2),
             clog=(2,),
             epoch=1,
-            sync=ThreadSyncState().mark_adopted(1, 0.0),
+            sync=ThreadSyncState().mark_created(1, 0.0),
             scan=None,
             queue=(),
         )
@@ -160,7 +160,9 @@ def run_ingest_bfs(
             after = catchup_after(tid, floor, st.clog, overlap=_OVERLAP)
             scan = st.sync.begin_catchup(st.epoch, after, page_size)
             if scan is not None:
-                page = tuple(sorted(scan.eligible_ids(st.dlog)))[: scan.page_size]
+                page = tuple(sorted(m for m in st.dlog if m > scan.after))[
+                    : scan.page_size
+                ]
                 push(
                     replace(st, scan=(scan, page)),
                     trace,
@@ -171,7 +173,7 @@ def run_ingest_bfs(
             scan, page = st.scan
             for k in range(len(page)):
                 partial = tuple(m for m in page[:k] if m not in st.clog)
-                err_sync, dec = scan.on_error(st.sync, 503, 0, None)
+                err_sync, dec = scan.on_error(st.sync, 503, 0)
                 assert dec.action == "retry"
                 push(
                     replace(st, clog=st.clog + partial, sync=err_sync, scan=None),
@@ -192,7 +194,7 @@ def run_ingest_bfs(
                     "scan_eof",
                 )
             else:
-                nxt_page = tuple(sorted(nxt_scan.eligible_ids(st.dlog)))[
+                nxt_page = tuple(sorted(m for m in st.dlog if m > nxt_scan.after))[
                     : nxt_scan.page_size
                 ]
                 push(
@@ -452,7 +454,7 @@ def run_archive_lifecycle_bfs() -> tuple[bool, int, str]:
                 if act == "catchup" and should_abandon_backoff(st.queue, st.epoch):
                     push(replace(st, queue=rest), trace, "abandon_sync")
             elif isinstance(ev, ThreadUpdateEvent):
-                act = st.sync.decide_update(ev, st.epoch, True)
+                act = st.sync.decide_update(ev, st.epoch)
                 if act == "archive":
                     push(
                         replace(

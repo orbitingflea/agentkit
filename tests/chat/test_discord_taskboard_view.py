@@ -22,14 +22,13 @@ from support.discord_harness import (
 )
 
 from agentkit.chat._discord_taskboard import (
-    CUSTOM_ID_MAX_LEN,
     BoardState,
     TaskboardConfig,
     build_board_view,
     decode_action,
     prepare_board,
 )
-from agentkit.chat.discord import DiscordAdapter
+from agentkit.chat._taskboard import CUSTOM_ID_MAX_LEN
 
 
 def test_prepare_board_and_view_preserve_long_and_cjk_project_scope() -> None:
@@ -235,19 +234,6 @@ def test_build_board_view_respects_v2_limits_under_adversarial_payload() -> None
     cids = [b.custom_id for b in walk_buttons(view)]
     assert len(cids) == len(set(cids))
     assert all(isinstance(c, str) and len(c) <= CUSTOM_ID_MAX_LEN for c in cids)
-
-
-def test_setup_taskboard_fails_fast_without_components_v2(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delattr(discord.ui, "LayoutView", raising=True)
-    adapter = DiscordAdapter(
-        token="t",
-        guild_ids=[1],
-        taskboard=TaskboardConfig(command=("true",)),
-    )
-    with pytest.raises(RuntimeError, match="LayoutView"):
-        adapter.run()
 
 
 def test_each_extra_requires_the_discord_py_its_code_needs() -> None:

@@ -273,7 +273,7 @@ class ReadySync:
         if (
             tree is None
             or (self._cmd_task is not None and not self._cmd_task.done())
-            or self._settings.guild_ids <= self._synced_guilds
+            or self._synced_guilds.issuperset(self._settings.guild_ids)
         ):
             return
         self._cmd_task = asyncio.get_running_loop().create_task(
@@ -284,7 +284,7 @@ class ReadySync:
         import discord
 
         try:
-            for gid in sorted(self._settings.guild_ids - self._synced_guilds):
+            for gid in sorted(set(self._settings.guild_ids) - self._synced_guilds):
                 if self._ingest.stopping:
                     return
                 try:

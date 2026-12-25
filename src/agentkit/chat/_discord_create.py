@@ -120,9 +120,7 @@ class ThreadCreator:
         self,
         core: Core,
         ev: MessageEvent,
-        ingest_starter: Callable[
-            [Any, str, int, str, str, dict[str, str], int], Awaitable[Ingested | None]
-        ],
+        ingest: Callable[..., Awaitable[Ingested | None]],
     ) -> tuple[Any, Ingested | None]:
         pid = ev.channel_id
         place = (ev.parsed.guild_id, pid)
@@ -136,8 +134,14 @@ class ThreadCreator:
                 name=thread_title(ev.parsed.clean, fallback=ev.parsed.author_name)
             )
             fields = {k: v for k, v in ev.parsed.fields.items() if k != "ext_id"}
-            ing = await ingest_starter(
-                ch, project, ch.id, ch.name, ev.parsed.body, fields, ch.id
+            ing = await ingest(
+                ch,
+                project,
+                ch.id,
+                ch.name,
+                ev.parsed.body,
+                fields,
+                adoption_floor=ch.id,
             )
             if ing is not None:
                 mono = max(ev.received_mono, time.monotonic())

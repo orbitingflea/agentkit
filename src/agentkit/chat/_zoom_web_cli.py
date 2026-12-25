@@ -254,7 +254,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     start_logging()
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
-        install_signals(stack, stop)
+        install_signals(stack, stop.set)
         try:
             if session_id is not None:
                 runtime.validate_session(session_id)

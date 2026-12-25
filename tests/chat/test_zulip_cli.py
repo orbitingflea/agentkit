@@ -14,14 +14,13 @@ from typing import Any, Self
 
 import pytest
 
-import agentkit.chat._zulip_cli as zulip_cli
 import agentkit.chat.zulip
-from agentkit.chat import Core, Router
+from agentkit.chat import Core, Router, _app
+from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._prompts import t3_reply_hint, zulip_system_prompt
 from agentkit.chat._zulip_cli import load_config
 from agentkit.chat.t3code import T3Runtime
 from agentkit.chat.zulip import (
-    ENV_T3_TOKEN,
     ENV_ZULIP_CONFIG,
     ENV_ZULIP_RC,
     StreamConfig,
@@ -239,8 +238,9 @@ def test_cli_errors_and_no_secret_leak(
 
     # Missing websockets fails cleanly before startup.
     monkeypatch.setitem(sys.modules, "websockets", None)
+    _write(tmp_path, _config(tmp_path, sock_dir))
     assert cli_entrypoint(["--config", str(cfg)]) == 2
-    assert "agentkit chat zulip requires agentkit[t3code]" in capsys.readouterr().err
+    assert "requires agentkit[t3code]" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,7 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
     monkeypatch.setattr(t3code_mod, "T3Runtime", make_runtime)
     monkeypatch.setattr(t3code_mod, "T3FailureWatcher", FakeWatcher)
     monkeypatch.setattr(agentkit.chat.zulip, "ZulipAdapter", make_adapter)
-    monkeypatch.setattr(zulip_cli, "Router", make_router)
+    monkeypatch.setattr(_app, "Router", make_router)
     monkeypatch.setattr(ZulipAdapter, "bind", spy_bind)
     monkeypatch.setattr(ZulipAdapter, "run", fake_run)
 

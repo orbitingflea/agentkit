@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from typing import TYPE_CHECKING
 
 from agentkit.chat._bounded import BoundedDict
@@ -42,7 +42,7 @@ class ThreadIndex:
         self,
         *,
         project: str,
-        guild_ids: frozenset[int],
+        guild_ids: Collection[int],
         adopt_fn: Callable[[str, str, Sequence[str]], Awaitable[None]],
         max_entries: int = THREAD_INDEX_MAX,
     ) -> None:
@@ -111,10 +111,6 @@ class ThreadIndex:
         with self._lock:
             self._record_known_locked(project, key)
 
-    def discard_known_key(self, project: str, key: str) -> None:
-        with self._lock:
-            self._known_keys.pop((project, key), None)
-
     def preload_core_threads(self, core: Core) -> None:
         entries = core.list_all_threads()
         with self._lock:
@@ -125,16 +121,6 @@ class ThreadIndex:
     def remember_place(self, key: str, place: Place) -> None:
         with self._lock:
             self._places[key] = place
-
-    def cache_sizes(self) -> tuple[int, int, int, int]:
-        """Return `(places, thread_ids, known_keys, loaded_projects)` counts."""
-        with self._lock:
-            return (
-                len(self._places),
-                len(self._thread_ids),
-                len(self._known_keys),
-                len(self._loaded_projects),
-            )
 
     def place_of(self, key: str) -> Place | None:
         with self._lock:

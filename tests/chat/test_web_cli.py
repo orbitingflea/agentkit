@@ -11,7 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
-import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
@@ -210,9 +210,9 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
         def __exit__(self, *_: object) -> None:
             pass
 
-    def stop_now(stack: contextlib.ExitStack, stop: threading.Event) -> None:
+    def stop_now(stack: contextlib.ExitStack, stop: Callable[[], None]) -> None:
         _ = stack
-        stop.set()
+        stop()
 
     monkeypatch.setattr(autotitle, "AutoTitleWatcher", FakeWatcher)
     monkeypatch.setattr(_web_cli, "install_signals", stop_now)

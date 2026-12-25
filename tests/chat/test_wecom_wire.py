@@ -16,6 +16,7 @@ import pytest
 from support.t3_server import FakeT3
 from support.wecom import FakeWeComGateway, encrypt_wecom
 
+from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._prompts import (
     t3_reply_hint,
     t3_system_prompt,
@@ -23,7 +24,6 @@ from agentkit.chat._prompts import (
 )
 from agentkit.chat._wecom_cli import load_config
 from agentkit.chat._wecom_wire import (
-    ENV_T3_TOKEN,
     ENV_WECOM_BOT_ID,
     ENV_WECOM_CONFIG,
     ENV_WECOM_MSG_MCP_URL,

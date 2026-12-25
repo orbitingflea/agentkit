@@ -40,6 +40,21 @@ def wrap_http_timeout(client: Any, timeout: float) -> None:
     http.request = _req
 
 
+def create_client(send_timeout: float) -> Any:
+    """Return a client that reads message text and pings no role or everyone."""
+    import discord
+
+    intents = discord.Intents.default()
+    intents.message_content = True
+    return discord.Client(
+        intents=intents,
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, roles=False, users=True
+        ),
+        max_ratelimit_timeout=max(send_timeout, 30.0),
+    )
+
+
 class LoopBridge:
     """Thread-safe bridge to the running Discord asyncio loop and client."""
 

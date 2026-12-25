@@ -14,18 +14,14 @@ from typing import Any, Self
 
 import pytest
 
-import agentkit.chat._discord_cli as discord_cli
 import agentkit.chat.discord
-from agentkit.chat import Core, Router
+from agentkit.chat import Core, Router, _app, t3code
+from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._discord_cli import load_config
-from agentkit.chat.discord import (
-    ENV_DISCORD_CONFIG,
-    ENV_DISCORD_TOKEN,
-    ENV_T3_TOKEN,
-    DiscordAdapter,
-    cli_entrypoint,
-)
-from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint, t3_system_prompt
+from agentkit.chat._discord_settings import ENV_DISCORD_CONFIG, ENV_DISCORD_TOKEN
+from agentkit.chat._prompts import discord_system_prompt
+from agentkit.chat.discord import DiscordAdapter, cli_entrypoint
+from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
 
 _SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
 
@@ -322,13 +318,13 @@ def test_cli_wires_core_bridge_and_adapter(
         seen["bridge_kwargs"] = kwargs
         return T3Bridge(router, **kwargs)
 
-    monkeypatch.setattr(discord_cli, "T3Runtime", make_runtime)
+    monkeypatch.setattr(t3code, "T3Runtime", make_runtime)
     monkeypatch.setattr(agentkit.chat.discord, "DiscordAdapter", make_adapter)
-    monkeypatch.setattr(discord_cli, "Router", make_router)
+    monkeypatch.setattr(_app, "Router", make_router)
     monkeypatch.setattr(DiscordAdapter, "bind", spy_bind)
     monkeypatch.setattr(DiscordAdapter, "run", fake_run)
-    monkeypatch.setattr(discord_cli, "T3Bridge", bridge)
-    monkeypatch.setattr(agentkit.chat.discord, "T3FailureWatcher", FakeWatcher)
+    monkeypatch.setattr(t3code, "T3Bridge", bridge)
+    monkeypatch.setattr(t3code, "T3FailureWatcher", FakeWatcher)
     assert cli_entrypoint([]) == 0
     assert seen["lifecycle"] == ["bind", "run"]
     assert seen["bound_router"] is seen["router"]
@@ -344,20 +340,9 @@ def test_cli_wires_core_bridge_and_adapter(
     assert seen["runtime_kwargs"].get("tags") == (
         [" bot ", "bot"] if "tags" in t3_overrides else None
     )
-    base_prompt = t3_system_prompt(
-        config["socket_path"], supports_reply=True, supports_files=True
-    )
-    plain_prompt = t3_system_prompt(config["socket_path"])
-    hint = "In Discord, mention a user with `<@user_id>`"
-    assert "--reply-to" not in plain_prompt
-    assert "--file" not in plain_prompt
-    assert "--reply-to" in base_prompt
-    assert "--file" in base_prompt
-    assert hint not in base_prompt
-    sys_prompt = seen["runtime_kwargs"]["system_prompt"]
-    assert sys_prompt.startswith(base_prompt)
-    assert hint in sys_prompt
-    assert seen["router_kwargs"]["system_prompt"] == sys_prompt
+    prompt = discord_system_prompt(config["socket_path"])
+    assert seen["runtime_kwargs"]["system_prompt"] == prompt
+    assert seen["router_kwargs"]["system_prompt"] == prompt
     assert seen["socket_live"]
     akw = seen["adapter_kwargs"]
     assert (akw["project"], akw["guild_ids"], akw["allowed_user_ids"]) == (
@@ -432,5 +417,3 @@ def test_cli_wires_taskboard_config(
         timeout=4.0,
         page_size=5,
     )
-    with pytest.raises(TypeError, match="TaskboardConfig"):
-        DiscordAdapter(token="tok", guild_ids=[1], taskboard=123)

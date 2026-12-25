@@ -11,7 +11,7 @@ from agentkit.chat._discord_wire import SNOWFLAKE_OVERLAP, snowflake_timestamp
 DEFAULT_PAGE_SIZE, MAX_SYNC_RETRIES, RETRY_BASE, RETRY_MAX = 100, 4, 1.0, 60.0
 
 Sfs = Sequence[int]
-MsgAct = Literal["fetch_channel", "starter", "adopt", "catchup", "ingest", "ignore"]
+MsgAct = Literal["adopt", "catchup", "ingest", "ignore"]
 SyncAct = Literal["skip", "noop", "catchup"]
 UpdateAct = Literal["ignore", "noop", "archive", "unarchive", "unarchive_catchup"]
 
@@ -29,8 +29,6 @@ class ThreadSyncState(NamedTuple):
 
     def mark_created(self, epoch: int, mono: float) -> ThreadSyncState:
         return self.mark_caught(epoch).mark_activity(mono)
-
-    mark_adopted = mark_created
 
     def mark_activity(self, mono: float) -> ThreadSyncState:
         return self._replace(last_activity_mono=max(self.last_activity_mono, mono))
@@ -62,13 +60,6 @@ class ThreadSyncState(NamedTuple):
         return CatchupScan(ep, after, size) if self.caught < ep else None
 
     def decide_message(self, ev: e.MessageEvent, epoch: int, known: bool) -> MsgAct:
-        kind = e.classify_channel_kind(ev.raw_kind)
-        if kind == "uncached":
-            return "fetch_channel"
-        if kind == "parent":
-            return "starter" if ev.parsed.mentioned else "ignore"
-        if kind != "thread" or ev.parent_id is None:
-            return "ignore"
         if not known:
             return "adopt" if ev.parsed.mentioned else "ignore"
         return "catchup" if self.caught < epoch else "ingest"
@@ -78,15 +69,11 @@ class ThreadSyncState(NamedTuple):
             return "skip"
         return "catchup" if self.caught < epoch else "noop"
 
-    def decide_update(
-        self, ev: e.ThreadUpdateEvent, epoch: int, known: bool, sfs: Sfs = ()
-    ) -> UpdateAct:
-        if not known:
-            return "ignore"
+    def decide_update(self, ev: e.ThreadUpdateEvent, epoch: int) -> UpdateAct:
         if ev.archived is False:
             return "unarchive_catchup" if self.caught < epoch else "unarchive"
         if ev.archived is True:
-            return "archive" if should_apply_archive(ev, epoch, sfs) else "ignore"
+            return "archive" if should_apply_archive(ev, epoch) else "ignore"
         return "noop"
 
 
@@ -94,9 +81,6 @@ class CatchupScan(NamedTuple):
     target_epoch: int
     after: int
     page_size: int = DEFAULT_PAGE_SIZE
-
-    def eligible_ids(self, ids: Sfs) -> tuple[int, ...]:
-        return tuple(mid for mid in ids if mid > self.after)
 
     def advance_page(
         self, st: ThreadSyncState, ids: Sfs
@@ -110,13 +94,12 @@ class CatchupScan(NamedTuple):
         st: ThreadSyncState,
         status: object = None,
         attempt: int = 0,
-        max_retries: int | None = MAX_SYNC_RETRIES,
     ) -> tuple[ThreadSyncState, RetryDecision]:
         if is_permanent_http_status(status):
             dec = RetryDecision("permanent_done", 0.0, attempt)
             return st.mark_caught(self.target_epoch), dec
         nxt = attempt + 1
-        if max_retries is not None and nxt >= max_retries:
+        if nxt >= MAX_SYNC_RETRIES:
             return st, RetryDecision("exhausted", 0.0, nxt)
         delay = min(RETRY_BASE * (2.0 ** min(attempt, 20)), RETRY_MAX)
         return st, RetryDecision("retry", delay, nxt)

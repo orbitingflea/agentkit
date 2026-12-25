@@ -7,10 +7,10 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import unquote
 
 from agentkit._markdown import render
@@ -30,7 +30,6 @@ _CMD_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _ID_NUM_RE = re.compile(r"(\d+)$")
 _TITLE_ESC_RE = re.compile(r"([\\*])")
 _PROJECT_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
-_CONFIG_KEYS = frozenset({"command", "command_name", "timeout", "page_size"})
 
 STATE_ORDER: dict[TaskState, int] = {
     "blocked": 0,
@@ -119,18 +118,6 @@ class TaskboardConfig:
             positive_int(self.page_size, "page_size", max_value=8)
         except (TypeError, ValueError):
             raise ValueError("page_size must be between 1 and 8") from None
-
-    @classmethod
-    def from_mapping(cls, data: Mapping[str, Any]) -> TaskboardConfig:
-        """Build a validated `TaskboardConfig` from a parsed config mapping."""
-        unknown = sorted(set(data) - _CONFIG_KEYS)
-        if unknown:
-            raise ValueError(f"config.taskboard has unknown keys: {', '.join(unknown)}")
-        options = dict(data)
-        options["command"] = validate_command(
-            data.get("command"), "config.taskboard.command"
-        )
-        return cls(**options)
 
 
 def _esc(val: str, *, escape_tilde: bool = False) -> str:

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._discord_names import DISCORD_MAX_THREAD_NAME, type_value
@@ -83,10 +83,6 @@ class EditPlan:
     edits: tuple[tuple[int, str], ...]
     drops: tuple[int, ...]
 
-    @property
-    def kept_ids(self) -> tuple[int, ...]:
-        return tuple(mid for mid, _ in self.edits)
-
 
 def plan_edit(
     old_ids: Sequence[int], chunks: Sequence[str], *, has_files: bool = False
@@ -126,33 +122,39 @@ def plan_edit(
 def format_inbound(
     author: str,
     text: str,
-    attachment_urls: Sequence[str] = (),
-    *,
-    author_id: int | None = None,
+    attachment_urls: Sequence[str],
+    author_id: int,
 ) -> str:
     lines = [text] if text else []
     lines.extend(f"[attachment] {url}" for url in attachment_urls)
     if not lines:
         return ""
     body = "\n".join(lines)
-    if author_id is not None:
-        mention = f"<@{author_id}>"
-        return f"[{author} {mention}] {body}" if author else f"[{mention}] {body}"
-    return f"[{author}] {body}" if author else body
+    who = f"{author} <@{author_id}>".lstrip()
+    return f"[{who}] {body}"
+
+
+def _reply_target(message: Any) -> tuple[int | None, Any, Any]:
+    """Return the id, message and author that `message` replies to.
+
+    A deleted target is a `DeletedReferencedMessage`, which has no author.
+    """
+    if type_value(message.type) != REPLY_MESSAGE_TYPE:
+        return None, None, None
+    ref = getattr(message, "reference", None)
+    resolved = getattr(ref, "resolved", None)
+    ref_id = getattr(ref, "message_id", None)
+    return ref_id, resolved, getattr(resolved, "author", None)
 
 
 def reply_fields(
-    message: Any, *, allowed_user_ids: frozenset[int] | None = None
+    message: Any, *, allowed_user_ids: Collection[int] | None = None
 ) -> dict[str, str]:
     fields = {"ext_id": str(message.id)}
-    ref = getattr(message, "reference", None)
-    ref_id = getattr(ref, "message_id", None)
-    if type_value(message.type) != REPLY_MESSAGE_TYPE or not ref_id:
+    ref_id, resolved, author = _reply_target(message)
+    if not ref_id:
         return fields
     fields["reply_to_ext_id"] = str(ref_id)
-    # A deleted target resolves to DeletedReferencedMessage, which has no author.
-    resolved = getattr(ref, "resolved", None)
-    author = getattr(resolved, "author", None)
     if author is None:
         return fields
     if (
@@ -171,12 +173,9 @@ def reply_fields(
 
 
 def _reply_target_state(message: Any, bot_id: int) -> tuple[bool, bool]:
-    ref = getattr(message, "reference", None)
-    ref_id = getattr(ref, "message_id", None)
-    if type_value(message.type) != REPLY_MESSAGE_TYPE or not ref_id:
+    ref_id, _, author = _reply_target(message)
+    if not ref_id:
         return False, False
-    resolved = getattr(ref, "resolved", None)
-    author = getattr(resolved, "author", None)
     if author is None:
         return False, True
     return getattr(author, "id", None) == bot_id, False
@@ -186,8 +185,8 @@ def parse_inbound(
     message: Any,
     bot_id: int,
     *,
-    guild_ids: frozenset[int],
-    allowed_user_ids: frozenset[int] | None,
+    guild_ids: Collection[int],
+    allowed_user_ids: Collection[int] | None,
     guild: Any = None,
 ) -> Inbound | None:
     effective_guild = message.guild if message.guild is not None else guild
@@ -264,16 +263,12 @@ def parse_archive_timestamp(raw: object) -> float | None:
         dt = datetime.fromisoformat(raw)
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
     return dt.timestamp()
 
 
 def is_agent_ext_id(records: Sequence[tuple[Message, str]], ext_id: str) -> bool:
     return bool(ext_id) and any(
-        msg.role == "agent" and ext_id in rec_ext.split(",")
-        for msg, rec_ext in records
-        if rec_ext
+        msg.role == "agent" and ext_id in rec_ext.split(",") for msg, rec_ext in records
     )
 
 
