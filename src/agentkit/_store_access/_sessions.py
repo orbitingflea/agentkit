@@ -58,7 +58,9 @@ def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
     """Resolve a session locator from the store that this machine is connected to."""
     if ref.session_id is None or not resolve_client_config_path().is_file():
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    namespaces = (_T3_TRACE,) if ref.kind == "t3" else (_NATIVE_TRACE, *KNOWN_PROVIDERS)
+    namespaces = (
+        (_T3_TRACE, "t3") if ref.kind == "t3" else (_NATIVE_TRACE, *KNOWN_PROVIDERS)
+    )
     reason = "source_not_in_store"
     try:
         client = StoreClient.from_config()
