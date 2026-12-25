@@ -17,9 +17,7 @@ from urllib.parse import urljoin, urlsplit
 
 from agentkit.review import AgentKitReviewError, ConfigError, PathTarget, RunnerFn
 from agentkit.review._config import (
-    DEFAULT_HOST_CONFIG,
     PRIVACY_PASS_CHOICE,
-    _expand_abs_path,
     load_host_config,
 )
 from agentkit.review._egress.github_http import (
@@ -409,12 +407,7 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
 
     def effective_allowed_hosts(self) -> frozenset[str]:
         try:
-            host_path = (
-                self.host_config
-                if self.host_config is not None
-                else _expand_abs_path(DEFAULT_HOST_CONFIG, "host config")
-            )
-            cfg = load_host_config(host_path)
+            cfg = load_host_config(self.host_config)
             configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
         except AgentKitReviewError:
             configured = frozenset()
@@ -480,12 +473,7 @@ def serve_privacy_proxy(
     extra_allowed_hosts: Iterable[str] = (),
 ) -> int:
     """Validate host config, bind the Unix socket, and serve until interrupted."""
-    host_path = (
-        host_config
-        if host_config is not None
-        else _expand_abs_path(DEFAULT_HOST_CONFIG, "host config")
-    )
-    load_host_config(host_path)
+    load_host_config(host_config)
     server = PrivacyProxyServer(
         socket_path,
         host_config=host_config,

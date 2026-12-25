@@ -33,14 +33,12 @@ from agentkit.review import (
 from agentkit.review._config import (
     BUILTIN_PRIVACY_COMMAND,
     BUILTIN_PRIVACY_COMMANDS,
-    DEFAULT_HOST_CONFIG,
     DEFAULT_REVIEW_RULE,
     ClassifierSpec,
     CodeReviewSpec,
     HostConfig,
     ProjectConfig,
     ProjectSource,
-    _expand_abs_path,
     check_boundaries,
     collect_review_md,
     flatten_seat_chains,
@@ -330,12 +328,7 @@ def _execute(
         | None
     ) = None,
 ) -> _R:
-    host_path = (
-        host_config
-        if host_config is not None
-        else _expand_abs_path(DEFAULT_HOST_CONFIG, "host config")
-    )
-    host = load_host_config(host_path)
+    host = load_host_config(host_config)
     resolved = resolve_inputs(target, attachments)
     defaults = ProjectConfig(host.code_review, host.classifiers)
     project = (

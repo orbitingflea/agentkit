@@ -15,8 +15,6 @@ from agentkit.review import (
     RunnerFn,
 )
 from agentkit.review._config import (
-    DEFAULT_HOST_CONFIG,
-    _expand_abs_path,
     check_boundaries,
     load_host_config,
 )
@@ -89,12 +87,7 @@ def execute_pr_review(
         if project_file is not None
         else PurePosixPath(DEFAULT_PROJECT_FILE)
     )
-    host_path = (
-        host_config
-        if host_config is not None
-        else _expand_abs_path(DEFAULT_HOST_CONFIG, "host config")
-    )
-    host = load_host_config(host_path)
+    host = load_host_config(host_config)
     gh: GitHubClient = (
         github_client if github_client is not None else GhCliGitHubClient()
     )
@@ -149,7 +142,7 @@ def execute_pr_review(
         )
         review_res = execute_review(
             target,
-            host_config=host_path,
+            host_config=host_config,
             attachments=merged_attachments,
             runner_override=runner_override,
             config_file=config_file,
@@ -162,7 +155,7 @@ def execute_pr_review(
             target=target,
             pr_diff_base=base_sha,
             host=host,
-            host_config=host_path,
+            host_config=host_config,
             github=gh,
             scrubber=scrubber,
             runner_override=runner_override,

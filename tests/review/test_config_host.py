@@ -430,3 +430,69 @@ def test_host_optional_code_review_and_classifiers_defaults_and_boundaries(
     ):
         with pytest.raises(ConfigError, match=match):
             _load(host_config_writer, f"cfg/{label}.toml", extra_toml=bad_toml)
+
+
+def test_load_host_config_defaults_to_home_config_when_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    cfg = fake_home / ".config" / "agentkit-review" / "host.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        'runs_database = false\ncalls_database = false\n[limits]\nstaging_dir = "/tmp"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    host = load_host_config()
+    assert cfg.resolve() in host.source_paths
+    assert load_host_config(None).limits.staging_dir == Path("/tmp")
+
+    monkeypatch.setenv("HOME", "")
+    with pytest.raises(ConfigError, match="host config"):
+        load_host_config(None)
+
+
+def test_one_or_many_panel_keys_share_validation_rules(
+    host_config_writer: Any,
+) -> None:
+    profiles = {"a": ("claude", "m1"), "b": ("claude", "m2")}
+    for name, panel, match in (
+        (
+            "both_deduper",
+            'deduper = "a"\ndedupers = ["b"]\n',
+            r"panel: specify either deduper or dedupers, not both",
+        ),
+        (
+            "both_classifier",
+            'classifier = "a"\nclassifiers = ["b"]\n',
+            r"panel: specify either classifier or classifiers, not both",
+        ),
+        (
+            "empty_dedupers",
+            "dedupers = []\n",
+            r"panel\.dedupers",
+        ),
+        (
+            "empty_classifiers",
+            "classifiers = []\n",
+            r"panel\.classifiers",
+        ),
+        (
+            "unknown_deduper",
+            'deduper = "missing"\n',
+            r"panel\.deduper: unknown profile 'missing'",
+        ),
+        (
+            "unknown_classifier",
+            'classifier = "missing"\n',
+            r"panel\.classifier: unknown profile 'missing'",
+        ),
+    ):
+        with pytest.raises(ConfigError, match=match):
+            _load(
+                host_config_writer,
+                f"{name}.toml",
+                profiles=profiles,
+                extra_toml=f"[panel]\n{panel}",
+            )
