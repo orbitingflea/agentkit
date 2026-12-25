@@ -231,7 +231,7 @@ def run(req):
         input="".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8"),
         capture_output=True,
         check=True,
-        env={{**os.environ, **{env!r}}},
+        env={{**os.environ, "PYTHONPATH": {pythonpath!r}}},
     )
     return OrganizerResult(reply="Done.")
 """
@@ -248,7 +248,9 @@ def write_stub_host(
     """Write a host.toml whose compactor sends ``operations`` to the memory server."""
     runner = folder / "stub.py"
     runner.write_text(
-        _STUB_COMPACTOR.format(operations=list(operations), env=mcp_test_env()),
+        _STUB_COMPACTOR.format(
+            operations=list(operations), pythonpath=mcp_test_env()["PYTHONPATH"]
+        ),
         encoding="utf-8",
     )
     paths = f'state_dir = "{state}"\nsynced = "{synced}"\n'
