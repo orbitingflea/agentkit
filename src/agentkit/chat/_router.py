@@ -155,7 +155,8 @@ class Router:
         return answer
 
     def _wake_and_type(self, tid: str) -> None:
-        self._engine.wake(tid)
+        """Do what follows a change that is already saved, so an unreadable log is no error."""
+        self._engine.wake(tid, strict=False)
         self._engine.show_typing()
 
     @gated

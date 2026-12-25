@@ -28,7 +28,7 @@ The program can't check its caller. `tests/chat/` checks these duties:
 
 - Only one thread at a time talks to the program, and each question gets its whole answer.
 - The router asks `wake` for a thread after each new message in it, after `join`, `leave`, `quit` and a change of the kept place, and for every thread after `load`.
-- It hands over each log as it is on the disk, in order, with deleted messages in their place. If it cannot read the log for a `wake`, it reports the error to its own caller.
+- It hands over each log as it is on the disk, in order, with deleted messages in their place. If it cannot read the log for a `wake` after a new message, it reports the error to its own caller.
 - It answers `1` to `save` only if the disk has the new rows, and the old rows are still there if it answers `0`. It reports the error to its own caller.
 - It runs each turn that the program gives, with these entries and their files, and then says `finish` only if the turn ended well, and `fail` or `quit` if not.
 - It puts a new session in place with `claim` or `renew` before the first turn of that session, and throws the session away if the answer is not `given`.

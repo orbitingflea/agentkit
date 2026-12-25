@@ -161,19 +161,22 @@ def test_a_message_that_nobody_can_read_now_gives_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime = MockRuntime()
+
+    def fail(*_: object) -> None:
+        raise OSError("disk is away")
+
     with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
         seen = router.ingest_message("p1", "k1", "hi")
         with monkeypatch.context() as patch:
-
-            def fail(*_: object) -> None:
-                raise OSError("disk is away")
-
             patch.setattr(core, "thread_log", fail)
             for sync in (True, False):
                 with pytest.raises(OSError, match="disk is away"):
                     router.wake(seen.thread.id, sync=sync)
         assert runtime.calls == []
         router.wake(seen.thread.id, sync=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "thread_log", fail)
+            assert router.unsubscribe("sess-1", seen.thread.id)
     assert len(runtime.calls) == 1
 
 

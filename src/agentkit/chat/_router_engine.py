@@ -114,10 +114,12 @@ class DeliveryEngine:
     def start_recovery(self) -> None:
         for tid in self._threads:
             try:
-                if self._core.find_thread_by_id(tid) is not None:
-                    self.wake(tid)
+                is_allowed = self._core.find_thread_by_id(tid) is not None
             except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
+                continue
+            if is_allowed:
+                self.wake(tid, strict=False)
 
     def _is_idle(self) -> bool:
         try:
@@ -144,9 +146,12 @@ class DeliveryEngine:
         with self._cond:
             self.life.wake_if_idle()
 
-    def wake(self, tid: str, *, sync: bool = False) -> None:
-        """Begin the work that waits in a thread; with `sync`, wait for it and raise its error."""
-        answer = self.ask("wake", tid, strict=True)
+    def wake(self, tid: str, *, sync: bool = False, strict: bool = True) -> None:
+        """Begin the work that waits in a thread; with `sync`, wait for it and raise its error.
+
+        Raises the error of a log that cannot be read, or only logs it without `strict`.
+        """
+        answer = self.ask("wake", tid, strict=strict)
         owners = [(kind, name) for kind, name in groups(answer, 2)]
         if not sync or not owners:
             self._submit(owners, notify=True)
