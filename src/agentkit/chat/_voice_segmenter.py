@@ -164,7 +164,8 @@ class _SpeakerTrack:
     sent_frames: int = 0
     speech_frames: int = 0
     last_speech_frame: int = 0
-    silence_s: float = 0.0
+    silence_frames: int = 0
+    speech_ended_at: float | None = None
     chunk_index: int = 0
     last_frame_at: float | None = None
     checked_speech_end: int = -1
@@ -177,7 +178,8 @@ class _SpeakerTrack:
         self.sent_frames = 0
         self.speech_frames = 0
         self.last_speech_frame = 0
-        self.silence_s = 0.0
+        self.silence_frames = 0
+        self.speech_ended_at = None
         self.chunk_index = 0
         self.checked_speech_end = -1
         if clear_pending:
@@ -256,9 +258,11 @@ class MultiSpeakerSegmenter:
             )
             if gap_s > 0.0:
                 if track.active:
-                    track.silence_s += gap_s
                     emitted, maybe_probe = self._check_wall_silence_locked(
-                        speaker_id, track, track.silence_s, allow_probe=not pcm
+                        speaker_id,
+                        track,
+                        self._silence_s(track, ts - chunk_s),
+                        allow_probe=not pcm,
                     )
                     if emitted is not None:
                         clips.append(emitted)
@@ -309,9 +313,11 @@ class MultiSpeakerSegmenter:
             for speaker_id, track in self._tracks.items():
                 if not track.active or track.last_frame_at is None:
                     continue
-                total_silence_s = track.silence_s + max(0.0, ts - track.last_frame_at)
                 emitted, probe = self._check_wall_silence_locked(
-                    speaker_id, track, total_silence_s, allow_probe=True
+                    speaker_id,
+                    track,
+                    self._silence_s(track, ts),
+                    allow_probe=True,
                 )
                 if emitted is not None:
                     clips.append(emitted)
@@ -322,6 +328,12 @@ class MultiSpeakerSegmenter:
             if (clip := self._run_probe(probe)) is not None:
                 clips.append(clip)
         return clips
+
+    def _silence_s(self, track: _SpeakerTrack, at_ts: float) -> float:
+        frame_s = track.silence_frames * self._cfg.frame_s
+        if track.speech_ended_at is None:
+            return frame_s
+        return max(frame_s, at_ts - track.speech_ended_at)
 
     def _check_wall_silence_locked(
         self,
@@ -376,6 +388,20 @@ class MultiSpeakerSegmenter:
             return track.speech_frames > 0
         return track.speech_frames >= self._min_speech_frames
 
+    def _take_pre_roll(self, track: _SpeakerTrack, start_ts: float) -> list[bytes]:
+        cutoff = start_ts - self._cfg.pre_roll_s - _TIME_EPS
+        frames = [f for end_ts, f in track.pre_roll if end_ts >= cutoff]
+        track.pre_roll.clear()
+        return frames
+
+    def _begin_utterance_locked(
+        self, track: _SpeakerTrack, *, is_continuation: bool = False
+    ) -> None:
+        self._utterance_seq += 1
+        track.active = True
+        track.is_continuation = is_continuation
+        track.utterance_id = f"u-{self._utterance_seq}"
+
     def _step_frame_locked(
         self,
         speaker_id: str,
@@ -384,26 +410,17 @@ class MultiSpeakerSegmenter:
         frame_end_ts: float,
     ) -> tuple[AudioClip | None, _EndpointProbe | None]:
         rms = _frame_rms(frame)
+        frame_start_ts = frame_end_ts - self._cfg.frame_s
         if not track.active:
             if rms < self._cfg.speech_rms_start:
                 track.pre_roll.append((frame_end_ts, frame))
                 return None, None
-            cutoff = (
-                (frame_end_ts - self._cfg.frame_s) - self._cfg.pre_roll_s - _TIME_EPS
-            )
-            pre_frames = [f for end_ts, f in track.pre_roll if end_ts >= cutoff]
-            self._utterance_seq += 1
-            track.active = True
-            track.is_continuation = False
-            track.utterance_id = f"u-{self._utterance_seq}"
-            track.frames = [*pre_frames, frame]
-            track.pre_roll.clear()
+            track.reset()
+            self._begin_utterance_locked(track)
+            track.frames = [*self._take_pre_roll(track, frame_start_ts), frame]
             track.speech_frames = 1
             track.last_speech_frame = len(track.frames)
-            track.silence_s = 0.0
-            track.sent_frames = 0
-            track.chunk_index = 0
-            track.checked_speech_end = -1
+            track.speech_ended_at = frame_end_ts
             return None, None
 
         if rms >= self._cfg.speech_rms_continue:
@@ -411,43 +428,49 @@ class MultiSpeakerSegmenter:
             emitted: AudioClip | None = None
             if (
                 self._early_chunk_frames > 0
-                and track.silence_s + _TIME_EPS >= brief_pause_s
+                and self._silence_s(track, frame_start_ts) + _TIME_EPS >= brief_pause_s
                 and self._has_emittable_speech(track)
                 and (len(track.frames) - track.sent_frames) >= self._early_chunk_frames
             ):
                 emitted = self._emit_preliminary_locked(speaker_id, track)
+            if track.is_continuation and track.speech_frames == 0 and track.pre_roll:
+                track.frames.extend(self._take_pre_roll(track, frame_start_ts))
             track.frames.append(frame)
             track.speech_frames += 1
             track.last_speech_frame = len(track.frames)
-            track.silence_s = 0.0
+            track.silence_frames = 0
+            track.speech_ended_at = frame_end_ts
             track.checked_speech_end = -1
             if emitted is not None:
                 return emitted, None
         else:
-            track.silence_s += self._cfg.frame_s
+            track.silence_frames += 1
+            silence_s = self._silence_s(track, frame_end_ts)
             if track.is_continuation and track.speech_frames == 0:
-                if track.silence_s + _TIME_EPS >= self._cfg.pause_check_s:
+                track.pre_roll.append((frame_end_ts, frame))
+                if silence_s + _TIME_EPS >= self._cfg.pause_check_s:
                     track.reset()
-                    track.pre_roll.append((frame_end_ts, frame))
                 return None, None
             track.frames.append(frame)
 
         if len(track.frames) >= self._max_utterance_frames:
-            prev_silence = track.silence_s
+            prev_silence_frames, prev_speech_ended_at = (
+                track.silence_frames,
+                track.speech_ended_at,
+            )
             clip = self._finalize_locked(speaker_id, track, flush_pending=False)
-            self._utterance_seq += 1
-            track.active = True
-            track.is_continuation = True
-            track.utterance_id = f"u-{self._utterance_seq}"
-            track.silence_s = prev_silence
+            self._begin_utterance_locked(track, is_continuation=True)
+            track.silence_frames = prev_silence_frames
+            track.speech_ended_at = prev_speech_ended_at
             return clip, None
 
-        if track.silence_s + _TIME_EPS >= self._cfg.silence_commit_s:
+        silence_s = self._silence_s(track, frame_end_ts)
+        if silence_s + _TIME_EPS >= self._cfg.silence_commit_s:
             return self._finalize_locked(speaker_id, track, flush_pending=False), None
 
         if (
             self._turn_endpoint_fn is not None
-            and track.silence_s + _TIME_EPS >= self._cfg.pause_check_s
+            and silence_s + _TIME_EPS >= self._cfg.pause_check_s
         ):
             return None, self._make_probe_locked(speaker_id, track)
 
@@ -490,21 +513,32 @@ class MultiSpeakerSegmenter:
                 return None
             return self._finalize_locked(probe.speaker_id, track, flush_pending=True)
 
-    def _emit_preliminary_locked(
-        self, speaker_id: str, track: _SpeakerTrack
+    def _make_clip_locked(
+        self,
+        speaker_id: str,
+        utterance_id: str,
+        pcm: bytes,
+        kind: ClipKind,
+        chunk_index: int,
     ) -> AudioClip:
-        slice_frames = track.frames[track.sent_frames :]
-        track.sent_frames = len(track.frames)
-        track.chunk_index += 1
-        pcm = b"".join(slice_frames)
         return AudioClip(
             speaker_id=speaker_id,
             speaker_name=self._speaker_names.get(speaker_id, speaker_id),
-            wav_bytes=encode_wav_pcm16(pcm, self._cfg.sample_rate),
-            duration_s=len(slice_frames) * self._cfg.frame_s,
-            utterance_id=track.utterance_id,
-            kind="preliminary",
-            chunk_index=track.chunk_index,
+            wav_bytes=encode_wav_pcm16(pcm, self._cfg.sample_rate) if pcm else b"",
+            duration_s=(len(pcm) // 2) / self._cfg.sample_rate,
+            utterance_id=utterance_id,
+            kind=kind,
+            chunk_index=chunk_index,
+        )
+
+    def _emit_preliminary_locked(
+        self, speaker_id: str, track: _SpeakerTrack
+    ) -> AudioClip:
+        pcm = b"".join(track.frames[track.sent_frames :])
+        track.sent_frames = len(track.frames)
+        track.chunk_index += 1
+        return self._make_clip_locked(
+            speaker_id, track.utterance_id, pcm, "preliminary", track.chunk_index
         )
 
     def _finalize_locked(
@@ -513,21 +547,11 @@ class MultiSpeakerSegmenter:
         if not self._has_emittable_speech(track):
             track.reset(clear_pending=flush_pending)
             return None
-        slice_frames = track.frames[track.sent_frames :]
-        pcm = b"".join(slice_frames)
+        pcm = b"".join(track.frames[track.sent_frames :])
         if flush_pending and track.pending:
             pcm += bytes(track.pending)
-        chunk_index = track.chunk_index + 1
-        utterance_id = track.utterance_id
-        wav = encode_wav_pcm16(pcm, self._cfg.sample_rate) if pcm else b""
-        duration_s = (len(pcm) // 2) / self._cfg.sample_rate
-        track.reset(clear_pending=flush_pending)
-        return AudioClip(
-            speaker_id=speaker_id,
-            speaker_name=self._speaker_names.get(speaker_id, speaker_id),
-            wav_bytes=wav,
-            duration_s=duration_s,
-            utterance_id=utterance_id,
-            kind="final",
-            chunk_index=chunk_index,
+        clip = self._make_clip_locked(
+            speaker_id, track.utterance_id, pcm, "final", track.chunk_index + 1
         )
+        track.reset(clear_pending=flush_pending)
+        return clip
