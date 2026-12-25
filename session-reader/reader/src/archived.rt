@@ -1,10 +1,8 @@
 use crate::fault::Fault;
 use crate::file::read_sent;
-use crate::read_line;
 use crate::reply::{list, number};
 use crate::request::Request;
-use archive::Check;
-use json::{Value, object, text};
+use json::{Value, object};
 use views::{View, project};
 
 const HEADER: [&str; 4] = ["format", "metadata", "thread_id", "version"];
@@ -19,34 +17,15 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     if HEADER.iter().any(|name| data.get(name).is_none() || data.get(name) != request.value(name)) {
         return Err(invalid());
     }
-    let thread = archive::decode(&data, view == View::Messages).ok_or_else(invalid)?;
+    let run_id = request.text("run_id");
+    let thread = archive::decode(&data, view == View::Messages, run_id.as_deref())
+        .ok_or_else(invalid)?;
     let events = request.latest(project(thread.events, view, &request.templates()));
     let rows = thread.rows.into_iter().map(|(name, count)| (name, number(count))).collect();
     Ok(object(vec![
         ("events", list(&events)),
         ("rows", Value::Object(rows)),
         ("tree", Value::List(thread.tree)),
+        ("turn_count", number(thread.turn_count as i64)),
     ]))
-}
-
-/// Checks the rows of a T3 thread, and returns the other names of the thread that they support.
-/// The caller sends `[table, row]` in one line for each row after the request, and `null` at the end.
-pub fn check(request: &Request) -> Result<Value, Fault> {
-    let invalid = |what: &str| Fault::View(format!("{what} is not valid"));
-    let thread = request.value("thread_id").ok_or_else(|| invalid("the thread ID"))?;
-    let mut check = Check::new(thread);
-    loop {
-        let line = read_line().and_then(|line| json::parse(&line));
-        let line = line.ok_or_else(|| invalid("a row"))?;
-        if line == Value::Null {
-            break;
-        }
-        let Some([Value::Text(table), row]) = line.as_list().map(|parts| parts.as_slice()) else {
-            return Err(invalid("a row"));
-        };
-        check.add(table, row).ok_or_else(|| invalid(&format!("a row of the table '{table}'")))?;
-    }
-    let known = check.finish().ok_or_else(|| invalid("the number of thread rows"))?;
-    let pair = |(driver, id): &(String, String)| Value::List(vec![text(driver), text(id)]);
-    Ok(Value::List(known.iter().map(pair).collect()))
 }

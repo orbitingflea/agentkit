@@ -7,6 +7,7 @@ import enum
 import json
 import os
 import sqlite3
+import stat
 import time
 import zlib
 from collections.abc import Generator
@@ -182,26 +183,30 @@ def _enable_wal(con: sqlite3.Connection) -> None:
             time.sleep(0.02)
 
 
+def _stat_regular(path: Path) -> bool:
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        raise LedgerError(f"{path} is not a regular file")
+    return True
+
+
 @contextlib.contextmanager
 def _open(
     path: Path, write: bool
 ) -> Generator[tuple[sqlite3.Connection | None, LedgerShape, int], None, None]:
     if write:
-        # Autocommit connection: each statement is its own atomic transaction.
-        # Avoid os.open/os.close on path because closing any FD drops process POSIX locks.
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and not path.is_file():
-            raise LedgerError(f"{path} is not a regular file")
-        created = not path.exists()
+        created = not _stat_regular(path)
         connection = sqlite3.connect(
             path, timeout=_BUSY_MS / 1000, isolation_level=None
         )
     else:
-        if not path.exists():
+        if not _stat_regular(path):
             yield None, "absent", 0
             return
-        if not path.is_file():
-            raise LedgerError(f"{path} is not a regular file")
         created = False
         connection = sqlite3.connect(path, timeout=_BUSY_MS / 1000)
     with contextlib.closing(connection) as con:
@@ -274,8 +279,7 @@ def save_call(
     )
     try:
         with _open(path, write=True) as (con, _shape, _version):
-            if con is None:
-                raise LedgerError(f"cannot write ledger {path}")
+            assert con is not None
             con.execute(sql, values)
     except (OSError, sqlite3.Error) as exc:
         raise LedgerError(f"cannot write ledger {path}: {exc}") from exc
@@ -359,7 +363,6 @@ def list_calls(
     include_payload: bool = False,
 ) -> tuple[CallRecord, ...]:
     """List call records newest-first; ``since`` is inclusive, ``until`` is exclusive."""
-    # Newest first; since is inclusive and until is exclusive.
     if limit is not None and (
         isinstance(limit, bool) or not isinstance(limit, int) or not 0 < limit < 2**63
     ):
@@ -388,15 +391,13 @@ def prune_transcripts(
     *, before: datetime, ledger_path: _LedgerPath = DEFAULT_LEDGER, vacuum: bool = False
 ) -> int:
     """Clear prompt, reply, and transcript blobs before ``before`` while keeping metadata and token counts."""
-    # Clears prompt, reply, and transcript of older rows; metadata and usage stay.
     cutoff = _format_time(before, "before")
     path = _resolve(ledger_path)
     try:
-        if not path.exists():
+        if not _stat_regular(path):
             return 0
         with _open(path, write=True) as (con, _shape, _version):
-            if con is None:
-                raise LedgerError(f"cannot prune ledger {path}")
+            assert con is not None
             changed = con.execute(_PRUNE, (cutoff,)).rowcount
             if vacuum:
                 con.execute("VACUUM")
