@@ -477,9 +477,12 @@ def test_classifier_sees_only_original_changes(
     if not merge:
         _commit(work, "local", "original\n", "local")
 
-    # The remote also has history that this repository has never fetched.
+    # The remote also has a tag that this repository has never fetched. Git's older
+    # protocol serves only the tag itself by ID, not the commit that it points to.
     _make_remote_with_commit(tmp_path, "other", "o.txt", "other\n", "other", "other")
-    _git(tmp_path / "other_src", "push", str(tmp_path / "origin.git"), "other")
+    _git(tmp_path / "other_src", "tag", "-a", "v1", "-m", "v1")
+    _git(tmp_path / "other_src", "push", str(tmp_path / "origin.git"), "v1")
+    _git(work, "config", "protocol.version", "0")
 
     host = host_config_writer.sample(
         panel={"classifier": "b"},

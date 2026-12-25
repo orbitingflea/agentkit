@@ -89,7 +89,7 @@ def _fetch_tips(
         *("-c", f"remote.{_TEMP_REMOTE}.promisor=true"),
         *("-c", f"remote.{_TEMP_REMOTE}.partialCloneFilter=tree:0"),
     ]
-    refs = _remote_git([*cmd, "ls-remote", _TEMP_REMOTE], cwd=cwd, env=env)
+    refs = _remote_git([*cmd, "ls-remote", "--refs", _TEMP_REMOTE], cwd=cwd, env=env)
     if not refs:
         return None if refs is None else frozenset()
     tips = frozenset(line.split("\t")[0] for line in refs.splitlines())
