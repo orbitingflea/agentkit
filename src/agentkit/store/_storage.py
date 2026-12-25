@@ -103,6 +103,7 @@ class LocalStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+        self._clean_stale_exports()
 
     @contextlib.contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -244,6 +245,48 @@ class LocalStore:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
+    @contextlib.contextmanager
+    def _try_file_lock(self, name: str) -> Generator[bool]:
+        lock_path = self.data_dir / name
+        with lock_path.open("a+b") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _remove_export_leftovers(self) -> None:
+        def _chmod_and_retry(
+            func: Callable[..., object], path: str, exc: BaseException
+        ) -> None:
+            if not isinstance(exc, PermissionError):
+                return
+            parent = os.path.dirname(path)
+            with contextlib.suppress(OSError):
+                if parent != str(self.tmp_dir) and not os.path.islink(parent):
+                    os.chmod(parent, 0o700)
+                if not os.path.islink(path):
+                    os.chmod(path, 0o700)
+                func(path)
+
+        for leftover in self.tmp_dir.glob(".export-*"):
+            if leftover.is_symlink() or not leftover.is_dir():
+                leftover.unlink(missing_ok=True)
+                continue
+            with contextlib.suppress(OSError):
+                shutil.rmtree(leftover, onexc=_chmod_and_retry)
+
+    def _clean_stale_exports(self) -> None:
+        if not any(self.tmp_dir.glob(".export-*")):
+            return
+        with self._try_file_lock(".export.lock") as locked:
+            if locked:
+                self._remove_export_leftovers()
+
     def _open_resolved(
         self, lookup: Callable[[], Artifact | None]
     ) -> tuple[Artifact, BinaryIO] | None:
@@ -323,6 +366,7 @@ class LocalStore:
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
         with self._file_lock(".sync.lock"):
+            self._clean_stale_exports()
             return sync(
                 self.data_dir,
                 self.cold_archive,
@@ -351,9 +395,7 @@ class LocalStore:
         Only one export runs at a time.
         """
         with self._file_lock(".export.lock"):
-            # An export that was killed leaves its files.
-            for leftover in self.tmp_dir.glob(".export-*"):
-                shutil.rmtree(leftover, ignore_errors=True)
+            self._remove_export_leftovers()
             yield from self._export_batches(artifact_ids, batch_bytes)
 
     def _export_batches(
