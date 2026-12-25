@@ -10,9 +10,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 20_480
 
-# Temporary pre-W0b/W2b allowlist for the 5 existing oversized test files.
-KNOWN_OVERSIZED: frozenset[str] = frozenset()
-
 # Target acyclic layer table (strictly downward: importer layer > imported layer).
 MODULE_LAYERS: dict[str, int] = {
     "__init__": 0,
@@ -31,8 +28,6 @@ MODULE_LAYERS: dict[str, int] = {
     "_cli": 5,
 }
 
-KNOWN_LAYER_VIOLATIONS: frozenset[tuple[str, str]] = frozenset()
-
 # S2 single-writer owners: Batch (_batch.py) and Root.save / Root.scan (_root.py).
 _S2_ALLOWED_MODULES: frozenset[str] = frozenset({"_batch"})
 _S2_ALLOWED_OWNERS: frozenset[tuple[str, str]] = frozenset(
@@ -41,7 +36,6 @@ _S2_ALLOWED_OWNERS: frozenset[tuple[str, str]] = frozenset(
         ("_root", "Root.scan"),
     }
 )
-KNOWN_S2_VIOLATIONS: frozenset[tuple[str, str]] = frozenset()
 
 _SIZE_SCAN_DIRS = (
     "src/agentkit/helper",
@@ -108,13 +102,12 @@ def find_oversized_files(
     root: Path,
     *,
     max_bytes: int = MAX_FILE_BYTES,
-    allowed: frozenset[str] = KNOWN_OVERSIZED,
 ) -> dict[str, int]:
     violations: dict[str, int] = {}
     for path in _iter_checked_files(root):
         rel = path.relative_to(root).as_posix()
         size = path.stat().st_size
-        if size > max_bytes and rel not in allowed:
+        if size > max_bytes:
             violations[rel] = size
     return violations
 
@@ -156,7 +149,6 @@ def find_layer_violations(
     pkg_dir: Path,
     *,
     layers: Mapping[str, int] = MODULE_LAYERS,
-    allowed: frozenset[tuple[str, str]] = KNOWN_LAYER_VIOLATIONS,
 ) -> list[str]:
     py_files = sorted(pkg_dir.glob("*.py"))
     present = frozenset(p.stem for p in py_files)
@@ -173,16 +165,22 @@ def find_layer_violations(
             if dst not in layers:
                 violations.append(f"undeclared import target: {mod} -> {dst}")
                 continue
-            if layers[mod] <= layers[dst] and (mod, dst) not in allowed:
+            if layers[mod] <= layers[dst]:
                 violations.append(
                     f"layer violation: {mod}(L{layers[mod]}) -> {dst}(L{layers[dst]})"
                 )
     return violations
 
 
-def _expr_has_state_filename(node: ast.AST) -> bool:
+def _expr_references_state(node: ast.AST, state_vars: frozenset[str]) -> bool:
     for sub in ast.walk(node):
         if isinstance(sub, ast.Constant) and sub.value in _STATE_FILENAMES:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "state_path":
+            return True
+        if isinstance(sub, ast.Name) and (
+            sub.id == "state_path" or sub.id in state_vars
+        ):
             return True
     return False
 
@@ -199,31 +197,53 @@ class _StateWriteVisitor(ast.NodeVisitor):
     def __init__(self, mod: str) -> None:
         self.mod = mod
         self.scope: list[str] = []
+        self.state_vars: list[set[str]] = [set()]
         self.writes: list[tuple[str, int, str]] = []
 
     def _qualname(self) -> str:
         return ".".join(self.scope) if self.scope else "<module>"
 
+    def _current_state_vars(self) -> frozenset[str]:
+        return frozenset().union(*self.state_vars)
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.scope.append(node.name)
+        self.state_vars.append(set())
         self.generic_visit(node)
+        self.state_vars.pop()
         self.scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.scope.append(node.name)
+        self.state_vars.append(set())
         self.generic_visit(node)
+        self.state_vars.pop()
         self.scope.pop()
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.scope.append(node.name)
+    def _record_target(self, target: ast.AST, value: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            if _expr_references_state(value, self._current_state_vars()):
+                self.state_vars[-1].add(target.id)
+            else:
+                self.state_vars[-1].discard(target.id)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
-        self.scope.pop()
+        for target in node.targets:
+            self._record_target(target, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        if node.value is not None:
+            self._record_target(node.target, node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
         name = _call_name(node)
         if name in _STATE_WRITE_CALLS:
             self.writes.append((self._qualname(), node.lineno, name))
-        elif name in _RAW_WRITE_CALLS and _expr_has_state_filename(node):
+        elif name in _RAW_WRITE_CALLS and _expr_references_state(
+            node, self._current_state_vars()
+        ):
             is_read_open = (
                 name == "open"
                 and (
@@ -248,11 +268,7 @@ class _StateWriteVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def find_s2_violations(
-    pkg_dir: Path,
-    *,
-    allowed: frozenset[tuple[str, str]] = KNOWN_S2_VIOLATIONS,
-) -> list[str]:
+def find_s2_violations(pkg_dir: Path) -> list[str]:
     violations: list[str] = []
     for path in sorted(pkg_dir.glob("*.py")):
         mod = path.stem
@@ -263,8 +279,6 @@ def find_s2_violations(
             if mod in _S2_ALLOWED_MODULES:
                 continue
             if (mod, qualname) in _S2_ALLOWED_OWNERS:
-                continue
-            if (mod, qualname) in allowed:
                 continue
             violations.append(f"{mod}:{qualname}:{lineno} ({kind})")
     return violations
@@ -280,6 +294,18 @@ def test_module_layers_acyclic_and_downward() -> None:
     assert not violations, "\n".join(violations)
 
 
-def test_s2_single_state_writer_guard() -> None:
+def test_s2_single_state_writer_guard(tmp_path: Path) -> None:
     violations = find_s2_violations(REPO_ROOT / "src" / "agentkit" / "helper")
     assert not violations, "S2 state-write violations:\n" + "\n".join(violations)
+    rogue = tmp_path / "_rogue.py"
+    rogue.write_text(
+        "def bad(root, state):\n"
+        "    atomic_write_json(root.state_path, state)\n"
+        "def aliased(root):\n"
+        "    p = root.state_path\n"
+        "    p.write_text('{}')\n",
+        encoding="utf-8",
+    )
+    found = find_s2_violations(tmp_path)
+    assert len(found) == 2
+    assert any("bad" in v for v in found) and any("aliased" in v for v in found)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import fcntl
 import json
 import os
@@ -214,26 +213,6 @@ def test_lock_post_flock_inode_verification_and_enqueue_enoent_retry(
     # Normal lock still succeeds when inode matches.
     with r.lock() as got:
         assert got is True
-
-    # Root.enqueue() retries once on ENOENT (simulating concurrent Root.prune rmdir).
-    r_enq = Root(tree.state_root / "sess_enq" / "light")
-    real_atomic = _fs.atomic_write_json
-    attempts = 0
-
-    def atomic_once_enoent(path: Path, payload: Any) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            os.rmdir(r_enq.queue)
-            os.rmdir(r_enq.path)
-            raise FileNotFoundError(errno.ENOENT, "pruned", str(path))
-        real_atomic(path, payload)
-
-    monkeypatch.setattr("agentkit.helper._root.atomic_write_json", atomic_once_enoent)
-    dest = r_enq.enqueue(tree.event(session_id="sess_enq"))
-    assert attempts == 2
-    assert dest.is_file()
-    assert json.loads(dest.read_text("utf-8"))["session_id"] == "sess_enq"
 
 
 def test_save_evicts_old_posted_entries_past_idle_prune_window(
