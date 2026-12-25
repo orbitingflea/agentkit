@@ -73,6 +73,7 @@ def test_isolated_audio_sink_and_pcm_capture(
     assert frames == [bytes(range(8)), bytes(range(8, 16))]
 
     with caplog.at_level(logging.ERROR, logger="agentkit.chat.zoom_web.audio"):
+        caplog.clear()
         failing = PcmAudioCapture(
             [
                 sys.executable,
@@ -84,7 +85,10 @@ def test_isolated_audio_sink_and_pcm_capture(
         )
         failing.start()
         deadline = time.monotonic() + 5.0
-        while not caplog.records and time.monotonic() < deadline:
+        while (
+            not any("rc=3" in rec.message for rec in caplog.records)
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.05)
         failing.start()
         failing.stop()
@@ -140,3 +144,30 @@ def test_cdp_client_zoom_tab_selection_and_enter_events() -> None:
         pytest.raises(CdpError, match="no matching Zoom Web Chrome tab"),
     ):
         client.evaluate("1")
+
+    with (
+        FakeCdpServer(page_url="https://app.zoom.us/wc/home") as home_srv,
+        FakeCdpServer(
+            page_url="https://app.zoom.us/wc/1234567890/join",
+            on_evaluate=lambda _e: "meeting-tab",
+        ) as meeting_srv,
+    ):
+        home_srv.targets = [
+            {
+                "type": "page",
+                "url": "https://app.zoom.us/wc/home",
+                "webSocketDebuggerUrl": home_srv.ws_url,
+            }
+        ]
+        with CdpClient(home_srv.cdp_url) as client:
+            assert client.evaluate("1") == "1"
+            assert client.refresh_target() is False
+            home_srv.targets.append(
+                {
+                    "type": "page",
+                    "url": "https://app.zoom.us/wc/1234567890/join",
+                    "webSocketDebuggerUrl": meeting_srv.ws_url,
+                }
+            )
+            assert client.refresh_target() is True
+            assert client.evaluate("1") == "meeting-tab"

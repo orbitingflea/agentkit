@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -29,6 +30,7 @@ _CHROME_CANDIDATES = (
     "chromium-browser",
 )
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MEETING_URL_RE = re.compile(r"/(?:j|s|w|wc(?:/join)?)/\d{9,13}\b")
 
 
 class CdpError(RuntimeError):
@@ -207,11 +209,15 @@ def _select_page_target(
             if hint in str(page.get("url", "")).lower():
                 return page
         return None
+    zoom_pages: list[dict[str, Any]] = []
     for page in pages:
-        host = (urllib.parse.urlsplit(str(page.get("url", ""))).hostname or "").lower()
+        parts = urllib.parse.urlsplit(str(page.get("url", "")))
+        host = (parts.hostname or "").lower()
         if host in ("zoom.us", "zoom.com") or host.endswith((".zoom.us", ".zoom.com")):
-            return page
-    return None
+            if _MEETING_URL_RE.search(parts.path):
+                return page
+            zoom_pages.append(page)
+    return zoom_pages[0] if zoom_pages else None
 
 
 class CdpClient:
@@ -225,6 +231,7 @@ class CdpClient:
         self._timeout = timeout
         self._lock = threading.Lock()
         self._ws: Any = None
+        self._target_ws_url = ""
         self._cmd_id = 0
 
     def _ensure_connected_locked(self) -> Any:
@@ -246,9 +253,10 @@ class CdpClient:
         )
         if chosen is None:
             raise CdpError("no matching Zoom Web Chrome tab found")
+        ws_url = str(chosen["webSocketDebuggerUrl"])
         try:
             self._ws = connect(
-                str(chosen["webSocketDebuggerUrl"]),
+                ws_url,
                 proxy=None,
                 open_timeout=self._timeout,
                 close_timeout=3.0,
@@ -257,15 +265,40 @@ class CdpClient:
             )
         except (OSError, ValueError, WebSocketException) as exc:
             raise CdpError(f"failed to connect to CDP target: {exc}") from exc
+        self._target_ws_url = ws_url
         return self._ws
 
     def _drop_locked(self) -> None:
-        ws, self._ws = self._ws, None
+        ws, self._ws, self._target_ws_url = self._ws, None, ""
         if ws is not None:
             try:
                 ws.close()
             except OSError:
                 pass
+
+    def refresh_target(self) -> bool:
+        """Drop the active socket if a better matching Zoom Web tab is now open."""
+        with self._lock:
+            if self._ws is None:
+                return False
+            try:
+                targets = _http_get_json(
+                    f"{self._cdp_url}/json/list", timeout=self._timeout
+                )
+            except (OSError, ValueError):
+                return False
+            chosen = (
+                _select_page_target(targets, self._target_url_hint)
+                if isinstance(targets, list)
+                else None
+            )
+            if chosen is None:
+                return False
+            ws_url = str(chosen["webSocketDebuggerUrl"])
+            if ws_url == self._target_ws_url:
+                return False
+            self._drop_locked()
+            return True
 
     def command(
         self, method: str, params: Mapping[str, Any] | None = None

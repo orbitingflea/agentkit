@@ -31,6 +31,7 @@ class FakeCdpServer:
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._threads: list[threading.Thread] = []
         self.http_port = 0
+        self.ws_url = ""
 
     @property
     def cdp_url(self) -> str:
@@ -57,6 +58,7 @@ class FakeCdpServer:
         ws_url = (
             f"ws://127.0.0.1:{self._ws_server.socket.getsockname()[1]}/devtools/page/1"
         )
+        self.ws_url = ws_url
         server_ref = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
