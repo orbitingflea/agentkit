@@ -1,8 +1,9 @@
-"""Tests for same-remote and confirmed-public GitHub commit exclusion in git-push-gate."""
+"""Tests that git-push-gate checks exactly the commits that are not published yet."""
 
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,13 @@ from agentkit.review import SeatRequest, SeatResult
 from agentkit.review._egress import git_push_commits, run_git_push_gate
 
 
-def _git(cwd: Path, *args: str) -> str:
+def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     proc = subprocess.run(
         ["git", "-C", str(cwd), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=env,
     )
     return proc.stdout.strip()
 
@@ -95,35 +97,29 @@ def _leak_runner(prompts: list[str] | None = None) -> Any:
 
 
 def _bind_public_github_bares(
-    monkeypatch: pytest.MonkeyPatch,
-    public_bares: dict[str, Path],
-    probed: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch, public_bares: dict[str, Path], asked: list[str]
 ) -> None:
-    def _fake_pub(
-        repo_path: Path,
-        repo_slug: str,
-        tip_commit: str,
-        *,
-        real_git: str = "git",
-        scratch_root: Path | None = None,
-        timeout: float = 15.0,
-    ) -> tuple[str, ...]:
-        del scratch_root
-        slug = repo_slug.lower()
-        probed.append((slug, tip_commit))
-        bare = public_bares.get(slug)
-        if bare is None:
-            return ()
-        return git_push_commits.negotiate_remote_commits(
-            real_git,
-            ("-C", str(repo_path)),
-            None,
-            str(bare),
-            tip_commit,
-            timeout=timeout,
-        )
+    """Answer https://github.com/<slug>.git from local repositories."""
+    real_fetch = git_push_commits._fetch_tips
 
-    monkeypatch.setattr(git_push_commits, "negotiate_public_github_commits", _fake_pub)
+    def _fetch(
+        git: list[str], url: str, *, cwd: Path | None, env: dict[str, str]
+    ) -> frozenset[str] | None:
+        if not url.startswith("https://github.com/"):
+            return real_fetch(git, url, cwd=cwd, env=env)
+        slug = url.removeprefix("https://github.com/").removesuffix(".git")
+        # The user's config and credentials must not reach a request for public commits.
+        assert Path(git[-1]).name == "published.git"
+        assert env["GIT_CONFIG_GLOBAL"] == os.devnull and env["GIT_ASKPASS"] == ""
+        assert env["HOME"] != os.environ.get("HOME")
+        assert env["GIT_ALLOW_PROTOCOL"] == "https"
+        asked.append(slug)
+        if slug not in public_bares:
+            return None
+        local_env = {**env, "GIT_ALLOW_PROTOCOL": "file"}
+        return real_fetch(git, str(public_bares[slug]), cwd=cwd, env=local_env)
+
+    monkeypatch.setattr(git_push_commits, "_fetch_tips", _fetch)
 
 
 def _gate(
@@ -221,8 +217,8 @@ def test_public_github_other_remote_excluded_for_new_and_existing_refs(
         "https://github.com/PublicOrg/Upstream.git",
     )
 
-    probed: list[tuple[str, str]] = []
-    _bind_public_github_bares(monkeypatch, {"publicorg/upstream": up_bare}, probed)
+    asked: list[str] = []
+    _bind_public_github_bares(monkeypatch, {"publicorg/upstream": up_bare}, asked)
 
     _git(work, "checkout", "-b", "catch-up")
     _git(
@@ -238,12 +234,12 @@ def test_public_github_other_remote_excluded_for_new_and_existing_refs(
     prompts_new: list[str] = []
     rc, _ = _gate(work, host_toml, "origin", "catch-up", prompts=prompts_new)
     assert rc == 0
-    assert [slug for slug, _ in probed] == ["publicorg/upstream"]
+    assert asked == ["publicorg/upstream"]
     assert len(prompts_new) == 1
     assert "SECRET_LEAK" not in prompts_new[0]
     assert "clean fork commit" in prompts_new[0]
 
-    probed.clear()
+    asked.clear()
     _git(work, "checkout", "main")
     _git(work, "merge", "--ff-only", "catch-up")
     _git(work, "branch", "catch-up-2", "catch-up")
@@ -252,7 +248,7 @@ def test_public_github_other_remote_excluded_for_new_and_existing_refs(
         work, host_toml, "origin", "main", "catch-up-2", prompts=prompts_multi
     )
     assert rc == 0
-    assert [slug for slug, _ in probed] == ["publicorg/upstream"]
+    assert asked == ["publicorg/upstream"]
     assert len(prompts_multi) == 2
     assert all("SECRET_LEAK" not in p for p in prompts_multi)
 
@@ -290,9 +286,9 @@ def test_private_unconfirmed_non_github_and_triangular_remotes_stay_scanned(
     empty_public_bare = _make_remote_with_commit(
         tmp_path, "empty_pub", "pub.txt", "public only\n", "public commit"
     )
-    probed: list[tuple[str, str]] = []
+    asked: list[str] = []
     _bind_public_github_bares(
-        monkeypatch, {"aaa-public/public-repo": empty_public_bare}, probed
+        monkeypatch, {"aaa-public/public-repo": empty_public_bare}, asked
     )
 
     cases = [
@@ -311,8 +307,8 @@ def test_private_unconfirmed_non_github_and_triangular_remotes_stay_scanned(
             ["aaa-public/public-repo"],
         ),
     ]
-    for remote_name, fetch_url, push_url, expected_probes in cases:
-        probed.clear()
+    for remote_name, fetch_url, push_url, expected in cases:
+        asked.clear()
         case_dir = tmp_path / remote_name
         _bare, work = _init_repo_with_origin(case_dir)
         other_bare = _make_remote_with_commit(
@@ -338,9 +334,7 @@ def test_private_unconfirmed_non_github_and_triangular_remotes_stay_scanned(
         )
         rc, err = _gate(work, host_toml, "origin", "main")
         assert rc == 1 and "SECRET_LEAK" in err, remote_name
-        assert sorted(slug for slug, _ in probed) == sorted(
-            expected_probes
-        ), remote_name
+        assert asked == expected, remote_name
 
 
 def test_pr180_regressions_i01_i02_i03_i04_stay_scanned(
@@ -350,8 +344,8 @@ def test_pr180_regressions_i01_i02_i03_i04_stay_scanned(
     pub_bare = _make_remote_with_commit(
         tmp_path / "pub_seed", "pub", "p.txt", "public\n", "public only"
     )
-    probed: list[tuple[str, str]] = []
-    _bind_public_github_bares(monkeypatch, {"public-org/repo": pub_bare}, probed)
+    asked: list[str] = []
+    _bind_public_github_bares(monkeypatch, {"public-org/repo": pub_bare}, asked)
 
     # I01: Private remote URL changed to public GitHub repo while stale tracking refs remain.
     _b1, w1 = _init_repo_with_origin(tmp_path / "i01")
@@ -432,8 +426,8 @@ def test_ref_name_and_tag_message_leaks_stay_blocked_when_commits_excluded(
     up_bare = _make_remote_with_commit(
         tmp_path / "meta", "upstream", "up.txt", "public upstream\n", "upstream commit"
     )
-    probed: list[tuple[str, str]] = []
-    _bind_public_github_bares(monkeypatch, {"public-org/repo": up_bare}, probed)
+    asked: list[str] = []
+    _bind_public_github_bares(monkeypatch, {"public-org/repo": up_bare}, asked)
 
     _git(work, "remote", "add", "upstream", str(up_bare))
     _git(work, "fetch", "upstream")
@@ -454,9 +448,8 @@ def test_ref_name_and_tag_message_leaks_stay_blocked_when_commits_excluded(
     assert rc == 0
 
     _git(work, "push", "origin", "from-public")
-    probed.clear()
     rc, _ = _gate(work, host_toml, "origin", "from-public:refs/heads/mirror-clean")
-    assert rc == 0 and probed == []
+    assert rc == 0
 
 
 @pytest.mark.parametrize("merge", [False, True])
@@ -483,6 +476,10 @@ def test_classifier_sees_only_original_changes(
     _git(work, "merge", "main", "-m", "merge upstream")
     if not merge:
         _commit(work, "local", "original\n", "local")
+
+    # The remote also has history that this repository has never fetched.
+    _make_remote_with_commit(tmp_path, "other", "o.txt", "other\n", "other", "other")
+    _git(tmp_path / "other_src", "push", str(tmp_path / "origin.git"), "other")
 
     host = host_config_writer.sample(
         panel={"classifier": "b"},
@@ -512,3 +509,323 @@ def test_classifier_sees_only_original_changes(
     )
     assert rc == 0, err.getvalue()
     assert diffs == ["local"]
+
+
+def _dated_commit(
+    repo: Path, filename: str, content: str, message: str, ts: int
+) -> str:
+    (repo / filename).write_text(content, encoding="utf-8")
+    _git(repo, "add", filename)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": f"{ts} +0000",
+        "GIT_COMMITTER_DATE": f"{ts} +0000",
+    }
+    _git(repo, "commit", "-m", message, env=env)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_push_gate_excludes_all_published_merge_parents_on_new_and_existing_branches(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    _, work = _init_repo_with_origin(tmp_path)
+
+    base = _dated_commit(work, "base.txt", "base\n", "base", 1700000000)
+    _dated_commit(
+        work,
+        "fork_old.txt",
+        "published fork SECRET_LEAK\n",
+        "fork published SECRET_LEAK",
+        1700001000,
+    )
+    for idx in range(4):
+        _dated_commit(work, f"f{idx}.txt", f"f{idx}\n", f"fork {idx}", 1700001001 + idx)
+    fork_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "main")
+
+    _git(work, "checkout", "-b", "upstream-main", base)
+    _dated_commit(
+        work,
+        "up_old.txt",
+        "published upstream SECRET_LEAK\n",
+        "upstream published SECRET_LEAK",
+        1700002000,
+    )
+    for idx in range(25):
+        _dated_commit(
+            work, f"u{idx}.txt", f"u{idx}\n", f"upstream {idx}", 1700002001 + idx
+        )
+    up_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "upstream-main")
+
+    staging = tmp_path / "new" / "staging"
+    host_toml = host_config_writer(
+        "host.toml",
+        limits={"staging_dir": staging},
+        runs_database=tmp_path / "runs.sqlite",
+        profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "judge"},
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "inline"\n'
+            'classifier = "fast"\n'
+            "gate_all_git_remotes = true\n"
+            "[classifiers.gate]\n"
+            'question = "Allow?"\n'
+            'choices = [{name="pass",meaning="ok"},{name="reject",meaning="bad"}]\n'
+            "[[push_gate.checks]]\n"
+            'classifier = "gate"\n'
+            'block_choices = ["reject"]\n'
+        ),
+    )
+
+    def _run_gate(*push_args: str) -> tuple[int, str, list[str], list[str]]:
+        prompts: list[str] = []
+        diffs: list[str] = []
+
+        def _runner(req: SeatRequest) -> SeatResult:
+            assert len(list(staging.glob("agentkit-review-push-gate-*"))) == 1
+            if req.seat.name == "fast":
+                prompts.append(req.prompt)
+                if "SECRET_LEAK" in req.prompt:
+                    return SeatResult(
+                        reply='{"choice": "leak", "reason": "found SECRET_LEAK"}'
+                    )
+                return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
+            code = next(iter(req.mounts.values()))
+            diffs.append(_git(code, "diff", "--cached", "--name-only", "HEAD"))
+            return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+
+        err = io.StringIO()
+        rc = run_git_push_gate(
+            ["-C", str(work), "push", *push_args],
+            host_config=host_toml,
+            runner_override={"fake": _runner},
+            stderr=err,
+        )
+        assert list(staging.iterdir()) == []
+        return rc, err.getvalue(), prompts, diffs
+
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "1700003000 +0000",
+        "GIT_COMMITTER_DATE": "1700003000 +0000",
+    }
+
+    _git(work, "checkout", "-b", "catch-up", fork_tip)
+    _git(
+        work, "merge", "--no-ff", "upstream-main", "-m", "merge upstream", env=merge_env
+    )
+    rc, err, prompts, diffs = _run_gate("origin", "catch-up")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "merge upstream" in prompts[0]
+    assert diffs == []
+
+    _git(work, "checkout", "-b", "catch-up-plus")
+    _dated_commit(work, "local_top.txt", "clean local\n", "clean follow-up", 1700003010)
+    rc, err, prompts, diffs = _run_gate("origin", "catch-up-plus")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "clean follow-up" in prompts[0]
+    assert diffs == ["local_top.txt"]
+
+    _git(work, "checkout", "-b", "diamond-right", up_tip)
+    _dated_commit(work, "right_local.txt", "right\n", "right local", 1700002500)
+    _git(work, "checkout", "-b", "diamond", fork_tip)
+    _dated_commit(work, "left_local.txt", "left\n", "left local", 1700001500)
+    _git(
+        work,
+        "merge",
+        "--no-ff",
+        "diamond-right",
+        "-m",
+        "diamond merge",
+        env=merge_env,
+    )
+    rc, err, prompts, diffs = _run_gate("origin", "diamond")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "left local" in prompts[0] and "right local" in prompts[0]
+    assert sorted(diffs[0].splitlines()) == ["left_local.txt", "right_local.txt"]
+
+    _git(work, "checkout", "upstream-main")
+    _git(work, "merge", "--no-ff", "main", "-m", "merge older main", env=merge_env)
+    rc, err, prompts, diffs = _run_gate("origin", "upstream-main")
+    assert rc == 0, err
+    assert len(prompts) == 1
+    assert "SECRET_LEAK" not in prompts[0]
+    assert "merge older main" in prompts[0]
+    assert diffs == []
+
+    _git(work, "checkout", "-b", "unpublished-side", base)
+    _dated_commit(
+        work,
+        "unpub.txt",
+        "unpublished SECRET_LEAK\n",
+        "unpublished leak",
+        1700001200,
+    )
+    _git(work, "checkout", "-b", "catch-up-unpub", up_tip)
+    _git(
+        work,
+        "merge",
+        "--no-ff",
+        "unpublished-side",
+        "-m",
+        "merge unpublished",
+        env=merge_env,
+    )
+    rc, err, _prompts, _diffs = _run_gate("origin", "catch-up-unpub")
+    assert rc == 1 and "SECRET_LEAK" in err
+
+    _git(work, "checkout", "-b", "catch-up-evil", fork_tip)
+    _git(work, "merge", "--no-ff", "--no-commit", "upstream-main", env=merge_env)
+    _dated_commit(
+        work,
+        "base.txt",
+        "evil resolution SECRET_LEAK\n",
+        "evil merge",
+        1700003020,
+    )
+    rc, err, _prompts, _diffs = _run_gate("origin", "catch-up-evil")
+    assert rc == 1 and "SECRET_LEAK" in err
+
+
+def _import_history(work: Path, history: list[tuple[str, int, list[str]]]) -> None:
+    """Create one tagged commit per (name, date, parents) entry."""
+    stream = ""
+    for name, ts, parents in history:
+        links = [f"from refs/tags/{p}" for p in parents[:1]]
+        links += [f"merge refs/tags/{p}" for p in parents[1:]]
+        stream += (
+            f"commit refs/tags/{name}\ncommitter T <t@example.com> {ts} +0000\n"
+            f"data <<E\nmsg-{name}-end\nE\n"
+            + "".join(f"{link}\n" for link in links)
+            + f"M 100644 inline {name}.txt\ndata 1\nx\n\n"
+        )
+    subprocess.run(
+        ["git", "-C", str(work), "fast-import", "--quiet"],
+        input=stream.encode(),
+        check=True,
+    )
+
+
+def _chain(
+    name: str, count: int, ts: int, parent: str
+) -> list[tuple[str, int, list[str]]]:
+    names = [parent, *(f"{name}{i}" for i in range(count))]
+    return [(names[i + 1], ts + i, [names[i]]) for i in range(count)]
+
+
+def _stacked_merges_beside_a_published_merge() -> tuple[Any, list[str], list[str]]:
+    history = [
+        ("base", 0, []),
+        *_chain("a", 6, 10, "base"),
+        *_chain("b", 6, 20, "base"),
+    ]
+    history += [("published", 300, ["a5", "b5"]), *_chain("main", 30, 1000, "base")]
+    published = [name for name, _, _ in history]
+    tip = "main29"
+    for i in range(10):
+        ts = 2000 + 10 * i
+        history += [(f"left{i}", ts, [tip]), (f"right{i}", ts + 1, [tip])]
+        tip = f"join{i}"
+        history.append((tip, ts + 2, [f"left{i}", f"right{i}"]))
+    return (
+        [*history, ("head", 3000, [tip, "published"])],
+        published,
+        ["main29", "published"],
+    )
+
+
+def _sides_with_an_unnamed_published_fork_point() -> tuple[Any, list[str], list[str]]:
+    history = [("base", 0, []), ("fork", 5000, ["base"]), *_chain("up", 5, 100, "fork")]
+    published = [name for name, _, _ in history]
+    history += _chain("local", 14, 6000, "fork")
+    return [*history, ("head", 9000, ["local13", "up4"])], published, ["base", "up4"]
+
+
+@pytest.mark.parametrize(
+    "graph",
+    [
+        _stacked_merges_beside_a_published_merge,
+        _sides_with_an_unnamed_published_fork_point,
+    ],
+)
+def test_check_reads_published_commits_exactly_and_leaves_the_repository_alone(
+    tmp_path: Path, host_config_writer: Any, graph: Any
+) -> None:
+    bare, work = _init_repo_with_origin(tmp_path)
+    history, published, remote_tips = graph()
+    _import_history(work, history)
+    refs = [f"refs/tags/{tip}:refs/heads/{tip}" for tip in remote_tips]
+    _git(work, "push", "origin", *refs)
+    # The remote also has history and tags that this repository has never fetched.
+    other = _make_remote_with_commit(tmp_path, "other", "o.txt", "other\n", "other")
+    _git(other, "tag", "-a", "head", "-m", "not the local tag", "main")
+    _git(other, "push", str(bare), "main", "refs/tags/head")
+
+    for key, value in {
+        "fetch.negotiationAlgorithm": "skipping",
+        "fetch.prune": "true",
+        "fetch.pruneTags": "true",
+    }.items():
+        _git(work, "config", key, value)
+
+    def state() -> tuple[str, str, list[str]]:
+        files = sorted(str(p.relative_to(work)) for p in work.rglob("*"))
+        return _git(work, "for-each-ref"), _git(work, "config", "-l", "--local"), files
+
+    before = state()
+    prompts: list[str] = []
+    host_toml = _write_gate_host(host_config_writer, tmp_path / "runs.sqlite")
+    rc, err = _gate(
+        work, host_toml, "origin", "head^{commit}:refs/heads/new", prompts=prompts
+    )
+    assert rc == 0, err
+    assert state() == before
+    checked = {name for name, _, _ in history if f"msg-{name}-end" in "".join(prompts)}
+    assert checked == {name for name, _, _ in history} - set(published)
+
+
+def test_push_from_a_shallow_clone_checks_only_new_commits(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    bare, work = _init_repo_with_origin(tmp_path)
+    _commit(work, "old.txt", "old\n", "published SECRET_LEAK")
+    _commit(work, "tip.txt", "tip\n", "published tip")
+    _git(work, "push", "origin", "main")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "--depth=1", "-b", "main", bare.as_uri(), str(shallow))
+    _git(shallow, "config", "user.name", "Test")
+    _git(shallow, "config", "user.email", "test@example.com")
+    _commit(shallow, "new.txt", "new\n", "new work")
+
+    prompts: list[str] = []
+    host_toml = _write_gate_host(host_config_writer, tmp_path / "runs.sqlite")
+    rc, err = _gate(shallow, host_toml, "origin", "HEAD:new", prompts=prompts)
+    assert rc == 0, err
+    assert "new work" in prompts[0] and "published tip" not in prompts[0]
+
+
+@pytest.mark.parametrize("staging", ["/proc", "/dev/null/stage"])
+def test_push_gate_prints_why_staging_dir_is_unusable(
+    tmp_path: Path, host_config_writer: Any, staging: str
+) -> None:
+    _, work = _init_repo_with_origin(tmp_path)
+    _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "main"],
+        host_config=host_config_writer.sample(
+            limits={"staging_dir": staging},
+            extra_toml="[privacy_check]\ngate_all_git_remotes = true\n",
+        ),
+        stderr=err,
+    )
+    assert rc == 1
+    assert "git push blocked" in err.getvalue() and staging in err.getvalue()
