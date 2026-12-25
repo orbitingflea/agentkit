@@ -136,6 +136,23 @@ describe("SetupHooks", () => {
     expect(sandbox.tree()).toEqual(setUp);
   });
 
+  it("writes to the settings file that the kernel reaches, also through a .. after a link", () => {
+    const sandbox = makeHome();
+    const shared = NodePath.join(sandbox.home, "shared");
+    NodeFS.mkdirSync(NodePath.join(shared, "deep"), { recursive: true });
+    NodeFS.renameSync(sandbox.files.claude, NodePath.join(shared, "s.json"));
+    const beside = NodePath.join(NodePath.dirname(sandbox.files.claude), "s.json");
+    NodeFS.writeFileSync(beside, "{}\n");
+    NodeFS.symlinkSync(NodePath.join(shared, "deep"), NodePath.join(NodePath.dirname(beside), "dir"));
+    NodeFS.symlinkSync("dir/../s.json", sandbox.files.claude);
+
+    sandbox.setup();
+
+    expect(NodeFS.readFileSync(beside, "utf8")).toBe("{}\n");
+    expect(NodeFS.readlinkSync(sandbox.files.claude)).toBe("dir/../s.json");
+    expect(sandbox.readJson(NodePath.join(shared, "s.json")).hooks.Stop).toBeDefined();
+  });
+
   it("gives the agy PreInvocation entry time for two batches of hooks, also over an older entry", () => {
     const sandbox = makeHome();
     sandbox.setup();

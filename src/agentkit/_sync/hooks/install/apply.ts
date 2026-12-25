@@ -1,5 +1,5 @@
 import type { HookRefusal } from "../../abstract/hooks.ts";
-import { isMissingFile, isObject, runnerPaths, writeFileAtomic } from "../shapes.ts";
+import { isObject, realPath, runnerPaths, writeFileAtomic } from "../shapes.ts";
 import { planRunner, planRunnerRemoval } from "./runnerPlan.ts";
 import { type ChangePlan, defaultHookTargets, type FileChange } from "./targets.ts";
 import { planHookWiring } from "./wiring.ts";
@@ -47,15 +47,8 @@ export const applyChanges = (changes: ReadonlyArray<FileChange>): void => {
       createFile(change.path, change.content, change.mode);
       continue;
     }
-    let target = change.path;
-    let mode = change.mode;
-    try {
-      target = NodeFS.realpathSync(change.path);
-      mode ??= NodeFS.statSync(target).mode & 0o777;
-    } catch (cause) {
-      if (!isMissingFile(cause)) throw cause;
-    }
-    writeFileAtomic(target, change.content, mode);
+    const target = realPath(change.path);
+    writeFileAtomic(target, change.content, change.mode ?? NodeFS.statSync(target).mode & 0o777);
   }
 };
 
