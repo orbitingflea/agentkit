@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-pub const MAX_JSON_DEPTH: usize = 1024;
+/// Python hooks and workers read the same events, and their JSON reader stops near 1,000 levels.
+pub const MAX_JSON_DEPTH: usize = 512;
 
 fn check_json_depth(text: &str, max_depth: usize) -> Result<(), String> {
     let bytes = text.as_bytes();
