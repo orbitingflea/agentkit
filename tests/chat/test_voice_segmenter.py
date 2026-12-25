@@ -263,3 +263,77 @@ def test_empty_final_closes_preliminary_utterance_after_silence() -> None:
     assert final[0].chunk_index == 2
     assert final[0].wav_bytes == b""
     assert final[0].duration_s == 0.0
+
+
+def test_stale_pre_roll_and_partial_pending_do_not_bleed_across_gaps() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.3,
+        min_speech_s=0.2,
+        pause_check_s=0.3,
+        silence_commit_s=0.8,
+        early_chunk_s=0.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg)
+    assert seg.push_pcm16("u1", _silence(0.3), now=1.0) == []
+    assert seg.push_pcm16("u1", _tone(0.51), now=600.0) == []
+    flushed = seg.flush_all()
+    assert len(flushed) == 1
+    assert _wav_duration(flushed[0].wav_bytes) == pytest.approx(0.51, abs=0.005)
+
+    assert seg.push_pcm16("u1", _tone(0.4), now=610.0) == []
+    flushed2 = seg.flush_all()
+    assert len(flushed2) == 1
+    assert _wav_duration(flushed2[0].wav_bytes) == pytest.approx(0.4, abs=0.005)
+
+
+def test_max_utterance_cap_preserves_short_and_quieter_continuation() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.25,
+        pause_check_s=0.6,
+        silence_commit_s=1.4,
+        early_chunk_s=0.0,
+        max_utterance_s=1.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg)
+    # 1.0s loud speech hits cap, followed by 0.2s quieter speech (< speech_rms_start,
+    # >= speech_rms_continue, and < min_speech_s).
+    clips = seg.push_pcm16("u1", _tone(1.0, amplitude=0.25), now=1.0)
+    assert len(clips) == 1
+    assert _wav_duration(clips[0].wav_bytes) == pytest.approx(1.0, abs=0.02)
+
+    assert seg.push_pcm16("u1", _tone(0.2, amplitude=0.016), now=1.2) == []
+    tail = seg.tick(now=2.7)
+    assert len(tail) == 1
+    assert _wav_duration(tail[0].wav_bytes) == pytest.approx(0.2, abs=0.02)
+
+    # Stopping right at the cap emits no spurious empty continuation clip.
+    clips2 = seg.push_pcm16("u1", _tone(1.0, amplitude=0.25), now=10.0)
+    assert len(clips2) == 1
+    assert seg.tick(now=12.0) == []
+    assert seg.flush_all() == []
+
+
+def test_sparse_silent_keepalives_and_empty_chunks_accumulate_silence() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.25,
+        pause_check_s=0.6,
+        silence_commit_s=1.4,
+        early_chunk_s=0.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg)
+    assert seg.push_pcm16("u1", _tone(1.0), now=1.0) == []
+    # One 20ms silent keepalive at t=2.0 leaves 1.0s elapsed silence.
+    assert seg.push_pcm16("u1", _silence(0.02), now=2.0) == []
+    # Next tick at t=2.45 reaches 1.45s >= 1.4s and commits.
+    clips = seg.tick(now=2.45)
+    assert len(clips) == 1
+    assert clips[0].kind == "final"
+
+    # Empty chunks alone also advance silence to commit.
+    assert seg.push_pcm16("u1", _tone(0.5), now=10.0) == []
+    assert seg.push_pcm16("u1", b"", now=10.8) == []
+    clips2 = seg.push_pcm16("u1", b"", now=11.5)
+    assert len(clips2) == 1
+    assert clips2[0].kind == "final"
