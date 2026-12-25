@@ -83,16 +83,6 @@ def extract_record_iso_date(raw_line: str) -> str | None:
     return day
 
 
-def extract_latest_iso_date(text: str) -> str | None:
-    """Return the newest valid YYYY-MM-DD date found in JSONL event timestamps."""
-    dates = [
-        day
-        for raw_line in text.split("\n")
-        if raw_line.strip() and (day := extract_record_iso_date(raw_line)) is not None
-    ]
-    return max(dates) if dates else None
-
-
 @dataclass(frozen=True, slots=True)
 class FileSessionCursor:
     """Incremental read cursor for a standalone local transcript file."""

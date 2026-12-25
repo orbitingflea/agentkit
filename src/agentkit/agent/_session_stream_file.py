@@ -275,11 +275,9 @@ def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
 
 def find_transcript_candidates(
     transcript_roots: Sequence[Path],
-    *,
-    file_hash8: str | None = None,
-    filename_contains: str | None = None,
+    file_hash8: str,
 ) -> list[Path]:
-    """Scan non-symlink transcript files under `transcript_roots` matching hash or name."""
+    """Scan non-symlink transcript files under `transcript_roots` matching hash."""
     seen: set[str] = set()
     matches: list[Path] = []
     for fpath in iter_transcript_paths(transcript_roots):
@@ -287,14 +285,11 @@ def find_transcript_candidates(
         if real in seen:
             continue
         seen.add(real)
-        if file_hash8 is not None:
-            try:
-                if file_header_hash8(fpath) == file_hash8:
-                    matches.append(fpath)
-            except OSError:
-                continue
-        elif filename_contains is not None and filename_contains in fpath.name:
-            matches.append(fpath)
+        try:
+            if file_header_hash8(fpath) == file_hash8:
+                matches.append(fpath)
+        except OSError:
+            continue
     return matches
 
 
@@ -337,7 +332,7 @@ def _resolve_file_source_excerpt(
     session_id: str | None = None,
     transcript_roots: Sequence[Path] = (),
 ) -> ResolvedSessionExcerpt:
-    candidates = find_transcript_candidates(transcript_roots, file_hash8=file_hash8)
+    candidates = find_transcript_candidates(transcript_roots, file_hash8)
     matched = False
     excerpts: list[tuple[str, str, str]] = []
     if candidates:
