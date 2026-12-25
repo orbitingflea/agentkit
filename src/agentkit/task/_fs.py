@@ -97,7 +97,9 @@ class PinnedDir:
     def read_regular_text(self, name: str) -> str:
         return self.read_regular_text_with_stat(name)[0]
 
-    def write_atomic(self, name: str, payload: bytes) -> None:
+    def write_atomic(
+        self, name: str, payload: bytes, *, exclusive: bool = False
+    ) -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         tmp_name = f".agentkit-task-tmp-{os.getpid()}-{secrets.token_hex(8)}"
         fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
@@ -115,7 +117,19 @@ class PinnedDir:
             os.fsync(fd)
             close_attempted = True
             os.close(fd)
-            os.replace(tmp_name, name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
+            if exclusive:
+                os.link(
+                    tmp_name,
+                    name,
+                    src_dir_fd=self._dir_fd,
+                    dst_dir_fd=self._dir_fd,
+                    follow_symlinks=False,
+                )
+                self.unlink(tmp_name)
+            else:
+                os.replace(
+                    tmp_name, name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd
+                )
         except BaseException:
             if not close_attempted:
                 try:

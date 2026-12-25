@@ -453,3 +453,5 @@ def test_max_safe_id_card_blocks_create_without_corrupting_counter(
     assert not (tmp_path / ".next-id").exists()
     assert store.delete(f"t-{max_id}") is None
     assert not card.exists()
+    recovered = store.create(overview="Overview.", title="Recovered")
+    assert recovered.id == "t-1"

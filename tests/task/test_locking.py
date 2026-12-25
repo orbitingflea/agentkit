@@ -145,13 +145,15 @@ def test_store_update_lock_preserves_disjoint_concurrent_edits(
     real_write_atomic = _fs.PinnedDir.write_atomic
     paused = False
 
-    def _pause_once(self: _fs.PinnedDir, name: str, payload: bytes) -> None:
+    def _pause_once(
+        self: _fs.PinnedDir, name: str, payload: bytes, *, exclusive: bool = False
+    ) -> None:
         nonlocal paused
         if not paused and b"from-a" in payload:
             paused = True
             in_first.set()
             assert release_first.wait(timeout=5)
-        real_write_atomic(self, name, payload)
+        real_write_atomic(self, name, payload, exclusive=exclusive)
 
     monkeypatch.setattr(_fs.PinnedDir, "write_atomic", _pause_once)
 

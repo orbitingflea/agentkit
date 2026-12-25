@@ -92,8 +92,6 @@ def _parse_card(text: str, name: str, expected_id: str) -> Task:
     try:
         return parse_task(text, expected_id=expected_id)
     except ValidationError as exc:
-        if name in str(exc):
-            raise
         raise ValidationError(f"{name}: {exc}") from exc
 
 
@@ -244,7 +242,9 @@ class TaskStore:
                 candidate_id = f"t-{next_num}"
                 task = replace(template, id=candidate_id)
                 pinned.write_atomic(
-                    f"{candidate_id}.md", format_task(task).encode("utf-8")
+                    f"{candidate_id}.md",
+                    format_task(task).encode("utf-8"),
+                    exclusive=True,
                 )
 
         self._emit(task.id, None, task)
@@ -325,22 +325,23 @@ class TaskStore:
             with pinned.lock_root():
                 try:
                     pinned.ensure_regular_entry(target_name)
+                    try:
+                        old: Task | None = parse_task(
+                            pinned.read_regular_text(target_name),
+                            expected_id=checked_id,
+                        )
+                    except ValidationError:
+                        old = None
+                    counter_val = _read_next_id(pinned)
+                    max_seen = _highest_seen_id(pinned)
+                    next_id = max(
+                        counter_val or 1, max_seen + 1, task_number(checked_id) + 1
+                    )
+                    if next_id <= _MAX_SAFE_NEXT_ID:
+                        _write_next_id(pinned, next_id)
+                    pinned.unlink(target_name)
                 except FileNotFoundError as exc:
                     raise _not_found(checked_id) from exc
-                try:
-                    old: Task | None = parse_task(
-                        pinned.read_regular_text(target_name), expected_id=checked_id
-                    )
-                except ValidationError:
-                    old = None
-                counter_val = _read_next_id(pinned)
-                max_seen = _highest_seen_id(pinned)
-                next_id = min(
-                    max(counter_val or 1, max_seen + 1, task_number(checked_id) + 1),
-                    _MAX_SAFE_NEXT_ID,
-                )
-                _write_next_id(pinned, next_id)
-                pinned.unlink(target_name)
                 pinned.fsync()
 
         self._emit(checked_id, old, None)
