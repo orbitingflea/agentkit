@@ -170,7 +170,7 @@ def parse_frontmatter_fields(
     active_list_key: str | None = None
     active_list_indent: int | None = None
 
-    for line_no, line in enumerate(fm_text.splitlines(), start=2):
+    for line_no, line in enumerate(fm_text.split("\n"), start=2):
         if not line.strip():
             continue
         if "\t" in line[: len(line) - len(line.lstrip())]:

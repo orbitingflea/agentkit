@@ -47,10 +47,7 @@ def _select_t3_items(
 def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
     """Return the finished text that a session locator names in a stored copy, if present."""
     if ref.kind != "t3":
-        assert ref.file_hash8 and ref.line_start and ref.line_end
-        _, excerpt = _slice_matching_bytes(
-            "", data, ref.file_hash8, ref.line_start, ref.line_end
-        )
+        _, excerpt = _slice_matching_bytes("", data, ref)
         return excerpt[1] if excerpt is not None else None
     try:
         thread = json.loads(data)

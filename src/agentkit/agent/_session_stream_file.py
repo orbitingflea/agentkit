@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, ClassVar, Literal
 
 from agentkit._source_hash import (
+    SourceRef,
     file_header_hash8,
     full_excerpt_sha256,
     header_hash8_bytes,
     read_regular_file_bytes,
-    slice_bytes_lines,
+    slice_source_lines,
 )
 from agentkit._stream_limits import DEFAULT_TAIL_MAX_ITEMS
 from agentkit.agent._errors import ConfigError, SessionViewError
@@ -302,47 +303,33 @@ def _load_archived_session_bytes(
 
 
 def _slice_matching_bytes(
-    label: str,
-    data: bytes | None,
-    file_hash8: str,
-    line_start: int,
-    line_end: int,
+    label: str, data: bytes | None, ref: SourceRef
 ) -> tuple[bool, tuple[str, str, str] | None]:
-    if data is None or header_hash8_bytes(data) != file_hash8:
+    if data is None or header_hash8_bytes(data) != ref.file_hash8:
         return False, None
-    sliced = slice_bytes_lines(data, line_start, line_end)
+    sliced = slice_source_lines(data, ref)
     if sliced is None:
         return True, None
     return True, (label, sliced, full_excerpt_sha256(sliced))
 
 
 def _resolve_file_source_excerpt(
-    file_hash8: str,
-    line_start: int,
-    line_end: int,
-    *,
-    session_id: str | None = None,
-    transcript_roots: Sequence[Path] = (),
+    ref: SourceRef, transcript_roots: Sequence[Path] = ()
 ) -> ResolvedSessionExcerpt:
-    candidates = find_transcript_candidates(transcript_roots, file_hash8)
+    assert ref.file_hash8 is not None
+    candidates = find_transcript_candidates(transcript_roots, ref.file_hash8)
     matched = False
     excerpts: list[tuple[str, str, str]] = []
     if candidates:
         for cand in candidates:
             is_match, excerpt = _slice_matching_bytes(
-                str(cand),
-                read_regular_file_bytes(cand),
-                file_hash8,
-                line_start,
-                line_end,
+                str(cand), read_regular_file_bytes(cand), ref
             )
             matched = matched or is_match
             if excerpt is not None:
                 excerpts.append(excerpt)
-    elif session_id and (archived := _load_archived_session_bytes(session_id)):
-        matched, excerpt = _slice_matching_bytes(
-            archived[0], archived[1], file_hash8, line_start, line_end
-        )
+    elif ref.session_id and (archived := _load_archived_session_bytes(ref.session_id)):
+        matched, excerpt = _slice_matching_bytes(*archived, ref)
         if excerpt is not None:
             excerpts.append(excerpt)
 
