@@ -44,7 +44,7 @@ agentkit task list
 
 ### Discord bridge
 
-Enable the **Message Content** privileged intent for your bot and follow the Discord setup steps in [docs/chat.md](docs/chat.md). Copy [examples/discord.json](examples/discord.json) and replace the placeholder local paths (`data_dir`, `socket_path`), Discord IDs (`guild_ids`, `allowed_user_ids`, `default_channel_id`), and T3 Code project settings, then start the bridge against a running T3 Code server:
+Enable the **Message Content** privileged intent for your bot and follow the Discord setup steps in [docs/chat-discord.md](docs/chat-discord.md). Copy [examples/discord.json](examples/discord.json) and replace the placeholder local paths (`data_dir`, `socket_path`), Discord IDs (`guild_ids`, `allowed_user_ids`, `default_channel_id`), and T3 Code project settings, then start the bridge against a running T3 Code server:
 
 ```sh
 export AGENTKIT_CHAT_DISCORD_TOKEN="<bot-token>"

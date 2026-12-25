@@ -15,7 +15,7 @@ sources:
     title: "Store HTTP server"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T08:35:56+00:00
+  at: 2026-12-25T14:44:40+00:00
 status: stable
 ---
 
@@ -25,7 +25,7 @@ An upload that replaces content sends only the parts that changed. An upload of 
 
 ## Changes only
 
-This needs [`rdiff`](https://librsync.github.io/page_rdiff.html) 2.3 or later on `PATH`, on the client and on the server. Debian and Ubuntu have it in the package `rdiff`.
+This needs [`rdiff`](https://librsync.github.io/page_rdiff.html) on `PATH`, on the client and on the server. Debian and Ubuntu have it in the package `rdiff`.
 
 1. The client asks for the signature of the old version, a list of checksums of its blocks, with `GET /v1/artifacts/<id>/signature` or `GET /v1/aliases/signature`. The second one takes the same query parameters as `PUT /v1/aliases`.
 2. The client compares the new version with the signature. It sends the changes with the same `PUT` request as for the whole content, and with the headers `Content-Encoding: rdiff, gzip` and `Content-SHA256`, the SHA-256 of the whole new version in hexadecimal.

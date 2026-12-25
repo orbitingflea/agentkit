@@ -15,7 +15,7 @@ sources:
     title: "Attendee"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:17+00:00
+  at: 2026-12-25T14:44:40+00:00
 status: stable
 ---
 
@@ -52,7 +52,7 @@ agentkit chat meeting --config /path/to/meeting.json
 | `webhook_listen`, `websocket_listen` | Local bind host and port for the webhook HTTP and audio WebSocket listeners. |
 | `zoom_oauth_connection_user_id` | Optional Attendee Zoom OAuth connection user ID for Zoom on-behalf-of (OBF) tokens; omitted for Google Meet guest joins. |
 | `use_t3_turn_endpoint` | Optional (default `false`). Enable only against a T3 Code fork exposing `/api/fork/voice/turn-endpoint`. |
-| `t3code`, `autotitle` | Same settings as for the [Discord text bridge](chat-discord.md). |
+| `t3code`, `autotitle` | Same settings as for the [Discord text bridge](chat-discord.md), except that `autotitle` does not accept `title_hold`. |
 
 ## Notes
 

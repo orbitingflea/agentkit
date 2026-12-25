@@ -9,15 +9,13 @@ sources:
     title: "Task command line"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:17+00:00
+  at: 2026-12-25T14:44:40+00:00
 status: stable
 ---
 
 # agentkit task
 
 `agentkit task` is a flat-file Markdown task board and CLI for coding agents. It requires Python 3.11 or newer and has no third-party runtime dependencies.
-
-> **Research prototype.** This project is an early research prototype. Its file format, CLI flags, and Python API may change without notice. We do not promise backward compatibility or active support.
 
 ## How it works
 
