@@ -103,6 +103,7 @@ class _Rec(NamedTuple):
     duration_ms: int = 5
     error_kind: str | None = None
     error_message: str = ""
+    usage: None = None
 
 
 class _BatchRes(NamedTuple):

@@ -13,7 +13,6 @@ from agentkit.memory._conflicts import resolve_redirect
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._selector_format import (
     delivery_header,
-    format_catalog_line,
 )
 from agentkit.memory._selector_snapshot import (
     ConflictGroupSpec,
@@ -22,6 +21,7 @@ from agentkit.memory._selector_snapshot import (
     _record_node_ids,
     build_conflict_groups,
     format_conflict_group,
+    format_item_line,
 )
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
@@ -314,13 +314,7 @@ def plan_delivery(
                 grade=info["grade"],
                 source_key=info["source_key"],
                 source_rank=info["source_rank"],
-                rendered=format_catalog_line(
-                    snap_item.id,
-                    snap_item.as_of,
-                    snap_item.keywords,
-                    snap_item.summary,
-                    is_buffer=snap_item.is_buffer,
-                ),
+                rendered=format_item_line(snap_item),
                 item=snap_item,
             )
         )
