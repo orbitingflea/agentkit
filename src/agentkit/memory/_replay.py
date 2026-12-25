@@ -18,12 +18,12 @@ from agentkit.memory._delivery import (
     _resolve_live_targets,
 )
 from agentkit.memory._ids import item_sort_key
-from agentkit.memory._selector_format import format_catalog_line
 from agentkit.memory._selector_snapshot import (
     ConflictGroupSpec,
     SelectorSnapshot,
     build_conflict_groups,
     format_conflict_group,
+    format_item_line,
 )
 from agentkit.memory._session_state import format_read_cmd
 
@@ -127,9 +127,7 @@ def plan_replay(
                     grade=live_meta.get(tid, (2, 0))[0],
                     source_key=source_key,
                     source_rank=pos,
-                    rendered=format_catalog_line(
-                        it.id, it.as_of, it.keywords, it.summary, is_buffer=it.is_buffer
-                    ),
+                    rendered=format_item_line(it),
                     item=it,
                 )
             )

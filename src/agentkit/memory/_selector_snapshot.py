@@ -14,7 +14,7 @@ from agentkit.memory._conflicts import ConflictRecord, PartnerSnapshot, resolve_
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._routing import RoutingSnapshot, _load_routing_unlocked
-from agentkit.memory._selector_format import format_catalog_line
+from agentkit.memory._selector_format import BULLET, format_catalog_line
 from agentkit.memory._store import load_item, pool_items_dir, resolve_target_pools
 from agentkit.memory._types import _CatalogLineMixin
 
@@ -36,6 +36,18 @@ class SnapshotItem(_CatalogLineMixin):
     def line_hash(self) -> str:
         raw = f"{self.id}|{self.as_of}|{self.keywords}|{self.summary}|{self.rev}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def format_item_line(item: SnapshotItem, *, prefix: str = BULLET) -> str:
+    """Render the catalog line of a pinned item."""
+    return format_catalog_line(
+        item.id,
+        item.as_of,
+        item.keywords,
+        item.summary,
+        is_buffer=item.is_buffer,
+        prefix=prefix,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,16 +75,11 @@ def _load_snapshot_items_unlocked(
     buf_set = set(routing.buffer_ids)
     loaded: dict[str, SnapshotItem] = {}
     for item_id in sorted(target_ids, key=item_sort_key):
-        try:
-            pool = pool_for_item_id(item_id)
-        except ValidationError:
-            continue
+        pool = pool_for_item_id(item_id)
         pr = routing.pools.get(pool)
         if pr is None:
             continue
         path = pool_items_dir(pr.root, pool) / f"{item_id}.md"
-        if not path.is_file() or path.is_symlink():
-            continue
         try:
             item = load_item(path, pool=pool)
         except ValidationError:
@@ -88,15 +95,6 @@ def _load_snapshot_items_unlocked(
             is_buffer=(item.id in buf_set),
         )
     return loaded
-
-
-def _conflict_referenced_ids(routing: RoutingSnapshot) -> set[str]:
-    ids: set[str] = set()
-    for rec in routing.conflicts:
-        ids.add(rec.id_a)
-        ids.add(rec.id_b)
-        ids.update(rec.resolved_partner_ids)
-    return ids
 
 
 def _resolve_target_ids(routing: RoutingSnapshot, raw_ids: Sequence[str]) -> set[str]:
@@ -120,7 +118,7 @@ def _load_snapshot_unlocked(
         layout, target_pools, skip_uninitialized=(len(target_pools) > 1)
     )
     wanted = select_wanted(routing)
-    wanted.update(_conflict_referenced_ids(routing))
+    wanted.update(*map(_record_node_ids, routing.conflicts))
     items = _load_snapshot_items_unlocked(routing, wanted)
     return SelectorSnapshot(routing=routing, items=items)
 
@@ -194,12 +192,7 @@ def build_conflict_groups(
         return x
 
     def _union(a: str, b: str) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            if item_sort_key(ra) <= item_sort_key(rb):
-                parent[rb] = ra
-            else:
-                parent[ra] = rb
+        parent[_find(b)] = _find(a)
 
     for rec in routing.conflicts:
         nodes = _record_node_ids(rec)
@@ -272,92 +265,51 @@ def format_conflict_group(
 ) -> str:
     """Render the members of a conflict group with dates, summaries, sources, and R3 warnings."""
     lines = [render("memory/catalog#conflict")]
-    recs_by_partner: dict[str, list[ConflictRecord]] = {}
+    recs_by_partner: dict[str, list[tuple[ConflictRecord, PartnerSnapshot]]] = {}
     for rec in group.records:
         if rec.partner_snapshot is not None:
-            recs_by_partner.setdefault(rec.id_b, []).append(rec)
+            recs_by_partner.setdefault(rec.id_b, []).append((rec, rec.partner_snapshot))
     for mid in group.member_ids:
         partner_recs = recs_by_partner.get(mid, ())
-        rendered_warning = False
-        seen_warn: set[tuple[str, bool, tuple[str, ...], str]] = set()
-        for rec in partner_recs:
-            snap = rec.partner_snapshot
-            if snap is None:
-                continue
-            warn_key = (
-                rec.status,
-                rec.needs_recheck,
-                rec.resolved_partner_ids,
-                snap.rev,
-            )
-            if warn_key in seen_warn:
-                continue
+        warnings: dict[str, None] = {}
+        for rec, snap in partner_recs:
             if rec.status == "orphaned_synced_partner":
-                lines.append(
-                    _format_snapshot_partner(
-                        snap,
-                        tag="orphaned synced partner; deleted without redirect; re-verify",
-                    )
-                )
+                tag = "orphaned synced partner; deleted without redirect; re-verify"
             elif rec.status == "partner_changed":
-                lines.append(
-                    _format_snapshot_partner(
-                        snap,
-                        tag="partner changed since conflict noted; preserved snapshot; re-verify",
-                    )
-                )
+                tag = "partner changed since conflict noted; preserved snapshot; re-verify"
             elif rec.needs_recheck and rec.resolved_partner_ids:
                 targets = ", ".join(rec.resolved_partner_ids)
-                lines.append(
-                    _format_snapshot_partner(
-                        snap,
-                        tag=f"redirected -> {targets}; recheck needed",
-                    )
-                )
+                tag = f"redirected -> {targets}; recheck needed"
             else:
                 continue
-            seen_warn.add(warn_key)
-            rendered_warning = True
+            warnings[_format_snapshot_partner(snap, tag=tag)] = None
+        lines.extend(warnings)
 
         live_item = items.get(mid)
-        if live_item is not None:
-            if rendered_warning:
-                lines.append(
-                    render(
-                        "memory/catalog#current",
-                        id=live_item.id,
-                        date=live_item.as_of,
-                        summary=live_item.summary,
-                    )
+        if live_item is not None and warnings:
+            lines.append(
+                render(
+                    "memory/catalog#current",
+                    id=live_item.id,
+                    date=live_item.as_of,
+                    summary=live_item.summary,
                 )
-            else:
-                line = format_catalog_line(
-                    live_item.id,
-                    live_item.as_of,
-                    live_item.keywords,
-                    live_item.summary,
-                    is_buffer=live_item.is_buffer,
-                    prefix="",
+            )
+        elif live_item is not None:
+            lines.append(
+                render(
+                    "memory/catalog#nested",
+                    line=format_item_line(live_item, prefix=""),
+                    sources=_compact_sources(live_item.sources),
                 )
-                lines.append(
-                    render(
-                        "memory/catalog#nested",
-                        line=line,
-                        sources=_compact_sources(live_item.sources),
-                    )
+            )
+        elif partner_recs and not warnings:
+            tag = "synced pool unavailable; preserved snapshot; re-verify"
+            lines.extend(
+                dict.fromkeys(
+                    _format_snapshot_partner(snap, tag=tag) for _, snap in partner_recs
                 )
-        elif not rendered_warning:
-            seen_revs: set[str] = set()
-            for rec in partner_recs:
-                snap = rec.partner_snapshot
-                if snap is not None and snap.rev not in seen_revs:
-                    seen_revs.add(snap.rev)
-                    lines.append(
-                        _format_snapshot_partner(
-                            snap,
-                            tag="synced pool unavailable; preserved snapshot; re-verify",
-                        )
-                    )
-            if not seen_revs:
-                lines.append(render("memory/catalog#unavailable", id=mid))
+            )
+        elif not warnings:
+            lines.append(render("memory/catalog#unavailable", id=mid))
     return "\n".join(lines)

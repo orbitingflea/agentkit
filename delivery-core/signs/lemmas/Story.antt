@@ -1,7 +1,7 @@
-from RattleGenerated.Prelude use Bool, None, Option, Some, false, inl, inr, refl, true, ◌≡◌, ◌≢◌, ◌⊎◌
-from Rattle.signs.specs use Asks, Hears, Right, Run, Step, World, asked, heard, next, shown_by, start, wish
+from RattleGenerated.Prelude use Bool, None, Option, Some, inl, inr, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.signs.specs use Asks, Right, Run, Step, World, asked, heard, next, start, wish
 from Rattle.signs.types use Sign
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, sym, ◌∙◌
 
 after-ask
   : (sign after : Sign) (want : Bool) (call : Option Bool)

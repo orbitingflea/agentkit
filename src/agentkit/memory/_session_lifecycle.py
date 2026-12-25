@@ -26,7 +26,6 @@ from agentkit.memory._session_state import (
     SessionDelivery,
     _load_entry,
     _locked_session,
-    _ordered_seq_ids,
     _validate_session_id,
     format_read_cmd,
 )
@@ -82,7 +81,8 @@ def check_read_freshness(
                 try:
                     _, targets = resolve_pool_redirect(root, pool, item_id)
                 except ValidationError as exc:
-                    warnings.append(str(exc))
+                    if (warning := f"{pool.value}: {exc}") not in warnings:
+                        warnings.append(warning)
                     continue
                 if targets:
                     redirected_read.append((item_id, targets))
@@ -183,8 +183,8 @@ def replay_session(
             state.target = resolved_target
         unsent = state.delivery.posts if state.delivery is not None else []
         raw_ids: list[str] = [
-            *sorted(state.read),
-            *_ordered_seq_ids(state.injected, "seq"),
+            *state.read,
+            *state.injected,
             *(item["id"] for post in unsent for item in post.items),
         ]
         if not raw_ids:

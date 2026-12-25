@@ -37,15 +37,11 @@ def _est_tokens(text: str) -> int:
 
 def available_input_tokens(max_input_tokens: int | None) -> int:
     """Compute available prompt input token budget after response/framing reserve."""
-    total = (
-        max_input_tokens
-        if isinstance(max_input_tokens, int)
-        and not isinstance(max_input_tokens, bool)
-        and max_input_tokens > 0
-        else _DEFAULT_MAX_INPUT_TOKENS
-    )
-    reserve = min(2048, total // 5)
-    return max(1, total - reserve)
+    total = max_input_tokens or _DEFAULT_MAX_INPUT_TOKENS
+    return total - min(2048, total // 5)
+
+
+BULLET = render("memory/selector#bullet", text="")
 
 
 def format_catalog_line(
@@ -55,7 +51,7 @@ def format_catalog_line(
     summary: str,
     *,
     is_buffer: bool = False,
-    prefix: str = render("memory/selector#bullet", text=""),
+    prefix: str = BULLET,
 ) -> str:
     """Render one canonical v3 catalog/delivery item line."""
     date_tag = f"new {as_of}" if is_buffer else as_of
@@ -90,8 +86,6 @@ def format_turn_context(
 def _truncate_to_tokens(
     text: str, max_tokens: int, *, keep_tail: bool = False, prefix: str = ""
 ) -> str:
-    if max_tokens <= 0:
-        return ""
     if _est_tokens(prefix + text) <= max_tokens:
         return text
     marker = "..."
@@ -100,11 +94,7 @@ def _truncate_to_tokens(
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        cand = (
-            (marker + text[-mid:] if mid else marker)
-            if keep_tail
-            else (text[:mid] + marker)
-        )
+        cand = marker + text[-mid:] if keep_tail else text[:mid] + marker
         if _est_tokens(prefix + cand) <= max_tokens:
             lo = mid
         else:
@@ -117,8 +107,6 @@ def _truncate_to_tokens(
 def _pack_entries(
     entries: Sequence[tuple[str | None, str]], budget_tokens: int
 ) -> list[tuple[tuple[str, ...], frozenset[str]]]:
-    if not entries or budget_tokens <= 0:
-        return []
     pages: list[tuple[tuple[str, ...], frozenset[str]]] = []
     cur_lines: list[str] = []
     cur_ids: set[str] = set()
@@ -287,13 +275,8 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
         raw = ev.get("prompt")
         if isinstance(raw, str) and raw.strip():
             parts.append(raw.strip())
-    if not parts:
-        return ""
     separator = "\n" + render("memory/selector#separator") + "\n"
-    combined = separator.join(parts)
-    if len(combined) <= _MAX_PROMPTS_CHARS:
-        return combined
-    return combined[-_MAX_PROMPTS_CHARS:]
+    return separator.join(parts)[-_MAX_PROMPTS_CHARS:]
 
 
 def delivery_header(

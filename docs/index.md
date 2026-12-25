@@ -21,9 +21,10 @@ okf_version: "0.2"
 * [Live meetings (Zoom and Google Meet)](chat-meeting.md) - Connect an Attendee server so an agent can listen to Zoom and Google Meet calls and answer in meeting chat.
 * [Zoom Web](chat-zoom-web.md) - Connect a visible Chrome tab in a Zoom call to an agent, with meeting audio and chat.
 
-## Memory, tasks and review
+## Memory, tasks, docs and review
 
 * [agentkit memory](memory.md) - Configure memory extraction, selection and compaction, and share one pool between machines.
+* [agentkit doc](doc.md) - Manage standalone OKF v0.2 documentation repositories with deterministic checks, git checkpoints and scheduled patrols.
 * [agentkit task](task.md) - Track work in Markdown task files, and connect a background helper to them.
 * [agentkit review](review.md) - Configure and run multi-model code review, privacy checks and custom classifiers on Git diffs or files.
 

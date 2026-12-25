@@ -1,16 +1,13 @@
 -- What a change of one row keeps.
-from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from Rattle.desk.specs.Base use
-    Any, Clash, Due, In, InThread, IsJob, IsRow, Splits, Working, idle, owner, owner_from
-from Rattle.desk.specs.Lemmas.Lists use in-end, in-pushed, split-item, working-either, working-end, working-more
-from Rattle.desk.specs.Rules use Covered, Fine, RowFine, TurnFits
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, length, refl, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.desk.specs.Base use Due, In, IsJob, IsRow, Splits, Working, owner, owner_from
+from Rattle.desk.specs.Lemmas.Lists use in-pushed, working-either, working-end, working-more
+from Rattle.desk.specs.Rules use Fine, RowFine, TurnFits
 from Rattle.desk.specs.World use Accepted, Earlier, Grows, Ledger, Reason
-from Rattle.desk.types use Job, Owner, Row, Session, Thread, Turn
-from Rattle.history.specs use At, Between, Calls, HasFiles, Own, Quiet, Settles, Text
+from Rattle.desk.types use Job, Owner, Row, Thread, Turn
+from Rattle.history.specs use At, Calls, HasFiles, Quiet, Settles, Text
 from Rattle.history.types use Entry
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use subst, sym, ◌∙◌
 
 pub all-push
   : {A : Type 0} {P : A → Type 0} (list : List A) (last : A)

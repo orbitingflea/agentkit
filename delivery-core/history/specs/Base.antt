@@ -1,5 +1,4 @@
-from RattleGenerated.Prelude use
-    List, None, Option, Some, [], cond, drop, false, length, ltb, take, true, ℕ, ◌&&◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, drop, false, length, take, true, ℕ, ◌&&◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.history.types use Entry
 from native.List use get_elem?
 

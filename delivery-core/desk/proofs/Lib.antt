@@ -1,8 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use
-    List, None, Option, Some, [], false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌
+from RattleGenerated.Prelude use None, Option, Some, [], false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Auto use with_lists
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
 from Rattle.desk.crate.needs use
@@ -14,7 +13,7 @@ from Rattle.desk.specs.Lemmas.Lists use in-end, in-more, single-push, working-en
 from Rattle.desk.specs.Lemmas.Loops use
     Covering, Loading, Older, Renewing, Taking, agent-fits, covering-next, idles-push, is-none, is-nothing, is-some, loading-next, older-skip,
     older-stay, older-take, place-fits, renewing-end, taking-next, wake-ends
-from Rattle.desk.types use Desk, Job, Owner, Row, Session, Thread, Turn, View
+from Rattle.desk.types use Desk, Row, Session, Thread, Turn
 from Rattle.history.specs use At, KeepsFiles, Own, Skips, Text, Waits, WaitsSince
 from Rattle.history.types use Entry
 from std.List use append-nil, append_assoc
@@ -302,7 +301,7 @@ named-returns known =
           | inr differs ↦ grind (writer, way.in-Some-2.is, differs.eq.ensures.value, differs.if-eq.is, text_eq-eq)
         ]
     ]
-    | inr way ↦ elim way.not-in-Some.branch [
+    | inr way ↦ elim way.not-in-Some-2.branch [
       | inl nobody ↦ noone (name row place) mine nobody.in-None-2.is
       | inr unnamed ↦ subst (λ author. Own author entry) (sym author ∙ unnamed.in-None-3.is) mine
     ]

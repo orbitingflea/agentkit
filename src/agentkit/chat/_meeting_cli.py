@@ -295,10 +295,7 @@ def _run_join(argv: Sequence[str]) -> int:
     except (OSError, TypeError, ValueError) as exc:
         return _fail(exc, prog=parser.prog)
     session_id = "" if args.new_thread else os.environ.get(ENV_T3_THREAD_ID, "")
-    payload: dict[str, Any] = {
-        "meeting_url": args.meeting_url,
-        "new_thread": bool(args.new_thread),
-    }
+    payload: dict[str, Any] = {"meeting_url": args.meeting_url}
     if args.title is not None:
         payload["title"] = args.title
     if args.bot_name is not None:
@@ -400,8 +397,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             )
         )
         try:
-            while not stop.wait(0.5):
-                pass
+            stop.wait()
         finally:
             adapter.flush_all()
     return 0

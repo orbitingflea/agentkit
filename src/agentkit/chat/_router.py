@@ -298,7 +298,7 @@ class Router:
             if (place := log.pos(after)) is None and after != "none":
                 raise ValueError(f"Unknown --after message id: {after!r}")
             # The post stops at messages from this place on that the agent does not know.
-            known = int(eng.ask("check", thread_id, session_id, place)[0])
+            known = int(eng.ask("check", thread_id, session_id, place, strict=True)[0])
             try:
                 pkw: PostOpts = {
                     "reply_to": reply_to,

@@ -332,6 +332,8 @@ class Wake:
             raise WakeError("conflict", str(exc)) from exc
         except GateError as exc:
             raise WakeError("gate_error", str(exc)) from exc
+        except (AgentKitMemoryError, OSError) as exc:
+            raise WakeError("store_error", str(exc)) from exc
         record_plan_telemetry(
             self.acc, plan, snap=snap, state_dir=self.state_dir, published=published
         )

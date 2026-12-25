@@ -103,12 +103,6 @@ class WebAdapter:
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
         queue_size: int = DEFAULT_QUEUE_SIZE,
     ) -> None:
-        for value, name in (
-            (max_file_bytes, "max_file_bytes"),
-            (queue_size, "queue_size"),
-        ):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
         self._root = Path(data_dir)
         self._max_file_bytes = max_file_bytes
         self._queue_size = queue_size
@@ -135,8 +129,6 @@ class WebAdapter:
         files: Sequence[FileInput] = (),
     ) -> str:
         """Store `files` under `stored_name` names and return a unique `ext_id`."""
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
         ext_id = uuid.uuid4().hex
         with contextlib.ExitStack() as stack:
             attachments = resolve_attachments(files, stack)
@@ -146,8 +138,6 @@ class WebAdapter:
 
     def notify(self, project: str, key: str, text: str) -> None:
         """Keep a system notice in memory (last `MAX_NOTICES`) and signal `sync`."""
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
         notice = {
             "id": f"notice-{uuid.uuid4().hex[:12]}",
             "role": "system",
@@ -185,8 +175,6 @@ class WebAdapter:
 
     def delete(self, project: str, key: str, msg_id: str) -> None:
         """Accept the deletion and best-effort unlink attachments stored for `msg_id`."""
-        if not isinstance(msg_id, str):
-            raise TypeError("msg_id must be a string")
         base = self.attachment_dir(project, key)
         if not msg_id or not is_valid_segment(msg_id):
             return
@@ -207,8 +195,6 @@ class WebAdapter:
                     entry.unlink()
 
     def set_busy(self, project: str, key: str, busy: bool) -> None:
-        if not isinstance(busy, bool):
-            raise TypeError("busy must be a bool")
         with self._lock:
             if busy:
                 self._busy.add((project, key))

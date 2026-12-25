@@ -28,14 +28,13 @@ from agentkit.memory._routing import channel_sort_key
 from agentkit.memory._selector_format import (
     PageSpec,
     collect_prompts,
-    format_catalog_line,
     paginate_channel_requests,
     paginate_root_requests,
 )
 from agentkit.memory._selector_parse import parse_channel_reply, parse_root_reply
 from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
-    SnapshotItem,
+    format_item_line,
 )
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
@@ -72,8 +71,7 @@ class WaveParseResult:
     error_rows: tuple[dict[str, Any], ...]
     failed_keys: tuple[str, ...]
     all_permanent: bool
-    saw_root: bool
-    root_nominations: tuple[tuple[tuple[str, int], ...], ...]
+    root_nominations: tuple[dict[str, int], ...]
     picks: tuple[CandidatePick, ...]
     ok_rows: tuple[dict[str, Any], ...]
 
@@ -123,9 +121,6 @@ def resolve_repo_name(raw_cwd: object) -> str:
 
 
 def usage_fields(record: Any) -> dict[str, int]:
-    usage = getattr(record, "usage", None)
-    if usage is None:
-        return {}
     keys = (
         "input_tokens",
         "cache_read_tokens",
@@ -133,7 +128,7 @@ def usage_fields(record: Any) -> dict[str, int]:
         "output_tokens",
         "context_tokens",
     )
-    return {k: v for k in keys if is_int(v := getattr(usage, k, None))}
+    return {k: v for k in keys if is_int(v := getattr(record.usage, k, None))}
 
 
 def safe_log_selector(state_dir: Path, payload: Mapping[str, Any]) -> None:
@@ -185,26 +180,13 @@ def extract_turn_text(
     return cwd, resolve_repo_name(cwd), prompts_text, delta_text
 
 
-def _item_pair(it: SnapshotItem, *, is_buffer: bool | None = None) -> tuple[str, str]:
-    return (
-        it.id,
-        format_catalog_line(
-            it.id,
-            it.as_of,
-            it.keywords,
-            it.summary,
-            is_buffer=it.is_buffer if is_buffer is None else is_buffer,
-        ),
-    )
-
-
 def _channel_items(
     snapshot: SelectorSnapshot, member_ids: Sequence[str]
 ) -> list[tuple[str, str]]:
     ordered = sorted(
         (mid for mid in member_ids if mid in snapshot.items), key=item_sort_key
     )
-    return [_item_pair(snapshot.items[mid]) for mid in ordered]
+    return [(mid, format_item_line(snapshot.items[mid])) for mid in ordered]
 
 
 def build_wave0_specs(
@@ -220,7 +202,7 @@ def build_wave0_specs(
         if ch.scan == "matched" and ch.all_members
     ]
     buf_items = [
-        _item_pair(it, is_buffer=True)
+        (bid, format_item_line(it))
         for bid in routing.buffer_ids
         if (it := snapshot.items.get(bid)) is not None
     ]
@@ -281,29 +263,26 @@ def parse_wave_batch(
     error_rows: list[dict[str, Any]] = []
     failed_keys: list[str] = []
     all_permanent = True
-    root_noms: list[tuple[tuple[str, int], ...]] = []
-    saw_root = False
+    root_noms: list[dict[str, int]] = []
     picks: list[CandidatePick] = []
     ok_rows: list[dict[str, Any]] = []
 
     for result in results:
         batch_key, rec = result.key, result.record
-        raw_dur = getattr(rec, "duration_ms", 0)
         base_row: dict[str, Any] = {
             **common_log,
             "batch_key": batch_key,
-            "duration_ms": raw_dur if is_int(raw_dur) else 0,
+            "duration_ms": rec.duration_ms,
             **usage_fields(rec),
         }
-        status = getattr(rec, "status", None)
-        reply = getattr(rec, "reply", None)
-        if status != "ok" or not isinstance(reply, str) or not reply.strip():
-            err_kind = getattr(rec, "error_kind", None)
-            if not isinstance(err_kind, str) or not err_kind:
-                err_kind = "empty_reply" if status == "ok" else "unknown"
+        reply = rec.reply or ""
+        if rec.status != "ok" or not reply.strip():
+            err_kind = rec.error_kind or (
+                "empty_reply" if rec.status == "ok" else "unknown"
+            )
             if err_kind not in _PERMANENT_ERRORS:
                 all_permanent = False
-            err_msg = str(getattr(rec, "error_message", "") or "").strip()
+            err_msg = rec.error_message.strip()
             error_rows.append(
                 {
                     **base_row,
@@ -319,15 +298,13 @@ def parse_wave_batch(
         is_root = head == "root"
         src_key = "buffer" if is_root else head
         if is_root:
-            parsed_root = parse_root_reply(reply)
-            parsed_ok, raw_picks = parsed_root.parsed, parsed_root.picks
-            if parsed_ok:
-                saw_root = True
-                root_noms.append(parsed_root.channels)
+            root = parse_root_reply(reply)
+            raw_picks = root.picks if root is not None else None
+            if root is not None:
+                root_noms.append(root.channels)
         else:
-            parsed_ch = parse_channel_reply(reply)
-            parsed_ok, raw_picks = parsed_ch.parsed, parsed_ch.picks
-        if not parsed_ok:
+            raw_picks = parse_channel_reply(reply)
+        if raw_picks is None:
             all_permanent = False
             error_rows.append(
                 {
@@ -347,19 +324,19 @@ def parse_wave_batch(
         page_ids = page_item_ids.get(batch_key, frozenset())
         valid_ids: list[str] = []
         unknown_ids: list[str] = []
-        for rank_idx, pk in enumerate(raw_picks):
-            if pk.id in page_ids:
-                valid_ids.append(pk.id)
+        for rank_idx, (item_id, grade) in enumerate(raw_picks.items()):
+            if item_id in page_ids:
+                valid_ids.append(item_id)
                 picks.append(
                     CandidatePick(
-                        id=pk.id,
-                        grade=pk.grade,
+                        id=item_id,
+                        grade=grade,
                         source_key=src_key,
                         source_rank=rank_idx,
                     )
                 )
             else:
-                unknown_ids.append(pk.id)
+                unknown_ids.append(item_id)
         ok_row = {
             **base_row,
             "status": "ok",
@@ -372,7 +349,6 @@ def parse_wave_batch(
         error_rows=tuple(error_rows),
         failed_keys=tuple(failed_keys),
         all_permanent=bool(failed_keys) and all_permanent,
-        saw_root=saw_root,
         root_nominations=tuple(root_noms),
         picks=tuple(picks),
         ok_rows=tuple(ok_rows),

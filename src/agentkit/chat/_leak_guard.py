@@ -222,7 +222,7 @@ def _detect_env_dump(text: str) -> str | None:
 
 
 def _detect_secret(text: str) -> str | None:
-    for m in _PRIVATE_KEY_RE.finditer(text.replace("\\", "")):
+    for m in _PRIVATE_KEY_RE.finditer(text.replace("\\/", "/")):
         if any(map(_looks_like_key_line, _KEY_LINE_RE.findall(m.group(1)))):
             return "private_key"
     for category, pattern, strict in _TOKEN_RULES:
@@ -270,10 +270,6 @@ def _looks_like_key_line(line: str) -> bool:
 
 
 def _looks_like_prefixed_token(body: str) -> bool:
-    if not body or any(ch.isspace() for ch in body):
-        return False
-    if any(tok in body for tok in ("...", "…", "<", ">")):
-        return False
     if _PREFIXED_PLACEHOLDER_RE.search(body):
         return False
     return len(set(body)) >= 6 and _shannon_entropy(body) >= 2.5
@@ -303,7 +299,5 @@ def _looks_like_real_secret(token: str) -> bool:
 
 def _shannon_entropy(value: str) -> float:
     length = len(value)
-    if length == 0:
-        return 0.0
     counts = Counter(value)
     return -sum((c / length) * math.log2(c / length) for c in counts.values())
