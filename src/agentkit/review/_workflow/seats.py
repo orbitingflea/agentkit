@@ -107,9 +107,10 @@ class SeatRunner:
             raise StageBusy("interrupted while draining active seats") from stop
         return False
 
-    def _record_report(self, report: SeatReport[Any]) -> None:
-        self.call_ids.extend(report.call_ids)
-        self.archive_errors.extend(report.archive_errors)
+    def _record_reports(self, reports: Sequence[SeatReport[Any]]) -> None:
+        for report in reports:
+            self.call_ids.extend(report.call_ids)
+            self.archive_errors.extend(report.archive_errors)
 
     def _check_stage_prompt(self, prompt: str) -> str | None:
         try:
@@ -288,8 +289,7 @@ class SeatRunner:
         slot_reports: list[list[SeatReport[_T]]] = []
         for fut in futs:
             reps = fut.result()
-            for rep in reps:
-                self._record_report(rep)
+            self._record_reports(reps)
             slot_reports.append(reps)
         return slot_reports
 
@@ -307,11 +307,6 @@ class SeatRunner:
             return [SeatReport(seat, Failed(err), (), ()) for seat in seats]
 
         self._started = True
-        reports: list[SeatReport[_T]] = []
-        for seat in seats:
-            rep = self._ask_one(stage, seat, prompt, parser)
-            self._record_report(rep)
-            reports.append(rep)
-            if isinstance(rep.outcome, Ok):
-                break
+        reports = self._ask_chain(stage, seats, prompt, parser)
+        self._record_reports(reports)
         return reports

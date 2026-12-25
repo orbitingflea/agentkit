@@ -193,3 +193,38 @@ def test_pre_start_launch_config_error_propagates_without_archiving(
     with pytest.raises(ConfigError, match="memory_limit_mb"):
         review(git_repo.target(), host_config=host_toml)
     assert not db_path.exists()
+
+
+def test_ask_first_stops_fallback_chain_after_cancellation(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    from agentkit.agent import SecretScrubber
+    from agentkit.review._config import load_host_config
+    from agentkit.review._workflow.seats import Failed, SeatRunner
+    from agentkit.review._workspace import freeze_workspace
+
+    git_repo.seed_sample()
+    host = load_host_config(
+        host_config_writer.sample(
+            panel={"finders": ["a"], "dedupers": ["a", "b"], "voters": ["a"]},
+            retries=(),
+        )
+    )
+    called: list[str] = []
+
+    with (
+        freeze_workspace(git_repo.target(), staging_dir=host.limits.staging_dir) as ws,
+        SeatRunner("r1", "code-review", host, ws, SecretScrubber(), None) as sr,
+    ):
+
+        def runner(req: SeatRequest) -> SeatResult:
+            called.append(req.seat.name)
+            sr._cancel.set()
+            return SeatResult(error_kind="model_busy", error_message="down")
+
+        sr.runner_override = {"fake": runner}
+        reports = sr.ask_first("dedupe", host.panel.dedupers, "p", lambda s: s)
+
+    assert called == ["a"]
+    assert len(reports) == 1
+    assert isinstance(reports[0].outcome, Failed)
