@@ -375,7 +375,14 @@ def test_a_message_that_failed_is_taken_again(
         with running_bridge(
             adapter, tmp_path, lambda _sid, text, _env: turns.append(text)
         ) as (_, router):
-            real = getattr(router, step)
+            real, ingest = getattr(router, step), router.ingest_message
+            stored: list[Any] = []
+
+            def store(*args: Any, **opts: Any) -> Any:
+                stored.append(args)
+                return ingest(*args, **opts)
+
+            monkeypatch.setattr(router, "ingest_message", store)
 
             def flaky(*args: Any, **opts: Any) -> Any:
                 if not failed.is_set():
@@ -390,6 +397,7 @@ def test_a_message_that_failed_is_taken_again(
             assert turns == []
             gateway.push_frame(msg_frame("r-1", body))
             wait_until(lambda: bool(turns), timeout=15.0)
+            assert len(stored) == (1 if step == "wake" else 0)
     finally:
         gateway.stop()
     assert "caption" in turns[0] and "download failed:" in turns[0]
