@@ -138,16 +138,7 @@ def resolve_public_addrs(host: str, port: int = 443) -> tuple[ResolvedAddress, .
     bare = host.rstrip(".").lower()
     if not bare or bare == "localhost" or bare.endswith(_LOCAL_HOST_SUFFIXES):
         raise BlockedHostError(f"upstream host {host!r} is not a public host")
-    try:
-        ipaddress.ip_address(bare)
-    except ValueError:
-        pass
-    else:
-        if not is_public_ip(bare):
-            raise BlockedHostError(f"upstream host {host!r} is not a public host")
     infos = socket.getaddrinfo(bare, port, type=socket.SOCK_STREAM)
-    if not infos:
-        raise OSError(f"no addresses resolved for {host!r}")
     addrs: list[ResolvedAddress] = []
     for family, socktype, proto, _canonname, sockaddr in infos:
         if family not in (socket.AF_INET, socket.AF_INET6) or not is_public_ip(
@@ -247,8 +238,6 @@ def _read_body(
         raise BadHttpRequest(400, "negative Content-Length")
     if length > max_body_bytes:
         raise BadHttpRequest(413, f"request body exceeds {max_body_bytes} bytes")
-    if length == 0:
-        return b""
     body: bytes = rfile.read(length)
     if len(body) != length:
         raise BadHttpRequest(400, "truncated request body")

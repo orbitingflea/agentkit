@@ -24,6 +24,16 @@ _PUBLIC_ADDR_INFO = [
 ]
 
 
+def _resolve_literal_or_public(
+    host: str, port: int, *_args: Any, **_kwargs: Any
+) -> list[tuple[Any, ...]]:
+    """Return a literal local address unchanged, as the real lookup does."""
+    if host in ("127.0.0.1", "::1"):
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (host, port))]
+    return list(_PUBLIC_ADDR_INFO)
+
+
 class _UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path: Path, host: str = "api.github.com") -> None:
         super().__init__(host, timeout=10.0)
@@ -489,7 +499,7 @@ def test_proxy_blocks_private_and_local_redirect_targets(
     ) -> list[tuple[Any, ...]]:
         if host == "private.example.org" and dns_for_target is not None:
             return list(dns_for_target)
-        return list(_PUBLIC_ADDR_INFO)
+        return _resolve_literal_or_public(host, port)
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     forwarded: list[UpstreamRequest] = []
@@ -609,7 +619,7 @@ def test_proxy_head_error_responses_omit_body_on_wire(
     host_config_writer: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: list(_PUBLIC_ADDR_INFO))
+    monkeypatch.setattr(socket, "getaddrinfo", _resolve_literal_or_public)
     config = _write_host(host_config_writer, tmp_path / "runs.sqlite")
 
     def loop_redirect(req: UpstreamRequest) -> UpstreamResponse:

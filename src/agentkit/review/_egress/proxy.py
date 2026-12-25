@@ -9,7 +9,6 @@ import math
 import os
 import socket
 import socketserver
-import sqlite3
 import stat
 import tempfile
 import threading
@@ -43,7 +42,7 @@ from agentkit.review._egress.http_wire import (
     response_may_be_json,
     write_http_response,
 )
-from agentkit.review._workflow.privacy import execute_privacy_check
+from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 30.0
@@ -133,16 +132,7 @@ def _redirect_request(
 def _prepare_socket_path(socket_path: Path) -> None:
     parent = socket_path.parent
     try:
-        if not parent.exists():
-            parent.mkdir(mode=0o700, parents=True, exist_ok=False)
-            os.chmod(parent, 0o700)
-        elif not parent.is_dir():
-            raise ConfigError(f"proxy socket parent is not a directory: {parent}")
-    except FileExistsError:
-        if not parent.is_dir():
-            raise ConfigError(
-                f"proxy socket parent is not a directory: {parent}"
-            ) from None
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
         raise ConfigError(
             f"cannot prepare proxy socket directory {parent}: {exc}"
@@ -225,7 +215,16 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         is_graphql = method == "POST" and path.rstrip("/") == "/graphql"
         target = f"{path}?{query}" if query else path
 
-        allowed_hosts = proxy.effective_allowed_hosts()
+        try:
+            allowed_hosts = proxy.effective_allowed_hosts()
+        except AgentKitReviewError as exc:
+            self._send_json_error(
+                503,
+                f"Blocked by privacy gate (config error): {exc}",
+                is_graphql=is_graphql,
+                omit_body=method == "HEAD",
+            )
+            return
         if host not in allowed_hosts:
             if method not in _PUBLIC_READ_METHODS or body:
                 self._send_json_error(
@@ -273,17 +272,9 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             return
 
         if plan is not None:
-            blocked = proxy.check_payload(
-                plan.canonical_payload, plan.repo_slug, is_graphql=plan.is_graphql
-            )
+            blocked = proxy.check_payload(plan.canonical_payload, plan.repo_slug)
             if blocked is not None:
-                status, err_body = blocked
-                self._write_response(
-                    status=status,
-                    reason="Forbidden" if status == 403 else "Service Unavailable",
-                    headers=(("Content-Type", "application/json; charset=utf-8"),),
-                    body=err_body,
-                )
+                self._send_json_error(*blocked, is_graphql=is_graphql)
                 return
 
         self._forward_and_write(
@@ -491,25 +482,19 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
             cached = self._allowed_hosts_cache
             if cached is not None and cached[0] == target and cached[1] == sig:
                 return cached[2]
-            try:
+            result = self.extra_allowed_hosts
+            if sig is not None:
                 cfg = load_host_config(target)
-                configured = frozenset(cfg.privacy_check.proxy_allowed_hosts)
-            except AgentKitReviewError:
-                configured = frozenset()
-            result = configured | self.extra_allowed_hosts
+                result = result.union(cfg.privacy_check.proxy_allowed_hosts)
             self._allowed_hosts_cache = (target, sig, result)
             return result
 
     def check_payload(
-        self,
-        canonical_payload: bytes,
-        repo_slug: str | None,
-        *,
-        is_graphql: bool,
-    ) -> tuple[int, bytes] | None:
+        self, canonical_payload: bytes, repo_slug: str | None
+    ) -> tuple[int, str] | None:
+        """Return the HTTP status and message that block a write, or None to let it pass."""
         try:
             with tempfile.TemporaryDirectory(prefix="agentkit-review-proxy-") as td:
-                os.chmod(td, 0o700)
                 req_file = Path(td) / "request.json"
                 req_file.write_bytes(canonical_payload)
                 result = execute_privacy_check(
@@ -519,22 +504,15 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
                     runner_override=self.runner_override,
                     repo_slug=repo_slug,
                 )
-        except (
-            AgentKitReviewError,
-            OSError,
-            RuntimeError,
-            ValueError,
-            sqlite3.Error,
-        ) as exc:
-            msg = (
-                f"Blocked by privacy gate (checker failed): {type(exc).__name__}: {exc}"
+        except CHECK_ERRORS as exc:
+            return (
+                503,
+                f"Blocked by privacy gate (checker failed): {type(exc).__name__}: {exc}",
             )
-            return 503, format_block_response(msg, is_graphql=is_graphql)
 
         if result.status != "ok" or result.choice is None:
             detail = result.reason or result.status
-            msg = f"Blocked by privacy gate (checker {result.status}): {detail}"
-            return 503, format_block_response(msg, is_graphql=is_graphql)
+            return 503, f"Blocked by privacy gate (checker {result.status}): {detail}"
 
         if result.choice == PRIVACY_PASS_CHOICE:
             return None
@@ -542,7 +520,7 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         msg = f"Blocked by privacy gate: {result.reason}"
         if result.recheck_hint:
             msg = f"{msg}\n{result.recheck_hint}"
-        return 403, format_block_response(msg, is_graphql=is_graphql)
+        return 403, msg
 
     def server_close(self) -> None:
         try:
@@ -573,12 +551,3 @@ def serve_privacy_proxy(
     finally:
         server.server_close()
     return 0
-
-
-__all__ = [
-    "PrivacyProxyServer",
-    "UpstreamForwarder",
-    "UpstreamRequest",
-    "UpstreamResponse",
-    "serve_privacy_proxy",
-]
