@@ -10,11 +10,15 @@ sources:
   - id: bookmark
     resource: "../session-reader/bookmark/specs/Lib.antt"
     title: "Proven cursor rules"
+generated:
+  by: claude-code/claude-opus-5-6
+  at: 2026-12-25T16:36:25+00:00
+status: stable
 ---
 
 # Session transcripts
 
-`agentkit view` and the functions below need the native `agentkit-session-reader` ([setup](agent.md#headless-launcher-python)).
+`agentkit view` and the functions that read sessions need the native `agentkit-session-reader` ([setup](agent.md#headless-launcher-python)).
 
 ## Views
 
