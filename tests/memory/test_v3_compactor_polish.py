@@ -200,9 +200,7 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
         + "\n",
         encoding="utf-8",
     )
-    sig_other_pool = compute_channel_signals(state, snap.routing, days=14, now=now)[
-        "global"
-    ]
+    sig_other_pool = compute_channel_signals(state, snap.routing, now=now)["global"]
     assert sig_other_pool.telemetry_span_days == 0
     assert sig_other_pool.zero_read_ids == ()
 
@@ -212,7 +210,7 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
         + "\n",
         encoding="utf-8",
     )
-    sig_10 = compute_channel_signals(state, snap.routing, days=14, now=now)["global"]
+    sig_10 = compute_channel_signals(state, snap.routing, now=now)["global"]
     assert sig_10.telemetry_span_days == 10
     assert sig_10.zero_read_ids == ()
 

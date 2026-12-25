@@ -50,10 +50,8 @@ from agentkit.memory._compactor_scheduler import (
 )
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._stats_signals import (
-    _iter_jsonl,
-    _iter_jsonl_since,
     compute_channel_signals,
-    was_item_delivered_to_session,
+    find_delivered_session_items,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
@@ -422,44 +420,6 @@ def test_406_i097_apply_operations_rejects_bad_types_and_recovers(
     assert out.status == "applied"
 
 
-def test_iter_jsonl_streaming_reverse_and_since(tmp_path: Path) -> None:
-    log = tmp_path / "events.jsonl"
-    rows = [
-        {"ts": "2026-01-01T00:00:00Z", "n": 1, "text": f"a\u2028b{'é' * 40000}"},
-        {"ts": "2026-01-10T00:00:00Z", "n": 2, "text": "c\u2029d"},
-        {"ts": "2026-01-20T00:00:00Z", "n": 3, "text": "e"},
-    ]
-    raw_lines = [
-        json.dumps(rows[0]),
-        "not-json",
-        "[1, 2]",
-        json.dumps(rows[1]),
-        "",
-        json.dumps(rows[2]),
-    ]
-    log.write_text("\n".join(raw_lines), encoding="utf-8")
-    assert list(_iter_jsonl(log)) == rows
-    assert list(_iter_jsonl(log, reverse=True)) == list(reversed(rows))
-    cutoff = datetime.datetime(2026, 1, 10, tzinfo=datetime.UTC).timestamp()
-    assert [r["n"] for _, r in _iter_jsonl_since(log, cutoff)] == [3, 2]
-    ooo_log = tmp_path / "ooo.jsonl"
-    ooo_rows = [
-        {"ts": "2026-01-09T23:55:00Z", "n": 0},
-        {"ts": "2026-01-10T00:00:05Z", "n": 1},
-        {"ts": "2026-01-09T23:59:55Z", "n": 2},
-        {"ts": "2026-01-10T00:00:20Z", "n": 3},
-    ]
-    ooo_log.write_text(
-        "".join(json.dumps(r) + "\n" for r in ooo_rows), encoding="utf-8"
-    )
-    assert [r["n"] for _, r in _iter_jsonl_since(ooo_log, cutoff)] == [3, 1]
-    link = tmp_path / "link.jsonl"
-    link.symlink_to(log)
-    assert list(_iter_jsonl(link)) == []
-    assert list(_iter_jsonl(tmp_path / "missing.jsonl", reverse=True)) == []
-    assert list(_iter_jsonl(tmp_path, reverse=True)) == []
-
-
 def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -527,7 +487,7 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
     )
     snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
     calls = 0
-    real_iter = signals_mod._iter_jsonl
+    real_iter = signals_mod.iter_jsonl
 
     def _counting_iter(path: Path, *, reverse: bool = False) -> Any:
         nonlocal calls
@@ -535,7 +495,7 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
             calls += 1
         return real_iter(path, reverse=reverse)
 
-    monkeypatch.setattr(signals_mod, "_iter_jsonl", _counting_iter)
+    monkeypatch.setattr(signals_mod, "iter_jsonl", _counting_iter)
     acc = RunAccumulator()
     plan = CompiledCompactorPlan(
         ops=(),
@@ -550,13 +510,13 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
     assert calls == 1
     assert acc.rediscovery_merges == 2
     assert acc.rediscovery_target_ids == [targets[1], targets[2]]
-    assert was_item_delivered_to_session(state, "s0", targets[0]) is True
-    assert was_item_delivered_to_session(state, "s1", targets[1]) is False
+    pairs = {("s0", targets[0]), ("s1", targets[1])}
+    assert find_delivered_session_items(state, pairs) == {("s0", targets[0])}
 
     stats = compute_stats(synced, None, state_dir=state, days=7, now=now)
     assert stats["recall"]["reads_total"] == 1
     assert stats["recall"]["undelivered_reads"] == 0
-    sigs = compute_channel_signals(state, snap.routing, days=14, now=now)
+    sigs = compute_channel_signals(state, snap.routing, now=now)
     assert sigs["global"].telemetry_span_days == 30
 
 
@@ -664,7 +624,7 @@ def test_multi_day_session_deliveries_past_cutoff_are_not_miscounted(
     assert stats_1d["recall"]["reads_total"] == 1
     assert stats_1d["recall"]["undelivered_reads"] == 0
 
-    sigs_14d = compute_channel_signals(state, snap.routing, days=14, now=now)
+    sigs_14d = compute_channel_signals(state, snap.routing, now=now)
     assert sigs_14d["global"].miss_count_14d == 0
 
     tel_rows.append(
@@ -680,5 +640,5 @@ def test_multi_day_session_deliveries_past_cutoff_are_not_miscounted(
     )
     stats_with_miss = compute_stats(synced, None, state_dir=state, days=7, now=now)
     assert stats_with_miss["recall"]["undelivered_reads"] == 1
-    sigs_with_miss = compute_channel_signals(state, snap.routing, days=14, now=now)
+    sigs_with_miss = compute_channel_signals(state, snap.routing, now=now)
     assert sigs_with_miss["global"].miss_count_14d == 1

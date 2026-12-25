@@ -59,8 +59,6 @@ class SoftLintResult:
     """Outcome of evaluating one hard-checked draft card."""
 
     warnings: tuple[SoftLintWarning, ...] = ()
-    model_error_kind: str | None = None
-    model_error_detail: str = ""
 
 
 def _shingles(text: str) -> set[tuple[str, ...]]:
@@ -73,8 +71,6 @@ def _shingles(text: str) -> set[tuple[str, ...]]:
 
 
 def _jaccard(a: set[tuple[str, ...]], b: set[tuple[str, ...]]) -> float:
-    if not a or not b:
-        return 0.0
     return len(a & b) / len(a | b)
 
 
@@ -203,11 +199,7 @@ def _run_model_soft_lint(
         )
     except Exception as exc:  # noqa: BLE001
         kind = "setup_failed" if isinstance(exc, ConfigError) else "runner_exception"
-        return (
-            [],
-            kind,
-            _scrub_secret_text(str(exc) or "write_lint runner failed"),
-        )
+        return [], kind, str(exc) or "write_lint runner failed"
     prompt = build_write_lint_prompt(keywords=keywords, summary=summary, body=body)
     res = _invoke_runner(
         prompt=prompt,
@@ -220,14 +212,10 @@ def _run_model_soft_lint(
     )
     if res.error_kind is not None or res.reply is None:
         raw_err = res.error_message or "write_lint model returned no reply"
-        return (
-            [],
-            res.error_kind or "empty_reply",
-            _scrub_secret_text(raw_err, res.secrets),
-        )
+        return [], res.error_kind or "empty_reply", raw_err
     parsed, err = _parse_model_warnings(res.reply)
     if parsed is None:
-        return [], "invalid_output", _scrub_secret_text(err)
+        return [], "invalid_output", err
     return parsed, None, ""
 
 
@@ -251,8 +239,6 @@ def evaluate_soft_write_lint(
             session_summaries=session_summaries,
         )
     )
-    err_kind: str | None = None
-    err_detail = ""
     if config.write_lint.model_enabled and config.write_lint.profile is not None:
         seat = config.write_lint.profile
         model_warns, err_kind, err_detail = _run_model_soft_lint(
@@ -281,8 +267,4 @@ def evaluate_soft_write_lint(
                     warnings.append(w)
                     existing_rules.add(w.rule)
 
-    return SoftLintResult(
-        warnings=tuple(warnings),
-        model_error_kind=err_kind,
-        model_error_detail=err_detail,
-    )
+    return SoftLintResult(warnings=tuple(warnings))

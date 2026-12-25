@@ -10,9 +10,9 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from agentkit.memory import AgentKitMemoryError, Pool
 
@@ -21,6 +21,7 @@ PoolLockMode = Literal["sh", "ex"]
 _LOCKS_DIRNAME = "locks"
 _QUEUE_DIRNAME = "queue"
 _QUEUE_RUN_DIRNAME = "run"
+_REVERSE_CHUNK_BYTES = 65536
 HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 
 
@@ -178,8 +179,8 @@ def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     atomic_write_bytes(path, encoded)
 
 
-def read_regular_bytes(path: Path) -> bytes | None:
-    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
+@contextlib.contextmanager
+def _open_regular(path: Path) -> Generator[BinaryIO | None]:
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -187,16 +188,50 @@ def read_regular_bytes(path: Path) -> bytes | None:
         | getattr(os, "O_CLOEXEC", 0)
     )
     fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            return None
-        handle = os.fdopen(fd, "rb")
-    except BaseException:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        raise
-    with handle:
-        return handle.read()
+        yield None
+        return
+    with os.fdopen(fd, "rb") as handle:
+        yield handle
+
+
+def read_regular_bytes(path: Path) -> bytes | None:
+    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
+    with _open_regular(path) as handle:
+        return handle.read() if handle is not None else None
+
+
+def _parse_jsonl_line(raw: bytes) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def iter_jsonl(path: Path, *, reverse: bool = False) -> Iterator[dict[str, Any]]:
+    """Yield the JSON objects of a JSONL file, without its unreadable lines."""
+    if path.is_symlink() or not path.exists():
+        return
+    with _open_regular(path) as handle:
+        if handle is None:
+            return
+        lines = _reversed_lines(handle) if reverse else handle
+        for raw in lines:
+            if (row := _parse_jsonl_line(raw)) is not None:
+                yield row
+
+
+def _reversed_lines(handle: BinaryIO) -> Iterator[bytes]:
+    pos, carry = handle.seek(0, os.SEEK_END), b""
+    while pos > 0:
+        read_start = max(0, pos - _REVERSE_CHUNK_BYTES)
+        handle.seek(read_start)
+        lines = (handle.read(pos - read_start) + carry).split(b"\n")
+        pos, carry = read_start, lines[0]
+        yield from reversed(lines[1:])
+    yield carry
 
 
 def sha256_bytes(data: bytes | None) -> str | None:
