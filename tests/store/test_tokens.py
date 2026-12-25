@@ -110,6 +110,8 @@ def test_invalid_client_config_raises_store_error(tmp_path: Path) -> None:
         "http://store.example.com#frag",
         "http://user:pass@store.example.com",
         "http://store.example.com\n",
+        "http://\u00fc.invalid",
+        "http://localhost:9/\u00fc",
     ],
 )
 def test_client_config_and_login_reject_malformed_urls(
@@ -119,8 +121,9 @@ def test_client_config_and_login_reject_malformed_urls(
     write_client_config(cfg, "https://store.example.com", "good-token")
     original = cfg.read_text(encoding="utf-8")
 
-    with pytest.raises(StoreValidationError):
+    with pytest.raises(StoreValidationError) as write_exc:
         write_client_config(cfg, bad_url, "new-token")
+    assert "pass" not in str(write_exc.value)
     assert cfg.read_text(encoding="utf-8") == original
 
     proc = subprocess.run(
@@ -142,14 +145,17 @@ def test_client_config_and_login_reject_malformed_urls(
         check=False,
     )
     assert proc.returncode == 1
+    assert "pass" not in proc.stderr
     assert cfg.read_text(encoding="utf-8") == original
 
     bad_cfg = tmp_path / "bad-url.json"
     bad_cfg.write_text(
         json.dumps({"url": bad_url, "token": "good-token"}), encoding="utf-8"
     )
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError) as load_exc:
         load_client_config(bad_cfg)
+    assert str(bad_cfg) in str(load_exc.value)
+    assert "pass" not in str(load_exc.value)
 
 
 def test_concurrent_issue_token_preserves_all_entries(tmp_path: Path) -> None:

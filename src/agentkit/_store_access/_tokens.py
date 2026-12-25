@@ -113,13 +113,17 @@ def default_client_config_path() -> Path:
 
 
 def _validate_client_url(url: str) -> str:
-    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        raise StoreValidationError(f"invalid store url: {url!r}")
+    if (
+        not url
+        or not url.isascii()
+        or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url)
+    ):
+        raise StoreValidationError("invalid store url")
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError as exc:
-        raise StoreValidationError(f"invalid store url: {url!r}") from exc
+        raise StoreValidationError("invalid store url") from exc
     if (
         parts.scheme not in ("http", "https")
         or not parts.hostname
@@ -129,7 +133,7 @@ def _validate_client_url(url: str) -> str:
         or "?" in url
         or "#" in url
     ):
-        raise StoreValidationError(f"invalid store url: {url!r}")
+        raise StoreValidationError("invalid store url")
     return url.rstrip("/")
 
 
@@ -153,7 +157,10 @@ def load_client_config(path: Path) -> ClientConfig:
     token = raw.get("token")
     if not isinstance(url, str):
         raise StoreError(f"invalid client config {path}: missing url")
-    clean_url = _validate_client_url(url)
+    try:
+        clean_url = _validate_client_url(url)
+    except StoreValidationError as exc:
+        raise StoreError(f"invalid client config {path}: {exc}") from exc
     if not isinstance(token, str) or not token.strip():
         raise StoreError(f"invalid client config {path}: missing token")
     return ClientConfig(url=clean_url, token=token)
