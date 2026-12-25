@@ -16,6 +16,7 @@ from agentkit.agent._errors import (
     _T3UnavailableError,
 )
 from agentkit.agent._session_reader import read_answer, read_pages, t3_server_dir
+from agentkit.agent._session_stream_types import _clean_nonempty as _check_clean_str
 from agentkit.agent._view_archive import (
     resolve_archived_for_path,
     resolve_archived_for_session_id,
@@ -43,12 +44,6 @@ from agentkit.agent._view_types import (
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
 
 __all__ = ["DEFAULT_T3_TIMEOUT_SECONDS", "read_session_view", "render_session_view"]
-
-
-def _check_clean_str(value: object, label: str) -> str:
-    if not isinstance(value, str) or "\0" in value or not value.strip():
-        raise ConfigError(f"{label} must be a non-empty string without NUL")
-    return value.strip()
 
 
 def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:

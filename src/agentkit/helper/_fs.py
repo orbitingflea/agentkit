@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import errno
 import json
-import math
 import os
 import stat
 from operator import methodcaller
 from pathlib import Path
 from typing import Any, TypeGuard
+
+from agentkit._numbers import finite_number
 
 _OPEN_SAFE_FLAGS = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
 _CREATE_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_SAFE_FLAGS
@@ -82,15 +83,8 @@ def is_num(val: Any) -> bool:
 
 
 def finite_nonneg(val: Any) -> float | None:
-    if not is_num(val):
-        return None
-    try:
-        ts = float(val)
-    except OverflowError:
-        return None
-    if not math.isfinite(ts) or ts < 0.0:
-        return None
-    return ts
+    ts = finite_number(val)
+    return ts if ts is not None and ts >= 0.0 else None
 
 
 def clamp_past_ts(val: Any, now: float) -> float:

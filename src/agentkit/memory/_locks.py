@@ -6,16 +6,17 @@ import contextlib
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
-import stat
-import tempfile
 from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+from agentkit._numbers import finite_number
+from agentkit._slots import atomic_write_bytes as _atomic_write_bytes
 from agentkit._slots import open_private_file
+from agentkit._source_hash import open_regular as _open_regular
+from agentkit._source_hash import read_regular_bytes
 from agentkit.memory import AgentKitMemoryError, Pool
 
 PoolLockMode = Literal["sh", "ex"]
@@ -42,14 +43,11 @@ def ensure_real_state_dir(state_dir: Path) -> Path:
     return Path(os.path.realpath(state_dir))
 
 
-def fsync_dir(directory: Path) -> None:
-    """Fsync a directory descriptor so renames/links/unlinks are power-loss durable."""
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(directory, flags)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def state_subdir(state_dir: Path, name: str) -> Path:
+    """Ensure `<state_dir>/<name>` exists safely and return its realpath."""
+    sub = ensure_real_state_dir(state_dir) / name
+    ensure_safe_dir(sub)
+    return sub
 
 
 @contextlib.contextmanager
@@ -70,18 +68,12 @@ def file_lock(lock_path: Path, *, shared: bool = False) -> Generator[None]:
 
 
 def pool_lock_path(state_dir: Path, pool: Pool) -> Path:
-    real_state = ensure_real_state_dir(state_dir)
-    locks_dir = real_state / _LOCKS_DIRNAME
-    ensure_safe_dir(locks_dir)
-    return locks_dir / f"apply-{pool.value}.lock"
+    return state_subdir(state_dir, _LOCKS_DIRNAME) / f"apply-{pool.value}.lock"
 
 
 def git_lock_path(state_dir: Path, real_repo_root: str) -> Path:
-    real_state = ensure_real_state_dir(state_dir)
-    locks_dir = real_state / _LOCKS_DIRNAME
-    ensure_safe_dir(locks_dir)
     digest = hashlib.sha256(real_repo_root.encode("utf-8")).hexdigest()
-    return locks_dir / f"{digest}.git.lock"
+    return state_subdir(state_dir, _LOCKS_DIRNAME) / f"{digest}.git.lock"
 
 
 @contextlib.contextmanager
@@ -123,23 +115,9 @@ def atomic_write_bytes(
     ensure_safe_dir(path.parent)
     stage_dir = tmp_dir if tmp_dir is not None else path.parent
     ensure_safe_dir(stage_dir)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=stage_dir)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, mode)
-        if create_only:
-            os.link(tmp_path, path)
-            tmp_path.unlink(missing_ok=True)
-        else:
-            os.replace(tmp_path, path)
-        fsync_dir(path.parent)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    _atomic_write_bytes(
+        path, data, tmp_dir=stage_dir, mode=mode, create_only=create_only
+    )
 
 
 def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
@@ -148,29 +126,6 @@ def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
         "utf-8", "replace"
     )
     atomic_write_bytes(path, encoded)
-
-
-@contextlib.contextmanager
-def _open_regular(path: Path) -> Generator[BinaryIO | None]:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    fd = os.open(path, flags)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        yield None
-        return
-    with os.fdopen(fd, "rb") as handle:
-        yield handle
-
-
-def read_regular_bytes(path: Path) -> bytes | None:
-    """Read a regular non-symlink file non-blockingly, returning None if not regular."""
-    with _open_regular(path) as handle:
-        return handle.read() if handle is not None else None
 
 
 def _parse_jsonl_line(raw: bytes) -> dict[str, Any] | None:
@@ -212,10 +167,8 @@ def sha256_bytes(data: bytes | None) -> str | None:
 
 def finite_nonneg_float(value: object) -> float:
     """Return `value` when it is a finite non-negative number, else `0.0`."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
-    num = float(value)
-    return num if math.isfinite(num) and num >= 0.0 else 0.0
+    num = finite_number(value)
+    return num if num is not None and num >= 0.0 else 0.0
 
 
 def nonneg_int(value: object) -> int:

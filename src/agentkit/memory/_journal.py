@@ -10,6 +10,7 @@ from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit._slots import fsync_dir
 from agentkit.memory import (
     TMP_DIRNAME,
     V3_DIRNAME,
@@ -21,14 +22,13 @@ from agentkit.memory import (
 from agentkit.memory._locks import (
     atomic_write_bytes,
     atomic_write_json,
-    ensure_real_state_dir,
     ensure_safe_dir,
-    fsync_dir,
     pool_lock,
     pools_lock,
     read_regular_bytes,
     sha256_bytes,
     sha256_file_if_exists,
+    state_subdir,
 )
 
 _TX_DIRNAME = "tx"
@@ -37,10 +37,7 @@ _COPY_MARKER = ".read-only-copy"
 
 def tx_dir_path(state_dir: Path) -> Path:
     """Return `<state_dir>/tx` after creating it safely."""
-    real_state = ensure_real_state_dir(state_dir)
-    tx_dir = real_state / _TX_DIRNAME
-    ensure_safe_dir(tx_dir)
-    return tx_dir
+    return state_subdir(state_dir, _TX_DIRNAME)
 
 
 def committed_tx_path(state_dir: Path, pool: Pool) -> Path:

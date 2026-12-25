@@ -13,12 +13,11 @@ from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
     _LOCKS_DIRNAME,
     atomic_write_json,
-    ensure_real_state_dir,
-    ensure_safe_dir,
     file_lock,
     finite_nonneg_float,
     nonneg_int,
     read_regular_bytes,
+    state_subdir,
 )
 from agentkit.memory._quota import record_profile_quota_backoff
 from agentkit.memory._routing import (
@@ -94,18 +93,12 @@ _Record = TypeVar("_Record", ChannelProgress, ItemBackoff, CompactorState)
 
 def compactor_lock_path(state_dir: Path, pool: Pool) -> Path:
     """Return `<state_dir>/locks/compactor-<pool>.lock` after creating its directory safely."""
-    real_state = ensure_real_state_dir(state_dir)
-    locks_dir = real_state / _LOCKS_DIRNAME
-    ensure_safe_dir(locks_dir)
-    return locks_dir / f"compactor-{pool.value}.lock"
+    return state_subdir(state_dir, _LOCKS_DIRNAME) / f"compactor-{pool.value}.lock"
 
 
 def compactor_state_path(state_dir: Path, pool: Pool) -> Path:
     """Return `<state_dir>/compactor/<pool>.json` after creating its directory safely."""
-    real_state = ensure_real_state_dir(state_dir)
-    cdir = real_state / _COMPACTOR_DIRNAME
-    ensure_safe_dir(cdir)
-    return cdir / f"{pool.value}.json"
+    return state_subdir(state_dir, _COMPACTOR_DIRNAME) / f"{pool.value}.json"
 
 
 def _load_fields(cls: type[_Record], entry: Mapping[str, Any]) -> _Record:
@@ -381,8 +374,7 @@ def next_unit(
             kind="oversized",
             pool=routing.pool,
             reason=(
-                f"oversized channel ({len(chosen.members)} "
-                f"> {policy.drawer_soft_max})"
+                f"oversized channel ({len(chosen.members)} > {policy.drawer_soft_max})"
             ),
             channel=chosen.slug,
         )
@@ -393,8 +385,7 @@ def next_unit(
             kind="buffer",
             pool=routing.pool,
             reason=(
-                f"high-count L0 buffer ({len(eligible_buffer)} "
-                f">= {policy.buffer_high})"
+                f"high-count L0 buffer ({len(eligible_buffer)} >= {policy.buffer_high})"
             ),
             buffer_ids=batch,
         )

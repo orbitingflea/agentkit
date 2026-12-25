@@ -7,7 +7,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from agentkit._mcp import McpToolReply, McpToolSpec, serve_stdio_mcp
+from agentkit._mcp import (
+    McpToolReply,
+    McpToolSpec,
+    serve_stdio_mcp,
+)
+from agentkit._mcp import (
+    object_schema as _schema,
+)
 from agentkit.task._store import TaskStore
 from agentkit.task._types import STATES, AgentKitTaskError, ValidationError
 
@@ -23,14 +30,6 @@ def _string(description: str) -> _Json:
 
 def _state(description: str) -> _Json:
     return {"type": "string", "enum": list(STATES), "description": description}
-
-
-def _schema(properties: _Json, *, required: tuple[str, ...] = ()) -> _Json:
-    schema: _Json = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = list(required)
-    schema["additionalProperties"] = False
-    return schema
 
 
 _TASK_ID = _string("Task ID (for example, t-1).")

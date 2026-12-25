@@ -19,7 +19,7 @@ from agentkit.agent import (
     T3SessionTarget,
     parse_session_cursor,
     parse_session_target,
-    resolve_hook_session_target,
+    resolve_hook_batch_target,
     resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
@@ -235,30 +235,36 @@ def test_resolve_hook_session_target_never_falls_back_on_t3_launches(
     t3_dir = tmp_path / "t3-base"
     t3_dir.mkdir()
 
-    t3_tgt = resolve_hook_session_target(
-        {
-            "launch": "t3-thread",
-            "inbox_target": _t3_token(t3_dir, "thr-99"),
-            "transcript_path": str(native),
-        }
+    t3_tgt = resolve_hook_batch_target(
+        (
+            {
+                "launch": "t3-thread",
+                "inbox_target": _t3_token(t3_dir, "thr-99"),
+                "transcript_path": str(native),
+            },
+        )
     )
     assert t3_tgt == T3SessionTarget(thread_id="thr-99", base_dir=str(t3_dir))
 
     assert (
-        resolve_hook_session_target(
-            {
-                "launch": "t3-thread",
-                "transcript_path": str(native),
-            }
+        resolve_hook_batch_target(
+            (
+                {
+                    "launch": "t3-thread",
+                    "transcript_path": str(native),
+                },
+            )
         )
         is None
     )
 
-    file_tgt = resolve_hook_session_target(
-        {
-            "launch": "interactive-cli",
-            "transcript_path": str(native),
-        }
+    file_tgt = resolve_hook_batch_target(
+        (
+            {
+                "launch": "interactive-cli",
+                "transcript_path": str(native),
+            },
+        )
     )
     assert file_tgt == FileSessionTarget.from_input(native)
 

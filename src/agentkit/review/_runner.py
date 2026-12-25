@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import os
-import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -13,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
 import agentkit.agent
+from agentkit._runner import load_custom_runner as _load_custom_runner
 from agentkit.agent import (
     DEFAULT_SANDBOX_CWD,
     FULL_TOOLS,
@@ -38,9 +37,6 @@ from agentkit.review import (
     SeatRequest,
     SeatResult,
 )
-
-_LOAD_LOCK = threading.Lock()
-_LOADED_RUNNERS: dict[tuple[Path, str], RunnerFn] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,30 +82,7 @@ def check_prompt_size(prompt: str, *, max_bytes: int = MAX_PROMPT_BYTES) -> byte
 
 def load_custom_runner(spec: RunnerSpec) -> RunnerFn:
     """Dynamically load a trusted custom runner callable via spec_from_file_location."""
-    real_file = Path(os.path.realpath(spec.file))
-    key = (real_file, spec.func)
-    with _LOAD_LOCK:
-        cached = _LOADED_RUNNERS.get(key)
-        if cached is not None:
-            return cached
-        if not real_file.is_file():
-            raise ConfigError(f"runner file not found: {spec.file}")
-        mod_name = f"agentkit_review_runner_{abs(hash(key))}"
-        module_spec = importlib.util.spec_from_file_location(mod_name, real_file)
-        if module_spec is None or module_spec.loader is None:
-            raise ConfigError(f"cannot load Python runner from {spec.file}")
-        module = importlib.util.module_from_spec(module_spec)
-        try:
-            module_spec.loader.exec_module(module)
-        except Exception as exc:
-            raise ConfigError(f"failed loading runner {spec.file}: {exc}") from exc
-        fn = getattr(module, spec.func, None)
-        if not callable(fn):
-            raise ConfigError(
-                f"runner {spec.file} does not define callable {spec.func!r}"
-            )
-        _LOADED_RUNNERS[key] = fn
-        return fn
+    return _load_custom_runner(spec, error_cls=ConfigError)
 
 
 def preflight_runners(

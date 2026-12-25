@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
+from agentkit._runner import RunnerSpec, SeatProfile
+
 if TYPE_CHECKING:
     from agentkit.review._pr.github import GitHubClient
     from agentkit.review._pr.models import PrReviewResult
@@ -85,24 +87,6 @@ class PathTarget:
 
 
 ReviewTarget: TypeAlias = GitTarget | PathTarget
-
-
-@dataclass(frozen=True, slots=True)
-class RunnerSpec:
-    """Trusted custom Python runner declared in host.toml."""
-
-    file: Path
-    func: str
-
-
-@dataclass(frozen=True, slots=True)
-class SeatProfile:
-    """One model seat mapped in host.toml."""
-
-    name: str
-    runner: str
-    model: str
-    effort: str = "high"
 
 
 @dataclass(frozen=True, slots=True)

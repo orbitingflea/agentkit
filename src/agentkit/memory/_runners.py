@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import importlib.util
 import json
-import os
 import re
 import tempfile
-import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar
 
+from agentkit._runner import load_custom_runner as _load_custom_runner
 from agentkit.memory import (
     ConfigError,
     HostConfig,
@@ -57,8 +54,6 @@ _SECRET_TOKEN_RES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1[REDACTED_SECRET]\2",
     ),
 )
-_LOAD_LOCK = threading.Lock()
-_LOADED_RUNNERS: dict[tuple[Path, str], RunnerFn] = {}
 
 
 def _strip_json_fence(text: str) -> str:
@@ -134,30 +129,7 @@ def _scrub_secret_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
 
 def load_custom_runner(spec: RunnerSpec) -> RunnerFn:
     """Dynamically load a trusted custom Python runner callable via file + func."""
-    real_file = Path(os.path.realpath(spec.file))
-    key = (real_file, spec.func)
-    with _LOAD_LOCK:
-        cached = _LOADED_RUNNERS.get(key)
-        if cached is not None:
-            return cached
-        if not real_file.is_file():
-            raise ConfigError(f"runner file not found: {spec.file}")
-        mod_name = f"agentkit_memory_runner_{hashlib.sha256(f'{real_file}:{spec.func}'.encode()).hexdigest()[:16]}"
-        module_spec = importlib.util.spec_from_file_location(mod_name, real_file)
-        if module_spec is None or module_spec.loader is None:
-            raise ConfigError(f"cannot load Python runner from {spec.file}")
-        module = importlib.util.module_from_spec(module_spec)
-        try:
-            module_spec.loader.exec_module(module)
-        except Exception as exc:
-            raise ConfigError(f"failed loading runner {spec.file}: {exc}") from exc
-        fn = getattr(module, spec.func, None)
-        if not callable(fn):
-            raise ConfigError(
-                f"runner {spec.file} does not define callable {spec.func!r}"
-            )
-        _LOADED_RUNNERS[key] = fn
-        return fn
+    return _load_custom_runner(spec, error_cls=ConfigError)
 
 
 class _WindowRunner(ABC):
