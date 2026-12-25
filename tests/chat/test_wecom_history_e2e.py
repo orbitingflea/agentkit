@@ -5,18 +5,61 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from _wecom_fakes import FakeMcpServer, FakeWeComGateway, msg_frame
+from support.wecom import FakeMcpServer, FakeWeComGateway, msg_frame
 
+import agentkit.chat.wecom as wecom_mod
 from agentkit.chat import Core, Router
 from agentkit.chat._prompts import wecom_system_prompt
+from agentkit.chat._wecom_history import WeComHistoryTracker
 from agentkit.chat._wecom_mcp import _fmt_beijing
 from agentkit.chat._wecom_wire import WeComHistoryPollConfig
 from agentkit.chat.testing import MockRuntime
 from agentkit.chat.wecom import WeComAdapter
+
+
+class _ManualMonoClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+        self.tracker: WeComHistoryTracker | None = None
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+        if self.tracker is not None:
+            self.tracker.notify()
+
+
+def _install_manual_clock(monkeypatch: pytest.MonkeyPatch) -> _ManualMonoClock:
+    clock = _ManualMonoClock()
+
+    def _make_tracker(**kwargs: Any) -> WeComHistoryTracker:
+        tracker = WeComHistoryTracker(mono_clock=clock, **kwargs)
+        clock.tracker = tracker
+        return tracker
+
+    monkeypatch.setattr(wecom_mod, "WeComHistoryTracker", _make_tracker)
+    return clock
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _fake_ffmpeg(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    Path(cmd[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
 
 def test_wecom_adapter_backfill_poll_and_resilience(
@@ -26,13 +69,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
     mcp = FakeMcpServer()
     gateway.start()
     mcp.start()
-
-    def _fake_ffmpeg(
-        cmd: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[bytes]:
-        Path(cmd[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
+    clock = _install_manual_clock(monkeypatch)
     monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
 
     now_bj = time.time()
@@ -56,7 +93,20 @@ def test_wecom_adapter_backfill_poll_and_resilience(
 
     data_dir = tmp_path / "data"
     seen_turns: list[tuple[str, str]] = []
-    runtime = MockRuntime(on_turn=lambda sid, text, env: seen_turns.append((sid, text)))
+    turn_cond = threading.Condition()
+
+    def _on_turn(sid: str, text: str, env: Any) -> None:
+        with turn_cond:
+            seen_turns.append((sid, text))
+            turn_cond.notify_all()
+
+    def _wait_turns(expected: int, timeout: float = 15.0) -> bool:
+        with turn_cond:
+            return turn_cond.wait_for(
+                lambda: len(seen_turns) >= expected, timeout=timeout
+            )
+
+    runtime = MockRuntime(on_turn=_on_turn)
     adapter = WeComAdapter(
         bot_id="aib-test",
         secret="sec-test",
@@ -64,10 +114,10 @@ def test_wecom_adapter_backfill_poll_and_resilience(
         ws_url=gateway.url,
         msg_mcp_url=mcp.url,
         history_poll=WeComHistoryPollConfig(
-            fast_interval=0.1,
-            fast_window=0.45,
-            slow_interval=0.15,
-            slow_window=0.15,
+            fast_interval=10.0,
+            fast_window=900.0,
+            slow_interval=30.0,
+            slow_window=900.0,
         ),
     )
     runner = threading.Thread(target=adapter.run, daemon=True)
@@ -83,7 +133,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
         ):
             adapter.bind(router)
             runner.start()
-            assert adapter.client.wait_ready(5.0)
+            assert adapter.client.wait_ready(15.0)
             gateway.push_frame(
                 msg_frame(
                     "req-at-1",
@@ -98,16 +148,13 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     },
                 )
             )
-            deadline = time.monotonic() + 5.0
-            while not seen_turns and time.monotonic() < deadline:
-                time.sleep(0.02)
+            assert _wait_turns(1)
             assert len(seen_turns) == 1
             first_prompt = seen_turns[0][1]
             assert "[小李] 周末想去公园散步" in first_prompt
             assert "[u-bob] @bot 刚才聊了啥" in first_prompt
             assert first_prompt.count("刚才聊了啥") == 1
 
-            time.sleep(0.25)
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj + 1),
@@ -117,13 +164,18 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     "voice": {"media_id": "mid-follow-voice"},
                 }
             )
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 2 and time.monotonic() < deadline:
-                time.sleep(0.02)
+            clock.advance(15.0)
+            assert _wait_turns(2)
             assert len(seen_turns) == 2
             assert ".wav" in seen_turns[1][1]
 
-            time.sleep(0.35)
+            assert clock.tracker is not None
+            clock.advance(1790.0)
+            assert _wait_until(
+                lambda: clock.tracker is not None
+                and clock.tracker.active_since_wall("wr-team") is None
+            )
+            calls_after_expiry = mcp.list_call_count
             mcp.messages["wr-team"].append(
                 {
                     "send_time": _fmt_beijing(now_bj - 1),
@@ -133,7 +185,9 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     "text": {"content": "window expired chatter"},
                 }
             )
-            time.sleep(0.2)
+            clock.advance(60.0)
+            assert clock.tracker.active_since_wall("wr-team") is None
+            assert mcp.list_call_count == calls_after_expiry
             assert len(seen_turns) == 2
 
             proj = adapter.chat_project("group", "wr-team")
@@ -147,9 +201,9 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                 }
             )
             core.post(proj, "wr-team", "收到，马上处理")
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 3 and time.monotonic() < deadline:
-                time.sleep(0.02)
+            assert clock.tracker.active_since_wall("wr-team") is not None
+            clock.advance(15.0)
+            assert _wait_turns(3)
             assert len(seen_turns) == 3
             assert "after bot reply" in seen_turns[2][1]
 
@@ -168,9 +222,7 @@ def test_wecom_adapter_backfill_poll_and_resilience(
                     },
                 )
             )
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 4 and time.monotonic() < deadline:
-                time.sleep(0.02)
+            assert _wait_turns(4)
             assert len(seen_turns) == 4
             assert "still working" in seen_turns[3][1]
     finally:
@@ -188,14 +240,23 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
     mcp.rotate_media_ids = True
     gateway.start()
     mcp.start()
-
-    def _fake_ffmpeg(
-        cmd: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[bytes]:
-        Path(cmd[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
+    clock = _install_manual_clock(monkeypatch)
     monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
+
+    late_ws_matched = threading.Event()
+    orig_consume = WeComHistoryTracker.consume_recent_history_match
+
+    def _spy_consume(
+        self: WeComHistoryTracker, chat_id: str, msgtype: str, text: str, ts: int
+    ) -> bool:
+        matched = orig_consume(self, chat_id, msgtype, text, ts)
+        if matched and "polled first" in text:
+            late_ws_matched.set()
+        return matched
+
+    monkeypatch.setattr(
+        WeComHistoryTracker, "consume_recent_history_match", _spy_consume
+    )
 
     now_bj = time.time()
     voice_ts = _fmt_beijing(now_bj - 8)
@@ -223,7 +284,27 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
 
     data_dir = tmp_path / "data"
     seen_turns: list[tuple[str, str]] = []
-    runtime = MockRuntime(on_turn=lambda sid, text, env: seen_turns.append((sid, text)))
+    turn_cond = threading.Condition()
+
+    def _on_turn(sid: str, text: str, env: Any) -> None:
+        with turn_cond:
+            seen_turns.append((sid, text))
+            turn_cond.notify_all()
+
+    def _wait_turns(expected: int, timeout: float = 15.0) -> bool:
+        with turn_cond:
+            return turn_cond.wait_for(
+                lambda: len(seen_turns) >= expected, timeout=timeout
+            )
+
+    def _run_extra_poll() -> None:
+        calls = mcp.list_call_count
+        clock.advance(15.0)
+        assert _wait_until(lambda: mcp.list_call_count >= calls + 1)
+        clock.advance(15.0)
+        assert _wait_until(lambda: mcp.list_call_count >= calls + 2)
+
+    runtime = MockRuntime(on_turn=_on_turn)
     adapter = WeComAdapter(
         bot_id="aib-test",
         secret="sec-test",
@@ -231,10 +312,10 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
         ws_url=gateway.url,
         msg_mcp_url=mcp.url,
         history_poll=WeComHistoryPollConfig(
-            fast_interval=0.1,
-            fast_window=3.0,
-            slow_interval=0.5,
-            slow_window=1.0,
+            fast_interval=10.0,
+            fast_window=900.0,
+            slow_interval=30.0,
+            slow_window=900.0,
         ),
     )
     runner = threading.Thread(target=adapter.run, daemon=True)
@@ -250,7 +331,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
         ):
             adapter.bind(router)
             runner.start()
-            assert adapter.client.wait_ready(5.0)
+            assert adapter.client.wait_ready(15.0)
             gateway.push_frame(
                 msg_frame(
                     "req-at-open-id",
@@ -265,9 +346,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     },
                 )
             )
-            deadline = time.monotonic() + 5.0
-            while not seen_turns and time.monotonic() < deadline:
-                time.sleep(0.02)
+            assert _wait_turns(1)
             assert len(seen_turns) == 1
             assert "[Alice]" in seen_turns[0][1]
             assert ".wav" in seen_turns[0][1]
@@ -282,11 +361,9 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     "voice": {"media_id": "mid-voice-2"},
                 }
             )
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 2 and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert len(seen_turns) == 2
-            time.sleep(0.35)
+            clock.advance(15.0)
+            assert _wait_turns(2)
+            _run_extra_poll()
             assert len(seen_turns) == 2
             assert len(list((data_dir / "wecom_media").glob("*.wav"))) == 2
 
@@ -309,14 +386,12 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     },
                 ]
             )
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 3 and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert len(seen_turns) == 3
+            clock.advance(15.0)
+            assert _wait_turns(3)
             assert seen_turns[2][1].count("[image] saved:") == 2
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
-            time.sleep(0.35)
+            _run_extra_poll()
             assert len(seen_turns) == 3
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
@@ -330,10 +405,8 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     "text": {"content": "@botpolled first"},
                 }
             )
-            deadline = time.monotonic() + 5.0
-            while len(seen_turns) < 4 and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert len(seen_turns) == 4
+            clock.advance(15.0)
+            assert _wait_turns(4)
             assert "polled first" in seen_turns[3][1]
 
             gateway.push_frame(
@@ -350,7 +423,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     },
                 )
             )
-            time.sleep(0.35)
+            assert late_ws_matched.wait(15.0)
             assert len(seen_turns) == 4
     finally:
         adapter.stop()

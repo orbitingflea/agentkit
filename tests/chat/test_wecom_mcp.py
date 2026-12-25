@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _wecom_fakes import FakeMcpServer
+from support.wecom import FakeMcpServer
 
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
