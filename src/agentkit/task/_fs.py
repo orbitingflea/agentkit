@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
+import re
 import secrets
 import stat
 from collections.abc import Callable, Generator
@@ -10,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeVar
 
-from agentkit.task._types import TASK_ID_RE, AgentKitTaskError, ValidationError
+from agentkit.task._types import AgentKitTaskError, ValidationError
 
 _T = TypeVar("_T")
 
@@ -22,8 +23,7 @@ _ENTRY_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NON_REGULAR_ERRNOS = frozenset({errno.EISDIR, errno.ENXIO, errno.EOPNOTSUPP})
 
 
-def _is_task_filename(name: str) -> bool:
-    return name.endswith(".md") and TASK_ID_RE.fullmatch(name[:-3]) is not None
+_TASK_FILENAME_RE: re.Pattern[str] = re.compile(r"t-[1-9][0-9]*\.md")
 
 
 def _is_symlink_path(path: Path) -> bool:
@@ -34,10 +34,11 @@ def _is_symlink_path(path: Path) -> bool:
 
 
 def _check_regular_stat(st: os.stat_result, name: str) -> None:
+    if stat.S_ISREG(st.st_mode):
+        return
     if stat.S_ISLNK(st.st_mode):
         raise ValidationError(f"task file cannot be a symlink: {name}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ValidationError(f"task path must be a regular file: {name}")
+    raise ValidationError(f"task path must be a regular file: {name}")
 
 
 def _not_a_dir(root: Path) -> ValidationError:
@@ -63,7 +64,8 @@ class PinnedDir:
         return os.listdir(self._dir_fd)
 
     def list_task_names(self) -> list[str]:
-        return [name for name in self.list_entries() if _is_task_filename(name)]
+        match = _TASK_FILENAME_RE.fullmatch
+        return [name for name in self.list_entries() if match(name) is not None]
 
     def verify_root_identity(self) -> None:
         if os.fstat(self._dir_fd).st_nlink == 0:
@@ -90,8 +92,11 @@ class PinnedDir:
         _check_regular_stat(st, name)
         return st
 
-    def read_regular_text(self, name: str) -> str:
-        self.ensure_regular_entry(name)
+    def read_regular_text_with_stat(
+        self, name: str, *, ensure_entry: bool = True
+    ) -> tuple[str, os.stat_result]:
+        if ensure_entry:
+            self.ensure_regular_entry(name)
         try:
             fd = os.open(name, os.O_RDONLY | _ENTRY_FLAGS, dir_fd=self._dir_fd)
         except OSError as exc:
@@ -103,16 +108,20 @@ class PinnedDir:
                 ) from exc
             raise
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
                 raise ValidationError(f"task path must be a regular file: {name}")
             with open(fd, "rb", closefd=False) as file:
                 raw = file.read()
         finally:
             os.close(fd)
         try:
-            return raw.decode("utf-8")
+            return raw.decode("utf-8"), fst
         except UnicodeDecodeError as exc:
             raise ValidationError(f"task file is not valid UTF-8: {name}") from exc
+
+    def read_regular_text(self, name: str) -> str:
+        return self.read_regular_text_with_stat(name)[0]
 
     def write_temp(self, payload: bytes) -> str:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC

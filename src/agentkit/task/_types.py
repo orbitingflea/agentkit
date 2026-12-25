@@ -40,18 +40,14 @@ _MAX_UTC: datetime = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
 _MAX_UTC_STR = "9999-12-31T23:59:59.999999Z"
 
 
+_SURROGATE_RE: re.Pattern[str] = re.compile(r"[\ud800-\udfff]")
+_DISALLOWED_INLINE_RE: re.Pattern[str] = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029]"
+)
+
+
 def _has_surrogate(text: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
-
-
-def _is_disallowed_inline(ch: str) -> bool:
-    code = ord(ch)
-    return (
-        code < 0x20
-        or 0x7F <= code <= 0x9F
-        or 0xD800 <= code <= 0xDFFF
-        or code in (0x2028, 0x2029)
-    )
+    return not text.isascii() and _SURROGATE_RE.search(text) is not None
 
 
 class AgentKitTaskError(Exception):
@@ -196,7 +192,11 @@ def validate_field_lengths(
 def validate_inline(value: str, field: str) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{field} must be a string")
-    if any(_is_disallowed_inline(ch) for ch in value):
+    if (
+        not value.isprintable()
+        if value.isascii()
+        else _DISALLOWED_INLINE_RE.search(value) is not None
+    ):
         raise ValidationError(
             f"{field} must be a single line without control characters or surrogates"
         )
