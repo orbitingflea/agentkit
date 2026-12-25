@@ -91,7 +91,7 @@ fn t3_dedup_sql_rollback_cli_flags_and_runner_inbox_wiring() {
     .is_err());
 
     // Simulated SQLITE_FULL trigger during dedup_keys insert unlinks finalPath!
-    let lock_file = home.join(".agentkit/state/inbox.lock");
+    let lock_file = home.join(".agentkit/state/inbox-keys.sqlite");
     {
         let conn = Connection::open(&lock_file).unwrap();
         conn.execute_batch(

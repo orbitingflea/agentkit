@@ -56,6 +56,18 @@ fn state_folder_chain(paths: &RunnerPaths, folder: &str) -> Result<Vec<String>, 
     Ok(chain)
 }
 
+fn require_folder(at: &str, meta: &fs::Metadata) -> Result<(), String> {
+    if meta.is_dir() {
+        return Ok(());
+    }
+    let kind = if meta.file_type().is_symlink() {
+        "a link"
+    } else {
+        "not a folder"
+    };
+    Err(format!("{at} is {kind}"))
+}
+
 pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String> {
     let chain = state_folder_chain(paths, folder)?;
     let parent = path_dirname(&paths.state_dir);
@@ -71,9 +83,7 @@ pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String
             }
         }
         let meta = fs::symlink_metadata(&at).map_err(|e| e.to_string())?;
-        if !meta.is_dir() {
-            return Err(format!("{at} is not a folder"));
-        }
+        require_folder(&at, &meta)?;
         if meta.uid() == uid && (meta.mode() & 0o077) != 0 {
             fs::set_permissions(&at, fs::Permissions::from_mode(0o700))
                 .map_err(|e| e.to_string())?;
@@ -85,16 +95,7 @@ pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String
 pub fn state_folder_exists(paths: &RunnerPaths, folder: &str) -> Result<bool, String> {
     for at in state_folder_chain(paths, folder)? {
         match fs::symlink_metadata(&at) {
-            Ok(meta) => {
-                if !meta.is_dir() {
-                    let kind = if meta.file_type().is_symlink() {
-                        "a link"
-                    } else {
-                        "not a folder"
-                    };
-                    return Err(format!("{at} is {kind}"));
-                }
-            }
+            Ok(meta) => require_folder(&at, &meta)?,
             Err(err) if is_no_entry(&err) => return Ok(false),
             Err(err) => return Err(err.to_string()),
         }

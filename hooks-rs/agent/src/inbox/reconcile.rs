@@ -5,6 +5,7 @@ use super::flight::{
 use super::lock::InboxLock;
 use super::{
     list_folder, remove_file_force, remove_path_recursive, EXTERNAL_WRITER_MAX_MS, FLIGHT,
+    MAX_INBOX_RETRIES,
 };
 use crate::shapes::{path_join, process_start};
 use crate::transcript::{read_delivery, DeliveryProbe, InboxSlot};
@@ -28,8 +29,7 @@ pub(super) enum FinishOutcome {
 }
 
 pub(super) fn finish(
-    _lock: &InboxLock<'_>,
-    dir: &str,
+    lock: &InboxLock<'_>,
     flight: &Flight,
     outcome: FinishOutcome,
 ) -> Result<(), String> {
@@ -39,10 +39,10 @@ pub(super) fn finish(
             FinishOutcome::Failed => item.delivered.as_deref(),
         };
         if let Some(name) = gone {
-            remove_file_force(&path_join(dir, name)).map_err(|e| e.to_string())?;
+            remove_file_force(&path_join(lock.dir(), name)).map_err(|e| e.to_string())?;
         }
     }
-    remove_file_force(&path_join(dir, FLIGHT)).map_err(|e| e.to_string())
+    remove_file_force(&path_join(lock.dir(), FLIGHT)).map_err(|e| e.to_string())
 }
 
 fn is_external_writer_live(flight: &Flight, now_ms: i64) -> bool {
@@ -112,12 +112,11 @@ fn outcome_of(
 /// on a proven new turn. Returns `Ok(true)` while a batch remains in flight.
 pub fn reconcile_inbox_folder(
     lock: &InboxLock<'_>,
-    dir: &str,
     facts: Option<&InboxFacts>,
     now_ms: i64,
     on_problem: &mut dyn FnMut(&str),
 ) -> Result<bool, String> {
-    let paths = lock.paths();
+    let (paths, dir) = (lock.paths(), lock.dir());
     match read_flight(paths, dir)? {
         FlightRead::Broken => {
             remove_path_recursive(&path_join(dir, FLIGHT)).map_err(|e| e.to_string())?;
@@ -154,19 +153,27 @@ pub fn reconcile_inbox_folder(
                         failures,
                         stop_guard,
                     };
-                    write_ledger(lock, dir, &next_ledger, &present)?;
+                    write_ledger(lock, &next_ledger, &present)?;
+                    for name in &names {
+                        if next_ledger.failures[name] >= MAX_INBOX_RETRIES {
+                            on_problem(&format!(
+                                "undelivered: the agent did not take {} in {MAX_INBOX_RETRIES} tries",
+                                path_join(dir, name)
+                            ));
+                        }
+                    }
                 }
-                finish(lock, dir, &flight, FinishOutcome::Failed)?;
+                finish(lock, &flight, FinishOutcome::Failed)?;
                 on_problem(&format!(
                     "the agent did not take {} inbox message(s); they stay unread",
                     names.len()
                 ));
             } else {
-                finish(lock, dir, &flight, FinishOutcome::Confirmed)?;
+                finish(lock, &flight, FinishOutcome::Confirmed)?;
                 let current = read_ledger(paths, dir);
                 if !current.failures.is_empty() || current.stop_guard.is_some() {
                     let present = list_folder(dir)?.unwrap_or_default();
-                    write_ledger(lock, dir, &current, &present)?;
+                    write_ledger(lock, &current, &present)?;
                 }
             }
         }
@@ -183,7 +190,7 @@ pub fn reconcile_inbox_folder(
                     failures: current.failures,
                     stop_guard: None,
                 };
-                write_ledger(lock, dir, &next, &present)?;
+                write_ledger(lock, &next, &present)?;
             }
         }
     }

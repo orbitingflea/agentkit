@@ -8,8 +8,7 @@ use common::{make_stub_t3, read_wake, t3_dir, take_unread, temp_dir};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[test]
 fn wake_scan_tampered_target_refused() {
@@ -163,7 +162,7 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
     let t3_base = temp_dir("agentkit-wake-iso-base");
     let base_str = t3_base.to_str().unwrap();
 
-    // Overlap skip via wake-scan.lock + per-folder Phase B error isolation + dedup pruning.
+    // Overlap skip + per-folder Phase B error isolation + dedup pruning.
     let iso_home = root.join("isolate");
     let iso_str = iso_home.to_str().unwrap();
     let iso_t0 = epoch_ms();
@@ -194,44 +193,14 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
         },
     )
     .unwrap();
-    let lock_file = iso_home.join(".agentkit/state/inbox.lock");
+    let lock_file = iso_home.join(".agentkit/state/inbox-keys.sqlite");
     {
         let conn = Connection::open(&lock_file).unwrap();
         conn.execute_batch("UPDATE dedup_keys SET expires_at_ms = 1")
             .unwrap();
     }
 
-    // Hold wake-scan.lock in a subprocess to verify skipped_overlap = true.
-    let scan_lock = iso_home.join(".agentkit/state/wake-scan.lock");
-    let mut holder = Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3, sys, time; c=sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('BEGIN IMMEDIATE'); print('locked', flush=True); time.sleep(30)",
-            scan_lock.to_str().unwrap(),
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let mut line = String::new();
-        let mut reader = BufReader::new(holder.stdout.take().unwrap());
-        reader.read_line(&mut line).unwrap();
-        assert!(line.contains("locked"));
-    }
-    let ov_rep = scan_inbox_wakes_with(
-        &WakeScanOptions {
-            home_folder: Some(iso_str.to_string()),
-            ..Default::default()
-        },
-        || iso_t0 + 10_000,
-        |_, _, _| unreachable!(),
-    )
-    .unwrap();
-    assert!(ov_rep.skipped_overlap);
-    let _ = holder.kill();
-    let _ = holder.wait();
-
-    // Now run without overlap: broken folder errors in Phase B, healthy wakes, maintenance prunes dedup_keys!
+    // Broken folder errors in Phase B, healthy wakes, maintenance prunes dedup_keys!
     let mut woken = Vec::new();
     let iso_rep = scan_inbox_wakes_with(
         &WakeScanOptions {
@@ -247,6 +216,16 @@ fn wake_scan_overlap_skip_error_isolation_and_dedup_pruning() {
             if id == "th-broken" {
                 return Err("boom in Phase B".to_string());
             }
+            let overlapping = scan_inbox_wakes_with(
+                &WakeScanOptions {
+                    home_folder: Some(iso_str.to_string()),
+                    ..Default::default()
+                },
+                || iso_t0 + 10_000,
+                |_, _, _| unreachable!(),
+            )
+            .unwrap();
+            assert!(overlapping.skipped_overlap);
             woken.push(id.clone());
             Ok(ResumeResult::Resumed {
                 route: "t3",

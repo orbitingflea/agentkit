@@ -27,7 +27,7 @@ afterAll(() => {
 });
 
 describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
-  it("opens zero SQLite files on empty and future-only ticks", () => {
+  it("does nothing on empty and future-only ticks", () => {
     const emptyHome = tempFolder("agentkit-wake-empty-");
     NodeFS.mkdirSync(NodePath.join(emptyHome, ".claude"));
     expect(SetupHooks(emptyHome)).toMatchObject({ wiredAgents: new Set(["claude"]) });
@@ -44,10 +44,8 @@ describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
       skippedOverlap: false,
       maintenanceRan: false,
     });
-    expect(NodeFS.existsSync(NodePath.join(emptyHome, ".agentkit", "state", "wake-scan.lock"))).toBe(false);
-    expect(NodeFS.existsSync(NodePath.join(emptyHome, ".agentkit", "state", "inbox.lock"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(emptyHome, ".agentkit", "state"))).toBe(false);
 
-    // Future-only message with fresh maintenance marker skips wake-scan.lock.
     const futureHome = tempFolder("agentkit-wake-future-");
     const t3Base = tempFolder("agentkit-wake-base-");
     NodeFS.mkdirSync(NodePath.join(futureHome, ".claude"));
@@ -68,10 +66,9 @@ describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
       wakesDispatched: 0,
       maintenanceRan: false,
     });
-    expect(NodeFS.existsSync(NodePath.join(futureHome, ".agentkit", "state", "wake-scan.lock"))).toBe(false);
   });
 
-  it("skips overlapping scan via wake-scan.lock and works end-to-end through installed binary", async () => {
+  it("works end-to-end through the installed binary", () => {
     const home = tempFolder("agentkit-wake-e2e-");
     const t3Base = tempFolder("agentkit-wake-e2ebase-");
     NodeFS.mkdirSync(NodePath.join(home, ".claude"));
@@ -81,40 +78,6 @@ describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
     postInbox(token, "wake me", home, "--wake-after-seconds=0");
 
     const nativeBin = NodePath.join(home, ".agentkit", "hooks-runner", "agentkit-hooks-runner");
-
-    // Overlap check: hold wake-scan.lock in a child process via node:sqlite.
-    const lockPath = NodePath.join(home, ".agentkit", "state", "wake-scan.lock");
-    NodeFS.mkdirSync(NodePath.dirname(lockPath), { recursive: true, mode: 0o700 });
-    const holder = NodeChildProcess.spawn(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-const db = new DatabaseSync(${JSON.stringify(lockPath)});
-db.exec("BEGIN IMMEDIATE");
-process.stdout.write("locked\\n");
-setInterval(() => {}, 1000);`,
-      ],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
-    try {
-      await new Promise<void>((resolve, reject) => {
-        holder.stdout.once("data", (buf: Buffer) =>
-          buf.toString().includes("locked") ? resolve() : reject(new Error(buf.toString())),
-        );
-        holder.once("error", reject);
-      });
-      const overlapped = NodeChildProcess.spawnSync(nativeBin, ["inbox", "wake-scan", "--json"], {
-        encoding: "utf8",
-        env: { ...process.env, HOME: home },
-      });
-      expect(overlapped.status).toBe(0);
-      expect(JSON.parse(overlapped.stdout).skippedOverlap).toBe(true);
-    } finally {
-      holder.kill("SIGKILL");
-      await new Promise((resolve) => holder.once("close", resolve));
-    }
 
     // End-to-end through installed native binary with stub `t3` and unrelated HOME.
     const binDir = tempFolder("agentkit-wake-bin-");

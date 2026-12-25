@@ -1,5 +1,6 @@
 mod deliver;
 mod flight;
+mod keys;
 mod lock;
 mod names;
 mod post;
@@ -17,10 +18,8 @@ pub use deliver::{
     InboxRenderFn,
 };
 pub use flight::{read_ledger, write_ledger, Ledger, StopGuard};
-pub use lock::{
-    ensure_private_lock_file, open_private_lock_connection, prune_expired_dedup_keys,
-    with_inbox_lock, InboxLock,
-};
+pub use keys::{keys_file, prune_expired_keys};
+pub use lock::{lock_inbox, try_lock_folder, FolderLock, InboxLock};
 pub use names::{
     classify_entries, classify_entry, inbox_deadline, inbox_wake_at, is_temp_file,
     parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp, unread_names, Entry,
@@ -49,8 +48,6 @@ pub const WAKE_GRACE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DEDUP_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DELIVERED_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const EXTERNAL_WRITER_MAX_MS: i64 = 60_000;
-
-pub(super) const LOCK_WAIT_MS: u64 = 5_000;
 
 pub const FLIGHT: &str = "flight.json";
 pub const LEDGER: &str = "ledger.json";
@@ -96,13 +93,13 @@ pub fn inbox_folder_for(paths: &RunnerPaths, folder_name: &str) -> String {
 }
 
 pub fn write_json_atomic<T: Serialize>(
-    paths: &RunnerPaths,
-    dir: &str,
+    lock: &InboxLock<'_>,
     file_name: &str,
     data: &T,
 ) -> Result<(), String> {
     let encoded = serde_json::to_string(data).map_err(|e| e.to_string())?;
-    write_atomic(paths, &path_join(dir, file_name), encoded.as_bytes(), 0o600)
+    let file = path_join(lock.dir(), file_name);
+    write_atomic(lock.paths(), &file, encoded.as_bytes(), 0o600)
 }
 
 pub fn list_folder(dir: &str) -> Result<Option<Vec<String>>, String> {

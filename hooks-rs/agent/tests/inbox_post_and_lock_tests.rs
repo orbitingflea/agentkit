@@ -1,11 +1,10 @@
 mod common;
 
 use agentkit_hooks_runner::inbox::{
-    ensure_private_lock_file, inbox_deadline, post_inbox, stamp, sync_inbox, with_inbox_lock,
-    Deadline, InboxCallTarget, InboxTargetInput, PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS,
-    MAX_INBOX_SESSION_ID_BYTES, MAX_INBOX_TEXT_BYTES,
+    inbox_deadline, post_inbox, stamp, sync_inbox, Deadline, InboxCallTarget, InboxTargetInput,
+    PostInboxOptions, DEFAULT_INBOX_DEADLINE_MS, MAX_INBOX_SESSION_ID_BYTES, MAX_INBOX_TEXT_BYTES,
 };
-use agentkit_hooks_runner::shapes::{epoch_ms, runner_paths};
+use agentkit_hooks_runner::shapes::epoch_ms;
 use agentkit_hooks_runner::transcript::InboxSlot;
 use common::{
     claim_for, default_facts, inbox_root, mode_bits, posted_ms, session_dir, take_unread, temp_dir,
@@ -13,10 +12,8 @@ use common::{
 };
 use std::ffi::CString;
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command;
-use std::sync::mpsc;
 
 #[test]
 fn post_deadlines_ordering_validation_and_symlinks() {
@@ -241,113 +238,46 @@ fn post_deadlines_ordering_validation_and_symlinks() {
 }
 
 #[test]
-fn lock_preflight_preserves_same_process_sqlite_fcntl_lock() {
-    let root = temp_dir("agentkit-lock-fcntl");
-    let home = root.join("home");
-    let home_str = home.to_str().unwrap();
-    let paths = runner_paths(Some(home_str));
-    let lock_path = home.join(".agentkit/state/inbox.lock");
-    let lock_str = lock_path.to_str().unwrap().to_string();
-
-    // Seed inbox.lock cleanly.
-    with_inbox_lock(&paths, 5_000, |_| Ok(())).unwrap();
-    assert_eq!(mode_bits(&lock_path), 0o600);
-
-    // Hold a SQLite BEGIN IMMEDIATE write lock on Thread A.
-    let (locked_tx, locked_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let paths_a = paths.clone();
-    let holder = std::thread::spawn(move || {
-        with_inbox_lock(&paths_a, 5_000, |_lock| {
-            locked_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            Ok(())
-        })
-        .unwrap();
-    });
-    locked_rx.recv().unwrap();
-
-    // Run lock preflight (and a contending same-process lock attempt) while Thread A holds the lock.
-    ensure_private_lock_file(&paths, &lock_str).unwrap();
-    assert!(
-        with_inbox_lock(&paths, 30, |_| Ok(())).is_err(),
-        "second thread must observe SQLITE_BUSY while Thread A holds inbox.lock"
-    );
-
-    // An external process MUST still see inbox.lock as locked (Thread A's fcntl lock was NOT dropped).
-    let probe = |path: &str| {
-        Command::new("python3")
-            .args([
-                "-c",
-                "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)\nc.execute('BEGIN IMMEDIATE')\nc.execute('ROLLBACK')\n",
-                path,
-            ])
-            .output()
-            .unwrap()
+fn keyed_posts_keep_their_keys_in_a_private_regular_file() {
+    let root = temp_dir("agentkit-inbox-keys");
+    let post = |home: &Path, key: Option<&str>| {
+        post_inbox(
+            &InboxTargetInput::RawOrOpaque(SESSION.to_string()),
+            "text",
+            home.to_str(),
+            &PostInboxOptions {
+                idempotency_key: key.map(ToString::to_string),
+                ..Default::default()
+            },
+        )
     };
-    let during = probe(&lock_str);
-    assert!(
-        !during.status.success(),
-        "external process acquired inbox.lock while same-process thread held it (fcntl lock dropped!): stdout={} stderr={}",
-        String::from_utf8_lossy(&during.stdout),
-        String::from_utf8_lossy(&during.stderr)
+
+    let home = root.join("home");
+    let first = post(&home, Some("k")).unwrap();
+    assert_eq!(
+        mode_bits(&home.join(".agentkit/state/inbox-keys.sqlite")),
+        0o600
     );
+    fs::remove_file(&first).unwrap();
+    assert_eq!(post(&home, Some("k")).unwrap(), first);
+    assert!(!session_dir(&home, SESSION).exists());
 
-    // Also verify loosening permissions to 0644 and tightening back via ensure_private_lock_file
-    // does NOT drop Thread A's lock.
-    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
-    ensure_private_lock_file(&paths, &lock_str).unwrap();
-    assert_eq!(mode_bits(&lock_path), 0o600);
-    let after_chmod = probe(&lock_str);
-    assert!(
-        !after_chmod.status.success(),
-        "external process acquired inbox.lock after mode tightening while Thread A still held lock"
-    );
-
-    release_tx.send(()).unwrap();
-    holder.join().unwrap();
-
-    // Once Thread A releases the lock, an external process can acquire it.
-    let after_release = probe(&lock_str);
-    assert!(
-        after_release.status.success(),
-        "external process should acquire inbox.lock after release: {}",
-        String::from_utf8_lossy(&after_release.stderr)
-    );
-
-    // Symlink, FIFO, and directory lock paths are still rejected without hanging or following.
-    let link_home = root.join("link-home");
-    let link_state = link_home.join(".agentkit/state");
-    fs::create_dir_all(&link_state).unwrap();
-    fs::set_permissions(&link_state, fs::Permissions::from_mode(0o700)).unwrap();
     let outside = root.join("outside.db");
     fs::write(&outside, "").unwrap();
-    symlink(&outside, link_state.join("inbox.lock")).unwrap();
-    let link_paths = runner_paths(Some(link_home.to_str().unwrap()));
-    assert!(
-        ensure_private_lock_file(&link_paths, link_state.join("inbox.lock").to_str().unwrap())
-            .is_err()
-    );
-
-    let fifo_home = root.join("fifo-home");
-    let fifo_state = fifo_home.join(".agentkit/state");
-    fs::create_dir_all(&fifo_state).unwrap();
-    fs::set_permissions(&fifo_state, fs::Permissions::from_mode(0o700)).unwrap();
-    let fifo_path = fifo_state.join("inbox.lock");
-    let c_fifo = CString::new(fifo_path.to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-    let fifo_paths = runner_paths(Some(fifo_home.to_str().unwrap()));
-    assert!(ensure_private_lock_file(&fifo_paths, fifo_path.to_str().unwrap()).is_err());
-
-    let dir_home = root.join("dir-home");
-    let dir_state = dir_home.join(".agentkit/state");
-    fs::create_dir_all(dir_state.join("inbox.lock")).unwrap();
-    fs::set_permissions(&dir_state, fs::Permissions::from_mode(0o700)).unwrap();
-    let dir_paths = runner_paths(Some(dir_home.to_str().unwrap()));
-    assert!(
-        ensure_private_lock_file(&dir_paths, dir_state.join("inbox.lock").to_str().unwrap())
-            .is_err()
-    );
+    let refuses_keys_in = |name: &str, place: &dyn Fn(&Path)| {
+        let home = root.join(name);
+        post(&home, None).unwrap();
+        place(&home.join(".agentkit/state/inbox-keys.sqlite"));
+        assert!(post(&home, Some("k")).is_err(), "{name}");
+        post(&home, None).unwrap();
+    };
+    refuses_keys_in("link", &|file| symlink(&outside, file).unwrap());
+    refuses_keys_in("folder", &|file| fs::create_dir(file).unwrap());
+    refuses_keys_in("fifo", &|file| {
+        let file = CString::new(file.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(file.as_ptr(), 0o600) }, 0);
+    });
+    assert_eq!(fs::read(&outside).unwrap(), b"");
 
     let _ = fs::remove_dir_all(&root);
 }

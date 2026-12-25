@@ -1,15 +1,15 @@
-use super::lock::{ensure_dedup_table, with_inbox_lock, InboxLock};
+use super::keys::PostKeys;
+use super::lock::{create_and_lock_inbox, InboxLock};
 use super::names::{parse_message_name, stamp};
+use super::sweep::cleanup_if_empty;
 use super::target::{
     resolve_inbox_target, validate_wake_delay, InboxTargetInput, ResolvedInboxTarget,
 };
 use super::{
     inbox_folder_for, remove_quietly, write_json_atomic, DEDUP_TTL_MS, DEFAULT_INBOX_DEADLINE_MS,
-    LOCK_WAIT_MS, MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
+    MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
 };
-use crate::shapes::{
-    epoch_ms, make_state_folder, path_join, random_hex, runner_paths, state_folder_exists,
-};
+use crate::shapes::{epoch_ms, path_join, random_hex, runner_paths};
 use agentkit_hook_common::t3::{assert_clean_text, js_trim, sha256_hex};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -115,17 +115,15 @@ struct T3TargetFile<'a> {
 
 fn ensure_t3_target_file(
     lock: &InboxLock<'_>,
-    dir: &str,
     base_dir: &str,
     thread_id: &str,
 ) -> Result<(), String> {
-    let target_file = path_join(dir, TARGET_FILE);
+    let target_file = path_join(lock.dir(), TARGET_FILE);
     if fs::symlink_metadata(&target_file).is_ok() {
         return Ok(());
     }
     write_json_atomic(
-        lock.paths(),
-        dir,
+        lock,
         TARGET_FILE,
         &T3TargetFile {
             kind: "t3",
@@ -157,88 +155,60 @@ pub fn post_inbox(
     }
     let paths = runner_paths(home_folder);
     let dir = inbox_folder_for(&paths, resolved.folder_name());
-    // Refuse symlinked inbox or target folders before acquiring lock.
-    let _ = state_folder_exists(&paths, &dir)?;
-
-    with_inbox_lock(&paths, LOCK_WAIT_MS, |lock| {
-        let now_ms = epoch_ms();
-        let mut key_hash: Option<String> = None;
-        if let Some(ref key) = options.idempotency_key {
-            let kh = sha256_hex(format!("{}\0{key}", resolved.folder_name()).as_bytes());
-            ensure_dedup_table(lock)?;
-            let existing: Option<String> = match lock.conn().query_row(
-                "SELECT path FROM dedup_keys WHERE key_hash = ?1 AND expires_at_ms > ?2",
-                rusqlite::params![&kh, now_ms],
-                |r| r.get::<_, rusqlite::types::Value>(0),
-            ) {
-                Ok(rusqlite::types::Value::Text(s)) => Some(s),
-                Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e.to_string()),
-            };
-            if let Some(existing_path) = existing {
-                if !existing_path.is_empty() {
-                    return Ok(existing_path);
-                }
-            }
-            key_hash = Some(kh);
+    let lock = &create_and_lock_inbox(&paths, &dir)?;
+    let now_ms = epoch_ms();
+    let mut key: Option<(PostKeys, String)> = None;
+    if let Some(ref text) = options.idempotency_key {
+        let key_hash = sha256_hex(format!("{}\0{text}", resolved.folder_name()).as_bytes());
+        let keys = PostKeys::open(&paths)?;
+        if let Some(posted) = keys.path_of(&key_hash, now_ms)? {
+            cleanup_if_empty(lock);
+            return Ok(posted);
         }
-        make_state_folder(lock.paths(), &dir)?;
-        if let ResolvedInboxTarget::T3(ref t3) = resolved {
-            ensure_t3_target_file(lock, &dir, &t3.base_dir, &t3.thread_id)?;
-        }
-        let deadline = deadline_field(options.deadline, now_ms)?;
-        let wake_at = match (&resolved, options.wake_after_seconds) {
-            (ResolvedInboxTarget::T3(_), Some(secs)) => {
-                stamp(now_ms + (secs * 1000.0).round() as i64)
-            }
-            _ => "none".to_string(),
-        };
-        let stem = next_stem(&dir, now_ms)?;
-        let name = format!("{stem}-{}-{deadline}-{wake_at}.msg", random_hex(6));
-        let temporary = path_join(&dir, &format!(".posting.{name}.{}", std::process::id()));
-        let final_path = path_join(&dir, &name);
+        key = Some((keys, key_hash));
+    }
+    if let ResolvedInboxTarget::T3(ref t3) = resolved {
+        ensure_t3_target_file(lock, &t3.base_dir, &t3.thread_id)?;
+    }
+    let deadline = deadline_field(options.deadline, now_ms)?;
+    let wake_at = match (&resolved, options.wake_after_seconds) {
+        (ResolvedInboxTarget::T3(_), Some(secs)) => stamp(now_ms + (secs * 1000.0).round() as i64),
+        _ => "none".to_string(),
+    };
+    let stem = next_stem(&dir, now_ms)?;
+    let name = format!("{stem}-{}-{deadline}-{wake_at}.msg", random_hex(6));
+    let temporary = path_join(&dir, &format!(".posting.{name}.{}", std::process::id()));
+    let final_path = path_join(&dir, &name);
 
-        let write_temp = (|| -> io::Result<()> {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&temporary)?;
-            f.write_all(text.as_bytes())
-        })();
-        if let Err(err) = write_temp {
-            if err.raw_os_error() != Some(libc::EEXIST) {
-                remove_quietly(&temporary);
-            }
-            return Err(err.to_string());
-        }
-
-        // Publish via rename FIRST while holding inbox.lock, then commit dedup_keys.
-        // Mask SIGTERM across rename + dedup commit/unlink so polite shutdown finishes both steps.
-        let _sigterm_guard = SigtermMaskGuard::block();
-        if let Err(err) = fs::rename(&temporary, &final_path) {
+    let write_temp = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)?;
+        f.write_all(text.as_bytes())
+    })();
+    if let Err(err) = write_temp {
+        if err.raw_os_error() != Some(libc::EEXIST) {
             remove_quietly(&temporary);
-            return Err(err.to_string());
         }
+        return Err(err.to_string());
+    }
 
-        // If dedup insert/commit fails (e.g. SQLITE_FULL), unlink finalPath under the same lock.
-        if let Some(kh) = key_hash {
-            let dedup_res: Result<(), String> = (|| {
-                lock.conn()
-                    .execute(
-                        "INSERT OR REPLACE INTO dedup_keys (key_hash, path, expires_at_ms) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![kh, &final_path, now_ms + DEDUP_TTL_MS],
-                    )
-                    .map_err(|e| e.to_string())?;
-                lock.commit()
-            })();
-            if let Err(err) = dedup_res {
-                remove_quietly(&final_path);
-                let _ = lock.conn().execute_batch("ROLLBACK");
-                return Err(err);
-            }
+    // A key is stored after its message, so a crash can repeat a message but not lose one.
+    // SIGTERM waits until both are stored or neither is.
+    let _sigterm_guard = SigtermMaskGuard::block();
+    if let Err(err) = fs::rename(&temporary, &final_path) {
+        remove_quietly(&temporary);
+        return Err(err.to_string());
+    }
+
+    if let Some((keys, key_hash)) = key {
+        if let Err(err) = keys.remember(&key_hash, &final_path, now_ms + DEDUP_TTL_MS) {
+            remove_quietly(&final_path);
+            return Err(err);
         }
-        Ok(final_path)
-    })
+    }
+    Ok(final_path)
 }

@@ -187,7 +187,6 @@ pub fn read_ledger(paths: &RunnerPaths, dir: &str) -> Ledger {
 
 pub fn write_ledger(
     lock: &InboxLock<'_>,
-    dir: &str,
     ledger: &Ledger,
     present: &[String],
 ) -> Result<Ledger, String> {
@@ -224,11 +223,11 @@ pub fn write_ledger(
         failures,
         stop_guard,
     };
-    let file = path_join(dir, LEDGER);
+    let file = path_join(lock.dir(), LEDGER);
     if pruned.failures.is_empty() && pruned.stop_guard.is_none() {
         remove_quietly(&file);
     } else {
-        write_json_atomic(lock.paths(), dir, LEDGER, &pruned)?;
+        write_json_atomic(lock, LEDGER, &pruned)?;
     }
     Ok(pruned)
 }
