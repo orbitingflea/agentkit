@@ -13,6 +13,7 @@ import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import BinaryIO, Self
 
 import pytest
 
@@ -584,3 +585,71 @@ def test_idle_connection_times_out(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5.0)
+
+
+def test_blob_read_error_after_headers_closes_without_writing_error_body(
+    running_server: dict[str, object],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = str(running_server["url"])
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    host, port = server.server_address[:2]
+    alice_token = str(running_server["alice"])
+    client = StoreClient(url, alice_token)
+    created = client.upload_bytes(b"X" * 120)
+
+    real_open = server.store.open_artifact
+
+    class FailingReader:
+        def __init__(self, handle: BinaryIO) -> None:
+            self._handle = handle
+            self._sent = False
+
+        def fileno(self) -> int:
+            return self._handle.fileno()
+
+        def read(self, size: int = -1) -> bytes:
+            if not self._sent:
+                self._sent = True
+                return self._handle.read(10)
+            raise OSError("simulated disk read error")
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self._handle.close()
+
+    def failing_open(artifact_id: str):
+        opened = real_open(artifact_id)
+        if opened is None:
+            return None
+        artifact, handle = opened
+        return artifact, FailingReader(handle)
+
+    monkeypatch.setattr(server.store, "open_artifact", failing_open)
+
+    with pytest.raises(StoreError):
+        client.download_bytes(created.artifact_id)
+
+    dest = tmp_path / "dest.bin"
+    dest.write_bytes(b"original")
+    with pytest.raises(StoreError, match="incomplete download"):
+        client.download_file(created.artifact_id, dest)
+    assert dest.read_bytes() == b"original"
+
+    raw_req = (
+        f"GET /v1/artifacts/{created.artifact_id} HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        f"Authorization: Bearer {alice_token}\r\n\r\n"
+    ).encode("ascii")
+    with socket.create_connection((str(host), port), timeout=5.0) as sock:
+        sock.sendall(raw_req)
+        chunks: list[bytes] = []
+        while chunk := sock.recv(4096):
+            chunks.append(chunk)
+    headers, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    assert headers.startswith(b"HTTP/1.0 200 ")
+    assert body == b"X" * 10
