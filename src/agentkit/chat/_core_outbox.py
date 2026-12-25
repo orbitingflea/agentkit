@@ -35,6 +35,7 @@ class ReceiveOpts(TypedDict, total=False):
     reply_fallback: str
     reply_hint: str | None
     addressed: bool
+    blocks_post: bool
     title_fixed: bool
     adoption_floor: int | None
     files: Sequence[FileInput]
@@ -193,7 +194,7 @@ class Outbox:
         r_ext = check_str(opts.get("reply_to_ext_id", ""), "reply_to_ext_id")
         r_fb = check_str(opts.get("reply_fallback", ""), "reply_fallback")
         r_hint = opts.get("reply_hint")
-        addr = opts.get("addressed", True)
+        addr, bp = opts.get("addressed", True), opts.get("blocks_post", True)
         t_fix, floor = opts.get("title_fixed", False), opts.get("adoption_floor")
         segment(p, "project")
         require_str(key, "Thread key")
@@ -203,6 +204,7 @@ class Outbox:
         check_str(text, "text")
         _opt_str(r_hint, "reply_hint")
         _bool(addr, "addressed")
+        _bool(bp, "blocks_post")
         st, rep = self._store, self._port.supports_reply
         hint = r_hint if rep else None
 
@@ -222,6 +224,7 @@ class Outbox:
                 rid,
                 reply_hint=hint,
                 addressed=addr,
+                blocks_post=bp,
                 staged=staged,
             )
             return m, fmt(m, ref)
@@ -352,7 +355,10 @@ class Outbox:
                             for m in st.list_messages_after(p, tid, exp)
                             if aid is None or m.author_id != aid
                         ]
-                        if any(m.role == "agent" or m.addressed for m in unr):
+                        if any(
+                            m.role == "agent" or (m.addressed and m.blocks_post)
+                            for m in unr
+                        ):
                             raise T.PostConflict(unr)
                     ref_ext: str | None = None
                     if rep is not None:

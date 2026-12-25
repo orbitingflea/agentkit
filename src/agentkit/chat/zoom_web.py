@@ -441,7 +441,11 @@ class ZoomWebAdapter:
         )
         try:
             with contextlib.ExitStack() as stack:
-                kwargs: dict[str, Any] = {"ext_id": ext_id, "title_fixed": True}
+                kwargs: dict[str, Any] = {
+                    "ext_id": ext_id,
+                    "title_fixed": True,
+                    "blocks_post": False,
+                }
                 if clip.wav_bytes:
                     wav_name = (
                         f"{self._run_id}_{clip.utterance_id}_"

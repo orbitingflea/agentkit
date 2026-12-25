@@ -140,6 +140,7 @@ class Message:
     author_id: str | None = None
     reply_hint: str | None = None
     addressed: bool = True
+    blocks_post: bool = True
 
 
 @dataclass(frozen=True, slots=True)

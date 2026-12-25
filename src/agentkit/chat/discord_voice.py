@@ -294,12 +294,12 @@ class DiscordVoiceAdapter:
     def _ingest_clip(self, channel: Any, clip: AudioClip) -> Ingested:
         text = format_voice_message(clip)
         if not clip.wav_bytes:
-            return self._ingest(channel, text)
+            return self._ingest(channel, text, blocks_post=False)
         with tempfile.TemporaryFile() as fp:
             fp.write(clip.wav_bytes)
             fp.seek(0)
             name = f"{clip.utterance_id}-{clip.chunk_index}.wav"
-            return self._ingest(channel, text, files=[(name, fp)])
+            return self._ingest(channel, text, blocks_post=False, files=[(name, fp)])
 
     async def _notify(self, channel: Any, text: str) -> None:
         try:
