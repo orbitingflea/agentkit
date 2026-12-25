@@ -69,9 +69,10 @@ def format_yaml_scalar(value: str) -> str:
     """Format one single-line string scalar safely for standard YAML parsers."""
     if "\n" in value or "\r" in value:
         raise ValidationError("frontmatter scalar must be single-line")
+    if len(value.splitlines()) > 1 or value != value.strip():
+        return json.dumps(value)  # YAML also ends lines at U+2028 and similar.
     if (
         not value
-        or value != value.strip()
         or value[0] in _YAML_LEADING_CHARS
         or value in {"---", "..."}
         or value in _YAML_RESERVED_LITERALS
@@ -170,7 +171,7 @@ def parse_frontmatter_fields(
     active_list_key: str | None = None
     active_list_indent: int | None = None
 
-    for line_no, line in enumerate(fm_text.splitlines(), start=2):
+    for line_no, line in enumerate(fm_text.split("\n"), start=2):
         if not line.strip():
             continue
         if "\t" in line[: len(line) - len(line.lstrip())]:

@@ -200,26 +200,26 @@ def read_regular_file_bytes(path: Path) -> bytes | None:
         return None
 
 
-def slice_bytes_lines(
-    raw: bytes, line_start: int | None, line_end: int | None
-) -> str | None:
-    """Decode UTF-8 bytes and slice 1-based inclusive lines."""
-    text = raw.decode("utf-8", errors="replace")
-    if line_start is None:
-        return text
-    lines = text.splitlines()
-    end = line_end if line_end is not None else line_start
-    if line_start < 1 or end < line_start or end > len(lines):
+def _join_lines(lines: list[str], ref: SourceRef) -> str | None:
+    assert ref.line_start is not None and ref.line_end is not None
+    if ref.line_end > len(lines):
         return None
-    return "\n".join(lines[line_start - 1 : end])
+    return "\n".join(lines[ref.line_start - 1 : ref.line_end])
 
 
-def slice_regular_file_lines(
-    path: Path, line_start: int | None, line_end: int | None
-) -> str | None:
-    """Safely read a regular non-symlink file and slice 1-based inclusive lines."""
-    raw = read_regular_file_bytes(path)
-    return None if raw is None else slice_bytes_lines(raw, line_start, line_end)
+def slice_source_lines(raw: bytes, ref: SourceRef) -> str | None:
+    """Return the lines that a locator names, or None if the data has too few."""
+    if ref.line_start is None:
+        return raw.decode("utf-8", errors="replace")
+    text = raw.removesuffix(b"\n").decode("utf-8", errors="replace")
+    excerpt = _join_lines(text.split("\n"), ref)
+    if excerpt is None or excerpt_digest(excerpt) != ref.sha12:
+        # Some valid locators count every Unicode line break as a line end.
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        other = _join_lines(lines, ref)
+        if other is not None and excerpt_digest(other) == ref.sha12:
+            return other
+    return excerpt
 
 
 def header_hash8_bytes(data: bytes) -> str:

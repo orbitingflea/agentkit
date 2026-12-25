@@ -44,7 +44,7 @@ def _iter_jsonl(path: Path) -> list[dict[str, Any]]:
     if raw is None:
         return []
     rows: list[dict[str, Any]] = []
-    for line in raw.decode("utf-8", errors="replace").splitlines():
+    for line in raw.decode("utf-8", errors="replace").split("\n"):
         if not line.strip():
             continue
         try:

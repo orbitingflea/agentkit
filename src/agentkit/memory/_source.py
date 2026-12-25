@@ -14,7 +14,8 @@ from agentkit._source_hash import (
     format_line_anchor,
     full_excerpt_sha256,
     parse_source_locator,
-    slice_regular_file_lines,
+    read_regular_file_bytes,
+    slice_source_lines,
     validate_repo_rel_path,
 )
 from agentkit._store_access import fetch_session_excerpt
@@ -169,7 +170,8 @@ def resolve_source(
         target, err_reason = _resolve_repo_file(repo_root, parsed.target)
         if target is None:
             return ResolvedSource(ref=parsed.raw, verified=False, reason=err_reason)
-        sliced = slice_regular_file_lines(target, parsed.line_start, parsed.line_end)
+        data = read_regular_file_bytes(target)
+        sliced = None if data is None else slice_source_lines(data, parsed)
         if sliced is None:
             return ResolvedSource(
                 ref=parsed.raw, verified=False, reason="line_range_out_of_bounds"
@@ -256,7 +258,7 @@ def load_receipts(receipt_log: Path | None) -> tuple[SourceReceipt, ...]:
     if raw is None:
         return ()
     receipts: list[SourceReceipt] = []
-    for line in raw.decode("utf-8", errors="replace").splitlines():
+    for line in raw.decode("utf-8", errors="replace").split("\n"):
         try:
             receipt = SourceReceipt(**json.loads(line))
             parse_source_ref(receipt.source_ref)

@@ -154,18 +154,7 @@ def resolve_session_source_excerpt(
 ) -> ResolvedSessionExcerpt:
     """Resolve one parsed file (`session:`/`file:`) or T3 (`t3:`) session locator."""
     if ref.kind in {"session", "file"}:
-        assert (
-            ref.file_hash8 is not None
-            and ref.line_start is not None
-            and ref.line_end is not None
-        )
-        return _resolve_file_source_excerpt(
-            ref.file_hash8,
-            ref.line_start,
-            ref.line_end,
-            session_id=ref.session_id,
-            transcript_roots=transcript_roots,
-        )
+        return _resolve_file_source_excerpt(ref, transcript_roots)
 
     if ref.kind == "t3":
         assert ref.session_id is not None
