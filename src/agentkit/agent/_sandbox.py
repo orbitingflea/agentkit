@@ -433,6 +433,4 @@ def run_sandboxed(req: OneShotRequest) -> RunnerResult:
         ),
         target_home=_SANDBOX_HOME,
         early_secrets=secrets,
-        resolve_symlinks=True,
-        require_bwrap=True,
     )

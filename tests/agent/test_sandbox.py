@@ -19,7 +19,7 @@ from agentkit.agent import (
 )
 from agentkit.agent._allowlist import toml_str
 from agentkit.agent._argv import builtin_argv
-from agentkit.agent._builtin import classify_error
+from agentkit.agent._builtin import classify_error, resolve_binary
 from agentkit.agent._sandbox import (
     auth_file_secrets,
     read_auth_files,
@@ -321,6 +321,7 @@ def test_sandbox_runs_the_named_program_and_ignores_script_text(
 
     monkeypatch.setenv("AGENTKIT_CLAUDE_BIN", str(tmp_path / "nope"))
     assert call().error_kind == "setup_failed"
+    assert resolve_binary("claude", None) == str(wrapper)
 
 
 def test_missing_host_home_does_not_crash(

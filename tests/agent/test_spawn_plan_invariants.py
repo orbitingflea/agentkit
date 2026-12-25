@@ -263,12 +263,12 @@ def test_spawn_plan_and_resolve_binary_invariants(tmp_path: Path) -> None:
     real_bin.write_text("#!/bin/sh\n", encoding="utf-8")
     link_bin = tmp_path / "link-cli"
     link_bin.symlink_to(real_bin)
-    assert resolve_binary(
-        "claude", link_bin, resolve_symlinks=False
-    ) == os.path.abspath(link_bin)
-    assert resolve_binary(
-        "claude", link_bin, resolve_symlinks=True
-    ) == os.path.realpath(real_bin)
+    assert resolve_binary("claude", link_bin, sandboxed=False) == os.path.abspath(
+        link_bin
+    )
+    assert resolve_binary("claude", link_bin, sandboxed=True) == os.path.realpath(
+        real_bin
+    )
     with pytest.raises(ConfigError, match="not a file"):
         resolve_binary("claude", tmp_path)
     with pytest.raises(ConfigError, match="not found"):

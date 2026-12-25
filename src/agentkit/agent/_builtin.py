@@ -173,21 +173,21 @@ def resolve_binary(
     binary_path: Path | None,
     *,
     path: str | None = None,
-    resolve_symlinks: bool = False,
+    sandboxed: bool = False,
 ) -> str:
+    named = os.environ.get(f"AGENTKIT_{runner.upper()}_BIN") if sandboxed else None
     try:
         found = (
             str(binary_path.expanduser())
             if binary_path is not None
-            else os.environ.get(f"AGENTKIT_{runner.upper()}_BIN")
-            or shutil.which(runner, path=path)
+            else named or shutil.which(runner, path=path)
         )
     except RuntimeError as exc:
         raise ConfigError(str(exc)) from exc
     if found is None:
         raise ConfigError(f"{runner} not found")
     program = os.path.abspath(found)
-    if resolve_symlinks:
+    if sandboxed:
         program = os.path.realpath(program)
     try:
         info = os.stat(program)
@@ -334,10 +334,9 @@ def run_builtin(
     target_home: str | None = None,
     early_secrets: Sequence[str] = (),
     binary_search_path: str | None = None,
-    resolve_symlinks: bool = False,
-    require_bwrap: bool = False,
 ) -> RunnerResult:
     started = time.monotonic()
+    sandboxed = mode == "sandbox"
     secrets: tuple[str, ...] = tuple(dict.fromkeys(early_secrets))
 
     def fail(kind: ErrorKind, message: str) -> RunnerResult:
@@ -355,13 +354,13 @@ def run_builtin(
             runner,
             req.config.binary_path,
             path=binary_search_path,
-            resolve_symlinks=resolve_symlinks,
+            sandboxed=sandboxed,
         )
     except ConfigError as exc:
         return fail("setup_failed", str(exc))
 
     bwrap: str | None = None
-    if require_bwrap:
+    if sandboxed:
         found_bwrap = shutil.which("bwrap")
         if found_bwrap is None:
             return fail("setup_failed", "bwrap not found")
@@ -376,7 +375,7 @@ def run_builtin(
                 candidate,
                 None,
                 path=binary_search_path,
-                resolve_symlinks=resolve_symlinks,
+                sandboxed=sandboxed,
             )
         except ConfigError:
             continue
