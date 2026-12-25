@@ -334,12 +334,16 @@ def indent_lines(text: str) -> str:
     return _LINE_BREAK_RE.sub("\n  ", text)
 
 
+def message_body(msg: Message) -> str:
+    """Join a message's text and its attachment names, with indented continuations."""
+    parts = ([msg.text] if msg.text else []) + [f"[attachment] {n}" for n in msg.files]
+    return indent_lines("\n".join(parts))
+
+
 def format_messages(messages: Sequence[Message]) -> str:
     """Render messages as `[msg_id] role: text` lines."""
     lines: list[str] = []
     for m in messages:
-        parts = ([m.text] if m.text else []) + [f"[attachment] {n}" for n in m.files]
-        body = indent_lines("\n".join(parts))
         ref = f"{m.id} -> {m.reply_to}" if m.reply_to else m.id
-        lines.append(f"[{ref}] {m.role}: {body}")
+        lines.append(f"[{ref}] {m.role}: {message_body(m)}")
     return "\n".join(lines)

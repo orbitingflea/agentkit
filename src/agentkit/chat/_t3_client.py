@@ -15,7 +15,8 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Sequence
 from http.client import HTTPMessage
-from typing import IO, TYPE_CHECKING, Any
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any, TypeVar
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import SessionInvalidError
@@ -27,7 +28,8 @@ if TYPE_CHECKING:
 _TICKET_PATH = "/api/auth/websocket-ticket/rpc"
 _HTTP_MAX_BYTES = 64 * 1024
 _IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
-_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+_MIME_TYPES = {**mimetypes.MimeTypes().types_map[True], ".webp": "image/webp"}
+_R = TypeVar("_R")
 _WS_MAX_BYTES = 32 * 1024 * 1024
 _OVERSIZE_RETRY_DELAY = 300.0
 _PONG = json.dumps({"_tag": "Pong"})
@@ -138,20 +140,19 @@ class T3Client:
         """Per-operation timeout in seconds."""
         return self._timeout
 
-    def with_retries(self, attempt: Callable[[float], None]) -> None:
+    def with_retries(self, attempt: Callable[[float], _R]) -> _R:
         """Run `attempt(deadline)` retrying transient transport errors until timeout."""
         # One deadline covers every attempt, so `timeout` caps the whole call.
         deadline = time.monotonic() + self._timeout
         for delay in self._retry_delays:
             try:
-                attempt(deadline)
-                return
+                return attempt(deadline)
             except _TransientT3Error as exc:
                 if deadline - time.monotonic() <= delay:
                     raise
                 logger.warning("T3 request failed; retrying in %.1fs: %s", delay, exc)
                 time.sleep(delay)
-        attempt(deadline)
+        return attempt(deadline)
 
     def fetch_ws_ticket(self, deadline: float) -> str:
         """Exchange the Bearer token for a single-use T3 WebSocket RPC ticket."""
@@ -166,32 +167,37 @@ class T3Client:
             raise RuntimeError("T3 returned a malformed websocket ticket")
         return ticket
 
-    def upload(
-        self, ws: Connection, attachment: Attachment, deadline: float
-    ) -> dict[str, Any]:
+    def upload(self, attachment: Attachment) -> dict[str, Any]:
         """Upload one open file and return its `message.dispatch` attachment record."""
         name, fp = attachment
         size = os.fstat(fp.fileno()).st_size
-        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        image = mime in _IMAGE_TYPES and size <= _IMAGE_MAX_BYTES
+        mime = _MIME_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
         record = {
-            "type": "image" if image else "file",
+            "type": "image" if mime in _IMAGE_TYPES else "file",
             "name": name,
             "mimeType": mime,
             "sizeBytes": size,
         }
-        match rpc(ws, "attachments.createUploadUrl", record, deadline):
-            case {"attachmentId": str() as upload_id, "relativeUrl": str() as path}:
-                pass
-            case _:
-                raise RuntimeError("T3 returned a malformed upload URL")
         headers = {
             "Content-Type": "application/octet-stream",
             "Content-Length": str(size),
         }
-        fp.seek(0)
-        self._post("attachment upload", path, fp, headers, deadline)
-        return {**record, "id": upload_id}
+
+        def attempt(deadline: float) -> dict[str, Any]:
+            with self.connect(deadline) as ws:
+                match rpc(ws, "attachments.createUploadUrl", record, deadline):
+                    case {
+                        "attachmentId": str() as upload_id,
+                        "relativeUrl": str() as path,
+                    }:
+                        pass
+                    case _:
+                        raise RuntimeError("T3 returned a malformed upload URL")
+            fp.seek(0)
+            self._post("attachment upload", path, fp, headers, deadline)
+            return {**record, "id": upload_id}
+
+        return self.with_retries(attempt)
 
     def _post(
         self,

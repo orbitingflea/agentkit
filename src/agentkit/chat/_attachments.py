@@ -8,13 +8,15 @@ import io
 import os
 import shutil
 import stat
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agentkit.chat._fsio import fsync_dir
 
 Attachment = tuple[str, io.BufferedIOBase]
 FileInput = str | Attachment
+StagedFiles = tuple[Path, tuple[str, ...]]
 
 
 def close_fds(fds: list[int]) -> None:
@@ -149,25 +151,39 @@ def resolve_attachments(files: object, stack: contextlib.ExitStack) -> list[Atta
     return resolved
 
 
-def store_attachments(directory: Path, files: object) -> tuple[str, ...]:
-    """Durably copy `files` into new `directory`, named by position; return their names."""
+@contextlib.contextmanager
+def staged_attachments(parent: Path, files: object) -> Generator[StagedFiles | None]:
+    """Durably copy `files` into a temporary directory in `parent`, named by position."""
     with contextlib.ExitStack() as stack:
         attachments = resolve_attachments(files, stack)
-        directory.mkdir(parents=True)
+        if not attachments:
+            yield None
+            return
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(
+            stack.enter_context(TemporaryDirectory(prefix=".upload-", dir=parent))
+        )
         for index, (_, source) in enumerate(attachments):
-            with (directory / str(index)).open("xb") as target:
+            with (staging / str(index)).open("xb") as target:
                 shutil.copyfileobj(source, target)
                 target.flush()
                 os.fsync(target.fileno())
-    for path in (directory, *directory.parents[:2]):
+        fsync_dir(staging)
+        yield staging, tuple(name for name, _ in attachments)
+
+
+def keep_staged(staging: Path, directory: Path) -> None:
+    """Durably move a staged copy to its final `directory`."""
+    directory.parent.mkdir(exist_ok=True)
+    staging.rename(directory)
+    for path in directory.parents[:2]:
         fsync_dir(path)
-    return tuple(name for name, _ in attachments)
 
 
 def open_stored_attachments(
     directory: Path, names: Sequence[str], stack: contextlib.ExitStack
 ) -> list[Attachment]:
-    """Open the copies made by `store_attachments`, registering them in `stack`."""
+    """Open the copies kept by `keep_staged`, registering them in `stack`."""
     return [
         (name, stack.enter_context((directory / str(index)).open("rb")))
         for index, name in enumerate(names)

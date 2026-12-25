@@ -52,7 +52,12 @@ def post_cursor_pos(
         not e.deleted and e.message.role == "user" and not e.message.addressed
         for e in log.entries[max(0, base + 1) : mid_pos]
     )
-    return base if passive else mid_pos
+    pos = base if passive else mid_pos
+    for i in range(max(0, row.cur + 1), pos + 1):
+        e = log.entries[i]
+        if not e.deleted and e.message.role == "user" and e.message.files:
+            return i - 1
+    return pos
 
 
 class DeliveryEngine:

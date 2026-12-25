@@ -6,6 +6,7 @@ import http.server
 import json
 import socket
 import threading
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -72,6 +73,7 @@ class FakeT3:
         self.ticket_statuses: list[int] = []
         self.upload_statuses: list[int] = []
         self.uploads: dict[str, bytes] = {}
+        self.upload_delay = 0.0
         self.ws_rejects: list[int] = []
         self.actions: dict[str, list[str]] = {}
         self.receipts: dict[str, dict[str, Any]] = {}
@@ -211,6 +213,7 @@ class FakeT3:
 
             def _store_upload(self) -> None:
                 data = self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(fake.upload_delay)
                 with fake.lock:
                     status = (
                         fake.upload_statuses.pop(0) if fake.upload_statuses else 204

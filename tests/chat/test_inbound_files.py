@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.chat import chat
 from support.t3_server import UPLOAD_URL_TAG, FakeT3, make_t3_runtime
 
-from agentkit.chat import MockRuntime, SessionInvalidError
+from agentkit.chat import MockRuntime, SessionInvalidError, _attachments
 from agentkit.chat._attachments import Attachment
 from agentkit.chat.testing import RecordingAdapter
 
@@ -119,6 +122,71 @@ def test_rebuilt_session_gets_same_named_files_again(tmp_path: Path) -> None:
 
     pair = [("a.txt", b"one"), ("a.txt", b"two")]
     assert runtime.received == [[], pair, pair, []]
+
+
+def test_each_upload_has_its_own_deadline(fake: FakeT3, tmp_path: Path) -> None:
+    files = [_write(tmp_path / "in" / n, b"x") for n in ("a.txt", "b.txt", "c.txt")]
+    fake.upload_delay = 0.5
+    runtime = make_t3_runtime(fake, timeout=1.2)
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (_, router):
+        router.on_message("p1", "k1", "read", files=files)
+
+    (sent,) = fake.commands("message.dispatch")
+    assert len(sent["attachments"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "mime"),
+    [
+        ("a.WEBP", "image", "image/webp"),
+        ("photo.png.gz", "file", "application/octet-stream"),
+    ],
+)
+def test_attachment_type_follows_last_suffix(
+    fake: FakeT3, tmp_path: Path, name: str, kind: str, mime: str
+) -> None:
+    path = _write(tmp_path / "in" / name, b"x")
+    with chat(tmp_path / "data", RecordingAdapter(), make_t3_runtime(fake)) as (_, r):
+        r.on_message("p1", "k1", "read", files=[path])
+
+    (sent,) = fake.commands("message.dispatch")
+    (record,) = sent["attachments"]
+    assert (record["type"], record["mimeType"]) == (kind, mime)
+
+
+def test_file_passed_by_a_post_still_reaches_runtime(tmp_path: Path) -> None:
+    path = _write(tmp_path / "in/a.txt", b"one")
+    runtime = FileRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p1", "k1", "start")
+        thread, seen, *_ = core.receive("p1", "k1", "", addressed=False, files=[path])
+        router.post_for("p1", thread.id, runtime.calls[-1][0], "noted", after=seen.id)
+        router.on_message("p1", "k1", "now read it")
+
+    assert runtime.received == [[], [("a.txt", b"one")]]
+    assert f"[{seen.id}] [attachment] a.txt" in runtime.calls[-1][1]
+
+
+def test_other_threads_are_usable_while_a_file_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path / "in/a.txt", b"one")
+    copy, seen = shutil.copyfileobj, []
+    with (
+        chat(tmp_path / "data", RecordingAdapter(), FileRuntime()) as (core, router),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        router.on_message("p1", "other", "hi")
+
+        def copy_while_reading(source: Any, target: Any) -> None:
+            messages = pool.submit(core.list_messages, "p1", "other").result(5)
+            seen.append(messages[0].text)
+            copy(source, target)
+
+        monkeypatch.setattr(_attachments.shutil, "copyfileobj", copy_while_reading)
+        router.on_message("p1", "k1", "read", files=[path])
+
+    assert seen == ["hi"]
 
 
 def test_agent_files_are_not_sent_back_to_runtime(tmp_path: Path) -> None:

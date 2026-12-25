@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from agentkit._markdown import render
-from agentkit.chat._listing import format_messages, indent_lines
+from agentkit.chat._listing import format_messages, message_body
 from agentkit.chat._types import Message, Thread, ThreadLog
 
 _SNIPPET_CHARS = 100
@@ -164,8 +164,8 @@ def format_other_open(other_open: Sequence[Thread]) -> str:
     return render("chat/prompts#threads", rows="\n".join(rows))
 
 
-def format_user_message(tag: str, text: str) -> str:
-    return f"[{tag}] {indent_lines(text)}"
+def format_user_message(tag: str, msg: Message) -> str:
+    return f"[{tag}] {message_body(msg)}"
 
 
 def format_delta(
@@ -179,7 +179,7 @@ def format_delta(
                 parts.append(format_messages(plain))
                 plain.clear()
             ref = live.get(item.reply_to) if item.reply_to else None
-            parts.append(format_user_message(format_reply_tag(item, ref), item.text))
+            parts.append(format_user_message(format_reply_tag(item, ref), item))
         else:
             plain.append(item)
     if plain:

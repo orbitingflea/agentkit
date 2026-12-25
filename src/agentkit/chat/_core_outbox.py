@@ -13,7 +13,7 @@ from typing import Any, Literal, TypedDict, TypeVar, Unpack
 from agentkit.chat import _types as T
 from agentkit.chat import _validate as V
 from agentkit.chat._adapter_port import AdapterPort
-from agentkit.chat._attachments import FileInput, resolve_attachments
+from agentkit.chat._attachments import FileInput, StagedFiles, resolve_attachments
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._leak_guard import check_outbound_text
 from agentkit.chat._prompts import format_reply_tag, format_user_message
@@ -37,12 +37,7 @@ class ReplyOpts(TypedDict, total=False):
     addressed: bool
 
 
-class ReceiveOpts(TypedDict, total=False):
-    ext_id: str
-    reply_to_ext_id: str
-    reply_fallback: str
-    reply_hint: str | None
-    addressed: bool
+class ReceiveOpts(ReplyOpts, total=False):
     title_fixed: bool
     adoption_floor: int | None
     files: Sequence[FileInput]
@@ -200,7 +195,6 @@ class Outbox:
         title: str | None = None,
         **opts: Unpack[ReceiveOpts],
     ) -> tuple[Thread, Message, str, bool]:
-        check_opts(opts, ReceiveOpts, "receive")
         ext_id = check_str(opts.get("ext_id", ""), "ext_id")
         r_ext = check_str(opts.get("reply_to_ext_id", ""), "reply_to_ext_id")
         r_fb = check_str(opts.get("reply_fallback", ""), "reply_fallback")
@@ -221,9 +215,9 @@ class Outbox:
 
         def fmt(m: Message, ref: Message | None) -> str:
             tag = format_reply_tag(m, ref, fallback=r_fb) if rep else m.id
-            return format_user_message(tag, m.text)
+            return format_user_message(tag, m)
 
-        def add(tid: str) -> tuple[Message, str]:
+        def add(tid: str, staged: StagedFiles | None) -> tuple[Message, str]:
             ref = st.find_by_ext_id(p, tid, r_ext) if rep else None
             rid = ref.id if ref else ""
             m = st.append_message(
@@ -235,43 +229,52 @@ class Outbox:
                 rid,
                 reply_hint=hint,
                 addressed=addr,
-                uploads=opts.get("files", ()),
+                staged=staged,
             )
             return m, fmt(m, ref)
 
-        if key is not None:
-            made: tuple[Thread, Message, str] | None = None
-            with st.locked():
-                if (ex := st.find_by_key(p, key)) is None:
-                    tid, init = uuid.uuid4().hex[:12], key if title is None else title
-                    auto = None if t_fix else 0
-                    t = Thread(tid, key, init, "", "open", auto, None, (init,), floor)
-                    m, body = add(tid)
+        with st.staged_files(p, opts.get("files", ())) as staged:
+            if key is not None:
+                made: tuple[Thread, Message, str] | None = None
+                with st.locked():
+                    if (ex := st.find_by_key(p, key)) is None:
+                        tid = uuid.uuid4().hex[:12]
+                        init = key if title is None else title
+                        auto = None if t_fix else 0
+                        t = Thread(
+                            tid, key, init, "", "open", auto, None, (init,), floor
+                        )
+                        m, body = add(tid, staged)
+                        st.save(p, t)
+                        made = (t, m, body)
+                    else:
+                        thread_id = ex.id
+                if made is not None:
+                    self._notify(p, made[0].id)
+                    return (*made, True)
+            assert thread_id is not None
+            with self._locks.acquire(thread_id), st.locked():
+                t = st.require(p, thread_id)
+                if ext_id and (dup := st.find_by_ext_id_any(p, thread_id, ext_id)):
+                    rid = dup.message.reply_to
+                    got = (
+                        st.get_message_with_ext_id(p, thread_id, rid)
+                        if rep and rid
+                        else None
+                    )
+                    return (
+                        t,
+                        dup.message,
+                        fmt(dup.message, got[0] if got else None),
+                        False,
+                    )
+                if t.status == "done" and addr:
+                    t.status = "open"
                     st.save(p, t)
-                    made = (t, m, body)
-                else:
-                    thread_id = ex.id
-            if made is not None:
-                self._notify(p, made[0].id)
-                return (*made, True)
-        assert thread_id is not None
-        with self._locks.acquire(thread_id), st.locked():
-            t = st.require(p, thread_id)
-            if ext_id and (dup := st.find_by_ext_id_any(p, thread_id, ext_id)):
-                rid = dup.message.reply_to
-                got = (
-                    st.get_message_with_ext_id(p, thread_id, rid)
-                    if rep and rid
-                    else None
-                )
-                return t, dup.message, fmt(dup.message, got[0] if got else None), False
-            if t.status == "done" and addr:
-                t.status = "open"
-                st.save(p, t)
-            first = not st.has_user_messages(p, thread_id)
-            m, body = add(thread_id)
-        self._notify(p, thread_id)
-        return t, m, body, first
+                first = not st.has_user_messages(p, thread_id)
+                m, body = add(thread_id, staged)
+            self._notify(p, thread_id)
+            return t, m, body, first
 
     def open_thread(
         self, p: str, title: str, text: str = "", **opts: Unpack[OpenOpts]

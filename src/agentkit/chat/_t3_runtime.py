@@ -29,7 +29,7 @@ logger = logging.getLogger("agentkit.chat.t3code")
 class T3Runtime:
     """Dispatch-and-return `Runtime` backed by T3 Code threads over WebSocket RPC."""
 
-    max_file_bytes = 50 * 1024 * 1024
+    max_file_bytes = 10 * 1024 * 1024
 
     def __init__(
         self,
@@ -186,7 +186,7 @@ class T3Runtime:
         # delivering the message twice.
         command_id = str(uuid.uuid4())
         message_id = str(uuid.uuid4())
-        uploaded: list[dict[str, Any]] = []
+        attachments = [self._client.upload(file) for file in files]
 
         def attempt(deadline: float) -> None:
             with self._client.connect(deadline) as ws:
@@ -202,15 +202,13 @@ class T3Runtime:
                 ):
                     prompt = self._reply_hint
                 text = f"{prompt}\n\n{input_text}" if prompt else input_text
-                for file in files[len(uploaded) :]:
-                    uploaded.append(self._client.upload(ws, file, deadline))
                 command = {
                     "type": "message.dispatch",
                     "commandId": command_id,
                     "threadId": session_id,
                     "messageId": message_id,
                     "text": text,
-                    "attachments": uploaded,
+                    "attachments": attachments,
                     "dispatchMode": {"type": "start_immediately"},
                     "deliveryIntent": "auto",
                     "createdBy": "user",
