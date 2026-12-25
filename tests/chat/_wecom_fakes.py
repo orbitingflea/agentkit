@@ -275,7 +275,7 @@ class FakeMcpServer:
                 req_id = req.get("id")
                 sid = self.headers.get("Mcp-Session-Id")
                 if parent.redirect_to and method == "tools/call":
-                    self.send_response(307)
+                    self.send_response(302)
                     self.send_header("Location", parent.redirect_to)
                     self.end_headers()
                     return

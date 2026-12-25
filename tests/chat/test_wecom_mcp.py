@@ -206,13 +206,24 @@ def test_save_history_media_misnamed_wav_preserves_prior_wav_on_failure(
 
 
 def test_mcp_client_protocol_hardening_and_redirect_rejection() -> None:
-    sink_hits: list[tuple[str, str | None]] = []
+    sink_hits: list[tuple[str, str, str | None]] = []
 
     class _SinkHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            sink_hits.append((self.path, self.headers.get("Mcp-Session-Id")))
+        def _record(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            sink_hits.append(
+                (self.command, self.path, self.headers.get("Mcp-Session-Id"))
+            )
             self.send_response(200)
             self.end_headers()
+
+        def do_GET(self) -> None:
+            self._record()
+
+        def do_POST(self) -> None:
+            self._record()
 
         def log_message(self, format: str, *args: Any) -> None:
             pass
@@ -268,7 +279,7 @@ def test_mcp_client_protocol_hardening_and_redirect_rejection() -> None:
         mcp.always_has_more = False
 
         mcp.redirect_to = f"http://127.0.0.1:{sink_port}/steal"
-        with pytest.raises(RuntimeError, match="HTTP 307"):
+        with pytest.raises(RuntimeError, match="HTTP 302"):
             client.list_messages("wr-1", target_ts, target_ts)
         assert sink_hits == []
         mcp.redirect_to = ""
