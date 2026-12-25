@@ -310,16 +310,14 @@ def test_extractor_prompt_encodes_epistemic_delta_primary_evidence_and_contrast(
         assert forbidden_hardcode not in lower
 
 
+@pytest.mark.parametrize("is_replaced", [False, True])
 def test_next_run_knows_the_cards_written_before_a_store_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_replaced: bool
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     rules = {"Use port 8080.": 1, "Keep logs for 30 days.": 2}
-    transcript = _write_transcript(
-        tmp_path / "chat.jsonl",
-        [{"role": "user", "content": rule} for rule in rules],
-    )
+    transcript = tmp_path / "chat.jsonl"
     append, has_failed = _extract_io.append_item, False
 
     def _fail_once(*args: Any, **kwargs: Any) -> Any:
@@ -344,18 +342,26 @@ def test_next_run_knows_the_cards_written_before_a_store_error(
         return OrganizerResult(reply=json.dumps(drafts))
 
     monkeypatch.setattr(_extract_io, "append_item", _fail_once)
-    runs = [
-        extract_session(
+    texts = [list(rules)] * 3
+    if is_replaced:
+        texts.insert(0, ["An older chat."])
+    errors = []
+    for lines in texts:
+        _write_transcript(transcript, [{"role": "user", "content": t} for t in lines])
+        run = extract_session(
             synced,
             None,
             targets=[FileSessionTarget.from_input(transcript)],
             config=_make_cfg(synced, None, state),
             state_dir=state,
-            runner_override={"fake": _run},
+            runner_override={
+                "fake": (
+                    _run if lines == list(rules) else lambda _: OrganizerResult("[]")
+                )
+            },
             auto_commit=False,
         )
-        for _ in range(3)
-    ]
-    assert [run.error_kind for run in runs] == ["store_error", None, None]
+        errors.append(run.error_kind)
+    assert errors[-3:] == ["store_error", None, None]
     items = load_pool_items(synced, Pool.SYNCED)
     assert [item.summary for item in items] == list(rules)
