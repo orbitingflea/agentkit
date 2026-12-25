@@ -742,7 +742,13 @@ def test_check_reads_published_commits_exactly_and_leaves_the_repository_alone(
 
 @pytest.mark.parametrize(
     ("depth", "change"),
-    [(1, None), (1, "fetched again"), (2, "fetched again"), (1, "other remote")],
+    [
+        (1, None),
+        (1, "fetched again"),
+        (2, "fetched again"),
+        (9, "fetched again"),
+        (1, "other remote"),
+    ],
 )
 def test_push_from_a_shallow_clone_checks_only_new_commits_or_asks_for_history(
     tmp_path: Path, host_config_writer: Any, depth: int, change: str | None

@@ -173,15 +173,17 @@ def _unpublished_commits(
     out = run_git(published.repo, "rev-list", *options, stdin=revs.encode()).stdout
     listed = out.decode("ascii").split()
     commits = [oid for oid in listed if not oid.startswith("-")]
+    boundary = [oid[1:] for oid in listed if oid.startswith("-")]
     shallow = published.repo / "shallow"
-    if shallow.exists() and not set(shallow.read_text("ascii").split()).isdisjoint(
-        commits
-    ):
-        raise InputError(
-            "this shallow clone hides which commits the remote already has;"
-            " run `git fetch --unshallow`, then push again"
-        )
-    return commits, [oid[1:] for oid in listed if oid.startswith("-")]
+    if commits and shallow.exists():
+        cut = shallow.read_text(encoding="ascii").split()
+        if not boundary or not set(cut).isdisjoint(commits):
+            raise InputError(
+                "this shallow clone hides which commits are already published;"
+                " run `git fetch --unshallow` (with the remote's name if the clone"
+                " has more than one), then push again"
+            )
+    return commits, boundary
 
 
 def _branch_target(
