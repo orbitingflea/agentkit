@@ -47,6 +47,8 @@ def test_a_bad_host_config_is_shown(
     assert "warning: default drawer limits used" in capsys.readouterr().err
 
     config.write_text("[paths\n")
+    assert cli_main(["stats", "--synced", str(synced)]) != 0
+    assert "default drawer limits" not in capsys.readouterr().err
     assert cli_main(["list", "--synced", str(synced)]) != 0
     assert "host.toml" in capsys.readouterr().err
     (warning,) = drain_all(state, spawn=False)["warnings"]

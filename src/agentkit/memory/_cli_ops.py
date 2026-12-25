@@ -21,8 +21,6 @@ from agentkit.agent import (
     default_transcript_roots,
 )
 from agentkit.memory import (
-    DEFAULT_DRAWER_SOFT_MAX,
-    DEFAULT_DRAWER_SOFT_MIN,
     CompactorConfig,
     ConfigError,
     HostPaths,
@@ -372,16 +370,13 @@ def _cmd_compact(args: argparse.Namespace) -> int:
 def _cmd_stats(args: argparse.Namespace) -> int:
     if args.days < 1:
         raise ValidationError("--days must be a positive integer")
-    comp_cfg: CompactorConfig | None = None
-    host_paths: HostPaths | None = None
+    store = _resolve_store_args(args, require_store=False)
+    limits = CompactorConfig()
     if args.host is not None or default_host_config_path().is_file():
         try:
-            cfg = load_host_config(args.host)
-            host_paths = cfg.paths
-            comp_cfg = cfg.compactor
+            limits = load_host_config(args.host).compactor
         except ConfigError as exc:
             print(f"warning: default drawer limits used: {exc}", file=sys.stderr)
-    store = _resolve_store_args(args, host_paths=host_paths, require_store=False)
     pools = _parse_pool_filters(args.pools)
     stats = compute_stats(
         store.layout.synced,
@@ -389,16 +384,8 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         state_dir=store.state_dir,
         days=args.days,
         pools=pools,
-        drawer_soft_min=(
-            comp_cfg.drawer_soft_min
-            if comp_cfg is not None
-            else DEFAULT_DRAWER_SOFT_MIN
-        ),
-        drawer_soft_max=(
-            comp_cfg.drawer_soft_max
-            if comp_cfg is not None
-            else DEFAULT_DRAWER_SOFT_MAX
-        ),
+        drawer_soft_min=limits.drawer_soft_min,
+        drawer_soft_max=limits.drawer_soft_max,
     )
     if args.as_json:
         _print_json(stats)

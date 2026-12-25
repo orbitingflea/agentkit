@@ -25,7 +25,7 @@ from agentkit.memory._session_state import (
     load_session_context,
 )
 from agentkit.memory._spawn import _resolve_extractor_policy, _try_spawn_drainer
-from agentkit.memory._store import has_initialized_pool
+from agentkit.memory._store import initialized_pools
 
 _LIFECYCLE_EVENTS = frozenset({"PromptSubmit", "PostCompact", "Stop"})
 
@@ -54,7 +54,7 @@ def _record_hook_trigger(
     host_config: Path | None,
     spawn: bool,
 ) -> bool:
-    if target is None or not has_initialized_pool(host_paths.layout):
+    if target is None or not initialized_pools(host_paths.layout):
         return False
 
     now = time.time()

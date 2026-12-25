@@ -186,12 +186,6 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Private JSONL receipt log path for Compactor verification receipts.",
     )
-    source_show.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit machine-readable JSON output.",
-    )
 
     drain_cmd = sub.add_parser(
         "drain",
@@ -325,12 +319,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "Queue pending nudges on Stop without spawning a detached process.",
     )
 
-    for name, cmd in sub.choices.items():
-        if name not in {"hook", "serve", "source"}:
-            cmd.add_argument(
-                "--json",
-                action="store_true",
-                dest="as_json",
-                help="Emit machine-readable JSON output.",
-            )
+    no_json = {"hook", "serve", "source"}
+    top = [cmd for name, cmd in sub.choices.items() if name not in no_json]
+    for cmd in (*top, source_show):
+        cmd.add_argument(
+            "--json",
+            action="store_true",
+            dest="as_json",
+            help="Emit machine-readable JSON output.",
+        )
     return parser

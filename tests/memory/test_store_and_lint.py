@@ -47,7 +47,7 @@ def _write_v3_item(pool_root: Path, pool: Pool, item_id: str, text: str) -> Path
 
 
 def _dummy_rev() -> RevisionMarker:
-    return RevisionMarker(mtime_ns=1, size=10, sha256="0" * 64)
+    return RevisionMarker(sha256="0" * 64)
 
 
 def test_format_and_parse_roundtrip_with_colons_and_quotes(tmp_path: Path) -> None:
@@ -75,7 +75,6 @@ def test_format_and_parse_roundtrip_with_colons_and_quotes(tmp_path: Path) -> No
     )
     assert item.sources == (SRC_OK, SRC_DOC)
     assert item.body == "Always use exponential backoff with jitter."
-    assert item.revision.size == len(text.encode("utf-8"))
     assert len(item.revision.sha256) == 64
 
 

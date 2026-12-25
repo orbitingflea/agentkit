@@ -53,11 +53,7 @@ from agentkit.memory._spawn import (
     _run_lock_path,
     _spawn_drainer,
 )
-from agentkit.memory._store import has_initialized_pool, validate_layout
-
-__all__ = [
-    "drain_all",
-]
+from agentkit.memory._store import initialized_pools, validate_layout
 
 
 def _due_batch(
@@ -105,7 +101,7 @@ def _drain_transcript(
         try:
             cfg = config if config is not None else load_host_config(eff_hc)
             layout = validate_layout(bm.layout)
-            if not has_initialized_pool(layout):
+            if not initialized_pools(layout):
                 raise ValidationError("no initialized v3 memory pools found")
         except (ConfigError, ValidationError) as exc:
             return ExtractOutcome(

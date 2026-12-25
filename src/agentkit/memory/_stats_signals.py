@@ -108,16 +108,14 @@ def _is_undelivered_read(
 
 def extract_session_ids_from_sources(sources: Sequence[str]) -> tuple[str, ...]:
     """Extract unique session IDs referenced by `session:<sid>@...` source locators."""
-    found: list[str] = []
-    seen: set[str] = set()
+    found: dict[str, None] = {}
     for raw in sources:
         try:
             ref = parse_source_ref(raw)
         except ValidationError:
             continue
-        if ref.session_id and ref.session_id not in seen:
-            seen.add(ref.session_id)
-            found.append(ref.session_id)
+        if ref.session_id:
+            found[ref.session_id] = None
     return tuple(found)
 
 

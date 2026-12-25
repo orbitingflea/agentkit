@@ -37,7 +37,7 @@ from agentkit.memory._session_state import (
     _validate_session_id,
     default_state_dir,
 )
-from agentkit.memory._store import has_initialized_pool, validate_pool_roots
+from agentkit.memory._store import initialized_pools, validate_pool_roots
 
 __all__ = [
     "_can_spawn_drainer",
@@ -241,7 +241,7 @@ def nudge_organizer(
     if session is not None:
         _validate_session_id(session)
     layout = validate_pool_roots(synced, local)
-    if not has_initialized_pool(layout):
+    if not initialized_pools(layout):
         raise ValidationError("no initialized memory items directories found")
 
     effective_state = ensure_real_state_dir(

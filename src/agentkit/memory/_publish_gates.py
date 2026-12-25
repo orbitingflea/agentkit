@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from agentkit.memory import (
     GateError,
     LintIssue,
     Pool,
+    RevisionMarker,
     ValidationError,
 )
 from agentkit.memory._conflicts import (
@@ -26,7 +28,7 @@ from agentkit.memory._conflicts import (
     resolve_redirect,
 )
 from agentkit.memory._ids import pool_for_item_id
-from agentkit.memory._lint import _dummy_rev, lint_virtual_pool
+from agentkit.memory._lint import lint_virtual_pool
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._source import (
     SourceReceipt,
@@ -47,7 +49,7 @@ def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
             pool=pool_for_item_id(item_id),
             expected_id=item_id,
             path=Path(item_rel_path(item_id)),
-            revision=_dummy_rev(raw),
+            revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
         )
         return all(parse_source_ref(src).is_legacy for src in item.sources)
     except (UnicodeDecodeError, ValidationError):
