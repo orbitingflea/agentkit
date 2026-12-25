@@ -190,6 +190,7 @@ def test_t3_http_caches_token_refreshes_on_401_and_handles_bounded_reads(
 
         seen.clear()
         batch = run_target.read()
+        assert batch is not None
         excerpt = batch.source_excerpt(1, 2)
         assert excerpt is not None
         loc = batch.source_locator(1, 2, excerpt)
@@ -289,6 +290,7 @@ def test_long_t3_reads_use_bounded_http_pages(
             return [(int(q["afterPosition"][0]), int(q["limit"][0])) for q in queries]
 
         full = target.read()
+        assert full is not None
         assert [e.seq for e in full.events] == list(range(1, 410, 2))
         assert pages() == [(-1, 100), (198, 100), (398, 100)]
         excerpt = resolve_session_source_excerpt(
@@ -301,6 +303,7 @@ def test_long_t3_reads_use_bounded_http_pages(
         assert target.read(cursor=cursor, min_work=10**6) is None
         assert pages() == [(200, 100), (400, 100)]
         resumed = target.read(cursor=cursor)
+        assert resumed is not None
         assert (resumed.events, resumed.end_cursor) == (full.events, full.end_cursor)
         assert resumed.through_seq == 201
         assert pages() == [(200, 100), (400, 100), (-1, 100), (198, 2)]
@@ -311,8 +314,11 @@ def test_long_t3_reads_use_bounded_http_pages(
         assert partial.has_more and partial.end_seq == 1
         assert pages() == [(-1, 100)]
         start, end = T3SessionCursor(position=0), T3SessionCursor(position=200)
-        whole = target.read(cursor=start).unread_work_tokens
-        rest = target.read(cursor=end).unread_work_tokens
+        whole_batch = target.read(cursor=start)
+        rest_batch = target.read(cursor=end)
+        assert whole_batch is not None and rest_batch is not None
+        whole = whole_batch.unread_work_tokens
+        rest = rest_batch.unread_work_tokens
         seen.clear()
         partial = target.read_tail(cursor=start, work_limit=whole - rest)
         assert partial.has_more and partial.end_cursor == end
@@ -344,7 +350,8 @@ def test_long_t3_reads_use_bounded_http_pages(
         assert pending.has_pending and pending.end_seq == 199
         assert pages() == [(-1, 100), (198, 100)]
         cursor = T3SessionCursor(position=198)
-        assert target.read(cursor=cursor).has_pending
+        pending_read = target.read(cursor=cursor)
+        assert pending_read is not None and pending_read.has_pending
         assert pages() == [(198, 100)]
         items[100]["finalized"] = True
         items[101]["position"] = items[100]["position"]

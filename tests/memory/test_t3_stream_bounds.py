@@ -124,6 +124,7 @@ def test_t3_idle_and_pending_reads_skip_full_history_and_bound_quiet_check(
     seen_cmds.clear()
     t3_items.append(_item(502, text="Running turn", finalized=False))
     pending_batch = target.read(cursor=T3SessionCursor(position=501))
+    assert pending_batch is not None
     assert pending_batch.has_unread is False
     assert pending_batch.has_pending is True
     assert not any("--all" in c for c in seen_cmds)
@@ -131,6 +132,7 @@ def test_t3_idle_and_pending_reads_skip_full_history_and_bound_quiet_check(
     seen_cmds.clear()
     t3_items[-1] = _item(502, text="New finalized user reply.", finalized=True)
     unread_batch = target.read(cursor=T3SessionCursor(position=501))
+    assert unread_batch is not None
     assert unread_batch.has_unread is True
     assert [ev.seq for ev in unread_batch.events] == [1, 501, 503]
     reads = [c[c.index("--after-position") + 1 : c.index("--json")] for c in seen_cmds]

@@ -187,6 +187,7 @@ def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
     ) == T3SessionCursor(position=2)
 
     b1 = tgt.read()
+    assert b1 is not None
     assert b1.has_pending is True
     assert b1.quiet_stamp == ()
     assert [ev.seq for ev in b1.events] == [1]
@@ -207,6 +208,7 @@ def test_t3_session_stream_watermark_hold_advance_and_strict_finalized(
     }
     assert tgt.read(cursor=b1.end_cursor, min_work=1000) is None
     b2 = tgt.read(cursor=b1.end_cursor)
+    assert b2 is not None
     assert b2.has_pending is False
     assert b2.through_seq == 1
     assert [ev.seq for ev in b2.events] == [1, 2, 3]
@@ -500,6 +502,7 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
         ),
     )
     live_batch = T3SessionTarget(thread_id=uid).read()
+    assert live_batch is not None
     live_cmd_excerpt = live_batch.source_excerpt(3, 3)
     live_plan_excerpt = live_batch.source_excerpt(6, 6)
     live_combo_excerpt = live_batch.source_excerpt(1, 5)
@@ -614,6 +617,7 @@ def test_t3_stream_validates_thread_id_and_locators(
     target = T3SessionTarget(thread_id="thr-proj")
     assert target.check() == "live"
     batch = target.read()
+    assert batch is not None
     assert [ev.text for ev in batch.events] == ["User: Hello"]
     loc = batch.source_locator(1, 1, "User: Hello")
     assert loc.startswith("t3:thr-proj#pos:0#sha:")
@@ -621,5 +625,6 @@ def test_t3_stream_validates_thread_id_and_locators(
     assert resolved.found is True and resolved.excerpt == "User: Hello"
 
     bad_batch = T3SessionTarget(thread_id="bad#thr").read()
+    assert bad_batch is not None
     with pytest.raises(ConfigError, match="invalid thread_id"):
         bad_batch.source_locator(1, 1, "User: Hello")
