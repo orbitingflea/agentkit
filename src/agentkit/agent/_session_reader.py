@@ -74,11 +74,19 @@ def _send(stream: IO[bytes], parts: Iterable[bytes]) -> None:
         stream.flush()
 
 
+def _read_integer(digits: str) -> int | str:
+    """Return the digits themselves when Python refuses to convert so many."""
+    try:
+        return int(digits)
+    except ValueError:
+        return digits
+
+
 def _read_answer(stream: IO[bytes]) -> Mapping[str, Any] | None:
     line = stream.readline().decode()
     if not line.endswith("\n"):
         raise SessionViewError(f"{PROGRAM} stopped before the end")
-    answer = json.loads(line)
+    answer = json.loads(line, parse_int=_read_integer)
     if answer is None or "error" not in answer:
         return answer
     error = answer["error"]

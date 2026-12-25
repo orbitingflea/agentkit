@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
+import pytest
+from fake_t3 import serve_t3
+
 import agentkit.agent
+from agentkit.agent._proc import ProcOutcome
 
 
 def _jsonl(rows: list[Any], *, trailing_newline: bool = True) -> bytes:
@@ -236,3 +241,44 @@ def test_fault_isolation_and_bounded_tail_walk() -> None:
     assert agentkit.agent.decode_transcript_bytes(raw, max_tail_lines=0) == ()
     assert agentkit.agent.decode_transcript_bytes(raw, max_line_bytes=0) == ()
     assert agentkit.agent.decode_transcript_bytes(raw, max_scan_bytes=0) == ()
+
+
+@pytest.mark.parametrize("view", ["messages", "trace", "activity"])
+def test_a_live_t3_thread_looks_like_its_saved_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, view: Any
+) -> None:
+    call = {"kind": "tool_call", "toolName": "Bash", "text": "raw", "output": "why"}
+    items = [
+        {"kind": "user", "text": "Fix it"},
+        {"kind": "thinking", "text": "hm"},
+        {**call, "status": "completed", "isError": False},
+        {**call, "status": "failed", "isError": False},
+        {"kind": "assistant", "text": "Done"},
+        {"kind": "thinking", "text": "ok"},
+    ]
+    items = [{"position": at, **item} for at, item in enumerate(items)]
+    data = json.dumps({"thread": {"threadId": "t"}, "items": items}).encode()
+    serve_t3(monkeypatch, lambda cmd, **_: ProcOutcome(0, data, b"", False, False))
+
+    read = agentkit.agent.read_session_view
+    for limit in (1, 2, None):
+        live = read(thread_id="t", base_dir=tmp_path, view=view, limit=limit)
+        saved = agentkit.agent.decode_t3_session_view(data, view=view, limit=limit)
+        assert live.events == saved.events
+    calls = [event for event in live.events if event.kind == "tool_call"]
+    expected = {"messages": [], "trace": [None, "why"], "activity": ["why", "why"]}
+    assert [event.output for event in calls] == expected[view]
+    assert [event.is_error for event in calls] == [False, True][: len(calls)]
+
+
+def test_a_very_long_number_does_not_hide_the_session(tmp_path: Path) -> None:
+    digits = "9" * 5000
+    call = (
+        f'{{"type":"tool_use","id":"x","name":"Bash","input":{{"n":{digits},"m":7}}}}'
+    )
+    path = tmp_path / "bbbb1111-1111-4111-8111-111111111111.jsonl"
+    path.write_text(
+        f'{{"type":"assistant","message":{{"role":"assistant","content":[{call}]}}}}\n'
+    )
+    (event,) = agentkit.agent.read_session_view(path=path).events
+    assert event.args == {"n": digits, "m": 7}

@@ -349,3 +349,17 @@ def test_t3_command_batch_stops_at_earliest_pending_position(
     resumed = target.read(cursor=batch.end_cursor)
     assert [event.seq for event in resumed.events] == [1, 3, 4]
     assert resumed.end_cursor == T3SessionCursor(position=3)
+
+
+def test_t3_read_tail_ignores_the_items_after_its_work_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    items = [_t3_item(0, "assistant", "long " * 100), {"position": 1, "kind": "new"}]
+    thread = {"thread": {"threadId": "t"}, "items": items, "hasMore": False}
+    page = json.dumps(thread).encode()
+    serve_t3(monkeypatch, lambda cmd, **_: ProcOutcome(0, page, b"", False, False))
+    target = T3SessionTarget("t", base_dir=str(tmp_path))
+    batch = target.read_tail(work_limit=1)
+    assert [event.line for event in batch.events] == [1] and batch.has_more
+    with pytest.raises(SessionViewError, match="kind|finalized"):
+        target.read_tail()
