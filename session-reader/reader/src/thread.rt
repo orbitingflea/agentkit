@@ -84,7 +84,9 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     let view = request.view()?;
     let is_remote = request.text("environment_id").is_some();
     let is_chat = view == View::Messages;
-    let latest = if is_chat && !is_remote { None } else { request.size("limit") };
+    // The other views leave items out, so the limit counts only what is left.
+    let is_whole = view == View::Activity || (is_chat && is_remote);
+    let latest = if is_whole { request.size("limit") } else { None };
     let after = if request.is_set("all_items") && latest.is_none() { Some(-1) } else { None };
     let mut pages = Pages::open(request, after, latest.map(|count| count as i64))?;
     let mut last = Value::Null;

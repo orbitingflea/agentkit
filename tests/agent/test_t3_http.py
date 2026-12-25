@@ -160,7 +160,7 @@ def test_t3_http_caches_token_refreshes_on_401_and_handles_bounded_reads(
         assert stat.S_IMODE(cache_files[0].stat().st_mode) == 0o600
 
         view = read_session_view(
-            thread_id="thr-http", base_dir=base_dir, view="trace", limit=2
+            thread_id="thr-http", base_dir=base_dir, view="activity", limit=2
         )
         assert [ev.text for ev in view.events] == ["msg-3", "msg-4"]
         assert len(mint_calls) == 1

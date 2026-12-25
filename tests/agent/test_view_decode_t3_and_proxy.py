@@ -254,14 +254,17 @@ def test_a_live_t3_thread_looks_like_its_saved_json(
         {**call, "status": "completed", "isError": False},
         {**call, "status": "failed", "isError": False},
         {"kind": "assistant", "text": "Done"},
+        {"kind": "thinking", "text": "ok"},
     ]
     items = [{"position": at, **item} for at, item in enumerate(items)]
     data = json.dumps({"thread": {"threadId": "t"}, "items": items}).encode()
     serve_t3(monkeypatch, lambda cmd, **_: ProcOutcome(0, data, b"", False, False))
 
-    live = agentkit.agent.read_session_view(thread_id="t", base_dir=tmp_path, view=view)
-    saved = agentkit.agent.decode_t3_session_view(data, view=view)
-    assert live.events == saved.events
+    read = agentkit.agent.read_session_view
+    for limit in (1, 2, None):
+        live = read(thread_id="t", base_dir=tmp_path, view=view, limit=limit)
+        saved = agentkit.agent.decode_t3_session_view(data, view=view, limit=limit)
+        assert live.events == saved.events
     calls = [event for event in live.events if event.kind == "tool_call"]
     expected = {"messages": [], "trace": [None, "why"], "activity": ["why", "why"]}
     assert [event.output for event in calls] == expected[view]
