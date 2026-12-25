@@ -1,4 +1,4 @@
-use crate::command::{self, Failure};
+use crate::command::{self, Failure, Outcome};
 use crate::fault::Fault;
 use crate::http::{self, Response};
 use crate::text::{compact, strip};
@@ -115,11 +115,7 @@ impl Access {
         }
         words.extend(["--scope", "orchestration:read"]);
         words.extend(["--label", "agentkit-session-view", "--json"]);
-        let outcome = match command::run(&words, self.time) {
-            Ok(outcome) => outcome,
-            Err(Failure::TimedOut) => return Err(timed_out(&self.seconds)),
-            Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
-        };
+        let outcome = run_t3(&words, self.time, &self.seconds)?;
         if outcome.code != 0 {
             let why = compact(&outcome.stderr, 500);
             let mark = if why.is_empty() { "" } else { ": " };
@@ -149,10 +145,7 @@ impl Access {
     }
 
     fn save(&self, token: &str, end: i64) -> std::io::Result<()> {
-        let dir = match self.cache.rfind('/') {
-            Some(end) => &self.cache[..end],
-            None => ".",
-        };
+        let dir = self.cache.rsplit_once('/').map_or(".", |(dir, _)| dir);
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         let new = format!("{}.{}", self.cache, std::process::id());
@@ -167,9 +160,15 @@ impl Access {
     }
 }
 
-/// The message for a `t3` program that did not start.
-pub fn not_started(why: &str) -> Fault {
-    Fault::Unavailable(format!("could not start t3: {}", compact(why, 500)))
+/// Runs a `t3` command and turns a timeout or failed start into a `Fault`.
+pub fn run_t3(words: &[&str], time: Duration, seconds: &str) -> Result<Outcome, Fault> {
+    match command::run(words, time) {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::TimedOut) => Err(timed_out(seconds)),
+        Err(Failure::NotStarted(why)) => {
+            Err(Fault::Unavailable(format!("could not start t3: {}", compact(&why, 500))))
+        }
+    }
 }
 
 fn unix_now() -> f64 {

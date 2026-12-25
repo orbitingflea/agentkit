@@ -1,5 +1,4 @@
-use crate::access::{Access, not_started, timed_out};
-use crate::command::{self, Failure};
+use crate::access::{Access, run_t3};
 use crate::fault::Fault;
 use crate::http;
 use crate::request::Request;
@@ -46,8 +45,8 @@ impl Pages {
             Some(Value::Number(text)) => text.clone(),
             _ => "60.0".to_string(),
         };
-        let time = Duration::try_from_secs_f64(seconds.parse::<f64>().unwrap_or(60.0))
-            .unwrap_or(Duration::MAX);
+        let secs = seconds.parse::<f64>().unwrap_or(60.0).min(1e9);
+        let time = Duration::try_from_secs_f64(secs).unwrap_or(Duration::from_secs(60));
         let (server_dir, base_dir) = (request.text("server_dir").unwrap_or_default(), request.text("base_dir"));
         let access = Access::open(&server_dir, base_dir.as_deref(), time, &seconds)?;
         let mut page_size = request.number("page_size");
@@ -173,11 +172,7 @@ impl Pages {
             words.extend(["--messages", count.as_str()]);
         }
         words.extend(["--json", "--", self.thread.as_str()]);
-        let outcome = match command::run(&words, self.time) {
-            Ok(outcome) => outcome,
-            Err(Failure::TimedOut) => return Err(timed_out(&self.seconds)),
-            Err(Failure::NotStarted(why)) => return Err(not_started(&why)),
-        };
+        let outcome = run_t3(&words, self.time, &self.seconds)?;
         if outcome.code == 0 {
             return parse(&outcome.stdout, &self.view);
         }
