@@ -336,6 +336,7 @@ def make_t3_runtime(
     reply_hint: str = "",
     retry_delays: tuple[float, ...] = (0.0, 0.0, 0.0),
     tags: tuple[str, ...] = (),
+    prompt_cache_cap: int = 4096,
 ) -> T3Runtime:
     """Create a `T3Runtime` pointed at `fake`."""
     return T3Runtime(
@@ -350,6 +351,7 @@ def make_t3_runtime(
         reply_hint=reply_hint,
         retry_delays=retry_delays,
         tags=tags,
+        prompt_cache_cap=prompt_cache_cap,
     )
 
 

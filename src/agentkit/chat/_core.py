@@ -120,15 +120,7 @@ class Core:
     ) -> _Recv:
         O.check_opts(opts, O.ReceiveOpts, "receive")
         require_str(key, "Thread key")
-        return self._o.receive(project, text, key=key, title=title, **opts)
-
-    @gated
-    def receive_by_id(
-        self, project: str, thread_id: str, text: str, **opts: Unpack[O.ReplyOpts]
-    ) -> _Recv:
-        O.check_opts(opts, O.ReplyOpts, "receive_by_id")
-        require_str(thread_id, "thread_id")
-        return self._o.receive(project, text, thread_id=thread_id, **opts)
+        return self._o.receive(project, key, text, title, **opts)
 
     @gated
     def open_files(
@@ -327,15 +319,6 @@ class Core:
         self._notify(project, thread_id)
 
     @gated
-    def set_display_status(self, thread_id: str, status: _Str) -> bool:
-        if status is not None and not check_str(status, "status"):
-            raise ValueError("status must be non-empty or None")
-        if (found := self._find_by_id(thread_id, True)) is None:
-            return False
-        self._port.set_status(found[0], found[1].key, status)
-        return True
-
-    @gated
     def sync_display_statuses(
         self, statuses: Mapping[str, str], *, fail_fast: bool = False
     ) -> int:
@@ -380,15 +363,6 @@ class Core:
     def edit_by_id(self, project: str, thread_id: str, msg_id: str, text: str) -> None:
         check_str(msg_id, "msg_id")
         self._o.edit(project, thread_id, text, msg_id)
-
-    @gated
-    def edit_last(
-        self, project: str, key: str, text: str, **opts: Unpack[O.EditLastOpts]
-    ) -> str:
-        O.check_opts(opts, O.EditLastOpts, "edit_last")
-        return self._o.edit(
-            project, self._store.resolve_key(project, key), text, **opts
-        )
 
     @gated
     def edit_last_by_id(

@@ -1,4 +1,4 @@
-"""Tests for read-only `thread-id` lookup and `Core.set_display_status`."""
+"""Tests for read-only `thread-id` lookup and `Core.sync_display_statuses`."""
 
 from __future__ import annotations
 
@@ -89,8 +89,8 @@ def test_cli_thread_id_stable_across_rename_and_cold_rebuild(tmp_path: Path) -> 
         assert len(observed) == 2
         tid = observed[0]
         assert tid == observed[1] and tid != "" and "/" not in tid
-        assert core.set_display_status(tid, "blocked") is True
-        assert core.set_display_status(tid, None) is True
+        assert core.sync_display_statuses({tid: "blocked"}) == 1
+        assert core.sync_display_statuses({}) == 1
 
     assert adapter.statuses == [
         ("p1", "topic-2", "blocked"),
@@ -131,7 +131,7 @@ def test_t3_bridge_thread_id_and_pending_rebuild_session(tmp_path: Path) -> None
     assert ids[0] == ids[1]
 
 
-def test_set_display_status_does_not_persist_and_works_when_done(
+def test_sync_display_statuses_does_not_persist_and_works_when_done(
     tmp_path: Path,
 ) -> None:
     adapter = RecordingAdapter()
@@ -142,59 +142,34 @@ def test_set_display_status_does_not_persist_and_works_when_done(
         tid = session.thread_id
         core.update_thread("p1", "k1", status="done")
 
-        assert core.set_display_status(tid, "done") is True
+        assert core.sync_display_statuses({tid: "done"}) == 1
         assert adapter.statuses == [("p1", "k1", "done")]
-        assert core.set_display_status(tid, "in_progress") is True
+        assert core.sync_display_statuses({tid: "in_progress"}) == 1
         raw = json.loads((tmp_path / "p1" / "threads" / f"{tid}.json").read_text())
         assert raw["status"] == "done"
         # Only the stored status and title owner persist, never the display status.
         assert set(raw) == {"id", "key", "title", "session_id", "status", "title_auto"}
 
 
-def test_set_display_status_optional_adapter_unknown_and_validation(
-    tmp_path: Path,
-) -> None:
+def test_find_thread_by_id_unknown_and_ambiguous(tmp_path: Path) -> None:
     with chat(tmp_path, MockAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "k1", "hello")
         session = router.session("sess-1")
         assert session is not None
-        assert core.set_display_status(session.thread_id, "blocked") is True
-        for unknown in (
-            "nope",
-            "",
-            "..",
-            "../p1",
-            "a/b",
-            ".hidden",
-            "\ud800",
-            "x" * 251,
-        ):
-            assert core.set_display_status(unknown, "blocked") is False
-
-        with pytest.raises(TypeError, match="thread_id must be a string"):
-            core.set_display_status(cast(Any, 123), "blocked")
-        with pytest.raises(TypeError, match="status must be a string"):
-            core.set_display_status(session.thread_id, cast(Any, 123))
-        with pytest.raises(ValueError, match="status must be non-empty or None"):
-            core.set_display_status(session.thread_id, "")
+        for unknown in ("nope", "", "..", "../p1", "a/b", "\ud800", "x" * 251):
+            assert core.find_thread_by_id(unknown) is None
 
         # Duplicate immutable id across two projects must raise ValueError.
-        dup_store = ThreadStore(tmp_path)
-        dup_store.save(
-            "p2",
-            Thread(
-                id=session.thread_id,
-                key="k2",
-                title="dup",
-                session_id="s-2",
-                status="open",
-            ),
+        ThreadStore(tmp_path).save(
+            "p2", Thread(session.thread_id, "k2", "dup", "s-2", "open")
         )
         with pytest.raises(ValueError, match="Ambiguous thread_id"):
-            core.set_display_status(session.thread_id, "blocked")
+            core.find_thread_by_id(session.thread_id)
 
 
-def test_set_display_status_skips_io_lock_and_drains_on_close(tmp_path: Path) -> None:
+def test_sync_display_statuses_skips_io_lock_and_drains_on_close(
+    tmp_path: Path,
+) -> None:
     send_entered = threading.Event()
     send_release = threading.Event()
     status_entered = threading.Event()
@@ -220,12 +195,12 @@ def test_set_display_status_skips_io_lock_and_drains_on_close(tmp_path: Path) ->
     post_t = threading.Thread(target=core.post, args=("p1", "k1", "slow"))
     post_t.start()
     assert send_entered.wait(timeout=2.0)
-    # set_display_status completes while send() holds the per-thread I/O lock.
-    assert core.set_display_status(tid, "in_progress") is True
+    # sync_display_statuses completes while send() holds the per-thread I/O lock.
+    assert core.sync_display_statuses({tid: "in_progress"}) == 1
     send_release.set()
     post_t.join(timeout=3.0)
 
-    hold_t = threading.Thread(target=core.set_display_status, args=(tid, "hold"))
+    hold_t = threading.Thread(target=core.sync_display_statuses, args=({tid: "hold"},))
     hold_t.start()
     assert status_entered.wait(timeout=2.0)
 
@@ -235,7 +210,7 @@ def test_set_display_status_skips_io_lock_and_drains_on_close(tmp_path: Path) ->
         target=lambda: (router.close(), router_closed.set(), core.close(), closed.set())
     )
     close_t.start()
-    # Wait past router/IPC shutdown so the check below proves core.close() blocks on set_display_status.
+    # Wait past router/IPC shutdown so the check below proves core.close() blocks on sync_display_statuses.
     assert router_closed.wait(timeout=3.0)
     assert not closed.wait(timeout=0.08)
     status_release.set()
@@ -244,7 +219,7 @@ def test_set_display_status_skips_io_lock_and_drains_on_close(tmp_path: Path) ->
     assert closed.is_set()
 
     with pytest.raises(RuntimeError, match="Core is closed"):
-        core.set_display_status(tid, "blocked")
+        core.sync_display_statuses({tid: "blocked"})
 
 
 def test_system_prompts_mention_thread_id_without_task_or_discord_coupling(
@@ -300,33 +275,6 @@ def test_sync_display_statuses_applies_authoritative_map_and_respects_owns_proje
 
     with pytest.raises(RuntimeError, match="Core is closed"):
         core.sync_display_statuses({})
-
-
-def test_set_display_status_respects_owns_project(tmp_path: Path) -> None:
-    adapter = RecordingAdapter(hidden_projects={"p2"})
-    with chat(tmp_path, adapter, MockRuntime()) as (core, router):
-        router.on_message("p1", "k1", "owned")
-        router.on_message("p2", "k2", "foreign")
-        s1 = router.session("sess-1")
-        s2 = router.session("sess-2")
-        assert s1 is not None and s2 is not None
-
-        assert core.set_display_status(s2.thread_id, "blocked") is False
-        assert adapter.statuses == []
-
-        # Duplicate ID in an unowned project does not make the owned ID ambiguous.
-        ThreadStore(tmp_path).save(
-            "p2",
-            Thread(
-                id=s1.thread_id,
-                key="k-foreign",
-                title="dup",
-                session_id="",
-                status="open",
-            ),
-        )
-        assert core.set_display_status(s1.thread_id, "done") is True
-        assert adapter.statuses == [("p1", "k1", "done")]
 
 
 def test_sync_display_statuses_isolates_corrupt_files_ambiguity_and_adapter_errors(

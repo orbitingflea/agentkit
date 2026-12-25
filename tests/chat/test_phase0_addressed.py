@@ -120,7 +120,7 @@ def test_addressed_jsonl_codec_and_validation(tmp_path: Path) -> None:
 def test_core_receive_done_reopen_gate_and_post_conflict_filter(tmp_path: Path) -> None:
     adapter = MockAdapter()
     with Core(data_dir=tmp_path, adapter=adapter) as core:
-        t, m1, _, _ = core.receive("p1", "k1", "initial", ext_id="e1")
+        _, m1, _, _ = core.receive("p1", "k1", "initial", ext_id="e1")
         core.update_thread("p1", "k1", status="done")
 
         # Passive chatter does NOT reopen a done thread.
@@ -130,10 +130,10 @@ def test_core_receive_done_reopen_gate_and_post_conflict_filter(tmp_path: Path) 
         assert t_after_passive.status == "done"
         assert m2.addressed is False
 
-        t_after_by_id, m3, _, _ = core.receive_by_id(
-            "p1", t.id, "bystander 2", ext_id="e3", addressed=False
+        t_after_second, m3, _, _ = core.receive(
+            "p1", "k1", "bystander 2", ext_id="e3", addressed=False
         )
-        assert t_after_by_id.status == "done"
+        assert t_after_second.status == "done"
         assert m3.addressed is False
 
         # Duplicate ext_id does NOT reopen a done thread even if addressed=True.
@@ -143,11 +143,9 @@ def test_core_receive_done_reopen_gate_and_post_conflict_filter(tmp_path: Path) 
         assert m2_dup.id == m2.id
         assert t_dup.status == "done"
 
-        # Invalid addressed type rejected on both receive and receive_by_id.
+        # Invalid addressed type rejected.
         with pytest.raises(TypeError, match="addressed must be a bool"):
             core.receive("p1", "k1", "bad", addressed=cast(Any, "no"))
-        with pytest.raises(TypeError, match="addressed must be a bool"):
-            core.receive_by_id("p1", t.id, "bad", addressed=cast(Any, 1))
 
         # Passive user messages do NOT trigger PostConflict (with or without author_id).
         p1_id = core.post("p1", "k1", "reply 1", expected_last_msg_id=m1.id)

@@ -350,9 +350,6 @@ class ThreadStore:
             (r.message, r.ext_id) for r in self.log(p, tid).entries if not r.deleted
         ]
 
-    def last_message_id(self, p: str, tid: str) -> str | None:
-        return self.log(p, tid).last_id
-
     def list_messages_after(
         self, p: str, tid: str, after: str | None = None
     ) -> list[Message]:

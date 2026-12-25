@@ -348,14 +348,10 @@ def test_public_opt_and_id_validation_rejects_bad_kwargs_and_none(
         with pytest.raises(TypeError, match="unexpected keyword"):
             c_any.edit_last_by_id("p1", t.id, "x", msg_id="m-1")
         with pytest.raises(TypeError, match="unexpected keyword"):
-            c_any.receive_by_id("p1", t.id, "x", key="k1")
-        with pytest.raises(TypeError, match="unexpected keyword"):
             r_any.ingest_message("p1", "k1", "x", bogus=1)
         with pytest.raises(TypeError, match="unexpected keyword"):
             r_any.dispatch_command(None, "list", {}, bogus=1)
         with pytest.raises(TypeError):
             c_any.receive("p1", None, "x")
-        with pytest.raises(TypeError):
-            c_any.receive_by_id("p1", None, "x")
         with pytest.raises(TypeError):
             c_any.edit_by_id("p1", t.id, None, "overwrite")
