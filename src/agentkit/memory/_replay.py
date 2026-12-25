@@ -22,7 +22,7 @@ from agentkit.memory._selector_snapshot import (
     build_conflict_groups,
     format_conflict_group,
 )
-from agentkit.memory._session_state import SessionDelivery, format_read_cmd
+from agentkit.memory._session_state import format_read_cmd
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +40,9 @@ def plan_replay(
     session_id: str,
     injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
-    delivery: SessionDelivery | None,
     host_config: Path | None = None,
 ) -> ReplayPlan:
-    """Plan deterministic 3-tier `PostCompact` replay."""
+    """Plan deterministic 3-tier `PostCompact` replay of the items that the session has seen."""
     by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
 
     meta_by_id: dict[str, tuple[int, int]] = {
@@ -53,12 +52,6 @@ def plan_replay(
         )
         for iid, meta in injected.items()
     }
-    if delivery is not None:
-        for post in delivery.posts:
-            for item in post.items:
-                iid, cand = item["id"], (item["grade"], delivery.round)
-                if iid not in meta_by_id or cand > meta_by_id[iid]:
-                    meta_by_id[iid] = cand
 
     live_candidates: set[str] = set()
     read_seq_live: dict[str, int] = {}

@@ -341,7 +341,9 @@ def test_compaction_between_posts_keeps_the_remaining_posts(tmp_path: Path) -> N
     replayed = replay_session(
         tmp_path / "synced", None, session="sess-large", state_dir=state_dir
     )
-    assert {m.id for m in replayed.replayed_items} == set(ids)
+    # The replay shows only the delivered cards; the unsent posts still carry the others.
+    replayed_ids = sorted(m.id for m in replayed.replayed_items)
+    assert replayed_ids == sorted(_delivered_ids(state_dir)) and replayed_ids != ids
     assert [p.key for p in _handle_root(ctx, reply)] == [p.key for p in posts[1:]]
     for post in posts[1:]:
         post.on_delivered()
