@@ -530,13 +530,18 @@ def test_copy_history_preserves_colliding_custom_pack_names_across_alternates(
     )
 
 
-def test_discover_repo_preserves_non_utf8_posix_path(
+def test_discover_repo_rejects_non_utf8_and_handles_control_char_paths(
     tmp_path: Path, git_repo: Any
 ) -> None:
     non_utf8 = tmp_path / os.fsdecode(b"repo_\xe9")
-    repo = type(git_repo).init(non_utf8)
+    type(git_repo).init(non_utf8)
+    with pytest.raises(InputError, match="not valid UTF-8"):
+        discover_repo(non_utf8)
+
+    ctrl_path = tmp_path / "repo\x0cdir"
+    repo = type(git_repo).init(ctrl_path)
     sha = repo.commit("init", files={"a.txt": "ok\n"})
-    info = discover_repo(non_utf8)
-    assert info.work_tree == Path(os.path.realpath(non_utf8))
+    info = discover_repo(ctrl_path)
+    assert info.work_tree == Path(os.path.realpath(ctrl_path))
     assert info.git_dir.is_dir()
     assert run_git(info.git_dir, "rev-parse", "HEAD").stdout.strip() == sha.encode()

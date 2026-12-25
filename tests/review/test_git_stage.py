@@ -115,9 +115,8 @@ def test_git_delete_and_packed_history_diff_ignores_uncommitted_edits(
         assert set(proc.stdout.splitlines()) == {"drop.txt", "keep.txt"}
 
 
-def test_prepare_resolves_commits_once_and_blocks_writes_before_freeze(
+def test_prepare_records_commits_and_blocks_writes_before_freeze(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     git_repo: Any,
     host_config_writer: Any,
     scripted_runner: Any,
@@ -137,7 +136,7 @@ def test_prepare_resolves_commits_once_and_blocks_writes_before_freeze(
     profiles = {"a": ("fake", "m1")}
     panel = {"finders": ["a"], "voters": ["a"], "classifier": "a"}
 
-    # 1. Commit refs are resolved once in PREPARE and recorded on the archived run.
+    # 1. Commit refs are resolved in PREPARE and recorded on the archived run.
     runs_db = tmp_path / "runs.sqlite"
     host = host_config_writer(
         "ok.toml", runs_database=runs_db, profiles=profiles, panel=panel

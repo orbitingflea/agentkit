@@ -295,9 +295,19 @@ class RepoInfo:
     shallow: Path | None
 
 
+def _require_utf8_path(raw: bytes) -> Path:
+    real = os.path.realpath(raw)
+    try:
+        return Path(real.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise InputError(
+            f"repository path is not valid UTF-8: {real.decode('utf-8', 'replace')}"
+        ) from exc
+
+
 def discover_repo(path: Path) -> RepoInfo:
     """Inspect a git repository directory read-only."""
-    resolved = Path(os.path.realpath(path))
+    resolved = _require_utf8_path(os.fsencode(path))
     if not resolved.exists():
         raise InputError(f"repository path does not exist: {path}")
     info = run_git(
@@ -309,13 +319,16 @@ def discover_repo(path: Path) -> RepoInfo:
         "--git-dir",
         "--git-common-dir",
     )
-    inside_b, obj_fmt_b, git_dir_b, common_b = info.stdout.split(b"\n")[:4]
+    raw_lines = info.stdout.split(b"\n")
+    if len(raw_lines) < 4:
+        raise InputError(f"cannot inspect git repository at {path}")
+    inside_b, obj_fmt_b, git_dir_b, common_b = raw_lines[:4]
     work_tree: Path | None = None
     if inside_b.rstrip(b"\r") == b"true":
         top = run_git(resolved, "rev-parse", "--show-toplevel").stdout
-        work_tree = Path(os.path.realpath(os.fsdecode(top.rstrip(b"\r\n"))))
-    git_dir = Path(os.path.realpath(os.fsdecode(git_dir_b.rstrip(b"\r"))))
-    common_dir = Path(os.path.realpath(os.fsdecode(common_b.rstrip(b"\r"))))
+        work_tree = _require_utf8_path(top.rstrip(b"\r\n"))
+    git_dir = _require_utf8_path(git_dir_b.rstrip(b"\r"))
+    common_dir = _require_utf8_path(common_b.rstrip(b"\r"))
     shallow = common_dir / "shallow"
     return RepoInfo(
         given=resolved,
