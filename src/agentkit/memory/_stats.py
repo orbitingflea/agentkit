@@ -23,15 +23,13 @@ from agentkit.memory._routing import (
     is_channel_undersized,
     open_routing_locked,
 )
-from agentkit.memory._session_state import (
-    _SELECTOR_LOG_FILENAME,
-    _TELEMETRY_FILENAME,
-)
+from agentkit.memory._session_state import _TELEMETRY_FILENAME
 from agentkit.memory._stats_signals import (
     COMPACTOR_LOG_FILENAME,
-    _collect_selector_deliveries,
     _is_undelivered_read,
     _iter_jsonl,
+    _iter_jsonl_since,
+    _selector_deliveries_since,
 )
 from agentkit.memory._store import load_pool_items
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
@@ -196,31 +194,34 @@ def compute_stats(
     cutoff = cur_now - window_days * 86400.0
 
     allowed_pools = frozenset(p.value for p in pools)
-    sel_rows = _iter_jsonl(state_dir / _SELECTOR_LOG_FILENAME)
-    delivered_ts = _collect_selector_deliveries(sel_rows)
     reads_total = reads_sess = undelivered = 0
-    for row in _iter_jsonl(state_dir / _TELEMETRY_FILENAME):
+    session_reads: list[tuple[str, str, float]] = []
+    for ts, row in _iter_jsonl_since(state_dir / _TELEMETRY_FILENAME, cutoff):
         if not _row_matches_pool(row, allowed_pools):
             continue
-        ts, iid = parse_iso_epoch(row.get("ts")), row.get("id")
-        if ts is None or ts < cutoff or not isinstance(iid, str) or not iid:
+        iid = row.get("id")
+        if not isinstance(iid, str) or not iid:
             continue
         reads_total += 1
         sid = row.get("session")
         if isinstance(sid, str) and sid:
             reads_sess += 1
-            if _is_undelivered_read(delivered_ts, sid, iid, ts):
-                undelivered += 1
+            session_reads.append((sid, iid, ts))
+    if session_reads:
+        needed_pairs = {(sid, iid) for sid, iid, _ in session_reads}
+        delivered_ts = _selector_deliveries_since(state_dir, cutoff, needed_pairs)
+        undelivered = sum(
+            1
+            for sid, iid, ts in session_reads
+            if _is_undelivered_read(delivered_ts, sid, iid, ts)
+        )
 
     wl_pass = wl_warn = wl_force = 0
     warn_rule: Counter[str] = Counter()
     force_rule: Counter[str] = Counter()
     wl_errs: Counter[str] = Counter()
-    for row in _iter_jsonl(state_dir / WRITE_LINT_LOG_FILENAME):
+    for _ts, row in _iter_jsonl_since(state_dir / WRITE_LINT_LOG_FILENAME, cutoff):
         if not _row_matches_pool(row, allowed_pools):
-            continue
-        ts = parse_iso_epoch(row.get("ts"))
-        if ts is None or ts < cutoff:
             continue
         outcome = row.get("outcome")
         rules = [r for r in (row.get("rules") or []) if isinstance(r, str) and r]
@@ -236,11 +237,8 @@ def compute_stats(
             wl_errs[str(row.get("error_kind") or "unknown")] += 1
 
     buf_proc = redisc = flush_disc = retired = unv_logged = cmp_runs = 0
-    for row in _iter_jsonl(state_dir / COMPACTOR_LOG_FILENAME):
+    for _ts, row in _iter_jsonl_since(state_dir / COMPACTOR_LOG_FILENAME, cutoff):
         if not _row_matches_pool(row, allowed_pools):
-            continue
-        ts = parse_iso_epoch(row.get("ts"))
-        if ts is None or ts < cutoff:
             continue
         cmp_runs += 1
         buf_proc += int(row.get("buffer_processed") or 0)
@@ -303,7 +301,9 @@ def compute_stats(
             "retired_count": retired,
             "open_conflicts": open_conflicts,
             "unverified_conflicts_logged": unv_logged,
-            "review_needed_count": len(_iter_jsonl(state_dir / REVIEW_NEEDED_FILENAME)),
+            "review_needed_count": sum(
+                1 for _ in _iter_jsonl(state_dir / REVIEW_NEEDED_FILENAME)
+            ),
         },
         "pools": pools_summary,
     }

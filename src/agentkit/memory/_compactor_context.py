@@ -30,7 +30,7 @@ from agentkit.memory._stats_signals import (
     COMPACTOR_LOG_FILENAME,
     compute_channel_signals,
     extract_session_ids_from_sources,
-    was_item_delivered_to_session,
+    find_delivered_session_items,
 )
 from agentkit.memory._store import load_pool_items, verify_v3_store
 from agentkit.memory._yaml import parse_iso_epoch, utc_now_rfc3339
@@ -204,20 +204,25 @@ def record_plan_telemetry(
     pool = snap.routing.pool.value
     initial_buffer = set(snap.routing.buffer_ids)
     buffered = {*plan.filed_ids, *plan.discarded_buffer_ids}
-    rediscovered: list[str] = []
+    merges: list[tuple[str, bool, tuple[str, ...]]] = []
     for src_id, target_id, is_rediscovery in plan.merged_pairs:
         if src_id not in initial_buffer:
             continue
         buffered.add(src_id)
         src = snap.items.get(src_id)
         sessions = extract_session_ids_from_sources(src.sources) if src else ()
-        if sessions:
-            is_rediscovery = any(
-                not was_item_delivered_to_session(state_dir, sid, target_id)
-                for sid in sessions
-            )
-        if is_rediscovery:
-            rediscovered.append(target_id)
+        merges.append((target_id, is_rediscovery, sessions))
+    pairs = [(sid, target_id) for target_id, _, sessions in merges for sid in sessions]
+    delivered = find_delivered_session_items(state_dir, pairs) if pairs else set()
+    rediscovered = [
+        target_id
+        for target_id, is_rediscovery, sessions in merges
+        if (
+            any((sid, target_id) not in delivered for sid in sessions)
+            if sessions
+            else is_rediscovery
+        )
+    ]
     acc.add(
         {
             "changed_files": [f"{pool}/{p}" for p in published.changed_paths],
