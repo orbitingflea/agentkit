@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import logging
 import os
 import shutil
 import subprocess
@@ -14,7 +15,9 @@ from urllib.parse import quote, unquote
 
 from agentkit.chat._types import ThreadLog
 
+logger = logging.getLogger(__name__)
 PROGRAM = "agentkit-delivery-core"
+DISK_ERRS = (OSError, ValueError, TypeError, RuntimeError)
 Field = str | int | None
 Logs = dict[str, tuple[str, ThreadLog]]
 
@@ -25,7 +28,7 @@ def groups(fields: Iterable[str], size: int) -> list[tuple[str, ...]]:
 
 def _text(field: Field) -> str:
     if isinstance(field, str):
-        return quote(field, safe="/:")
+        return quote(field, safe="/:", errors="surrogatepass")
     return "" if field is None else f"{field:d}"
 
 
@@ -62,10 +65,13 @@ class DeliveryCore:
             [program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0
         )
 
-    def ask(self, *question: Field, logs: Logs | None = None) -> list[str]:
+    def ask(
+        self, *question: Field, logs: Logs | None = None, strict: bool = False
+    ) -> list[str]:
         """Return the answer, and put the logs that it is based on into `logs`.
 
         Raises the error of a save that failed. The rows on the disk are then the old ones.
+        The answer leaves out threads whose log cannot be read. With `strict`, raises that error.
         """
         error: Exception | None = None
         with self._lock:
@@ -73,7 +79,14 @@ class DeliveryCore:
                 self._say(question)
                 while (reply := self._hear())[0] != "ok":
                     if reply[0] == "log":
-                        if (found := self._read_log(reply[1])) is None:
+                        try:
+                            found = self._read_log(reply[1])
+                        except DISK_ERRS as exc:
+                            logger.warning(
+                                "Skipping unreadable log %s: %s", reply[1], exc
+                            )
+                            found, error = None, exc if strict else error
+                        if found is None:
                             self._say(("gone",))
                             continue
                         if logs is not None:
@@ -83,7 +96,7 @@ class DeliveryCore:
                     try:
                         self._save(reply[1:])
                         self._say((True,))
-                    except (OSError, RuntimeError) as exc:
+                    except DISK_ERRS as exc:
                         error = exc
                         self._say((False,))
             except BaseException:
@@ -106,7 +119,8 @@ class DeliveryCore:
         assert self._proc.stdout is not None
         if not (line := self._proc.stdout.readline()):
             raise RuntimeError(f"{PROGRAM} stopped with {self._proc.wait()}")
-        return [unquote(field) for field in line.decode().rstrip("\n").split("\t")]
+        fields = line.decode().rstrip("\n").split("\t")
+        return [unquote(field, errors="surrogatepass") for field in fields]
 
     def close(self) -> None:
         with self._lock, contextlib.suppress(OSError), self._proc:

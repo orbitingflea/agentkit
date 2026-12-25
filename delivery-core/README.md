@@ -12,7 +12,7 @@ A row is one session in one thread, or the place for the first session of a thre
 
 - No message is lost: an agent moves past a message that calls it only after a turn with that message ended well, after the agent named that message or a later one in a post, or if the agent began to follow the thread after it.
 - To name a message with files in a post is not enough to move past it, unless the agent posts from the turn that gives it the files and can only post from there.
-- A waiting message always has somebody who will handle it: a session at work, or a look at its thread that is still due. The exceptions are a closed router, and a turn that failed. The messages of a failed turn wait for the next message.
+- A waiting message always has somebody who will handle it: a session at work, or a look at its thread that is still due. The exceptions are a closed router, a turn that failed, and a log that nobody can read. The messages then wait for the next message or a restart.
 - A thread has at most one row for a session, no free place beside a session, and no session does two things at a time.
 - A restart keeps all this, also if it comes between a change and its save.
 - Each turn makes progress: it has at least one entry, and an entry after everything that the session read or failed with before.
@@ -28,7 +28,7 @@ The program can't check its caller. `tests/chat/` checks these duties:
 
 - Only one thread at a time talks to the program, and each question gets its whole answer.
 - The router asks `wake` for a thread after each new message in it, after `join`, `leave`, `quit` and a change of the kept place, and for every thread after `load`.
-- It hands over each log as it is on the disk, in order, with deleted messages in their place.
+- It hands over each log as it is on the disk, in order, with deleted messages in their place. If it cannot read the log for a `wake` after a new message, it reports the error to its own caller.
 - It answers `1` to `save` only if the disk has the new rows, and the old rows are still there if it answers `0`. It reports the error to its own caller.
 - It runs each turn that the program gives, with these entries and their files, and then says `finish` only if the turn ended well, and `fail` or `quit` if not.
 - It puts a new session in place with `claim` or `renew` before the first turn of that session, and throws the session away if the answer is not `given`.

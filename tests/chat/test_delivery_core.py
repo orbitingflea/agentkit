@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -144,7 +145,7 @@ def test_nobody_follows_a_thread_that_cannot_be_read(tmp_path: Path) -> None:
         path = tmp_path / "data" / "p1" / "threads" / f"{thread.id}.jsonl"
         log = path.read_bytes()
         path.write_bytes(log + b"{\n")
-        with pytest.raises(RuntimeError, match="unreadable"):
+        with pytest.raises(json.JSONDecodeError):
             router.subscribe("sess-2", thread.id)
         path.write_bytes(log)
         assert [sub.session_id for sub in router.subscribers_of(thread.id)] == [
@@ -154,3 +155,42 @@ def test_nobody_follows_a_thread_that_cannot_be_read(tmp_path: Path) -> None:
         router.on_message("p1", "k1", "new")
     prompts = [prompt for sid, prompt, *_ in runtime.calls if sid == "sess-2"]
     assert len(prompts) == 1 and "old" not in prompts[0]
+
+
+def test_a_message_that_nobody_can_read_now_gives_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = MockRuntime()
+
+    def fail(*_: object) -> None:
+        raise OSError("disk is away")
+
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        seen = router.ingest_message("p1", "k1", "hi")
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "thread_log", fail)
+            for sync in (True, False):
+                with pytest.raises(OSError, match="disk is away"):
+                    router.wake(seen.thread.id, sync=sync)
+        assert runtime.calls == []
+        router.wake(seen.thread.id, sync=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "thread_log", fail)
+            assert router.unsubscribe("sess-1", seen.thread.id)
+    assert len(runtime.calls) == 1
+
+
+def test_a_name_that_is_no_text_stops_nothing(tmp_path: Path) -> None:
+    name, runtime = "sess-\ud800", MockRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p1", "k1", "one")
+        assert router.session(name) is None
+        thread = core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        with pytest.raises(UnicodeEncodeError):
+            router.subscribe(name, thread.id)
+        router.on_message("p1", "k1", "two")
+        assert [sub.session_id for sub in router.subscribers_of(thread.id)] == [
+            "sess-1"
+        ]
+    assert len(runtime.calls) == 2

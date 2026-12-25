@@ -145,9 +145,9 @@ class Router:
         return None
 
     def _join(self, tid: str, sid: str, *, alone: bool = False) -> str:
-        answer = self._engine.ask("join", tid, sid, alone)[0]
+        answer = self._engine.ask("join", tid, sid, alone, strict=True)[0]
         if answer == "gone":
-            raise RuntimeError(f"Thread {tid!r} is unreadable")
+            raise RuntimeError(f"Thread {tid!r} is gone")
         if answer == "taken":
             raise ValueError(f"Thread {tid!r} already has a session")
         if answer == "in_use":
@@ -155,7 +155,8 @@ class Router:
         return answer
 
     def _wake_and_type(self, tid: str) -> None:
-        self._engine.wake(tid)
+        """Do what follows a change that is already saved, so an unreadable log is no error."""
+        self._engine.wake(tid, strict=False)
         self._engine.show_typing()
 
     @gated
@@ -353,7 +354,7 @@ class Router:
             nonlocal started
             if sid is not None:
                 self._join(t.id, sid)
-            elif not eng.says("open", t.id, eager):
+            elif not eng.says("open", t.id, eager, strict=True):
                 raise RuntimeError(f"Thread {t.key!r} changed before it was open")
             elif eager:
                 started = t.id
