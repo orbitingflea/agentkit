@@ -9,8 +9,12 @@ import json
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
+from agentkit.chat import Core, Router
 from agentkit.chat._wecom_ws import (
     CMD_MSG_CALLBACK,
     CMD_PING,
@@ -20,6 +24,8 @@ from agentkit.chat._wecom_ws import (
     CMD_UPLOAD_FINISH,
     CMD_UPLOAD_INIT,
 )
+from agentkit.chat.testing import MockRuntime
+from agentkit.chat.wecom import WeComAdapter
 
 
 def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
@@ -47,6 +53,43 @@ def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
 
 def msg_frame(req_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return {"cmd": CMD_MSG_CALLBACK, "headers": {"req_id": req_id}, "body": body}
+
+
+def text_frame(
+    msgid: str, text: str, *, user: str, group: str = "", ts: int | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "msgid": msgid,
+        "chattype": "group" if group else "single",
+        "chatid": group,
+        "from": {"userid": user},
+        "msgtype": "text",
+        "text": {"content": text},
+    }
+    if ts is not None:
+        body["create_time"] = ts
+    return msg_frame(f"req-{msgid}", body)
+
+
+@contextmanager
+def running_bridge(
+    adapter: WeComAdapter,
+    data_dir: Path,
+    on_turn: Callable[[str, str, Mapping[str, str]], None],
+) -> Iterator[tuple[Core, Router]]:
+    runner = threading.Thread(target=adapter.run, daemon=True)
+    with (
+        Core(data_dir=data_dir, adapter=adapter) as core,
+        Router(core, runtime=MockRuntime(on_turn=on_turn), data_dir=data_dir) as router,
+    ):
+        adapter.bind(router)
+        runner.start()
+        try:
+            assert adapter.client.wait_ready(15.0)
+            yield core, router
+        finally:
+            adapter.stop()
+            runner.join(timeout=5.0)
 
 
 class FakeWeComGateway:
