@@ -203,3 +203,35 @@ def test_lookup_sees_one_snapshot_during_transfer(
     monkeypatch.setattr(lookup, "_fetch_artifact", transfer_before_metadata)
     assert lookup.get_artifact_by_alias("label:current") == original
     assert reader.download_bytes_by_alias("label:current") == b"second"
+
+
+def test_file_write_precondition_applies_only_to_existing_owned_artifacts(
+    clients: tuple[StoreClient, StoreClient], tmp_path: Path
+) -> None:
+    alice, bob = clients
+    path = tmp_path / "payload"
+    path.write_bytes(b"one")
+    aliases = [f"doc:{i}" for i in range(512)]
+    first = alice.upsert_file_by_aliases(
+        aliases, path, content_type="text/plain", if_content_type="text/plain"
+    )
+    assert set(first.aliases) == set(aliases)
+    assert bob.resolve_alias(aliases[-1]) == first
+    path.write_bytes(b"two")
+    for client, status in ((bob, 403), (alice, 412)):
+        with pytest.raises(StoreHttpError) as caught:
+            client.upsert_file_by_aliases(
+                ["doc:1", "doc:extra"], path, if_content_type="text/html"
+            )
+        assert caught.value.status == status
+    assert alice.resolve_alias("doc:1") == first
+    assert alice.download_bytes(first.artifact_id) == b"one"
+    with pytest.raises(StoreHttpError, match="404"):
+        alice.resolve_alias("doc:extra")
+    second = alice.upsert_file_by_aliases(
+        ["doc:1"], path, content_type="text/html", if_content_type="text/plain"
+    )
+    assert second.artifact_id == first.artifact_id
+    assert second.content_type == "text/html"
+    last = alice.upsert_file_by_aliases(["doc:1"], path, content_type="text/plain")
+    assert last.content_type == "text/plain"

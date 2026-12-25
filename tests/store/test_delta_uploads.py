@@ -22,7 +22,6 @@ from agentkit.store import (
     upload_session,
     write_client_config,
 )
-from agentkit.store._native import sync_native
 from agentkit.store._server import StoreRequestHandler
 
 _OLD = random.Random(1).randbytes(1_000_000)
@@ -113,22 +112,19 @@ def test_session_uploads_send_only_the_changes(
     write_client_config(config, store.url, store.token)
     monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(config))
     session_id = "12345678-1234-1234-1234-123456789abc"
-    root = tmp_path / "projects"
-    session = root / "project" / f"{session_id}.jsonl"
+    session = tmp_path / "projects" / "project" / f"{session_id}.jsonl"
     session.parent.mkdir(parents=True)
     line = json.dumps({"type": "user", "text": _OLD[:300_000].hex()}) + "\n"
     session.write_text(line)
     target = FileSessionTarget(path=str(session))
 
-    sync_native(config, [root])
     upload_session(target)
     with session.open("a") as handle:
         handle.write('{"type": "user", "text": "more"}\n')
-    sync_native(config, [root])
     upload_session(target)
 
-    assert store.encodings == ["gzip"] * 2 + ["rdiff, gzip"] * 2
-    assert max(size for _, size in store.uploads[2:]) < 20_000
+    assert store.encodings == ["gzip", "rdiff, gzip"]
+    assert store.uploads[1][1] < 20_000
     trace = store.client.download_bytes_by_alias(f"native-trace:{session_id}")
     assert trace == session.read_bytes()
 

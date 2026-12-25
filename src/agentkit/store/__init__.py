@@ -1,7 +1,6 @@
 """Authenticated local artifact store."""
 
 from agentkit._store_access._client import StoreClient, resolve_client_config
-from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
 from agentkit._store_access._sessions import fetch_session_excerpt, upload_session
 from agentkit._store_access._tokens import (
     authenticate,
@@ -25,8 +24,6 @@ from agentkit._store_access._types import (
     Artifact,
     ArtifactNotFoundError,
     ArtifactOwnershipError,
-    ArtifactPreconditionError,
-    ClientConfig,
     StoreError,
     StoreHttpError,
     StoreValidationError,
@@ -34,9 +31,8 @@ from agentkit._store_access._types import (
     validate_alias,
 )
 from agentkit.store._archive import ResticArchive
-from agentkit.store._native import sync_native
 from agentkit.store._server import StoreServer, serve
-from agentkit.store._storage import LocalStore, StagedBlob
+from agentkit.store._storage import LocalStore
 
 __all__ = [
     "JSONL_TRANSCRIPT_CONTENT_TYPE",
@@ -45,19 +41,14 @@ __all__ = [
     "Artifact",
     "ArtifactNotFoundError",
     "ArtifactOwnershipError",
-    "ArtifactPreconditionError",
-    "ClientConfig",
     "LocalStore",
     "ResticArchive",
-    "StagedBlob",
     "StoreClient",
     "StoreError",
     "StoreHttpError",
     "StoreServer",
     "StoreValidationError",
     "SyncResult",
-    "TokenHTTPServer",
-    "TokenRequestHandler",
     "authenticate",
     "decode_stored_transcript",
     "default_client_config_path",
@@ -70,7 +61,6 @@ __all__ = [
     "resolve_client_config",
     "revoke_token",
     "serve",
-    "sync_native",
     "upload_session",
     "validate_alias",
     "write_client_config",

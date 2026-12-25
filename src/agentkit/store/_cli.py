@@ -21,11 +21,9 @@ from agentkit._store_access._types import Artifact, StoreError
 from agentkit.agent import (
     SESSION_VIEWS,
     AgentKitAgentError,
-    default_transcript_roots,
     render_session_view,
 )
 from agentkit.store._archive import ResticArchive
-from agentkit.store._native import sync_native
 from agentkit.store._server import DEFAULT_MAX_BYTES, serve
 from agentkit.store._storage import LocalStore
 
@@ -159,18 +157,6 @@ def _build_parser() -> argparse.ArgumentParser:
     resolve_cmd.add_argument("alias")
     resolve_cmd.add_argument("--config", type=Path, default=None)
     resolve_cmd.add_argument("--json", action="store_true", dest="as_json")
-
-    native = sub.add_parser(
-        "sync-native",
-        help="Upload new or changed native transcripts by provider and session ID.",
-    )
-    native.add_argument("--config", type=Path)
-    native.add_argument(
-        "--root",
-        type=Path,
-        action="append",
-        help="Override transcript roots (repeatable).",
-    )
 
     view_cmd = sub.add_parser(
         "view",
@@ -369,13 +355,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_get(args)
         if args.command == "alias":
             return _cmd_alias(args)
-        if args.command == "sync-native":
-            result = sync_native(
-                resolve_client_config_path(args.config),
-                args.root or default_transcript_roots(),
-            )
-            print(json.dumps(result))
-            return 0
         if args.command == "view":
             return _cmd_view(args)
     except (StoreError, AgentKitAgentError, OSError) as exc:
