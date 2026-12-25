@@ -36,6 +36,8 @@ def enabled(home: Path) -> frozenset[str]:
     try:
         config = json.loads(file.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if file.is_symlink():
+            raise ValueError(f"{file}: a link to nothing") from None
         return frozenset(MODULES)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{file}: {exc}") from exc

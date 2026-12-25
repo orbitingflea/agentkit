@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentkit_hook_common::home::current_home;
+use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::json::{check_json_depth, parse_json_unbounded};
 use agentkit_hook_common::modules::load_disabled_modules;
 use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
@@ -23,13 +24,13 @@ pub use state::{
 /// 1,000 levels.
 const MAX_QUEUED_JSON_DEPTH: usize = 900;
 
-pub fn agentkit_helper_home(env_var: &str, default_rel: &str) -> Option<PathBuf> {
-    if let Some(val) = std::env::var_os(env_var) {
-        if !val.is_empty() {
-            return Some(PathBuf::from(val).join("agentkit-helper"));
-        }
-    }
-    Some(current_home()?.join(default_rel).join("agentkit-helper"))
+/// The helper folder in an XDG base folder. The XDG standard says to ignore a relative value.
+fn agentkit_helper_home(env_var: &str, default_rel: &str) -> Option<PathBuf> {
+    let base = std::env::var_os(env_var)
+        .map(PathBuf::from)
+        .filter(|base| base.is_absolute())
+        .or_else(|| Some(current_home()?.join(default_rel)))?;
+    Some(base.join("agentkit-helper"))
 }
 
 fn has_queued_json(queue_dir: &Path) -> bool {
@@ -160,12 +161,19 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
     let cfg_path = cfg_dir.join("config.toml");
     let cfg_text = match fs::read_to_string(&cfg_path) {
         Ok(t) => t,
-        Err(_) => return Ok(()),
+        Err(err) if is_missing_file(&err) => return Ok(()),
+        Err(err) => return Err(format!("cannot read {}: {err}", cfg_path.display())),
     };
-    let conf: toml::Table = match toml::from_str(&cfg_text) {
-        Ok(t) => t,
-        Err(_) => return Ok(()),
-    };
+    // The full error text quotes the bad line, which can hold a secret.
+    let conf: toml::Table = toml::from_str(&cfg_text).map_err(|err| {
+        let before = err.span().and_then(|span| cfg_text.get(..span.start));
+        format!(
+            "{}:{} is not TOML: {}",
+            cfg_path.display(),
+            before.unwrap_or_default().matches('\n').count() + 1,
+            err.message()
+        )
+    })?;
 
     let mut bound: HashSet<&str> = HashSet::new();
     if let Some(plugins) = conf.get("plugin").and_then(toml::Value::as_table) {

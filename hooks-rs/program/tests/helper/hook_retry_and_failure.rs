@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::common::{
@@ -129,6 +129,47 @@ helper = "working"
         fs::read_dir(session.join("working/queue")).unwrap().count(),
         1
     );
+
+    fs::remove_dir_all(home.tmp).unwrap();
+}
+
+#[test]
+fn a_broken_config_is_reported() {
+    let home = home_with_config("agentkit-helper-broken", "\nenv = { TOKEN = \"hidden }\n");
+    let stop = r#"{"event":"Stop","session_id":"s"}"#;
+    let out = run_hook_output(&home.cfg, &home.state, stop, &[]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("config.toml:2 is not TOML"),
+        "got: {stderr:?}"
+    );
+    assert!(!stderr.contains("hidden"), "got: {stderr:?}");
+
+    fs::remove_dir_all(home.tmp).unwrap();
+}
+
+#[test]
+fn a_relative_state_folder_is_ignored() {
+    let home = home_with_config(
+        "agentkit-helper-relative",
+        r#"
+[helper.demo]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"] }]
+work_tokens = 100
+
+[plugin.demo]
+helper = "demo"
+"#,
+    );
+    let stop = r#"{"event":"Stop","launch":"t3-thread","session_id":"s"}"#;
+    assert_eq!(run_hook(&home.cfg, Path::new("state"), stop, &[]), 0);
+
+    let state = home.tmp.join(".local/state/agentkit-helper");
+    let queue = state.join(hex_encode("s")).join("demo/queue");
+    assert_eq!(fs::read_dir(queue).unwrap().count(), 1);
 
     fs::remove_dir_all(home.tmp).unwrap();
 }
