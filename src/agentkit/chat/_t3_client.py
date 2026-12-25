@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import math
+import mimetypes
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -14,6 +17,7 @@ from collections.abc import Callable, Sequence
 from http.client import HTTPMessage
 from typing import IO, TYPE_CHECKING, Any
 
+from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import SessionInvalidError
 
 if TYPE_CHECKING:
@@ -21,7 +25,9 @@ if TYPE_CHECKING:
     from websockets.sync.connection import Connection
 
 _TICKET_PATH = "/api/auth/websocket-ticket/rpc"
-_TICKET_MAX_BYTES = 64 * 1024
+_HTTP_MAX_BYTES = 64 * 1024
+_IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
+_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _WS_MAX_BYTES = 32 * 1024 * 1024
 _OVERSIZE_RETRY_DELAY = 300.0
 _PONG = json.dumps({"_tag": "Pong"})
@@ -118,7 +124,7 @@ class T3Client:
             ):
                 raise ValueError("retry_delays must be finite non-negative numbers")
         ws_scheme = "wss" if parts.scheme == "https" else "ws"
-        self._ticket_url = cleaned_url + _TICKET_PATH
+        self._base_url = cleaned_url
         self._ws_url = f"{ws_scheme}://{parts.netloc}{parts.path}/ws"
         cleaned_token = _require_str(token, "token")
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned_token):
@@ -150,24 +156,7 @@ class T3Client:
     def fetch_ws_ticket(self, deadline: float) -> str:
         """Exchange the Bearer token for a single-use T3 WebSocket RPC ticket."""
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
-        request = urllib.request.Request(
-            self._ticket_url, data=b"", headers=headers, method="POST"
-        )
-        try:
-            with NO_REDIRECT_OPENER.open(
-                request, timeout=_remaining(deadline)
-            ) as response:
-                body = response.read(_TICKET_MAX_BYTES + 1)
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            error = _TransientT3Error if 500 <= exc.code < 600 else RuntimeError
-            raise error(f"T3 websocket ticket request failed: HTTP {exc.code}") from exc
-        except OSError as exc:
-            raise _TransientT3Error(
-                f"T3 websocket ticket request failed: {exc}"
-            ) from exc
-        if len(body) > _TICKET_MAX_BYTES:
-            raise RuntimeError("T3 websocket ticket response is too large")
+        body = self._post("websocket ticket", _TICKET_PATH, b"", headers, deadline)
         try:
             data = json.loads(body)
         except ValueError as exc:
@@ -176,6 +165,59 @@ class T3Client:
         if not isinstance(ticket, str) or not ticket:
             raise RuntimeError("T3 returned a malformed websocket ticket")
         return ticket
+
+    def upload(
+        self, ws: Connection, attachment: Attachment, deadline: float
+    ) -> dict[str, Any]:
+        """Upload one open file and return its `message.dispatch` attachment record."""
+        name, fp = attachment
+        size = os.fstat(fp.fileno()).st_size
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        image = mime in _IMAGE_TYPES and size <= _IMAGE_MAX_BYTES
+        record = {
+            "type": "image" if image else "file",
+            "name": name,
+            "mimeType": mime,
+            "sizeBytes": size,
+        }
+        match rpc(ws, "attachments.createUploadUrl", record, deadline):
+            case {"attachmentId": str() as upload_id, "relativeUrl": str() as path}:
+                pass
+            case _:
+                raise RuntimeError("T3 returned a malformed upload URL")
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(size),
+        }
+        fp.seek(0)
+        self._post("attachment upload", path, fp, headers, deadline)
+        return {**record, "id": upload_id}
+
+    def _post(
+        self,
+        label: str,
+        path: str,
+        data: bytes | io.BufferedIOBase,
+        headers: dict[str, str],
+        deadline: float,
+    ) -> bytes:
+        request = urllib.request.Request(
+            self._base_url + path, data=data, headers=headers, method="POST"
+        )
+        try:
+            with NO_REDIRECT_OPENER.open(
+                request, timeout=_remaining(deadline)
+            ) as response:
+                body = response.read(_HTTP_MAX_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            error = _TransientT3Error if 500 <= exc.code < 600 else RuntimeError
+            raise error(f"T3 {label} request failed: HTTP {exc.code}") from exc
+        except OSError as exc:
+            raise _TransientT3Error(f"T3 {label} request failed: {exc}") from exc
+        if len(body) > _HTTP_MAX_BYTES:
+            raise RuntimeError(f"T3 {label} response is too large")
+        return body
 
     def connect(self, deadline: float | None = None) -> ClientConnection:
         """Open a WebSocket RPC connection to T3 Code."""

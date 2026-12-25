@@ -42,6 +42,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_log": 2,
     "_store": 2,
     "_adapter_port": 2,
+    "_runtime_port": 2,
     # 3: core
     "_core": 3,
     "_core_*": 3,

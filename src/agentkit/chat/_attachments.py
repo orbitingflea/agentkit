@@ -1,4 +1,4 @@
-"""Attachment inputs: local paths, open binary files, and received file descriptors."""
+"""Attachment inputs (paths, open files, received fds) and their stored copies."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ import contextlib
 import fcntl
 import io
 import os
+import shutil
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+
+from agentkit.chat._fsio import fsync_dir
 
 Attachment = tuple[str, io.BufferedIOBase]
 FileInput = str | Attachment
@@ -144,3 +147,28 @@ def resolve_attachments(files: object, stack: contextlib.ExitStack) -> list[Atta
                 "files must be a sequence of path strings or (name, file) pairs"
             )
     return resolved
+
+
+def store_attachments(directory: Path, files: object) -> tuple[str, ...]:
+    """Durably copy `files` into new `directory`, named by position; return their names."""
+    with contextlib.ExitStack() as stack:
+        attachments = resolve_attachments(files, stack)
+        directory.mkdir(parents=True)
+        for index, (_, source) in enumerate(attachments):
+            with (directory / str(index)).open("xb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+    for path in (directory, *directory.parents[:2]):
+        fsync_dir(path)
+    return tuple(name for name, _ in attachments)
+
+
+def open_stored_attachments(
+    directory: Path, names: Sequence[str], stack: contextlib.ExitStack
+) -> list[Attachment]:
+    """Open the copies made by `store_attachments`, registering them in `stack`."""
+    return [
+        (name, stack.enter_context((directory / str(index)).open("rb")))
+        for index, name in enumerate(names)
+    ]

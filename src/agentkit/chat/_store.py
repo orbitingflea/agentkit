@@ -14,6 +14,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from agentkit.chat import _log
+from agentkit.chat._attachments import (
+    Attachment,
+    FileInput,
+    open_stored_attachments,
+    store_attachments,
+)
 from agentkit.chat._fsio import atomic_write_text, fsync_dir
 from agentkit.chat._types import LogEntry, Message, MessageRole, Thread, ThreadLog
 from agentkit.chat._validate import ThreadStatus, check_str, is_valid_segment, segment
@@ -242,7 +248,9 @@ class ThreadStore:
         *,
         reply_hint: str | None = None,
         addressed: bool = True,
+        uploads: Sequence[FileInput] = (),
     ) -> Message:
+        """Append a message; `uploads` are copied into the store and name its `files`."""
         for v, nm in ((author_id, "author_id"), (reply_hint, "reply_hint")):
             if v is not None and not isinstance(v, str):
                 raise TypeError(f"{nm} must be a string or None")
@@ -258,6 +266,8 @@ class ThreadStore:
             raise TypeError("files must be a sequence of non-empty strings")
         path = self._path(p, tid, ".jsonl")
         mid = f"m-{len(_log.read_log(path).entries) + 1}-{secrets.token_hex(3)}"
+        if uploads:
+            files = store_attachments(self._files_dir(p, tid, mid), uploads)
         ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         msg = Message(
             mid,
@@ -272,6 +282,16 @@ class ThreadStore:
         )
         _log.append_record(path, _log.encode_add(msg, ext_id=ext_id))
         return msg
+
+    def _files_dir(self, p: str, tid: str, mid: str) -> Path:
+        return self._path(p, tid, ".files") / segment(mid, "msg_id")
+
+    def open_files(
+        self, p: str, tid: str, msg: Message, stack: contextlib.ExitStack
+    ) -> list[Attachment]:
+        return open_stored_attachments(
+            self._files_dir(p, tid, msg.id), msg.files, stack
+        )
 
     def append_edit(
         self, p: str, tid: str, mid: str, text: str, *, ext_id: str | None = None

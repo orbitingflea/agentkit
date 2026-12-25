@@ -1,0 +1,133 @@
+"""Tests for user attachments on their way from a frontend through Router to a runtime."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+
+import pytest
+from support.chat import chat
+from support.t3_server import UPLOAD_URL_TAG, FakeT3, make_t3_runtime
+
+from agentkit.chat import MockRuntime, SessionInvalidError
+from agentkit.chat._attachments import Attachment
+from agentkit.chat.testing import RecordingAdapter
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeT3]:
+    server = FakeT3()
+    yield server
+    server.close()
+
+
+class FileRuntime(MockRuntime):
+    max_file_bytes = 8
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.received: list[list[tuple[str, bytes]]] = []
+        self.invalid_turns = 0
+
+    def turn(
+        self,
+        session_id: str,
+        input_text: str,
+        env: Mapping[str, str],
+        files: Sequence[Attachment] = (),
+    ) -> None:
+        super().turn(session_id, input_text, env)
+        self.received.append([(name, fp.read()) for name, fp in files])
+        if self.invalid_turns:
+            self.invalid_turns -= 1
+            raise SessionInvalidError("gone")
+
+
+def _write(path: Path, data: bytes) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return str(path)
+
+
+def test_t3_turn_carries_files_as_they_were_on_arrival(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    voice = _write(tmp_path / "in/voice.wav", b"RIFF-voice")
+    photo = _write(tmp_path / "in/photo.png", b"PNG-photo")
+    data_dir = tmp_path / "data"
+    with chat(data_dir, RecordingAdapter(), make_t3_runtime(fake)) as (core, router):
+        got = router.ingest_message("p1", "k1", "listen", files=[voice, photo])
+        Path(voice).unlink()
+        _write(Path(photo), b"replaced")
+        router.dispatch_ingested(got)
+        assert core.list_messages("p1", "k1")[0].files == ("voice.wav", "photo.png")
+
+    (sent,) = fake.commands("message.dispatch")
+    wav, png = sent["attachments"]
+    assert (wav["type"], wav["name"], wav["sizeBytes"]) == ("file", "voice.wav", 10)
+    assert (png["type"], png["name"], png["mimeType"]) == (
+        "image",
+        "photo.png",
+        "image/png",
+    )
+    assert fake.uploads == {wav["id"]: b"RIFF-voice", png["id"]: b"PNG-photo"}
+    (log,) = data_dir.glob("p1/threads/*.jsonl")
+    assert str(tmp_path) not in log.read_text()
+
+
+def test_upload_retry_sends_one_message_without_repeating_done_uploads(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    files = [_write(tmp_path / "in" / n, n.encode()) for n in ("a.txt", "b.txt")]
+    fake.upload_statuses = [204, 503]
+    with chat(tmp_path / "data", RecordingAdapter(), make_t3_runtime(fake)) as (_, r):
+        r.on_message("p1", "k1", "read", files=files)
+
+    (sent,) = fake.commands("message.dispatch")
+    assert [fake.uploads[a["id"]] for a in sent["attachments"]] == [b"a.txt", b"b.txt"]
+    minted = [p["name"] for tag, p in fake.requests if tag == UPLOAD_URL_TAG]
+    assert minted == ["a.txt", "b.txt", "b.txt"]
+
+
+@pytest.mark.parametrize(
+    ("runtime", "data", "error"),
+    [
+        (MockRuntime(), b"x", "Runtime does not support file attachments"),
+        (FileRuntime(), b"", "size must be 1 to 8 bytes"),
+        (FileRuntime(), b"123456789", "size must be 1 to 8 bytes"),
+    ],
+)
+def test_refused_file_stores_nothing(
+    tmp_path: Path, runtime: MockRuntime, data: bytes, error: str
+) -> None:
+    path = _write(tmp_path / "in/a.bin", data)
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        with pytest.raises(ValueError, match=error):
+            router.on_message("p1", "k1", "hi", files=[path])
+        assert core.find_thread_by_key("p1", "k1") is None
+        assert runtime.calls == []
+
+
+def test_rebuilt_session_gets_same_named_files_again(tmp_path: Path) -> None:
+    files = [_write(tmp_path / d / "a.txt", d.encode()) for d in ("one", "two")]
+    runtime = FileRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (_, router):
+        router.on_message("p1", "k1", "warm up")
+        runtime.invalid_turns = 1
+        router.on_message("p1", "k1", "compare", files=files)
+        router.on_message("p1", "k1", "thanks")
+
+    pair = [("a.txt", b"one"), ("a.txt", b"two")]
+    assert runtime.received == [[], pair, pair, []]
+
+
+def test_agent_files_are_not_sent_back_to_runtime(tmp_path: Path) -> None:
+    report = _write(tmp_path / "in/report.txt", b"report")
+    runtime = FileRuntime()
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p1", "k1", "start")
+        core.post("p1", "k1", "done", files=[report])
+        router.on_message("p1", "k1", "next")
+
+    assert "done" in runtime.calls[-1][1]
+    assert runtime.received == [[], []]

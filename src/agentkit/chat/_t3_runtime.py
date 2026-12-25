@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import BoundedDict
 from agentkit.chat._t3_client import T3Client, _require_str, live_thread, rpc
 from agentkit.chat._types import SessionInvalidError
@@ -27,6 +28,8 @@ logger = logging.getLogger("agentkit.chat.t3code")
 
 class T3Runtime:
     """Dispatch-and-return `Runtime` backed by T3 Code threads over WebSocket RPC."""
+
+    max_file_bytes = 50 * 1024 * 1024
 
     def __init__(
         self,
@@ -175,6 +178,7 @@ class T3Runtime:
         session_id: str,
         input_text: str,
         env: Mapping[str, str],
+        files: Sequence[Attachment] = (),
     ) -> None:
         with self._lock:
             pending = self._pending_prompts.get(session_id, "")
@@ -182,6 +186,7 @@ class T3Runtime:
         # delivering the message twice.
         command_id = str(uuid.uuid4())
         message_id = str(uuid.uuid4())
+        uploaded: list[dict[str, Any]] = []
 
         def attempt(deadline: float) -> None:
             with self._client.connect(deadline) as ws:
@@ -197,13 +202,15 @@ class T3Runtime:
                 ):
                     prompt = self._reply_hint
                 text = f"{prompt}\n\n{input_text}" if prompt else input_text
+                for file in files[len(uploaded) :]:
+                    uploaded.append(self._client.upload(ws, file, deadline))
                 command = {
                     "type": "message.dispatch",
                     "commandId": command_id,
                     "threadId": session_id,
                     "messageId": message_id,
                     "text": text,
-                    "attachments": [],
+                    "attachments": uploaded,
                     "dispatchMode": {"type": "start_immediately"},
                     "deliveryIntent": "auto",
                     "createdBy": "user",

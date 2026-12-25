@@ -45,6 +45,7 @@ class ReceiveOpts(TypedDict, total=False):
     addressed: bool
     title_fixed: bool
     adoption_floor: int | None
+    files: Sequence[FileInput]
 
 
 class OpenOpts(TypedDict, total=False):
@@ -226,7 +227,15 @@ class Outbox:
             ref = st.find_by_ext_id(p, tid, r_ext) if rep else None
             rid = ref.id if ref else ""
             m = st.append_message(
-                p, tid, "user", text, ext_id, rid, reply_hint=hint, addressed=addr
+                p,
+                tid,
+                "user",
+                text,
+                ext_id,
+                rid,
+                reply_hint=hint,
+                addressed=addr,
+                uploads=opts.get("files", ()),
             )
             return m, fmt(m, ref)
 
