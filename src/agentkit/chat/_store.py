@@ -22,6 +22,13 @@ from agentkit.chat._attachments import (
     staged_attachments,
 )
 from agentkit.chat._fsio import atomic_write_text, fsync_dir
+from agentkit.chat._store_cache import (
+    CachedLog,
+    LogCache,
+    MetaCache,
+    StatSig,
+    stat_sig,
+)
 from agentkit.chat._types import LogEntry, Message, MessageRole, Thread, ThreadLog
 from agentkit.chat._validate import ThreadStatus, check_str, is_valid_segment, segment
 
@@ -30,7 +37,6 @@ _FIELDS = frozenset(_KEYS)
 _OPT = frozenset(
     {"title_auto", "title_prev", "title_shown", "adoption_floor", "follow"}
 )
-_SCAN_ERRS = (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError)
 __all__ = ["ThreadStore", "check_opt_uint"]
 
 
@@ -46,50 +52,48 @@ def check_opt_uint(value: object, field: str) -> int | None:
     return value
 
 
-def _match_ext(entries: Sequence[LogEntry], ext_id: str) -> LogEntry | None:
-    if not ext_id:
-        return None
-    for r in entries:
-        if r.ext_id == ext_id:
-            return r
-    return next((r for r in entries if ext_id in r.ext_id.split(",")), None)
-
-
 class ThreadStore:
     """Per-thread JSON metadata and JSONL log store; sole owner of `_meta_lock`."""
 
     def __init__(self, data_dir: str | Path) -> None:
-        self._root, self._meta_lock = Path(data_dir), threading.Lock()
+        self._root = Path(data_dir)
+        self._meta_lock = threading.Lock()
+        self._cache_lock = threading.RLock()
+        self._meta_cache = MetaCache(_read_thread_with_sig)
+        self._log_cache = LogCache()
 
     def locked(self) -> AbstractContextManager[bool]:
         return self._meta_lock
 
-    def _path(self, p: str, tid: str, ext: str) -> Path:
-        s = segment
-        return self._root / s(p, "project") / "threads" / f"{s(tid, 'thread_id')}{ext}"
+    def _threads_dir(self, p: str) -> Path:
+        return self._root / segment(p, "project") / "threads"
 
-    def _jsons(self, p: str) -> list[Path]:
-        d = self._root / segment(p, "project") / "threads"
-        return (
-            [f for f in sorted(d.glob("*.json")) if f.name[0] != "."]
-            if d.is_dir()
-            else []
-        )
+    def _path(self, p: str, tid: str, ext: str) -> Path:
+        return self._threads_dir(p) / f"{segment(tid, 'thread_id')}{ext}"
+
+    def _get_log(self, p: str, tid: str) -> CachedLog | None:
+        return self._log_cache.get((p, tid), self._path(p, tid, ".jsonl"))
 
     def create_empty_log(self, p: str, tid: str) -> None:
         path = self._path(p, tid, ".jsonl")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        existed, fd = path.exists(), os.open(path, os.O_WRONLY | os.O_CREAT, 0o666)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if not existed:
-            fsync_dir(path.parent)
+        with self._cache_lock:
+            meta_synced = self._meta_cache.is_dir_synced(p, path.parent)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            existed, fd = path.exists(), os.open(path, os.O_WRONLY | os.O_CREAT, 0o666)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if not existed:
+                fsync_dir(path.parent)
+                self._log_cache.record_empty((p, tid), path)
+                if meta_synced:
+                    self._meta_cache.refresh_dir_sig(p, path.parent)
 
     def load(self, p: str, tid: str) -> Thread | None:
         path = self._path(p, tid, ".json")
-        return _read_thread(path) if path.exists() else None
+        with self._cache_lock:
+            return self._meta_cache.load(p, tid, path)
 
     def require(self, p: str, tid: str) -> Thread:
         if (t := self.load(p, tid)) is None:
@@ -180,21 +184,43 @@ class ThreadStore:
         if not t.follow:
             rec["follow"] = False
         body = json.dumps(rec, ensure_ascii=False, indent=2) + "\n"
-        atomic_write_text(self._path(p, t.id, ".json"), body, prefix=f".{t.id}.")
+        path = self._path(p, t.id, ".json")
+        with self._cache_lock:
+            pre_synced = self._meta_cache.is_dir_synced(p, path.parent)
+            atomic_write_text(path, body, prefix=f".{t.id}.")
+            valid = (
+                t.id[0] != "."
+                and all(isinstance(getattr(t, k), str) for k in _KEYS)
+                and bool(t.key)
+                and t.status in ("open", "done")
+            )
+            snap = (
+                Thread(
+                    t.id,
+                    t.key,
+                    t.title,
+                    t.session_id,
+                    t.status,
+                    auto,
+                    None,
+                    shown if shown else (t.title,),
+                    floor,
+                    t.follow,
+                )
+                if valid
+                else None
+            )
+            self._meta_cache.record_save(p, t.id, path, snap, pre_synced=pre_synced)
 
     def list_all(self, p: str) -> list[Thread]:
-        return [_read_thread(f) for f in self._jsons(p)]
+        d = self._threads_dir(p)
+        with self._cache_lock:
+            return self._meta_cache.list_all(p, d)
 
     def scan(self, p: str) -> list[tuple[str, Thread | Exception]]:
-        rows: list[tuple[str, Thread | Exception]] = []
-        for f in self._jsons(p):
-            try:
-                rows.append((f.stem, _read_thread(f)))
-            except FileNotFoundError:
-                continue
-            except _SCAN_ERRS as exc:
-                rows.append((f.stem, exc))
-        return rows
+        d = self._threads_dir(p)
+        with self._cache_lock:
+            return self._meta_cache.scan(p, d)
 
     def scan_all(
         self, project_filter: Callable[[str], bool] | None = None
@@ -212,7 +238,9 @@ class ThreadStore:
         return rows
 
     def find_by_key(self, p: str, key: str) -> Thread | None:
-        return next((t for t in self.list_all(p) if t.key == key), None)
+        d = self._threads_dir(p)
+        with self._cache_lock:
+            return self._meta_cache.find_by_key(p, d, key)
 
     def list_projects(self) -> list[str]:
         if not self._root.is_dir():
@@ -224,12 +252,13 @@ class ThreadStore:
         ]
 
     def load_exact(self, p: str, tid: str) -> Thread | None:
-        if is_valid_segment(tid) and tid[0] != ".":
-            with contextlib.suppress(FileNotFoundError):
-                d = self._root / segment(p, "project") / "threads"
-                if f"{tid}.json" in os.listdir(d):
-                    return self.load(p, tid)
-        return None
+        if not is_valid_segment(tid) or tid[0] == ".":
+            return None
+        d = self._threads_dir(p)
+        with self._cache_lock:
+            if not self._meta_cache.has_exact(p, tid, d):
+                return None
+        return self.load(p, tid)
 
     def find_by_id(self, tid: str) -> list[tuple[str, Thread]]:
         if not is_valid_segment(tid) or tid[0] == ".":
@@ -269,25 +298,34 @@ class ThreadStore:
         ):
             raise TypeError("files must be a sequence of non-empty strings")
         path = self._path(p, tid, ".jsonl")
-        mid = f"m-{len(_log.read_log(path).entries) + 1}-{secrets.token_hex(3)}"
-        if staged:
-            staging, files = staged
-            keep_staged(staging, self._files_dir(p, tid, mid))
-        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        msg = Message(
-            mid,
-            role,
-            text,
-            ts,
-            reply_to,
-            tuple(files),
-            author_id,
-            reply_hint,
-            addressed,
-            blocks_post,
-        )
-        _log.append_record(path, _log.encode_add(msg, ext_id=ext_id))
-        return msg
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            meta_synced = (cached is None or staged is not None) and (
+                self._meta_cache.is_dir_synced(p, path.parent)
+            )
+            count = 0 if cached is None else len(cached.entries)
+            mid = f"m-{count + 1}-{secrets.token_hex(3)}"
+            if staged:
+                staging, files = staged
+                keep_staged(staging, self._files_dir(p, tid, mid))
+            ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            msg = Message(
+                mid,
+                role,
+                text,
+                ts,
+                reply_to,
+                tuple(files),
+                author_id,
+                reply_hint,
+                addressed,
+                blocks_post,
+            )
+            _log.append_record(path, _log.encode_add(msg, ext_id=ext_id))
+            self._log_cache.record_append((p, tid), path, cached, msg, ext_id)
+            if meta_synced:
+                self._meta_cache.refresh_dir_sig(p, path.parent)
+            return msg
 
     def _files_dir(self, p: str, tid: str, mid: str) -> Path:
         return self._path(p, tid, ".files") / segment(mid, "msg_id")
@@ -296,7 +334,7 @@ class ThreadStore:
         self, p: str, files: object
     ) -> AbstractContextManager[StagedFiles | None]:
         """Copy inbound files for `append_message`; call without holding the lock."""
-        return staged_attachments(self._root / segment(p, "project") / "threads", files)
+        return staged_attachments(self._threads_dir(p), files)
 
     def open_files(
         self, p: str, tid: str, msg: Message, stack: contextlib.ExitStack
@@ -310,34 +348,60 @@ class ThreadStore:
     ) -> None:
         if ext_id is not None and not isinstance(ext_id, str):
             raise TypeError("ext_id must be a string or None")
+        check_str(mid, "msg_id")
+        check_str(text, "text")
         path = self._path(p, tid, ".jsonl")
-        _require_live(path, check_str(mid, "msg_id"))
-        _log.append_record(
-            path, _log.encode_edit(mid, check_str(text, "text"), ext_id=ext_id)
-        )
+        with self._cache_lock:
+            cached, idx, prev = self._require_live_cached(p, tid, mid)
+            _log.append_record(path, _log.encode_edit(mid, text, ext_id=ext_id))
+            self._log_cache.record_edit((p, tid), path, cached, idx, prev, text, ext_id)
 
     def append_delete(self, p: str, tid: str, mid: str) -> None:
+        check_str(mid, "msg_id")
         path = self._path(p, tid, ".jsonl")
-        _require_live(path, check_str(mid, "msg_id"))
-        _log.append_record(path, _log.encode_delete(mid))
+        with self._cache_lock:
+            cached, idx, prev = self._require_live_cached(p, tid, mid)
+            _log.append_record(path, _log.encode_delete(mid))
+            self._log_cache.record_delete((p, tid), path, cached, idx, prev)
+
+    def _require_live_cached(
+        self, p: str, tid: str, msg_id: str
+    ) -> tuple[CachedLog, int, LogEntry]:
+        cached = self._get_log(p, tid)
+        if cached is None or (idx := cached.by_id.get(msg_id)) is None:
+            raise ValueError(f"Unknown message id: {msg_id!r}")
+        rec = cached.entries[idx]
+        if rec.deleted:
+            raise ValueError(f"Message already deleted: {msg_id!r}")
+        return cached, idx, rec
 
     def get_message_with_ext_id(
         self, p: str, tid: str, mid: str
     ) -> tuple[Message, str] | None:
-        for r in self.log(p, tid).entries:
-            if not r.deleted and r.message.id == mid:
-                return r.message, r.ext_id
-        return None
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            if cached is None or (idx := cached.by_id.get(mid)) is None:
+                return None
+            rec = cached.entries[idx]
+            return None if rec.deleted else (rec.message, rec.ext_id)
 
     def find_by_ext_id(self, p: str, tid: str, ext_id: str) -> Message | None:
-        live = [r for r in self.log(p, tid).entries if not r.deleted]
-        return found.message if (found := _match_ext(live, ext_id)) else None
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            if cached is None:
+                return None
+            found = cached.find_ext(ext_id, live_only=True)
+            return None if found is None else found.message
 
     def find_by_ext_id_any(self, p: str, tid: str, ext_id: str) -> LogEntry | None:
-        return _match_ext(self.log(p, tid).entries, ext_id)
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            return None if cached is None else cached.find_ext(ext_id, live_only=False)
 
     def log(self, p: str, tid: str) -> ThreadLog:
-        return _log.read_log(self._path(p, tid, ".jsonl"))
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            return ThreadLog() if cached is None else cached.to_thread_log()
 
     def log_signature(self, p: str, tid: str) -> tuple[int, int] | None:
         try:
@@ -347,20 +411,38 @@ class ThreadStore:
             return None
 
     def list_messages(self, p: str, tid: str) -> list[Message]:
-        return self.log(p, tid).live
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            if cached is None:
+                return []
+            return [e.message for e in cached.entries if not e.deleted]
 
     def list_message_records(self, p: str, tid: str) -> list[tuple[Message, str]]:
-        return [
-            (r.message, r.ext_id) for r in self.log(p, tid).entries if not r.deleted
-        ]
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            if cached is None:
+                return []
+            return [(e.message, e.ext_id) for e in cached.entries if not e.deleted]
 
     def list_messages_after(
         self, p: str, tid: str, after: str | None = None
     ) -> list[Message]:
-        return self.log(p, tid).after(after)
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            if not after:
+                return (
+                    []
+                    if cached is None
+                    else [e.message for e in cached.entries if not e.deleted]
+                )
+            if cached is None or (idx := cached.by_id.get(after)) is None:
+                raise ValueError(f"Unknown message id: {after!r}")
+            return [e.message for e in cached.entries[idx + 1 :] if not e.deleted]
 
     def has_user_messages(self, p: str, tid: str) -> bool:
-        return any(e.message.role == "user" for e in self.log(p, tid).entries)
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            return cached is not None and cached.user_count > 0
 
     def thread_mtime(self, p: str, tid: str) -> float:
         latest = 0.0
@@ -370,17 +452,15 @@ class ThreadStore:
         return latest
 
 
-def _require_live(path: Path, msg_id: str) -> LogEntry:
-    for rec in _log.read_log(path).entries:
-        if rec.message.id == msg_id:
-            if rec.deleted:
-                raise ValueError(f"Message already deleted: {msg_id!r}")
-            return rec
-    raise ValueError(f"Unknown message id: {msg_id!r}")
+def _read_thread_with_sig(path: Path) -> tuple[StatSig, Thread]:
+    with path.open("rb") as handle:
+        sig = stat_sig(os.fstat(handle.fileno()))
+        raw_text = handle.read().decode("utf-8")
+    return sig, _parse_thread(raw_text, path)
 
 
-def _read_thread(path: Path) -> Thread:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+def _parse_thread(raw_text: str, path: Path) -> Thread:
+    raw = json.loads(raw_text)
     if (
         isinstance(raw, dict)
         and raw.keys() - _OPT == _FIELDS | {"summary"}
