@@ -285,26 +285,12 @@ def _next_negotiation_frontier(
     parents: Mapping[str, tuple[str, ...]],
     tried: set[str],
 ) -> str | None:
-    boundary_of: dict[str, frozenset[str]] = {}
-    for sha in commits:
-        reached: set[str] = set()
-        for parent in parents[sha]:
-            if parent in boundary_of:
-                reached.update(boundary_of[parent])
-            else:
-                reached.add(parent)
-        boundary_of[sha] = frozenset(reached)
-
     for sha in reversed(commits):
-        sha_boundary = boundary_of[sha]
-        if not sha_boundary:
+        sha_parents = parents[sha]
+        if len(sha_parents) < 2:
             continue
-        for parent in parents[sha]:
-            if (
-                parent in boundary_of
-                and parent not in tried
-                and boundary_of[parent] < sha_boundary
-            ):
+        for parent in sha_parents:
+            if parent in parents and parent not in tried:
                 return parent
     return None
 
