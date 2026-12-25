@@ -13,7 +13,7 @@ from agentkit.chat._types import LogEntry, Message, MessageRole, ThreadLog
 
 _ADD_FIELDS = frozenset({"op", "id", "role", "text", "ts", "ext_id"})
 _ADD_OPTIONAL_FIELDS = frozenset(
-    {"reply_to", "files", "author_id", "reply_hint", "addressed"}
+    {"reply_to", "files", "author_id", "reply_hint", "addressed", "blocks_post"}
 )
 _EDIT_FIELDS = frozenset({"op", "id", "text"})
 _EDIT_OPTIONAL_FIELDS = frozenset({"ext_id"})
@@ -49,6 +49,8 @@ def encode_add(message: Message, ext_id: str = "") -> dict[str, Any]:
         record["reply_hint"] = message.reply_hint
     if not message.addressed:
         record["addressed"] = False
+    if not message.blocks_post:
+        record["blocks_post"] = False
     return record
 
 
@@ -82,6 +84,7 @@ def _fold_add(
     author_id = raw.get("author_id")
     reply_hint = raw.get("reply_hint")
     addressed = raw.get("addressed", True)
+    blocks_post = raw.get("blocks_post", True)
     if (
         raw.keys() - _ADD_OPTIONAL_FIELDS != _ADD_FIELDS
         or not all(isinstance(raw[field], str) for field in _ADD_FIELDS)
@@ -90,6 +93,7 @@ def _fold_add(
         or not isinstance(author_id, (str, type(None)))
         or not isinstance(reply_hint, (str, type(None)))
         or not isinstance(addressed, bool)
+        or not isinstance(blocks_post, bool)
     ):
         raise ValueError(f"Malformed add record at {path}:{line_no}")
     role = raw["role"]
@@ -111,6 +115,7 @@ def _fold_add(
                 author_id=author_id,
                 reply_hint=reply_hint,
                 addressed=addressed,
+                blocks_post=blocks_post,
             ),
             deleted=False,
             ext_id=raw["ext_id"],

@@ -471,6 +471,7 @@ class MeetingAdapter:
                         self._project,
                         meeting.bot_id,
                         text,
+                        blocks_post=False,
                         files=[(filename, fp)],
                     )
             else:
@@ -478,6 +479,7 @@ class MeetingAdapter:
                     self._project,
                     meeting.bot_id,
                     text,
+                    blocks_post=False,
                 )
             last_tid = ingested.thread.id
             if not sync:

@@ -249,6 +249,7 @@ class ThreadStore:
         *,
         reply_hint: str | None = None,
         addressed: bool = True,
+        blocks_post: bool = True,
         staged: StagedFiles | None = None,
     ) -> Message:
         """Append a message; `staged` files are kept with it and name its `files`."""
@@ -257,6 +258,8 @@ class ThreadStore:
                 raise TypeError(f"{nm} must be a string or None")
         if not isinstance(addressed, bool):
             raise TypeError("addressed must be a bool")
+        if not isinstance(blocks_post, bool):
+            raise TypeError("blocks_post must be a bool")
         check_str(ext_id, "ext_id")
         check_str(reply_to, "reply_to")
         if (
@@ -281,6 +284,7 @@ class ThreadStore:
             author_id,
             reply_hint,
             addressed,
+            blocks_post,
         )
         _log.append_record(path, _log.encode_add(msg, ext_id=ext_id))
         return msg
