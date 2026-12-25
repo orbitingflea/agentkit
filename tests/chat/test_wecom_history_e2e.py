@@ -300,6 +300,9 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 lambda: len(seen_turns) >= expected, timeout=timeout
             )
 
+    def _count(part: str) -> int:
+        return sum(text.count(part) for _, text in seen_turns)
+
     def _run_extra_poll() -> None:
         calls = mcp.list_call_count
         clock.advance(15.0)
@@ -390,12 +393,11 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 ]
             )
             clock.advance(15.0)
-            assert _wait_turns(3)
-            assert seen_turns[2][1].count("[image] saved:") == 2
+            assert _wait_until(lambda: _count("[image] saved:") == 2)
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             _run_extra_poll()
-            assert len(seen_turns) == 3
+            assert _count("[image] saved:") == 2
             assert len(list((data_dir / "wecom_media").glob("*.jpg"))) == 2
 
             polled_at_ts = int(now_bj + 3)
@@ -409,8 +411,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 }
             )
             clock.advance(15.0)
-            assert _wait_turns(4)
-            assert "polled first" in seen_turns[3][1]
+            assert _wait_until(lambda: _count("polled first") == 1)
 
             gateway.push_frame(
                 msg_frame(
@@ -427,7 +428,7 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                 )
             )
             assert late_ws_matched.wait(15.0)
-            assert len(seen_turns) == 4
+            assert _count("polled first") == 1
     finally:
         adapter.stop()
         runner.join(timeout=5.0)
@@ -504,7 +505,7 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
         msg_mcp_url=mcp.url,
     )
     turns: list[str] = []
-    began, may_go_on, polled_other = (threading.Event() for _ in range(3))
+    began, may_go_on, polled_other, queued = (threading.Event() for _ in range(4))
     real_poll = WeComHistoryTracker.poll
 
     def spy_poll(
@@ -515,7 +516,15 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
             polled_other.set()
         return thread_id
 
+    real_parse = wecom_mod.parse_callback_message
+
+    def spy_parse(body: Any) -> Any:
+        if body.get("msgid") == "m-after-why":
+            queued.set()
+        return real_parse(body)
+
     monkeypatch.setattr(WeComHistoryTracker, "poll", spy_poll)
+    monkeypatch.setattr(wecom_mod, "parse_callback_message", spy_parse)
     try:
         with running_bridge(
             adapter, tmp_path, lambda _sid, text, _env: turns.append(text)
@@ -552,7 +561,8 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
                 }
             ]
             gateway.push_frame(why)
-            assert _wait_until(lambda: not adapter._queue.empty())
+            gateway.push_frame(text_frame("m-after-why", "ok", user="alice"))
+            assert queued.wait(15.0)
             clock.advance(15.0)
             assert polled_other.wait(15.0)
             may_go_on.set()

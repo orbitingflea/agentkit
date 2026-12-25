@@ -241,20 +241,24 @@ class WeComAdapter:
         self._queue.put(msg)
 
     def _worker_loop(self) -> None:
-        while True:
-            msg = self._queue.get()
-            if msg is None:
-                return
-            delivered = False
+        while (msg := self._queue.get()) is not None:
+            router = self._router
             try:
-                delivered = self._deliver_inbound(msg)
+                if router is None:
+                    raise RuntimeError("WeCom adapter has no router")
+                thread_id = self._store_inbound(router, msg)
+                self._settle(msg.msgid, stored=True)
+                if thread_id is not None:
+                    router.wake(thread_id)
             except Exception:
+                self._settle(msg.msgid, stored=False)
                 logger.exception("Failed to deliver WeCom message %s", msg.msgid)
-            finally:
-                with self._seen_lock:
-                    self._in_flight.pop(msg.msgid)
-                    if delivered:
-                        self._seen[msg.msgid] = True
+
+    def _settle(self, msgid: str, *, stored: bool) -> None:
+        with self._seen_lock:
+            self._in_flight.pop(msgid, None)
+            if stored:
+                self._seen[msgid] = True
 
     def _store(self, router: Router, chattype: str, chat_id: str, title: str) -> Store:
         project = self.chat_project(chattype, chat_id)
@@ -289,10 +293,8 @@ class WeComAdapter:
             except Exception:
                 logger.exception("WeCom history poll failed for %s", chat_id)
 
-    def _deliver_inbound(self, msg: InboundMessage) -> bool:
-        router = self._router
-        if router is None:
-            return False
+    def _store_inbound(self, router: Router, msg: InboundMessage) -> str | None:
+        """Store `msg` and return the thread to wake, or None for a known message."""
         saved: list[tuple[str, str]] = []
         for idx, item in enumerate(msg.media):
             try:
@@ -310,9 +312,8 @@ class WeComAdapter:
         text = format_inbound_text(msg, saved)
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
         store = self._store(router, msg.chattype, msg.chatid, title)
-        thread_id: str | None
         if msg.chattype == "group" and self._history is not None:
-            thread_id = self._history.receive(
+            return self._history.receive(
                 msg.chatid,
                 msg.msgtype,
                 msg.text,
@@ -321,11 +322,7 @@ class WeComAdapter:
                 ext_id=msg.msgid,
                 store=store,
             )
-        else:
-            thread_id = store(text, msg.msgid, True)
-        if thread_id is not None:
-            router.wake(thread_id)
-        return True
+        return store(text, msg.msgid, True)
 
     def run(self) -> None:
         """Start inbound workers and run the WeCom WebSocket loop until `stop()`."""
