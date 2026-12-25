@@ -43,6 +43,8 @@ from tests.memory._compactor_mcp_client import (
     noop_compactor_runner,
 )
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -133,7 +135,7 @@ def _write_host_toml(
 
 @pytest.mark.parametrize("max_input_tokens", [3800, 3250])
 def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
-    tmp_path: Path, max_input_tokens: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_input_tokens: int
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -187,6 +189,7 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
         prompts.append(req.prompt)
         return noop_compactor_runner(req)
 
+    monkeypatch.setattr(_SLICE_LIMIT, max_input_tokens)
     out = run_compactor(
         synced,
         None,
@@ -198,7 +201,6 @@ def test_283_channel_wake_advances_aux_pages_without_repeating_page_zero(
         runner_override={"fake": _capture_runner},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=max_input_tokens,
     )
     assert out.status in {"applied", "noop"}
     assert len(prompts) >= 3
@@ -504,6 +506,7 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         prompts.append(req.prompt)
         return noop_compactor_runner(req)
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3400)
     out = run_compactor(
         synced,
         None,
@@ -515,7 +518,6 @@ def test_review_fixes_positional_state_timeout_aux_stability_and_sync_cooldown(
         runner_override={"fake": _capture_i07},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=3400,
     )
     assert out.status in {"applied", "noop"}
     assert len(prompts) >= 3

@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from agentkit.memory import CompactorConfig, Pool
-from agentkit.memory._ids import item_id_created_epoch, item_sort_key
+from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
     _LOCKS_DIRNAME,
     atomic_write_json,
     ensure_real_state_dir,
     ensure_safe_dir,
     file_lock,
+    finite_nonneg_float,
     nonneg_int,
     read_regular_bytes,
 )
@@ -92,13 +92,6 @@ class CompactorState:
 _Record = TypeVar("_Record", ChannelProgress, ItemBackoff, CompactorState)
 
 
-def _finite_nonneg_float(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
-    num = float(value)
-    return num if math.isfinite(num) and num >= 0.0 else 0.0
-
-
 def compactor_lock_path(state_dir: Path, pool: Pool) -> Path:
     """Return `<state_dir>/locks/compactor-<pool>.lock` after creating its directory safely."""
     real_state = ensure_real_state_dir(state_dir)
@@ -121,7 +114,7 @@ def _load_fields(cls: type[_Record], entry: Mapping[str, Any]) -> _Record:
     for f in fields(cls):
         default, value = getattr(record, f.name), entry.get(f.name)
         if isinstance(default, float):
-            setattr(record, f.name, _finite_nonneg_float(value))
+            setattr(record, f.name, finite_nonneg_float(value))
         elif isinstance(default, int):
             setattr(record, f.name, nonneg_int(value))
         elif isinstance(default, str) and isinstance(value, str):
@@ -290,17 +283,8 @@ def sort_buffer_by_age(
     buffer_created_at: Mapping[str, float],
 ) -> list[tuple[float, str]]:
     """Return `(created_epoch, item_id)` sorted oldest-first with deterministic ID tiebreak."""
-    rows: list[tuple[float, str]] = []
-    for bid in buffer_ids:
-        created = buffer_created_at.get(bid)
-        ts = (
-            created
-            if created is not None and math.isfinite(created) and created > 0.0
-            else item_id_created_epoch(bid)
-        )
-        rows.append((ts, bid))
-    rows.sort(key=lambda pair: (pair[0], item_sort_key(pair[1])))
-    return rows
+    rows = [(buffer_created_at[bid], bid) for bid in buffer_ids]
+    return sorted(rows, key=lambda pair: (pair[0], item_sort_key(pair[1])))
 
 
 def _eligible_buffer_sorted(
@@ -326,12 +310,9 @@ def next_unit(
     now: float,
     *,
     miss_counts: Mapping[str, int] = {},
-    buffer_created_at: Mapping[str, float] = {},
-    enforce_min_gap: bool = True,
+    buffer_created_at: Mapping[str, float],
 ) -> CompactorUnit | None:
     """Select the next starvation-free Compactor wake unit per R6 priority ordering."""
-    if enforce_min_gap and is_within_min_gap(compactor_state.last_run_at, policy, now):
-        return None
 
     min_gap_s = policy.min_gap_minutes * 60.0
     patrol_interval_s = policy.patrol_interval_hours * 3600.0

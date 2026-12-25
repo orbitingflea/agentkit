@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import MappingProxyType
 
+import pytest
+
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     CompactorConfig,
@@ -32,6 +34,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor_scheduler import load_compactor_state
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
 
 def _make_cfg(
@@ -271,6 +275,7 @@ def test_i08_i15_i37_buffer_verify_cas_and_untouched_backoff(tmp_path: Path) -> 
 
 def test_multipage_buffer_flush_files_all_pages_without_skipping(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -358,6 +363,7 @@ def test_multipage_buffer_flush_files_all_pages_without_skipping(
                 filed_set.update(visible_bufs)
         return OrganizerResult(reply="Filed visible buffer slice.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3600)
     out = run_compactor(
         synced,
         None,
@@ -367,7 +373,6 @@ def test_multipage_buffer_flush_files_all_pages_without_skipping(
         mode="flush",
         runner_override={"fake": runner},
         enforce_min_gap=False,
-        max_input_tokens=3600,
     )
     assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
     assert len(pages_seen) >= 2

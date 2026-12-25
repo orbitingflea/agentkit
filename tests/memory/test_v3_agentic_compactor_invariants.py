@@ -33,6 +33,8 @@ from agentkit.memory import (
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
 
+_SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
+
 
 def _make_cfg(
     tmp_path: Path,
@@ -58,49 +60,6 @@ def _make_cfg(
             min_gap_minutes=0.0,
         ),
         custom_runners=MappingProxyType({}),
-    )
-
-
-def test_i01_unapplied_json_operations_in_reply_fail_loudly(tmp_path: Path) -> None:
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    cfg = _make_cfg(tmp_path, synced=synced)
-    iid, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="k1",
-        summary="Fact",
-        sources=("repo:a.md#L1#sha:0123456789ab",),
-        body="Body.",
-        auto_commit=False,
-    )
-
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={
-            "fake": lambda _: OrganizerResult(
-                reply=json.dumps(
-                    {"operations": [{"op": "file", "id": iid, "channels": ["global"]}]}
-                )
-            )
-        },
-        enforce_min_gap=False,
-        auto_commit=False,
-    )
-    assert out.status == "runner_failed"
-    assert out.error_kind == "protocol_error"
-    assert (
-        load_routing(synced, None, state_dir=cfg.paths.state_dir)
-        .channels["global"]
-        .checked_synced
-        == "1970-01-01"
     )
 
 
@@ -234,6 +193,7 @@ def test_i05_channel_cas_detects_concurrent_membership_change(tmp_path: Path) ->
 
 def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resolution(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     repo = tmp_path / "repo"
@@ -340,6 +300,7 @@ def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resol
             assert not retry.is_error, retry.text
             return OrganizerResult(reply="Filed page-1 card after conflict CAS retry.")
 
+    monkeypatch.setattr(_SLICE_LIMIT, 3600)
     out = run_compactor(
         synced,
         None,
@@ -350,7 +311,6 @@ def test_i06_later_buffer_page_reloads_fresh_snapshot_and_handles_conflict_resol
         runner_override={"fake": _runner},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=3600,
     )
     assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
     assert page_idx >= 2 and saw_fresh_body
@@ -459,6 +419,7 @@ def test_i08_later_unrecovered_apply_error_fails_slice_even_after_earlier_apply(
     [
         "I could not inspect this channel. The memory tools are unavailable.",
         json.dumps({"discard_ids": ["s-03k9ma10001"]}),
+        json.dumps({"operations": [{"op": "delete_item", "id": "s-03k9ma10001"}]}),
     ],
 )
 def test_toolless_or_legacy_reply_fails_without_advancing_checked(

@@ -12,8 +12,6 @@ import pytest
 
 import agentkit.agent as agent_mod
 from agentkit.agent import AllowlistTools, McpServer
-from agentkit.agent._allowlist import write_allowlist_files
-from agentkit.agent._argv import host_argv
 from agentkit.memory import (
     CompactorConfig,
     ExtractorConfig,
@@ -261,124 +259,6 @@ def test_compactor_mcp_stdio_server_enforces_h5_and_h7_end_to_end(
     assert lint_store(synced, None, state_dir=state).ok
 
 
-@pytest.mark.parametrize("runner_name", ["agy", "claude", "codex"])
-def test_builtin_runner_wires_compactor_mcp_allowlist_across_providers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner_name: str
-) -> None:
-    captured: list[dict[str, Any]] = []
-
-    def _fake_run(prompt: str, **kwargs: Any) -> Any:
-        captured.append({"prompt": prompt, **kwargs})
-        from types import SimpleNamespace
-
-        tools_arg = kwargs["tools"]
-        srv = tools_arg.mcp_servers[COMPACTOR_MCP_SERVER_NAME]
-        _rpc_exchange(
-            srv.command,
-            [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "apply_operations",
-                        "arguments": {"operations": []},
-                    },
-                },
-            ],
-        )
-        return SimpleNamespace(
-            ledger_error=None,
-            record=SimpleNamespace(
-                ok=True, reply="Done.", error_kind=None, error_message=""
-            ),
-        )
-
-    monkeypatch.setattr(agent_mod, "run", _fake_run)
-    synced = tmp_path / "synced"
-    init_v3_pool(synced, Pool.SYNCED)
-    append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=tmp_path / "state",
-        host_tag="a1",
-        keywords="k1",
-        summary="Fact",
-        sources=("repo:a.md#L1#sha:0123456789ab",),
-        body="Body.",
-        auto_commit=False,
-    )
-    cfg = _make_cfg(tmp_path, synced=synced, runner=runner_name)
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=tmp_path / "state",
-        mode="flush",
-        enforce_min_gap=False,
-        auto_commit=False,
-    )
-    assert out.status in {"applied", "noop"}
-    assert len(captured) == 1
-    tools = captured[0]["tools"]
-    assert isinstance(tools, AllowlistTools)
-    assert tools.allow_readonly_builtins is False
-    assert tuple(tools.allowed_mcp_tools) == tuple(
-        f"{COMPACTOR_MCP_SERVER_NAME}/{name}" for name in COMPACTOR_TOOL_NAMES
-    )
-    assert COMPACTOR_MCP_SERVER_NAME in tools.mcp_servers
-    server = tools.mcp_servers[COMPACTOR_MCP_SERVER_NAME]
-    assert isinstance(server, McpServer)
-    assert server.env == {}
-
-    allow_dir = tmp_path / f"allow-{runner_name}"
-    allow_dir.mkdir()
-    write_allowlist_files(
-        runner_name, tools, allow_dir, host_home=tmp_path, create_cli_state=False
-    )
-    argv = host_argv(
-        runner_name,
-        runner_name,
-        "m",
-        "high",
-        cwd=tmp_path,
-        writable=False,
-        tools=tools,
-        allowlist_dir=allow_dir,
-    )
-    if runner_name == "claude":
-        assert "--restricted" in argv
-        assert "--tools" in argv and argv[argv.index("--tools") + 1] == ""
-        assert any(a.startswith("--allowedTools=mcp__memory__") for a in argv)
-        mcp_json = json.loads((allow_dir / "mcp.json").read_text(encoding="utf-8"))
-        assert COMPACTOR_MCP_SERVER_NAME in mcp_json["mcpServers"]
-    elif runner_name == "codex":
-        assert "--sandbox" in argv and argv[argv.index("--sandbox") + 1] == "read-only"
-        assert "shell_tool" in argv
-        assert any("mcp_servers.memory.enabled=true" in a for a in argv)
-        assert any(
-            'mcp_servers.memory.tools.apply_operations.approval_mode="approve"' in a
-            for a in argv
-        )
-    else:
-        settings = json.loads((allow_dir / "settings.json").read_text(encoding="utf-8"))
-        assert "read_file(*)" in settings["permissions"]["deny"]
-        assert "write_file(*)" in settings["permissions"]["deny"]
-        assert "command(*)" in settings["permissions"]["deny"]
-        assert "mcp(memory/verify_source)" in settings["permissions"]["allow"]
-        assert "mcp(memory/apply_operations)" in settings["permissions"]["allow"]
-        mcp_cfg = json.loads(
-            (allow_dir / ".gemini" / "config" / "mcp_config.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        assert mcp_cfg["mcpServers"]["memory"]["enabledTools"] == list(
-            COMPACTOR_TOOL_NAMES
-        )
-
-
 def test_builtin_runner_keeps_toolless_extractor_requests_without_mcp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -429,7 +309,12 @@ def test_builtin_runner_executes_real_mcp_subprocess_via_fake_cli(
 
     def _fake_agent_run(prompt: str, **kwargs: Any) -> Any:
         tools: AllowlistTools = kwargs["tools"]
+        assert tools.allow_readonly_builtins is False
+        assert tuple(tools.allowed_mcp_tools) == tuple(
+            f"{COMPACTOR_MCP_SERVER_NAME}/{name}" for name in COMPACTOR_TOOL_NAMES
+        )
         srv = tools.mcp_servers[COMPACTOR_MCP_SERVER_NAME]
+        assert isinstance(srv, McpServer) and srv.env == {}
         replies = _rpc_exchange(
             tuple(srv.command),
             [

@@ -291,6 +291,7 @@ def test_i093_merge_and_update_item_reject_non_string_fields(tmp_path: Path) -> 
 
 def test_i094_multipage_patrol_deleting_channel_advances_patrol(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
@@ -333,21 +334,12 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         calls += 1
         assert "(page 1, more pages follow)" in req.prompt
         with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "delete_channel",
-                            "slug": "alpha",
-                            "merge_into": "global",
-                        }
-                    ]
-                },
-            )
+            op = {"op": "delete_channel", "slug": "alpha", "merge_into": "global"}
+            res = mcp.call("apply_operations", {"operations": [op]})
             assert not res.is_error, res.text
         return OrganizerResult(reply="Deleted alpha channel.")
 
+    monkeypatch.setattr("agentkit.memory._compactor_slice.MAX_INPUT_TOKENS", 4500)
     out = run_compactor(
         synced,
         None,
@@ -359,7 +351,6 @@ def test_i094_multipage_patrol_deleting_channel_advances_patrol(
         runner_override={"fake": _delete_on_first_page},
         enforce_min_gap=False,
         auto_commit=False,
-        max_input_tokens=4500,
         now_fn=lambda: now,
     )
     assert out.status == "applied"

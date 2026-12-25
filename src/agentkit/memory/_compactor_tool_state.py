@@ -164,12 +164,3 @@ def fold_telemetry_events(
             summary.channels_deleted.update(event["channels_deleted"])
             summary.patrol_channel_rev = event["patrol_channel_rev"]
     return summary
-
-
-__all__ = [
-    "CompactorToolContext",
-    "ToolTelemetrySummary",
-    "fold_telemetry_events",
-    "item_to_dict",
-    "verify_requested_sources",
-]
