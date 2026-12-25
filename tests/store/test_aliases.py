@@ -42,6 +42,17 @@ def test_validate_alias_and_artifact_payload_rules() -> None:
     assert Artifact.from_dict(payload).aliases == ()
     with pytest.raises(StoreError, match="invalid artifact metadata"):
         Artifact.from_dict({**payload, "aliases": "not-a-list"})
+    for bad_aliases in (
+        ["no-colon"],
+        ["T3:up"],
+        ["t3:"],
+        ["t3:a", "t3:a"],
+        ["t3:b", "t3:a"],
+    ):
+        with pytest.raises(StoreError, match="invalid artifact metadata"):
+            Artifact.from_dict({**payload, "aliases": bad_aliases})
+    many = [f"t3:k{i:04d}" for i in range(1025)]
+    assert Artifact.from_dict({**payload, "aliases": many}).aliases == tuple(many)
 
 
 def test_foreign_keys_enforced_and_cascade_delete(tmp_path: Path) -> None:

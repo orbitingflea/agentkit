@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from agentkit.store import (
     StoreError,
+    StoreValidationError,
     authenticate,
     issue_token,
     list_tokens,
@@ -85,6 +89,67 @@ def test_invalid_client_config_raises_store_error(tmp_path: Path) -> None:
     bad.write_text(json.dumps({"url": "http://localhost"}), encoding="utf-8")
     with pytest.raises(StoreError):
         load_client_config(bad)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "   ",
+        "localhost:8765",
+        "store.example.com",
+        "ftp://store.example.com",
+        "http://",
+        "https:///",
+        "http://:8765",
+        "http://store.example.com:abc",
+        "http://store.example.com:0",
+        "http://store.example.com:99999",
+        "http://[::1",
+        "http://store.example.com?a=1",
+        "http://store.example.com#frag",
+        "http://user:pass@store.example.com",
+        "http://store.example.com\n",
+    ],
+)
+def test_client_config_and_login_reject_malformed_urls(
+    tmp_path: Path, bad_url: str
+) -> None:
+    cfg = tmp_path / "store.json"
+    write_client_config(cfg, "https://store.example.com", "good-token")
+    original = cfg.read_text(encoding="utf-8")
+
+    with pytest.raises(StoreValidationError):
+        write_client_config(cfg, bad_url, "new-token")
+    assert cfg.read_text(encoding="utf-8") == original
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentkit",
+            "store",
+            "login",
+            "--url",
+            bad_url,
+            "--config",
+            str(cfg),
+        ],
+        env={**os.environ, "HOME": str(tmp_path)},
+        input="new-token\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert cfg.read_text(encoding="utf-8") == original
+
+    bad_cfg = tmp_path / "bad-url.json"
+    bad_cfg.write_text(
+        json.dumps({"url": bad_url, "token": "good-token"}), encoding="utf-8"
+    )
+    with pytest.raises(StoreError):
+        load_client_config(bad_cfg)
 
 
 def test_concurrent_issue_token_preserves_all_entries(tmp_path: Path) -> None:
