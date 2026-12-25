@@ -9,7 +9,7 @@ from agentkit.agent._errors import (
     SessionViewError,
     SubscriptionError,
 )
-from agentkit.agent._launch import Session, run
+from agentkit.agent._launch import run
 from agentkit.agent._limits import (
     check_input_limit,
     estimate_input_tokens,
@@ -17,7 +17,6 @@ from agentkit.agent._limits import (
 )
 from agentkit.agent._mounts import (
     DEFAULT_SANDBOX_CWD,
-    RESERVED_MOUNT_ROOTS,
     build_mounts_map,
     validate_mounts,
 )
@@ -29,6 +28,7 @@ from agentkit.agent._rounds import (
 )
 from agentkit.agent._sandbox import auth_file_secrets
 from agentkit.agent._scrub import SecretScrubber
+from agentkit.agent._session import Session
 from agentkit.agent._session_export import (
     excerpt_exported_session,
     export_t3_trace,
@@ -118,7 +118,6 @@ from agentkit.agent._view_snapshot import (
     decode_t3_session_view,
 )
 from agentkit.agent._view_types import (
-    SESSION_EVENT_KINDS,
     SESSION_VIEWS,
     SessionEvent,
     SessionEventKind,
@@ -136,8 +135,6 @@ __all__ = [
     "FULL_TOOLS",
     "KNOWN_PROVIDERS",
     "LAUNCH_LANES",
-    "RESERVED_MOUNT_ROOTS",
-    "SESSION_EVENT_KINDS",
     "SESSION_VIEWS",
     "AgentKitAgentError",
     "AllowlistTools",

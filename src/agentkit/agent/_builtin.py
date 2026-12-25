@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -17,7 +18,6 @@ from typing import Final, TypeAlias
 
 from agentkit.agent._argv import InvalidResumeError
 from agentkit.agent._env_hook import (
-    HookLane,
     HookMode,
     LaunchHookError,
     PreparedLaunch,
@@ -30,6 +30,7 @@ from agentkit.agent._proc import ProcError, ProcOutcome, run_process
 from agentkit.agent._types import (
     ErrorKind,
     FullTools,
+    LaunchLane,
     OneShotRequest,
     RunnerResult,
     SandboxWorkspace,
@@ -79,8 +80,6 @@ class BwrapWrap:
     options: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not self.binary:
-            raise ConfigError("BwrapWrap.binary must not be empty")
         object.__setattr__(self, "options", tuple(self.options))
 
 
@@ -98,10 +97,7 @@ class SpawnPlan:
     secrets: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        argv = tuple(self.argv)
-        if not argv:
-            raise ConfigError("SpawnPlan.argv must not be empty")
-        object.__setattr__(self, "argv", argv)
+        object.__setattr__(self, "argv", tuple(self.argv))
         object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
         object.__setattr__(
             self,
@@ -128,7 +124,7 @@ def _eligible_alternate_providers(
     req: OneShotRequest,
     *,
     runner: str,
-    lane: HookLane,
+    lane: LaunchLane,
     ephemeral: bool,
 ) -> tuple[str, ...]:
     pass_env = (
@@ -212,25 +208,23 @@ def finish_builtin(
     elapsed = int((time.monotonic() - started) * 1000)
     stderr = outcome.stderr
     transcript = outcome.stdout + (b"\n--- stderr ---\n" + stderr if stderr else b"")
+    make_result = functools.partial(
+        RunnerResult,
+        home_isolated=home_isolated,
+        transcript=transcript,
+        secrets=secrets,
+        duration_ms=elapsed,
+        peak_memory_mb=outcome.peak_memory_mb,
+    )
     if outcome.timed_out:
-        return RunnerResult(
+        return make_result(
             error_kind="timed_out",
             error_message=f"timed out after {timeout_seconds:g}s",
-            home_isolated=home_isolated,
-            transcript=transcript,
-            secrets=secrets,
-            duration_ms=elapsed,
-            peak_memory_mb=outcome.peak_memory_mb,
         )
     if outcome.memory_exceeded:
-        return RunnerResult(
+        return make_result(
             error_kind="memory_limit",
             error_message=f"exceeded {memory_limit_mb} MB memory limit",
-            home_isolated=home_isolated,
-            transcript=transcript,
-            secrets=secrets,
-            duration_ms=elapsed,
-            peak_memory_mb=outcome.peak_memory_mb,
         )
     parsed = parse_output(runner, outcome.stdout)
     sid = "" if parsed.invalid_session_id else parsed.session_id
@@ -240,7 +234,7 @@ def finish_builtin(
         and parsed.session_id is not None
         and parsed.session_id.lower() != resume_id.lower()
     ):
-        return RunnerResult(
+        return make_result(
             error_kind="session_invalid",
             error_message=(
                 f"codex started new thread {parsed.session_id}"
@@ -248,25 +242,14 @@ def finish_builtin(
             ),
             usage=parsed.usage,
             native_session_id=None,
-            home_isolated=home_isolated,
-            transcript=transcript,
-            secrets=secrets,
-            duration_ms=elapsed,
-            peak_memory_mb=outcome.peak_memory_mb,
         )
     if outcome.returncode == 0 and parsed.error_kind is None:
-        return RunnerResult(
+        return make_result(
             reply=parsed.reply,
             usage=parsed.usage,
             native_session_id=sid,
-            home_isolated=home_isolated,
-            transcript=transcript,
-            secrets=secrets,
-            duration_ms=elapsed,
-            peak_memory_mb=outcome.peak_memory_mb,
         )
     stderr_text = stderr.decode("utf-8", "replace").strip()
-    # Unparsable stdout says less than stderr does, so stderr replaces it.
     noise = parsed.error_kind == "invalid_output" and stderr_text
     parts = ("" if noise else parsed.error_message, stderr_text)
     detail = "\n".join(dict.fromkeys(p for p in parts if p))
@@ -276,16 +259,11 @@ def finish_builtin(
         nonzero = "cli_exit_nonzero" if outcome.returncode != 0 else None
         classified = classify_error(detail, resuming=resume_id is not None)
         kind = classified or reported or nonzero or kind or "runner_error"
-    return RunnerResult(
+    return make_result(
         error_kind=kind,
         error_message=detail or f"exit {outcome.returncode}",
         usage=parsed.usage,
         native_session_id=sid,
-        home_isolated=home_isolated,
-        transcript=transcript,
-        secrets=secrets,
-        duration_ms=elapsed,
-        peak_memory_mb=outcome.peak_memory_mb,
     )
 
 
@@ -296,21 +274,8 @@ def _execute_plan(
     timeout_seconds: float,
     memory_limit_mb: int,
 ) -> ProcOutcome:
-    if plan.bwrap is not None:
-        with tempfile.TemporaryFile() as options:
-            fd = write_bwrap_args(options, plan.bwrap.options)
-            return run_process(
-                [plan.bwrap.binary, "--args", str(fd), "--", *plan.argv],
-                stdin=stdin,
-                env=plan.env,
-                child_memrun_overrides=plan.child_memrun_overrides,
-                cwd=plan.cwd,
-                timeout_seconds=timeout_seconds,
-                memory_limit_mb=memory_limit_mb,
-                pass_fds=(fd,),
-            )
-    return run_process(
-        plan.argv,
+    run = functools.partial(
+        run_process,
         stdin=stdin,
         env=plan.env,
         child_memrun_overrides=plan.child_memrun_overrides,
@@ -318,6 +283,14 @@ def _execute_plan(
         timeout_seconds=timeout_seconds,
         memory_limit_mb=memory_limit_mb,
     )
+    if plan.bwrap is not None:
+        with tempfile.TemporaryFile() as options:
+            fd = write_bwrap_args(options, plan.bwrap.options)
+            return run(
+                [plan.bwrap.binary, "--args", str(fd), "--", *plan.argv],
+                pass_fds=(fd,),
+            )
+    return run(plan.argv)
 
 
 def run_builtin(
@@ -327,7 +300,7 @@ def run_builtin(
     home_isolated: bool,
     memory_limit_mb: int,
     mode: HookMode,
-    lane: HookLane,
+    lane: LaunchLane,
     ephemeral: bool,
     cwd_for_hook: str,
     plan_spawn: PlanFactory,

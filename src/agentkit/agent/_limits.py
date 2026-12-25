@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -39,7 +40,9 @@ def default_host_config_path() -> Path | None:
         return None
 
 
-def _load_model_max_input_tokens(config_path: Path | None = None) -> dict[str, int]:
+def load_host_config_section(
+    section: str, config_path: Path | None = None
+) -> dict[str, object]:
     path = default_host_config_path() if config_path is None else config_path
     if path is None:
         return {}
@@ -58,12 +61,18 @@ def _load_model_max_input_tokens(config_path: Path | None = None) -> dict[str, i
     if not isinstance(data, dict):
         _log.warning("ignoring %s: root must be a JSON object", path)
         return {}
-    raw_map = data.get("modelMaxInputTokens")
-    if raw_map is None:
+    raw_section = data.get(section)
+    if raw_section is None:
         return {}
-    if not isinstance(raw_map, dict):
-        _log.warning("ignoring modelMaxInputTokens in %s: must be a JSON object", path)
+    if not isinstance(raw_section, dict):
+        _log.warning("ignoring %s in %s: must be a JSON object", section, path)
         return {}
+    return raw_section
+
+
+def _load_model_max_input_tokens(config_path: Path | None = None) -> dict[str, int]:
+    path = default_host_config_path() if config_path is None else config_path
+    raw_map = load_host_config_section("modelMaxInputTokens", config_path)
     limits: dict[str, int] = {}
     for pattern, value in raw_map.items():
         if not isinstance(pattern, str) or not pattern:
@@ -88,38 +97,13 @@ def _load_model_max_input_tokens(config_path: Path | None = None) -> dict[str, i
     return limits
 
 
+_GLOB_TOKEN_RE = re.compile(r"\[!?+\]?+[^\]]*\]|.", re.DOTALL)
+
+
 def _pattern_specificity(pattern: str) -> tuple[bool, int, int]:
-    has_glob = False
-    literal = 0
-    tokens = 0
-    i = 0
-    n = len(pattern)
-    while i < n:
-        ch = pattern[i]
-        if ch in "*?":
-            has_glob = True
-            tokens += 1
-            i += 1
-        elif ch == "[":
-            j = i + 1
-            if j < n and pattern[j] == "!":
-                j += 1
-            if j < n and pattern[j] == "]":
-                j += 1
-            close = pattern.find("]", j)
-            if close != -1:
-                has_glob = True
-                tokens += 1
-                i = close + 1
-            else:
-                literal += 1
-                tokens += 1
-                i += 1
-        else:
-            literal += 1
-            tokens += 1
-            i += 1
-    return (not has_glob, literal, tokens)
+    tokens = _GLOB_TOKEN_RE.findall(pattern)
+    literal = sum(1 for tok in tokens if len(tok) == 1 and tok not in "*?")
+    return (literal == len(tokens), literal, len(tokens))
 
 
 def _match_glob_limit(model: str, table: Mapping[str, int]) -> int | None:
@@ -155,10 +139,7 @@ def resolve_max_input_tokens(
     host_match = _match_glob_limit(model, _load_model_max_input_tokens(config_path))
     if host_match is not None:
         return None if host_match == 0 else host_match
-    default_match = _match_glob_limit(model, DEFAULT_MODEL_MAX_INPUT_TOKENS)
-    if default_match is not None:
-        return None if default_match == 0 else default_match
-    return None
+    return _match_glob_limit(model, DEFAULT_MODEL_MAX_INPUT_TOKENS)
 
 
 def estimate_text_tokens(text: str) -> int:

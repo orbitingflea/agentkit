@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Final, Literal, TypeAlias, get_args
 
 from agentkit.agent._errors import ConfigError
@@ -21,9 +21,6 @@ SessionEventKind: TypeAlias = Literal[
     "tool_result",
     "thinking",
 ]
-SESSION_EVENT_KINDS: Final[frozenset[SessionEventKind]] = frozenset(
-    get_args(SessionEventKind)
-)
 
 SessionSourceKind: TypeAlias = Literal["local", "t3", "archive"]
 
@@ -85,21 +82,10 @@ class SessionEvent(_Estimated):
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "kind": self.kind,
-            "text": self.text,
-            "line": self.line,
-            "ts": self.ts,
-            "tool_name": self.tool_name,
-            "proxy_name": self.proxy_name,
-            "args": _plain_json(self.args),
-            "call_id": self.call_id,
-            "is_error": self.is_error,
-            "status": self.status,
-            "exit_code": self.exit_code,
-            "output": self.output,
-            "item_id": self.item_id,
-            "run_id": self.run_id,
-            "from_voice": self.from_voice,
+            f.name: (
+                _plain_json(self.args) if f.name == "args" else getattr(self, f.name)
+            )
+            for f in fields(self)
         }
 
 

@@ -18,10 +18,10 @@ from agentkit.agent import (
     SessionViewError,
     resolve_session_source_excerpt,
 )
-from agentkit.agent._view_archive import (
+from agentkit.agent._view_archive import resolve_archived_for_session_id
+from agentkit.agent._view_archive_config import (
     ARCHIVE_DIR_ENV,
     resolve_archive_config,
-    resolve_archived_for_session_id,
 )
 from agentkit.memory import (
     RECEIPT_LOG_ENV_VAR,

@@ -24,13 +24,11 @@ from agentkit.agent._types import (
     FullTools,
     LaunchConfig,
     OneShotRequest,
-    RunnerKind,
     RunnerResult,
     TokenUsage,
     Tools,
     ToolsKind,
     WorkspaceKind,
-    _check_name,
 )
 
 MAX_ERROR_CHARS = 2_000
@@ -44,8 +42,6 @@ class _RunnerCrashed(Exception):
 def call_custom(
     runner: CustomRunner, req: OneShotRequest, scrub: SecretScrubber
 ) -> RunnerResult:
-    # Any exception from caller code becomes a runner_error result; the debug log
-    # carries only the scrubbed traceback.
     started = time.monotonic()
     try:
         try:
@@ -85,16 +81,6 @@ def check_common(
         raise ConfigError("store_prompt must be a bool")
 
 
-def check_system_prompt(
-    system_prompt: object, runner: RunnerKind | CustomRunner
-) -> None:
-    if system_prompt is None:
-        return
-    _check_name(system_prompt, "system_prompt", empty_ok=True)
-    if isinstance(runner, str) and runner != "claude":
-        raise ConfigError(f"runner {runner!r} does not support system_prompt")
-
-
 def clean_session_id(raw: str | None, scrub: SecretScrubber) -> str | None:
     sid = sanitize_session_id(raw)
     if sid is not None and scrub.scrub_text(sid) != sid:
@@ -112,7 +98,7 @@ def tools_kind(tools: Tools) -> ToolsKind:
     return "allowlist" if isinstance(tools, AllowlistTools) else "full"
 
 
-def build_record(
+def record_and_save(
     *,
     call_id: str,
     prompt: str,
@@ -121,16 +107,18 @@ def build_record(
     tools_kind: ToolsKind,
     source: str,
     tags: Mapping[str, str],
+    ledger_path: Path | Literal[_Default.LEDGER] | None,
     scrub: SecretScrubber,
     result: RunnerResult,
     elapsed: int,
     usage: TokenUsage,
     sid: str | None,
-) -> CallRecord:
+    store_prompt: bool = True,
+) -> CallResult:
     scrub.add(result.secrets)
     runner = config.runner
     reply = None if result.reply is None else scrub.scrub_text(result.reply)
-    return CallRecord(
+    record = CallRecord(
         call_id=call_id,
         written=datetime.now(UTC),
         duration_ms=result.duration_ms or elapsed,
@@ -151,39 +139,6 @@ def build_record(
         reply=reply,
         transcript=scrub.scrub_bytes(result.transcript),
         peak_memory_mb=result.peak_memory_mb,
-    )
-
-
-def record_and_save(
-    *,
-    call_id: str,
-    prompt: str,
-    config: LaunchConfig,
-    workspace_kind: WorkspaceKind,
-    tools_kind: ToolsKind,
-    source: str,
-    tags: Mapping[str, str],
-    ledger_path: Path | Literal[_Default.LEDGER] | None,
-    scrub: SecretScrubber,
-    result: RunnerResult,
-    elapsed: int,
-    usage: TokenUsage,
-    sid: str | None,
-    store_prompt: bool = True,
-) -> CallResult:
-    record = build_record(
-        call_id=call_id,
-        prompt=prompt,
-        config=config,
-        workspace_kind=workspace_kind,
-        tools_kind=tools_kind,
-        source=source,
-        tags=tags,
-        scrub=scrub,
-        result=result,
-        elapsed=elapsed,
-        usage=usage,
-        sid=sid,
     )
     if ledger_path is None:
         return CallResult(record)

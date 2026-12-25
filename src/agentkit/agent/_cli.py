@@ -16,10 +16,8 @@ import agentkit.agent
 from agentkit.agent._sub_cli import register_subscription_commands
 from agentkit.agent._types import MIN_MEMORY_LIMIT_MB
 from agentkit.agent._view import _read_thread_archive
-from agentkit.agent._view_archive import (
-    resolve_archive_config,
-    resolve_archived_attachments,
-)
+from agentkit.agent._view_archive import resolve_archived_attachments
+from agentkit.agent._view_archive_config import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 
 _PAYLOAD = ("prompt", "reply", "transcript")
@@ -272,12 +270,7 @@ def _view(args: argparse.Namespace) -> int:
             return 1
     args.view = args.view or "trace"
     args.start_line = args.start_line or 1
-    explicit_count = (
-        int(args.target is not None)
-        + int(args.path is not None)
-        + int(args.thread is not None)
-    )
-    if explicit_count != 1:
+    if (args.target, args.path, args.thread).count(None) != 2:
         raise agentkit.agent.ConfigError(
             "provide exactly one target: positional target, --path, or --thread"
         )

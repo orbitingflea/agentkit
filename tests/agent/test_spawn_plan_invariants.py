@@ -25,11 +25,10 @@ from agentkit.agent import (
 from agentkit.agent._allowlist import codex_allowlist_args
 from agentkit.agent._argv import (
     InvalidResumeError,
+    _build_argv,
     builtin_argv,
-    host_argv,
-    host_argv_and_secrets,
 )
-from agentkit.agent._builtin import BwrapWrap, SpawnPlan, resolve_binary, run_builtin
+from agentkit.agent._builtin import SpawnPlan, resolve_binary, run_builtin
 from agentkit.agent._env_hook import PreparedLaunch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -209,34 +208,38 @@ def test_shared_argv_parity_and_mode_differences(tmp_path: Path) -> None:
         mcp_servers={"srv": McpServer(["python3", "s.py"], {"K": secret})},
         allowed_mcp_tools=("srv/run",),
     )
-    c_host, c_sec = host_argv_and_secrets(
-        "claude", "/bin/claude", "m", "high", tools=tools, allowlist_dir=tmp_path
-    )
-    assert c_host == host_argv(
-        "claude", "/bin/claude", "m", "high", tools=tools, allowlist_dir=tmp_path
+    c_host, c_sec = _build_argv(
+        "claude",
+        "/bin/claude",
+        "m",
+        "high",
+        sandboxed=False,
+        tools=tools,
+        allowlist_dir=tmp_path,
     )
     assert c_sec == ()
     assert "--safe-mode" not in c_host
     assert "--safe-mode" in builtin_argv("claude", "/bin/claude", "m", "high")
 
-    x_host, x_sec = host_argv_and_secrets(
-        "codex", "/bin/codex", "m", "high", tools=tools
+    x_host, x_sec = _build_argv(
+        "codex", "/bin/codex", "m", "high", sandboxed=False, tools=tools
     )
-    assert x_host == host_argv("codex", "/bin/codex", "m", "high", tools=tools)
     assert x_sec == (secret,)
     x_sb = builtin_argv("codex", "/bin/codex", "m", "high")
     assert "project_root_markers=[]" in x_sb
     assert "--dangerously-bypass-approvals-and-sandbox" in x_sb
     assert "--sandbox" in x_host
 
-    a_host, a_sec = host_argv_and_secrets("agy", "/bin/agy", "m", "low")
+    a_host, a_sec = _build_argv("agy", "/bin/agy", "m", "low", sandboxed=False)
     a_sb = builtin_argv("agy", "/bin/agy", "m", "low")
     assert a_sec == ()
     assert a_host[a_host.index("--output-format") + 1] == "stream-json"
     assert a_sb[a_sb.index("--output-format") + 1] == "json"
 
     with pytest.raises(InvalidResumeError):
-        host_argv("codex", "/bin/codex", "m", "low", resume_id="not-a-uuid")
+        _build_argv(
+            "codex", "/bin/codex", "m", "low", sandboxed=False, resume_id="not-a-uuid"
+        )
     with pytest.raises(ConfigError):
         builtin_argv("codex", "/bin/codex", "m", "low", system_prompt_file="/sp")
     with pytest.raises(ConfigError):
@@ -244,11 +247,6 @@ def test_shared_argv_parity_and_mode_differences(tmp_path: Path) -> None:
 
 
 def test_spawn_plan_and_resolve_binary_invariants(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError):
-        SpawnPlan(argv=(), env={})
-    with pytest.raises(ConfigError):
-        BwrapWrap(binary="", options=())
-
     mutable_env = {"A": "1"}
     plan = SpawnPlan(
         argv=("/bin/true",),

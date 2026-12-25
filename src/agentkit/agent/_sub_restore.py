@@ -17,6 +17,7 @@ from agentkit.agent._sub_nudge import (
     format_entry_line,
     handle_post_tool,
     init_read_tracker,
+    is_regular_file,
     resolve_transcript_path,
 )
 from agentkit.agent._sub_scope import (
@@ -90,10 +91,7 @@ def _matching_defaults(
         if default_launch != launch:
             continue
         expanded = expand_path(raw, home=home, cwd=cwd)
-        try:
-            if not stat.S_ISREG(os.stat(expanded).st_mode):
-                continue
-        except OSError:
+        if not is_regular_file(expanded):
             continue
         real = os.path.realpath(expanded)
         if real not in seen:
@@ -293,11 +291,7 @@ def _handle_post_compact(
         )
 
     entries = state.entries if state is not None else ()
-    effective_allow = (
-        state.allowlist
-        if state is not None and state.allowlist is not None
-        else allowlist
-    )
+    effective_allow = state.allowlist if state is not None else allowlist
     parts = [_handle(scope.token, effective_allow), COMPACT_PRECEDENCE]
     if corrupt is not None:
         parts.append(
@@ -458,11 +452,7 @@ def run_restoration(
         handle = _handle(scope.token, norm_allow)
         result = f"{handle}\nWarning: subscription state is corrupt ({exc}); list may be incomplete."
     else:
-        effective_allow = (
-            state.allowlist
-            if state is not None and state.allowlist is not None
-            else norm_allow
-        )
+        effective_allow = state.allowlist if state is not None else norm_allow
         handle = _handle(scope.token, effective_allow)
         if outcome in {"seeded", "handoff"} and state is not None and state.entries:
             init_read_tracker(

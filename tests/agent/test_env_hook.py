@@ -16,7 +16,7 @@ from agentkit.agent import (
     Session,
     run,
 )
-from agentkit.agent._argv import builtin_argv, host_argv
+from agentkit.agent._argv import _build_argv, builtin_argv
 from agentkit.agent._env_hook import (
     HookMount,
     LaunchHookError,
@@ -125,24 +125,37 @@ def test_resolve_launch_hook_precedence_and_empty_override() -> None:
 
 
 def test_extra_args_placement_for_all_runners() -> None:
-    c = host_argv("claude", "/x/claude", "m", "high", extra_args=["--foo", "1"])
+    c = _build_argv(
+        "claude", "/x/claude", "m", "high", sandboxed=False, extra_args=["--foo", "1"]
+    )[0]
     assert "--foo" in c and c[c.index("--foo") + 1] == "1"
 
-    x = host_argv("codex", "/x/codex", "m", "high", extra_args=["-c", "k=v"])
+    x = _build_argv(
+        "codex", "/x/codex", "m", "high", sandboxed=False, extra_args=["-c", "k=v"]
+    )[0]
     assert x[-3:] == ["-c", "k=v", "-"]
 
-    x_res = host_argv(
+    x_res = _build_argv(
         "codex",
         "/x/codex",
         "m",
         "high",
+        sandboxed=False,
         persist=True,
         resume_id=_CODEX_TID,
         extra_args=["-c", "k=v"],
-    )
+    )[0]
     assert x_res[-5:] == ["-c", "k=v", "resume", _CODEX_TID, "-"]
 
-    a = host_argv("agy", "/x/agy", "m", "high", resume_id="c-1", extra_args=["--x"])
+    a = _build_argv(
+        "agy",
+        "/x/agy",
+        "m",
+        "high",
+        sandboxed=False,
+        resume_id="c-1",
+        extra_args=["--x"],
+    )[0]
     assert a[-3:] == ["--x", "--conversation", "c-1"]
 
     sb_x = builtin_argv("codex", "/x/codex", "m", "high", extra_args=["-c", "k=v"])
@@ -238,6 +251,7 @@ def test_prepare_no_available_account_and_invalid_responses(
             cwd=str(work),
             mode="host",
             ephemeral=True,
+            env={},
         )
     assert exc.value.error_kind == "setup_failed"
 

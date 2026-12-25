@@ -16,7 +16,7 @@ from agentkit.agent import (
     read_call,
     run,
 )
-from agentkit.agent._argv import host_argv
+from agentkit.agent._argv import _build_argv
 from agentkit.agent._builtin import classify_error
 
 _TID = "019d0000-0000-7000-8000-00000000000"
@@ -68,35 +68,52 @@ print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status"
 
 
 def test_host_argv_stateless_stateful_resume_and_readonly() -> None:
-    c_one = host_argv("claude", "/x/claude", "m", "high")
+    c_one = _build_argv("claude", "/x/claude", "m", "high", sandboxed=False)[0]
     assert "--no-session-persistence" in c_one and "--resume" not in c_one
     assert c_one[c_one.index("--permission-mode") + 1] == "bypassPermissions"
     assert not any(a.startswith("--disallowedTools") for a in c_one)
     assert "--restricted" not in c_one and "--safe-mode" not in c_one
 
-    c_ro = host_argv("claude", "/x/claude", "m", "high", writable=False, persist=True)
+    c_ro = _build_argv(
+        "claude",
+        "/x/claude",
+        "m",
+        "high",
+        sandboxed=False,
+        writable=False,
+        persist=True,
+    )[0]
     assert "--no-session-persistence" not in c_ro
     assert c_ro[c_ro.index("--permission-mode") + 1] == "dontAsk"
     assert "--disallowedTools=Edit,Write,NotebookEdit,Bash" in c_ro
 
-    c_res = host_argv("claude", "/x/claude", "m", "high", persist=True, resume_id="s-1")
+    c_res = _build_argv(
+        "claude",
+        "/x/claude",
+        "m",
+        "high",
+        sandboxed=False,
+        persist=True,
+        resume_id="s-1",
+    )[0]
     assert "--no-session-persistence" not in c_res
     assert c_res[-2:] == ["--resume", "s-1"]
 
-    x_one = host_argv("codex", "/x/codex", "m", "low")
+    x_one = _build_argv("codex", "/x/codex", "m", "low", sandboxed=False)[0]
     assert "--ephemeral" in x_one and x_one[-1] == "-"
     assert x_one[x_one.index("--sandbox") + 1] == "workspace-write"
 
-    x_res = host_argv(
+    x_res = _build_argv(
         "codex",
         "/x/codex",
         "m",
         "low",
+        sandboxed=False,
         cwd=Path("/repo"),
         writable=False,
         persist=True,
         resume_id=_T1,
-    )
+    )[0]
     assert "--ephemeral" not in x_res
     resume_idx = x_res.index("resume")
     assert x_res.index("--sandbox") < resume_idx
@@ -104,28 +121,41 @@ def test_host_argv_stateless_stateful_resume_and_readonly() -> None:
     assert x_res.index("-C") < resume_idx and x_res[x_res.index("-C") + 1] == "/repo"
     assert x_res.index("--json") < resume_idx and x_res.index("-m") < resume_idx
     assert x_res[resume_idx:] == ["resume", _T1, "-"]
-    x_upper = host_argv("codex", "/x/codex", "m", "low", resume_id=_T1.upper())
+    x_upper = _build_argv(
+        "codex", "/x/codex", "m", "low", sandboxed=False, resume_id=_T1.upper()
+    )[0]
     assert x_upper[-3:] == ["resume", _T1.upper(), "-"]
 
-    a_one = host_argv("agy", "/x/agy", "m", "low")
+    a_one = _build_argv("agy", "/x/agy", "m", "low", sandboxed=False)[0]
     assert a_one[a_one.index("--output-format") + 1] == "stream-json"
     assert "--conversation" not in a_one and "--settings" not in a_one
 
-    a_res = host_argv(
-        "agy", "/x/agy", "m", "low", writable=False, persist=True, resume_id="c-1"
-    )
+    a_res = _build_argv(
+        "agy",
+        "/x/agy",
+        "m",
+        "low",
+        sandboxed=False,
+        writable=False,
+        persist=True,
+        resume_id="c-1",
+    )[0]
     assert a_res[-2:] == ["--conversation", "c-1"]
     settings = json.loads(a_res[a_res.index("--settings") + 1])
     assert set(settings["permissions"]["deny"]) == {"write_file(*)", "command(*)"}
 
     for bad in ("-flag", "..", "a/b"):
         with pytest.raises(ConfigError):
-            host_argv("claude", "/x/claude", "m", "low", resume_id=bad)
+            _build_argv(
+                "claude", "/x/claude", "m", "low", sandboxed=False, resume_id=bad
+            )
     for bad_codex in _BAD_UUIDS:
         with pytest.raises(ConfigError, match="UUID"):
-            host_argv("codex", "/x/codex", "m", "low", resume_id=bad_codex)
+            _build_argv(
+                "codex", "/x/codex", "m", "low", sandboxed=False, resume_id=bad_codex
+            )
     with pytest.raises(ConfigError):
-        host_argv("other", "/x/other", "m", "low")
+        _build_argv("other", "/x/other", "m", "low", sandboxed=False)
 
 
 def test_classify_error_maps_session_invalid_only_when_resuming() -> None:
