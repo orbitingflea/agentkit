@@ -4,7 +4,7 @@ import builtins
 import os
 import re
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -83,13 +83,16 @@ def _read_next_id(pinned: PinnedDir) -> int | None:
 
 
 def _write_next_id(pinned: PinnedDir, next_id: int) -> None:
-    tmp_name = pinned.write_temp(f"{next_id}\n".encode("ascii"))
+    if next_id > _MAX_SAFE_NEXT_ID:
+        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {next_id}")
+    pinned.write_atomic(_NEXT_ID_NAME, f"{next_id}\n".encode("ascii"))
+
+
+def _parse_card(text: str, name: str, expected_id: str) -> Task:
     try:
-        pinned.replace(tmp_name, _NEXT_ID_NAME)
-    except BaseException:
-        pinned.unlink_quiet(tmp_name)
-        raise
-    pinned.fsync(strict=True)
+        return parse_task(text, expected_id=expected_id)
+    except ValidationError as exc:
+        raise ValidationError(f"{name}: {exc}") from exc
 
 
 def _not_found(task_id: str) -> TaskNotFoundError:
@@ -118,10 +121,6 @@ class TaskStore:
         self._root = Path(root).expanduser()
         self._on_event = on_event
 
-    @property
-    def root(self) -> Path:
-        return self._root
-
     def _emit(self, task_id: str, old: Task | None, new: Task | None) -> TaskEvent:
         event = TaskEvent(
             task_id=task_id,
@@ -134,32 +133,20 @@ class TaskStore:
         return event
 
     @contextmanager
-    def _open_task(self, task_id: str) -> Generator[tuple[PinnedDir, Task], None, None]:
-        checked_id = validate_task_id(task_id)
-        with open_root_dir(self._root, create=False) as pinned:
-            if pinned is None:
-                raise _not_found(checked_id)
-            try:
-                text = pinned.read_regular_text(f"{checked_id}.md")
-            except FileNotFoundError as exc:
-                raise _not_found(checked_id) from exc
-            yield pinned, parse_task(text, expected_id=checked_id)
-
-    @contextmanager
-    def _open_task_locked(
-        self, task_id: str
+    def _open_task(
+        self, task_id: str, *, locked: bool = False
     ) -> Generator[tuple[PinnedDir, Task], None, None]:
         checked_id = validate_task_id(task_id)
         target_name = f"{checked_id}.md"
         with open_root_dir(self._root, create=False) as pinned:
             if pinned is None:
                 raise _not_found(checked_id)
-            with pinned.lock_root():
+            with pinned.lock_root() if locked else nullcontext():
                 try:
                     text = pinned.read_regular_text(target_name)
                 except FileNotFoundError as exc:
                     raise _not_found(checked_id) from exc
-                yield pinned, parse_task(text, expected_id=checked_id)
+                yield pinned, _parse_card(text, target_name, checked_id)
 
     def get(self, task_id: str) -> Task:
         with self._open_task(task_id) as (_, task):
@@ -190,7 +177,7 @@ class TaskStore:
                     text = pinned.read_regular_text(name)
                 except FileNotFoundError:
                     continue
-                task = parse_task(text, expected_id=stem)
+                task = _parse_card(text, name, stem)
                 if checked_state is not None:
                     if task.state != checked_state:
                         continue
@@ -254,19 +241,14 @@ class TaskStore:
 
                 candidate_id = f"t-{next_num}"
                 task = replace(template, id=candidate_id)
-                target_name = f"{candidate_id}.md"
-                tmp_name = pinned.write_temp(format_task(task).encode("utf-8"))
-                try:
-                    pinned.link(tmp_name, target_name)
-                except BaseException:
-                    pinned.unlink_quiet(tmp_name)
-                    raise
-                pinned.unlink_quiet(tmp_name)
-                pinned.fsync()
-                created = task
+                pinned.write_atomic(
+                    f"{candidate_id}.md",
+                    format_task(task).encode("utf-8"),
+                    exclusive=True,
+                )
 
-        self._emit(created.id, None, created)
-        return created
+        self._emit(task.id, None, task)
+        return task
 
     def update(
         self,
@@ -284,7 +266,7 @@ class TaskStore:
     ) -> Task:
         if expected_revision is not None:
             validate_revision(expected_revision, "expected_revision")
-        with self._open_task_locked(task_id) as (pinned, old):
+        with self._open_task(task_id, locked=True) as (pinned, old):
             if expected_revision is not None and old.revision != expected_revision:
                 raise ConflictError(
                     f"task {old.id} was modified concurrently: "
@@ -329,34 +311,38 @@ class TaskStore:
                 ask=None if isinstance(ask, _UnsetType) else updated.ask,
                 body=None if isinstance(body, _UnsetType) else updated.body,
             )
-            tmp_name = pinned.write_temp(format_task(updated).encode("utf-8"))
-            try:
-                try:
-                    pinned.ensure_regular_entry(target_name)
-                except FileNotFoundError as exc:
-                    raise _not_found(old.id) from exc
-                pinned.replace(tmp_name, target_name)
-            except BaseException:
-                pinned.unlink_quiet(tmp_name)
-                raise
-            pinned.fsync()
+            pinned.write_atomic(target_name, format_task(updated).encode("utf-8"))
 
         self._emit(updated.id, old, updated)
         return updated
 
-    def delete(self, task_id: str) -> Task:
-        with self._open_task_locked(task_id) as (pinned, old):
-            target_name = f"{old.id}.md"
-            counter_val = _read_next_id(pinned)
-            max_seen = _highest_seen_id(pinned)
-            next_id = max(counter_val or 1, max_seen + 1, task_number(old.id) + 1)
-            _write_next_id(pinned, next_id)
-            try:
-                pinned.ensure_regular_entry(target_name)
-                pinned.unlink(target_name)
-            except FileNotFoundError as exc:
-                raise _not_found(old.id) from exc
-            pinned.fsync()
+    def delete(self, task_id: str) -> Task | None:
+        checked_id = validate_task_id(task_id)
+        target_name = f"{checked_id}.md"
+        with open_root_dir(self._root, create=False) as pinned:
+            if pinned is None:
+                raise _not_found(checked_id)
+            with pinned.lock_root():
+                try:
+                    pinned.ensure_regular_entry(target_name)
+                    try:
+                        old: Task | None = parse_task(
+                            pinned.read_regular_text(target_name),
+                            expected_id=checked_id,
+                        )
+                    except ValidationError:
+                        old = None
+                    counter_val = _read_next_id(pinned)
+                    max_seen = _highest_seen_id(pinned)
+                    next_id = max(
+                        counter_val or 1, max_seen + 1, task_number(checked_id) + 1
+                    )
+                    if next_id <= _MAX_SAFE_NEXT_ID:
+                        _write_next_id(pinned, next_id)
+                    pinned.unlink(target_name)
+                except FileNotFoundError as exc:
+                    raise _not_found(checked_id) from exc
+                pinned.fsync()
 
-        self._emit(old.id, old, None)
+        self._emit(checked_id, old, None)
         return old

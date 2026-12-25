@@ -186,7 +186,7 @@ def test_legacy_oversized_task_remains_readable_updatable_and_deletable(
     assert trimmed.body == "trimmed"
 
     deleted = store.delete("t-1")
-    assert deleted.id == "t-1"
+    assert deleted is not None and deleted.id == "t-1"
     assert not (tmp_path / "t-1.md").exists()
 
 

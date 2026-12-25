@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import os
 import threading
 import time
@@ -74,9 +73,7 @@ def validate_interval(interval: float) -> float:
     if (
         isinstance(interval, bool)
         or not isinstance(interval, (int, float))
-        or (isinstance(interval, float) and not math.isfinite(interval))
-        or interval <= 0
-        or interval > threading.TIMEOUT_MAX
+        or not 0 < interval <= threading.TIMEOUT_MAX
     ):
         raise ValidationError(
             f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
@@ -98,13 +95,26 @@ class TaskWatcher:
         self._on_error = on_error
         self._stat_cache: dict[str, _CachedTask] = {}
         self._event_snapshot: dict[str, Task] = {}
+        self._rollup_snapshot: dict[str, Task] = {}
+        self._reported_errors: dict[Path, tuple[type[Exception], str]] = {}
         self._last_rollup: dict[str, str] | None = None
         if not emit_initial:
             self.poll()
 
-    @property
-    def root(self) -> Path:
-        return self._root
+    def _report_errors(self, errors: list[tuple[str, Path, Exception]]) -> set[str]:
+        failed: set[str] = set()
+        active_paths = {path for _, path, _ in errors}
+        for stale in list(self._reported_errors):
+            if stale not in active_paths:
+                del self._reported_errors[stale]
+        for task_id, path, exc in errors:
+            failed.add(task_id)
+            sig = (type(exc), str(exc))
+            if self._reported_errors.get(path) != sig:
+                self._reported_errors[path] = sig
+                if self._on_error is not None:
+                    self._on_error(path, exc)
+        return failed
 
     def _scan(
         self,
@@ -123,20 +133,7 @@ class TaskWatcher:
                         )
                     self._stat_cache = {}
                     return {}, []
-                if self._require_root:
-                    try:
-                        names = pinned.list_task_names()
-                    except FileNotFoundError as exc:
-                        raise AgentKitTaskError(
-                            f"task root does not exist: {self._root}"
-                        ) from exc
-                    except NotADirectoryError as exc:
-                        raise ValidationError(
-                            f"task root is not a directory: {self._root}"
-                        ) from exc
-                else:
-                    names = pinned.scan_task_names()
-                for name in names:
+                for name in pinned.scan_task_names():
                     task_id = name[:-3]
                     try:
                         st = pinned.ensure_regular_entry(name)
@@ -183,11 +180,7 @@ class TaskWatcher:
 
     def poll(self) -> list[TaskEvent]:
         current, errors = self._scan()
-        failed: set[str] = set()
-        for task_id, path, exc in errors:
-            failed.add(task_id)
-            if self._on_error is not None:
-                self._on_error(path, exc)
+        failed = self._report_errors(errors)
         events: list[TaskEvent] = []
         next_snapshot: dict[str, Task] = dict(current)
 
@@ -231,34 +224,20 @@ class TaskWatcher:
 
     def poll_thread_rollup(self) -> dict[str, str] | None:
         current, errors = self._scan()
-        if errors:
-            if self._last_rollup is None and self._require_root:
-                _, path, exc = errors[0]
-                raise AgentKitTaskError(f"{path.name}: {exc}") from exc
-            for _, path, exc in errors:
-                if self._on_error is not None:
-                    self._on_error(path, exc)
-            return None
-        rollup = rollup_thread_statuses(current.values())
+        if errors and self._last_rollup is None and self._require_root:
+            _, path, exc = errors[0]
+            raise AgentKitTaskError(f"{path.name}: {exc}") from exc
+        failed = self._report_errors(errors)
+        next_snapshot: dict[str, Task] = dict(current)
+        for task_id, old_task in self._rollup_snapshot.items():
+            if task_id in failed:
+                next_snapshot[task_id] = old_task
+        self._rollup_snapshot = next_snapshot
+        rollup = rollup_thread_statuses(next_snapshot.values())
         if self._last_rollup is None or rollup != self._last_rollup:
             self._last_rollup = rollup
             return dict(rollup)
         return None
-
-    def watch(
-        self,
-        callback: EventCallback,
-        *,
-        interval: float = 0.5,
-        stop_event: threading.Event | None = None,
-    ) -> None:
-        checked = validate_interval(interval)
-        stopper = stop_event if stop_event is not None else threading.Event()
-        while not stopper.is_set():
-            for event in self.poll():
-                callback(event)
-            if stopper.wait(checked):
-                return
 
 
 def watch_tasks(
@@ -283,7 +262,11 @@ def watch_tasks(
     )
     if not emit_initial and stopper.wait(checked):
         return
-    watcher.watch(callback, interval=checked, stop_event=stopper)
+    while not stopper.is_set():
+        for event in watcher.poll():
+            callback(event)
+        if stopper.wait(checked):
+            return
 
 
 def watch_thread_rollup(

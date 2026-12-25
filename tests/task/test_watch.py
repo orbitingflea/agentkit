@@ -546,3 +546,41 @@ def test_cli_watch_emits_ascii_json_for_unicode(
     out_roll = capsys.readouterr().out.strip()
     assert out_roll.isascii()
     assert "\\u9891\\u9053:1" in out_roll
+
+
+def test_watch_deduplicates_errors_and_rollup_continues_other_threads(
+    tmp_path: Path,
+) -> None:
+    store = TaskStore(tmp_path)
+    t1 = store.create(
+        overview="O.", title="One", state="in_progress", thread_key="th-1"
+    )
+    errors: list[tuple[Path, Exception]] = []
+    watcher = TaskWatcher(
+        tmp_path, emit_initial=True, on_error=lambda p, e: errors.append((p, e))
+    )
+    assert watcher.poll_thread_rollup() == {"th-1": "in_progress"}
+
+    bad = tmp_path / "t-9.md"
+    bad.write_text("corrupt", encoding="utf-8")
+    assert watcher.poll_thread_rollup() is None
+    assert watcher.poll_thread_rollup() is None
+    assert len(errors) == 1
+
+    store.update(t1.id, state="blocked", ask="Need choice?")
+    assert watcher.poll_thread_rollup() == {"th-1": "blocked"}
+    assert len(errors) == 1
+
+    bad.unlink()
+    assert watcher.poll_thread_rollup() is None
+    bad.write_text("corrupt", encoding="utf-8")
+    assert watcher.poll_thread_rollup() is None
+    assert len(errors) == 2
+
+    poll_errors: list[tuple[Path, Exception]] = []
+    poll_watcher = TaskWatcher(
+        tmp_path, on_error=lambda p, e: poll_errors.append((p, e))
+    )
+    assert len(poll_errors) == 1
+    assert poll_watcher.poll() == []
+    assert len(poll_errors) == 1
