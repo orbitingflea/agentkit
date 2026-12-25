@@ -6,7 +6,11 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from agentkit.agent._session_stream_file import iter_transcript_paths
-from agentkit.agent._view_archive_config import UUID_RE, extract_path_query
+from agentkit.agent._view_archive_config import (
+    UUID_RE,
+    extract_path_query,
+    provider_path,
+)
 
 DEFAULT_TRANSCRIPT_ROOTS: tuple[str, ...] = (
     "~/.claude/projects",
@@ -27,11 +31,12 @@ def _is_in_project_folder(path: Path) -> bool:
     """Tell a main session file from a file that a session keeps in its own folder.
 
     A resolved link can hide the name ``projects``. Then only a parent folder named
-    like a session shows that the file belongs to that session.
+    like a session below the Claude root shows that the file belongs to that session.
     """
-    if "projects" in path.parts:
+    prov, rel = provider_path(path.parts)
+    if prov is None or "projects" in rel[:-1]:
         return path.parent.parent.name == "projects"
-    return not any(UUID_RE.fullmatch(part) for part in path.parts[:-1])
+    return not any(UUID_RE.fullmatch(part) for part in rel[:-1])
 
 
 def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, Path]]:

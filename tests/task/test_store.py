@@ -284,6 +284,46 @@ def test_rejects_fifo_and_socket_errors(
         real_store.get(t2.id)
 
 
+def test_read_regular_text_closes_fd_when_replaced_by_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "t-1.md"
+    target.write_text("hello\n", encoding="utf-8")
+    opened_fds: list[int] = []
+    real_open = os.open
+
+    def _track_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, flags, *args, **kwargs)
+        if str(path) == "t-1.md":
+            opened_fds.append(fd)
+        return fd
+
+    with _fs.open_root_dir(tmp_path, create=False) as pinned:
+        assert pinned is not None
+        orig_ensure = pinned.ensure_regular_entry
+
+        def _swap_to_dir(name: str) -> os.stat_result:
+            st = orig_ensure(name)
+            target.unlink()
+            target.mkdir()
+            return st
+
+        monkeypatch.setattr(pinned, "ensure_regular_entry", _swap_to_dir)
+        monkeypatch.setattr(os, "open", _track_open)
+        try:
+            with pytest.raises(
+                ValidationError, match="task path must be a regular file: t-1.md"
+            ):
+                pinned.read_regular_text("t-1.md")
+        finally:
+            monkeypatch.setattr(os, "open", real_open)
+
+    assert len(opened_fds) == 1
+    with pytest.raises(OSError) as exc_info:
+        os.fstat(opened_fds[0])
+    assert exc_info.value.errno == errno.EBADF
+
+
 def test_write_temp_unlinks_when_os_close_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

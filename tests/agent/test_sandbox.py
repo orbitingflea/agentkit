@@ -14,10 +14,12 @@ from agentkit.agent._allowlist import toml_str
 from agentkit.agent._argv import builtin_argv
 from agentkit.agent._builtin import classify_error
 from agentkit.agent._sandbox import (
+    _collect_program_binds,
     auth_file_secrets,
     read_auth_files,
     shebang_interpreter,
     tool_roots_for_binary,
+    wrapper_exec_targets,
 )
 
 HOME = Path(os.path.realpath(Path.home()))
@@ -283,6 +285,77 @@ def test_sandbox_absolute_symlink_shebang(
         "hi", config=config, workspace=SandboxWorkspace({}), ledger_path=None
     ).record
     assert record.ok and record.reply == "ok"
+
+
+def test_wrapper_exec_targets(tmp_path: Path, write_exe: Callable[..., Path]) -> None:
+    real = write_exe(tmp_path / "target" / "bin" / "real", "#!/bin/sh\n")
+    spaced = write_exe(tmp_path / "with space" / "real", "#!/bin/sh\n")
+    wrapper = write_exe(
+        tmp_path / "wrap.sh",
+        f'#!/bin/sh\n# exec {real}\nFOO=1 exec {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(wrapper), "") == [str(real)]
+
+    env_wrap = write_exe(
+        tmp_path / "env_wrap.sh",
+        f'#!/usr/bin/env sh\nexec env -u SECRET BAR=2 "{spaced}" "$@"\n',
+    )
+    assert wrapper_exec_targets(str(env_wrap), "/usr/bin:/bin") == [str(spaced)]
+
+    flag_wrap = write_exe(
+        tmp_path / "flag_wrap.sh",
+        f'#!/bin/sh\nexec -a alias -- {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(flag_wrap), "") == [str(real)]
+
+    cont_wrap = write_exe(
+        tmp_path / "cont_wrap.sh",
+        f'#!/bin/sh\nexec env A=1 \\\n  {real} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(cont_wrap), "") == [str(real)]
+
+    missing_wrap = write_exe(
+        tmp_path / "missing.sh",
+        f'#!/bin/sh\nexec {tmp_path / "nope"} "$@"\n',
+    )
+    assert wrapper_exec_targets(str(missing_wrap), "") == []
+
+    py_script = write_exe(
+        tmp_path / "not_shell.py",
+        f"#!/usr/bin/env python3\nexec {real}\n",
+    )
+    assert wrapper_exec_targets(str(py_script), "/usr/bin:/bin") == []
+
+    nvm_bin = tmp_path / "nvm" / "bin"
+    write_exe(nvm_bin / "node", "#!/bin/sh\n")
+    node_cli = write_exe(tmp_path / "cli" / "bin" / "tool", "#!/usr/bin/env node\n")
+    sh_wrap = write_exe(
+        tmp_path / "wrap" / "tool", f'#!/bin/sh\nexec {node_cli} "$@"\n'
+    )
+    binds, extra_dirs = _collect_program_binds(str(sh_wrap), f"{nvm_bin}:/usr/bin:/bin")
+    assert tmp_path / "nvm" in binds
+    assert tmp_path / "cli" in binds
+    assert extra_dirs == []
+
+
+@pytest.mark.usefixtures("require_bwrap")
+def test_sandbox_shell_wrapper_mounts_exec_target(
+    tmp_path: Path, fake_cli: Callable[..., Path], write_exe: Callable[..., Path]
+) -> None:
+    real = fake_cli(tmp_path / "real-root" / "lib" / "claude", reply="wrapped-ok")
+    link = tmp_path / "link-root" / "claude"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    wrapper = write_exe(
+        tmp_path / "sys-wrap" / "claude",
+        f'#!/bin/sh\nAGY_CLI_DISABLE_AUTO_UPDATE=true exec {link} "$@"\n',
+    )
+    config = LaunchConfig(runner="claude", model="m", binary_path=wrapper)
+    record = run(
+        "hi", config=config, workspace=SandboxWorkspace({}), ledger_path=None
+    ).record
+    assert record.ok, record.error_message
+    assert record.reply == "wrapped-ok"
 
 
 def test_missing_host_home_does_not_crash(
