@@ -185,6 +185,14 @@ def _vote_prompt(
     )
 
 
+def _choices_block(spec: ClassifierSpec) -> str:
+    entries = "\n".join(
+        render("review/change#choice", name=c.name, meaning=c.meaning)
+        for c in spec.choices
+    )
+    return render("review/change#choices", entries=entries)
+
+
 def _classify_prompt(
     ws: FrozenWorkspace,
     spec: ClassifierSpec,
@@ -198,11 +206,7 @@ def _classify_prompt(
         parts.append(render("review/change#repository", slug=repo_slug, name=repo_name))
     if spec.rules_text:
         parts.append(render("review/change#rules", text=spec.rules_text))
-    choices_txt = "\n".join(
-        render("review/change#choice", name=c.name, meaning=c.meaning)
-        for c in spec.choices
-    )
-    parts.append(render("review/change#choices", entries=choices_txt))
+    parts.append(_choices_block(spec))
     return "\n\n".join(parts)
 
 
