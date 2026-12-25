@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 
 from agentkit._markdown import render
-from agentkit.chat._types import Adapter, Message
+from agentkit.chat._types import Message
 
 _MENTION_RE = re.compile(r"<@!?\d+>|@_?\*\*[^*\r\n]+\*\*")
 _WS_RE = re.compile(r"\s+")
@@ -227,7 +227,7 @@ def check_repost_records(
     records: Sequence[tuple[Message, str]],
     text: str,
     *,
-    adapter: Adapter,
+    can_edit: Callable[..., bool],
     author_ids: Collection[str] | None = None,
     fallback_any_agent: bool = False,
     reply_to: str | None = None,
@@ -239,9 +239,7 @@ def check_repost_records(
         author_ids=author_ids,
         fallback_any_agent=fallback_any_agent,
         reply_to=reply_to,
-        can_edit=lambda ext, body, append: adapter.can_edit(
-            ext, body, allow_append=append
-        ),
+        can_edit=lambda ext, body, append: can_edit(ext, body, allow_append=append),
     )
     if matched is not None:
         prev, is_latest, similarity = matched

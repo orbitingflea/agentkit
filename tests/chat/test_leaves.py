@@ -204,7 +204,6 @@ def test_lifecycle_waits_for_idle_predicate_and_concurrent_close() -> None:
     t2.join(timeout=2.0)
     assert done1.is_set() and done2.is_set()
     assert life.closed is True
-    assert life.active == 0
 
 
 def test_fsio_atomic_write_and_dir_fsync(

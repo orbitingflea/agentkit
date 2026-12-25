@@ -436,17 +436,16 @@ def test_adopt_title_and_mark_title_shown_spec_c(tmp_path: Path) -> None:
             ("Human",),
         )
 
-        # mark_title_shown unifies record, unrecord, and confirm.
-        assert core.mark_title_shown("p1", "k1", "Next", op="record") is True
-        assert core.mark_title_shown("p1", "k1", "Next", op="record") is False
-        assert core.mark_title_shown("p1", "k1", "Next", op="unrecord") is True
-        assert core.mark_title_shown("p1", "k1", "Human", op="unrecord") is False
-        assert core.mark_title_shown("p1", "k1", "Next", op="record") is True
-        assert core.mark_title_shown("p1", "k1", "Next", op="confirm") is True
+        assert core.record_title_shown("p1", "k1", "Next") is True
+        assert core.record_title_shown("p1", "k1", "Next") is False
+        core.unrecord_title_shown("p1", "k1", "Next")
+        core.unrecord_title_shown("p1", "k1", "Human")
+        assert core.record_title_shown("p1", "k1", "Next") is True
+        core.confirm_title_shown("p1", "k1", "Next")
         loaded = core.find_thread_by_key("p1", "k1")
         assert loaded is not None and loaded.title_shown == ("Next",)
 
         # confirm also shrinks to thread.title even if not yet in title_shown.
-        assert core.mark_title_shown("p1", "k1", "Human", op="confirm") is True
+        core.confirm_title_shown("p1", "k1", "Human")
         loaded = core.find_thread_by_key("p1", "k1")
         assert loaded is not None and loaded.title_shown == ("Human",)

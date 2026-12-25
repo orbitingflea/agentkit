@@ -126,8 +126,11 @@ class TaskboardConfig:
         unknown = sorted(set(data) - _CONFIG_KEYS)
         if unknown:
             raise ValueError(f"config.taskboard has unknown keys: {', '.join(unknown)}")
-        cmd = validate_command(data.get("command"), "config.taskboard.command")
-        return cls(**{**data, "command": cmd})
+        options = dict(data)
+        options["command"] = validate_command(
+            data.get("command"), "config.taskboard.command"
+        )
+        return cls(**options)
 
 
 def _esc(val: str, *, escape_tilde: bool = False) -> str:

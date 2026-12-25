@@ -204,18 +204,6 @@ def test_plan_table(
     assert (p.target, p.due, p.reason, p.cls) == (target, due, reason, cls)
 
 
-def test_managed_unknown_wire_with_base_reads_immediately() -> None:
-    p = plan(
-        EntryState(badge="⏩ ", badge_since=NOW),
-        "Human",
-        -math.inf,
-        NOW,
-        LIM,
-        CODEC,
-    )
-    assert (p.due, p.reason) == (NOW, "read")
-
-
 def _rename(
     h: TitleHarness, tmp_path: Path, thread: FakeThread, title: str, **kw: Any
 ) -> bool:

@@ -370,7 +370,7 @@ class Outbox:
                         check_repost_records(
                             recs,
                             text,
-                            adapter=port,
+                            can_edit=port.can_edit,
                             author_ids=aids,
                             fallback_any_agent=fb,
                             reply_to=rep,

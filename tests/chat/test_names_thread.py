@@ -172,7 +172,7 @@ def test_full_base_preservation_with_truncated_discord_name() -> None:
     assert inf.added
     assert inf.target == codec.compose(full_new, BELL)
     assert len(inf.target) == 100
-    assert inf.slot == 100.0 + auto.unclear_window
+    assert inf.slot == 100.0 + auto.lim.unclear_window
 
     # WriteOk shrinks Core S to full_new BEFORE clearing unclear_retry_at, and converges.
     s_ok, ok_effs = auto.on_write(s, inf, WriteOk(), (inf.slot,), 101.0)

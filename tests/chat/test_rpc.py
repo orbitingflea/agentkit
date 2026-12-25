@@ -211,7 +211,6 @@ def test_rpc_prepare_socket_path_and_inode_safe_unlink(tmp_path: Path) -> None:
         srv = UnixRpcServer(
             live_path,
             lambda _p, _c, _a: {},
-            prepare_path=True,
             fixed_path=True,
         )
         with pytest.raises(RuntimeError, match="already in use"):

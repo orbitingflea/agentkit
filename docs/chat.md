@@ -83,7 +83,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 ### Agent Actions (Python API and Neutral CLI)
 
-- **Core API:** `ensure_thread`, `post` / `post_by_id` (with `expected_last_msg_id` raising `PostConflict(unread)`), `edit` / `edit_by_id` / `edit_last_by_id`, `delete`, `read`, `list_channels`, `list_all_threads`, `list_thread_rows`, `resolve_thread`, `read_thread`, `format_thread_list`, `open_thread`, `update_thread`, `sync_display_statuses`, and `set_title`.
+- **Core API:** `ensure_thread`, `post` / `post_by_id` (with `expected_last_msg_id` raising `PostConflict(unread)`), `edit` / `edit_by_id` / `edit_last_by_id`, `delete`, `read`, `list_channels`, `list_all_threads`, `list_thread_rows`, `resolve_thread`, `read_thread`, `open_thread`, `update_thread`, `sync_display_statuses`, and `set_title`.
 - **Router API:** `subscribe`, `unsubscribe`, `subscriptions_for`, `subscribers_of`, `bind_thread`, `open_thread`, `session(session_id) -> SessionActions | None`, `notify_session`, `set_session_busy`, and `dispatch_command`.
 - **Neutral CLI (`agentkit chat`, authenticated via per-turn token over a local Unix socket):**
   - `agentkit chat post --after <msg_id|none> [--reply-to <msg_id>] [--file <path>] [--force-no-edit] [--thread <id_or_key>] [--channel <id>] [text | -]` — delivers text and optional local attachments (passed as file descriptors), checks causal read proof `--after` on local threads, rejects overlapping duplicate reposts unless `--force-no-edit` is set, and prints `msg_id`.
