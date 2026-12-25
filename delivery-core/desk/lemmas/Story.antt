@@ -1,0 +1,231 @@
+-- The rules hold after every step.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], inl, inr, length, max, refl, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.desk.specs.Base use Due, In, Loads, owner, reloaded
+from Rattle.desk.specs.Lemmas.Moves use
+    arrives, claims, closes, fails, finishes, joins, leaves, loads, opens, picks, picks-first, posts, quits, renews, wakes
+from Rattle.desk.specs.Lemmas.Rows use from-read, grown-old, moved, same-place
+from Rattle.desk.specs.Rules use Fine, Good, RowFine, Sound, Starts
+from Rattle.desk.specs.World use Accepted, Earlier, Fades, Grows, Ledger, Nothing, Reason, Rests, Run, Step, World, arrive, claim, close, fade, fail, finish, grow, join,
+    leave, next, open_thread, pick, pick_first, post, quit, renew, restart, save, start, wake
+from Rattle.desk.types use Desk, Job, Owner, Row, Turn
+from Rattle.history.specs use At, Calls, HasFiles, Text
+from Rattle.history.types use Entry
+from native.List use length-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+at-last
+  : (log : List Entry) (last entry : Entry) (place : ℕ)
+    → At (log ++ [ last ]) place entry
+    → At log place entry ⊎ ((place ≡ length log) × (entry ≡ last))
+at-last [] last entry zero is = inr (refl, grind only (is))
+at-last [] last entry (suc place) is = absurd (grind (is))
+at-last (_ ∷ _) _ _ zero is = inl is
+at-last (_ ∷ log) last entry (suc place) is = elim (at-last log last entry place is) [
+  | inl old ↦ inl old
+  | inr (at, new) ↦ inr (ap suc at, new)
+]
+
+-- The new log has the old entries, and what an old one asks is not more than before.
+record Extends (before after : List Entry) : Type 0 where
+  long : length before ≤ length after
+  old : (place : ℕ) (entry : Entry)
+    → place < length before
+    → At after place entry
+    → (first : Entry) × At before place first × (Calls entry → Calls first) × (HasFiles entry → HasFiles first)
+
+grown : (log : List Entry) (last : Entry) (after : List Entry) → after ≡ log ++ [ last ] → Extends log after
+grown log last after is = record {
+  long = subst (λ l. length log ≤ length l) (sym is) (omega (length-append log [ last ]));
+  old = λ place entry before at. elim (at-last log last entry place (subst (λ l. At l place entry) is at)) [
+    | inl here ↦ (entry, here, (λ calls. calls), λ has. has)
+    | inr (end, _) ↦ absurd (omega (before, end))
+  ];
+}
+
+same-log : (log after : List Entry) → after ≡ log → Extends log after
+same-log log after is = record {
+  long = subst (λ l. length log ≤ length l) (sym is) omega;
+  old = λ place entry _ at. (entry, subst (λ l. At l place entry) is at, (λ calls. calls), λ has. has);
+}
+
+faded : (log after : List Entry) → Fades log after → Extends log after
+faded log after fades = record {
+  long = omega fades.long;
+  old = λ place entry _ at.
+    let (first, here, human, addressed, files, live) = fades.same place entry at in
+    ( first
+    , here
+    , (λ (is, by, to). (live is, sym human ∙ by, sym addressed ∙ to))
+    , λ (is, by, some). (live is, sym human ∙ by, subst (λ n. 0 < n) files some)
+    );
+}
+
+still-fine
+  : {log after : List Entry} {Before After : ℕ → Reason → Type 0} {read shown tried : ℕ}
+    → Extends log after
+    → Fine log Before read shown tried
+    → ((p : ℕ) (r : Reason) → Before p r → After p r)
+    → Fine after After read shown tried
+still-fine extends fine more = record {
+  read_in = fine.read_in;
+  shown_in = omega (fine.shown_in, extends.long);
+  tried_in = omega (fine.tried_in, extends.long);
+  calls = λ p e before at calls.
+    let (first, here, called, _) = extends.old p e (omega (before, fine.shown_in)) at in
+    let (reason, settled) = fine.calls p first before here (called calls) in
+    (reason, more p reason settled);
+  files = λ p e before at has.
+    let (first, here, _, had) = extends.old p e (omega (before, fine.read_in, fine.shown_in)) at in
+    elim (fine.files p first before here (had has)) [
+      | inl accepted ↦ inl (more p Accepted accepted)
+      | inr earlier ↦ inr (more p Earlier earlier)
+    ];
+}
+
+-- The logs change and the desk does not.
+rewritten
+  : {logs logs' : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Settled' : Ledger} {rows : List Row} {jobs : List Job} {closed : Bool}
+    → ((thread : Text) → Extends (logs thread) (logs' thread))
+    → ((thread : Text) → Stale thread → Stale' thread)
+    → Grows Settled Nothing Settled'
+    → ((row : Row) → Due row (logs' row.thread) → Due row (logs row.thread) ⊎ Stale' row.thread)
+    → Sound logs Stale Settled rows jobs closed
+    → Sound logs' Stale' Settled' rows jobs closed
+rewritten extends keeps grows due sound = record {
+  apart = sound.apart;
+  single = sound.single;
+  fits = λ job inside turn is.
+    let (ends, sees) = sound.fits job inside turn is in
+    let long = (extends turn.thread).long in
+    (omega (ends, long), omega (sees, long));
+  fine = λ row inside. still-fine (extends row.thread) (sound.fine row inside) (grown-old grows row.thread (owner row));
+  covered = λ row inside waits. elim (due row waits) [
+    | inl old ↦ elim (sound.covered row inside old) [
+      | inl closed ↦ inl closed
+      | inr (inl stale) ↦ inr (inl (keeps row.thread stale))
+      | inr (inr work) ↦ inr (inr work)
+    ]
+    | inr stale ↦ inr (inl stale)
+  ];
+}
+
+still-due : {log after : List Entry} {row : Row} → Extends log after → length after ≤ length log → Due row after → Due row log
+still-due {log} {after} extends long (place, entry, past, at, calls) =
+  let bound : place < length after = at_bound after place at in
+  let (first, here, called, _) = extends.old place entry (omega (bound, long)) at in
+  (place, first, past, here, called calls)
+
+mod _ {world after : World} where
+  -- A question at the desk.
+  asked
+    : after.logs ≡ world.logs
+      → (saved : after.saved ≡ world.saved)
+      → {More : Ledger}
+      → Grows world.Settled More after.Settled
+      → Good world
+      → Sound world.logs after.Stale after.Settled after.desk.rows after.desk.jobs after.desk.is_closed
+      → Good after
+  asked logs saved grows good sound = record {
+    desk = subst (λ l. Sound l after.Stale after.Settled after.desk.rows after.desk.jobs after.desk.is_closed) (sym logs) sound;
+    saved = λ row inside.
+      subst (λ l. RowFine l after.Settled (reloaded row)) (sym logs)
+        (same-place (good.saved row (subst (In row) saved inside)) (grown-old grows row.thread (owner row)));
+  }
+
+  -- Something else.
+  changed
+    : ((thread : Text) → Extends (world.logs thread) (after.logs thread))
+      → ((thread : Text) → world.Stale thread → after.Stale thread)
+      → after.desk ≡ world.desk
+      → after.saved ≡ world.saved
+      → Grows world.Settled Nothing after.Settled
+      → ((row : Row) → Due row (after.logs row.thread) → Due row (world.logs row.thread) ⊎ after.Stale row.thread)
+      → Good world
+      → Good after
+  changed extends keeps desk saved grows due good = record {
+    desk = subst (λ d. Sound after.logs after.Stale after.Settled d.rows d.jobs d.is_closed) (sym desk) (rewritten extends keeps grows due good.desk);
+    saved = λ row inside.
+      still-fine (extends row.thread) (good.saved row (subst (In row) saved inside)) (grown-old grows row.thread (owner row));
+  }
+
+  pub sound-step : Good world → Step world after → Good after
+  sound-step good (grow thread entry here others stale keeps desk saved grows) = changed extends keeps desk saved grows due good
+    where
+      extends : (other : Text) → Extends (world.logs other) (after.logs other)
+      extends other = elim (others other) [
+        | inl is ↦ subst (λ t. Extends (world.logs t) (after.logs t)) (sym is) (grown (world.logs thread) entry (after.logs thread) here)
+        | inr same ↦ same-log (world.logs other) (after.logs other) same
+      ]
+      due : (row : Row) → Due row (after.logs row.thread) → Due row (world.logs row.thread) ⊎ after.Stale row.thread
+      due row (place, last, past, at, calls) = elim (others row.thread) [
+        | inl is ↦
+          let whole : after.logs row.thread ≡ world.logs row.thread ++ [ entry ] = subst (λ t. after.logs t ≡ world.logs t ++ [ entry ]) (sym is) here in
+          elim (at-last (world.logs row.thread) entry last place (subst (λ l. At l place last) whole at)) [
+            | inl old ↦ inl (place, last, past, old, calls)
+            | inr (_, new) ↦ inr (subst after.Stale (sym is) (stale (subst Calls new calls)))
+          ]
+        | inr same ↦ inl (place, last, past, subst (λ l. At l place last) same at, calls)
+      ]
+  sound-step good (fade fades keeps desk saved grows) =
+    let extends : (t : Text) → Extends (world.logs t) (after.logs t) = λ t. faded (world.logs t) (after.logs t) (fades t) in
+    changed extends keeps desk saved grows
+      (λ row due.
+        let long : length (after.logs row.thread) ≤ length (world.logs row.thread) = omega (fades row.thread).long in
+        inl (still-due {row = row} (extends row.thread) long due))
+      good
+  sound-step good (save saved logs keeps desk grows) =
+    let same : (t : Text) → after.logs t ≡ world.logs t = λ t. ap (λ l. l t) logs in
+    record {
+      desk = subst (λ d. Sound after.logs after.Stale after.Settled d.rows d.jobs d.is_closed) (sym desk)
+        (rewritten (λ t. same-log (world.logs t) (after.logs t) (same t)) keeps grows
+          (λ row due. inl (subst (λ l. Due row l) (same row.thread) due))
+          good.desk);
+      saved = λ row inside.
+        still-fine (same-log (world.logs row.thread) (after.logs row.thread) (same row.thread))
+          (from-read (good.desk.fine row (subst (In row) saved inside)) (λ _ _ settled. settled))
+          (grown-old grows row.thread (owner row));
+    }
+  sound-step good (restart is (logs, saved) stale grows) = asked logs saved grows good (loads {Stale = world.Stale} good.saved is stale grows)
+  sound-step good (arrive _ _ bound is (logs, saved) stale keeps grows) = asked logs saved grows good (arrives good.desk bound is stale keeps grows)
+  sound-step good (open_thread _ _ is (logs, saved) stale keeps grows) = asked logs saved grows good (opens good.desk is stale keeps grows)
+  sound-step good (join _ _ is (logs, saved) stale keeps grows) = asked logs saved grows good (joins good.desk is stale keeps grows)
+  sound-step good (leave _ _ is (logs, saved) stale keeps grows) = asked logs saved grows good (leaves good.desk is stale keeps grows)
+  sound-step good (wake _ is (logs, saved) looks grows) = asked logs saved grows good (wakes good.desk is looks grows)
+  sound-step good (pick _ _ _ _ true is (logs, saved) keeps stale grows) = asked logs saved grows good (picks good.desk true is keeps stale grows)
+  sound-step good (pick_first _ _ _ _ is (logs, saved) keeps grows) = asked logs saved grows good (picks-first good.desk is keeps grows)
+  sound-step good (claim _ _ is (logs, saved) keeps grows) = asked logs saved grows good (claims good.desk is keeps grows)
+  sound-step good (renew _ _ _ _ is (logs, saved) keeps grows) = asked logs saved grows good (renews good.desk is keeps grows)
+  sound-step good (finish _ _ is log (logs, saved) keeps grows) = asked logs saved grows good (finishes good.desk is log keeps grows)
+  sound-step good (fail _ is (logs, saved) keeps grows) = asked logs saved grows good (fails good.desk is keeps grows)
+  sound-step good (quit _ _ is (logs, saved) keeps stale grows) = asked logs saved grows good (quits good.desk is keeps stale grows)
+  sound-step good (post _ _ _ _ is (logs, saved) keeps grows) = asked logs saved grows good (posts good.desk is keeps grows)
+  sound-step good (close is (logs, saved) keeps grows) = asked logs saved grows good (closes good.desk is keeps grows)
+
+sound-start : {world : World} → Starts world → Good world
+sound-start {world} starts = record {
+  desk = subst (λ r. Sound world.logs world.Stale world.Settled r world.desk.jobs world.desk.is_closed) (sym starts.rows)
+    (subst (λ j. Sound world.logs world.Stale world.Settled [] j world.desk.is_closed) (sym starts.jobs) record {
+      apart = tt;
+      single = tt;
+      fits = λ _ inside. absurd inside;
+      fine = λ _ inside. absurd inside;
+      covered = λ _ inside. absurd inside;
+    });
+  saved = λ row inside.
+    let (bound, settled) = starts.saved row inside in
+    record {
+      read_in = omega;
+      shown_in = bound;
+      tried_in = omega;
+      calls = λ p _ before _ _. (Earlier, settled p before);
+      files = λ p _ before _ _. inr (settled p before);
+    };
+}
+
+-- Everything in `Good` holds at every moment.
+pub always : {first world : World} → Starts first → Run first world → Good world
+always starts start = sound-start starts
+always starts (next run step) = sound-step (always starts run) step

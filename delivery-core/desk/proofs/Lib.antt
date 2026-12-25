@@ -1,0 +1,368 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.desk.crate.needs use
+    load-loop-row-preserved-goal, named-returns-goal, oldest-loop-row-preserved-goal, posted-returns-goal, quit-loop-row-preserved-goal,
+    renewed-returns-goal, take_job-loop-job-preserved-goal, take_row-loop-row-preserved-goal, wake-loop-row-preserved-goal, wake-returns-goal
+from Rattle.desk.specs use
+    Any, Carries, Clash, Due, Gives, In, IsJob, IsRow, Names, Posts, Shows, Single, Splits, Takes, Working, idle, idles, name, owner, reloaded
+from Rattle.desk.specs.Lemmas.Lists use in-end, in-more, single-push, working-end, working-more
+from Rattle.desk.specs.Lemmas.Loops use
+    Covering, Loading, Older, Renewing, Taking, agent-fits, covering-next, idles-push, is-none, is-nothing, is-some, loading-next, older-skip,
+    older-stay, older-take, place-fits, renewing-end, taking-next, wake-ends
+from Rattle.desk.types use Desk, Job, Owner, Row, Session, Thread, Turn, View
+from Rattle.history.specs use At, KeepsFiles, Own, Skips, Text, Waits, WaitsSince
+from Rattle.history.types use Entry
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc)
+
+pub take_row-loop-row-preserved {𝓁} : take_row-loop-row-preserved-goal {𝓁}
+take_row-loop-row-preserved known =
+  let item = known.in-Some.field-0 in
+  let Mine = IsRow known.args.thread.now known.args.owner.now in
+  let left : known.loop-row.row-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let so-far : Taking Mine known.args.rows known.loop-row.found known.loop-row.rest (item ∷ known.borrow-next.new)
+    = subst (Taking Mine known.args.rows known.loop-row.found known.loop-row.rest) left known.loop-row.invariant in
+  taking-next item known.loop-row.found known.after-if-is_none.found so-far (elim known.after-if-is_none.branch [
+    | inl way ↦
+      let none = is-none known.loop-row.found (sym known.is_none.ensures.value ∙ way.if-is_none.is) in
+      let at : item.thread ≡ known.args.thread.now = grind (way.eq.ensures.value, way.if-eq.is, text_eq-eq) in
+      let owned : owner item ≡ known.args.owner.now = grind (way.eq-then-eq.ensures.value, way.if-eq-then-eq.is, way.owner_of.ensures.value, text_eq-eq) in
+      inl (none, (at, owned), way.found-is, way.rest-is)
+    | inr way ↦
+      let pushed : known.after-if-is_none.rest ≡ known.loop-row.rest ++ [ item ] = way.rest-is ∙ way.push.ensures.value in
+      let why : (known.loop-row.found ≢ None) ⊎ ¬ Mine item = elim way.not-then-is_none.branch [
+        | inl some ↦ inl (is-some known.loop-row.found (sym known.is_none.ensures.value ∙ some.if-is_none.is))
+        | inr (inl other) ↦ inr (λ (at, _). grind (at, other.eq.ensures.value, other.if-eq.is, text_eq-eq))
+        | inr (inr other) ↦ inr (λ (_, owned). grind (owned, other.eq-then-eq.ensures.value, other.if-eq-then-eq.is, other.owner_of.ensures.value, text_eq-eq))
+      ] in
+      inr (why, way.found-is, pushed)
+  ])
+
+pub renewed-returns {𝓁} : renewed-returns-goal {𝓁}
+renewed-returns known =
+  let end : known.loop-row.row-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  renewing-end (subst (Renewing known.args.views.now known.args.old.now known.args.session.now known.args.rows known.loop-row.after) end known.loop-row.invariant)
+
+pub take_job-loop-job-preserved {𝓁} : take_job-loop-job-preserved-goal {𝓁}
+take_job-loop-job-preserved known =
+  let item = known.in-Some.field-0 in
+  let Mine = IsJob known.args.owner.now in
+  let left : known.loop-job.job-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let so-far : Taking Mine known.args.jobs known.loop-job.found known.loop-job.rest (item ∷ known.borrow-next.new)
+    = subst (Taking Mine known.args.jobs known.loop-job.found known.loop-job.rest) left known.loop-job.invariant in
+  taking-next item known.loop-job.found known.after-if-is_none.found so-far (elim known.after-if-is_none.branch [
+    | inl way ↦
+      let none = is-none known.loop-job.found (sym known.is_none.ensures.value ∙ way.if-is_none.is) in
+      let owned : item.owner ≡ known.args.owner.now = grind (way.eq.ensures.value, way.if-eq.is, text_eq-eq) in
+      inl (none, owned, way.found-is, way.rest-is)
+    | inr way ↦
+      let pushed : known.after-if-is_none.rest ≡ known.loop-job.rest ++ [ item ] = way.rest-is ∙ way.push.ensures.value in
+      let why : (known.loop-job.found ≢ None) ⊎ ¬ Mine item = elim way.not-then-is_none.branch [
+        | inl some ↦ inl (is-some known.loop-job.found (sym known.is_none.ensures.value ∙ some.if-is_none.is))
+        | inr other ↦ inr (λ owned. grind (owned, other.eq.ensures.value, other.if-eq.is, text_eq-eq))
+      ] in
+      inr (why, way.found-is, pushed)
+  ])
+
+pub quit-loop-row-preserved {𝓁} : quit-loop-row-preserved-goal {𝓁}
+quit-loop-row-preserved known row inside owned =
+  let item = known.in-Some.field-0.now in
+  let left : known.loop-row.row-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  elim (known.loop-row.invariant row inside owned) [
+    | inl named ↦ inl (elim known.if-eq.branch [
+      | inl way ↦ subst (In row.thread) (sym (way.threads-is ∙ way.push.ensures.value)) (in-more known.loop-row.threads _ row.thread named)
+      | inr way ↦ subst (In row.thread) (sym way.threads-is) named
+    ])
+    | inr there ↦ elim (subst (In row) left there) [
+      | inr rest ↦ inr rest
+      | inl is ↦ elim known.if-eq.branch [
+        | inl way ↦
+          let pushed : known.if-eq.threads ≡ known.loop-row.threads ++ [ row.thread ] =
+            grind (way.threads-is, way.push.ensures.value, way.clone.ensures.value, is) in
+          inl (subst (In row.thread) (sym pushed) (in-end known.loop-row.threads row.thread))
+        | inr way ↦ absurd (grind (is, owned, known.owner_of.ensures.value, known.eq.ensures.value, way.if-eq.is, text_eq-eq))
+      ]
+    ]
+  ]
+
+pub load-loop-row-preserved {𝓁} : load-loop-row-preserved-goal {𝓁}
+load-loop-row-preserved known =
+  let item = known.in-Some.field-0 in
+  let left : known.loop-row.row-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (apart, from, inside) = known.loop-row.invariant in
+  let inside' : (row : Row) → In row known.borrow-next.new → In row known.args.saved = λ row there. inside row (subst (In row) (sym left) (inr there)) in
+  let here : In item known.args.saved = inside item (subst (In item) (sym left) (inl refl)) in
+  elim known.if-is_known.branch [
+    | inl way ↦
+      let pushed : known.if-is_known.rows ≡ known.loop-row.rows ++ [ reloaded item ] = grind (way.rows-is, way.push.ensures.value) in
+      let fits : (other : Row) → In other known.loop-row.rows → ¬ Clash other (reloaded item) = elim way.if-is_some.branch [
+        | inl agent ↦
+          let some : item.session ≢ None = λ none. grind (none, agent.if-is_some.is, way.is_some.ensures.value) in
+          elim agent.after-if-not-has_row_of.branch [
+            | inl free ↦
+              let mine : ¬ Any (IsRow item.thread (owner item)) known.loop-row.rows =
+                subst (λ who. ¬ Any (IsRow item.thread who) known.loop-row.rows) agent.owner_of.ensures.value
+                  (agent.has_row_of.ensures.value free.if-not-has_row_of.is) in
+              let same : free.clone.result ≡ item.thread = grind (free.clone.ensures.value) in
+              let place : ¬ Any (IsRow item.thread (Thread item.thread)) known.loop-row.rows =
+                subst (λ thread. ¬ Any (IsRow item.thread (Thread thread)) known.loop-row.rows) same
+                  (free.has_row_of-then-not-has_row_of.ensures.value free.if-not-has_row_of-then-not-has_row_of.is) in
+              agent-fits known.loop-row.rows item some mine place
+            | inr clash ↦ absurd (grind (clash.is_free-is, agent.is_free-is, way.if-not-is_free.is))
+          ]
+        | inr vacant ↦ place-fits known.loop-row.rows item
+          (vacant.has_row.ensures.no (grind (vacant.is_free.is, vacant.is_free-is, way.if-not-is_free.is)))
+      ] in
+      let (apart', from') = subst (Loading known.args.saved) (sym pushed) (loading-next item (apart, from) here fits) in
+      (apart', from', inside')
+    | inr way ↦
+      let (apart', from') = subst (Loading known.args.saved) (sym way.rows-is) (apart, from) in
+      (apart', from', inside')
+  ]
+
+pub wake-loop-row-preserved {𝓁} : wake-loop-row-preserved-goal {𝓁}
+wake-loop-row-preserved known =
+  let item = known.in-Some.field-0.now in
+  let who = owner item in
+  let old = known.loop-row.jobs in
+  let left : known.loop-row.row-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (jobs, single, covers) = known.loop-row.invariant in
+  let covers' = subst (Covering known.args.thread.now known.args.log.now known.args.desk.rows old) left covers in
+  let stays
+    : known.after-if-eq.jobs ≡ old
+      → known.after-if-eq.started ≡ known.loop-row.started
+      → (item.thread ≡ known.args.thread.now → Due item known.args.log.now → Working who old)
+      → (known.after-if-eq.jobs ≡ known.args.desk.jobs ++ idles known.after-if-eq.started)
+        × (Single known.args.desk.jobs → Single known.after-if-eq.jobs)
+        × Covering known.args.thread.now known.args.log.now known.args.desk.rows known.after-if-eq.jobs known.borrow-next.new
+    = λ same none works.
+      ( same ∙ jobs ∙ ap (λ owners. known.args.desk.jobs ++ idles owners) (sym none)
+      , λ one. subst Single (sym same) (single one)
+      , covering-next item covers' (λ other. subst (Working other) (sym same)) (λ at due. subst (Working who) (sym same) (works at due))
+      ) in
+  elim known.after-if-eq.branch [
+    | inl way ↦ elim way.if-not-has_job.branch [
+      | inl new ↦
+        let pushed : known.after-if-eq.jobs ≡ old ++ [ idle who false ] =
+          grind (way.jobs-is, new.jobs-is, new.push.ensures.value, new.clone.ensures.value, way.owner_of-owner.ensures.value) in
+        let begun : known.after-if-eq.started ≡ known.loop-row.started ++ [ who ] =
+          grind (way.started-is, new.started-is, new.push-then-not-has_job.ensures.value, way.owner_of-owner.ensures.value) in
+        let free : ¬ Working who old =
+          subst (λ other. ¬ Working other old) way.owner_of-owner.ensures.value (way.has_job.ensures.no new.if-not-has_job.is) in
+        ( pushed
+          ∙ ap (λ list. list ++ [ idle who false ]) jobs
+          ∙ append_assoc known.args.desk.jobs (idles known.loop-row.started) [ idle who false ]
+          ∙ ap (λ list. known.args.desk.jobs ++ list) (sym (idles-push known.loop-row.started who))
+          ∙ ap (λ owners. known.args.desk.jobs ++ idles owners) (sym begun)
+        , λ one. subst Single (sym pushed) (single-push old (idle who false) (single one) free)
+        , covering-next item covers' (λ other works. subst (Working other) (sym pushed) (working-more other old [ idle who false ] works))
+          (λ _ _. subst (Working who) (sym pushed) (working-end who old (idle who false) refl))
+        )
+      | inr busy ↦ stays (way.jobs-is ∙ busy.jobs-is) (way.started-is ∙ busy.started-is)
+        (λ _ _. subst (λ other. Working other old) way.owner_of-owner.ensures.value (way.has_job.ensures.yes busy.if-not-has_job.is))
+    ]
+    | inr way ↦ stays way.jobs-is way.started-is (λ at due. absurd (elim way.not-then-eq.branch [
+      | inl other ↦ grind (at, known.eq.ensures.value, other.if-eq.is, text_eq-eq)
+      | inr quiet ↦
+        let none = is-nothing quiet.waiting.result (sym quiet.is_some.ensures.value ∙ quiet.if-is_some.is) in
+        subst (λ start. ¬ Waits start known.args.log.now) quiet.later.ensures.value (quiet.waiting.ensures.none none) due
+    ]))
+  ]
+
+pub wake-returns {𝓁} : wake-returns-goal {𝓁}
+wake-returns known = elim known.if-not-is_closed.branch [
+  | inl way ↦
+    let (jobs, single, covers) = way.loop-row.invariant in
+    let end : way.loop-row.row-iterator ≡ [] = grind only (way.next.ensures.value, way.in-None.is) in
+    let jobs' : known.if-not-is_closed.jobs ≡ known.args.desk.jobs ++ idles known.if-not-is_closed.started =
+      way.jobs-is ∙ jobs ∙ ap (λ owners. known.args.desk.jobs ++ idles owners) (sym way.started-is) in
+    wake-ends known.args.desk _ known.if-not-is_closed.started refl refl jobs' (λ one. subst Single (sym way.jobs-is) (single one))
+      (inr (subst (λ list. Covering known.args.thread.now known.args.log.now known.args.desk.rows list []) (sym way.jobs-is)
+        (subst (Covering known.args.thread.now known.args.log.now known.args.desk.rows way.loop-row.jobs) end covers)))
+  | inr way ↦
+    let none : known.if-not-is_closed.started ≡ [] = grind only (way.started-is, known.new-started.ensures.value) in
+    let jobs' : known.if-not-is_closed.jobs ≡ known.args.desk.jobs ++ idles known.if-not-is_closed.started =
+      way.jobs-is ∙ sym (append-nil known.args.desk.jobs) ∙ ap (λ owners. known.args.desk.jobs ++ idles owners) (sym none) in
+    wake-ends known.args.desk _ known.if-not-is_closed.started refl refl jobs' (λ one. subst Single (sym way.jobs-is) one) (inl way.if-not-is_closed.is)
+]
+
+pub oldest-loop-row-preserved {𝓁} : oldest-loop-row-preserved-goal {𝓁}
+oldest-loop-row-preserved known =
+  let item = known.in-Some.field-0.now in
+  let who = known.args.owner.now in
+  let views = known.args.views.now in
+  let So-far = Older known.args.rows.now who views known.args.limit in
+  let left : known.loop-row.row-iterator ≡ item ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (before, inside) = known.loop-row.invariant in
+  let before' : So-far known.loop-row.best known.loop-row.best_time (item ∷ known.borrow-next.new)
+    = subst (So-far known.loop-row.best known.loop-row.best_time) left before in
+  let here : In item known.args.rows.now = inside item (subst (In item) (sym left) (inl refl)) in
+  let moves
+    : (best : Option (Row × Turn)) (time : ℕ)
+      → known.if-eq.best ≡ best
+      → known.if-eq.best_time ≡ time
+      → So-far best time known.borrow-next.new
+      → So-far known.if-eq.best known.if-eq.best_time known.borrow-next.new
+    = λ best time best-is time-is all.
+      subst (λ time. So-far known.if-eq.best time known.borrow-next.new) (sym time-is)
+        (subst (λ best. So-far best time known.borrow-next.new) (sym best-is) all) in
+  let after : So-far known.if-eq.best known.if-eq.best_time known.borrow-next.new = elim known.if-eq.branch [
+    | inl way ↦
+      let owned : owner item ≡ who = grind (known.owner_of.ensures.value, known.eq.ensures.value, way.if-eq.is, text_eq-eq) in
+      elim way.after-match-log_of.branch [
+        | inl seen ↦
+          let log = seen.in-Some-log_of.field-0 in
+          let shows : Shows item.thread log.now views = way.log_of.ensures.some log seen.in-Some-log_of.is in
+          elim seen.after-match-waiting.branch [
+            | inl waits ↦
+              let time = waits.in-Some-waiting.field-0 in
+              let since : WaitsSince (max item.read item.tried) log.now time =
+                subst (λ start. WaitsSince start log.now time) seen.later.ensures.value (seen.waiting.ensures.some time waits.in-Some-waiting.is) in
+              elim waits.after-if-is_none.branch [
+                | inl new ↦
+                  let turn : Turn = record { thread = item.thread; start = item.read; end = new.batch_end-end.result; seen = length log.now } in
+                  let gives : Gives item log.now known.args.limit turn = record {
+                    thread = refl;
+                    start = refl;
+                    past = new.batch_end-end.ensures.past;
+                    moves = new.batch_end-end.ensures.moves;
+                    inside = new.batch_end-end.ensures.inside;
+                    fits = new.batch_end-end.ensures.fits;
+                  } in
+                  let why : (known.loop-row.best ≡ None) ⊎ (time ≤ known.loop-row.best_time) = elim new.after-if-is_none-in-Some.branch [
+                    | inl none ↦ inl (is-none known.loop-row.best (sym waits.is_none.ensures.value ∙ none.if-is_none.is))
+                    | inr sooner ↦ inr (omega (sooner.if-time-best_time.is))
+                  ] in
+                  let best-is : known.if-eq.best ≡ Some (item, turn) =
+                    grind (way.best-is, seen.best-is, waits.best-is, new.best-is, new.clone.ensures.value, new.len.ensures.value,
+                      new.clone-then-time-best_time.ensures.value) in
+                  moves (Some (item, turn)) time best-is (way.best_time-is ∙ seen.best_time-is ∙ waits.best_time-is ∙ new.best_time-is)
+                    (older-take known.loop-row.best item turn before' why here owned shows gives refl since)
+                | inr old ↦
+                  moves known.loop-row.best known.loop-row.best_time
+                    (way.best-is ∙ seen.best-is ∙ waits.best-is ∙ old.best-is)
+                    (way.best_time-is ∙ seen.best_time-is ∙ waits.best_time-is ∙ old.best_time-is)
+                    (older-stay known.loop-row.best item before'
+                      (is-some known.loop-row.best (sym waits.is_none.ensures.value ∙ old.if-is_none.is))
+                      (inr (log.now, shows, inr (time, since, old.if-time-best_time.is))))
+              ]
+            | inr quiet ↦
+              let idle : ¬ Due item log.now =
+                subst (λ start. ¬ Waits start log.now) seen.later.ensures.value (seen.waiting.ensures.none quiet.in-None-waiting.is) in
+              moves known.loop-row.best known.loop-row.best_time
+                (way.best-is ∙ seen.best-is ∙ quiet.best-is)
+                (way.best_time-is ∙ seen.best_time-is ∙ quiet.best_time-is)
+                (older-skip known.loop-row.best item before' (λ _. ((λ _. inr (log.now, shows, inl idle)), inr (log.now, shows, idle))))
+          ]
+        | inr unseen ↦
+          let none = way.log_of.ensures.none unseen.in-None.is in
+          moves known.loop-row.best known.loop-row.best_time
+            (way.best-is ∙ unseen.best-is)
+            (way.best_time-is ∙ unseen.best_time-is)
+            (older-skip known.loop-row.best item before' (λ _. ((λ _. inl none), inl none)))
+      ]
+    | inr way ↦
+      let other : owner item ≢ who = λ owned. grind (owned, known.owner_of.ensures.value, known.eq.ensures.value, way.if-eq.is, text_eq-eq) in
+      moves known.loop-row.best known.loop-row.best_time way.best-is way.best_time-is
+        (older-skip known.loop-row.best item before' (λ owned. absurd (other owned)))
+  ] in
+  (after, λ row there. inside row (subst (In row) (sym left) (inr there)))
+
+pub named-returns {𝓁} : named-returns-goal {𝓁}
+named-returns known =
+  let row = known.args.row.now in
+  let log = known.args.log.now in
+  let place = known.in-Some.field-0 in
+  let entry = known.element-value.value in
+  let at : At log place entry = grind (known.deref-entry.ensures.value, known.element-value.is) in
+  let author : known.name_from.result ≡ name row place = known.name_from.ensures.value in
+  let own : known.after-match.is_own ≡ true → Own (name row place) entry = λ yes. elim known.after-match.branch [
+    | inl way ↦ elim way.after-if-not-is_human.branch [
+      | inl mine ↦
+        let same : way.in-Some-2.field-0 ≡ way.in-Some-3.field-0 = grind (mine.eq.ensures.value, mine.if-eq.is, text_eq-eq) in
+        subst (λ author. Own author entry) (sym way.in-Some-3.is ∙ author) (mine.if-not-is_human.is, way.in-Some-2.is ∙ ap Some same)
+      | inr other ↦ absurd (grind only (yes, way.is_own-is, other.is_own-is))
+    ]
+    | inr way ↦ absurd (grind only (yes, way.is_own-is))
+  ] in
+  let other : known.after-match.is_own ≡ false → ¬ Own (name row place) entry = λ no mine. elim known.after-match.branch [
+    | inl way ↦ elim way.after-if-not-is_human.branch [
+      | inl own ↦ absurd (grind only (no, way.is_own-is, own.is_own-is))
+      | inr other ↦
+        let (robot, writer) = subst (λ author. Own author entry) (sym author ∙ way.in-Some-3.is) mine in
+        elim other.not-then-not-is_human.branch [
+          | inl human ↦ absurd (grind only (robot, human.if-not-is_human.is))
+          | inr differs ↦ grind (writer, way.in-Some-2.is, differs.eq.ensures.value, differs.if-eq.is, text_eq-eq)
+        ]
+    ]
+    | inr way ↦ elim way.not-in-Some.branch [
+      | inl nobody ↦ noone (name row place) mine nobody.in-None-2.is
+      | inr unnamed ↦ subst (λ author. Own author entry) (sym author ∙ unnamed.in-None-3.is) mine
+    ]
+  ] in
+  subst (λ after. Names row log after known.after-if-is_own.value) (sym known.in-Some.is) (inr (entry, at, elim known.after-if-is_own.branch [
+    | inl way ↦ inl (own way.if-is_own.is, way.if-shown-place.is, way.value-is)
+    | inr way ↦ inr
+      ( elim way.not-then-is_own.branch [
+        | inl foreign ↦ inl (other foreign.if-is_own.is)
+        | inr passed ↦ inr passed.if-shown-place.is
+      ]
+      , way.value-is
+      )
+  ]))
+  where
+    noone : {entry : Entry} (author : Option Text) → Own author entry → entry.author ≡ None → ⊥
+    noone None mine _ = mine
+    noone (Some _) (_, writer) none = absurd (grind only (writer, none))
+
+pub posted-returns {𝓁} : posted-returns-goal {𝓁}
+posted-returns known next is =
+  let row = known.in-Some.field-0 in
+  let rest = known.take_row-found.result.1 in
+  let who = Session known.args.session.now in
+  let turn = known.if-inside.turn in
+  let shown = known.skip-shown.result in
+  let same : known.clone.result ≡ known.args.session.now = grind (known.clone.ensures.value) in
+  let desk : Desk = record { rows = known.borrow-push.new; jobs = known.args.desk.jobs; next = known.args.desk.next; is_closed = known.args.desk.is_closed } in
+  let least : known.if-turn-shown.value ≡ min turn shown = elim known.if-turn-shown.branch [
+    | inl way ↦ omega (way.value-is, way.if-turn-shown.is)
+    | inr way ↦ omega (way.value-is, way.if-turn-shown.is)
+  ] in
+  let posts : Posts known.args.thread.now known.args.session.now known.args.log.now known.args.after known.args.inside known.args.desk desk = record {
+    row = row;
+    rest = rest;
+    known = known.named.result;
+    shown = shown;
+    given = turn;
+    read = known.keep_files-read.result;
+    takes = subst (λ who. Splits (IsRow known.args.thread.now who) known.args.desk.rows row rest) (ap Session same)
+      (subst (λ found. Takes (IsRow known.args.thread.now (Session known.clone.result)) known.args.desk.rows found rest) known.in-Some.is
+        known.take_row-found.ensures.value);
+    names = known.named.ensures.value;
+    skips = subst (λ start. Skips (name row start) known.args.log.now start shown) known.later-known.ensures.value
+      (subst (λ author. Skips author known.args.log.now known.later-known.result shown) known.name_from.ensures.value known.skip-shown.ensures.value);
+    carries = elim known.if-inside.branch [
+      | inl way ↦ inr
+        ( way.if-inside.is
+        , subst (Carries known.args.desk.jobs known.args.thread.now who row.read) (sym way.turn-is)
+          (subst (λ who. Carries known.args.desk.jobs known.args.thread.now who row.read way.given-turn.result) (ap Session same)
+            way.given-turn.ensures.value)
+        )
+      | inr way ↦ inl (way.if-inside.is, way.turn-is)
+    ];
+    keeps = subst (λ start. KeepsFiles known.args.log.now start shown known.keep_files-read.result)
+      (known.later-start.ensures.value ∙ ap (max row.read) least)
+      known.keep_files-read.ensures.value;
+    rows = known.push.ensures.value;
+    jobs = refl;
+    closed = refl;
+  } in
+  subst (Posts known.args.thread.now known.args.session.now known.args.log.now known.args.after known.args.inside known.args.desk)
+    (grind only (is)) posts

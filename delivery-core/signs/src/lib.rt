@@ -1,0 +1,43 @@
+//! Keeps the "is writing" sign of one thread right, with at most one call at a time.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop)]
+pub struct Sign {
+    /// What the thread shows. `None` means that nobody knows, because a call failed.
+    pub shown: Option<bool>,
+    /// What the running call tells the thread.
+    pub telling: Option<bool>,
+    /// Somebody asked again after that call began.
+    pub is_late: bool,
+}
+
+/// Asks for a sign that shows `want`. The caller must make the returned call.
+pub fn ask(sign: Sign, want: bool) -> (Sign, Option<bool>)
+    ensures { specs.Asks sign want result.0 result.1 }
+{
+    if sign.telling.is_some() {
+        return (Sign { is_late: true, ..sign }, None);
+    }
+    let is_right = match sign.shown {
+        Some(shown) => shown == want,
+        None => false,
+    };
+    if is_right {
+        return (sign, None);
+    }
+    (Sign { telling: Some(want), ..sign }, Some(want))
+}
+
+/// Takes the outcome of the running call. The caller must make the returned call.
+pub fn told(sign: Sign, is_done: bool, want: bool) -> (Sign, Option<bool>)
+    ensures { specs.Hears sign is_done want result.0 result.1 }
+{
+    let shown = if is_done { sign.telling } else { None };
+    let sign = Sign { shown, telling: None, is_late: sign.is_late };
+    if !is_done && !sign.is_late {
+        return (sign, None);
+    }
+    ask(Sign { is_late: false, ..sign }, want)
+}

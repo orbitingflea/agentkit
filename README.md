@@ -81,15 +81,16 @@ All modules start enabled. To disable a module, set its switch in `~/.agentkit/c
 
 Disabled commands disappear from `--help`. Background workers omit disabled plugins, and `helper` and `memory` hooks, sweeps, and drains for disabled modules exit without doing work. Setting a switch back to `true` and running `agentkit sync` restores the module with its data intact.
 
-### Session reader and artifact store
+### Session reader, artifact store, and chat router
 
-Memory, background helpers, and `agentkit view` read transcripts through `agentkit-session-reader`. The `agentkit store serve`, `agentkit store sync` and `agentkit memory serve` commands need `agentkit-store-core`. Both programs run on x86-64 Linux and are written in [Rattle](https://github.com/anthropics/rattle).
+Memory, background helpers, and `agentkit view` read transcripts through `agentkit-session-reader`. The `agentkit store serve`, `agentkit store sync` and `agentkit memory serve` commands need `agentkit-store-core`, and the chat router needs `agentkit-delivery-core`. These programs run on x86-64 Linux and are written in [Rattle](https://github.com/anthropics/rattle).
 
-Check out Rattle at the commit named in `session-reader/MODULE.bazel`, build its compiler, build both programs with [Bazel](https://bazel.build), and put them on `PATH`. Rebuild them after updating `agentkit`.
+Check out Rattle at the commit named in `session-reader/MODULE.bazel`, build its compiler, build the programs with [Bazel](https://bazel.build), and put them on `PATH`. Rebuild them after updating `agentkit`.
 
 ```sh
 (cd session-reader && bazel build --override_module=rattle=<Rattle checkout>/rattle //reader && install -D bazel-bin/reader/reader ~/.local/bin/agentkit-session-reader)
 (cd store-core && bazel build --override_module=rattle=<Rattle checkout>/rattle //program && install -D bazel-bin/program/program ~/.local/bin/agentkit-store-core)
+(cd delivery-core && bazel build --override_module=rattle=<Rattle checkout>/rattle //program && install -D bazel-bin/program/program ~/.local/bin/agentkit-delivery-core)
 ```
 
 See [docs/development.md](docs/development.md) to run the test suite and build all components from source.

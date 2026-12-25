@@ -381,6 +381,7 @@ def test_replacement_session_on_user_only_thread_caps_history_at_50_messages(
             router.on_message("p1", "k1", f"msg-{idx:02d}")
         wait_until(lambda: any(sid == "sess-2" for sid, _, _ in rt_unsub.calls))
         router.on_message("p1", "k1", "fresh-60")
+        wait_until(lambda: sum(sid == "sess-2" for sid, _, _ in rt_unsub.calls) == 2)
         msgs = core.list_messages("p1", "k1")
         s2_prompts = [p for sid, p, _ in rt_unsub.calls if sid == "sess-2"]
         assert s2_prompts == [

@@ -1,0 +1,678 @@
+-- Each question keeps what always holds.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.desk.specs.Base use
+    Any, Apart, Arrives, Carries, Claims, Clash, Closes, Decides, Due, Fails, Failed, Finished, Finishes, Follows, In, InThread, IsJob, IsRow, Joins,
+    Leaves, Loads, Names, NoneWaits, Opens, OwnedBy, Picks, PicksFirst, Posts, Quits, Renews, Shows, Single, Splits, Takes, Wakes, Working,
+    agent, idle, name, owner, owner_from, reloaded, replaced, running, start_of, vacant
+from Rattle.desk.specs.Lemmas.Lists use
+    apart-out, apart-push, in-either, in-more, renewed-apart, renewed-in, single-out, single-push, split-either, split-item, split-keeps,
+    take-keeps, working-either, working-end, working-more
+from Rattle.desk.specs.Lemmas.Rows use
+    all-push, cover, fine-for, fine-of, from-read, grown-new, grown-old, idle-fits, moved, quiet-not, same-place, settled-quiet,
+    still-working, turn-fits, vacant-owner
+from Rattle.desk.specs.Rules use Covered, Fine, RowFine, Sound, TurnFits
+from Rattle.desk.specs.World use Accepted, AllTrue, Both, Earlier, Grows, Inherits, Inside, Ledger, Named, Nothing, Reason, Taken, Told
+from Rattle.desk.types use Desk, Job, Owner, Row, Session, Step as Outcome, Stop, Take, Thread, Turn, View
+from Rattle.history.specs use At, Calls, HasFiles, Settles, Text, Waits
+from Rattle.history.types use Entry
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Settled' : Ledger} where
+
+  abbrev Before : Desk → Type 0
+  Before desk = Sound logs Stale Settled desk.rows desk.jobs desk.is_closed
+
+  abbrev After : Desk → Type 0
+  After desk = Sound logs Stale' Settled' desk.rows desk.jobs desk.is_closed
+
+  abbrev Keeping : Type 0
+  Keeping = (thread : Text) → Stale thread → Stale' thread
+
+  recast
+    : {rows : List Row} {jobs : List Job} {closed : Bool} (after : Desk)
+      → after.rows ≡ rows
+      → after.jobs ≡ jobs
+      → after.is_closed ≡ closed
+      → Sound logs Stale' Settled' rows jobs closed
+      → After after
+  recast {rows} {jobs} {closed} after same-rows same-jobs same-closed sound =
+    subst (λ c. Sound logs Stale' Settled' after.rows after.jobs c) (sym same-closed)
+      (subst (λ j. Sound logs Stale' Settled' after.rows j closed) (sym same-jobs)
+        (subst (λ r. Sound logs Stale' Settled' r jobs closed) (sym same-rows) sound))
+
+  fine-more
+    : {More : Ledger} {rows : List Row}
+      → Grows Settled More Settled'
+      → ((row : Row) → In row rows → RowFine logs Settled row)
+      → (row : Row)
+      → In row rows
+      → RowFine logs Settled' row
+  fine-more grows fine row inside = same-place (fine row inside) (grown-old grows row.thread (owner row))
+
+  pub arrives
+    : {thread : Text} {read : ℕ} {desk after : Desk}
+      → Before desk
+      → read ≤ length (logs thread)
+      → Arrives thread read desk after
+      → Stale' thread
+      → Keeping
+      → Grows Settled (λ t who place reason. (t ≡ thread) × (who ≡ Thread thread) × (place < read) × (reason ≡ Earlier)) Settled'
+      → After after
+  arrives {thread} {read} {desk} {after} sound bound is stale keeps grows = elim is.rows [
+    | inl (_, same) ↦ recast after same is.jobs is.closed record {
+      apart = sound.apart;
+      single = sound.single;
+      fits = sound.fits;
+      fine = fine-more grows sound.fine;
+      covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (λ work. work);
+    }
+    | inr (none, pushed) ↦ recast after pushed is.jobs is.closed record {
+      apart = apart-push desk.rows (vacant thread read) sound.apart (λ other inside (same, _). none (other, inside, same));
+      single = sound.single;
+      fits = sound.fits;
+      fine = all-push {P = RowFine logs Settled'} desk.rows (vacant thread read) (fine-more grows sound.fine) record {
+        read_in = omega;
+        shown_in = bound;
+        tried_in = omega;
+        calls = λ p _ before _ _. (Earlier, grown-new grows thread (Thread thread) p Earlier (refl, refl, before, refl));
+        files = λ p _ before _ _. inr (grown-new grows thread (Thread thread) p Earlier (refl, refl, before, refl));
+      };
+      covered = all-push {P = Covered logs Stale' desk.jobs desk.is_closed} desk.rows (vacant thread read)
+        (λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (λ work. work))
+        (λ _. inr (inl stale));
+    }
+  ]
+
+  -- The kept place of a thread is out of the list.
+  no-place
+    : {thread : Text} {rows rest : List Row} (kept : Option Row)
+      → Takes (IsRow thread (Thread thread)) rows kept rest
+      → Apart rows
+      → Apart rest × ((other : Row) → In other rest → other.thread ≡ thread → other.session ≢ None)
+  no-place {thread} None (same, none) apart =
+    ( subst Apart (sym same) apart
+    , λ other inside at empty. none
+        (other, subst (In other) same inside, (at, ap (owner_from other.thread) empty ∙ ap Thread at))
+    )
+  no-place {thread} (Some row) takes apart =
+    let (kept, free) = apart-out takes apart in
+    let (empty, at) = vacant-owner thread row takes.fits.1 in
+    (kept, λ other inside same _. free other inside (same ∙ sym at, inr (inr empty)))
+
+  settles-fine
+    : {log : List Entry} {Done Done' : ℕ → Reason → Type 0} {start shown tried read : ℕ}
+      → Fine log Done start shown tried
+      → ((p : ℕ) (r : Reason) → Done p r → Done' p r)
+      → Settles log start read
+      → Fine log Done' read read 0
+  settles-fine {log} {start} {shown} {read = read} old more settles =
+    let bound : read ≤ length log = settles.1 (omega (old.read_in, old.shown_in)) in
+    moved old more read read 0 omega bound omega
+      (λ p e before at is.
+        let cases : (p < start) ⊎ (start ≤ p) = omega in
+        elim cases [
+          | inl lt ↦ inl (omega (lt, old.read_in))
+          | inr ge ↦ absurd ((settled-quiet settles p e ge before at).0 is)
+        ])
+      (λ p e before at has.
+        let cases : (p < start) ⊎ (start ≤ p) = omega in
+        elim cases [
+          | inl lt ↦ inl lt
+          | inr ge ↦ absurd ((settled-quiet settles p e ge before at).1 has)
+        ])
+
+  maybe-one : (P : List Job → Type 0) (jobs : List Job) (job : Job) (works : Bool) → P jobs → P (jobs ++ [ job ]) → P (jobs ++ cond works [ job ] [])
+  maybe-one P jobs job true _ more = more
+  maybe-one P jobs job false same _ = subst P (sym (append-nil jobs)) same
+
+  pub opens
+    : {thread : Text} {works : Bool} {desk after : Desk}
+      → Before desk
+      → Opens thread (logs thread) works desk after
+      → Stale' thread
+      → Keeping
+      → Grows Settled Nothing Settled'
+      → After after
+  opens {thread} {works} {desk} {after} sound is stale keeps grows =
+    let (apart, free) = apart-out is.takes sound.apart in
+    let (empty, at) = vacant-owner thread is.row is.takes.fits.1 in
+    let alone : (other : Row) → In other is.rest → other.thread ≢ thread
+      = λ other inside same. free other inside (same ∙ sym at, inr (inr empty)) in
+    let old = fine-of logs Settled is.row is.takes.fits (sound.fine is.row (split-item is.takes)) in
+    let new = idle (Thread thread) false in
+    recast after is.rows is.jobs is.closed record {
+      apart = apart-push is.rest (vacant thread is.read) apart (λ other inside (same, _). alone other inside same);
+      single = maybe-one Single desk.jobs new works sound.single (single-push desk.jobs new sound.single is.is_idle);
+      fits = maybe-one (λ jobs. (job : Job) → In job jobs → TurnFits logs job) desk.jobs new works sound.fits
+        (all-push {P = TurnFits logs} desk.jobs new sound.fits (idle-fits new refl));
+      fine = all-push {P = RowFine logs Settled'} is.rest (vacant thread is.read)
+        (λ row inside. fine-more grows sound.fine row (split-keeps is.takes row inside))
+        (settles-fine old (grown-old grows thread (Thread thread)) is.settles);
+      covered = all-push {P = Covered logs Stale' (desk.jobs ++ cond works [ new ] []) desk.is_closed} is.rest (vacant thread is.read)
+        (λ row inside. cover {row = row} (sound.covered row (split-keeps is.takes row inside)) (keeps row.thread) (working-more (owner row) desk.jobs _))
+        (λ _. inr (inl stale));
+    }
+
+  pub joins
+    : {thread session : Text} {desk after : Desk}
+      → Before desk
+      → Joins thread session (logs thread) desk after
+      → Stale' thread
+      → Keeping
+      → Grows Settled
+        (Both (Inherits Settled (Thread thread) (Session session))
+          (λ t who place reason. (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) desk.rows × (reason ≡ Earlier)))
+        Settled'
+      → After after
+  joins {thread} {session} {desk} {after} sound is stale keeps grows =
+    let new = agent thread session is.number false is.read in
+    let who : Owner = Session session in
+    let (apart, free) = no-place is.kept is.takes sound.apart in
+    let inside-old = take-keeps is.kept is.takes in
+    let carry : (p : ℕ) (r : Reason) → Settled thread (Thread thread) p r → Settled' thread who p r
+      = λ p r settled. grown-new grows thread who p r (inl (refl, settled)) in
+    let new-fine : Fine (logs thread) (Settled' thread who) is.read is.read 0 = elim is.starts [
+      | inl (follows, all) ↦
+        let bound : is.read ≤ length (logs thread) = omega all in
+        record {
+          read_in = omega;
+          shown_in = bound;
+          tried_in = omega;
+          calls = λ p _ _ _ _. (Earlier, grown-new grows thread who p Earlier (inr (refl, refl, follows, refl)));
+          files = λ p _ _ _ _. inr (grown-new grows thread who p Earlier (inr (refl, refl, follows, refl)));
+        }
+      | inr (_, settles) ↦ settles-fine (kept-fine sound is.kept is.takes) carry settles
+    ] in
+    recast after is.rows is.jobs is.closed record {
+      apart = apart-push is.rest new apart (λ other inside (same, how). elim how [
+        | inl owned ↦ is.is_new (other, inside-old other inside, (same, owned))
+        | inr (inl empty) ↦ free other inside same empty
+        | inr (inr empty) ↦ absurd (grind only (empty))
+      ]);
+      single = sound.single;
+      fits = sound.fits;
+      fine = all-push {P = RowFine logs Settled'} is.rest new
+        (λ row inside. fine-more grows sound.fine row (inside-old row inside))
+        new-fine;
+      covered = all-push {P = Covered logs Stale' desk.jobs desk.is_closed} is.rest new
+        (λ row inside. cover {row = row} (sound.covered row (inside-old row inside)) (keeps row.thread) (λ work. work))
+        (λ _. inr (inl stale));
+    }
+    where
+      kept-fine
+        : Before desk
+          → (kept : Option Row)
+          → Takes (IsRow thread (Thread thread)) desk.rows kept is.rest
+          → Fine (logs thread) (Settled thread (Thread thread)) (start_of kept) (start_of kept) 0
+      kept-fine _ None _ = record {
+        read_in = omega;
+        shown_in = omega;
+        tried_in = omega;
+        calls = λ _ _ before _ _. absurd (omega before);
+        files = λ _ _ before _ _. absurd (omega before);
+      }
+      kept-fine sound (Some row) takes = from-read (fine-of logs Settled row takes.fits (sound.fine row (split-item takes))) (λ _ _ settled. settled)
+
+  pub leaves
+    : {thread session : Text} {desk after : Desk}
+      → Before desk
+      → Leaves thread session desk after
+      → Stale' thread
+      → Keeping
+      → Grows Settled (Inherits Settled (Session session) (Thread thread)) Settled'
+      → After after
+  leaves {thread} {session} {desk} {after} sound is stale keeps grows =
+    let (apart, _) = apart-out is.takes sound.apart in
+    let rest-fine : (row : Row) → In row is.rest → RowFine logs Settled' row
+      = λ row inside. fine-more grows sound.fine row (split-keeps is.takes row inside) in
+    let rest-covered : (row : Row) → In row is.rest → Covered logs Stale' desk.jobs desk.is_closed row
+      = λ row inside. cover {row = row} (sound.covered row (split-keeps is.takes row inside)) (keeps row.thread) (λ work. work) in
+    elim is.rows [
+      | inl (_, same) ↦ recast after same is.jobs is.closed
+        record { apart = apart; single = sound.single; fits = sound.fits; fine = rest-fine; covered = rest-covered }
+      | inr (none, pushed) ↦
+        let new = vacant thread is.row.read in
+        let old = fine-of logs Settled is.row is.takes.fits (sound.fine is.row (split-item is.takes)) in
+        recast after pushed is.jobs is.closed record {
+          apart = apart-push is.rest new apart (λ other inside (same, _). none (other, inside, same));
+          single = sound.single;
+          fits = sound.fits;
+          fine = all-push {P = RowFine logs Settled'} is.rest new rest-fine
+            (from-read old (λ p r settled. grown-new grows thread (Thread thread) p r (refl, settled)));
+          covered = all-push {P = Covered logs Stale' desk.jobs desk.is_closed} is.rest new rest-covered (λ _. inr (inl stale));
+        }
+    ]
+
+  pub wakes
+    : {thread : Text} {desk after : Desk}
+      → Before desk
+      → Wakes thread (logs thread) desk after
+      → ((other : Text) → Stale other → (other ≡ thread) ⊎ Stale' other)
+      → Grows Settled Nothing Settled'
+      → After after
+  wakes {thread} {desk} {after} sound is looks grows = recast after is.rows refl is.closed record {
+    apart = sound.apart;
+    single = is.single sound.single;
+    fits = λ job inside. elim (is.new job inside) [ inl old ↦ sound.fits job old | inr none ↦ idle-fits job none ];
+    fine = fine-more grows sound.fine;
+    covered = λ row inside due. elim (sound.covered row inside due) [
+      | inl closed ↦ inl closed
+      | inr (inl stale) ↦ elim (looks row.thread stale) [
+        | inl same ↦ elim is.covers [
+          | inl closed ↦ inl closed
+          | inr each ↦ inr (inr (each row inside same (subst (λ t. Due row (logs t)) same due)))
+        ]
+        | inr later ↦ inr (inl later)
+      ]
+      | inr (inr (job, there, owned)) ↦ inr (inr (job, is.more job there, owned))
+    ];
+  }
+
+  same-log : {thread : Text} {log : List Entry} {views : List View} → AllTrue logs views → Shows thread log views → log ≡ logs thread
+  same-log true-views (view, inside, at, is) = sym is ∙ true-views view inside ∙ ap logs at
+
+  pub picks
+    : {who : Owner} {views : List View} {limit : ℕ} {outcome : Outcome} {desk after : Desk}
+      → Before desk
+      → AllTrue logs views
+      → Picks who views limit desk outcome after
+      → Keeping
+      → ((row : Row) → In row desk.rows → owner row ≡ who → (¬ Any (λ view. view.thread ≡ row.thread) views) → Stale' row.thread)
+      → Grows Settled Nothing Settled'
+      → After after
+  picks {who} {views} {limit} {outcome} {desk} {after} sound seen is keeps blind grows = go outcome is.decides
+    where
+      go : (outcome : Outcome) → Decides desk who views limit is.job is.rest outcome after.jobs → After after
+      go Stop (jobs, why) = recast after is.rows jobs is.closed record {
+        apart = sound.apart;
+        single = (single-out is.takes sound.single).0;
+        fits = λ job inside. sound.fits job (split-keeps is.takes job inside);
+        fine = fine-more grows sound.fine;
+        covered = λ row inside due. elim why [
+          | inl closed ↦ inl closed
+          | inr none ↦ elim (sound.covered row inside due) [
+            | inl closed ↦ inl closed
+            | inr (inl stale) ↦ inr (inl (keeps row.thread stale))
+            | inr (inr work) ↦ elim (working-either is.takes (owner row) work) [
+              | inl same ↦ elim (none row inside same) [
+                | inl hidden ↦ inr (inl (blind row inside same hidden))
+                | inr (log, shows, rests) ↦ absurd (rests (subst (Due row) (sym (same-log seen shows)) due))
+              ]
+              | inr other ↦ inr (inr other)
+            ]
+          ]
+        ];
+      }
+      go (Take row turn is_renewed) (jobs, _, _, oldest) =
+        let new = running who is_renewed turn in
+        let (single, free) = single-out is.takes sound.single in
+        let log-is = same-log seen oldest.shows in
+        let old = sound.fine row oldest.is_in in
+        let long : length oldest.log ≡ length (logs turn.thread) = ap length (log-is ∙ ap logs (sym oldest.gives.thread)) in
+        let bound : row.read ≤ length oldest.log = omega (old.read_in, old.shown_in, ap length log-is) in
+        recast after is.rows jobs is.closed record {
+          apart = sound.apart;
+          single = single-push is.rest new single free;
+          fits = all-push {P = TurnFits logs} is.rest new
+            (λ job inside. sound.fits job (split-keeps is.takes job inside))
+            (turn-fits new turn refl (omega (oldest.gives.inside bound, long)) (omega (oldest.seen, long)));
+          fine = fine-more grows sound.fine;
+          covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (still-working is.takes refl (owner row));
+        }
+
+  pub picks-first
+    : {who : Owner} {thread : Text} {limit : ℕ} {outcome : Outcome} {desk after : Desk}
+      → Before desk
+      → PicksFirst who thread (logs thread) limit desk outcome after
+      → Keeping
+      → Grows Settled Nothing Settled'
+      → After after
+  picks-first {who} {thread} {desk = desk} {after} sound is keeps grows =
+    let new = running who is.job.is_renewed is.turn in
+    let (single, free) = single-out is.takes sound.single in
+    let old = fine-of logs Settled is.row is.is_row (sound.fine is.row is.is_in) in
+    let long : length (logs thread) ≡ length (logs is.turn.thread) = ap (λ t. length (logs t)) (sym (is.gives.thread ∙ is.is_row.0)) in
+    recast after is.rows is.jobs is.closed record {
+      apart = sound.apart;
+      single = single-push is.rest new single free;
+      fits = all-push {P = TurnFits logs} is.rest new
+        (λ job inside. sound.fits job (split-keeps is.takes job inside))
+        (turn-fits new is.turn refl
+          (omega (is.gives.inside (omega (old.read_in, old.shown_in)), long))
+          (omega (is.seen, old.tried_in, long)));
+      fine = fine-more grows sound.fine;
+      covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (still-working is.takes refl (owner row));
+    }
+
+  pub claims
+    : {thread session : Text} {desk after : Desk}
+      → Before desk
+      → Claims thread session desk after
+      → Keeping
+      → Grows Settled (Inherits Settled (Thread thread) (Session session)) Settled'
+      → After after
+  claims {thread} {session} {desk} {after} sound is keeps grows =
+    let new = agent thread session is.number is.row.is_fresh is.row.read in
+    let job = idle (Session session) false in
+    let (apart, free) = no-place (Some is.row) is.takes sound.apart in
+    let (single, _) = single-out is.ends sound.single in
+    let old = fine-of logs Settled is.row is.takes.fits (sound.fine is.row (split-item is.takes)) in
+    let unused : ¬ Working (Session session) is.left
+      = λ (work, inside, owned). is.unused.1 (work, split-keeps is.ends work inside, owned) in
+    recast after is.rows is.jobs is.closed record {
+      apart = apart-push is.rest new apart (λ other inside (same, how). elim how [
+        | inl owned ↦ is.unused.0 (other, split-keeps is.takes other inside, owned)
+        | inr (inl empty) ↦ free other inside same empty
+        | inr (inr empty) ↦ absurd (grind only (empty))
+      ]);
+      single = single-push is.left job single unused;
+      fits = all-push {P = TurnFits logs} is.left job (λ work inside. sound.fits work (split-keeps is.ends work inside)) (idle-fits job refl);
+      fine = all-push {P = RowFine logs Settled'} is.rest new
+        (λ row inside. fine-more grows sound.fine row (split-keeps is.takes row inside))
+        (from-read old (λ p r settled. grown-new grows thread (Session session) p r (refl, settled)));
+      covered = all-push {P = Covered logs Stale' (is.left ++ [ job ]) desk.is_closed} is.rest new
+        (λ row inside. cover {row = row} (sound.covered row (split-keeps is.takes row inside)) (keeps row.thread)
+          (λ work. elim (working-either is.ends (owner row) work) [
+            | inl same ↦
+              let (empty, at) = vacant-owner thread row same in
+              absurd (free row inside at empty)
+            | inr there ↦ working-more (owner row) is.left [ job ] there
+          ]))
+        (λ _. inr (inr (working-end (Session session) is.left job refl)));
+    }
+
+  pub renews
+    : {old session : Text} {views : List View} {desk after : Desk}
+      → Before desk
+      → Renews old session views desk after
+      → Keeping
+      → Grows Settled (Inherits Settled (Session old) (Session session)) Settled'
+      → After after
+  renews {old} {session} {views} {desk} {after} sound is keeps grows =
+    let job = idle (Session session) true in
+    let (single, _) = single-out is.ends sound.single in
+    let unused : ¬ Working (Session session) is.left
+      = λ (work, inside, owned). is.unused.1 (work, split-keeps is.ends work inside, owned) in
+    recast after refl is.jobs is.closed record {
+      apart = renewed-apart desk.rows after.rows is.unused.0 is.rows sound.apart;
+      single = single-push is.left job single unused;
+      fits = all-push {P = TurnFits logs} is.left job (λ work inside. sound.fits work (split-keeps is.ends work inside)) (idle-fits job refl);
+      fine = λ row' inside'.
+        let (row, inside, change) = renewed-in desk.rows after.rows is.rows row' inside' in
+        elim change [
+          | inl (owned, (_, _, same)) ↦ subst (RowFine logs Settled') (sym same)
+            (from-read (fine-of logs Settled row (refl, owned) (sound.fine row inside))
+              (λ p r settled. grown-new grows row.thread (Session session) p r (refl, settled)))
+          | inr (_, same) ↦ subst (RowFine logs Settled') (sym same) (fine-more grows sound.fine row inside)
+        ];
+      covered = λ row' inside'.
+        let (row, inside, change) = renewed-in desk.rows after.rows is.rows row' inside' in
+        elim change [
+          | inl (_, (_, _, same)) ↦ λ _. inr (inr (working-end (owner row') is.left job (sym (ap owner same))))
+          | inr (other, same) ↦ subst (Covered logs Stale' (is.left ++ [ job ]) desk.is_closed) (sym same)
+            (cover {row = row} (sound.covered row inside) (keeps row.thread)
+              (λ work. elim (working-either is.ends (owner row) work) [
+                | inl owned ↦ absurd (other owned)
+                | inr there ↦ working-more (owner row) is.left [ job ] there
+              ]))
+        ];
+    }
+
+  -- An entry that a finished turn or a running turn moves over.
+  given-reason
+    : {agent : Owner} {turn : Turn} {read given : ℕ}
+      → ((turn.start ≤ read) × (given ≡ turn.end)) ⊎ ((read < turn.start) × (given ≡ 0))
+      → (p : ℕ)
+      → read ≤ p
+      → p < given
+      → (turn.start ≤ p) × (p < turn.end)
+  given-reason (inl (from, all)) p past before = (omega (from, past), omega (before, all))
+  given-reason (inr (_, none)) p _ before = absurd (omega (before, none))
+
+  pub finishes
+    : {who : Owner} {log : List Entry} {desk after : Desk}
+      → Before desk
+      → (is : Finishes who log desk after)
+      → log ≡ logs is.turn.thread
+      → Keeping
+      → Grows Settled (Taken is.turn who) Settled'
+      → After after
+  finishes {who} {log} {desk} {after} sound is log-is keeps grows = go is.found is.takes is.rows
+    where
+      job : Job
+      job = idle who false
+      single : Single (is.left ++ [ idle who false ])
+      single =
+        let (kept, free) = single-out is.ends sound.single in
+        single-push is.left (idle who false) kept free
+      fits : (job : Job) → In job (is.left ++ [ idle who false ]) → TurnFits logs job
+      fits = all-push {P = TurnFits logs} is.left (idle who false)
+        (λ work inside. sound.fits work (split-keeps is.ends work inside))
+        (idle-fits (idle who false) refl)
+      go : (found : Option Row) → Takes (IsRow is.turn.thread who) desk.rows found is.rest → Finished is.turn log found is.rest after.rows → After after
+      go None (same, _) rows = recast after (rows ∙ same) is.jobs is.closed record {
+        apart = sound.apart;
+        single = single;
+        fits = fits;
+        fine = fine-more grows sound.fine;
+        covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (still-working is.ends refl (owner row));
+      }
+      go (Some row) takes (given, read, how, skips, rows) =
+        let new : Row = record row { is_fresh = false; read = read; shown = max row.shown read; tried = 0 } in
+        let (apart, free) = apart-out takes sound.apart in
+        let old = fine-of logs Settled row takes.fits (sound.fine row (split-item takes)) in
+        let ends = (sound.fits is.job (split-item is.ends) is.turn is.ran).0 in
+        let long : length log ≡ length (logs is.turn.thread) = ap length log-is in
+        let given-in : given ≤ length log = elim how [ inl (_, all) ↦ omega (all, ends, long) | inr (_, none) ↦ omega none ] in
+        let read-in : read ≤ length log = skips.1 (omega (given-in, old.read_in, old.shown_in, long)) in
+        let accepted : (p : ℕ) (e : Entry) → row.read ≤ p → p < read → At (logs is.turn.thread) p e → Calls e ⊎ HasFiles e → Settled' is.turn.thread who p Accepted
+          = λ p e past before at human.
+            let cases : (p < given) ⊎ (max row.read given ≤ p) = omega past in
+            elim cases [
+              | inl under ↦
+                let (from, until) = given-reason {agent = who} {turn = is.turn} how p past under in
+                grown-new grows is.turn.thread who p Accepted (refl, refl, from, until, refl)
+              | inr over ↦
+                let quiet = quiet-not (name row (max row.read given)) e (skips.2 p e over before (subst (λ l. At l p e) (sym log-is) at)) in
+                absurd (elim human [ inl calls ↦ quiet.0 calls | inr has ↦ quiet.1 has ])
+            ] in
+        recast after rows is.jobs is.closed record {
+          apart = apart-push is.rest new apart free;
+          single = single;
+          fits = fits;
+          fine = all-push {P = RowFine logs Settled'} is.rest new
+            (λ row inside. fine-more grows sound.fine row (split-keeps takes row inside))
+            (fine-for logs Settled' new takes.fits (moved old (grown-old grows is.turn.thread who) read (max row.shown read) 0
+              omega (omega (old.shown_in, read-in, long)) omega
+              (λ p e before at calls.
+                let cases : (p < row.shown) ⊎ ((row.read ≤ p) × (p < read)) = omega (before, old.read_in) in
+                elim cases [
+                  | inl known ↦ inl known
+                  | inr (past, under) ↦ inr (Accepted, accepted p e past under at (inl calls))
+                ])
+              (λ p e before at has.
+                let cases : (p < row.read) ⊎ (row.read ≤ p) = omega in
+                elim cases [
+                  | inl known ↦ inl known
+                  | inr past ↦ inr (inl (accepted p e past before at (inr has)))
+                ])));
+          covered = all-push {P = Covered logs Stale' (is.left ++ [ idle who false ]) desk.is_closed} is.rest new
+            (λ row inside. cover {row = row} (sound.covered row (split-keeps takes row inside)) (keeps row.thread) (still-working is.ends refl (owner row)))
+            (λ _. inr (inr (working-end (owner new) is.left (idle who false) (sym takes.fits.1))));
+        }
+
+  pub fails
+    : {who : Owner} {desk after : Desk} → Before desk → Fails who desk after → Keeping → Grows Settled Nothing Settled' → After after
+  fails {who} {desk} {after} sound is keeps grows = go is.found is.takes is.rows
+    where
+      single : Single (is.left ++ [ idle who is.job.is_renewed ])
+      single =
+        let (kept, free) = single-out is.ends sound.single in
+        single-push is.left (idle who is.job.is_renewed) kept free
+      fits : (job : Job) → In job (is.left ++ [ idle who is.job.is_renewed ]) → TurnFits logs job
+      fits = all-push {P = TurnFits logs} is.left (idle who is.job.is_renewed)
+        (λ work inside. sound.fits work (split-keeps is.ends work inside))
+        (idle-fits (idle who is.job.is_renewed) refl)
+      go : (found : Option Row) → Takes (IsRow is.turn.thread who) desk.rows found is.rest → Failed is.turn found is.rest after.rows → After after
+      go None (same, _) rows = recast after (rows ∙ same) is.jobs is.closed record {
+        apart = sound.apart;
+        single = single;
+        fits = fits;
+        fine = fine-more grows sound.fine;
+        covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (still-working is.ends refl (owner row));
+      }
+      go (Some row) takes rows =
+        let new : Row = record row { tried = is.turn.seen } in
+        let (apart, free) = apart-out takes sound.apart in
+        let old = fine-of logs Settled row takes.fits (sound.fine row (split-item takes)) in
+        let sees = (sound.fits is.job (split-item is.ends) is.turn is.ran).1 in
+        recast after rows is.jobs is.closed record {
+          apart = apart-push is.rest new apart free;
+          single = single;
+          fits = fits;
+          fine = all-push {P = RowFine logs Settled'} is.rest new
+            (λ row inside. fine-more grows sound.fine row (split-keeps takes row inside))
+            (fine-for logs Settled' new takes.fits (moved old (grown-old grows is.turn.thread who) row.read row.shown is.turn.seen old.read_in old.shown_in sees
+              (λ _ _ before _ _. inl before) (λ _ _ before _ _. inl before)));
+          covered = all-push {P = Covered logs Stale' (is.left ++ [ idle who is.job.is_renewed ]) desk.is_closed} is.rest new
+            (λ row inside. cover {row = row} (sound.covered row (split-keeps takes row inside)) (keeps row.thread) (still-working is.ends refl (owner row)))
+            (λ _. inr (inr (working-end (owner new) is.left (idle who is.job.is_renewed) (sym takes.fits.1))));
+        }
+
+  pub quits
+    : {who : Owner} {threads : List Text} {desk after : Desk}
+      → Before desk
+      → Quits who desk threads after
+      → Keeping
+      → ((thread : Text) → In thread threads → Stale' thread)
+      → Grows Settled Nothing Settled'
+      → After after
+  quits {who} {desk = desk} {after} sound is keeps stale grows = go is.job is.ends
+    where
+      go : (job : Option Job) → Takes (IsJob who) desk.jobs job is.left → After after
+      go None (same, _) = recast after is.rows (is.jobs ∙ same) is.closed record {
+        apart = sound.apart;
+        single = sound.single;
+        fits = sound.fits;
+        fine = fine-more grows sound.fine;
+        covered = λ row inside. cover {row = row} (sound.covered row inside) (keeps row.thread) (λ work. work);
+      }
+      go (Some job) ends = recast after is.rows is.jobs is.closed record {
+        apart = sound.apart;
+        single = (single-out ends sound.single).0;
+        fits = λ work inside. sound.fits work (split-keeps ends work inside);
+        fine = fine-more grows sound.fine;
+        covered = λ row inside due. elim (sound.covered row inside due) [
+          | inl closed ↦ inl closed
+          | inr (inl old) ↦ inr (inl (keeps row.thread old))
+          | inr (inr work) ↦ elim (working-either ends (owner row) work) [
+            | inl same ↦ inr (inl (stale row.thread (is.names row inside same)))
+            | inr there ↦ inr (inr there)
+          ]
+        ];
+      }
+
+  pub posts
+    : {thread session : Text} {named : Option ℕ} {inside : Bool} {desk after : Desk}
+      → Before desk
+      → Posts thread session (logs thread) named inside desk after
+      → Keeping
+      → Grows Settled (Both (Told thread session named) (Inside inside desk.jobs thread session)) Settled'
+      → After after
+  posts {thread} {session} {named} {inside} {desk} {after} sound is keeps grows =
+    let who : Owner = Session session in
+    let row = is.row in
+    let new : Row = record row { read = is.read; shown = is.shown } in
+    let (apart, free) = apart-out is.takes sound.apart in
+    let old = fine-of logs Settled row is.takes.fits (sound.fine row (split-item is.takes)) in
+    let known-in : is.known ≤ length (logs thread) = names-in row named is.known old.shown_in is.names in
+    let shown-in : is.shown ≤ length (logs thread) = is.skips.1 (omega (known-in, old.shown_in)) in
+    let from-shown : max row.shown is.known ≤ is.shown = is.skips.0 in
+    let read-in : is.read ≤ is.shown = elim is.keeps.1 [
+      | inl under ↦ under
+      | inr same ↦ omega (same, old.read_in, from-shown)
+    ] in
+    recast after is.rows is.jobs is.closed record {
+      apart = apart-push is.rest new apart free;
+      single = sound.single;
+      fits = sound.fits;
+      fine = all-push {P = RowFine logs Settled'} is.rest new
+        (λ row inside. fine-more grows sound.fine row (split-keeps is.takes row inside))
+        (fine-for logs Settled' new is.takes.fits (moved old (grown-old grows thread who) is.read is.shown row.tried read-in shown-in old.tried_in
+          (λ p e before at calls.
+            let cases : (p < row.shown) ⊎ ((row.shown ≤ p) × (p < is.known)) ⊎ (max row.shown is.known ≤ p) = omega in
+            elim cases [
+              | inl known ↦ inl known
+              | inr (inl (past, under)) ↦ inr (Named, grown-new grows thread who p Named (inl (refl, refl, names-told row named is.known p past under is.names, refl)))
+              | inr (inr over) ↦ absurd ((quiet-not (name row (max row.shown is.known)) e (is.skips.2 p e over before at)).0 calls)
+            ])
+          (λ p e before at has.
+            let cases : (p < row.read) ⊎ ((row.read ≤ p) × (p < is.given)) ⊎ (max row.read (min is.given is.shown) ≤ p) = omega (before, read-in) in
+            elim cases [
+              | inl known ↦ inl known
+              | inr (inl (past, under)) ↦ inr (inl (grown-new grows thread who p Accepted (inr (carried p past under is.carries))))
+              | inr (inr over) ↦ absurd (is.keeps.2 p e over before at has)
+            ])));
+      covered = all-push {P = Covered logs Stale' desk.jobs desk.is_closed} is.rest new
+        (λ row inside. cover {row = row} (sound.covered row (split-keeps is.takes row inside)) (keeps row.thread) (λ work. work))
+        (cover {row = new}
+          (λ (p, e, past, at, calls). sound.covered row (split-item is.takes) (p, e, omega (past, is.keeps.0), at, calls))
+          (keeps row.thread)
+          (λ work. work));
+    }
+    where
+      names-in : (row : Row) (named : Option ℕ) (place : ℕ) → row.shown ≤ length (logs thread) → Names row (logs thread) named place → place ≤ length (logs thread)
+      names-in _ None _ _ none = omega none
+      names-in _ (Some _) _ _ (inl (_, none)) = omega none
+      names-in _ (Some _) _ bound (inr (_, _, inl (_, _, is))) = omega (is, bound)
+      names-in _ (Some at) _ _ (inr (_, here, inr (_, is))) = omega (is, at_bound (logs thread) at here)
+      names-told
+        : (row : Row) (named : Option ℕ) (place p : ℕ)
+          → row.shown ≤ p
+          → p < place
+          → Names row (logs thread) named place
+          → (at : ℕ) × (named ≡ Some at) × (p ≤ at)
+      names-told _ None _ _ _ before none = absurd (omega (before, none))
+      names-told _ (Some _) _ _ _ before (inl (_, none)) = absurd (omega (before, none))
+      names-told _ (Some _) _ _ past before (inr (_, _, inl (_, _, is))) = absurd (omega (past, before, is))
+      names-told _ (Some at) _ _ _ before (inr (_, _, inr (_, is))) = (at, refl, omega (before, is))
+      carried
+        : (p : ℕ)
+          → is.row.read ≤ p
+          → p < is.given
+          → ((inside ≡ false) × (is.given ≡ 0)) ⊎ ((inside ≡ true) × Carries desk.jobs thread (Session session) is.row.read is.given)
+          → Inside inside desk.jobs thread session thread (Session session) p Accepted
+      carried p _ before (inl (_, none)) = absurd (omega (before, none))
+      carried p _ before (inr (_, inl none)) = absurd (omega (before, none))
+      carried p past before (inr (inside, inr (job, turn, there, owned, ran, at, from, all))) =
+        (inside, refl, refl, (job, turn, there, owned, ran, at, omega (from, past), omega (before, all)), refl)
+
+  pub closes : {desk after : Desk} → Before desk → Closes desk after → Keeping → Grows Settled Nothing Settled' → After after
+  closes {desk} {after} sound is keeps grows = recast after is.rows is.jobs is.closed record {
+    apart = sound.apart;
+    single = sound.single;
+    fits = sound.fits;
+    fine = fine-more grows sound.fine;
+    covered = λ _ _ _. inl refl;
+  }
+
+  pub loads
+    : {saved : List Row} {after : Desk}
+      → ((row : Row) → In row saved → RowFine logs Settled (reloaded row))
+      → Loads saved after
+      → ((thread : Text) → Stale' thread)
+      → Grows Settled Nothing Settled'
+      → After after
+  loads {after = after} fine is stale grows = recast after refl is.jobs refl record {
+    apart = is.apart;
+    single = tt;
+    fits = λ _ inside. absurd inside;
+    fine = λ row inside.
+      let (old, there, same) = is.rows row inside in
+      subst (RowFine logs Settled') (sym same)
+        (same-place (fine old there) (grown-old grows old.thread (owner old)));
+    covered = λ row _ _. inr (inl (stale row.thread));
+  }

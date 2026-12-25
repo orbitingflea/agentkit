@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import datetime, tzinfo
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import pytest
 from support.chat import chat
@@ -22,9 +23,8 @@ from agentkit.chat import (
 from agentkit.chat._log import append_record, encode_add, read_log
 from agentkit.chat._prompts import format_delta
 from agentkit.chat._repost_guard import find_repost_match
-from agentkit.chat._router_automaton import RouterAutomaton, Row, batch_sig, due, unread
 from agentkit.chat._store import ThreadStore
-from agentkit.chat._types import LogEntry, Message, Thread, ThreadLog
+from agentkit.chat._types import LogEntry, Message, Thread
 from agentkit.chat.testing import RecordingAdapter
 
 _EN_BODY = (
@@ -180,64 +180,48 @@ def test_core_receive_done_reopen_gate_and_post_conflict_filter(tmp_path: Path) 
         assert [m.id for m in addr_exc.value.unread] == [m3c.id, m4.id]
 
 
-def test_automaton_predicates_priority_and_failed_sig_ignore_passive() -> None:
-    log_passive = ThreadLog((_entry("m0", addressed=False),))
-    row = Row("t1", "s1", -1, False, "s1", 1)
-    assert [m.id for m in unread(row, log_passive)] == ["m0"]
-    assert due(row, log_passive) is False
-    assert batch_sig(row, log_passive) == ()
+def test_waiting_order_and_retry_ignore_passive_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fails, second = [False], [0]
 
-    log_mixed = ThreadLog(
-        (
-            _entry("m0", ts="2026-01-01T00:00:01Z", addressed=False),
-            _entry("m1", ts="2026-01-01T00:00:10Z", addressed=True),
-            _entry("m2", ts="2026-01-01T00:00:11Z", addressed=False),
-        )
-    )
-    assert due(row, log_mixed) is True
-    assert batch_sig(row, log_mixed) == ("m1",)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls(2026, 1, 1, 0, 0, second[0], tzinfo=tz)
 
-    # Multi-thread priority uses earliest ADDRESSED timestamp, not earlier passive context.
-    log_earlier_addressed = ThreadLog(
-        (_entry("b0", ts="2026-01-01T00:00:05Z", addressed=True),)
-    )
-    a = RouterAutomaton(
-        (
-            Row("t_ctx", "s1", -1, False, "s1", 1),
-            Row("t_dir", "s1", -1, False, "s1", 2),
-        )
-    )
-    logs = {"t_ctx": log_mixed, "t_dir": log_earlier_addressed}
-    assert a.plan_wake("t_ctx", log_mixed) == ("s1",)
-    step1 = a.pick_drain_step("s1", logs)
-    assert step1 is not None and step1.row.thread_id == "t_dir"
-    a.advance_cursor("t_dir", "s1", step1.batch_end_pos, logs["t_dir"], turn_ok=True)
+    monkeypatch.setattr("agentkit.chat._store.datetime", Clock)
 
-    step2 = a.pick_drain_step("s1", logs)
-    assert step2 is not None and step2.row.thread_id == "t_ctx"
-    # Batch includes both passive context and addressed message, advancing past trailing passive.
-    assert [m.id for m in step2.batch] == ["m0", "m1", "m2"]
-    assert step2.batch_end_pos == 2
-    assert step2.sig_snap == ("m1",)
+    def on_turn(_sid: str, _prompt: str, _env: Mapping[str, str]) -> None:
+        if fails[0]:
+            raise RuntimeError("turn failed")
 
-    # Passive chatter after a failed turn does NOT change batch_sig or re-trigger retry.
-    a.mark_failed("t_ctx", "s1", step2.sig_snap)
-    log_more_passive = ThreadLog(
-        (*log_mixed.entries, _entry("m3", ts="2026-01-01T00:00:12Z", addressed=False))
-    )
-    assert a.pick_drain_step("s1", {**logs, "t_ctx": log_more_passive}) is None
+    runtime = MockRuntime(on_turn)
+    with chat(tmp_path, MockAdapter(), runtime) as (core, router):
+        for key in ("k-ctx", "k-dir"):
+            router.bind_thread("p1", key, f"s-{key}")
+        router.unsubscribe("s-k-dir", "k-dir")
+        router.subscribe("s-k-ctx", "k-dir")
+        # The thread whose first addressed message is older comes first.
+        for key, text, second[0], addressed in (
+            ("k-ctx", "context", 1, False),
+            ("k-dir", "direct", 5, True),
+            ("k-ctx", "question", 10, True),
+        ):
+            thread, *_ = core.receive("p1", key, text, addressed=addressed)
+        router.wake(thread.id, sync=True)
+        assert ["direct" in prompt for _, prompt, _ in runtime.calls] == [True, False]
+        assert "context" in runtime.calls[1][1]
 
-    # A new addressed message changes batch_sig and re-enables delivery.
-    log_new_addr = ThreadLog(
-        (
-            *log_more_passive.entries,
-            _entry("m4", ts="2026-01-01T00:00:13Z", addressed=True),
-        )
-    )
-    assert a.plan_wake("t_ctx", log_new_addr) == ("s1",)
-    step3 = a.pick_drain_step("s1", {**logs, "t_ctx": log_new_addr})
-    assert step3 is not None and step3.sig_snap == ("m1", "m4")
-    assert [m.id for m in step3.batch] == ["m0", "m1", "m2", "m3", "m4"]
+        # A passive message does not repeat a failed turn. An addressed one does.
+        fails[0] = True
+        with pytest.raises(RuntimeError, match="turn failed"):
+            router.on_message("p1", "k-ctx", "broken")
+        router.on_message("p1", "k-ctx", "chatter", addressed=False)
+        assert len(runtime.calls) == 3
+        fails[0] = False
+        router.on_message("p1", "k-ctx", "again")
+        assert all(text in runtime.calls[3][1] for text in ("broken", "chatter"))
 
 
 def test_router_passive_context_across_restart_and_mid_turn_post(

@@ -1,0 +1,51 @@
+-- The files of a batch that grows by one entry.
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, inl, inr, length, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from Rattle.history.specs.Base use At, Fits, load
+from Rattle.history.types use Entry
+from native.List use drop-append_of_le, length-take_of_le
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub part : Entry → ℕ
+part entry = cond (entry.is_live && entry.is_human) entry.files 0
+
+load-pushed : (entries : List Entry) (entry : Entry) → load (entries ++ [ entry ]) ≡ load entries + part entry
+load-pushed [] _ = grind
+load-pushed (first ∷ rest) entry = grind (load-pushed rest entry)
+
+pub load-next
+  : (log : List Entry) (start at next : ℕ) (entry : Entry)
+    → start ≤ at
+    → At log at entry
+    → next ≡ at + 1
+    → load (drop start (take next log)) ≡ load (drop start (take at log)) + part entry
+load-next log start at next entry past here is =
+  let bound : at < length log = at_bound log at here in
+  let long : length (take at log) ≡ at = length-take_of_le at log omega in
+  ap (λ n. load (drop start (take n log))) is
+    ∙ ap (λ taken. load (drop start taken)) (take_next log at here)
+    ∙ ap load (drop-append_of_le start (take at log) [ entry ] (omega (long, past)))
+    ∙ load-pushed (drop start (take at log)) entry
+
+pub fits-next
+  : (log : List Entry) (start at next files files' limit : ℕ) (entry : Entry)
+    → start ≤ at
+    → At log at entry
+    → next ≡ at + 1
+    → load (drop start (take at log)) ≡ files
+    → Fits log start at limit
+    → files' ≡ files + part entry
+    → (part entry ≡ 0) ⊎ ((files ≡ 0) × (part entry ≡ entry.files)) ⊎ (files' ≤ limit)
+    → (load (drop start (take next log)) ≡ files') × Fits log start next limit
+fits-next log start at next files files' limit entry past here is so-far fits sum why =
+  let grows = load-next log start at next entry past here is in
+  let whole : load (drop start (take next log)) ≡ files' = omega (grows, so-far, sum) in
+  (whole, elim why [
+    | inl none ↦ elim fits [
+      | inl light ↦ inl (omega (grows, none, light))
+      | inr (place, other, from, before, at-place, all) ↦ inr (place, other, from, omega (before, is), at-place, omega (grows, none, all))
+    ]
+    | inr (inl (empty, all)) ↦ inr (at, entry, past, omega is, here, omega (grows, so-far, empty, all))
+    | inr (inr light) ↦ inl (omega (whole, light))
+  ])

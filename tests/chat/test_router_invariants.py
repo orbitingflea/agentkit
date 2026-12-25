@@ -22,69 +22,12 @@ from agentkit.chat import (
     Thread,
 )
 from agentkit.chat._listing import ListStatus
-from agentkit.chat._router_automaton import (
-    RouterAutomaton,
-    Row,
-    earlier,
-    own_end,
-    unread,
-)
-from agentkit.chat._types import LogEntry, Message, ThreadLog, ThreadPage
+from agentkit.chat._types import ThreadPage
 from agentkit.chat.testing import RecordingAdapter
 
 _UNGATED_ROUTER_PUBLIC = frozenset(
     {"close", "match_external", "snapshot", "subscribers_of", "subscriptions_for"}
 )
-
-
-def _entry(
-    mid: str,
-    *,
-    role: str = "user",
-    text: str = "hi",
-    author: str | None = None,
-    deleted: bool = False,
-) -> LogEntry:
-    return LogEntry(
-        Message(
-            mid,
-            "agent" if role == "agent" else "user",
-            text,
-            "2026-01-01T00:00:00Z",
-            author_id=author,
-        ),
-        deleted=deleted,
-    )
-
-
-def test_i3_pure_thread_log_planners_handle_deleted_anchors_and_own_posts() -> None:
-    log = ThreadLog(
-        (
-            _entry("m-1", text="first"),
-            _entry("m-2", text="second"),
-            _entry("m-3", role="agent", text="peer", author="peer", deleted=True),
-            _entry("m-4", text="fourth"),
-            _entry("m-5", role="agent", text="mine", author="s1", deleted=True),
-            _entry("m-6", text="sixth"),
-        )
-    )
-    # #329: earlier keeps live messages at or before cursor even across tombstones.
-    r_del = Row("t1", "s1", 2, True, "s1", 1)
-    assert [m.id for m in earlier(r_del, log)] == ["m-1", "m-2"]
-    assert [m.id for m in earlier(Row("t1", "s1", 1, True, "s1", 1), log)] == [
-        "m-1",
-        "m-2",
-    ]
-
-    # #327: own_end walks across deleted posts authored by as_id.
-    assert own_end(log, 3, "s1") == 4
-    assert own_end(log, 3, "other") == 3
-
-    # unread skips own posts and deleted entries.
-    assert [m.id for m in unread(Row("t1", "s1", 2, False, "s1", 1), log)] == [
-        "m-4",
-        "m-6",
-    ]
 
 
 def test_i3_issue_329_cold_rebuild_preserves_tail_when_rebuild_from_deleted(
@@ -286,34 +229,10 @@ def test_i4_router_close_waits_for_in_flight_notify_and_spawn_retry(
         assert len(errors) == 1
 
 
-def test_i4_bindings_enforces_exclusive_ownership_across_all_branches(
+def test_i4_session_at_work_cannot_be_bound_elsewhere(
     tmp_path: Path,
 ) -> None:
-    auto = RouterAutomaton(
-        (
-            Row("t1", "s-multi", -1, False, "s-multi", 1),
-            Row("t2", "s-multi", -1, False, "s-multi", 2),
-        )
-    )
-    empty = ThreadLog()
-    # Idempotent bind_thread on an already-bound thread stays allowed while
-    # binding the same session to an unrelated thread is rejected.
-    assert auto.bind_thread("t1", "s-multi", empty) is False
-    with pytest.raises(ValueError, match="bound or opening"):
-        auto.bind_thread("t-other", "s-multi", empty)
-
-    # Active session with no subscription cannot be bound.
-    auto.busy.add("s-active")
-    with pytest.raises(ValueError, match="bound or opening"):
-        auto.bind_thread("t-new", "s-active", empty)
-
-    # Opening reservation blocks binding to a new thread.
-    auto.adjust_opening_sub("s-open", 1)
-    with pytest.raises(ValueError, match="bound or opening"):
-        auto.bind_thread("t-new", "s-open", empty)
-    auto.adjust_opening_sub("s-open", -1)
-
-    # End-to-end Router check: active unsubscribed session cannot be bound elsewhere.
+    # A session at work cannot be bound, even if it follows no thread any more.
     entered, release = threading.Event(), threading.Event()
     holder: list[Router] = []
 
@@ -322,7 +241,7 @@ def test_i4_bindings_enforces_exclusive_ownership_across_all_branches(
         entered.set()
         assert release.wait(timeout=3.0)
 
-    with chat(tmp_path / "e2e", MockAdapter(), MockRuntime(on_turn)) as (_, router):
+    with chat(tmp_path, MockAdapter(), MockRuntime(on_turn)) as (_, router):
         holder.append(router)
         worker = threading.Thread(target=router.on_message, args=("p1", "k1", "hi"))
         worker.start()

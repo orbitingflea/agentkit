@@ -45,7 +45,6 @@ class OpenOpts(TypedDict, total=False):
     author_id: str | None
     allow_empty: bool
     adoption_floor: int | None
-    on_committed: Callable[[Thread], None] | None
     on_created: Callable[[Thread], None] | None
 
 
@@ -303,8 +302,6 @@ class Outbox:
                             st.create_empty_log(p, tid)
                             st.save(p, t)
                             saved = True
-                        if cb := opts.get("on_committed"):
-                            cb(t)
                         if text.strip() or atts:
                             try:
                                 kw: PostOpts = {"files": atts, "author_id": aid}

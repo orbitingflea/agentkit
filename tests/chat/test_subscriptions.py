@@ -17,8 +17,7 @@ from agentkit.chat import (
     Router,
     Thread,
 )
-from agentkit.chat._router_automaton import Row, vacant_row
-from agentkit.chat._router_store import RouterStore
+from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import LogEntry, Message, ThreadLog
 from agentkit.chat.testing import RecordingAdapter
@@ -38,7 +37,7 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
     assert store.load_v2() == ((), 1)
     rows = (
         Row("t1", "s1", 2, False, "orig-s1", 4),
-        vacant_row("t2", -1),
+        Row("t2", None, -1, True, "", 0),
     )
     store.save(rows, 5)
     assert store.load_v2() == (rows, 5)
@@ -66,11 +65,14 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
         ],
     }
 
-    replaying = (Row("t1", "s1", 2, False, "orig-s1", 4, replay_until=7),)
-    store.save(replaying, 5)
-    assert store.load_v2() == (replaying, 5)
-
     path = tmp_path / "router" / "subscriptions.json"
+    raw["rows"][0]["replay_until"] = 7
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    replaced = (Row("t1", "s1", 2, False, "orig-s1", 4, 7), rows[1])
+    assert store.load_v2() == (replaced, 5)
+    store.save(replaced, 5)
+    assert json.loads(path.read_text(encoding="utf-8")) == raw
+
     for payload in (
         [],
         {"version": 9, "rows": [], "next_sub_gen": 1},
@@ -94,7 +96,36 @@ def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> N
     ):
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="Malformed"):
-            store.load_or_migrate(dict)
+            store.load({}, True)
+
+
+def test_v1_rows_keep_known_places_and_quiet_done_threads(tmp_path: Path) -> None:
+    path = tmp_path / "router" / "subscriptions.json"
+    path.parent.mkdir()
+    subs = [
+        {"thread_id": tid, "session_id": sid, "cursor_msg_id": cursor}
+        for tid, sid, cursor in (
+            ("t_known", "s1", "m-0"),
+            ("t_long", "s2", None),
+            ("t_done", "s3", "gone"),
+            ("t_deleted", "s4", "m-0"),
+        )
+    ]
+    path.write_text(json.dumps({"version": 1, "subscriptions": subs}))
+    rows, number, is_saved = RouterStore(tmp_path).load(
+        {
+            "t_known": ("open", _log(2)),
+            "t_long": ("open", _log(60)),
+            "t_done": ("done", _log(2)),
+        },
+        True,
+    )
+    assert (number, is_saved) == (4, False)
+    assert rows == (
+        Row("t_known", "s1", 0, False, "s1", 1),
+        Row("t_long", "s2", 9, True, "s2", 2),
+        Row("t_done", "s3", 1, False, "s3", 3),
+    )
 
 
 def test_v1_to_v2_migration_backs_up_preserves_unread_and_quiets_done_and_unsub(
@@ -344,5 +375,5 @@ def test_router_store_rejects_bool_and_float_versions(tmp_path: Path) -> None:
     ):
         path.write_text(payload, encoding="utf-8")
         with pytest.raises(ValueError, match="Malformed subscriptions file"):
-            RouterStore(tmp_path).load_or_migrate(dict)
+            RouterStore(tmp_path).load({}, True)
         assert not (store_dir / "subscriptions.v1.json").exists()

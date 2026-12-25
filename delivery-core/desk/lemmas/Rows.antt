@@ -1,0 +1,159 @@
+-- What a change of one row keeps.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.desk.specs.Base use
+    Any, Clash, Due, In, InThread, IsJob, IsRow, Splits, Working, idle, owner, owner_from
+from Rattle.desk.specs.Lemmas.Lists use in-end, in-pushed, split-item, working-either, working-end, working-more
+from Rattle.desk.specs.Rules use Covered, Fine, RowFine, TurnFits
+from Rattle.desk.specs.World use Accepted, Earlier, Grows, Ledger, Reason
+from Rattle.desk.types use Job, Owner, Row, Session, Thread, Turn
+from Rattle.history.specs use At, Between, Calls, HasFiles, Own, Quiet, Settles, Text
+from Rattle.history.types use Entry
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub all-push
+  : {A : Type 0} {P : A → Type 0} (list : List A) (last : A)
+    → ((item : A) → In item list → P item)
+    → P last
+    → (item : A)
+    → In item (list ++ [ last ])
+    → P item
+all-push {P} list last each here item inside = elim (in-pushed list last item inside) [
+  | inl there ↦ each item there
+  | inr is ↦ subst P (sym is) here
+]
+
+pub grown-old
+  : {before More after : Ledger} → Grows before More after → (t : Text) (who : Owner) (p : ℕ) (r : Reason) → before t who p r → after t who p r
+grown-old grows t who p r settled = subst (λ ledger. ledger t who p r) (sym grows) (inl settled)
+
+pub grown-new
+  : {before More after : Ledger} → Grows before More after → (t : Text) (who : Owner) (p : ℕ) (r : Reason) → More t who p r → after t who p r
+grown-new grows t who p r settled = subst (λ ledger. ledger t who p r) (sym grows) (inr settled)
+
+pub moved
+  : {log : List Entry} {Before After : ℕ → Reason → Type 0} {read shown tried : ℕ}
+    → Fine log Before read shown tried
+    → ((p : ℕ) (r : Reason) → Before p r → After p r)
+    → (read' shown' tried' : ℕ)
+    → read' ≤ shown'
+    → shown' ≤ length log
+    → tried' ≤ length log
+    → ((p : ℕ) (e : Entry) → p < shown' → At log p e → Calls e → (p < shown) ⊎ ((r : Reason) × After p r))
+    → ((p : ℕ) (e : Entry) → p < read' → At log p e → HasFiles e → (p < read) ⊎ After p Accepted ⊎ After p Earlier)
+    → Fine log After read' shown' tried'
+moved fine more read' shown' tried' read-in shown-in tried-in calls files = record {
+  read_in = read-in;
+  shown_in = shown-in;
+  tried_in = tried-in;
+  calls = λ p e before at is. elim (calls p e before at is) [
+    | inl old ↦ let (r, settled) = fine.calls p e old at is in (r, more p r settled)
+    | inr new ↦ new
+  ];
+  files = λ p e before at has. elim (files p e before at has) [
+    | inl old ↦ elim (fine.files p e old at has) [
+      | inl accepted ↦ inl (more p Accepted accepted)
+      | inr earlier ↦ inr (more p Earlier earlier)
+    ]
+    | inr new ↦ new
+  ];
+}
+
+pub same-place
+  : {log : List Entry} {Before After : ℕ → Reason → Type 0} {read shown tried : ℕ}
+    → Fine log Before read shown tried
+    → ((p : ℕ) (r : Reason) → Before p r → After p r)
+    → Fine log After read shown tried
+same-place {read} {shown} {tried} fine more =
+  moved fine more read shown tried fine.read_in fine.shown_in fine.tried_in (λ _ _ before _ _. inl before) (λ _ _ before _ _. inl before)
+
+pub from-read
+  : {log : List Entry} {Before After : ℕ → Reason → Type 0} {read shown tried : ℕ}
+    → Fine log Before read shown tried
+    → ((p : ℕ) (r : Reason) → Before p r → After p r)
+    → Fine log After read read 0
+from-read {log} {read} fine more =
+  let bound : read ≤ length log = omega (fine.read_in, fine.shown_in) in
+  moved fine more read read 0 omega bound omega
+    (λ p _ before _ _. let in-shown : p < _ = omega (before, fine.read_in) in inl in-shown)
+    (λ _ _ before _ _. inl before)
+
+-- The row as the thread and the owner of a question name it.
+pub fine-of
+  : (logs : Text → List Entry) (Settled : Ledger) {thread : Text} {who : Owner} (row : Row)
+    → IsRow thread who row
+    → RowFine logs Settled row
+    → Fine (logs thread) (Settled thread who) row.read row.shown row.tried
+fine-of logs Settled {thread} row (at, owned) fine =
+  subst (λ who. Fine (logs thread) (Settled thread who) row.read row.shown row.tried) owned
+    (subst (λ t. Fine (logs t) (Settled t (owner row)) row.read row.shown row.tried) at fine)
+
+pub fine-for
+  : (logs : Text → List Entry) (Settled : Ledger) {thread : Text} {who : Owner} (row : Row)
+    → IsRow thread who row
+    → Fine (logs thread) (Settled thread who) row.read row.shown row.tried
+    → RowFine logs Settled row
+fine-for logs Settled {thread} row (at, owned) fine =
+  subst (λ t. Fine (logs t) (Settled t (owner row)) row.read row.shown row.tried) (sym at)
+    (subst (λ who. Fine (logs thread) (Settled thread who) row.read row.shown row.tried) (sym owned) fine)
+
+pub settled-quiet
+  : {log : List Entry} {start end : ℕ} → Settles log start end → (p : ℕ) (e : Entry) → start ≤ p → p < end → At log p e → (¬ Calls e) × (¬ HasFiles e)
+settled-quiet (_, _, between) p e from before at =
+  let quiet = between p e from before at in
+  ( λ (live, human, _). grind only (quiet live, human)
+  , λ (live, human, _). grind only (quiet live, human)
+  )
+
+pub quiet-not
+  : (author : Option Text) (e : Entry) → Quiet author e → (¬ Calls e) × (¬ HasFiles e)
+quiet-not _ _ (inl dead) = (λ (live, _, _). grind only (live, dead), λ (live, _, _). grind only (live, dead))
+quiet-not None _ (inr none) = absurd none
+quiet-not (Some _) _ (inr (robot, _)) = (λ (_, human, _). grind only (robot, human), λ (_, human, _). grind only (robot, human))
+
+pub vacant-owner : (thread : Text) (row : Row) → owner row ≡ Thread thread → (row.session ≡ None) × (row.thread ≡ thread)
+vacant-owner thread row is = go row.session is
+  where
+    go : (session : Option Text) → owner_from row.thread session ≡ Thread thread → (session ≡ None) × (row.thread ≡ thread)
+    go None same = (refl, grind only (same))
+    go (Some _) same = absurd (grind only (same))
+
+pub idle-fits : {logs : Text → List Entry} (job : Job) → job.turn ≡ None → TurnFits logs job
+idle-fits job none turn is = absurd (grind only (none, is))
+
+-- `covered` after a question.
+pub cover
+  : {row : Row} {log : List Entry} {Closed Stale Stale' Works Works' : Type 0}
+    → (Due row log → Closed ⊎ Stale ⊎ Works)
+    → (Stale → Stale')
+    → (Works → Works')
+    → Due row log
+    → Closed ⊎ Stale' ⊎ Works'
+cover covered keeps works due = elim (covered due) [
+  | inl closed ↦ inl closed
+  | inr (inl stale) ↦ inr (inl (keeps stale))
+  | inr (inr work) ↦ inr (inr (works work))
+]
+
+pub still-working
+  : {jobs left : List Job} {job new : Job} {who : Owner}
+    → Splits (IsJob who) jobs job left
+    → new.owner ≡ who
+    → (other : Owner)
+    → Working other jobs
+    → Working other (left ++ [ new ])
+still-working {left} {new} splits is other work = elim (working-either splits other work) [
+  | inl same ↦ working-end other left new (is ∙ sym same)
+  | inr there ↦ working-more other left [ new ] there
+]
+
+pub turn-fits
+  : {logs : Text → List Entry} (job : Job) (turn : Turn)
+    → job.turn ≡ Some turn
+    → turn.end ≤ length (logs turn.thread)
+    → turn.seen ≤ length (logs turn.thread)
+    → TurnFits logs job
+turn-fits {logs} job turn is ends sees other is' =
+  let same : turn ≡ other = grind only (is, is') in
+  subst (λ t. (t.end ≤ length (logs t.thread)) × (t.seen ≤ length (logs t.thread))) same (ends, sees)

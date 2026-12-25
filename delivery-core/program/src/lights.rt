@@ -1,0 +1,98 @@
+//! The "is writing" signs of all threads.
+
+use signs::{Sign, ask, told};
+
+use crate::wire::bit;
+
+struct Light {
+    thread: String,
+    sign: Sign,
+    /// The wish that the sign was last asked for.
+    wish: bool,
+}
+
+pub struct Lights {
+    lights: Vec<Light>,
+}
+
+fn call_text(thread: &String, call: Option<bool>, is_new: bool) -> String {
+    match call {
+        Some(shows) => format!("\t{thread}\t{}\t{}", bit(shows), bit(is_new)),
+        None => String::new(),
+    }
+}
+
+impl Lights {
+    pub fn new() -> Lights {
+        Lights { lights: Vec::new() }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.lights.iter().all(|light| light.sign.telling.is_none())
+    }
+
+    pub fn threads(&self) -> Vec<String> {
+        self.lights.iter().map(|light| light.thread.clone()).collect()
+    }
+
+    pub fn status(&self) -> String {
+        let mut status = String::new();
+        for light in &self.lights {
+            let thread = &light.thread;
+            match light.sign.shown {
+                Some(true) => status.push_str(&format!("\tshown\t{thread}")),
+                Some(false) => {}
+                None => status.push_str(&format!("\tunsure\t{thread}")),
+            }
+            if light.sign.telling.is_some() {
+                status.push_str(&format!("\ttelling\t{thread}"));
+            }
+        }
+        status
+    }
+
+    pub fn forget(&mut self, thread: &String) {
+        self.lights.retain(|light| light.thread != *thread);
+    }
+
+    /// Asks for the wish if it is new. With `retries`, also asks where a call failed.
+    pub fn want(&mut self, thread: &String, wish: bool, retries: bool) -> String {
+        let place = self.lights.iter().position(|light| light.thread == *thread);
+        let mut light = match place {
+            Some(place) => self.lights.remove(place),
+            None => {
+                Light { thread: thread.clone(), sign: Sign { shown: Some(false), telling: None, is_late: false }, wish: false }
+            }
+        };
+        let is_new = light.wish != wish;
+        let mut call = None;
+        if is_new || (retries && light.sign.shown.is_none()) {
+            (light.sign, call) = ask(light.sign, wish);
+            light.wish = wish;
+        }
+        self.keep(light);
+        call_text(thread, call, is_new)
+    }
+
+    /// Takes the outcome of a call.
+    pub fn heard(&mut self, thread: &String, is_done: bool, wish: bool) -> String {
+        let Some(place) = self.lights.iter().position(|light| light.thread == *thread) else {
+            return String::new();
+        };
+        let mut light = self.lights.remove(place);
+        let is_asked = is_done || light.sign.is_late;
+        let (sign, call) = told(light.sign, is_done, wish);
+        light.sign = sign;
+        if is_asked {
+            light.wish = wish;
+        }
+        self.keep(light);
+        call_text(thread, call, false)
+    }
+
+    fn keep(&mut self, light: Light) {
+        if light.wish || light.sign.telling.is_some() || light.sign.shown != Some(false) {
+            self.lights.push(light);
+        }
+    }
+}

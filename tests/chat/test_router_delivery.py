@@ -307,7 +307,7 @@ def test_spawn_retry_and_out_of_order_dispatch_deliver_all_queued_messages_with_
         release.set()
         _join(w)
         assert len(errors) == 1
-        assert len(rt.calls) == 1
+        wait_until(lambda: len(rt.calls) == 1)
         prompt = rt.calls[0][1]
         assert "Messages already in this thread:" not in prompt
         assert 'Bob: "quoted question"' in prompt

@@ -1,0 +1,59 @@
+-- What always holds.
+from RattleGenerated.Prelude use Bool, List, Some, [], length, true, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.desk.specs.Base use Apart, Due, In, Single, Working, owner, reloaded
+from Rattle.desk.specs.World use Accepted, Earlier, Ledger, Reason, World
+from Rattle.desk.types use Job, Row, Turn
+from Rattle.history.specs use At, Calls, HasFiles, Text
+from Rattle.history.types use Entry
+
+-- No agent moves past an entry without a reason. That it named a later message is not enough for a message with files.
+pub record Fine (log : List Entry) (Settled : ℕ → Reason → Type 0) (read shown tried : ℕ) : Type 0 where
+  pub read_in : read ≤ shown
+  pub shown_in : shown ≤ length log
+  pub tried_in : tried ≤ length log
+  pub calls : (place : ℕ) (entry : Entry)
+    → place < shown
+    → At log place entry
+    → Calls entry
+    → (reason : Reason) × Settled place reason
+  pub files : (place : ℕ) (entry : Entry)
+    → place < read
+    → At log place entry
+    → HasFiles entry
+    → Settled place Accepted ⊎ Settled place Earlier
+
+abbrev pub RowFine : (Text → List Entry) → Ledger → Row → Type 0
+RowFine logs settled row = Fine (logs row.thread) (settled row.thread (owner row)) row.read row.shown row.tried
+
+abbrev pub Covered : (Text → List Entry) → (Text → Type 0) → List Job → Bool → Row → Type 0
+Covered logs Stale jobs is_closed row =
+  Due row (logs row.thread) → (is_closed ≡ true) ⊎ Stale row.thread ⊎ Working (owner row) jobs
+
+abbrev pub TurnFits : (Text → List Entry) → Job → Type 0
+TurnFits logs job =
+  (turn : Turn)
+    → job.turn ≡ Some turn
+    → (turn.end ≤ length (logs turn.thread)) × (turn.seen ≤ length (logs turn.thread))
+
+pub record Sound
+  (logs : Text → List Entry) (Stale : Text → Type 0) (Settled : Ledger) (rows : List Row) (jobs : List Job) (is_closed : Bool)
+  : Type 0 where
+  pub apart : Apart rows
+  pub single : Single jobs
+  pub fits : (job : Job) → In job jobs → TurnFits logs job
+  pub fine : (row : Row) → In row rows → RowFine logs Settled row
+  -- Every message that waits has an agent at work, or somebody will look at its thread.
+  pub covered : (row : Row) → In row rows → Covered logs Stale jobs is_closed row
+
+pub record Good (world : World) : Type 0 where
+  pub desk : Sound world.logs world.Stale world.Settled world.desk.rows world.desk.jobs world.desk.is_closed
+  pub saved : (row : Row) → In row world.saved → RowFine world.logs world.Settled (reloaded row)
+
+-- The first start. The disk has rows from an earlier version, and what they have read counts as settled.
+pub record Starts (world : World) : Type 0 where
+  pub rows : world.desk.rows ≡ []
+  pub jobs : world.desk.jobs ≡ []
+  pub saved : (row : Row)
+    → In row world.saved
+    → (row.read ≤ length (world.logs row.thread))
+      × ((place : ℕ) → place < row.read → world.Settled row.thread (owner row) place Earlier)

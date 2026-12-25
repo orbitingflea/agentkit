@@ -197,14 +197,12 @@ def test_open_thread_requires_capable_adapter_and_runtime(tmp_path: Path) -> Non
         assert [m.text for m in adapter.messages] == ["x"]
 
 
-def test_session_id_is_reserved_while_opening(tmp_path: Path) -> None:
+def test_open_thread_with_a_session_joins_it_after_creation(tmp_path: Path) -> None:
     seen: list[object] = []
     router_ref: list[Router] = []
 
     def inside(_p: str, _t: str, _k: str) -> None:
         seen.append(router_ref[0].session("ext-1"))
-        with pytest.raises(ValueError, match="already bound"):
-            router_ref[0].bind_thread(P, "other", "ext-1")
 
     adapter = RecordingAdapter(on_create_thread=inside)
     core, router, _, runtime = _open_chat(tmp_path, adapter=adapter)

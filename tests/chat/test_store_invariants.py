@@ -9,8 +9,7 @@ import pytest
 
 from agentkit.chat import Core, MockAdapter, Thread
 from agentkit.chat._fsio import fsync_dir
-from agentkit.chat._router_automaton import Row
-from agentkit.chat._router_store import RouterStore
+from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
 from agentkit.chat.autotitle import AutoTitleWatcher, SetTitle
 
@@ -56,8 +55,7 @@ def test_i8_store_recovers_torn_tail_and_subscriptions_fsync_dir_and_thread_log(
     rstore.save((row,), 2)
     assert tmp_path / "router" in fsynced
     assert rstore.load_v2() == ((row,), 2)
-    log = store.log("p1", "t1")
-    assert row.to_subscription(log).cursor_msg_id == m3.id
+    assert store.log("p1", "t1").ids[row.cur] == m3.id
 
 
 def test_i8_autotitle_reads_exclusively_through_gated_core(tmp_path: Path) -> None:

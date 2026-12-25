@@ -88,7 +88,7 @@ class Lifecycle:
     def close(
         self,
         *,
-        on_mark: Callable[[], None] | None = None,
+        on_mark: Callable[[], object] | None = None,
         after_mark: Callable[[], None] | None = None,
     ) -> None:
         """Mark closed, run optional hooks, and wait until all active work drains.

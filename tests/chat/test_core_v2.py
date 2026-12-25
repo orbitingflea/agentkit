@@ -355,15 +355,14 @@ def test_reentrant_thread_lock_open_thread_continuity_and_close_drain(
     with pytest.raises(TypeError, match="thread_id"):
         core.thread_lock(cast(Any, 123))
 
-    # open_thread holds τ[t] across on_committed -> opener post -> on_created.
+    # open_thread holds τ[t] across opener post -> on_created.
     opened = core.open_thread(
         "p1",
         "Topic",
         "opener",
-        on_committed=lambda _t: lock_counts.append(("committed", core.io_lock_count)),
         on_created=lambda _t: lock_counts.append(("created", core.io_lock_count)),
     )
-    assert lock_counts == [("committed", 1), ("send", 1), ("created", 1)]
+    assert lock_counts == [("send", 1), ("created", 1)]
     assert core.io_lock_count == 0
 
     # Re-entrant acquisition on same thread + mutual exclusion across threads + close drain.

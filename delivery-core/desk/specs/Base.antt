@@ -1,0 +1,375 @@
+-- What each question changes at the desk.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, ltb, max, min, true, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.desk.types use Desk, Job, Owner, Row, Session, Step, Stop, Take, Thread, Turn, View
+from Rattle.history.specs use At, Fits, KeepsFiles, Own, Settles, Skips, Text, Waits, WaitsSince
+from Rattle.history.types use Entry
+
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In item (first ∷ rest) = (item ≡ first) ⊎ In item rest
+
+abbrev pub Any : {A : Type 0} → (A → Type 0) → List A → Type 0
+Any {A} Property list = (item : A) × In item list × Property item
+
+-- `rest` is the list without the item.
+pub record Splits {A : Type 0} (Property : A → Type 0) (list : List A) (item : A) (rest : List A) : Type 0 where
+  pub front : List A
+  pub back : List A
+  pub whole : list ≡ front ++ item ∷ back
+  pub left : rest ≡ front ++ back
+  pub fits : Property item
+
+abbrev pub Takes : {A : Type 0} → (A → Type 0) → List A → Option A → List A → Type 0
+Takes Property list None rest = (rest ≡ list) × ¬ Any Property list
+Takes Property list (Some item) rest = Splits Property list item rest
+
+abbrev pub owner_from : Text → Option Text → Owner
+owner_from thread None = Thread thread
+owner_from _ (Some session) = Session session
+
+abbrev pub owner : Row → Owner
+owner row = owner_from row.thread row.session
+
+abbrev pub InThread : Text → Row → Type 0
+InThread thread row = row.thread ≡ thread
+
+abbrev pub OwnedBy : Owner → Row → Type 0
+OwnedBy who row = owner row ≡ who
+
+abbrev pub IsRow : Text → Owner → Row → Type 0
+IsRow thread who row = InThread thread row × OwnedBy who row
+
+-- An agent follows the thread.
+abbrev pub Follows : Text → Row → Type 0
+Follows thread row = InThread thread row × (row.session ≢ None)
+
+abbrev pub IsJob : Owner → Job → Type 0
+IsJob who job = job.owner ≡ who
+
+-- The name on the agent's own entries from `place` on.
+abbrev pub name : Row → ℕ → Option Text
+name row place = cond (ltb place row.begins) None row.author
+
+abbrev pub Working : Owner → List Job → Type 0
+Working who jobs = Any (IsJob who) jobs
+
+abbrev pub Unused : Owner → Desk → Type 0
+Unused who desk = (¬ Any (OwnedBy who) desk.rows) × (¬ Working who desk.jobs)
+
+-- Two rows of one thread need two different sessions.
+abbrev pub Clash : Row → Row → Type 0
+Clash one other =
+  (one.thread ≡ other.thread) × ((owner one ≡ owner other) ⊎ (one.session ≡ None) ⊎ (other.session ≡ None))
+
+abbrev pub Apart : List Row → Type 0
+Apart [] = ⊤
+Apart (row ∷ rest) = ((other : Row) → In other rest → ¬ Clash row other) × Apart rest
+
+-- Each owner has at most one job.
+abbrev pub Single : List Job → Type 0
+Single [] = ⊤
+Single (job ∷ rest) = (¬ Working job.owner rest) × Single rest
+
+-- A message waits that did not yet fail.
+abbrev pub Due : Row → List Entry → Type 0
+Due row log = Waits (max row.read row.tried) log
+
+abbrev pub vacant : Text → ℕ → Row
+vacant thread read =
+  record { thread = thread; session = None; author = None; begins = 0; number = 0; is_fresh = true; read = read; shown = read; tried = 0 }
+
+abbrev pub agent : Text → Text → ℕ → Bool → ℕ → Row
+agent thread session number is_fresh read =
+  record {
+    thread = thread;
+    session = Some session;
+    author = Some session;
+    begins = 0;
+    number = number;
+    is_fresh = is_fresh;
+    read = read;
+    shown = read;
+    tried = 0;
+  }
+
+abbrev pub idle : Owner → Bool → Job
+idle who is_renewed = record { owner = who; is_renewed = is_renewed; turn = None }
+
+abbrev pub running : Owner → Bool → Turn → Job
+running who is_renewed turn = record { owner = who; is_renewed = is_renewed; turn = Some turn }
+
+abbrev pub idles : List Owner → List Job
+idles [] = []
+idles (who ∷ rest) = idle who false ∷ idles rest
+
+abbrev pub reloaded : Row → Row
+reloaded row = record row { shown = row.read; tried = 0 }
+
+pub record Loads (saved : List Row) (after : Desk) : Type 0 where
+  pub rows : (row : Row) → In row after.rows → (old : Row) × In old saved × (row ≡ reloaded old)
+  pub apart : Apart after.rows
+  pub jobs : after.jobs ≡ []
+  pub is_open : after.is_closed ≡ false
+
+pub record Arrives (thread : Text) (read : ℕ) (desk after : Desk) : Type 0 where
+  pub rows : (Any (InThread thread) desk.rows × (after.rows ≡ desk.rows))
+    ⊎ ((¬ Any (InThread thread) desk.rows) × (after.rows ≡ desk.rows ++ [ vacant thread read ]))
+  pub jobs : after.jobs ≡ desk.jobs
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Opens (thread : Text) (log : List Entry) (works : Bool) (desk after : Desk) : Type 0 where
+  pub row : Row
+  pub rest : List Row
+  pub read : ℕ
+  pub takes : Splits (IsRow thread (Thread thread)) desk.rows row rest
+  pub settles : Settles log row.read read
+  pub is_idle : ¬ Working (Thread thread) desk.jobs
+  pub rows : after.rows ≡ rest ++ [ vacant thread read ]
+  pub jobs : after.jobs ≡ desk.jobs ++ cond works [ idle (Thread thread) false ] []
+  pub closed : after.is_closed ≡ desk.is_closed
+
+abbrev pub start_of : Option Row → ℕ
+start_of None = 0
+start_of (Some row) = row.read
+
+pub record Joins (thread session : Text) (log : List Entry) (desk after : Desk) : Type 0 where
+  pub kept : Option Row
+  pub rest : List Row
+  pub number : ℕ
+  pub read : ℕ
+  pub is_new : ¬ Any (IsRow thread (Session session)) desk.rows
+  pub takes : Takes (IsRow thread (Thread thread)) desk.rows kept rest
+  pub starts : (Any (Follows thread) desk.rows × (read ≡ length log))
+    ⊎ ((¬ Any (Follows thread) desk.rows) × Settles log (start_of kept) read)
+  pub rows : after.rows ≡ rest ++ [ agent thread session number false read ]
+  pub jobs : after.jobs ≡ desk.jobs
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Leaves (thread session : Text) (desk after : Desk) : Type 0 where
+  pub row : Row
+  pub rest : List Row
+  pub takes : Splits (IsRow thread (Session session)) desk.rows row rest
+  pub rows : (Any (InThread thread) rest × (after.rows ≡ rest))
+    ⊎ ((¬ Any (InThread thread) rest) × (after.rows ≡ rest ++ [ vacant thread row.read ]))
+  pub jobs : after.jobs ≡ desk.jobs
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Wakes (thread : Text) (log : List Entry) (desk after : Desk) : Type 0 where
+  pub rows : after.rows ≡ desk.rows
+  pub closed : after.is_closed ≡ desk.is_closed
+  pub single : Single desk.jobs → Single after.jobs
+  pub more : (job : Job) → In job desk.jobs → In job after.jobs
+  pub new : (job : Job) → In job after.jobs → In job desk.jobs ⊎ (job.turn ≡ None)
+  pub covers : (desk.is_closed ≡ true)
+    ⊎ ((row : Row) → In row desk.rows → row.thread ≡ thread → Due row log → Working (owner row) after.jobs)
+
+abbrev pub Shows : Text → List Entry → List View → Type 0
+Shows thread log views = (view : View) × In view views × (view.thread ≡ thread) × (view.log ≡ log)
+
+-- The turn gives the row the entries from its place on, and moves past `log` if it fails.
+pub record Gives (row : Row) (log : List Entry) (limit : ℕ) (turn : Turn) : Type 0 where
+  pub thread : turn.thread ≡ row.thread
+  pub start : turn.start ≡ row.read
+  pub past : turn.start ≤ turn.end
+  pub moves : row.read < length log → turn.start < turn.end
+  pub inside : row.read ≤ length log → turn.end ≤ length log
+  pub fits : Fits log turn.start turn.end limit
+
+pub record IsOldest (rows : List Row) (who : Owner) (views : List View) (limit : ℕ) (row : Row) (turn : Turn) : Type 0 where
+  pub log : List Entry
+  pub time : ℕ
+  pub is_in : In row rows
+  pub owned : owner row ≡ who
+  pub shows : Shows row.thread log views
+  pub gives : Gives row log limit turn
+  pub seen : turn.seen ≡ length log
+  pub since : WaitsSince (max row.read row.tried) log time
+  pub first : (other : Row)
+    → In other rows
+    → owner other ≡ who
+    → (¬ Any (λ view. view.thread ≡ other.thread) views)
+      ⊎ ((log : List Entry)
+        × Shows other.thread log views
+        × ((¬ Due other log) ⊎ ((later : ℕ) × WaitsSince (max other.read other.tried) log later × (time ≤ later))))
+
+abbrev pub NoneWaits : List Row → Owner → List View → Type 0
+NoneWaits rows who views =
+  (row : Row)
+    → In row rows
+    → owner row ≡ who
+    → (¬ Any (λ view. view.thread ≡ row.thread) views) ⊎ ((log : List Entry) × Shows row.thread log views × (¬ Due row log))
+
+abbrev pub Decides : Desk → Owner → List View → ℕ → Job → List Job → Step → List Job → Type 0
+Decides desk who views _ _ rest Stop jobs = (jobs ≡ rest) × ((desk.is_closed ≡ true) ⊎ NoneWaits desk.rows who views)
+Decides desk who views limit job rest (Take row turn is_renewed) jobs =
+  (jobs ≡ rest ++ [ running who is_renewed turn ])
+    × (is_renewed ≡ job.is_renewed)
+    × (desk.is_closed ≡ false)
+    × IsOldest desk.rows who views limit row turn
+
+pub record Picks (who : Owner) (views : List View) (limit : ℕ) (desk : Desk) (step : Step) (after : Desk) : Type 0 where
+  pub job : Job
+  pub rest : List Job
+  pub takes : Splits (IsJob who) desk.jobs job rest
+  pub is_idle : job.turn ≡ None
+  pub decides : Decides desk who views limit job rest step after.jobs
+  pub rows : after.rows ≡ desk.rows
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record PicksFirst (who : Owner) (thread : Text) (log : List Entry) (limit : ℕ) (desk : Desk) (step : Step) (after : Desk)
+  : Type 0 where
+  pub job : Job
+  pub rest : List Job
+  pub row : Row
+  pub turn : Turn
+  pub is_open : desk.is_closed ≡ false
+  pub takes : Splits (IsJob who) desk.jobs job rest
+  pub is_idle : job.turn ≡ None
+  pub is_in : In row desk.rows
+  pub is_row : IsRow thread who row
+  pub gives : Gives row log limit turn
+  pub seen : turn.seen ≡ row.tried
+  pub step_is : step ≡ Take row turn job.is_renewed
+  pub jobs : after.jobs ≡ rest ++ [ running who job.is_renewed turn ]
+  pub rows : after.rows ≡ desk.rows
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Claims (thread session : Text) (desk after : Desk) : Type 0 where
+  pub row : Row
+  pub rest : List Row
+  pub job : Job
+  pub left : List Job
+  pub number : ℕ
+  pub unused : Unused (Session session) desk
+  pub is_open : desk.is_closed ≡ false
+  pub takes : Splits (IsRow thread (Thread thread)) desk.rows row rest
+  pub ends : Splits (IsJob (Thread thread)) desk.jobs job left
+  pub rows : after.rows ≡ rest ++ [ agent thread session number row.is_fresh row.read ]
+  pub jobs : after.jobs ≡ left ++ [ idle (Session session) false ]
+  pub closed : after.is_closed ≡ desk.is_closed
+
+abbrev pub replaced : Text → ℕ → Row → Row
+replaced session begins row = record row { session = Some session; begins = begins; is_fresh = true; shown = row.read; tried = 0 }
+
+-- Every entry in the log is older than the new session.
+abbrev pub Begins : List View → Row → ℕ → Type 0
+Begins views row begins =
+  ((log : List Entry) × Shows row.thread log views × (begins ≡ length log))
+    ⊎ ((¬ Any (λ view. view.thread ≡ row.thread) views) × (begins ≡ row.begins))
+
+abbrev pub Replaces : List View → Text → Row → Row → Type 0
+Replaces views session row row' = (begins : ℕ) × Begins views row begins × (row' ≡ replaced session begins row)
+
+abbrev pub Renewed : List View → Owner → Text → List Row → List Row → Type 0
+Renewed _ _ _ [] [] = ⊤
+Renewed _ _ _ [] (_ ∷ _) = ⊥
+Renewed _ _ _ (_ ∷ _) [] = ⊥
+Renewed views old session (row ∷ rest) (row' ∷ rest') =
+  (((owner row ≡ old) × Replaces views session row row') ⊎ ((owner row ≢ old) × (row' ≡ row))) × Renewed views old session rest rest'
+
+pub record Renews (old session : Text) (views : List View) (desk after : Desk) : Type 0 where
+  pub job : Job
+  pub left : List Job
+  pub unused : Unused (Session session) desk
+  pub is_open : desk.is_closed ≡ false
+  pub ends : Splits (IsJob (Session old)) desk.jobs job left
+  pub rows : Renewed views (Session old) session desk.rows after.rows
+  pub jobs : after.jobs ≡ left ++ [ idle (Session session) true ]
+  pub closed : after.is_closed ≡ desk.is_closed
+
+abbrev pub Finished : Turn → List Entry → Option Row → List Row → List Row → Type 0
+Finished _ _ None rest rows = rows ≡ rest
+Finished turn log (Some row) rest rows =
+  (given : ℕ)
+    × (read : ℕ)
+    × (((turn.start ≤ row.read) × (given ≡ turn.end)) ⊎ ((row.read < turn.start) × (given ≡ 0)))
+    × Skips (name row (max row.read given)) log (max row.read given) read
+    × (rows ≡ rest ++ [ record row { is_fresh = false; read = read; shown = max row.shown read; tried = 0 } ])
+
+pub record Finishes (who : Owner) (log : List Entry) (desk after : Desk) : Type 0 where
+  pub job : Job
+  pub left : List Job
+  pub turn : Turn
+  pub found : Option Row
+  pub rest : List Row
+  pub ends : Splits (IsJob who) desk.jobs job left
+  pub ran : job.turn ≡ Some turn
+  pub takes : Takes (IsRow turn.thread who) desk.rows found rest
+  pub rows : Finished turn log found rest after.rows
+  pub jobs : after.jobs ≡ left ++ [ idle who false ]
+  pub closed : after.is_closed ≡ desk.is_closed
+
+abbrev pub Failed : Turn → Option Row → List Row → List Row → Type 0
+Failed _ None rest rows = rows ≡ rest
+Failed turn (Some row) rest rows = rows ≡ rest ++ [ record row { tried = turn.seen } ]
+
+pub record Fails (who : Owner) (desk after : Desk) : Type 0 where
+  pub job : Job
+  pub left : List Job
+  pub turn : Turn
+  pub found : Option Row
+  pub rest : List Row
+  pub ends : Splits (IsJob who) desk.jobs job left
+  pub ran : job.turn ≡ Some turn
+  pub takes : Takes (IsRow turn.thread who) desk.rows found rest
+  pub rows : Failed turn found rest after.rows
+  pub jobs : after.jobs ≡ left ++ [ idle who job.is_renewed ]
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Quits (who : Owner) (desk : Desk) (threads : List Text) (after : Desk) : Type 0 where
+  pub job : Option Job
+  pub left : List Job
+  pub ends : Takes (IsJob who) desk.jobs job left
+  pub names : (row : Row) → In row desk.rows → owner row ≡ who → In row.thread threads
+  pub rows : after.rows ≡ desk.rows
+  pub jobs : after.jobs ≡ left
+  pub closed : after.is_closed ≡ desk.is_closed
+
+-- An agent may name its own post, but another message that it does not know can stand before that post.
+abbrev pub Names : Row → List Entry → Option ℕ → ℕ → Type 0
+Names _ _ None place = place ≡ 0
+Names row log (Some at) place =
+  ((length log ≤ at) × (place ≡ 0))
+    ⊎ ((entry : Entry)
+      × At log at entry
+      × ((Own (name row at) entry × (row.shown ≤ at) × (place ≡ row.shown))
+        ⊎ (((¬ Own (name row at) entry) ⊎ (at < row.shown)) × (place ≡ at + 1))))
+
+abbrev pub ChecksFrom : Text → Text → List Entry → Option ℕ → Desk → ℕ → Type 0
+ChecksFrom thread session log after desk place =
+  (row : Row) × In row desk.rows × IsRow thread (Session session) row × Names row log after place
+
+-- A turn that runs has given the thread to its agent up to `place`.
+abbrev pub Carries : List Job → Text → Owner → ℕ → ℕ → Type 0
+Carries jobs thread who read place =
+  (place ≡ 0)
+    ⊎ ((job : Job)
+      × (turn : Turn)
+      × In job jobs
+      × IsJob who job
+      × (job.turn ≡ Some turn)
+      × (turn.thread ≡ thread)
+      × (turn.start ≤ read)
+      × (place ≡ turn.end))
+
+pub record Posts (thread session : Text) (log : List Entry) (named : Option ℕ) (inside : Bool) (desk after : Desk) : Type 0 where
+  pub row : Row
+  pub rest : List Row
+  pub known : ℕ
+  pub shown : ℕ
+  pub given : ℕ
+  pub read : ℕ
+  pub takes : Splits (IsRow thread (Session session)) desk.rows row rest
+  pub names : Names row log named known
+  pub skips : Skips (name row (max row.shown known)) log (max row.shown known) shown
+  pub carries : ((inside ≡ false) × (given ≡ 0)) ⊎ ((inside ≡ true) × Carries desk.jobs thread (Session session) row.read given)
+  pub keeps : KeepsFiles log (max row.read (min given shown)) shown read
+  pub rows : after.rows ≡ rest ++ [ record row { read = read; shown = shown } ]
+  pub jobs : after.jobs ≡ desk.jobs
+  pub closed : after.is_closed ≡ desk.is_closed
+
+pub record Closes (desk after : Desk) : Type 0 where
+  pub rows : after.rows ≡ desk.rows
+  pub jobs : after.jobs ≡ desk.jobs
+  pub closed : after.is_closed ≡ true

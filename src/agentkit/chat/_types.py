@@ -244,6 +244,8 @@ class Runtime(Protocol):
     limit (and optionally `max_turn_files` to cap total attachments per `turn`)
     and accepts `files: Sequence[Attachment]` in `turn`; the open files are
     valid only during the call. Router refuses attachments for other runtimes.
+
+    A runtime whose `turn` returns before the agent is done sets `async_turns`.
     """
 
     def start(self, system_prompt: str) -> str:

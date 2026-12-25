@@ -1,0 +1,639 @@
+//! Knows who follows each thread, how far each agent has come, and which work runs now.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use history::{Entry, batch_end, keep_files, settle, skip, waiting};
+
+/// Who does the work for a row. A thread does it itself until it has a session.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum Owner {
+    Thread(String),
+    Session(String),
+}
+
+/// One agent in one thread. A row without a session keeps the place for the first agent.
+#[derive(Clone, Drop)]
+pub struct Row {
+    pub thread: String,
+    pub session: Option<String>,
+    /// The name on the agent's own messages. It stays when a new session replaces an old one.
+    pub author: Option<String>,
+    /// An entry with this name before this place is from an older session, and the agent does not know it.
+    pub begins: usize,
+    pub number: u64,
+    /// The session needs the earlier messages too.
+    pub is_fresh: bool,
+    /// The agent is done with every entry before this place.
+    pub read: usize,
+    /// The agent knows the text of every entry before this place.
+    pub shown: usize,
+    /// The last try with the entries before this place failed.
+    pub tried: usize,
+}
+
+/// Gives the entries from `start` up to `end` to an agent.
+#[derive(Clone, Drop)]
+pub struct Turn {
+    pub thread: String,
+    pub start: usize,
+    pub end: usize,
+    /// The place for `tried` if the turn fails.
+    pub seen: usize,
+}
+
+#[derive(Clone, Drop)]
+pub struct Job {
+    pub owner: Owner,
+    /// The session replaced an old one, and has had no good turn.
+    pub is_renewed: bool,
+    pub turn: Option<Turn>,
+}
+
+#[derive(Clone, Drop)]
+pub struct Desk {
+    pub rows: Vec<Row>,
+    pub jobs: Vec<Job>,
+    /// The number for the next row.
+    pub next: u64,
+    pub is_closed: bool,
+}
+
+/// The log of one thread as it is now.
+#[derive(Drop)]
+pub struct View {
+    pub thread: String,
+    pub log: Vec<Entry>,
+}
+
+fn owner_of(row: &Row) -> Owner
+    ensures { result ≡ specs.owner row.now }
+{
+    match &row.session {
+        Some(session) => Owner::Session(session.clone()),
+        None => Owner::Thread(row.thread.clone()),
+    }
+}
+
+/// The name on the agent's own entries from `place` on.
+pub fn name_from(row: &Row, place: usize) -> Option<String>
+    ensures { result ≡ specs.name row.now place }
+{
+    if place < row.begins {
+        return None;
+    }
+    match &row.author {
+        Some(author) => Some(author.clone()),
+        None => None,
+    }
+}
+
+fn later(one: usize, other: usize) -> usize
+    ensures { result ≡ max one other }
+{
+    if one < other { other } else { one }
+}
+
+/// Takes the row of `owner` in `thread` out of the list.
+fn take_row(rows: Vec<Row>, thread: &String, owner: &Owner) -> (Option<Row>, Vec<Row>)
+    ensures { specs.Takes (specs.IsRow thread.now owner.now) rows result.0 result.1 }
+{
+    let mut found = None;
+    let mut rest = Vec::new();
+    for row in rows {
+        if found.is_none() && row.thread == *thread && owner_of(&row) == *owner {
+            found = Some(row);
+        } else {
+            rest.push(row);
+        }
+    }
+    (found, rest)
+}
+
+fn take_job(jobs: Vec<Job>, owner: &Owner) -> (Option<Job>, Vec<Job>)
+    ensures { specs.Takes (specs.IsJob owner.now) jobs result.0 result.1 }
+{
+    let mut found = None;
+    let mut rest = Vec::new();
+    for job in jobs {
+        if found.is_none() && job.owner == *owner {
+            found = Some(job);
+        } else {
+            rest.push(job);
+        }
+    }
+    (found, rest)
+}
+
+fn has_job(jobs: &Vec<Job>, owner: &Owner) -> bool
+    ensures yes { result ≡ true → specs.Working owner.now jobs.now }
+    ensures no { result ≡ false → ¬ specs.Working owner.now jobs.now }
+{
+    for job in jobs {
+        if job.owner == *owner {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_row(rows: &Vec<Row>, thread: &String) -> bool
+    ensures yes { result ≡ true → specs.Any (specs.InThread thread.now) rows.now }
+    ensures no { result ≡ false → ¬ specs.Any (specs.InThread thread.now) rows.now }
+{
+    for row in rows {
+        if row.thread == *thread {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_agent(rows: &Vec<Row>, thread: &String) -> bool
+    ensures yes { result ≡ true → specs.Any (specs.Follows thread.now) rows.now }
+    ensures no { result ≡ false → ¬ specs.Any (specs.Follows thread.now) rows.now }
+{
+    for row in rows {
+        if row.thread == *thread && row.session.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_owner(rows: &Vec<Row>, owner: &Owner) -> bool
+    ensures { result ≡ false → ¬ specs.Any (specs.OwnedBy owner.now) rows.now }
+{
+    for row in rows {
+        if owner_of(row) == *owner {
+            return true;
+        }
+    }
+    false
+}
+
+/// Says that a session has no row and no work.
+pub fn is_unused(desk: &Desk, owner: &Owner) -> bool
+    ensures { result ≡ true → specs.Unused owner.now desk.now }
+{
+    !has_owner(&desk.rows, owner) && !has_job(&desk.jobs, owner)
+}
+
+fn vacant(thread: String, read: usize) -> Row
+    ensures { result ≡ specs.vacant thread read }
+{
+    Row { thread, session: None, author: None, begins: 0, number: 0, is_fresh: true, read, shown: read, tried: 0 }
+}
+
+fn agent(thread: String, session: String, number: u64, is_fresh: bool, read: usize) -> Row
+    ensures { result ≡ specs.agent thread session number is_fresh read }
+{
+    let author = Some(session.clone());
+    Row { thread, session: Some(session), author, begins: 0, number, is_fresh, read, shown: read, tried: 0 }
+}
+
+/// Begins with the rows on the disk, without those of missing threads. `None` means that two rows clash.
+pub fn load(saved: Vec<Row>, next: u64, threads: &Option<Vec<String>>) -> Option<Desk>
+    ensures { (after : types.Desk) → result ≡ Some after → specs.Loads saved after }
+{
+    let mut rows = Vec::new();
+    let mut next = next;
+    for row in saved {
+        let is_known = match threads {
+            Some(names) => names.contains(&row.thread),
+            None => true,
+        };
+        if is_known {
+            let is_free = if row.session.is_some() {
+                !has_row_of(&rows, &row.thread, &owner_of(&row)) && !has_row_of(&rows, &row.thread, &Owner::Thread(row.thread.clone()))
+            } else {
+                !has_row(&rows, &row.thread)
+            };
+            if !is_free {
+                return None;
+            }
+            if next <= row.number {
+                next = row.number.saturating_add(1);
+            }
+            let read = row.read;
+            rows.push(Row { shown: read, tried: 0, ..row });
+        }
+    }
+    Some(Desk { rows, jobs: Vec::new(), next, is_closed: false })
+}
+
+fn has_row_of(rows: &Vec<Row>, thread: &String, owner: &Owner) -> bool
+    ensures { result ≡ false → ¬ specs.Any (specs.IsRow thread.now owner.now) rows.now }
+{
+    for row in rows {
+        if row.thread == *thread && owner_of(row) == *owner {
+            return true;
+        }
+    }
+    false
+}
+
+/// Keeps a place for the first agent of a thread that has no row. The agent will not get the entries before `read`.
+pub fn arrive(desk: Desk, thread: &String, read: usize) -> Desk
+    ensures { specs.Arrives thread.now read desk result }
+{
+    let Desk { mut rows, jobs, next, is_closed } = desk;
+    if !has_row(&rows, thread) {
+        rows.push(vacant(thread.clone(), read));
+    }
+    Desk { rows, jobs, next, is_closed }
+}
+
+/// Moves the kept place over the first messages of a new thread. With `works`, its work begins now.
+pub fn open(desk: Desk, thread: &String, log: &Vec<Entry>, works: bool) -> Option<Desk>
+    ensures { (after : types.Desk) → result ≡ Some after → specs.Opens thread.now log.now works desk after }
+{
+    let Desk { rows, mut jobs, next, is_closed } = desk;
+    let owner = Owner::Thread(thread.clone());
+    if is_closed || has_job(&jobs, &owner) {
+        return None;
+    }
+    let (found, mut rows) = take_row(rows, thread, &owner);
+    let row = match found {
+        Some(row) => row,
+        None => return None,
+    };
+    rows.push(vacant(thread.clone(), settle(log, row.read)));
+    if works {
+        jobs.push(Job { owner, is_renewed: false, turn: None });
+    }
+    Some(Desk { rows, jobs, next, is_closed })
+}
+
+#[derive(Drop)]
+pub enum Joined {
+    Already,
+    /// Another session follows the thread.
+    Taken,
+    /// The session follows another thread, or has work.
+    InUse,
+    Now(Desk),
+}
+
+/// Lets a session follow a thread. With `alone`, both must be free.
+pub fn join(desk: Desk, thread: &String, session: &String, log: &Vec<Entry>, alone: bool) -> Joined
+    ensures { (after : types.Desk) → result ≡ types.Now after → specs.Joins thread.now session.now log.now desk after }
+{
+    let owner = Owner::Session(session.clone());
+    let is_new = is_unused(&desk, &owner);
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, rows) = take_row(rows, thread, &owner);
+    let is_taken = has_agent(&rows, thread);
+    if alone && is_taken {
+        return Joined::Taken;
+    }
+    if found.is_some() {
+        return Joined::Already;
+    }
+    if alone && !is_new {
+        return Joined::InUse;
+    }
+    let (kept, mut rows) = take_row(rows, thread, &Owner::Thread(thread.clone()));
+    let start = match kept {
+        Some(row) => row.read,
+        None => 0,
+    };
+    let read = if is_taken { log.len() } else { settle(log, start) };
+    rows.push(agent(thread.clone(), session.clone(), next, false, read));
+    Joined::Now(Desk { rows, jobs, next: next.saturating_add(1), is_closed })
+}
+
+/// Ends what a session does in a thread. The last one leaves its place for the next.
+pub fn leave(desk: Desk, thread: &String, session: &String) -> Option<Desk>
+    ensures { (after : types.Desk) → result ≡ Some after → specs.Leaves thread.now session.now desk after }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, mut rows) = take_row(rows, thread, &Owner::Session(session.clone()));
+    let row = match found {
+        Some(row) => row,
+        None => return None,
+    };
+    if !has_row(&rows, thread) {
+        rows.push(vacant(thread.clone(), row.read));
+    }
+    Some(Desk { rows, jobs, next, is_closed })
+}
+
+/// Begins work for each agent of the thread that has a message waiting and no work.
+pub fn wake(desk: Desk, thread: &String, log: &Vec<Entry>) -> (Desk, Vec<Owner>)
+    ensures { specs.Wakes thread.now log.now desk result.0 }
+    ensures started { result.0.jobs ≡ desk.jobs ++ specs.idles result.1 }
+{
+    let Desk { rows, mut jobs, next, is_closed } = desk;
+    let mut started = Vec::new();
+    if !is_closed {
+        for row in &rows {
+            if row.thread == *thread && waiting(log, later(row.read, row.tried)).is_some() {
+                let owner = owner_of(row);
+                if !has_job(&jobs, &owner) {
+                    jobs.push(Job { owner: owner.clone(), is_renewed: false, turn: None });
+                    started.push(owner);
+                }
+            }
+        }
+    }
+    (Desk { rows, jobs, next, is_closed }, started)
+}
+
+fn log_of<'a>(views: &'a Vec<View>, thread: &String) -> Option<&'a Vec<Entry>>
+    ensures some { (log : _) → result ≡ Some log → specs.Shows thread.now log.now views.now }
+    ensures none { result ≡ None → ¬ specs.Any (λ view. view.thread ≡ thread.now) views.now }
+{
+    for view in views {
+        if view.thread == *thread {
+            return Some(&view.log);
+        }
+    }
+    None
+}
+
+/// Finds the row of `owner` whose first waiting message is the oldest.
+fn oldest(rows: &Vec<Row>, owner: &Owner, views: &Vec<View>, limit: usize) -> Option<(Row, Turn)>
+    ensures some { (row : _) (turn : _) → result ≡ Some (row, turn) → specs.IsOldest rows.now owner.now views.now limit row turn }
+    ensures none { result ≡ None → specs.NoneWaits rows.now owner.now views.now }
+{
+    let mut best = None;
+    let mut best_time = 0;
+    for row in rows {
+        if owner_of(row) == *owner {
+            if let Some(log) = log_of(views, &row.thread) {
+                if let Some(time) = waiting(log, later(row.read, row.tried)) {
+                    if best.is_none() || time < best_time {
+                        let end = batch_end(log, row.read, limit);
+                        let turn = Turn { thread: row.thread.clone(), start: row.read, end, seen: log.len() };
+                        best = Some((row.clone(), turn));
+                        best_time = time;
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+#[derive(Drop)]
+pub enum Step {
+    /// The work has ended.
+    Stop,
+    /// Give this row the entries of the turn. The flag says whether its session replaced an old one.
+    Take(Row, Turn, bool),
+}
+
+/// Gives the next step of the work of `owner`. `None` means that it has no work, or a turn that runs.
+pub fn pick(desk: Desk, owner: &Owner, views: &Vec<View>, limit: usize) -> Option<(Desk, Step)>
+    ensures { (after : _) (step : _) → result ≡ Some (after, step) → specs.Picks owner.now views.now limit desk step after }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, mut jobs) = take_job(jobs, owner);
+    let is_renewed = match found {
+        Some(Job { turn: None, is_renewed, .. }) => is_renewed,
+        _ => return None,
+    };
+    let best = if is_closed { None } else { oldest(&rows, owner, views, limit) };
+    let step = match best {
+        Some((row, turn)) => {
+            jobs.push(Job { owner: owner.clone(), is_renewed, turn: Some(turn.clone()) });
+            Step::Take(row, turn, is_renewed)
+        }
+        None => Step::Stop,
+    };
+    Some((Desk { rows, jobs, next, is_closed }, step))
+}
+
+/// Gives the row of `owner` in `thread` a turn, also if no message waits there.
+pub fn pick_first(desk: Desk, owner: &Owner, thread: &String, log: &Vec<Entry>, limit: usize) -> Option<(Desk, Step)>
+    ensures { (after : _) (step : _) → result ≡ Some (after, step) → specs.PicksFirst owner.now thread.now log.now limit desk step after }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, mut jobs) = take_job(jobs, owner);
+    let is_renewed = match found {
+        Some(Job { turn: None, is_renewed, .. }) => is_renewed,
+        _ => return None,
+    };
+    if is_closed {
+        return None;
+    }
+    for row in &rows {
+        if row.thread == *thread && owner_of(row) == *owner {
+            let end = batch_end(log, row.read, limit);
+            let turn = Turn { thread: thread.clone(), start: row.read, end, seen: row.tried };
+            let step = Step::Take(row.clone(), turn.clone(), is_renewed);
+            jobs.push(Job { owner: owner.clone(), is_renewed, turn: Some(turn) });
+            return Some((Desk { rows, jobs, next, is_closed }, step));
+        }
+    }
+    None
+}
+
+#[derive(Drop)]
+pub enum Claimed {
+    /// The new session is not new.
+    InUse,
+    /// Another session took the place, or the desk is closed.
+    Lost,
+    Given(Desk),
+}
+
+/// Gives the kept place of a thread to the new session that its work started.
+pub fn claim(desk: Desk, thread: &String, session: &String) -> Claimed
+    ensures { (after : types.Desk) → result ≡ types.Given after → specs.Claims thread.now session.now desk after }
+{
+    let owner = Owner::Session(session.clone());
+    if !is_unused(&desk, &owner) {
+        return Claimed::InUse;
+    }
+    let place = Owner::Thread(thread.clone());
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (work, mut jobs) = take_job(jobs, &place);
+    let (kept, mut rows) = take_row(rows, thread, &place);
+    let row = match (work, kept) {
+        (Some(_), Some(row)) => row,
+        _ => return Claimed::Lost,
+    };
+    if is_closed {
+        return Claimed::Lost;
+    }
+    rows.push(agent(thread.clone(), session.clone(), next, row.is_fresh, row.read));
+    jobs.push(Job { owner, is_renewed: false, turn: None });
+    Claimed::Given(Desk { rows, jobs, next: next.saturating_add(1), is_closed })
+}
+
+/// The place where the entries of a new session begin, if it replaces the session of `row` now.
+fn begin(row: &Row, views: &Vec<View>) -> usize
+    ensures { specs.Begins views.now row.now result }
+{
+    match log_of(views, &row.thread) {
+        Some(log) => log.len(),
+        None => row.begins,
+    }
+}
+
+fn renewed(rows: Vec<Row>, old: &Owner, session: &String, views: &Vec<View>) -> Vec<Row>
+    ensures { specs.Renewed views.now old.now session.now rows result }
+{
+    let mut after = Vec::new();
+    for row in rows {
+        if owner_of(&row) == *old {
+            let read = row.read;
+            let begins = begin(&row, views);
+            after.push(Row { session: Some(session.clone()), begins, is_fresh: true, shown: read, tried: 0, ..row });
+        } else {
+            after.push(row);
+        }
+    }
+    after
+}
+
+/// Puts a new session in the place of an old one that no longer works.
+pub fn renew(desk: Desk, old: &String, session: &String, views: &Vec<View>) -> Claimed
+    ensures { (after : types.Desk) → result ≡ types.Given after → specs.Renews old.now session.now views.now desk after }
+{
+    let owner = Owner::Session(session.clone());
+    if !is_unused(&desk, &owner) {
+        return Claimed::InUse;
+    }
+    let past = Owner::Session(old.clone());
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (work, mut jobs) = take_job(jobs, &past);
+    if is_closed || work.is_none() || !has_owner(&rows, &past) {
+        return Claimed::Lost;
+    }
+    jobs.push(Job { owner, is_renewed: true, turn: None });
+    Claimed::Given(Desk { rows: renewed(rows, &past, session, views), jobs, next, is_closed })
+}
+
+/// Ends a turn whose entries the agent has. `None` means that no turn runs.
+pub fn finish(desk: Desk, owner: &Owner, log: &Vec<Entry>) -> Option<Desk>
+    ensures { (after : types.Desk) → result ≡ Some after → specs.Finishes owner.now log.now desk after }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, mut jobs) = take_job(jobs, owner);
+    let turn = match found {
+        Some(Job { turn: Some(turn), .. }) => turn,
+        _ => return None,
+    };
+    jobs.push(Job { owner: owner.clone(), is_renewed: false, turn: None });
+    let (found, mut rows) = take_row(rows, &turn.thread, owner);
+    if let Some(row) = found {
+        // A row that is behind the turn is not the one that the turn began with.
+        let given = if turn.start <= row.read { turn.end } else { 0 };
+        let start = later(row.read, given);
+        let read = skip(log, start, &name_from(&row, start));
+        let shown = later(row.shown, read);
+        rows.push(Row { is_fresh: false, read, shown, tried: 0, ..row });
+    }
+    Some(Desk { rows, jobs, next, is_closed })
+}
+
+/// Ends a turn that failed. The entries wait for the next message.
+pub fn fail(desk: Desk, owner: &Owner) -> Option<Desk>
+    ensures { (after : types.Desk) → result ≡ Some after → specs.Fails owner.now desk after }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (found, mut jobs) = take_job(jobs, owner);
+    let (is_renewed, turn) = match found {
+        Some(Job { turn: Some(turn), is_renewed, .. }) => (is_renewed, turn),
+        _ => return None,
+    };
+    jobs.push(Job { owner: owner.clone(), is_renewed, turn: None });
+    let (found, mut rows) = take_row(rows, &turn.thread, owner);
+    if let Some(row) = found {
+        rows.push(Row { tried: turn.seen, ..row });
+    }
+    Some(Desk { rows, jobs, next, is_closed })
+}
+
+/// Ends the work of `owner` at once. The caller must wake each of these threads.
+pub fn quit(desk: Desk, owner: &Owner) -> (Desk, Vec<String>)
+    ensures { specs.Quits owner.now desk result.1 result.0 }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let (_, jobs) = take_job(jobs, owner);
+    let mut threads = Vec::new();
+    for row in &rows {
+        if owner_of(row) == *owner {
+            threads.push(row.thread.clone());
+        }
+    }
+    (Desk { rows, jobs, next, is_closed }, threads)
+}
+
+/// The place after the newest message that the agent knows, if it says that it has seen the message at `after`.
+fn named(row: &Row, log: &Vec<Entry>, after: Option<usize>) -> usize
+    ensures { specs.Names row.now log.now after result }
+{
+    let place = match after {
+        Some(place) => place,
+        None => return 0,
+    };
+    if place >= log.len() {
+        return 0;
+    }
+    let entry = &log[place];
+    let is_own = match (&entry.author, &name_from(row, place)) {
+        (Some(writer), Some(author)) => !entry.is_human && writer == author,
+        _ => false,
+    };
+    if is_own && row.shown <= place { row.shown } else { place + 1 }
+}
+
+/// Finds the place from which a new message must stop the agent's post.
+pub fn check_from(desk: &Desk, thread: &String, session: &String, log: &Vec<Entry>, after: Option<usize>) -> Option<usize>
+    ensures { (place : ℕ) → result ≡ Some place → specs.ChecksFrom thread.now session.now log.now after desk.now place }
+{
+    let owner = Owner::Session(session.clone());
+    for row in &desk.rows {
+        if row.thread == *thread && owner_of(row) == owner {
+            return Some(named(row, log, after));
+        }
+    }
+    None
+}
+
+/// Finds how far a turn that runs has given the thread to its agent.
+fn given(jobs: &Vec<Job>, thread: &String, owner: &Owner, read: usize) -> usize
+    ensures { specs.Carries jobs.now thread.now owner.now read result }
+{
+    for job in jobs {
+        if job.owner == *owner {
+            if let Some(turn) = &job.turn {
+                if turn.thread == *thread && turn.start <= read {
+                    return turn.end;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Notes that the agent posted and named `after`. With `inside`, an agent only posts from its running turn.
+pub fn posted(desk: Desk, thread: &String, session: &String, log: &Vec<Entry>, after: Option<usize>, inside: bool) -> Option<Desk>
+    ensures { (next : types.Desk) → result ≡ Some next → specs.Posts thread.now session.now log.now after inside desk next }
+{
+    let Desk { rows, jobs, next, is_closed } = desk;
+    let owner = Owner::Session(session.clone());
+    let (found, mut rows) = take_row(rows, thread, &owner);
+    let row = match found {
+        Some(row) => row,
+        None => return None,
+    };
+    let known = later(row.shown, named(&row, log, after));
+    let shown = skip(log, known, &name_from(&row, known));
+    let turn = if inside { given(&jobs, thread, &owner, row.read) } else { 0 };
+    let start = later(row.read, if turn < shown { turn } else { shown });
+    let read = keep_files(log, start, shown);
+    rows.push(Row { read, shown, ..row });
+    Some(Desk { rows, jobs, next, is_closed })
+}
+
+pub fn close(desk: Desk) -> Desk
+    ensures { specs.Closes desk result }
+{
+    let Desk { rows, jobs, next, .. } = desk;
+    Desk { rows, jobs, next, is_closed: true }
+}
