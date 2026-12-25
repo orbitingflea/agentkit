@@ -7,12 +7,14 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.t3_server import FakeT3
 
-from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN
+from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN, ENV_T3_TOKEN
 from agentkit.chat._discord_voice_cli import load_config
 from agentkit.chat._prompts import discord_voice_system_prompt
 from agentkit.chat.discord_voice import (
@@ -92,9 +94,12 @@ def test_cli_runs_the_adapter_bound_to_the_router(
 ) -> None:
     calls: list[str] = []
     monkeypatch.setenv(ENV_DISCORD_TOKEN, "token")
+    monkeypatch.setenv(ENV_T3_TOKEN, "t3-token")
     monkeypatch.setattr(DiscordVoiceAdapter, "bind", lambda *_: calls.append("bind"))
     monkeypatch.setattr(DiscordVoiceAdapter, "run", lambda *_: calls.append("run"))
-    assert cli_entrypoint(["--config", _write(tmp_path, config)]) == 0
+    with closing(FakeT3()) as t3:
+        config["t3code"]["base_url"] = t3.base_url
+        assert cli_entrypoint(["--config", _write(tmp_path, config)]) == 0
     assert calls == ["bind", "run"]
 
 

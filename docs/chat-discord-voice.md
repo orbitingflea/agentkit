@@ -4,7 +4,7 @@
 
 ## Behavior
 
-- **Join:** mention the bot in the voice channel's text chat while someone is in the call. The bot joins muted.
+- **Join:** join the call, then mention the bot in the voice channel's text chat. The bot joins muted.
 - **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
 - **Reply:** the agent writes only in the chat of that voice channel, and never speaks. Speech does not require an answer.
 - **Leave:** the bot leaves when the last person leaves. Anyone with permission to disconnect members can remove it earlier. The agent has no command to leave.
