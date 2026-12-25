@@ -1,0 +1,154 @@
+"""Tests for joining, hearing, and leaving Discord voice channels."""
+
+from __future__ import annotations
+
+import io
+import wave
+from pathlib import Path
+from typing import Any
+
+import discord
+import pytest
+from support.chat import wait_until
+from support.discord_harness import FakeChannel, FakeUser
+from support.discord_voice_harness import FakeVoiceChannel, running_voice
+
+from agentkit.chat._discord_voice_audio import EncryptedVoiceClient
+
+
+def test_joins_only_when_mentioned_and_hears_speakers(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.fire("just chatting")
+        assert not h.in_call and h.heard() == []
+        h.fire("take notes", mention=True)
+        wait_until(lambda: h.in_call and h.voice.is_listening())
+        assert h.channel.connect_options == {
+            "cls": EncryptedVoiceClient,
+            "self_mute": True,
+        }
+        h.fire("a note without a mention")
+        h.voice.say(h.bob)
+        h.now += 2
+        wait_until(lambda: len(h.heard()) == 3)
+        alice = f"[Alice <@{h.alice.id}>]"
+        assert h.heard()[:2] == [
+            f"{alice} take notes",
+            f"{alice} a note without a mention",
+        ]
+        assert h.heard()[2].startswith(f"[voice] Bob <@{h.bob.id}> (")
+        wait_until(lambda: any("[voice] Bob" in text for _, text, _ in h.runtime.calls))
+        assert h.channel.sent == []
+
+
+def test_bare_mention_joins_without_waking_the_agent(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.join()
+        assert h.heard() == [] and h.runtime.calls == []
+
+
+def test_ignores_text_channels_and_other_bots(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        text = FakeChannel(
+            h.client, name="general", guild=h.guild, kind=discord.ChannelType.text
+        )
+        h.fire("join", channel=text, mention=True)
+        h.fire("join", author=FakeUser("Other", bot=True), mention=True)
+        assert not h.in_call and h.heard() == []
+
+
+def test_leaves_after_the_last_human_and_keeps_their_words(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.join().say(h.alice)
+        h.channel.members = [h.client.user]
+        h.now += 4
+        h.fire("still here")
+        assert h.in_call
+        h.now += 4
+        wait_until(lambda: not h.in_call)
+        wait_until(lambda: any("[voice] Alice" in text for text in h.heard()))
+
+
+def test_can_be_kicked_and_invited_again(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        first = h.join()
+        h.guild.voice_client = None
+        wait_until(lambda: not first.is_listening())
+        wait_until(lambda: h.fire("", mention=True) is None and h.in_call)
+        assert h.voice is not first
+
+
+def test_one_voice_channel_per_server(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.join()
+        other = FakeVoiceChannel(h.client, h.guild, "other")
+        other.members = [h.bob]
+        h.fire("", channel=other, mention=True)
+        assert other.texts == [f"I am already listening in <#{h.channel.id}>."]
+
+
+def test_explains_an_empty_channel_and_a_failed_join(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.channel.members = []
+        h.fire("", mention=True)
+        h.channel.members = [h.alice]
+        h.channel.connect_error = TimeoutError()
+        h.fire("", mention=True)
+        wait_until(lambda: len(h.channel.sent) == 2)
+        assert h.channel.texts == [
+            "Join this voice channel, then mention me.",
+            "I could not join this voice channel.",
+        ]
+
+
+def test_allowed_users_also_limit_speech(tmp_path: Path) -> None:
+    with running_voice(tmp_path, allowed=True) as h:
+        voice = h.join()
+        voice.say(h.bob)
+        voice.say(h.alice)
+        h.now += 2
+        wait_until(lambda: len(h.heard()) == 1)
+        assert "Alice" in h.heard()[0]
+
+
+def test_shutdown_leaves_and_delivers_unfinished_speech(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.join().say(h.alice)
+        h.adapter.stop()
+        wait_until(lambda: not h.in_call)
+        wait_until(lambda: len(h.heard()) == 1)
+
+
+def test_reports_an_unreachable_agent_once(tmp_path: Path) -> None:
+    def fail(*_: Any) -> None:
+        raise RuntimeError("agent down")
+
+    with running_voice(tmp_path, on_turn=fail) as h:
+        for text in ("one", "two"):
+            h.fire(text, mention=True)
+            wait_until(lambda text=text: any(text in t for t in h.heard()))
+        wait_until(lambda: len(h.channel.sent) == 1)
+
+
+def test_agent_writes_only_in_the_voice_channel_chat(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        msg_id = h.adapter.send(h.project, h.key, "hello")
+        assert h.channel.texts == ["hello"]
+        h.adapter.edit(h.project, h.key, msg_id, "hi")
+        assert h.channel.edits == [(int(msg_id), "hi")]
+        h.adapter.delete(h.project, h.key, msg_id)
+        assert h.channel.deletes == [int(msg_id)]
+        with pytest.raises(ValueError, match="is not the chat of"):
+            h.adapter.send(h.project, "999", "hello")
+        assert not h.adapter.owns_project(f"discord-1-{h.key}")
+
+
+def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
+    with running_voice(tmp_path) as h:
+        h.join().say(h.alice)
+        h.now += 2
+        wait_until(lambda: len(h.runtime.audio) == 1)
+        [(name, audio)] = h.runtime.audio
+    assert name == "u-1-1.wav"
+    with wave.open(io.BytesIO(audio)) as wav:
+        assert (wav.getframerate(), wav.getnchannels()) == (16_000, 1)
+        assert 0.9 <= wav.getnframes() / 16_000 <= 1.1
