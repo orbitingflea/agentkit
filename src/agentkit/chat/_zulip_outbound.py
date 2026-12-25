@@ -78,6 +78,17 @@ def write_with_429_retry(
         return op(max(0.1, deadline - time.monotonic()))
 
 
+def raise_incomplete_write(
+    exc: Exception, visible: Sequence[int], *, partial: bool
+) -> None:
+    """Raise the delivery error for a write that is unknown or only partly done."""
+    vis = ",".join(map(str, visible))
+    if is_uncertain_write_error(exc):
+        raise DeliveryUnknown(exc, visible_ext_id=vis or None) from exc
+    if partial:
+        raise PartialDelivery(vis, exc) from exc
+
+
 def send_chunk_with_reconcile(
     *,
     client: ZulipClient,
@@ -124,11 +135,7 @@ def send_chunk_with_reconcile(
             reconciled = echo.wait(local_id, timeout=echo_timeout)
             if reconciled is not None:
                 return reconciled
-        vis = ",".join(map(str, sent))
-        if is_uncertain_write_error(exc):
-            raise DeliveryUnknown(exc, visible_ext_id=vis or None) from exc
-        if sent:
-            raise PartialDelivery(vis, exc) from exc
+        raise_incomplete_write(exc, sent, partial=bool(sent))
         raise
     finally:
         if local_id is not None:
@@ -157,11 +164,7 @@ def delete_message_ids(
                 surv.remove(mid)
                 mutated = True
                 continue
-            vis = ",".join(map(str, surv))
-            if is_uncertain_write_error(exc):
-                raise DeliveryUnknown(exc, visible_ext_id=vis or None) from exc
-            if mutated:
-                raise PartialDelivery(vis, exc) from exc
+            raise_incomplete_write(exc, surv, partial=mutated)
             raise
         surv.remove(mid)
         mutated = True
@@ -186,16 +189,11 @@ class LocalEchoTracker:
         with self._lock:
             self._slots[local_id] = _EchoSlot()
 
-    def resolve(self, local_id: str, msg_id: int) -> bool:
-        if not local_id or msg_id <= 0:
-            return False
+    def resolve(self, local_id: str, msg_id: int) -> None:
         with self._lock:
-            slot = self._slots.get(local_id)
-            if slot is None:
-                return False
-            slot.msg_id = msg_id
-            slot.event.set()
-            return True
+            if (slot := self._slots.get(local_id)) is not None:
+                slot.msg_id = msg_id
+                slot.event.set()
 
     def wait(self, local_id: str, *, timeout: float) -> int | None:
         with self._lock:
@@ -403,7 +401,6 @@ def resolve_edit_decorations(
                 state.record_reply_prefix(anchor, extracted)
 
     if need_files_fetch:
-        collected: list[str] = []
         for mid in reversed(mids):
             raw = (
                 fetched_anchor
@@ -417,12 +414,9 @@ def resolve_edit_decorations(
                     raw = None
             if raw is None:
                 continue
-            if links := extract_upload_links(str(raw.get("content") or "")):
-                collected = list(links) + collected
+            if file_links := extract_upload_links(str(raw.get("content") or "")):
+                state.record_file_links(anchor, file_links)
                 break
-        if collected:
-            file_links = tuple(collected)
-            state.record_file_links(anchor, file_links)
 
     return reply_prefix, file_links
 

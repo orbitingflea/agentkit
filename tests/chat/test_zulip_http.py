@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from support.zulip import connected
 from support.zulip_server import FakeZulipServer
 
 from agentkit.chat import DeliveryUnknown, PartialDelivery
@@ -112,23 +113,11 @@ def test_5xx_and_connection_drop_raise_delivery_unknown_without_retry() -> None:
         )
         # 502 on first chunk -> DeliveryUnknown with visible_ext_id=None and 0 retries.
         srv.queue_fault("POST", "/api/v1/messages", 502)
-        before = len(
-            [
-                r
-                for r in srv.requests
-                if r["method"] == "POST" and r["path"] == "/api/v1/messages"
-            ]
-        )
+        before = srv.count("POST", "/api/v1/messages")
         with pytest.raises(DeliveryUnknown) as exc502:
             adapter.send("zulip-10", "bug", "hello")
         assert exc502.value.visible_ext_id is None
-        after = len(
-            [
-                r
-                for r in srv.requests
-                if r["method"] == "POST" and r["path"] == "/api/v1/messages"
-            ]
-        )
+        after = srv.count("POST", "/api/v1/messages")
         assert after - before == 1
 
         # Connection drop -> DeliveryUnknown with zero retries.
@@ -145,23 +134,9 @@ def test_multi_chunk_partial_delivery_and_delivery_unknown() -> None:
         adapter = ZulipAdapter(
             credentials=srv.credentials, streams=[10], send_timeout=5.0
         )
-        # Register once so adapter learns max_message_length=10.
-        client = ZulipClient(srv.credentials, timeout=5.0)
-        assert client.register(event_types=["message"])["max_message_length"] == 10
-
-    with FakeZulipServer(max_message_length=10) as srv:
-        srv.add_stream(10, "dev")
-        adapter = ZulipAdapter(
-            credentials=srv.credentials, streams=[10], send_timeout=5.0
-        )
         # Force adapter to sync realm max_message_length=10 via a quick run/stop.
-        import threading
-
-        t = threading.Thread(target=adapter.run, daemon=True)
-        t.start()
-        assert adapter.wait_ready(timeout=5.0)
-        adapter.stop()
-        t.join(timeout=5.0)
+        with connected(adapter):
+            pass
 
         # Chunk 1 succeeds (id=100), chunk 2 gets 400 -> PartialDelivery(ext_id="100").
         srv.queue_fault(

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
 import pytest
+from support.zulip import connected
 from support.zulip_server import FakeZulipServer
 
 from agentkit.chat import (
@@ -24,24 +24,13 @@ _LONG_BODY = (
 )
 
 
-def _sync_once(adapter: ZulipAdapter) -> None:
-    t = threading.Thread(target=adapter.run, daemon=True)
-    t.start()
-    assert adapter.wait_ready(timeout=5.0)
-    adapter.stop()
-    t.join(timeout=5.0)
-
-
 def test_send_neutralizes_wildcards_stops_typing_and_chunks() -> None:
     with FakeZulipServer(max_message_length=40) as srv:
         srv.add_stream(10, "dev")
         adapter = ZulipAdapter(
             credentials=srv.credentials, streams=[10], poll_timeout=2.0
         )
-        t = threading.Thread(target=adapter.run, daemon=True)
-        t.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
+        with connected(adapter):
             adapter.set_busy("zulip-10", "ops", True)
             assert srv.wait_for(lambda: (10, "ops", "start") in srv.typing_events)
 
@@ -67,9 +56,18 @@ def test_send_neutralizes_wildcards_stops_typing_and_chunks() -> None:
             assert "@**Alice|11**" in combined
             assert "@_**all**" in combined
             assert "@_*team*" in combined
-        finally:
-            adapter.stop()
-            t.join(timeout=5.0)
+
+            # A split can cut a code block, so its mentions are made silent too.
+            code = "```\n" + "first line of code\n" * 2 + "@**all** end\n```"
+            adapter.send("zulip-10", "ops", code)
+            assert "@**all**" not in srv.sent_messages[-1]["content"]
+            assert "@_**all** end" in srv.sent_messages[-1]["content"]
+
+            # Silent marks outside the code can also make the post too long.
+            adapter.send(
+                "zulip-10", "ops", "@**all** " + "x" * 14 + "\n```\n@**all**\n```"
+            )
+            assert all("@**all**" not in m["content"] for m in srv.sent_messages)
 
 
 def test_can_edit_enforces_edit_window_allow_flag_and_repost_guard(
@@ -83,7 +81,8 @@ def test_can_edit_enforces_edit_window_allow_flag_and_repost_guard(
         adapter = ZulipAdapter(
             credentials=srv.credentials, streams=[10], clock=lambda: now[0]
         )
-        _sync_once(adapter)
+        with connected(adapter):
+            pass
 
         with Core(data_dir=tmp_path, adapter=adapter) as core:
             _, m0, _, _ = core.receive("zulip-10", "status", "[@**Alice|11**] update?")
@@ -122,7 +121,8 @@ def test_can_edit_enforces_edit_window_allow_flag_and_repost_guard(
     with FakeZulipServer(allow_message_editing=False) as srv_no_edit:
         srv_no_edit.add_stream(10, "dev")
         adapter_no = ZulipAdapter(credentials=srv_no_edit.credentials, streams=[10])
-        _sync_once(adapter_no)
+        with connected(adapter_no):
+            pass
         assert adapter_no.can_edit("100", "updated") is False
 
 
@@ -130,7 +130,8 @@ def test_edit_and_delete_multi_chunk_and_idempotency() -> None:
     with FakeZulipServer(max_message_length=10) as srv:
         srv.add_stream(10, "dev")
         adapter = ZulipAdapter(credentials=srv.credentials, streams=[10])
-        _sync_once(adapter)
+        with connected(adapter):
+            pass
 
         ext_id = adapter.send("zulip-10", "topic", "1234567890abcdefghij")
         m1, m2 = [int(x) for x in ext_id.split(",")]
@@ -159,14 +160,10 @@ def test_edit_and_delete_multi_chunk_and_idempotency() -> None:
         assert d1 in srv.deleted_messages
 
 
-def test_phase2_capabilities_and_restart_edit_window_seeding(tmp_path: Path) -> None:
+def test_restart_edit_window_seeding(tmp_path: Path) -> None:
     with FakeZulipServer() as srv:
         srv.add_stream(10, "dev")
         adapter = ZulipAdapter(credentials=srv.credentials, streams=[10])
-        assert adapter.supports_reply is True
-        assert adapter.supports_files is True
-        assert adapter.supports_edit_append is False
-        assert hasattr(adapter, "create_thread")
         with Core(data_dir=tmp_path, adapter=adapter) as core:
             core.receive("zulip-10", "t", "hi")
             # Seed timestamps across restart via Router bind.
@@ -180,6 +177,7 @@ def test_phase2_capabilities_and_restart_edit_window_seeding(tmp_path: Path) -> 
                     clock=lambda: 9_999_999_999.0,
                 )
                 fresh.bind(router)
-                _sync_once(fresh)
+                with connected(fresh):
+                    pass
                 # Server default edit_limit_seconds=600 -> seeded past timestamp expires.
                 assert fresh.can_edit(posted_ext, "too late") is False

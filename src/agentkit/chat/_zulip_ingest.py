@@ -67,24 +67,20 @@ class ZulipIngest:
         self._echo = echo
         self._create_gate = create_gate
         self._router: Router | None = None
-        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._queue_id: str | None = None
 
     @property
     def active_queue_id(self) -> str | None:
-        with self._lock:
-            return self._queue_id
+        return self._queue_id
 
     @property
     def core(self) -> Core | None:
-        router = self._get_router()
-        return router.core if router is not None else None
+        return self._router.core if self._router is not None else None
 
     def bind(self, router: Router) -> None:
-        with self._lock:
-            self._router = router
+        self._router = router
         self._state.rebuild_topic_index(
             router.core,
             self._settings.project,
@@ -96,17 +92,15 @@ class ZulipIngest:
 
     def stop(self) -> None:
         self._stop.set()
-        self._echo.cancel_all()
-        with self._lock:
-            qid = self._queue_id
-        if qid:
+        self._delete_queue()
+
+    def _delete_queue(self) -> None:
+        if qid := self._queue_id:
             with contextlib.suppress(ZulipApiError, ZulipTransportError):
                 self._client.delete_event_queue(qid, timeout=3.0)
 
     def run(self) -> None:
         """Run the blocking register -> reconcile -> catch-up -> poll loop until `stop()`."""
-        self._stop.clear()
-        self._ready.clear()
         backoff = 1.0
         while not self._stop.is_set():
             try:
@@ -114,37 +108,27 @@ class ZulipIngest:
                 backoff = 1.0
                 self._ready.set()
                 self._poll_loop(queue_id, last_event_id)
-            except ZulipApiError as exc:
-                if exc.status in (401, 403):
+            except (ZulipApiError, ZulipTransportError) as exc:
+                if isinstance(exc, ZulipApiError) and exc.status in (401, 403):
                     raise RuntimeError(
                         f"Zulip authentication failed ({exc.status}): {exc.msg}"
                     ) from None
-                if self._stop.is_set():
-                    break
-                delay = (
-                    exc.retry_after
-                    if (exc.status == 429 and exc.retry_after is not None)
-                    else backoff
-                )
-                logger.warning("Zulip sync failed (%s); retrying in %.1fs", exc, delay)
-                self._stop.wait(timeout=delay)
-                backoff = min(backoff * 2.0, _MAX_BACKOFF_SECONDS)
-            except ZulipTransportError as exc:
-                if self._stop.is_set():
-                    break
-                logger.warning(
-                    "Zulip connection failed (%s); retrying in %.1fs", exc, backoff
-                )
-                self._stop.wait(timeout=backoff)
+                self._wait_to_retry("sync", exc, backoff)
                 backoff = min(backoff * 2.0, _MAX_BACKOFF_SECONDS)
             finally:
                 self._echo.cancel_all()
-                with self._lock:
-                    qid = self._queue_id
-                    self._queue_id = None
-                if qid and self._stop.is_set():
-                    with contextlib.suppress(ZulipApiError, ZulipTransportError):
-                        self._client.delete_event_queue(qid, timeout=3.0)
+                if self._stop.is_set():
+                    self._delete_queue()
+                self._queue_id = None
+
+    def _wait_to_retry(
+        self, what: str, exc: ZulipApiError | ZulipTransportError, delay: float
+    ) -> None:
+        if isinstance(exc, ZulipApiError) and exc.status == 429:
+            delay = exc.retry_after if exc.retry_after is not None else delay
+        if not self._stop.is_set():
+            logger.warning("Zulip %s failed (%s); retrying in %.1fs", what, exc, delay)
+            self._stop.wait(timeout=delay)
 
     def _connect_and_sync(self) -> tuple[str, int]:
         reg = self._client.register(
@@ -154,11 +138,9 @@ class ZulipIngest:
         last_event_id = opt_int(reg.get("last_event_id"))
         if not isinstance(queue_id, str) or not queue_id or last_event_id is None:
             raise ZulipTransportError("Zulip /register returned malformed queue_id")
-        with self._lock:
-            self._queue_id = queue_id
+        self._queue_id = queue_id
         self._state.apply_register(reg)
-        router = self._get_router()
-        if router is not None:
+        if (router := self._router) is not None:
             core = router.core
             self._state.rebuild_topic_index(
                 core,
@@ -193,31 +175,18 @@ class ZulipIngest:
                     queue_id, last_event_id, timeout=self._settings.poll_timeout
                 )
                 failures = 0
-            except ZulipApiError as exc:
-                if self._stop.is_set():
-                    return
-                if exc.code == "BAD_EVENT_QUEUE_ID":
-                    logger.warning("Zulip event queue expired; re-registering")
-                    return
-                if exc.status in (401, 403):
-                    raise
-                if exc.status == 429:
-                    delay = exc.retry_after if exc.retry_after is not None else 1.0
-                    self._stop.wait(timeout=delay)
-                    continue
-                failures += 1
+            except (ZulipApiError, ZulipTransportError) as exc:
+                if isinstance(exc, ZulipApiError):
+                    if exc.code == "BAD_EVENT_QUEUE_ID":
+                        logger.warning("Zulip event queue expired; re-registering")
+                        return
+                    if exc.status in (401, 403) and not self._stop.is_set():
+                        raise
+                if not (isinstance(exc, ZulipApiError) and exc.status == 429):
+                    failures += 1
                 if failures >= 3:
                     return
-                self._stop.wait(timeout=min(2.0**failures, _MAX_BACKOFF_SECONDS))
-                continue
-            except ZulipTransportError as exc:
-                if self._stop.is_set():
-                    return
-                failures += 1
-                logger.warning("Zulip /events poll failed: %s", exc)
-                if failures >= 3:
-                    return
-                self._stop.wait(timeout=min(2.0**failures, _MAX_BACKOFF_SECONDS))
+                self._wait_to_retry("/events poll", exc, 2.0**failures)
                 continue
 
             for event in events:
@@ -243,14 +212,8 @@ class ZulipIngest:
         if isinstance(local_id, str) and local_id and mid is not None and mid > 0:
             self._echo.resolve(local_id, mid)
 
-    def _get_router(self) -> Router | None:
-        with self._lock:
-            return self._router
-
     def _dispatch_event(self, event: Mapping[str, Any]) -> None:
         ev_type = event.get("type")
-        if ev_type == "heartbeat":
-            return
         if ev_type in ("stream", "subscription"):
             before = self._state.allowed_stream_ids(self._settings)
             if ev_type == "stream":
@@ -258,7 +221,7 @@ class ZulipIngest:
             else:
                 self._state.apply_subscription_event(event)
             after = self._state.allowed_stream_ids(self._settings)
-            if after != before and (router := self._get_router()) is not None:
+            if after != before and (router := self._router) is not None:
                 self._state.rebuild_topic_index(
                     router.core, self._settings.project, after
                 )
@@ -269,19 +232,13 @@ class ZulipIngest:
         if ev_type == "realm_user":
             self._state.apply_realm_user_event(event)
             return
-        router = self._get_router()
+        router = self._router
         if router is None:
             return
         if ev_type == "message":
             msg = event.get("message")
-            raw_flags = event.get("flags")
-            flags = (
-                [f for f in raw_flags if isinstance(f, str)]
-                if isinstance(raw_flags, list)
-                else []
-            )
             if isinstance(msg, Mapping):
-                self._handle_message(msg, flags, router.core, router)
+                self._handle_message(msg, event.get("flags"), router.core, router)
         elif ev_type == "update_message":
             handle_update_message(
                 event, router.core, router, self._settings, self._state, self._typing
@@ -326,7 +283,7 @@ class ZulipIngest:
     def _handle_message(
         self,
         msg: Mapping[str, Any],
-        flags: Sequence[str],
+        flags: Any,
         core: Core,
         router: Router,
     ) -> None:
@@ -381,7 +338,10 @@ class ZulipIngest:
         near_ids = extract_near_message_ids(content)
         reply_to_ext = str(near_ids[0]) if near_ids else ""
         direct_mention = is_direct_bot_mention(
-            flags, content, self._state.bot_user_id, self._state.bot_full_name
+            flags if isinstance(flags, list) else (),
+            content,
+            self._state.bot_user_id,
+            self._state.bot_full_name,
         )
         quote_reply = self._is_quote_reply_to_bot(content, records)
         explicit_address = eligible and (direct_mention or quote_reply)
@@ -483,8 +443,8 @@ class ZulipIngest:
         site = self._settings.credentials.site
         for hm in history:
             h_sid = opt_int(hm.get("sender_id"))
-            h_mid = opt_int(hm.get("id"))
-            if h_sid is None or h_mid is None:
+            h_mid = int(hm["id"])
+            if h_sid is None:
                 continue
             _, h_bot = self._is_eligible_human(h_sid)
             h_name = str(hm.get("sender_full_name") or "")

@@ -243,8 +243,6 @@ def format_upload_link(filename: str, url: str) -> str:
 
 def extract_upload_links(content: str) -> tuple[str, ...]:
     """Extract trailing `[name](/user_uploads/...)` lines appended by file uploads."""
-    if not content:
-        return ()
     found: list[str] = []
     for line in reversed(content.splitlines()):
         stripped = line.strip()
@@ -333,19 +331,22 @@ def _neutralize_plain_segment(text: str) -> str:
     )
 
 
-def neutralize_outbound_mentions(text: str) -> str:
-    """Convert active wildcard and group mentions outside code spans to silent form."""
+def neutralize_outbound_mentions(
+    text: str, *, limit: int = ZULIP_DEFAULT_MAX_CONTENT
+) -> str:
+    """Convert active wildcard and group mentions to silent form.
+
+    Code keeps its mentions, unless the result is longer than one message: a split
+    can cut a code block, and Zulip then reads its second part as plain text.
+    """
     out: list[str] = []
     pos = 0
     for match in _CODE_SPAN_RE.finditer(text):
-        start, end = match.span()
-        if start > pos:
-            out.append(_neutralize_plain_segment(text[pos:start]))
-        out.append(text[start:end])
-        pos = end
-    if pos < len(text):
-        out.append(_neutralize_plain_segment(text[pos:]))
-    return "".join(out)
+        out += [_neutralize_plain_segment(text[pos : match.start()]), match.group()]
+        pos = match.end()
+    out.append(_neutralize_plain_segment(text[pos:]))
+    kept = "".join(out)
+    return kept if len(kept) <= limit else _neutralize_plain_segment(text)
 
 
 def split_message(text: str, *, limit: int = ZULIP_DEFAULT_MAX_CONTENT) -> list[str]:
@@ -374,10 +375,6 @@ class EditPlan:
 
 def plan_edit(old_ids: Sequence[int], chunks: Sequence[str]) -> EditPlan:
     """Plan Zulip chunk edits and drops (never grows beyond `len(old_ids)`)."""
-    if not old_ids:
-        raise ValueError("old_ids must be non-empty")
-    if not chunks:
-        raise ValueError("chunks must be non-empty")
     if len(chunks) > len(old_ids):
         raise ValueError(
             f"Zulip edit text needs {len(chunks)} messages, "

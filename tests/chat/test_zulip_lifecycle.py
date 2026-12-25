@@ -2,40 +2,12 @@
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 
-from support.chat import chat
+from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
-from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat.zulip import StreamConfig, ZulipAdapter
-
-
-@contextmanager
-def _running(
-    tmp_path: Path,
-    srv: FakeZulipServer,
-    *,
-    streams: list[int | StreamConfig],
-    runtime: MockRuntime | None = None,
-) -> Generator[tuple[Core, Router, ZulipAdapter, MockRuntime]]:
-    rt = runtime if runtime is not None else MockRuntime()
-    adapter = ZulipAdapter(
-        credentials=srv.credentials, streams=streams, poll_timeout=2.0
-    )
-    with chat(tmp_path, adapter, rt) as (core, router):
-        adapter.bind(router)
-        thread = threading.Thread(target=adapter.run, daemon=True)
-        thread.start()
-        assert adapter.wait_ready(timeout=5.0)
-        try:
-            yield core, router, adapter, rt
-        finally:
-            adapter.stop()
-            thread.join(timeout=5.0)
 
 
 def test_live_rename_resolve_unresolve_partial_split_and_cross_stream_close(
@@ -46,14 +18,8 @@ def test_live_rename_resolve_unresolve_partial_split_and_cross_stream_close(
         srv.add_stream(20, "ops")
         srv.add_user(11, "Alice")
 
-        with _running(tmp_path, srv, streams=[10, 20]) as (core, _, _, rt):
-            m1 = srv.add_message(
-                10,
-                "bug",
-                "@**AgentKitChat Bot|5** investigate",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+        with running(tmp_path, srv, streams=[10, 20]) as (core, _, _, rt):
+            m1 = srv.mention(10, "bug", "investigate")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             m2 = srv.add_message(10, "bug", "extra detail", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 2)
@@ -100,25 +66,13 @@ def test_live_rename_resolve_unresolve_partial_split_and_cross_stream_close(
             assert len(rt.calls) == 2
 
             # Brand-new topic with same base name stays distinct from `✔ login bug`.
-            srv.add_message(
-                10,
-                "login bug",
-                "@**AgentKitChat Bot|5** new regression",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "login bug", "new regression")
             assert srv.wait_for(lambda: len(rt.calls) == 3)
             assert core.find_thread_by_key("zulip-10", "\u2714 login bug") is not None
             assert core.find_thread_by_key("zulip-10", "login bug") is not None
 
             # Unresolve a resolved topic back to open.
-            m3 = srv.add_message(
-                10,
-                "\u2714 old",
-                "@**AgentKitChat Bot|5** check",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            m3 = srv.mention(10, "\u2714 old", "check")
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             srv.update_topic([m3], 10, "\u2714 old", "old", propagate_mode="change_all")
             assert srv.wait_for(
@@ -143,27 +97,15 @@ def test_topic_merge_uses_printable_tombstone_and_notifies_source_once(
         srv.add_stream(10, "dev")
         srv.add_user(11, "Alice")
 
-        with _running(tmp_path, srv, streams=[StreamConfig(10, respond="mention")]) as (
+        with running(tmp_path, srv, streams=[StreamConfig(10, respond="mention")]) as (
             core,
             _,
             _,
             rt,
         ):
-            m_src = srv.add_message(
-                10,
-                "dup",
-                "@**AgentKitChat Bot|5** src",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            m_src = srv.mention(10, "dup", "src")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
-            srv.add_message(
-                10,
-                "main",
-                "@**AgentKitChat Bot|5** main",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "main", "main")
             assert srv.wait_for(lambda: len(rt.calls) == 2)
 
             # Merge `dup` into already-tracked `main`.
@@ -176,13 +118,7 @@ def test_topic_merge_uses_printable_tombstone_and_notifies_source_once(
             )
             assert "merged into 'main'" in rt.calls[2][1]
             # Future messages in `main` continue routing to `main`.
-            srv.add_message(
-                10,
-                "main",
-                "@**AgentKitChat Bot|5** follow up",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "main", "follow up")
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             assert "follow up" in rt.calls[3][1]
 
@@ -194,19 +130,13 @@ def test_queue_expiry_gap_catchup_and_batch_vs_single_offline_rename(
         srv.add_stream(10, "dev")
         srv.add_user(11, "Alice")
 
-        with _running(tmp_path, srv, streams=[StreamConfig(10, respond="mention")]) as (
+        with running(tmp_path, srv, streams=[StreamConfig(10, respond="mention")]) as (
             core,
             _,
             _,
             rt,
         ):
-            m1 = srv.add_message(
-                10,
-                "alpha",
-                "@**AgentKitChat Bot|5** start",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            m1 = srv.mention(10, "alpha", "start")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
 
             # Expire the queue, rename `alpha -> beta` offline, and add missed messages.
@@ -217,14 +147,7 @@ def test_queue_expiry_gap_catchup_and_batch_vs_single_offline_rename(
             srv.add_message(
                 10, "beta", "missed passive note", sender_id=11, emit_event=False
             )
-            srv.add_message(
-                10,
-                "beta",
-                "@**AgentKitChat Bot|5** missed mention",
-                sender_id=11,
-                flags=["mentioned"],
-                emit_event=False,
-            )
+            srv.mention(10, "beta", "missed mention", emit_event=False)
 
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert core.find_thread_by_key("zulip-10", "beta") is not None
@@ -239,48 +162,34 @@ def test_queue_expiry_gap_catchup_and_batch_vs_single_offline_rename(
         srv_old.add_stream(10, "dev")
         srv_old.add_user(11, "Alice")
         data_dir = tmp_path / "old"
-        with _running(data_dir, srv_old, streams=[10]) as (core_old, _, _, rt_old):
-            m_old = srv_old.add_message(
-                10,
-                "legacy",
-                "@**AgentKitChat Bot|5** hi",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+        with running(data_dir, srv_old, streams=[10]) as (core_old, _, _, rt_old):
+            m_old = srv_old.mention(10, "legacy", "hi")
             assert srv_old.wait_for(lambda: len(rt_old.calls) == 1)
             srv_old.expire_queues()
             srv_old.update_topic(
                 [m_old],
                 10,
                 "legacy",
-                "legacy-renamed",
+                "Legacy",
                 propagate_mode="change_all",
                 emit_event=False,
             )
             assert srv_old.wait_for(
-                lambda: core_old.find_thread_by_key("zulip-10", "legacy-renamed")
-                is not None
+                lambda: core_old.find_thread_by_key("zulip-10", "Legacy") is not None
             )
             assert any(f.get("single_id") == m_old for f in srv_old.message_fetches)
 
 
-def test_empty_topic_split_stream_rename_and_batch_400_fallback(
+def test_empty_topic_split_and_stream_rename(
     tmp_path: Path,
 ) -> None:
     with FakeZulipServer(feature_level=350) as srv:
         srv.add_stream(10, "general")
         srv.add_user(11, "Alice")
-        srv.reject_batch_message_ids = True
 
-        with _running(tmp_path, srv, streams=[10]) as (core, _, adapter, rt):
+        with running(tmp_path, srv, streams=[10]) as (core, _, adapter, rt):
             # Empty topic normalizes to `general chat`.
-            srv.add_message(
-                10,
-                "",
-                "@**AgentKitChat Bot|5** hello",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "", "hello")
             assert srv.wait_for(lambda: len(rt.calls) == 1)
             assert core.find_thread_by_key("zulip-10", "general chat") is not None
 
@@ -290,13 +199,7 @@ def test_empty_topic_split_stream_rename_and_batch_400_fallback(
                 lambda: len(core.list_messages("zulip-10", "general chat")) == 2
             )
             srv.update_topic([m2], 10, "", "new-topic", propagate_mode="change_later")
-            srv.add_message(
-                10,
-                "new-topic",
-                "@**AgentKitChat Bot|5** adopt new",
-                sender_id=11,
-                flags=["mentioned"],
-            )
+            srv.mention(10, "new-topic", "adopt new")
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert core.find_thread_by_key("zulip-10", "general chat") is not None
             assert core.find_thread_by_key("zulip-10", "new-topic") is not None
@@ -316,8 +219,138 @@ def test_empty_topic_split_stream_rename_and_batch_400_fallback(
                 lambda: [c.label for c in adapter.list_channels()] == ["#lobby"]
             )
 
-            # Batch `message_ids` returning HTTP 400 falls back to single-ID fetch.
+
+def test_catch_up_reads_the_first_mention_in_a_stream(tmp_path: Path) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+        srv.mention(20, "old", "before the bridge ran", emit_event=False)
+
+        with running(tmp_path, srv, streams=[10, 20]) as (core, _, _, rt):
+            srv.mention(10, "bug", "start")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
             srv.expire_queues()
+            srv.mention(20, "deploy", "first mention here", emit_event=False)
+            assert srv.wait_for(lambda: len(rt.calls) == 2)
+            assert "first mention here" in rt.calls[1][1]
+            assert core.find_thread_by_key("zulip-20", "old") is None
+
+
+def test_catch_up_loses_no_message_when_a_channel_fails(tmp_path: Path) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10, 20, 999]) as (_, _, _, rt):
+            srv.mention(10, "bug", "start")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.failing_streams.add(20)
+            srv.message_fetches.clear()
+            srv.expire_queues()
+            srv.mention(20, "deploy", "older message", emit_event=False)
+            srv.mention(10, "bug", "newer message", emit_event=False)
             assert srv.wait_for(
-                lambda: any("single_id" in f for f in srv.message_fetches)
+                lambda: any("20" in f.get("narrow", "") for f in srv.message_fetches)
             )
+            srv.failing_streams.clear()
+            assert srv.wait_for(lambda: len(rt.calls) == 3, timeout=15.0)
+            assert "older message" in rt.calls[1][1]
+            assert "newer message" in rt.calls[2][1]
+
+
+def test_offline_move_of_the_first_message_leaves_the_thread(tmp_path: Path) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10, 20]) as (core, _, _, rt):
+            moves = [("bug", 10), ("plan", 20)]
+            for topic, target in moves:
+                first = srv.mention(10, topic, "start")
+                srv.add_message(10, topic, "more", sender_id=11)
+                assert srv.wait_for(
+                    lambda t=topic: len(core.list_messages("zulip-10", t)) == 2
+                )
+                srv.update_topic(
+                    [first],
+                    10,
+                    topic,
+                    "side",
+                    propagate_mode="change_one",
+                    new_stream_id=target,
+                    emit_event=False,
+                )
+            srv.expire_queues()
+            srv.mention(10, "bug", "still here", emit_event=False)
+            assert srv.wait_for(
+                lambda: any("still here" in call[1] for call in rt.calls)
+            )
+            for topic, _ in moves:
+                thread = core.find_thread_by_key("zulip-10", topic)
+                assert thread is not None and thread.status == "open"
+
+
+def test_offline_move_of_a_reply_leaves_the_thread_the_bot_opened(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv) as (core, router, _, rt):
+            router.open_thread("zulip-10", "alert", "Build failed.")
+            reply = srv.mention(10, "alert", "looking")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.update_topic(
+                [reply],
+                10,
+                "alert",
+                "side",
+                propagate_mode="change_one",
+                emit_event=False,
+            )
+            srv.expire_queues()
+            srv.mention(10, "alert", "fixed", emit_event=False)
+            assert srv.wait_for(lambda: any("fixed" in call[1] for call in rt.calls))
+            assert core.find_thread_by_key("zulip-10", "alert") is not None
+            assert core.find_thread_by_key("zulip-10", "side") is None
+
+
+def test_thread_moved_out_of_a_deleted_channel_does_not_stop_the_rest(
+    tmp_path: Path,
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        srv.add_stream(20, "ops")
+        srv.add_user(11, "Alice")
+
+        with running(tmp_path, srv, streams=[10, 20]) as (_, _, _, rt):
+            moved = srv.mention(20, "plan", "start")
+            assert srv.wait_for(lambda: len(rt.calls) == 1)
+            srv.update_topic(
+                [moved],
+                20,
+                "plan",
+                "plan",
+                propagate_mode="change_all",
+                new_stream_id=10,
+                emit_event=False,
+            )
+            srv.streams.pop(20)
+            srv.expire_queues()
+            srv.mention(10, "bug", "still served", emit_event=False)
+            assert srv.wait_for(
+                lambda: any("still served" in call[1] for call in rt.calls)
+            )
+
+
+def test_stop_before_run_ends_the_run() -> None:
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        adapter = ZulipAdapter(credentials=srv.credentials, streams=[10])
+        adapter.stop()
+        adapter.run()
+        assert srv.register_calls == []

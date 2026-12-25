@@ -375,9 +375,7 @@ class ZulipReadBackend:
         bot_id = self._state.bot_user_id
         lines: list[str] = []
         for msg in msgs:
-            mid = opt_int(msg.get("id"))
-            if mid is None or mid <= 0:
-                continue
+            mid = int(msg["id"])
             sender_id = opt_int(msg.get("sender_id")) or 0
             info = self._state.user_info(sender_id) if sender_id > 0 else None
             sender_name = str(msg.get("sender_full_name") or "")

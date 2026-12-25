@@ -36,12 +36,6 @@ class TypingManager:
             self._thread = t
             t.start()
 
-    def reopen(self) -> None:
-        """Allow typing heartbeats again before a new `run()` lifecycle."""
-        with self._cond:
-            if self._thread is None:
-                self._closed = False
-
     def suppress(self, stream_id: int, topic: str) -> None:
         slot = (stream_id, topic_fold(topic))
         with self._cond:

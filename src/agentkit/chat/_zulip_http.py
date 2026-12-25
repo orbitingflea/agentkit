@@ -234,7 +234,6 @@ class ZulipClient:
         queue_id: str,
         last_event_id: int,
         *,
-        dont_block: bool = False,
         timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         data = self.request(
@@ -243,7 +242,6 @@ class ZulipClient:
             params={
                 "queue_id": queue_id,
                 "last_event_id": last_event_id,
-                "dont_block": dont_block,
             },
             timeout=timeout,
         )
@@ -355,15 +353,6 @@ class ZulipClient:
             entries.append((name, max_id))
         return entries
 
-    def get_stream_topics(
-        self, stream_id: int, *, timeout: float | None = None
-    ) -> list[str]:
-        """Return existing topic names in `stream_id` via `GET /users/me/{id}/topics`."""
-        return [
-            name
-            for name, _ in self.get_stream_topic_entries(stream_id, timeout=timeout)
-        ]
-
     def upload_file(
         self,
         filename: str,
@@ -376,8 +365,6 @@ class ZulipClient:
         fp.seek(0)
         payload = fp.read()
         boundary = f"agentkit-chat-{secrets.token_hex(16)}"
-        while boundary.encode("ascii") in payload:
-            boundary = f"agentkit-chat-{secrets.token_hex(16)}"
         safe_hdr = (
             filename.replace("\\", "_")
             .replace('"', "_")
@@ -400,7 +387,6 @@ class ZulipClient:
                 "Authorization": self._auth_header,
                 "User-Agent": _USER_AGENT,
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Content-Length": str(len(body)),
             },
             method="POST",
         )
