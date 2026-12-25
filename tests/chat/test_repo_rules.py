@@ -85,6 +85,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_web_cli": 6,
     "_zulip_cli": 6,
     "_meeting_cli": 6,
+    "_zoom_web_cli": 6,
     "__init__": 6,
 }
 
@@ -96,6 +97,7 @@ LAZY_ENTRYPOINT_IMPORTS: frozenset[tuple[str, str]] = frozenset(
         ("web", "_web_cli"),
         ("zulip", "_zulip_cli"),
         ("meeting", "_meeting_cli"),
+        ("zoom_web", "_zoom_web_cli"),
     }
 )
 
