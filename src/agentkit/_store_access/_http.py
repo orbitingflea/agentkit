@@ -6,7 +6,7 @@ import io
 import json
 import signal
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -29,7 +29,10 @@ def _parse_content_length(
     stripped = raw_values[0].strip()
     if not stripped.isascii() or not stripped.isdigit():
         raise StoreHttpError(400, "invalid Content-Length header")
-    length = int(stripped)
+    try:
+        length = int(stripped)
+    except ValueError as exc:
+        raise StoreHttpError(400, "invalid Content-Length header") from exc
     if max_bytes is not None and length > max_bytes:
         raise StoreHttpError(413, "payload too large")
     return length
@@ -121,7 +124,7 @@ class TokenRequestHandler(BaseHTTPRequestHandler):
         body = self.request_body(max_bytes).read()
         try:
             payload = json.loads(body.decode("utf-8"))
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise StoreHttpError(400, "invalid JSON request body") from exc
         if not isinstance(payload, dict):
             raise StoreHttpError(400, "JSON object body is required")
@@ -131,12 +134,15 @@ class TokenRequestHandler(BaseHTTPRequestHandler):
         self,
         status: int,
         payload: dict[str, object],
+        *,
+        headers: Sequence[tuple[str, str]] = (),
     ) -> None:
         body = json.dumps(payload, sort_keys=True).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Accept-Encoding", "gzip")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 

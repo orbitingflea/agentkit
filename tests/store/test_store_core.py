@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,14 +19,12 @@ from agentkit.store import (
 def _upsert(
     store: LocalStore, owner: str, data: bytes, aliases: Sequence[str], **options
 ) -> Artifact:
-    chunks = iter([data])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+    with store.stage_upload(io.BytesIO(data).read) as staged:
         return store.upsert_by_aliases(owner, "text/plain", staged, aliases, **options)
 
 
 def _create(store: LocalStore, owner: str, data: bytes) -> Artifact:
-    chunks = iter([data])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+    with store.stage_upload(io.BytesIO(data).read) as staged:
         return store.create_artifact(owner, "text/plain", staged)
 
 
@@ -122,8 +121,7 @@ def test_any_text_can_be_an_owner_or_a_content_type(tmp_path: Path) -> None:
     store = LocalStore(tmp_path / "data")
     owner = "alice\n\tn\u00e4me %09"
     first = _create(store, owner, b"content")
-    chunks = iter([b"new"])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+    with store.stage_upload(io.BytesIO(b"new").read) as staged:
         store.replace_artifact(first.artifact_id, owner, "text/plain\n\t", staged)
     changed = store.bind_aliases(first.artifact_id, owner, ["n:%09"])
     assert (changed.owner, changed.content_type) == (owner, "text/plain\n\t")

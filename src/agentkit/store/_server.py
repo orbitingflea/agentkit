@@ -125,6 +125,25 @@ class StoreRequestHandler(TokenRequestHandler):
         assert isinstance(self.server, StoreServer)
         return self.server
 
+    def send_json(
+        self,
+        status: int,
+        payload: dict[str, object],
+        *,
+        headers: Sequence[tuple[str, str]] = (),
+    ) -> None:
+        path = urlsplit(self.path).path
+        accepts_gzip = (
+            (self.command == "GET" and path == "/healthz")
+            or (self.command == "POST" and path == "/v1/artifacts")
+            or (
+                self.command == "PUT"
+                and (path == "/v1/aliases" or path.startswith(_ARTIFACTS_PREFIX))
+            )
+        )
+        extra = (*headers, ("Accept-Encoding", "gzip")) if accepts_gzip else headers
+        super().send_json(status, payload, headers=extra)
+
     def _limited(self, read: Callable[[int], bytes]) -> Callable[[int], bytes]:
         max_bytes = self._store_server.max_bytes
         size = 0

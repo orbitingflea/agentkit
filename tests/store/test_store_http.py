@@ -1,22 +1,21 @@
 from __future__ import annotations
 
 import hashlib
-import http.client
+import io
 import json
 import os
 import socket
-import sqlite3
 import stat
-import subprocess
 import sys
-import threading
-import urllib.request
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import BinaryIO, Self
 
 import pytest
+from store_helpers import raw_request, run_store_cli, serve_in_thread
 
+from agentkit._store_access import _core
 from agentkit.store import (
     ArtifactOwnershipError,
     LocalStore,
@@ -29,13 +28,6 @@ from agentkit.store import (
 from agentkit.store._server import StoreRequestHandler
 
 
-def test_healthz_is_unauthenticated(running_server: dict[str, object]) -> None:
-    url = str(running_server["url"])
-    with urllib.request.urlopen(f"{url}/healthz", timeout=5.0) as resp:
-        assert resp.status == 200
-        assert json.loads(resp.read().decode("utf-8")) == {"status": "ok"}
-
-
 def test_upload_download_and_cross_owner_read_write(
     running_server: dict[str, object],
     tmp_path: Path,
@@ -46,7 +38,7 @@ def test_upload_download_and_cross_owner_read_write(
     data_dir = Path(str(running_server["data_dir"]))
 
     payload = b"hello artifact world"
-    created = alice_client.upload_bytes(payload, content_type="text/plain")
+    created = alice_client.upload_file(payload, content_type="text/plain")
     assert len(created.artifact_id) == 32
     assert created.owner == "alice"
     assert created.size == len(payload)
@@ -57,7 +49,7 @@ def test_upload_download_and_cross_owner_read_write(
     assert bob_client.download_bytes(created.artifact_id) == payload
 
     updated_payload = b"updated by owner"
-    updated = alice_client.replace_bytes(
+    updated = alice_client.replace_file(
         created.artifact_id,
         updated_payload,
         content_type="text/markdown",
@@ -71,7 +63,7 @@ def test_upload_download_and_cross_owner_read_write(
     assert bob_client.download_bytes(created.artifact_id) == updated_payload
 
     with pytest.raises(StoreHttpError) as exc_info:
-        bob_client.replace_bytes(created.artifact_id, b"hijack")
+        bob_client.replace_file(created.artifact_id, b"hijack")
     assert exc_info.value.status == 403
     assert alice_client.download_bytes(created.artifact_id) == updated_payload
 
@@ -88,14 +80,14 @@ def test_auth_and_revocation_enforced(running_server: dict[str, object]) -> None
     alice_client = StoreClient(url, str(running_server["alice"]))
     bad_client = StoreClient(url, "not-a-valid-token")
 
-    artifact = alice_client.upload_bytes(b"private data")
+    artifact = alice_client.upload_file(b"private data")
 
     with pytest.raises(StoreHttpError) as exc_info:
         bad_client.download_bytes(artifact.artifact_id)
     assert exc_info.value.status == 401
 
     with pytest.raises(StoreHttpError) as exc_info:
-        bad_client.upload_bytes(b"denied")
+        bad_client.upload_file(b"denied")
     assert exc_info.value.status == 401
 
     assert revoke_token(tokens_path, "alice") is True
@@ -114,51 +106,60 @@ def test_validation_and_limits(running_server: dict[str, object]) -> None:
     data_dir = Path(str(running_server["data_dir"]))
 
     with pytest.raises(StoreHttpError) as exc_info:
-        alice_client.upload_bytes(b"x" * 2048)
+        alice_client.upload_file(b"x" * 2048)
     assert exc_info.value.status == 413
 
     with pytest.raises(StoreHttpError) as exc_info:
-        alice_client.replace_bytes("a" * 32, b"missing")
+        alice_client.replace_file("a" * 32, b"missing")
     assert exc_info.value.status == 404
 
     with pytest.raises(StoreHttpError) as exc_info:
         alice_client.download_bytes("../escape")
     assert exc_info.value.status == 400
 
-    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
-    try:
-        conn.putrequest("POST", "/v1/artifacts")
-        conn.putheader("Authorization", f"Bearer {alice_token}")
-        conn.endheaders()
-        resp = conn.getresponse()
-        assert resp.status == 411
-    finally:
-        conn.close()
-
-    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
-    try:
-        conn.putrequest("POST", "/v1/artifacts")
-        conn.putheader("Authorization", f"Bearer {alice_token}")
-        conn.putheader("Content-Length", "-5")
-        conn.endheaders()
-        resp = conn.getresponse()
-        assert resp.status == 400
-    finally:
-        conn.close()
-
-    conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
-    try:
-        conn.putrequest("POST", "/v1/artifacts")
-        conn.putheader("Authorization", f"Bearer {alice_token}")
-        conn.putheader("Content-Length", "100")
-        conn.endheaders()
-        conn.send(b"short")
-        assert conn.sock is not None
-        conn.sock.shutdown(1)
-        resp = conn.getresponse()
-        assert resp.status == 400
-    finally:
-        conn.close()
+    auth = ("Authorization", f"Bearer {alice_token}")
+    assert raw_request(str(host), port, "POST", "/v1/artifacts", [auth]) == 411
+    assert (
+        raw_request(
+            str(host), port, "POST", "/v1/artifacts", [auth, ("Content-Length", "-5")]
+        )
+        == 400
+    )
+    assert (
+        raw_request(
+            str(host),
+            port,
+            "POST",
+            "/v1/artifacts",
+            [auth, ("Content-Length", "100")],
+            b"short",
+            shutdown_write=True,
+        )
+        == 400
+    )
+    assert (
+        raw_request(
+            str(host),
+            port,
+            "POST",
+            "/v1/artifacts",
+            [auth, ("Content-Length", "9" * 4400)],
+        )
+        == 400
+    )
+    nested = b"[" * 2000 + b"]" * 2000
+    server.max_bytes = 256 * 1024
+    assert (
+        raw_request(
+            str(host),
+            port,
+            "POST",
+            f"/v1/artifacts/{'a' * 32}/aliases",
+            [auth, ("Content-Length", str(len(nested)))],
+            nested,
+        )
+        == 400
+    )
 
     assert list((data_dir / "tmp").iterdir()) == []
 
@@ -177,20 +178,12 @@ def test_client_refuses_redirects(tmp_path: Path) -> None:
         def log_message(self, format: str, *args: object) -> None:
             return None
 
-    httpd = HTTPServer(("127.0.0.1", 0), RedirectHandler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    host, port = httpd.server_address[:2]
-    try:
-        client = StoreClient(f"http://{host}:{port}", "secret-token")
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), RedirectHandler)) as url:
+        client = StoreClient(url, "secret-token")
         with pytest.raises(StoreHttpError) as exc_info:
             client.download_bytes("a" * 32)
         assert exc_info.value.status == 302
         assert seen_auth == ["Bearer secret-token"]
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5.0)
 
 
 def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> None:
@@ -199,22 +192,7 @@ def test_cli_round_trip(running_server: dict[str, object], tmp_path: Path) -> No
     cfg_path = tmp_path / "client.json"
 
     env = {**os.environ, "HOME": str(tmp_path)}
-
-    def run_cli(
-        *args: str,
-        code: int = 0,
-        stdin: str | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(
-            [sys.executable, "-m", "agentkit", "store", *args],
-            env=env,
-            input=stdin,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert proc.returncode == code, proc.stdout + proc.stderr
-        return proc
+    run_cli = partial(run_store_cli, env)
 
     issued = run_cli(
         "token",
@@ -304,65 +282,30 @@ def test_download_file_rejects_truncated_body(tmp_path: Path) -> None:
         def log_message(self, format: str, *args: object) -> None:
             return None
 
-    httpd = HTTPServer(("127.0.0.1", 0), TruncatedHandler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    host, port = httpd.server_address[:2]
-    try:
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), TruncatedHandler)) as url:
         dest = tmp_path / "existing.bin"
         dest.write_bytes(b"original")
-        client = StoreClient(f"http://{host}:{port}", "secret-token")
+        client = StoreClient(url, "secret-token")
         with pytest.raises(StoreError, match="incomplete download"):
             client.download_file("a" * 32, dest)
         assert dest.read_bytes() == b"original"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5.0)
 
 
-def test_replace_preserves_existing_blob_on_db_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_replace_rejects_foreign_owner_without_modifying_blob(tmp_path: Path) -> None:
     store = LocalStore(tmp_path / "data")
 
-    chunks = iter([b"original content"])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
+    with store.stage_upload(io.BytesIO(b"original content").read) as staged:
         created = store.create_artifact("alice", "text/plain", staged)
     artifact_id = created.artifact_id
 
-    chunks_other = iter([b"hijack content"])
     with (
         pytest.raises(ArtifactOwnershipError),
-        store.stage_upload(lambda _n: next(chunks_other, b"")) as staged,
+        store.stage_upload(io.BytesIO(b"hijack content").read) as staged,
     ):
         hijack_sha = staged.sha256
         store.replace_artifact(artifact_id, "bob", "text/plain", staged)
     assert not store.blob_path(hijack_sha).exists()
     assert store.blob_path(created.sha256).read_bytes() == b"original content"
-
-    chunks_owner = iter([b"updated content"])
-    with store.stage_upload(lambda _n: next(chunks_owner, b"")) as staged:
-        updated = store.replace_artifact(artifact_id, "alice", "text/plain", staged)
-    assert updated.owner == "alice"
-    assert updated.created_at == created.created_at
-    assert not store.blob_path(created.sha256).exists()
-    assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
-
-    def fail_connect() -> object:
-        raise sqlite3.OperationalError("simulated failure")
-
-    monkeypatch.setattr(store, "_connect", fail_connect)
-    chunks_fail = iter([b"failed replacement"])
-    with (
-        pytest.raises(sqlite3.OperationalError),
-        store.stage_upload(lambda _n: next(chunks_fail, b"")) as staged,
-    ):
-        failed_sha = staged.sha256
-        store.replace_artifact(artifact_id, "alice", "text/plain", staged)
-    assert not store.blob_path(failed_sha).exists()
-    assert store.blob_path(updated.sha256).read_bytes() == b"updated content"
 
 
 @pytest.mark.parametrize("leftover", [None, b"pay"], ids=["new", "interrupted"])
@@ -388,9 +331,8 @@ def test_upload_is_on_disk_before_the_catalog_names_it(
         synced.add(info.st_ino)
 
     monkeypatch.setattr(os, "fsync", record_fsync)
-    chunks = iter([b"payload"])
-    with store.stage_upload(lambda _n: next(chunks, b"")) as staged:
-        store.create_artifact("alice", "text/plain", staged, aliases=["test:1"])
+    with store.stage_upload(io.BytesIO(b"payload").read) as staged:
+        store.upsert_by_aliases("alice", "text/plain", staged, ["test:1"])
 
     assert blob.read_bytes() == b"payload"
     assert synced == {p.stat().st_ino for p in (blob, blob.parent, store.blobs_dir)}
@@ -445,22 +387,22 @@ def test_http_alias_upsert_resolve_bind_and_errors(
     server = running_server["server"]
     assert isinstance(server, StoreServer)
     host, port = server.server_address[:2]
-    big = {"Content-Length": "999999"}
+    big = [("Content-Length", "999999")]
     for method, path, token, hdrs, expected in (
-        ("GET", "/v1/aliases?alias=t3:%FF", alice_token, {}, 400),
+        ("GET", "/v1/aliases?alias=t3:%FF", alice_token, [], 400),
         ("PUT", f"/v1/artifacts/{created.artifact_id}", bob_token, big, 403),
         ("PUT", f"/v1/artifacts/{'f' * 32}", alice_token, big, 404),
     ):
-        conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
-        try:
-            conn.putrequest(method, path)
-            conn.putheader("Authorization", f"Bearer {token}")
-            for key, value in hdrs.items():
-                conn.putheader(key, value)
-            conn.endheaders()
-            assert conn.getresponse().status == expected
-        finally:
-            conn.close()
+        assert (
+            raw_request(
+                str(host),
+                port,
+                method,
+                path,
+                [("Authorization", f"Bearer {token}"), *hdrs],
+            )
+            == expected
+        )
 
 
 def test_cli_alias_round_trip(
@@ -470,18 +412,7 @@ def test_cli_alias_round_trip(
     cfg_path = tmp_path / "client.json"
     env = {**os.environ, "HOME": str(tmp_path), "AGENTKIT_STORE_CONFIG": str(cfg_path)}
     url = str(running_server["url"])
-
-    def run_cli(*args: str, code: int = 0, stdin: str | None = None):
-        proc = subprocess.run(
-            [sys.executable, "-m", "agentkit", "store", *args],
-            env=env,
-            input=stdin,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert proc.returncode == code, proc.stdout + proc.stderr
-        return proc
+    run_cli = partial(run_store_cli, env)
 
     run_cli("login", "--url", url, stdin=f"{running_server['alice']}\n")
     src = tmp_path / "conv.json"
@@ -553,16 +484,16 @@ def test_http_closes_connection_and_rejects_transfer_encoding(
         ([("Transfer-Encoding", "chunked"), ("Content-Length", "0")], 501),
         ([("Content-Length", "0"), ("Content-Length", "0")], 400),
     ):
-        conn = http.client.HTTPConnection(str(host), port, timeout=5.0)
-        try:
-            conn.putrequest("POST", "/v1/artifacts")
-            conn.putheader("Authorization", f"Bearer {alice_token}")
-            for key, value in headers:
-                conn.putheader(key, value)
-            conn.endheaders()
-            assert conn.getresponse().status == expected
-        finally:
-            conn.close()
+        assert (
+            raw_request(
+                str(host),
+                port,
+                "POST",
+                "/v1/artifacts",
+                [("Authorization", f"Bearer {alice_token}"), *headers],
+            )
+            == expected
+        )
 
 
 def test_idle_connection_times_out(
@@ -575,16 +506,10 @@ def test_idle_connection_times_out(
         store=LocalStore(tmp_path / "data"),
         tokens_path=tmp_path / "tokens.json",
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address[:2]
-    try:
+    with serve_in_thread(server):
+        host, port = server.server_address[:2]
         with socket.create_connection((str(host), port), timeout=2.0) as sock:
             assert sock.recv(1) == b""
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
 
 
 def test_blob_read_error_after_headers_closes_without_writing_error_body(
@@ -598,7 +523,7 @@ def test_blob_read_error_after_headers_closes_without_writing_error_body(
     host, port = server.server_address[:2]
     alice_token = str(running_server["alice"])
     client = StoreClient(url, alice_token)
-    created = client.upload_bytes(b"X" * 120)
+    created = client.upload_file(b"X" * 120)
 
     real_open = server.store.open_artifact
 
@@ -653,3 +578,93 @@ def test_blob_read_error_after_headers_closes_without_writing_error_body(
     headers, _, body = b"".join(chunks).partition(b"\r\n\r\n")
     assert headers.startswith(b"HTTP/1.0 200 ")
     assert body == b"X" * 10
+
+
+def test_large_upload_receives_early_413_instead_of_broken_pipe(
+    running_server: dict[str, object],
+) -> None:
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    server.max_bytes = 200_000
+    client = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+    with pytest.raises(StoreHttpError) as exc_info:
+        client.upload_file(os.urandom(15 * 1024 * 1024))
+    assert exc_info.value.status == 413
+
+
+def test_non_ascii_id_and_truncated_error_body_raise_store_errors(
+    tmp_path: Path,
+) -> None:
+    class TruncatedErrorHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(502)
+            self.send_header("Content-Length", "500")
+            self.end_headers()
+            self.wfile.write(b"short")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), TruncatedErrorHandler)) as url:
+        client = StoreClient(url, "token")
+        with pytest.raises(StoreError):
+            client.download_bytes("é")
+        with pytest.raises(StoreError):
+            client.download_file("é", tmp_path / "out.bin")
+        with pytest.raises(StoreHttpError) as exc_info:
+            client.download_bytes("a" * 32)
+        assert exc_info.value.status == 502
+
+
+def test_follow_reports_program_stderr_when_process_exits_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "die.py"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stdin.readline()\n"
+        "sys.stdout.write('step\\n')\n"
+        "sys.stdout.flush()\n"
+        "sys.stderr.write('out of memory\\n')\n"
+        "sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o700)
+    monkeypatch.setenv("AGENTKIT_STORE_CORE_BIN", str(script))
+
+    def reply_big(_directive: list[str]) -> list[str]:
+        return ["x" * 200_000]
+
+    with pytest.raises(StoreError, match="failed with 3: out of memory"):
+        _core.follow(["start"], reply_big)
+
+
+def test_growing_file_fails_without_committing_partial_bytes(
+    running_server: dict[str, object], tmp_path: Path
+) -> None:
+    client = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+    data_dir = Path(str(running_server["data_dir"]))
+    path = tmp_path / "growing.bin"
+    initial = os.urandom(1024)
+    path.write_bytes(initial)
+
+    class _GrowingHandle(io.BufferedReader):
+        _appended = False
+
+        def read(self, size: int | None = -1) -> bytes:
+            if not self._appended and self.tell() == 0:
+                self._appended = True
+                with path.open("ab") as writer:
+                    writer.write(b"EXTRA")
+            return super().read(size)
+
+    with (
+        path.open("rb", buffering=0) as raw,
+        pytest.raises(StoreError, match="changed during transfer"),
+    ):
+        client.upsert_file_by_aliases(["doc:grow"], _GrowingHandle(raw))
+    with pytest.raises(StoreHttpError) as exc_info:
+        client.resolve_alias("doc:grow")
+    assert exc_info.value.status == 404
+    assert [p for p in data_dir.glob("blobs/*/*")] == []

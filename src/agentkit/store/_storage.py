@@ -103,7 +103,7 @@ class LocalStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
-        self._clean_stale_exports()
+        self._clean_stale_tmp()
 
     @contextlib.contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -236,21 +236,16 @@ class LocalStore:
             return None if row is None else self._fetch_artifact(conn, row[0])
 
     @contextlib.contextmanager
-    def _file_lock(self, name: str) -> Generator[None]:
+    def _file_lock(
+        self, name: str, *, wait: bool = True, shared: bool = False
+    ) -> Generator[bool]:
         lock_path = self.data_dir / name
-        with lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    @contextlib.contextmanager
-    def _try_file_lock(self, name: str) -> Generator[bool]:
-        lock_path = self.data_dir / name
+        flags = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (
+            0 if wait else fcntl.LOCK_NB
+        )
         with lock_path.open("a+b") as handle:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), flags)
             except BlockingIOError:
                 yield False
                 return
@@ -259,29 +254,33 @@ class LocalStore:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def _remove_export_leftovers(self) -> None:
-        for leftover in self.tmp_dir.glob(".export-*"):
-            if leftover.is_symlink() or not leftover.is_dir():
-                leftover.unlink(missing_ok=True)
-                continue
-            shutil.rmtree(leftover, ignore_errors=True)
-            if leftover.exists():
-                with contextlib.suppress(OSError):
-                    os.chmod(leftover, 0o700)
-                for root, dirs, _ in os.walk(leftover, topdown=True):
-                    for name in dirs:
-                        subdir = os.path.join(root, name)
-                        if not os.path.islink(subdir):
-                            with contextlib.suppress(OSError):
-                                os.chmod(subdir, 0o700)
+    def _remove_leftovers(self, *patterns: str) -> None:
+        for pattern in patterns:
+            for leftover in self.tmp_dir.glob(pattern):
+                if leftover.is_symlink() or not leftover.is_dir():
+                    leftover.unlink(missing_ok=True)
+                    continue
                 shutil.rmtree(leftover, ignore_errors=True)
+                if leftover.exists():
+                    with contextlib.suppress(OSError):
+                        os.chmod(leftover, 0o700)
+                    for root, dirs, _ in os.walk(leftover, topdown=True):
+                        for name in dirs:
+                            subdir = os.path.join(root, name)
+                            if not os.path.islink(subdir):
+                                with contextlib.suppress(OSError):
+                                    os.chmod(subdir, 0o700)
+                    shutil.rmtree(leftover, ignore_errors=True)
 
-    def _clean_stale_exports(self) -> None:
-        if not any(self.tmp_dir.glob(".export-*")):
-            return
-        with self._try_file_lock(".export.lock") as locked:
-            if locked:
-                self._remove_export_leftovers()
+    def _clean_stale_tmp(self) -> None:
+        for lock_name, patterns in (
+            (".export.lock", (".export-*",)),
+            (".stage.lock", (".stage-*", ".cold-*")),
+        ):
+            if any(any(self.tmp_dir.glob(p)) for p in patterns):
+                with self._file_lock(lock_name, wait=False) as locked:
+                    if locked:
+                        self._remove_leftovers(*patterns)
 
     def _open_resolved(
         self, lookup: Callable[[], Artifact | None]
@@ -331,6 +330,7 @@ class LocalStore:
     def _fetch_cold_blob(self, sha256: str) -> BinaryIO:
         assert self.cold_archive is not None
         with (
+            self._file_lock(".stage.lock", shared=True),
             tempfile.TemporaryDirectory(prefix=".cold-", dir=self.tmp_dir) as tmp,
             contextlib.ExitStack() as opened,
         ):
@@ -362,7 +362,7 @@ class LocalStore:
         if max_cache_bytes is not None and max_cache_bytes < 0:
             raise StoreError("max_cache_bytes must be non-negative")
         with self._file_lock(".sync.lock"):
-            self._clean_stale_exports()
+            self._clean_stale_tmp()
             return sync(
                 self.data_dir,
                 self.cold_archive,
@@ -391,7 +391,7 @@ class LocalStore:
         Only one export runs at a time.
         """
         with self._file_lock(".export.lock"):
-            self._remove_export_leftovers()
+            self._remove_leftovers(".export-*")
             yield from self._export_batches(artifact_ids, batch_bytes)
 
     def _export_batches(
@@ -460,24 +460,22 @@ class LocalStore:
         read_chunk: Callable[[int], bytes],
     ) -> Generator[StagedBlob]:
         """Stream bytes into a temporary file, yielding its size and SHA-256."""
-        fd, tmp_name = tempfile.mkstemp(prefix=".stage-", dir=self.tmp_dir)
-        tmp_path = Path(tmp_name)
-        hasher = hashlib.sha256()
-        size = 0
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                while True:
-                    chunk = read_chunk(_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    hasher.update(chunk)
-                    handle.write(chunk)
-                handle.flush()
-                os.fsync(handle.fileno())
-            yield StagedBlob(path=tmp_path, size=size, sha256=hasher.hexdigest())
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        with self._file_lock(".stage.lock", shared=True):
+            fd, tmp_name = tempfile.mkstemp(prefix=".stage-", dir=self.tmp_dir)
+            tmp_path = Path(tmp_name)
+            hasher = hashlib.sha256()
+            size = 0
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    while chunk := read_chunk(_CHUNK_SIZE):
+                        size += len(chunk)
+                        hasher.update(chunk)
+                        handle.write(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                yield StagedBlob(path=tmp_path, size=size, sha256=hasher.hexdigest())
+            finally:
+                tmp_path.unlink(missing_ok=True)
 
     def _commit_artifact(
         self,
@@ -485,7 +483,7 @@ class LocalStore:
         content_type: str,
         staged: StagedBlob,
         find_target: Callable[[sqlite3.Connection], tuple[str, ...]],
-        aliases: Sequence[str],
+        aliases: Sequence[str] = (),
         move_aliases: Sequence[str] = (),
     ) -> Artifact:
         norm = normalize_aliases((*aliases, *move_aliases))
@@ -547,12 +545,10 @@ class LocalStore:
         owner: str,
         content_type: str,
         staged: StagedBlob,
-        *,
-        aliases: Sequence[str] = (),
     ) -> Artifact:
-        """Create a new artifact with a fresh random ID and optional external aliases."""
+        """Create a new artifact with a fresh random ID."""
         return self._commit_artifact(
-            owner, content_type, staged, lambda _conn: ("new",), aliases
+            owner, content_type, staged, lambda _conn: ("new",)
         )
 
     def replace_artifact(
@@ -561,16 +557,13 @@ class LocalStore:
         owner: str,
         content_type: str,
         staged: StagedBlob,
-        *,
-        aliases: Sequence[str] = (),
     ) -> Artifact:
-        """Overwrite an existing artifact owned by owner and optionally bind aliases."""
+        """Overwrite an existing artifact owned by owner."""
         return self._commit_artifact(
             owner,
             content_type,
             staged,
             lambda conn: self._exact(conn, artifact_id),
-            aliases,
         )
 
     def upsert_by_aliases(
