@@ -22,7 +22,7 @@ from agentkit.memory._selector_snapshot import (
     build_conflict_groups,
     format_conflict_group,
 )
-from agentkit.memory._session_state import format_read_cmd
+from agentkit.memory._session_state import SessionDelivery, format_read_cmd
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +40,7 @@ def plan_replay(
     session_id: str,
     injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
-    pending_deliveries: Mapping[str, Mapping[str, Any]],
+    delivery: SessionDelivery | None,
     host_config: Path | None = None,
 ) -> ReplayPlan:
     """Plan deterministic 3-tier `PostCompact` replay."""
@@ -53,11 +53,10 @@ def plan_replay(
         )
         for iid, meta in injected.items()
     }
-    for pending in pending_deliveries.values():
-        p_round = int(pending.get("round", 0))
-        for item in pending.get("items", ()):
-            if isinstance(item, Mapping) and isinstance(iid := item.get("id"), str):
-                cand = (int(item.get("grade", 2)), p_round)
+    if delivery is not None:
+        for post in delivery.posts:
+            for item in post.items:
+                iid, cand = item["id"], (item["grade"], delivery.round)
                 if iid not in meta_by_id or cand > meta_by_id[iid]:
                     meta_by_id[iid] = cand
 

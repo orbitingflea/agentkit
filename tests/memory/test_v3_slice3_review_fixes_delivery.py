@@ -25,11 +25,6 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
-from agentkit.memory._delivery_state import (
-    commit_delivery,
-    reconcile_delivered_receipts,
-    record_pending_delivery,
-)
 from agentkit.memory._session_state import (
     _load_session_state,
     _locked_session,
@@ -103,14 +98,14 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
         session_id="s-i03",
         injected=meta_a,
         read_map={},
-        pending_deliveries={},
+        delivery=None,
     )
     p_b = plan_replay(
         snap,
         session_id="s-i03",
         injected=meta_b,
         read_map={},
-        pending_deliveries={},
+        delivery=None,
     )
     assert [m.id for m in p_a.replayed_items] == [s_tgt, s_mid]
     assert [m.grade for m in p_a.replayed_items] == [3, 2]
@@ -136,89 +131,6 @@ def test_i04_empty_replay_clears_seen_conflicts_and_ignores_legacy_deferred(
     assert after.seen_conflicts == {}
     assert after.injected == {}
     assert "deferred" not in json.loads(sp.read_text(encoding="utf-8"))
-
-
-def test_i06_late_receipt_cannot_clobber_newer_state(
-    tmp_path: Path,
-) -> None:
-    state = tmp_path / "state"
-    s1 = _sid(1)
-    record_pending_delivery(
-        state,
-        "sess-i06",
-        "ffffffff",
-        target_round=2,
-        items=[{"id": s1, "line_hash": "old-hash", "grade": 1}],
-        seen_conflicts={"conflict:x": "old-chash"},
-    )
-    record_pending_delivery(
-        state,
-        "sess-i06",
-        "00000001",
-        target_round=5,
-        items=[{"id": s1, "line_hash": "new-hash", "grade": 3}],
-        seen_conflicts={"conflict:x": "new-chash"},
-    )
-    commit_delivery(state, "sess-i06", "00000001")
-    commit_delivery(state, "sess-i06", "ffffffff")
-    st = _load_session_state(_session_path(state, "sess-i06"))
-    assert st.round == 5
-    assert st.injected[s1] == {
-        "round": 5,
-        "line_hash": "new-hash",
-        "grade": 3,
-        "seq": 1,
-    }
-    assert st.seen_conflicts["conflict:x"] == {"state_hash": "new-chash", "round": 5}
-
-    record_pending_delivery(
-        state,
-        "sess-i06b",
-        "ffffffff",
-        target_round=2,
-        items=[{"id": s1, "line_hash": "old-hash", "grade": 1}],
-        seen_conflicts={"conflict:x": "old-chash"},
-    )
-    record_pending_delivery(
-        state,
-        "sess-i06b",
-        "00000001",
-        target_round=5,
-        items=[{"id": s1, "line_hash": "new-hash", "grade": 3}],
-        seen_conflicts={"conflict:x": "new-chash"},
-    )
-    reconcile_delivered_receipts(state, "sess-i06b", ["00000001", "ffffffff"])
-    st_b = _load_session_state(_session_path(state, "sess-i06b"))
-    assert st_b.injected[s1]["line_hash"] == "new-hash"
-    assert st_b.seen_conflicts["conflict:x"]["state_hash"] == "new-chash"
-
-
-def test_i07_pending_delivery_eviction_removes_oldest_not_smallest_token(
-    tmp_path: Path,
-) -> None:
-    state = tmp_path / "state"
-    s1 = _sid(1)
-    record_pending_delivery(
-        state,
-        "sess-i07",
-        "ffffffff",
-        target_round=1,
-        items=[{"id": s1, "line_hash": "h", "grade": 2}],
-        seen_conflicts={},
-    )
-    for idx in range(32):
-        record_pending_delivery(
-            state,
-            "sess-i07",
-            f"{idx:08x}",
-            target_round=idx + 2,
-            items=[{"id": s1, "line_hash": "h", "grade": 2}],
-            seen_conflicts={},
-        )
-    st = _load_session_state(_session_path(state, "sess-i07"))
-    assert len(st.pending_deliveries) == 32
-    assert "ffffffff" not in st.pending_deliveries
-    assert "00000000" in st.pending_deliveries
 
 
 def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces(
@@ -319,7 +231,7 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
         session_id="sess-i14",
         injected={s_orph: {"grade": 2, "round": 1}},
         read_map={},
-        pending_deliveries={},
+        delivery=None,
     )
     assert "[CONFLICT" in rp.text
     assert "Orphaned synced claim" in rp.text

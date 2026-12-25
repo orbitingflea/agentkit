@@ -6,9 +6,10 @@ import contextlib
 import datetime
 import hashlib
 import json
+import secrets
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -18,15 +19,8 @@ from agentkit.agent import (
     SessionTarget,
     resolve_hook_batch_target,
 )
-from agentkit.memory import (
-    AgentKitMemoryError,
-    HostPaths,
-)
-from agentkit.memory._delivery import CandidatePick, DeliveryPlan, plan_delivery
-from agentkit.memory._delivery_state import (
-    advance_selector_round,
-    record_pending_delivery,
-)
+from agentkit.memory import HostPaths
+from agentkit.memory._delivery import CandidatePick, plan_delivery
 from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import channel_sort_key
@@ -44,6 +38,8 @@ from agentkit.memory._selector_snapshot import (
 )
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
+    PendingPost,
+    SessionDelivery,
     _append_jsonl,
     _load_session_state,
     _session_path,
@@ -368,7 +364,6 @@ def parse_wave_batch(
             **base_row,
             "status": "ok",
             "selected": valid_ids,
-            "newly_injected": [],
             "unknown_ids": unknown_ids,
         }
         ok_rows.append(ok_row)
@@ -384,25 +379,21 @@ def parse_wave_batch(
     )
 
 
-def chunk_tokens(batch_token: str, count: int) -> tuple[str, ...]:
-    return tuple(
-        batch_token if idx == count - 1 else f"{batch_token}#{idx + 1}"
-        for idx in range(count)
-    )
-
-
-def finalize_delivery(
+def plan_batch(
     run: SelectorRunState,
     *,
     host_paths: HostPaths,
     session_id: str,
     batch_token: str,
     turn_digest: str,
-    session_target: SessionTarget | None,
+    common_log: Mapping[str, Any],
     host_config: Path | None,
-) -> tuple[DeliveryPlan, list[dict[str, Any]]]:
-    """Run `plan_delivery`, persist pending delivery state, and prepare log rows."""
+) -> SessionDelivery:
+    """Plan the posts of one completed selector run, after the unsent posts of earlier ones."""
     s_state = _load_session_state(_session_path(host_paths.state_dir, session_id))
+    unsent = s_state.delivery.posts if s_state.delivery is not None else []
+    for post in unsent:
+        s_state.apply_post(post, s_state.round + 1)
     plan = plan_delivery(
         run.picks,
         run.snapshot,
@@ -414,56 +405,23 @@ def finalize_delivery(
         turn_key=turn_digest,
         host_config=host_config,
     )
-
-    delivered_ids = [m.id for m in plan.delivered_items]
-    last_idx = len(run.ok_rows) - 1
-    final_rows: list[dict[str, Any]] = []
-    for idx, row in enumerate(run.ok_rows):
-        is_last = idx == last_idx
-        out_row = {
-            **row,
-            "newly_injected": list(delivered_ids) if is_last else [],
-            **(
-                {"matched_channels": list(run.matched_channels)}
-                if run.matched_channels
-                else {}
-            ),
-        }
-        final_rows.append(out_row)
-
-    if not plan.chunks:
-        try:
-            advance_selector_round(
-                host_paths.state_dir,
-                session_id,
-                plan.next_round,
-                target=session_target,
+    # Keys never repeat, so a receipt always names one exact post.
+    plan_id = secrets.token_hex(4)
+    return SessionDelivery(
+        batch=batch_token,
+        round=plan.next_round,
+        log=dict(common_log),
+        posts=unsent
+        + [
+            PendingPost(
+                key=f"{plan_id}-{idx}",
+                text=chunk.text,
+                items=[asdict(meta) for meta in chunk.delivered_items],
+                seen_conflicts=dict(chunk.delivered_conflicts),
             )
-        except (AgentKitMemoryError, OSError):
-            pass
-        for row in final_rows:
-            safe_log_selector(host_paths.state_dir, row)
-        return plan, final_rows
-
-    for chunk_token, chunk in zip(
-        chunk_tokens(batch_token, len(plan.chunks)), plan.chunks, strict=True
-    ):
-        try:
-            record_pending_delivery(
-                host_paths.state_dir,
-                session_id,
-                chunk_token,
-                target_round=plan.next_round,
-                items=[
-                    {"id": m.id, "line_hash": m.line_hash, "grade": m.grade}
-                    for m in chunk.delivered_items
-                ],
-                seen_conflicts=chunk.delivered_conflicts,
-                target=session_target,
-            )
-        except (AgentKitMemoryError, OSError):
-            pass
-    return plan, final_rows
+            for idx, chunk in enumerate(plan.chunks, start=1)
+        ],
+    )
 
 
 def make_common_log(

@@ -28,6 +28,7 @@ from agentkit.memory import (
     init_v3_pool,
     lint_store,
     list_catalog,
+    load_session_context,
     nudge_organizer,
     read_item,
     show_source,
@@ -39,10 +40,12 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._delivery_state import open_delivery
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
-    finalize_delivery,
+    make_common_log,
+    plan_batch,
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import load_selector_snapshot
@@ -303,18 +306,18 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         cwd="",
         repo="",
         turn_context="",
-        ok_rows=[{"status": "ok", "session": "s-sel", "newly_injected": []}],
     )
-    _, rows = finalize_delivery(
+    delivery = plan_batch(
         run_state,
         host_paths=cfg.paths,
         session_id="s-sel",
         batch_token="a1b2c3d4",
         turn_digest="deadbeef",
-        session_target=t3_target,
+        common_log=make_common_log("s-sel", {}, cwd="", repo="", wave=0),
         host_config=None,
     )
-    assert rows[0]["session"] == "s-sel"
+    open_delivery(state_dir, "s-sel", delivery, target=t3_target)
+    assert load_session_context("s-sel", state_dir=state_dir).target == t3_target
 
     nudge_out = nudge_organizer(
         None,

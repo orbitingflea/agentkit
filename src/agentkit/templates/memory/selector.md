@@ -1,12 +1,3 @@
-<!-- preamble -->
-You select directly relevant memory catalog IDs for a coding-agent session.
-Pick only items that directly guide, constrain, or apply to the session's workspace, repository, user request, tools, or errors.
-Score each pick `[id, grade]` where 3 = directly required rule or blocker, 2 = strongly relevant to this specific task.
-Do not pick general background or loosely related items. Returning {"picks": []} is fine when none apply.
-Reply with JSON only: {"picks": [["s-...", 3], ["l-...", 2]]} (or {"picks": []} if none apply).
-
-Catalog:
-
 <!-- root -->
 Route a coding-agent turn to 0-2 directly relevant `channels` below, and pick only L0 buffer items
 that directly guide or constrain this turn as `[id, grade]` (3=required rule/blocker, 2=directly relevant).

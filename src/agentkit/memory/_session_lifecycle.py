@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
 from agentkit._markdown import render
@@ -171,10 +170,8 @@ def replay_session(
         raw_ids: list[str] = sorted(state.read) + list(
             _ordered_seq_ids(state.injected, "seq")
         )
-        for pending in state.pending_deliveries.values():
-            for it in pending.get("items", ()):
-                if isinstance(it, Mapping) and isinstance(iid := it.get("id"), str):
-                    raw_ids.append(iid)
+        if state.delivery is not None:
+            raw_ids.extend(it["id"] for p in state.delivery.posts for it in p.items)
         if not raw_ids:
             state.reset_after_replay()
             return ReplayPlan(
@@ -192,7 +189,7 @@ def replay_session(
             session_id=session,
             injected=state.injected,
             read_map=state.read,
-            pending_deliveries=state.pending_deliveries,
+            delivery=state.delivery,
             host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
