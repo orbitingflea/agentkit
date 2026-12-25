@@ -27,12 +27,7 @@ from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
 from agentkit.chat._validate import check_seconds, segment
 from agentkit.chat._wecom_wire import (
     DEFAULT_HEARTBEAT_INTERVAL,
-    DEFAULT_HISTORY_FAST_INTERVAL,
-    DEFAULT_HISTORY_FAST_WINDOW,
     DEFAULT_HISTORY_LOOKBACK_DAYS,
-    DEFAULT_HISTORY_SLOW_INTERVAL,
-    DEFAULT_HISTORY_SLOW_WINDOW,
-    DEFAULT_HISTORY_TIMEOUT,
     DEFAULT_SEND_TIMEOUT,
     DEFAULT_WS_URL,
     ENV_T3_TOKEN,
@@ -119,34 +114,16 @@ def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
     days = value.get("lookback_days", DEFAULT_HISTORY_LOOKBACK_DAYS)
     if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 7):
         raise ValueError("config.history_poll.lookback_days must be an integer 1..7")
-    return WeComHistoryPollConfig(
-        fast_interval=check_seconds(
-            value.get("fast_interval", DEFAULT_HISTORY_FAST_INTERVAL),
-            "config.history_poll.fast_interval",
-            allow_zero=False,
-        ),
-        fast_window=check_seconds(
-            value.get("fast_window", DEFAULT_HISTORY_FAST_WINDOW),
-            "config.history_poll.fast_window",
-            allow_zero=True,
-        ),
-        slow_interval=check_seconds(
-            value.get("slow_interval", DEFAULT_HISTORY_SLOW_INTERVAL),
-            "config.history_poll.slow_interval",
-            allow_zero=False,
-        ),
-        slow_window=check_seconds(
-            value.get("slow_window", DEFAULT_HISTORY_SLOW_WINDOW),
-            "config.history_poll.slow_window",
-            allow_zero=True,
-        ),
-        lookback_days=days,
-        timeout=check_seconds(
-            value.get("timeout", DEFAULT_HISTORY_TIMEOUT),
-            "config.history_poll.timeout",
-            allow_zero=False,
-        ),
-    )
+    defaults = WeComHistoryPollConfig()
+    durations = {
+        name: check_seconds(
+            value.get(name, getattr(defaults, name)),
+            f"config.history_poll.{name}",
+            allow_zero=name.endswith("_window"),
+        )
+        for name in sorted(_HISTORY_POLL_KEYS - {"lookback_days"})
+    }
+    return WeComHistoryPollConfig(lookback_days=days, **durations)
 
 
 def load_config(path: str | Path) -> WeComConfig:
@@ -283,8 +260,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             start_autotitle(stack, t3.core, config.data_dir, config.autotitle)
         adapter.bind(t3.router)
         try:
-            with contextlib.suppress(KeyboardInterrupt):
-                adapter.run()
+            adapter.run()
         except RuntimeError as exc:
             print(f"agentkit chat wecom: {exc}", file=sys.stderr)
             return 2
