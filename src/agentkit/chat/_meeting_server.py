@@ -7,6 +7,7 @@ import hmac
 import http.server
 import json
 import logging
+import socket
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -209,8 +210,15 @@ class MeetingReceiverServer:
                 except Exception:
                     logger.warning("Meeting audio frame handler failed", exc_info=True)
 
+        family = socket.AF_INET6 if ":" in listen.host else socket.AF_INET
         try:
-            return serve(handle, listen.host, listen.port, max_size=_MAX_WS_BYTES)
+            return serve(
+                handle,
+                listen.host,
+                listen.port,
+                max_size=_MAX_WS_BYTES,
+                family=family,
+            )
         except OSError as exc:
             raise RuntimeError(
                 f"Failed to start meeting audio WebSocket server: {exc}"

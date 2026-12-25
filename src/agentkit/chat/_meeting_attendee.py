@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -117,7 +118,7 @@ class AttendeeClient:
                 f"Attendee {method} {path} failed: HTTP {exc.code}: {detail}",
                 status=exc.code,
             ) from exc
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise AttendeeError(f"Attendee {method} {path} failed: {exc}") from exc
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise AttendeeError(f"Attendee {method} {path} response exceeded limit")

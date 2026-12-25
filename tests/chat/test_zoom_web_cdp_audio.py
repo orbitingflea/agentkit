@@ -201,5 +201,9 @@ def test_refresh_target_tries_each_tab_that_may_show_the_meeting() -> None:
         with CdpClient(first.cdp_url) as client:
             assert client.evaluate("1") == "first"
             first.targets.append(tab(web_client, second))
+            first.targets.append(tab(web_client, second))
+            first.targets[1]["webSocketDebuggerUrl"] = "ws://127.0.0.1:1/closed"
             assert client.refresh_target() is True
+            with pytest.raises(CdpError):
+                client.evaluate("1")
             assert client.evaluate("1") == "second"

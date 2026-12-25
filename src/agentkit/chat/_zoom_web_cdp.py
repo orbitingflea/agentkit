@@ -251,7 +251,7 @@ class CdpClient:
         from websockets.exceptions import WebSocketException
         from websockets.sync.client import connect
 
-        address = self._best_page_locked()
+        address = self._target_ws_url = self._best_page_locked()
         try:
             self._ws = connect(
                 address,
@@ -262,7 +262,6 @@ class CdpClient:
             ).__enter__()
         except (OSError, ValueError, WebSocketException) as exc:
             raise CdpError(f"failed to connect to CDP target: {exc}") from exc
-        self._target_ws_url = address
         return self._ws
 
     def _drop_locked(self) -> None:
