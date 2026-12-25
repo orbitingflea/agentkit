@@ -168,12 +168,9 @@ where
                     sweep_inbox_folder(lock, folder, phase_now_ms);
                     let remaining_files = list_folder(folder)?.unwrap_or_default();
                     let entries = classify_entries(&remaining_files);
-                    let has_active = entries.iter().any(|e| {
-                        matches!(
-                            e,
-                            Entry::Message { .. } | Entry::Flight | Entry::Draining { .. }
-                        )
-                    });
+                    let has_active = entries
+                        .iter()
+                        .any(|e| matches!(e, Entry::Message { .. } | Entry::Flight));
                     if !has_active {
                         if cleanup_if_empty(lock, folder) {
                             cleaned += 1;
@@ -284,7 +281,7 @@ where
                 }
             }
 
-            // Phase C: update wake.json (or clean up if drained during Phase B) under inbox.lock.
+            // Phase C: update wake.json (or clean up if emptied during Phase B) under inbox.lock.
             with_inbox_lock(&paths, INBOX_LOCK_WAIT_MS, |lock| {
                 if !state_folder_exists(lock.paths(), folder)? {
                     return Ok(());

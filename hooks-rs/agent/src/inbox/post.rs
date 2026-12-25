@@ -1,12 +1,11 @@
 use super::lock::{ensure_dedup_table, with_inbox_lock, InboxLock};
-use super::names::{parse_draining_file, parse_message_name, stamp};
+use super::names::{parse_message_name, stamp};
 use super::target::{
-    resolve_inbox_target, validate_lock_wait_ms, validate_wake_delay, InboxTargetInput,
-    ResolvedInboxTarget,
+    resolve_inbox_target, validate_wake_delay, InboxTargetInput, ResolvedInboxTarget,
 };
 use super::{
     inbox_folder_for, remove_quietly, write_json_atomic, DEDUP_TTL_MS, DEFAULT_INBOX_DEADLINE_MS,
-    MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
+    LOCK_WAIT_MS, MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES, TARGET_FILE,
 };
 use crate::shapes::{
     epoch_ms, make_state_folder, path_join, random_hex, runner_paths, state_folder_exists,
@@ -59,38 +58,31 @@ impl Drop for SigtermMaskGuard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DeadlineAt {
-    NoDeadline,
-    Ms(f64),
+pub enum Deadline {
+    Never,
+    AtMs(f64),
+    AfterMs(f64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostInboxOptions {
-    pub deadline_at_ms: Option<DeadlineAt>,
-    pub deadline_after_ms: Option<f64>,
+    pub deadline: Option<Deadline>,
     pub wake_after_seconds: Option<f64>,
     pub idempotency_key: Option<String>,
-    pub lock_wait_ms: Option<f64>,
 }
 
-fn deadline_field(options: &PostInboxOptions, now_ms: i64) -> Result<String, String> {
-    if options.deadline_at_ms.is_some() && options.deadline_after_ms.is_some() {
-        return Err("the deadline is given twice".to_string());
-    }
-    if matches!(options.deadline_at_ms, Some(DeadlineAt::NoDeadline)) {
-        return Ok("none".to_string());
-    }
-    let after = options
-        .deadline_after_ms
-        .unwrap_or(DEFAULT_INBOX_DEADLINE_MS as f64);
-    let at = match options.deadline_at_ms {
-        Some(DeadlineAt::Ms(v)) => v,
-        _ => (now_ms as f64) + after,
+fn deadline_field(deadline: Option<Deadline>, now_ms: i64) -> Result<String, String> {
+    let after = |ms: f64| (ms >= 0.0).then_some(now_ms as f64 + ms);
+    let at = match deadline {
+        Some(Deadline::Never) => return Ok("none".to_string()),
+        Some(Deadline::AtMs(ms)) => Some(ms),
+        Some(Deadline::AfterMs(ms)) => after(ms),
+        None => after(DEFAULT_INBOX_DEADLINE_MS as f64),
     };
-    if !(after.is_finite() && after >= 0.0 && at.is_finite() && (0.0..1e15).contains(&at)) {
-        return Err("the deadline is not a time".to_string());
+    match at {
+        Some(ms) if (0.0..1e15).contains(&ms) => Ok(stamp(ms.floor() as i64)),
+        _ => Err("the deadline is not a time".to_string()),
     }
-    Ok(stamp(at.floor() as i64))
 }
 
 fn next_stem(dir: &str, now_ms: i64) -> Result<String, String> {
@@ -99,9 +91,7 @@ fn next_stem(dir: &str, now_ms: i64) -> Result<String, String> {
     let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(parsed) = parse_message_name(&name)
-            .or_else(|| parse_draining_file(&name).and_then(parse_message_name))
-        else {
+        let Some(parsed) = parse_message_name(&name) else {
             continue;
         };
         if parsed.posted_ms > ms || (parsed.posted_ms == ms && parsed.sequence >= sequence) {
@@ -158,11 +148,10 @@ pub fn post_inbox(
     if text.len() > MAX_INBOX_TEXT_BYTES {
         return Err(format!("the message is over {MAX_INBOX_TEXT_BYTES} bytes"));
     }
-    deadline_field(options, epoch_ms())?;
+    deadline_field(options.deadline, epoch_ms())?;
     if let Some(delay) = options.wake_after_seconds {
         validate_wake_delay(delay)?;
     }
-    let lock_wait_ms = validate_lock_wait_ms(options.lock_wait_ms)?;
     if let Some(ref key) = options.idempotency_key {
         assert_clean_text(key, "the idempotency key", MAX_IDEMPOTENCY_KEY_BYTES)?;
     }
@@ -171,7 +160,7 @@ pub fn post_inbox(
     // Refuse symlinked inbox or target folders before acquiring lock.
     let _ = state_folder_exists(&paths, &dir)?;
 
-    with_inbox_lock(&paths, lock_wait_ms, |lock| {
+    with_inbox_lock(&paths, LOCK_WAIT_MS, |lock| {
         let now_ms = epoch_ms();
         let mut key_hash: Option<String> = None;
         if let Some(ref key) = options.idempotency_key {
@@ -197,7 +186,7 @@ pub fn post_inbox(
         if let ResolvedInboxTarget::T3(ref t3) = resolved {
             ensure_t3_target_file(lock, &dir, &t3.base_dir, &t3.thread_id)?;
         }
-        let deadline = deadline_field(options, now_ms)?;
+        let deadline = deadline_field(options.deadline, now_ms)?;
         let wake_at = match (&resolved, options.wake_after_seconds) {
             (ResolvedInboxTarget::T3(_), Some(secs)) => {
                 stamp(now_ms + (secs * 1000.0).round() as i64)

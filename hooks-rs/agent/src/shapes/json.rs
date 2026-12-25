@@ -138,8 +138,8 @@ fn parse_hex4(bytes: &[u8]) -> Option<u16> {
 }
 
 /// Replaces escaped lone UTF-16 surrogates (`\uD800`..`\uDFFF`) inside JSON strings with
-/// `replacement`, preserving valid high+low surrogate pairs, backslash parity, and string boundaries.
-pub fn replace_lone_surrogates_in_json<'a>(text: &'a str, replacement: &str) -> Cow<'a, str> {
+/// `\uFFFD`, preserving valid high+low surrogate pairs, backslash parity, and string boundaries.
+pub fn normalize_lone_surrogates_in_json(text: &str) -> Cow<'_, str> {
     if !text.contains("\\u") {
         return Cow::Borrowed(text);
     }
@@ -182,13 +182,13 @@ pub fn replace_lone_surrogates_in_json<'a>(text: &'a str, replacement: &str) -> 
                             i += 12;
                             continue;
                         }
-                        out.push_str(replacement);
+                        out.push_str("\\uFFFD");
                         changed = true;
                         i += 6;
                         continue;
                     }
                     if (0xDC00..=0xDFFF).contains(&code) {
-                        out.push_str(replacement);
+                        out.push_str("\\uFFFD");
                         changed = true;
                         i += 6;
                         continue;
@@ -212,12 +212,6 @@ pub fn replace_lone_surrogates_in_json<'a>(text: &'a str, replacement: &str) -> 
     } else {
         Cow::Borrowed(text)
     }
-}
-
-/// Normalizes escaped lone UTF-16 surrogates (`\uD800`..`\uDFFF` -> `\uFFFD`) inside JSON strings,
-/// preserving valid high+low surrogate pairs and respecting backslash parity and string boundaries.
-pub fn normalize_lone_surrogates_in_json(text: &str) -> Cow<'_, str> {
-    replace_lone_surrogates_in_json(text, "\\uFFFD")
 }
 
 pub fn parse_json_unbounded_allow_overflow_null(text: &str) -> Result<Value, String> {

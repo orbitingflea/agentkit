@@ -1,5 +1,4 @@
 mod deliver;
-mod drain;
 mod flight;
 mod lock;
 mod names;
@@ -17,9 +16,6 @@ pub use deliver::{
     inbox_target_has_work, sync_inbox, InboxClaim, InboxDelivery, InboxFacts, InboxItem,
     InboxRenderFn,
 };
-pub use drain::{
-    drain_inbox, drain_inbox_with_emit, drain_inbox_with_emit_and_stage, DrainEmitOutcome,
-};
 pub use flight::{read_ledger, write_ledger, Ledger, StopGuard};
 pub use lock::{
     ensure_private_lock_file, open_private_lock_connection, prune_expired_dedup_keys,
@@ -27,10 +23,10 @@ pub use lock::{
 };
 pub use names::{
     classify_entries, classify_entry, inbox_deadline, inbox_wake_at, is_temp_file,
-    message_expire_at, parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp,
-    unread_names, Entry, LegacyKind, ParsedMessageName,
+    parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp, unread_names, Entry,
+    ParsedMessageName,
 };
-pub use post::{post_inbox, DeadlineAt, PostInboxOptions};
+pub use post::{post_inbox, Deadline, PostInboxOptions};
 pub use reconcile::reconcile_inbox_folder;
 pub use sweep::{
     cleanup_if_empty, folder_needs_sweep, sweep_inbox_folder, sweep_old_inbox, sweep_plan,

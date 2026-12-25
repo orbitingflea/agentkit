@@ -1,4 +1,4 @@
-import { type FileChange, jsonTextLike } from "../hooks/installer.ts";
+import { type FileWrite, jsonTextLike } from "../hooks/installer.ts";
 import { errorText, isMissingFile, isObject, physicalPath, realPath } from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
@@ -260,7 +260,7 @@ const judgeListed = (
   if (loaded.length === 0) {
     const why = `add the entry ${want.canonical}`;
     const content = jsonTextLike({ ...value, entries: [...entries, added] }, text);
-    const change: FileChange = { kind: "write", path: claim.path, before: text, content, why };
+    const change: FileWrite = { kind: "write", path: claim.path, before: text, content, why };
     planned.push(fix(claim, { op: "file", change }, why));
   }
   return planned;

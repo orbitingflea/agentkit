@@ -2,45 +2,54 @@ import { resolveRunnerBinaryLookup } from "../bridge.ts";
 import {
   createSnapshots,
   lstatEntry,
-  readDirEntries,
   type Snapshots,
 } from "./snapshot.ts";
-import { type ChangePlan, type FileChange, runnerOf, type WiringProblem } from "./targets.ts";
+import {
+  type ChangePlan,
+  type FileWrite,
+  type PathRemoval,
+  runnerOf,
+  type WiringProblem,
+} from "./targets.ts";
 
+const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-/** Every change of the runner folder of the home folder: its binary and stale `.mjs` removals, or with `remove` the whole folder. */
-export const planRunner = (
-  home: string,
-  remove = false,
-  files: Snapshots = createSnapshots(),
-): ChangePlan => {
+/** What stops a change of the runner folder, or null. */
+const folderProblem = (dir: string): WiringProblem | null => {
+  const entry = lstatEntry(dir);
+  if (!entry.ok) return { path: dir, text: entry.problem, line: `${dir}: ${entry.problem}` };
+  if (entry.stat === null || entry.stat.isDirectory()) return null;
+  return {
+    path: dir,
+    text: "it exists and is not a folder",
+    line: `${dir} exists and is not a folder`,
+  };
+};
+
+export const planRunnerRemoval = (home: string): ChangePlan<PathRemoval> => {
+  const { dir } = runnerOf(home);
+  const problem = folderProblem(dir);
+  if (problem !== null) return { changes: [], problems: [problem] };
+  return {
+    changes: NodeFS.existsSync(dir)
+      ? [{ path: dir, kind: "remove", why: "remove the hook runner" }]
+      : [],
+    problems: [],
+  };
+};
+
+/** The write that brings the runner binary of the home folder up to date, if it needs one. */
+export const planRunner = (home: string, files: Snapshots = createSnapshots()): ChangePlan => {
   const runner = runnerOf(home);
-  const changes: Array<FileChange> = [];
+  const changes: Array<FileWrite> = [];
   const problems: Array<WiringProblem> = [];
   const problemAt = (path: string, text: string, line: string): void => {
     problems.push({ path, text, line });
   };
 
-  const runnerDirEntry = lstatEntry(runner.dir);
-  if (!runnerDirEntry.ok) {
-    problemAt(runner.dir, runnerDirEntry.problem, `${runner.dir}: ${runnerDirEntry.problem}`);
-    return { changes, problems };
-  }
-  if (runnerDirEntry.stat !== null && !runnerDirEntry.stat.isDirectory()) {
-    problemAt(
-      runner.dir,
-      "it exists and is not a folder",
-      `${runner.dir} exists and is not a folder`,
-    );
-    return { changes, problems };
-  }
-  if (remove) {
-    if (runnerDirEntry.stat !== null) {
-      changes.push({ path: runner.dir, kind: "remove", why: "remove the hook runner" });
-    }
-    return { changes, problems };
-  }
+  const problem = folderProblem(runner.dir);
+  if (problem !== null) return { changes, problems: [problem] };
 
   const binEntry = lstatEntry(runner.entry);
   if (!binEntry.ok) {
@@ -76,28 +85,6 @@ export const planRunner = (
               why: "write the hook runner binary",
             });
           }
-        }
-      }
-    }
-  }
-
-  if (runnerDirEntry.stat !== null) {
-    const entries = readDirEntries(runner.dir);
-    if (!entries.ok) {
-      problemAt(runner.dir, entries.problem, `${runner.dir}: ${entries.problem}`);
-    } else {
-      for (const name of entries.names) {
-        if (!name.endsWith(".mjs")) continue;
-        const full = NodePath.join(runner.dir, name);
-        const entry = lstatEntry(full);
-        if (!entry.ok) {
-          problemAt(full, entry.problem, `${full}: ${entry.problem}`);
-        } else if (entry.stat !== null && entry.stat.isFile()) {
-          changes.push({
-            path: full,
-            kind: "remove",
-            why: "remove a runner module that is no longer used",
-          });
         }
       }
     }

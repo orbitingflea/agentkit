@@ -1,6 +1,6 @@
 import type { HookRefusal } from "../../abstract/hooks.ts";
 import { isMissingFile, isObject, runnerPaths, writeFileAtomic } from "../shapes.ts";
-import { planRunner } from "./runnerPlan.ts";
+import { planRunner, planRunnerRemoval } from "./runnerPlan.ts";
 import { type ChangePlan, defaultHookTargets, type FileChange } from "./targets.ts";
 import { planHookWiring } from "./wiring.ts";
 
@@ -63,23 +63,18 @@ export const wiringFor = (homeFolder: string | undefined, remove: boolean) => {
   const home = runnerPaths(homeFolder).home;
   const targets = defaultHookTargets(home);
   const wiring = planHookWiring(home, targets, remove);
-  const runner = planRunner(home, remove);
-  // Write the runner binary before any entry names it; remove stale .mjs modules after wiring
-  // stops naming legacy cli.mjs. On teardown, remove wiring before removing the runner folder.
-  const plan: ChangePlan = {
+  const runner = remove ? planRunnerRemoval(home) : planRunner(home);
+  // An entry must never name a missing binary.
+  const plan: ChangePlan<FileChange> = {
     changes: remove
       ? [...wiring.changes, ...runner.changes]
-      : [
-          ...runner.changes.filter((change) => change.kind === "write"),
-          ...wiring.changes,
-          ...runner.changes.filter((change) => change.kind === "remove"),
-        ],
+      : [...runner.changes, ...wiring.changes],
     problems: [...wiring.problems, ...runner.problems],
   };
   return { home, targets, plan };
 };
 
-export const refusal = (plan: ChangePlan): HookRefusal | null =>
+export const refusal = (plan: ChangePlan<FileChange>): HookRefusal | null =>
   plan.problems.length > 0
     ? { refusedBecause: plan.problems.map((problem) => problem.line).join("; ") }
     : null;

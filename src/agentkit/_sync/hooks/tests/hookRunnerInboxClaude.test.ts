@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
-import { DrainInbox, PostInbox } from "../index.ts";
+import { postInbox } from "./inbox.ts";
 import {
   type HookStub as Stub,
   blockOutput as block,
@@ -46,7 +46,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
   };
   const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
     entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = { deadlineAfterMs: 0 };
+  const OVERDUE = ["--deadline-seconds", "0"] as const;
 
   describe("confirmed by the transcript of Claude Code", () => {
     const claude = recorded.claude;
@@ -75,7 +75,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("keeps each message at its posted path until the transcript has the context", async () => {
       const agent = makeSession();
-      const posted = [PostInbox(session, "first", agent.home), PostInbox(session, "second", agent.home)];
+      const posted = [postInbox(session, "first", agent.home), postInbox(session, "second", agent.home)];
 
       const delivered = extractContext(await agent.fire("PostToolUse", claude.postToolUseEdit), "PostToolUse");
       expect(stripBatchTag(delivered)).toBe("first\n\nsecond");
@@ -94,7 +94,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("never clears a dropped PostToolUse guard on unrelated UserPromptSubmit or PostToolUse hook text", async () => {
       const agent = makeSession();
-      const guard = PostInbox(session, "foreign-hook-review", agent.home);
+      const guard = postInbox(session, "foreign-hook-review", agent.home);
 
       const delivered = extractContext(await agent.fire("PostToolUse", claude.postToolUseEdit), "PostToolUse");
       expect(stripBatchTag(delivered)).toBe("foreign-hook-review");
@@ -120,7 +120,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
     it("keeps the first prompt's guard when transcript_path does not exist yet but its parent folder exists", async () => {
       const agent = makeSession([], false);
       expect(NodeFS.existsSync(agent.transcript_path)).toBe(false);
-      const guard = PostInbox(session, "first-prompt-review", agent.home);
+      const guard = postInbox(session, "first-prompt-review", agent.home);
 
       const delivered = extractContext(await agent.fire("UserPromptSubmit", claude.userPromptSubmit), "UserPromptSubmit");
       expect(stripBatchTag(delivered)).toBe("first-prompt-review");
@@ -134,7 +134,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("gives the messages to one of two hook calls that run at once", async () => {
       const agent = makeSession([{ events: ["PostTool"], stdout: context("rule note") }]);
-      PostInbox(session, "first", agent.home);
+      postInbox(session, "first", agent.home);
 
       const answers = await Promise.all([
         agent.fire("PostToolUse", claude.postToolUseEdit),
@@ -148,7 +148,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("clears a delivered message at the stop that ends the turn", async () => {
       const agent = makeSession();
-      PostInbox(session, "first", agent.home);
+      postInbox(session, "first", agent.home);
       const delivered = extractContext(await agent.fire("PostToolUse", claude.postToolUseEdit), "PostToolUse");
       agent.recordsContext(delivered, "PostToolUse");
       agent.asksModel();
@@ -159,9 +159,9 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("hands the messages out again when the agent went on without them", async () => {
       const agent = makeSession();
-      const posted = PostInbox(session, "first", agent.home);
+      const posted = postInbox(session, "first", agent.home);
       await agent.fire("PostToolUse", claude.postToolUseEdit);
-      PostInbox(session, "second", agent.home);
+      postInbox(session, "second", agent.home);
 
       agent.asksModel();
       expect(await agent.fire("PreToolUse", claude.preToolUseShell)).toBe("");
@@ -180,7 +180,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("goes on at a stop with all messages once one is overdue, and delivers none of them twice", async () => {
       const agent = makeSession();
-      const posted = [PostInbox(session, "not yet due", agent.home), PostInbox(session, "due", agent.home, OVERDUE)];
+      const posted = [postInbox(session, "not yet due", agent.home), postInbox(session, "due", agent.home, ...OVERDUE)];
 
       const reason = extractBlock(await agent.fire("Stop", claude.stop));
       expect(stripBatchTag(reason)).toBe("not yet due\n\ndue");
@@ -195,7 +195,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("suppresses repeated Stop blocks within one turn and resets on a proven new turn", async () => {
       const agent = makeSession();
-      const posted = PostInbox(session, "due", agent.home, OVERDUE);
+      const posted = postInbox(session, "due", agent.home, ...OVERDUE);
 
       const firstStop = extractBlock(await agent.fire("Stop", claude.stop));
       expect(stripBatchTag(firstStop)).toBe("due");
@@ -215,7 +215,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("preserves a same-turn mid-turn prompt and recovers on a new turn or SessionStart", async () => {
       const agent = makeSession();
-      const posted = PostInbox(session, "first", agent.home);
+      const posted = postInbox(session, "first", agent.home);
       await agent.fire("PostToolUse", claude.postToolUseEdit);
 
       // Same prompt_id: mid-turn prompt must NOT evict the in-flight batch.
@@ -235,7 +235,7 @@ describe("session inbox (Claude Code transcript confirmation)", () => {
 
     it("leaves the messages unread when the agent closed the pipe that takes the answer", async () => {
       const agent = makeSession();
-      const posted = PostInbox(session, "first", agent.home);
+      const posted = postInbox(session, "first", agent.home);
       const payload = JSON.stringify({ ...claude.postToolUseEdit, transcript_path: agent.transcript_path, cwd: agent.cwd });
 
       const status = await new Promise<number | null>((resolve, reject) => {

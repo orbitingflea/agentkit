@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { DrainInbox, PostInbox, RunHooks, SetupHooks } from "../index.ts";
+import { resolveRunnerBinary } from "../bridge.ts";
+import { SetupHooks } from "../index.ts";
+import { postInbox, takeUnread } from "./inbox.ts";
 import {
   HOOKS_CLI as CLI,
   inboxDeadline,
@@ -10,6 +12,7 @@ import {
   stamp,
   useTempFolder,
 } from "./kit.ts";
+import { runHooks } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -42,7 +45,7 @@ describe("cli.ts inbox post", () => {
       expect(post.status).toBe(0);
       expect(post.stdout).toMatch(new RegExp(`^${sessionDir(home)}/\\d{15}-\\d{6}-[0-9a-f]{12}-\\d{15}-none\\.msg\\n$`));
     }
-    expect(DrainInbox(SESSION, home)).toEqual(["from argument", "from stdin\n", "no text word", "--home", "--json"]);
+    expect(takeUnread(SESSION, home)).toEqual(["from argument", "from stdin\n", "no text word", "--home", "--json"]);
   });
 
   it("takes the deadline before the session id and prints it with --json", () => {
@@ -62,7 +65,7 @@ describe("cli.ts inbox post", () => {
     expect((soon.deadlineMs ?? 0) - soon.postedMs).toBe(2500);
     expect(post("--json", "--deadline-at", "2030-03-17T17:46:40.250Z").deadlineAt).toBe("2030-03-17T17:46:40.250Z");
     expect(post("--no-deadline", "--json")).toMatchObject({ deadlineAt: null, deadlineMs: null });
-    expect(DrainInbox(SESSION, home)).toHaveLength(4);
+    expect(takeUnread(SESSION, home)).toHaveLength(4);
   });
 
   it.each([
@@ -119,6 +122,29 @@ describe("cli.ts inbox post", () => {
     expect(NodeFS.existsSync(sessionDir(home))).toBe(false);
   });
 
+  it("stores one message per key and loses none when several processes post at once", async () => {
+    const home = tempFolder("agentkit-inbox-");
+    const post = (key: string) =>
+      new Promise<string>((resolve, reject) => {
+        const args = ["--home", home, "inbox", "post", "--key", key, "--", SESSION, key];
+        NodeChildProcess.execFile(resolveRunnerBinary(), args, (cause, stdout) =>
+          cause === null ? resolve(stdout.trimEnd()) : reject(cause),
+        );
+      });
+    const own = ["own-0", "own-1", "own-2"];
+
+    const shared = await Promise.all(
+      own.map(async (key) => {
+        const path = await post("shared");
+        await post(key);
+        return path;
+      }),
+    );
+
+    expect(new Set(shared).size).toBe(1);
+    expect([...takeUnread(SESSION, home)].sort()).toEqual([...own, "shared"]);
+  }, 20_000);
+
   it("sweeps expired delivered and stale files across ended sessions on SessionStart", async () => {
     const home = tempFolder("agentkit-inbox-");
     const endedSession = "ended-session-id";
@@ -140,10 +166,10 @@ describe("cli.ts inbox post", () => {
       `delivered-${stamp(Date.now())}-000000000000001-000001-cccccccccccc.txt`,
     );
     NodeFS.writeFileSync(freshDelivered, "recent delivered", { mode: 0o600 });
-    const unread = PostInbox(activeSession, "still unread", home);
+    const unread = postInbox(activeSession, "still unread", home);
 
     const payload = JSON.stringify({ ...recorded.claude.sessionStart, session_id: "new-session", cwd: home });
-    await RunHooks("claude", "SessionStart", payload, home);
+    await runHooks("claude", "SessionStart", payload, home);
 
     expect(NodeFS.existsSync(endedDir)).toBe(false);
     expect(NodeFS.existsSync(freshDelivered)).toBe(true);

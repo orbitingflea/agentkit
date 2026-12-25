@@ -1,6 +1,6 @@
 use super::flight::{read_flight, read_ledger, write_ledger, Flight, FlightItem, FlightRead};
 use super::lock::with_inbox_lock;
-use super::names::{is_overdue, parse_draining_file, stamp, unread_names};
+use super::names::{is_overdue, stamp, unread_names};
 use super::reconcile::{finish, reconcile_inbox_folder, FinishOutcome};
 use super::sweep::{cleanup_if_empty, sweep_inbox_folder};
 use super::target::{resolve_call_target, InboxCallTarget};
@@ -91,13 +91,12 @@ fn write_exclusive_copy(dest_path: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads messages oldest first. `inline_budget_chars: None` means unlimited inline (for `drain_inbox`).
-/// Messages exceeding remaining UTF-16 budget get a same-folder `link(2)` (or exclusive copy of
+/// Reads messages oldest first. Messages exceeding remaining UTF-16 budget get a same-folder `link(2)` (or exclusive copy of
 /// already-read bytes) as a delivered `.txt` file while keeping the `.msg` guard.
-pub(super) fn take(
+fn take(
     dir: &str,
     names: &[String],
-    inline_budget_chars: Option<isize>,
+    inline_budget_chars: isize,
     now_ms: i64,
     on_problem: &mut dyn FnMut(&str),
 ) -> Vec<Taken> {
@@ -127,47 +126,36 @@ pub(super) fn take(
         drop(f);
         let text = String::from_utf8_lossy(&raw_bytes).into_owned();
         let text_units = utf16_len(&text) as isize;
-        match budget {
-            None => {
-                taken.push(Taken {
-                    name: name.clone(),
-                    delivered: None,
-                    item: InboxItem::Inline { text },
-                });
-            }
-            Some(rem) if text_units <= rem => {
-                budget = Some(rem.saturating_sub(text_units.saturating_add(INLINE_ITEM_OVERHEAD)));
-                taken.push(Taken {
-                    name: name.clone(),
-                    delivered: None,
-                    item: InboxItem::Inline { text },
-                });
-            }
-            Some(rem) => {
-                let stem = name.strip_suffix(".msg").unwrap_or(name);
-                let delivered = format!("delivered-{}-{stem}.txt", stamp(now_ms));
-                let dest_path = path_join(dir, &delivered);
-                if let Err(link_err) = fs::hard_link(&source, &dest_path) {
-                    if link_err.raw_os_error() != Some(libc::EEXIST) {
-                        if let Err(copy_err) = write_exclusive_copy(&dest_path, &raw_bytes) {
-                            on_problem(&copy_err.to_string());
-                            continue;
-                        }
-                    }
+        if text_units <= budget {
+            budget = budget.saturating_sub(text_units.saturating_add(INLINE_ITEM_OVERHEAD));
+            taken.push(Taken {
+                name: name.clone(),
+                delivered: None,
+                item: InboxItem::Inline { text },
+            });
+            continue;
+        }
+        let stem = name.strip_suffix(".msg").unwrap_or(name);
+        let delivered = format!("delivered-{}-{stem}.txt", stamp(now_ms));
+        let dest_path = path_join(dir, &delivered);
+        if let Err(link_err) = fs::hard_link(&source, &dest_path) {
+            if link_err.raw_os_error() != Some(libc::EEXIST) {
+                if let Err(copy_err) = write_exclusive_copy(&dest_path, &raw_bytes) {
+                    on_problem(&copy_err.to_string());
+                    continue;
                 }
-                budget = Some(rem.saturating_sub(
-                    (utf16_len(&dest_path) as isize).saturating_add(FILE_POINTER_OVERHEAD),
-                ));
-                taken.push(Taken {
-                    name: name.clone(),
-                    delivered: Some(delivered),
-                    item: InboxItem::File {
-                        path: dest_path,
-                        bytes: st.st_size.max(0) as u64,
-                    },
-                });
             }
         }
+        budget = budget
+            .saturating_sub((utf16_len(&dest_path) as isize).saturating_add(FILE_POINTER_OVERHEAD));
+        taken.push(Taken {
+            name: name.clone(),
+            delivered: Some(delivered),
+            item: InboxItem::File {
+                path: dest_path,
+                bytes: st.st_size.max(0) as u64,
+            },
+        });
     }
     taken
 }
@@ -219,11 +207,7 @@ fn folder_has_sync_work(
         slot.is_some_and(|s| !first_unread.is_empty() && (s != InboxSlot::Stop || holds_stop));
     let has_stop_reset_work = files.iter().any(|f| f == LEDGER)
         && (facts.session_start || facts.starts_turn || facts.turn_key.is_some());
-    files
-        .iter()
-        .any(|f| f == FLIGHT || parse_draining_file(f).is_some())
-        || may_claim
-        || has_stop_reset_work
+    files.iter().any(|f| f == FLIGHT) || may_claim || has_stop_reset_work
 }
 
 /// Lock-free pre-check: whether `target`'s inbox folder exists and has reconcilable or claimable work.
@@ -314,7 +298,7 @@ where
         let taken = take(
             &dir,
             &eligible,
-            Some(claim_spec.inline_budget_chars),
+            claim_spec.inline_budget_chars,
             now_ms,
             &mut on_problem,
         );

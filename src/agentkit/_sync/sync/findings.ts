@@ -2,7 +2,7 @@ import type { Stats } from "node:fs";
 
 import type { Agent } from "../abstract/hooks.ts";
 import type { Finding, FindingLevel } from "../abstract/sync.ts";
-import type { FileChange } from "../hooks/installer.ts";
+import type { FileWrite } from "../hooks/installer.ts";
 import { isNoEntry, realPathOrNull } from "../hooks/shapes.ts";
 
 export { realPathOrNull };
@@ -22,7 +22,7 @@ export type Op =
   // Fails unless path is still a regular file holding before, then removes it.
   | { readonly op: "delete-file"; readonly path: string; readonly before: string }
   // Fails when the file's text is no longer the text the plan read.
-  | { readonly op: "file"; readonly change: FileChange & { readonly kind: "write" } }
+  | { readonly op: "file"; readonly change: FileWrite }
   // Writes a private state file under home/.agentkit/state/.
   | { readonly op: "state"; readonly home: string; readonly path: string; readonly before: string | null; readonly content: string };
 

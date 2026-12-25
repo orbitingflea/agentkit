@@ -7,7 +7,6 @@ use serde_json::Value;
 
 pub const MAX_RESUME_TEXT_CHARS: usize = 120_000;
 pub const DEFAULT_T3_TIMEOUT_SECONDS: f64 = 60.0;
-pub const MAX_RESUME_TIMEOUT_SECONDS: f64 = 3600.0;
 
 const RUN_DELIVERIES: [&str; 4] = ["started", "queued", "steered", "restarted"];
 const RUN_STATUSES: [&str; 10] = [
@@ -214,14 +213,6 @@ pub fn resume_session(
     let timeout_seconds = options
         .timeout_seconds
         .unwrap_or(DEFAULT_T3_TIMEOUT_SECONDS);
-    if !timeout_seconds.is_finite()
-        || timeout_seconds <= 0.0
-        || timeout_seconds > MAX_RESUME_TIMEOUT_SECONDS
-    {
-        return ResumeResult::Refused {
-            reason: format!("timeoutSeconds must be > 0 and <= {MAX_RESUME_TIMEOUT_SECONDS}"),
-        };
-    }
     let resolved = match resolve_inbox_target(target) {
         Ok(r) => r,
         Err(reason) => return ResumeResult::Refused { reason },

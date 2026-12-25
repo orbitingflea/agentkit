@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveRunnerBinary } from "../bridge.ts";
-import { DrainInbox, PostInbox } from "../index.ts";
+import { postInbox, takeUnread } from "./inbox.ts";
 import {
   type HookStub as Stub,
   type TranscriptStep,
@@ -55,7 +55,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
   };
   const unreadOf = (home: string, sessionId: string): ReadonlyArray<string> =>
     entriesOf(home, sessionId).filter((name) => name.endsWith(".msg"));
-  const OVERDUE = { deadlineAfterMs: 0 };
+  const OVERDUE = ["--deadline-seconds", "0"] as const;
 
   describe("confirmed by the transcript of Codex", () => {
     const codex = recorded.codex;
@@ -93,7 +93,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
 
     it("waits through the tool output that follows a tool's hook, and clears the messages at the context", async () => {
       const agent = makeSession();
-      const posted = PostInbox(session, "first", agent.home);
+      const posted = postInbox(session, "first", agent.home);
 
       const delivered = extractContext(await agent.fire("PostToolUse", codex.postToolUseEdit), "PostToolUse");
       expect(stripBatchTag(delivered)).toBe("first");
@@ -109,7 +109,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
 
     it("hands the messages out again when the model went on without them", async () => {
       const agent = makeSession();
-      PostInbox(session, "first", agent.home);
+      postInbox(session, "first", agent.home);
       await agent.fire("PostToolUse", codex.postToolUseEdit);
 
       agent.recordsToolOutput();
@@ -121,7 +121,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
 
     it("does not take the prompt of the turn for a later step after a UserPromptSubmit answer", async () => {
       const agent = makeSession();
-      PostInbox(session, "first", agent.home);
+      postInbox(session, "first", agent.home);
 
       const delivered = extractContext(await agent.fire("UserPromptSubmit", codex.userPromptSubmit), "UserPromptSubmit");
       expect(stripBatchTag(delivered)).toBe("first");
@@ -136,7 +136,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
     it("confirms a stop answer by the text as Codex keeps it, with < > & in it", async () => {
       const agent = makeSession();
       const text = "run `a < b && c > d`";
-      PostInbox(session, text, agent.home, OVERDUE);
+      postInbox(session, text, agent.home, ...OVERDUE);
 
       const reason = extractBlock(await agent.fire("Stop", codex.stop));
       expect(stripBatchTag(reason)).toBe(text);
@@ -148,7 +148,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
     it("hands each of 200 messages to the agent once when 8 runners answer at the same time", async () => {
       const agent = makeSession();
       const sent = Array.from({ length: 200 }, (_, index) => `message ${index}`);
-      for (const text of sent) PostInbox(session, text, agent.home);
+      for (const text of sent) postInbox(session, text, agent.home);
       const payload = JSON.stringify({ ...codex.postToolUseEdit, transcript_path: agent.transcript_path, cwd: agent.cwd });
       const runnerBin = resolveRunnerBinary();
       const runner = () =>
@@ -176,7 +176,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       expect(unreadOf(agent.home, session)).toHaveLength(200);
 
       // A message that comes in while the batch is on its way waits for the next tool.
-      PostInbox(session, "late", agent.home);
+      postInbox(session, "late", agent.home);
       agent.recordsContext(deliveredCtx);
       agent.recordsToolOutput();
       agent.callsNextTool();
@@ -207,13 +207,13 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
         { events: ["PromptSubmit"], stdout: context("rule note") },
       ]);
       conversation.append(userInput("first prompt"));
-      const atPrompt = PostInbox(session, "at the prompt", conversation.home);
+      const atPrompt = postInbox(session, "at the prompt", conversation.home);
 
       const firstInjected = extractAgyInjected(await conversation.fire("PreInvocation", agy.preInvocation));
       expect(firstInjected).toMatch(/^rule note\n\n\[inbox:[0-9a-f]{12}\]\nat the prompt$/);
       expect(NodeFS.existsSync(atPrompt)).toBe(true);
       conversation.append(injectedBy("PreInvocation", firstInjected), modelCallsTool, toolResult);
-      PostInbox(session, "inside the turn", conversation.home);
+      postInbox(session, "inside the turn", conversation.home);
       expect(await conversation.fire("PostToolUse", agy.postToolUseEdit)).toBe("{}");
       expect(unreadOf(conversation.home, session)).toHaveLength(1);
       const secondInjected = extractAgyInjected(await conversation.fire("PreInvocation", agy.preInvocationSecondCall));
@@ -229,7 +229,7 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
     it("hands the messages out again at the next model call when the model went on without them", async () => {
       const conversation = makeAgyConversation([]);
       conversation.append(userInput("first prompt"));
-      PostInbox(session, "at the prompt", conversation.home);
+      postInbox(session, "at the prompt", conversation.home);
       await conversation.fire("PreInvocation", agy.preInvocation);
 
       conversation.append(modelCallsTool, toolResult);
@@ -240,10 +240,10 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
     it("goes on at a stop without a tool call once a message is overdue, and delivers it once", async () => {
       const conversation = makeAgyConversation([]);
       conversation.append(userInput("first prompt"), reply("done"));
-      PostInbox(session, "not yet due", conversation.home);
+      postInbox(session, "not yet due", conversation.home);
 
       expect(await conversation.fire("Stop", agy.stop)).toBe("{}");
-      PostInbox(session, "due", conversation.home, OVERDUE);
+      postInbox(session, "due", conversation.home, ...OVERDUE);
       expect(await conversation.fire("Stop", agy.stopAfterCompactCommand)).toBe("{}");
       expect(unreadOf(conversation.home, session)).toHaveLength(2);
       const stopAnswer = JSON.parse(await conversation.fire("Stop", agy.stop));
@@ -259,24 +259,24 @@ describe("session inbox (Codex and agy transcript confirmation)", () => {
       const conversation = makeAgyConversation([
         { events: ["PromptSubmit"], stdout: block("not now") },
       ]);
-      PostInbox(session, "later", conversation.home);
+      postInbox(session, "later", conversation.home);
       conversation.append(userInput("/compact"));
       expect(await conversation.fire("PreInvocation", agy.preInvocationCompactCommand)).toBe("{}");
       conversation.append(reply("ok"), userInput("blocked prompt"));
       expect(await conversation.fire("PreInvocation", agy.preInvocation)).toBe(agyRefusal("not now"));
 
-      expect(DrainInbox(session, conversation.home)).toEqual(["later"]);
+      expect(takeUnread(session, conversation.home)).toEqual(["later"]);
     });
 
     it("leaves the parent's messages unread in a subagent", async () => {
       const conversation = makeAgyConversation([]);
       conversation.append(userInput("sub task"));
-      PostInbox(session, "for the parent", conversation.home);
+      postInbox(session, "for the parent", conversation.home);
 
       expect(
         await conversation.fire("PreInvocation", { ...agy.preInvocation, parentConversationId: "p1" }),
       ).toBe("{}");
-      expect(DrainInbox(session, conversation.home)).toEqual(["for the parent"]);
+      expect(takeUnread(session, conversation.home)).toEqual(["for the parent"]);
     });
   });
 });

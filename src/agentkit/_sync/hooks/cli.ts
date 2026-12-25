@@ -8,8 +8,6 @@ const NodeChildProcess = process.getBuiltinModule("node:child_process");
 
 const INBOX_POST =
   "post [--deadline-seconds <n> | --deadline-at <iso> | --no-deadline] [--wake-after-seconds <n>] [--key <idempotency-key>] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>) [text|-]";
-const INBOX_DRAIN =
-  "drain [--json | --raw-framed] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <target>)";
 const INBOX_WAKE_SCAN = "wake-scan [--json]";
 const RESUME_USAGE =
   "resume [--idle-only] [--silent] [--json] (--t3-thread <id> [--t3-base-dir <dir>] | --target <token> | [--] <inbox-target>) [text|-]";
@@ -22,8 +20,6 @@ const USAGE = `Usage: agentkit hooks [--home <dir>] <command>
                                           resume a T3-managed thread (stdin without text)
   inbox ${INBOX_POST}
                                           post a message to a session or T3 inbox (stdin without text)
-  inbox ${INBOX_DRAIN}
-                                          atomically claim and remove unread messages for a target
   inbox ${INBOX_WAKE_SCAN}
                                           scan T3 inboxes for due wakes and expired messages
 `;

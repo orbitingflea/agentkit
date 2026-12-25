@@ -1,10 +1,10 @@
 mod common;
 
+use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::adapters::{is_agy_compact_command, try_codex_patch_files};
-use agentkit_hooks_runner::cli::run_cli;
+use agentkit_hooks_runner::cli::run_cli_with_io;
 use agentkit_hooks_runner::inbox::session_folder_name;
 use agentkit_hooks_runner::runner::run_hooks;
-use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::shapes::Agent;
 use common::{recorded_payloads, temp_dir, write_rule};
 use serde_json::{json, Value};
@@ -396,10 +396,10 @@ fn agy_resumed_session_start_fires_and_sweeps_expired_inbox_and_usage_places_jso
 
     // 2. CLI help usage places [--json] before the positional target in `inbox post` (#129).
     let mut help_bytes = Vec::new();
-    let rc = run_cli(
+    let rc = run_cli_with_io(
         &["--help".to_string()],
         Some(home_str.to_string()),
-        String::new,
+        |_| String::new(),
         |b| {
             help_bytes.extend_from_slice(b);
             true

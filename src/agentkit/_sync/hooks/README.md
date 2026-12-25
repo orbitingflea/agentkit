@@ -8,7 +8,7 @@ The module runs on Linux and macOS. Agents invoke the native `agentkit-hooks-run
 
 - This page says how to set the hooks up, where things live, how project hooks work, and the limits.
 - [hook-format.md](../../assets/agent/skills/unify-agent-config/hook-format.md) says how to write a hook. It gives the rule file, the events, what a hook command reads and answers, and what happens when it fails.
-- [`abstract/hooks.ts`](../abstract/hooks.ts) is the interface of the module, as types and seven functions. The two pages say the same in words.
+- [`abstract/hooks.ts`](../abstract/hooks.ts) is the interface of the module, as types and three functions. The two pages say the same in words.
 
 ## Set up
 
@@ -118,37 +118,10 @@ agentkit hooks inbox wake-scan --json
 Options (`--deadline-seconds <n>`, `--deadline-at <iso>`, `--no-deadline`, `--wake-after-seconds <n>`, `--key <idempotency-key>`, `--t3-thread <id>`, `--t3-base-dir <dir>`, `--target <token>`, `--json`, and `--`) stand before the positional arguments so message text can start with `--`.
 
 - **Addressing:** T3 targets (`--t3-thread` or an opaque `agentkit:t3:v1:...` token from `HookEvent.inbox_target`) hash canonical `(baseDir, threadId)` to `t3-<sha256>/`, so messages survive native session rotations such as `/clear` or provider restarts. Raw session ids (which forbid `:`) hash to `s-<sha256>/` and are never woken automatically.
-- **Storage and deduplication:** Each post writes one private `0600` message file (up to 64 KiB) under `~/.agentkit/state/inbox/` serialized by the permanent `~/.agentkit/state/inbox.lock` SQLite file. `--key` deduplicates repeated posts for the same target for 24 hours (even after the message is drained), inserting and committing the key row after renaming the message file into place under the same lock (and unlinking the file if commit fails).
+- **Storage and deduplication:** Each post writes one private `0600` message file (up to 64 KiB) under `~/.agentkit/state/inbox/` serialized by the permanent `~/.agentkit/state/inbox.lock` SQLite file. `--key` deduplicates repeated posts for the same target for 24 hours (even after the message is delivered), inserting and committing the key row after renaming the message file into place under the same lock (and unlinking the file if commit fails).
 - **Delivery:** For non-subagent runs, the runner delivers eligible unread messages oldest first on `PostTool` and `PromptSubmit` (Claude Code and Codex), on `PreInvocation` skipping `/compact` (Antigravity), and on `Stop` once at least one unread message is overdue (default deadline: 60 seconds; on Antigravity, only when `terminationReason` is `NO_TOOL_CALL`). Thread delivery requires a matching [T3 session identity](../../assets/agent/skills/unify-agent-config/hook-format.md) with `scheduledFresh` set to `false`.
 - **Confirmation and inline handoff:** When a hook rule blocks an event, inbox messages stay unread. Messages that fit the remaining inline limit (10,000 characters on Claude Code, 64,000 on Codex and Antigravity) are injected inline; larger ones are hard-linked to a 24-hour delivered `.txt` file in the same folder and injected as a file-path pointer. Message files remain at their posted paths until the agent's transcript confirms the batch for the expected hook event (or until stdout finishes when no transcript exists).
-- **Periodic wake scan (`inbox wake-scan`):** Cross-platform scanner meant to run on a periodic timer (such as a 60-second systemd user timer or cron). Empty or future-only ticks return immediately without opening any SQLite lock file. When a `t3-*` inbox has a due unread message (`--wake-after-seconds`, up to 7 days), `wake-scan` verifies `target.json` against the folder hash, invokes `ResumeSession` with `idleOnly: true` and `silent: true` outside `inbox.lock`, and records bounded per-message backoff in `wake.json` (`1m`..`1h` up to 10 attempts for transient states, `15m`/`1h`/`6h` up to 4 attempts for `settled`, and immediate stop for `deleted`/`archived`/`thread_not_found`). Unread messages expire after `max(7 days, wakeAt + 24 hours)`.
-
-## Use from code
-
-The package exports the seven functions of [`abstract/hooks.ts`](../abstract/hooks.ts).
-
-```ts
-import {
-  CheckHooks,
-  DrainInbox,
-  PostInbox,
-  ResumeSession,
-  RunHooks,
-  SetupHooks,
-  TeardownHooks,
-} from "agentkit/hooks";
-import type { HookEvent, HookReply, HookRule, InboxTargetInput, ResumeResult } from "agentkit/abstract/hooks";
-```
-
-| Function                                               | What it does                                                                                                  |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `SetupHooks(homeFolder?)`                              | What `setup` does. Returns the changed files and the wired agents, or why it refused.                         |
-| `TeardownHooks(homeFolder?)`                           | What `teardown` does. Returns the changed files, or why it refused.                                           |
-| `CheckHooks(cwd, homeFolder?)`                         | What `check` does. Returns the problems and the recent failed runs.                                           |
-| `RunHooks(agent, nativeEvent, stdinText, homeFolder?)` | Handles one hook call of an agent: runs matching rules, delivers unread inbox messages, and returns stdout.   |
-| `PostInbox(target, text, homeFolder?, options?)`       | Queues one unread message for a session id or T3 target (optional deadline, wake delay, and 24h dedup key).   |
-| `DrainInbox(target, homeFolder?)`                      | Atomically claims and returns all unread messages for `target` not in flight, oldest first.                   |
-| `ResumeSession(target, text, options?)`                | Sends a prompt to a T3-managed thread via `t3 thread send`; refuses non-T3 targets without spawning.          |
+- **Periodic wake scan (`inbox wake-scan`):** Cross-platform scanner meant to run on a periodic timer (such as a 60-second systemd user timer or cron). Empty or future-only ticks return immediately without opening any SQLite lock file. When a `t3-*` inbox has a due unread message (`--wake-after-seconds`, up to 7 days), `wake-scan` verifies `target.json` against the folder hash, sends the message as `resume --idle-only --silent` does, outside `inbox.lock`, and records bounded per-message backoff in `wake.json` (`1m`..`1h` up to 10 attempts for transient states, `15m`/`1h`/`6h` up to 4 attempts for `settled`, and immediate stop for `deleted`/`archived`/`thread_not_found`). Unread messages expire after `max(7 days, wakeAt + 24 hours)`.
 
 ## Limits
 

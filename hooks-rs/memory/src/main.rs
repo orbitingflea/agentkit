@@ -6,15 +6,12 @@ fn main() {
     let mut host_config: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         if let Some(s) = arg.to_str() {
-            if s == "--host-config" || s == "--host" {
+            if s == "--host-config" {
                 match args.next() {
                     Some(val) => host_config = Some(PathBuf::from(val)),
                     None => return,
                 }
-            } else if let Some(rest) = s
-                .strip_prefix("--host-config=")
-                .or_else(|| s.strip_prefix("--host="))
-            {
+            } else if let Some(rest) = s.strip_prefix("--host-config=") {
                 host_config = Some(PathBuf::from(rest));
             } else {
                 return;

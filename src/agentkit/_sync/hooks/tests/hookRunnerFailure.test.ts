@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveRunnerBinary } from "../bridge.ts";
 import {
   AGENTS,
   ALL_EVENTS,
-  HOOKS_MODULE,
   type HookStub as Stub,
   addedContext,
   checkpoint,
@@ -221,23 +221,26 @@ describe("the failure rule", () => {
       const removed = NodePath.join(sandbox.root, "removed");
       NodeFS.mkdirSync(removed);
       const stdinText = JSON.stringify(payload(sandbox.cwd));
-      const call = [agent, nativeEvent, stdinText, sandbox.home].map((value) => JSON.stringify(value));
-      // Node runs code given with -e only in a working folder that exists, so the call is a file.
-      const script = NodePath.join(sandbox.root, "call.mjs");
-      NodeFS.writeFileSync(
-        script,
-        `const hooks = await import(${JSON.stringify(HOOKS_MODULE)});
-process.stdout.write(JSON.stringify(await hooks.RunHooks(${call.join(", ")})));`,
-      );
       const run = NodeChildProcess.spawnSync(
         "/bin/sh",
-        ["-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3"', "sh", removed, process.execPath, script],
-        { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },
+        [
+          "-c",
+          'cd "$1" && rmdir "$1" && shift && exec "$@"',
+          "sh",
+          removed,
+          resolveRunnerBinary(),
+          "--home",
+          sandbox.home,
+          "run",
+          agent,
+          nativeEvent,
+        ],
+        { input: stdinText, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },
       );
 
       expect({ status: run.status, stdout: run.stdout }).toEqual({
         status: 0,
-        stdout: JSON.stringify(refused),
+        stdout: refused,
       });
       expect(sandbox.errors()).toEqual([]);
     },

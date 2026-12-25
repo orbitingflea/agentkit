@@ -1,4 +1,4 @@
-import type { FileChange } from "../hooks/installer.ts";
+import type { FileWrite } from "../hooks/installer.ts";
 import { errorText, isFile } from "../hooks/shapes.ts";
 import {
   describe,
@@ -137,7 +137,7 @@ export const planSourceInstructions = (
     }
     if (before !== synthesized) {
       const why = "update from configured sources";
-      const change: FileChange = { kind: "write", path: agentsFile, before, content: synthesized, why };
+      const change: FileWrite = { kind: "write", path: agentsFile, before, content: synthesized, why };
       planned.push({ ...findingAt("fix", at(agentsFile), why), op: { op: "file", change } });
     }
     return { planned, instructions: [agentsFile], plannedContent: synthesized };

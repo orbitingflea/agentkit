@@ -15,9 +15,8 @@ pub use argv::{
     is_agent_process, is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name,
 };
 pub use process::{
-    agent_process_with_skip, has_direct_t3_server_ancestor, parse_linux_cmdline,
-    parse_linux_stat_ppid, parse_macos_procargs2, parse_ps_output, read_process, ProcessEntry,
-    MAX_ANCESTORS,
+    agent_process_from, has_direct_t3_server_ancestor, parse_linux_cmdline, parse_linux_stat_ppid,
+    parse_macos_procargs2, parse_ps_output, read_process, ProcessEntry, MAX_ANCESTORS,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,23 +56,16 @@ pub struct LaunchContext<'a> {
     agent: Agent,
     raw: &'a JsonObject,
     paths: &'a RunnerPaths,
-    skip_parent: bool,
     launch: Option<Launch>,
     inbox_route: Option<InboxRoute>,
 }
 
 impl<'a> LaunchContext<'a> {
-    pub fn new(
-        agent: Agent,
-        raw: &'a JsonObject,
-        paths: &'a RunnerPaths,
-        skip_parent: bool,
-    ) -> Self {
+    pub fn new(agent: Agent, raw: &'a JsonObject, paths: &'a RunnerPaths) -> Self {
         Self {
             agent,
             raw,
             paths,
-            skip_parent,
             launch: None,
             inbox_route: None,
         }
@@ -89,7 +81,6 @@ impl<'a> LaunchContext<'a> {
             agent,
             raw,
             paths,
-            skip_parent: false,
             launch: Some(launch),
             inbox_route: None,
         }
@@ -100,9 +91,8 @@ impl<'a> LaunchContext<'a> {
     }
 
     pub fn launch(&mut self, session_id: &str) -> &Launch {
-        self.launch.get_or_insert_with(|| {
-            detect_launch_with_skip(self.agent, self.raw, session_id, self.skip_parent)
-        })
+        self.launch
+            .get_or_insert_with(|| detect_launch(self.agent, self.raw, session_id))
     }
 
     pub fn allows_session_start_sweep(&mut self, session_id: &str) -> bool {
@@ -373,13 +363,8 @@ pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
     }
 }
 
-pub fn detect_launch_with_skip(
-    agent: Agent,
-    raw: &JsonObject,
-    session_id: &str,
-    skip_parent: bool,
-) -> Launch {
-    let found = agent_process(agent, skip_parent);
+fn detect_launch(agent: Agent, raw: &JsonObject, session_id: &str) -> Launch {
+    let found = agent_process(agent);
     let env: HashMap<String, String> = std::env::vars_os()
         .map(|(k, v)| {
             (

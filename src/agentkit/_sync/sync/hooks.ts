@@ -8,7 +8,7 @@ import {
   DANGLING_LINK_PROBLEM,
   DEFAULT_FOLDERS,
   defaultHookTargets,
-  type FileChange,
+  type FileWrite,
   hookFilesOf,
   type HookTarget,
   hookRuleCheckup,
@@ -152,7 +152,7 @@ const hooksOffSetting = (
 
 interface HookPart {
   readonly agent: Agent | null;
-  readonly changes: ReadonlyArray<FileChange>;
+  readonly changes: ReadonlyArray<FileWrite>;
   readonly found: ReadonlyArray<Planned>;
 }
 
@@ -202,38 +202,23 @@ export const hookFindings = (
     changes: plan.changes,
     found: plan.problems.map((problem) => findingAt(level, at(agent, problem.path), problem.text)),
   });
-  const runner = part(null, planRunner(home, false, files));
+  const runner = part(null, planRunner(home, files));
   const wiring = AGENTS.map((agent) => {
     const ready = checked.filter((item) => item.target.agent === agent && item.found.length === 0);
     return part(agent, planHookWiring(home, ready.map((item) => item.target), false, files));
   });
-  const fixOf = ({ agent }: HookPart, change: FileChange): Planned => {
+  const fixOf = ({ agent }: HookPart, change: FileWrite): Planned => {
     if (scope === "project") {
       return findingAt("problem", at(agent, change.path), `not wired (${change.why}); run sync global`);
     }
-    if (change.kind === "remove") {
-      const snap = files.read(change.path);
-      if (snap.state !== "file") {
-        const why = snap.state === "blocked" ? snap.problem : "cannot read it: file disappeared";
-        return findingAt(level, at(agent, change.path), why);
-      }
-      return {
-        ...findingAt("fix", at(agent, change.path), change.why),
-        op: { op: "delete-file", path: change.path, before: snapshotText(snap) },
-      };
-    }
     return { ...findingAt("fix", at(agent, change.path), change.why), op: { op: "file", change } };
   };
-  const runnerWrites = runner.changes.filter((change) => change.kind === "write");
-  const runnerRemovals = runner.changes.filter((change) => change.kind === "remove");
   return [
     ...checked.flatMap((item) => item.found),
     ...switchedOff,
     ...[...wiring, runner].flatMap((item) => item.found),
-    // Write the runner binary before wiring names it; remove stale .mjs modules after wiring updates.
-    ...runnerWrites.map((change) => fixOf(runner, change)),
-    ...wiring.flatMap((item) => item.changes.map((change) => fixOf(item, change))),
-    ...runnerRemovals.map((change) => fixOf(runner, change)),
+    // An entry must never name a missing binary.
+    ...[runner, ...wiring].flatMap((item) => item.changes.map((change) => fixOf(item, change))),
   ];
 };
 

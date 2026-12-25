@@ -4,7 +4,8 @@ import type { Agent, HookEventName, ToolClass } from "../../abstract/hooks.ts";
 import agyRecorded from "../fixtures/recorded/agy.json" with { type: "json" };
 import claudeRecorded from "../fixtures/recorded/claude.json" with { type: "json" };
 import codexRecorded from "../fixtures/recorded/codex.json" with { type: "json" };
-import { CheckHooks, RunHooks, SetupHooks, TeardownHooks } from "../index.ts";
+import { CheckHooks, SetupHooks, TeardownHooks } from "../index.ts";
+import { runHooks } from "./runner.ts";
 
 export const recorded = {
   claude: claudeRecorded,
@@ -20,7 +21,7 @@ const NodePath = process.getBuiltinModule("node:path");
 const HOOKS_DIR = NodePath.resolve(import.meta.dirname, "..");
 
 export const HOOKS_CLI = NodePath.join(HOOKS_DIR, "cli.ts");
-export const HOOKS_MODULE = NodePath.join(HOOKS_DIR, "index.ts");
+const HOOKS_MODULE = NodePath.join(HOOKS_DIR, "index.ts");
 
 export const AGENTS: ReadonlyArray<Agent> = ["claude", "codex", "agy"];
 export const ALL_AGENT_SET: ReadonlySet<Agent> = new Set(AGENTS);
@@ -269,9 +270,9 @@ export const makeHookSandbox = (
     hooksDir,
     cwd,
     call: (agent: Agent, nativeEvent: string, payload: object, at: string = cwd) =>
-      RunHooks(agent, nativeEvent, JSON.stringify({ ...payload, cwd: at }), home),
+      runHooks(agent, nativeEvent, JSON.stringify({ ...payload, cwd: at }), home),
     callText: (agent: Agent, nativeEvent: string, stdinText: string) =>
-      RunHooks(agent, nativeEvent, stdinText, home),
+      runHooks(agent, nativeEvent, stdinText, home),
     received: (index = 0) => readJsonLines(captureFile(index)),
     errors: () => readJsonLines(NodePath.join(home, ".agentkit", "state", "errors.jsonl")),
     project: (name: string, projectStubs: ReadonlyArray<HookStub>) => {
@@ -397,7 +398,6 @@ export const makeInstallerHome = (
     files,
     runnerDir,
     runner: NodePath.join(runnerDir, "agentkit-hooks-runner"),
-    cli: NodePath.join(runnerDir, "cli.mjs"),
     hooksDir,
     errorLog: NodePath.join(home, ".agentkit", "state", "errors.jsonl"),
     env: { HOME: home, PATH: process.env.PATH ?? "" },

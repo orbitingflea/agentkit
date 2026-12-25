@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 
-import { PostInbox, SetupHooks } from "./index.ts";
+import { SetupHooks } from "./index.ts";
+import { postInbox } from "./tests/inbox.ts";
 import { canonicalizeBaseDir } from "./tests/kit.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
@@ -51,9 +52,7 @@ describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
     const t3Base = tempFolder("agentkit-wake-base-");
     NodeFS.mkdirSync(NodePath.join(futureHome, ".claude"));
     expect(SetupHooks(futureHome)).toMatchObject({ wiredAgents: new Set(["claude"]) });
-    PostInbox({ t3ThreadId: "th-future", t3BaseDir: t3Base }, "later", futureHome, {
-      wakeAfterSeconds: 3600,
-    });
+    postInbox({ t3ThreadId: "th-future", t3BaseDir: t3Base }, "later", futureHome, "--wake-after-seconds=3600");
     NodeFS.writeFileSync(NodePath.join(futureHome, ".agentkit", "state", "wake-maintenance"), "", {
       mode: 0o600,
     });
@@ -79,7 +78,7 @@ describe("inbox wake-scan end-to-end via installed hooks-runner", () => {
     expect(SetupHooks(home)).toMatchObject({ wiredAgents: new Set(["claude"]) });
 
     const token = encodeT3InboxTarget(t3Base, "th-e2e");
-    PostInbox({ inboxTarget: token }, "wake me", home, { wakeAfterSeconds: 0 });
+    postInbox(token, "wake me", home, "--wake-after-seconds=0");
 
     const nativeBin = NodePath.join(home, ".agentkit", "hooks-runner", "agentkit-hooks-runner");
 

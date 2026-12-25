@@ -6,7 +6,6 @@ import concurrent.futures
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -290,9 +289,8 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
         'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         '[plugin.p]\nentry = "conc_plugin"\nhelper = "light"\n'
     )
-    built = REPO_ROOT / "hooks-rs/target/release/agentkit-helper-hook"
-    hook_bin = built if built.is_file() else shutil.which("agentkit-helper-hook")
-    assert hook_bin is not None
+    hook_bin = REPO_ROOT / "hooks-rs/target/release/agentkit-helper-hook"
+    assert hook_bin.is_file(), "build hooks-rs first"
     body = "import sys\nfrom agentkit.cli import main\nsys.exit(main(sys.argv[1:]))\n"
     worker = _make_script(tree.tmp / "agentkit", body)
     extra = {"PATH": "/nonexistent", "AGENTKIT_HELPER_BIN": str(worker)}

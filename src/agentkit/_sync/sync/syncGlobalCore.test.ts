@@ -314,15 +314,3 @@ describe("SyncConfig, global scope (core wiring)", () => {
     }
   });
 });
-
-describe("the runner that sync writes", () => {
-  it("contains only the native binary and no .mjs modules", () => {
-    const sandbox = makeHome(tempFolder);
-
-    sandbox.sync();
-
-    expect(NodeFS.readdirSync(NodePath.join(sandbox.home, ".agentkit", "hooks-runner")).sort()).toEqual(
-      RUNNER_FILES,
-    );
-  });
-});

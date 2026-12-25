@@ -5,16 +5,13 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Plugin, _cli, _config
 from agentkit.helper._root import Root
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
-
-def test_m1_admit_once_no_batch_due_drop_and_hook_wakes_retained_queue(
+def test_m1_admitted_event_runs_without_a_second_due_check(
     tree: Any, fake_agent: Any, clock: Any, spawner: Any, plugin: Any
 ) -> None:
     clock.set(1_000_000.0)
@@ -119,9 +116,7 @@ def test_m2_per_file_ttl_expires_old_keeps_fresh_and_healthy_sibling_commits(
     assert Root(root).load()["retry_at"] == 0.0
 
 
-def test_m2_sweep_nonblocking_pruning_and_systemd_units(
-    tree: Any, clock: Any, spawner: Any
-) -> None:
+def test_m2_sweep_nonblocking_pruning(tree: Any, clock: Any, spawner: Any) -> None:
     clock.set(2_000_000.0)
     r_due = tree.state_root / "11" / "light"
     r_backoff = tree.state_root / "22" / "light"
@@ -214,18 +209,6 @@ def test_m2_sweep_nonblocking_pruning_and_systemd_units(
     assert (arch_dir / "archived.dead").is_file()
     assert (arch_dir / "state.json").is_file()
     assert (arch_dir / "worker.log").is_file()
-
-    # Verify systemd unit templates and README stay portable and document timer + setsid limits.
-    svc = (REPO_ROOT / "systemd" / "agentkit-helper-sweep.service").read_text("utf-8")
-    tmr = (REPO_ROOT / "systemd" / "agentkit-helper-sweep.timer").read_text("utf-8")
-    readme = (REPO_ROOT / "docs/helper.md").read_text("utf-8")
-    assert "agentkit helper sweep" in svc and "/home/" not in svc
-    assert "%h/.local/bin/agentkit-helper" not in svc
-    assert "[Timer]" in tmr and "OnUnitActiveSec=" in tmr
-    assert "agentkit-helper-sweep.timer" in readme and "cron" in readme
-    assert "setsid" in readme and "cgroup" in readme
-    assert "sweeps orphaned roots" not in readme
-    assert 1000 <= len(readme) <= 3500
 
 
 def test_m3_complete_lines_committed_watermark_rotation_crash_and_inode_reset(

@@ -214,24 +214,15 @@ where
     false
 }
 
-pub fn agent_process_with_skip<F>(
+pub fn agent_process_from<F>(
     agent: Agent,
     start_ppid: i32,
-    skip_parent: bool,
     mut read_proc: F,
 ) -> Option<(ProcessEntry, Option<ProcessEntry>)>
 where
     F: FnMut(i32) -> Option<ProcessEntry>,
 {
     let mut pid = start_ppid;
-
-    // One step-0 direct-parent pass-through for programmatic bridge callers (--skip-parent)
-    // without consuming any of the 8 MAX_ANCESTORS hops.
-    if skip_parent {
-        let first = read_proc(pid)?;
-        pid = first.ppid;
-    }
-
     for _step in 0..MAX_ANCESTORS {
         let entry = read_proc(pid)?;
         if is_agent_process(agent, &entry.argv) {
@@ -248,10 +239,7 @@ where
     None
 }
 
-pub(super) fn agent_process(
-    agent: Agent,
-    skip_parent: bool,
-) -> Option<(ProcessEntry, Option<ProcessEntry>)> {
+pub(super) fn agent_process(agent: Agent) -> Option<(ProcessEntry, Option<ProcessEntry>)> {
     let ppid = unsafe { libc::getppid() };
-    agent_process_with_skip(agent, ppid, skip_parent, read_process)
+    agent_process_from(agent, ppid, read_process)
 }

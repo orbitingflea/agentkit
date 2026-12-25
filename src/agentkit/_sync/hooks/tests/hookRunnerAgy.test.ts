@@ -7,7 +7,6 @@ import {
   blockOutput as block,
   checkpoint,
   contextOutput as context,
-  inHooksChildProcess as inChildProcess,
   injected,
   makeAgyConversation as makeAgyConversationWithTemp,
   makeHookSandbox,
@@ -20,6 +19,7 @@ import {
   useTempFolder,
   userInput,
 } from "./kit.ts";
+import { runHooksWithin10Seconds } from "./runner.ts";
 
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -263,33 +263,28 @@ describe("agy translation and state", () => {
     ]);
     const transcriptPath = NodePath.join(sandbox.root, "transcript_full.jsonl");
     NodeChildProcess.execFileSync("mkfifo", [transcriptPath]);
-    const calls = (
+    const answers = (
       [
         ["SessionStart", agy.sessionStart],
         ["PreInvocation", agy.preInvocation],
         ["Stop", agy.stop],
       ] as const
-    ).map(([nativeEvent, payload]) => [
-      nativeEvent,
-      JSON.stringify({ ...payload, cwd: sandbox.cwd, transcriptPath }),
-    ]);
-
-    const run = inChildProcess(
-      `const answers = [];
-for (const [nativeEvent, stdinText] of ${JSON.stringify(calls)}) {
-  answers.push(await hooks.RunHooks("agy", nativeEvent, stdinText, ${JSON.stringify(sandbox.home)}));
-}
-process.stdout.write(JSON.stringify(answers));`,
+    ).map(([nativeEvent, payload]) =>
+      runHooksWithin10Seconds(
+        "agy",
+        nativeEvent,
+        JSON.stringify({ ...payload, cwd: sandbox.cwd, transcriptPath }),
+        sandbox.home,
+      ),
     );
 
-    expect({ status: run.status, stdout: run.stdout }, "RunHooks returns within 10 s").toEqual({
-      status: 0,
-      stdout: JSON.stringify([
+    expect(answers).toEqual(
+      [
         injected("house rules"),
         injected("today is Monday"),
         '{"decision":"continue","reason":"go on"}',
-      ]),
-    });
+      ].map((stdout) => ({ status: 0, stdout })),
+    );
     expect(sandbox.received(2)).toMatchObject([
       { event: "Stop", last_assistant_message: "", stop_hook_active: false },
     ]);

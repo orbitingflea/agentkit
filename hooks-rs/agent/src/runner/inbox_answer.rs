@@ -9,8 +9,8 @@ use crate::shapes::{
     log_error, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
 };
-use agentkit_hook_common::t3::js_trim;
 use crate::transcript::InboxSlot;
+use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
 
 const INBOX_RESERVED_CHARS: isize = 512;

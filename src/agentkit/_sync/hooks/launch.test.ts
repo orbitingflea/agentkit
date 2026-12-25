@@ -263,48 +263,6 @@ describe("the launch of a hook event, from a real process tree", () => {
     expect("t3_base_dir" in (event ?? {})).toBe(false);
   });
 
-  it("preserves T3 thread attribution when programmatic RunHooks is called from a custom Node script", () => {
-    const sandbox = makeLaunchSandbox();
-    const callerScript = NodePath.join(sandbox.root, "custom-caller.mjs");
-    const hooksIndex = NodePath.join(import.meta.dirname, "index.ts");
-    NodeFS.writeFileSync(
-      callerScript,
-      `import { RunHooks } from ${JSON.stringify(hooksIndex)};\n` +
-        `const out = await RunHooks("claude", "PreToolUse", process.env.HOP_INPUT, ${JSON.stringify(sandbox.home)});\n` +
-        `process.stdout.write(out);\n`,
-    );
-    const [first = [], ...rest] = [
-      sandbox.t3Server,
-      sandbox.nodeProxy,
-      sandbox.program("claude", "--input-format", "stream-json"),
-      [process.execPath, callerScript],
-    ];
-    const cleanEnv: Record<string, string | undefined> = { ...process.env };
-    delete cleanEnv.T3CODE_BASE_DIR;
-    delete cleanEnv.T3CODE_THREAD_ID;
-    delete cleanEnv.T3CODE_SESSION;
-    delete cleanEnv.AGENTKIT_AUTOMATED;
-    const result = NodeChildProcess.spawnSync(first[0] ?? "", first.slice(1), {
-      env: {
-        ...cleanEnv,
-        T3CODE_BASE_DIR: sandbox.t3Base,
-        T3CODE_THREAD_ID: "thread-programmatic-api",
-        HOP_CHAIN: JSON.stringify(rest),
-        HOP_INPUT: JSON.stringify({ ...claudeTool, cwd: sandbox.cwd }),
-      },
-      encoding: "utf8",
-    });
-    expect(result.stderr).toBe("");
-    const captured = NodePath.join(sandbox.root, "captured.jsonl");
-    const lines = NodeFS.readFileSync(captured, "utf8").split("\n").filter((l) => l.trim() !== "");
-    const event = JSON.parse(lines.at(-1)!);
-    expect(event).toMatchObject({
-      agent: "claude",
-      launch: "t3-thread",
-      t3_thread_id: "thread-programmatic-api",
-    });
-  });
-
   it("does not claim an inherited thread from another Codex session", () => {
     const sandbox = makeLaunchSandbox();
     const event = sandbox.run(

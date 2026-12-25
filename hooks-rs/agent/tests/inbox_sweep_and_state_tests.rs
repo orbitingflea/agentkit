@@ -181,9 +181,6 @@ fn sweep_plan_matches_folder_needs_sweep_and_handles_all_entry_kinds() {
     );
     let fresh_delivered = format!("delivered-{}-a.txt", stamp(now - 1_000));
     let expired_delivered = format!("delivered-{}-b.txt", stamp(now - DELIVERED_MAX_AGE_MS - 1));
-    let orig_legacy = format!("{}-000001-cccccccccccc.msg", stamp(now - 120_000));
-    let fresh_claim = format!(".claiming.{}-{orig_legacy}.1.aa", stamp(now - 1_000));
-    let stale_claim = format!(".claiming.{}-{orig_legacy}.1.aa", stamp(now - 120_000));
 
     let plan_for = |names: &[&str]| {
         let owned: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
@@ -206,7 +203,6 @@ fn sweep_plan_matches_folder_needs_sweep_and_handles_all_entry_kinds() {
     assert_eq!(plan_for(&[&fresh_delivered]), 0);
     assert_eq!(plan_for(&[&fresh_delivered, "stray.txt"]), 0);
     assert_eq!(plan_for(&[&live_msg, FLIGHT, TARGET_FILE, "stray.txt"]), 0);
-    assert_eq!(plan_for(&[&fresh_claim, TARGET_FILE]), 0);
 
     // Expired delivered + stray removes only the delivered file (no RemoveEmptyDir).
     let exp_del_stray = vec![expired_delivered.clone(), "stray.txt".to_string()];
@@ -238,16 +234,6 @@ fn sweep_plan_matches_folder_needs_sweep_and_handles_all_entry_kinds() {
     assert_eq!(
         sweep_plan(&classify_entries(&orphan_flight), now),
         vec![SweepAction::ReconcileOrphanFlight]
-    );
-
-    // Stale legacy claim restores without removing target.json or the directory.
-    let stale_claim_files = vec![stale_claim.clone(), TARGET_FILE.to_string()];
-    assert_eq!(
-        sweep_plan(&classify_entries(&stale_claim_files), now),
-        vec![SweepAction::RestoreLegacyClaim {
-            name: stale_claim.as_str(),
-            original: orig_legacy.as_str(),
-        }]
     );
 }
 

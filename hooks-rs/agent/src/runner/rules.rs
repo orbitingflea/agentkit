@@ -1,11 +1,11 @@
 use crate::adapters::EventWithoutLaunch;
 use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
-use agentkit_hook_common::json::parse_json_unbounded;
-use agentkit_hook_common::t3::{real_path, resolve_single};
 use crate::shapes::{
     is_no_entry, path_dirname, path_join, path_join3, resolve_from, Agent, HookEventName, HookRule,
     LoadedRule, RuleConflict, RuleSet, RunnerPaths, ToolClass, MAX_HOOK_TIMEOUT_SECONDS,
 };
+use agentkit_hook_common::json::parse_json_unbounded;
+use agentkit_hook_common::t3::{real_path, resolve_single};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;

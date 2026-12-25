@@ -17,7 +17,7 @@ export {
   type ChangePlan,
   DEFAULT_FOLDERS,
   defaultHookTargets,
-  type FileChange,
+  type FileWrite,
   hookFilesOf,
   type HookProblem,
   type HookTarget,
