@@ -24,7 +24,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:28:37+00:00
+  at: 2026-12-25T15:43:40+00:00
 status: stable
 ---
 
@@ -42,7 +42,7 @@ Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `record
 - `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
 - Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
 - `agentkit memory move <id> --to <page>` deletes an item once an existing doc page states its fact, so each fact lives in one place. With the three `--keep-*` options it keeps the item and replaces its text with what the page does not state. It writes through `publish()` and refuses items in an unresolved conflict.
-- `agentkit-memory-write-guard`, a part of `agentkit-hooks-runner`, blocks direct edits anywhere under configured `synced` and `local` pool roots on `PreTool`, and `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
+- `agentkit-memory-write-guard`, a part of `agentkit-hooks-runner`, blocks file-edit tools and plain shell writes under the configured `synced` and `local` pool roots on `PreTool`. It is a [mistake guard, not a security boundary](guardrails.md). `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window, pass `prompt_caching=False` (setting `DISABLE_PROMPT_CACHING=1` on `claude` and a no-op on `codex` and `agy`) to avoid cache-write surcharges on one-shot windows, and start a fresh session for each new window.
 - An offline agentic Compactor runs with pool-isolated MCP tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`) to absorb the L0 buffer, deduplicate, verify contradictions against primary sources with unforgeable receipts, prune obsolete facts, and commit changes through transactional `publish()` via `agentkit memory compact` or `agentkit memory drain --all`.
 

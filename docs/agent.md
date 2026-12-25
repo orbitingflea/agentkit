@@ -16,6 +16,9 @@ sources:
   - id: allowlist
     resource: "../src/agentkit/agent/_allowlist.py"
     title: "Tool allowlist flags"
+  - id: argv
+    resource: "../src/agentkit/agent/_argv.py"
+    title: "Command line of each CLI"
   - id: limits
     resource: "../src/agentkit/agent/_limits.py"
     title: "Input-token limits"
@@ -39,7 +42,7 @@ sources:
     title: "Local runs with bubblewrap 0.9.0, codex-cli 0.180.0 and agy 1.6.4"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:50:55+00:00
+  at: 2026-12-25T15:43:40+00:00
 status: stable
 ---
 
@@ -74,7 +77,7 @@ A rule file names the events, the command and, when you want, the tool classes, 
 { "events": ["PreTool"], "toolClasses": ["shell"], "command": ["no_force_push.py"] }
 ```
 
-The command reads one event as JSON on stdin and answers with a block, with context for the model, or with nothing. [hooks/README.md](../src/agentkit/_sync/hooks/README.md)[^hooks-readme] gives the setup in full, and [hook format](../src/agentkit/assets/agent/skills/unify-agent-config/hook-format.md) gives the rule file, the events, and what a hook command reads and answers.
+The command reads one event as JSON on stdin and answers with a block, with context for the model, or with nothing. [hooks/README.md](../src/agentkit/_sync/hooks/README.md)[^hooks-readme] gives the setup in full, and [hook format](../src/agentkit/assets/agent/skills/unify-agent-config/hook-format.md) gives the rule file, the events, and what a hook command reads and answers. A hook that blocks tool calls is a [mistake guard, not a security boundary](guardrails.md).
 
 [hooks/index.ts](../src/agentkit/_sync/hooks/index.ts) exports `SetupHooks`, `TeardownHooks` and `CheckHooks`. Their types and promises are in [abstract/hooks.ts](../src/agentkit/_sync/abstract/hooks.ts).
 
@@ -137,7 +140,7 @@ agentkit prune --older-than-days 90
 - `agentkit.agent.Session(config, HostWorkspace(...), resume_id=..., system_prompt=..., store_prompt=...).turn(prompt)` runs a logical multi-turn conversation in one host folder. It holds no external resource between turns, requires no close step, and continues from any process via `Session(..., resume_id=session.session_id)`. It keeps the native session ID and forwards `system_prompt` across turns (so Claude retains it after compaction or when snapshotting is off, and resumable `CustomRunner`s always see it), reporting missing or invalid sessions (rejecting non-UUID Codex resume IDs before starting the CLI) as `error_kind="session_invalid"` without retrying silently.
 - Setting `AGENTKIT_LAUNCH_HOOK` (or fallback `AGENT_LAUNCH_HOOK`) enables an external prepare/watch/release launch hook for built-in CLIs. Each CLI launch runs one `prepare` and one `release` before returning, with a unique `session_id` per launch; launches running longer than 300s lazily start `<hook> watch` with NDJSON `track`/`untrack` commands to renew the lease and tear it down before `release`. Hooks index resumable state by the native session ID delivered in `release`. Pass `lane` (`"call"`, `"short"`, or `"long"`) via `LaunchConfig`, `run()`, `Session()`, or `agentkit run --lane` to override the default routing lane (`"call"` for `run`, `"long"` for `Session`); it has no effect when no launch hook env var is set. The lane only selects routing. How long a session lives is a separate choice: the hook keeps the state of a `Session` by default, and `Session(..., expire_idle=True)` sends `"expire_idle": true` in each `prepare` to let the hook delete that state after it was idle for the hook's cleanup age. The session can be resumed until then; a later resume reports `error_kind="session_invalid"`. The helper's stateful sessions and the memory extraction sessions set it. For eligible stateless `claude` one-shot `run()` calls (`claude-opus-5-5` or `claude-sonnet-5-5` at `low`, `medium`, or `high` effort, `call` or `short` lane, `FULL_TOOLS`, no `system_prompt`, no `binary_path`, no persisted or resumed session, none of `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `CLAUDE_CONFIG_DIR` in `extra_env`, `secret_env` or `pass_env`, and `agy` on `PATH` or, for a sandbox, named by `AGENTKIT_AGY_BIN`), `prepare` sends `"alternate_providers": ["agy"]` and transparently runs `agy` when the hook responds with `"provider": "agy"`, keeping the returned `CallRecord` shape unchanged.[^builtin]
 - `LaunchConfig.max_input_tokens` enables a pre-flight input-token guard (`0` disables). Effective cap precedence: explicit `LaunchConfig.max_input_tokens`, then `~/.agentkit/config.json` `"modelMaxInputTokens"` glob map, then built-in `{"claude-haiku-*": 95_000}`, then unlimited. Built-in CLI tool/prompt overhead applies to built-in CLIs only (not `CustomRunner`). `Session.turn()` tracks prior turn context (from reported `context_tokens`, Codex turn deltas, or text estimates when absent) and allows one resumed compaction turn if an in-session turn leaves context above the cap; oversized calls are refused before spawning the CLI and recorded with `status="error"` and `error_kind="input_too_large"`.[^limits]
-- `AllowlistTools(mcp_servers={name: McpServer(command, env)}, allowed_mcp_tools=("server/tool", ...), allow_readonly_builtins=True)` restricts `HostWorkspace` runs and sessions to optional read-only built-ins and only the named private stdio MCP tools, without editing host CLI config files. One-shot `SandboxWorkspace` runs accept it too, but only without `mcp_servers`. Empty `allowed_mcp_tools` grants zero MCP tools, and calls record `tools_kind="allowlist"`. For `codex`, it turns off web search and a fixed list of features, not every other built-in tool, so do not rely on it as a complete security boundary.[^allowlist]
+- `AllowlistTools(mcp_servers={name: McpServer(command, env)}, allowed_mcp_tools=("server/tool", ...), allow_readonly_builtins=True)` limits `HostWorkspace` runs and sessions to optional read-only built-ins and the named private stdio MCP tools, without editing host CLI config files. One-shot `SandboxWorkspace` runs accept it too, but only without `mcp_servers`. Empty `allowed_mcp_tools` grants zero MCP tools, and calls record `tools_kind="allowlist"`.[^allowlist] `codex` and `agy` keep [some other tools](#limits-of-the-tool-allowlist).
 - Every call writes one scrubbed record to `~/.agentkit/state/calls.sqlite` with normalized per-turn token counts and compressed transcripts. Pass `ledger_path=None` (or `--no-ledger`) to skip persistence.
 - `agentkit view <target>` (and `agentkit.agent.read_session_view(...)`) reads local 3-CLI JSONL transcripts or forwards T3 thread IDs to `t3 thread show` at `messages`, `trace`, or `activity` granularity. When a local transcript path or local thread ID is missing, it can fall back to an externally configured transcript archive via `--archive-dir` / `--archive-index`, `AGENTKIT_TRANSCRIPT_ARCHIVE_DIR` / `AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX`, or `transcriptArchive` (`dir` / `index`) in `~/.agentkit/config.json`. Archive fallback is disabled by default when none of these are set.[^archive]
 - `agentkit view <target> --view messages` includes chat replies with a literal body and a successful send receipt in the transcript. Confirmed edits replace the original text in place. Local T3 views use the messages and receipts returned by `t3 thread show --json`. The dialogue limit applies after merging edits. Linked environments use their own server's messages.
@@ -146,6 +149,15 @@ agentkit prune --older-than-days 90
 - `agentkit.agent.check_t3_thread(thread_id, tables)` checks the stored rows of a T3 thread before they are archived. It reads the tables in name order and one row at a time, so an iterator of rows keeps memory small. It returns the driver and native ID of each session that the rows prove, and raises `SessionViewError` for a damaged row. `read_t3_archive(...)` reads one archived thread. `unique_json_object` is a `json` `object_pairs_hook` that rejects a repeated field name.
 - `read_tail(...)` moves its cursor only behind finished entries. A new entry before the cursor is in `events`, or has nothing to show in a trace, or counts in `omitted`. If `has_pending` and `has_more` are both false, nothing is left to read. If the old cursor does not fit the file any more, the read starts at line 1 and `continued` is false. `session-reader/bookmark` sets the cursor from a list of the entries that were read and a list of the positions in `events`. It proves the first three rules for these two lists, if T3 and the files behave as `Received` in its `specs/Lib.antt`[^bookmark] says. Three parts have no proof: the code that makes the two lists from JSON, the code that fills `events`, and the check whether the old cursor fits.
 - `agentkit.agent.estimate_event_work_tokens(event)` estimates scheduling work before projection. It includes full tool arguments and successful outputs, excludes control events and does not measure billed tokens.
+
+### Limits of the tool allowlist
+
+`AllowlistTools` is a [mistake guard, not a security boundary](guardrails.md). It passes settings to each CLI, and these parts stay open:
+
+- **`codex`:** `agentkit` turns off web search and a fixed list of features.[^allowlist] The model still gets `apply_patch`, the tools that start and message other agents, and the tools that list and read MCP resources.[^repro] In a `HostWorkspace`, `codex` runs with `--sandbox read-only`.[^argv]
+- **`agy`, other tools:** The model still gets `list_resources` and `read_resource` for MCP resources, and `manage_task` for background tasks. These calls are not denied.[^repro]
+- **`agy`, MCP servers of the workspace:** `agy` also reads `.agents/mcp_config.json` in the workspace and starts the servers in it. In a `HostWorkspace`, these server programs run directly on the host. `agy` denies calls to their tools that are not on the allowlist, but the programs have started by then. Use a workspace whose `.agents/mcp_config.json` you trust.[^repro]
+- **`agy`, resumed sessions:** The first turn of a session fixes which built-in tools the model gets. If a later turn turns `allow_readonly_builtins` off, the model still has `read_file`, but each call is denied. If a later turn turns it on, the model does not get `read_file`.[^repro]
 
 ### Linux CLI and sandbox constraints (`agy`, `codex`, `bwrap`)
 
@@ -158,6 +170,7 @@ agentkit prune --older-than-days 90
 [^sync-readme]: Sync contract
 [^builtin]: Built-in runner launch code
 [^allowlist]: Tool allowlist flags
+[^argv]: Command line of each CLI
 [^limits]: Input-token limits
 [^reader]: Session reader lookup
 [^archive]: Transcript archive settings
