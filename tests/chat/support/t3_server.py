@@ -6,6 +6,7 @@ import http.server
 import json
 import socket
 import threading
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,8 @@ from support.chat import chat
 TICKET_PATH = "/api/auth/websocket-ticket/rpc"
 DISPATCH_TAG = "orchestration.dispatchCommand"
 PROJECTION_TAG = "orchestration.getThreadProjection"
+UPLOAD_URL_TAG = "attachments.createUploadUrl"
+UPLOAD_PATH = "/api/attachments/upload/"
 SHELL_TAG = "orchestration.subscribeShell"
 SHELL_BASE_PAYLOAD: dict[str, Any] = {
     "requestCompletionMarker": True,
@@ -68,6 +71,9 @@ class FakeT3:
         self.redirect_to: str | None = None
         self.hang = False
         self.ticket_statuses: list[int] = []
+        self.upload_statuses: list[int] = []
+        self.uploads: dict[str, bytes] = {}
+        self.upload_delay = 0.0
         self.ws_rejects: list[int] = []
         self.actions: dict[str, list[str]] = {}
         self.receipts: dict[str, dict[str, Any]] = {}
@@ -183,6 +189,9 @@ class FakeT3:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self) -> None:
+                if UPLOAD_PATH in self.path:
+                    self._store_upload()
+                    return
                 auth = self.headers.get("Authorization")
                 with fake.cond:
                     fake.http_requests.append((self.path, auth))
@@ -201,6 +210,19 @@ class FakeT3:
                     self._json(401, {"_tag": "EnvironmentAuthorizationError"})
                 else:
                     self._json(200, {"ticket": fake.ticket, "expiresAt": "2030-01-01"})
+
+            def _store_upload(self) -> None:
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(fake.upload_delay)
+                with fake.lock:
+                    status = (
+                        fake.upload_statuses.pop(0) if fake.upload_statuses else 204
+                    )
+                    if status == 204:
+                        fake.uploads[self.path.rpartition("/")[2]] = data
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def _json(self, status: int, body: object) -> None:
                 data = json.dumps(body).encode()
@@ -271,6 +293,12 @@ class FakeT3:
             queued = self.failures.get(tag)
             if queued:
                 return rpc_failure(queued.pop(0))
+            if tag == UPLOAD_URL_TAG:
+                self._sequence += 1
+                upload_id = f"up-{self._sequence}"
+                return rpc_success(
+                    {"attachmentId": upload_id, "relativeUrl": UPLOAD_PATH + upload_id}
+                )
             if tag == DISPATCH_TAG:
                 receipt = self.receipts.get(payload["commandId"])
                 if receipt is not None:

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from agentkit.chat._ipc import IPCServer
 from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._prompts import format_turn_prompt
 from agentkit.chat._router_store import RouterStore, load_automaton
+from agentkit.chat._runtime_port import RuntimePort
 
 logger = logging.getLogger(__name__)
 _EMPTY = T.ThreadLog()
@@ -51,7 +52,12 @@ def post_cursor_pos(
         not e.deleted and e.message.role == "user" and not e.message.addressed
         for e in log.entries[max(0, base + 1) : mid_pos]
     )
-    return base if passive else mid_pos
+    pos = base if passive else mid_pos
+    for i in range(max(0, row.cur + 1), pos + 1):
+        e = log.entries[i]
+        if not e.deleted and e.message.role == "user" and e.message.files:
+            return i - 1
+    return pos
 
 
 class DeliveryEngine:
@@ -67,7 +73,8 @@ class DeliveryEngine:
         dispatch_command: Callable[[str | None, str, dict[str, Any]], dict[str, Any]],
         on_typing: Callable[[Iterable[str]], None],
     ) -> None:
-        self._core, self._runtime, self._on_typing = core, runtime, on_typing
+        self._core, self._on_typing = core, on_typing
+        self.runtime = RuntimePort(runtime)
         self._sys_prompt, self._max_open = system_prompt, max_open_threads
         self._store, self.lock = RouterStore(data_dir), threading.Lock()
         self._cond = threading.Condition(self.lock)
@@ -87,10 +94,6 @@ class DeliveryEngine:
             if self._core.find_thread_by_id(tid, check_allowed=True) is not None:
                 self.wake(tid, sync=False)
 
-    @property
-    def can_start(self) -> bool:
-        return bool(getattr(self._runtime, "can_start", True))
-
     def persist_locked(self) -> None:
         self._store.save(self.auto.all_rows(), self.auto.next_sub_gen)
 
@@ -99,7 +102,7 @@ class DeliveryEngine:
             self._seq += 1
             self._order[tid] = self._seq
 
-    @contextmanager
+    @contextlib.contextmanager
     def reserve_sub(self, sid: str | None, *, unique: bool = False) -> Generator[None]:
         if sid is None:
             yield
@@ -183,7 +186,7 @@ class DeliveryEngine:
     def _claim_spawn(
         self, tid: str, log: T.ThreadLog | None, dropped: list[bool]
     ) -> tuple[str | None, bool]:
-        sid, keep = self._start_session(), False
+        sid, keep = self.runtime.start(self._sys_prompt), False
         try:
             with self.lock:
                 snap = self.auto.snapshot_durable()
@@ -201,7 +204,7 @@ class DeliveryEngine:
                     keep = True
         finally:
             if not keep:
-                self._discard(sid)
+                self.runtime.discard(sid)
         if claimed is not None:
             self._on_typing((tid,))
             return claimed, False
@@ -219,7 +222,7 @@ class DeliveryEngine:
             if not self.auto.can_rebuild(old_sid):
                 self._idle_locked()
                 return None
-        s2, keep = self._start_session(), False
+        s2, keep = self.runtime.start(self._sys_prompt), False
         try:
             while True:
                 logs = self._token_logs(old_sid)[1] if prompt_tid is not None else None
@@ -246,7 +249,7 @@ class DeliveryEngine:
                     break
         finally:
             if not keep:
-                self._discard(s2)
+                self.runtime.discard(s2)
         if out.new_token is None:
             return None
         if out.renamed_threads:
@@ -283,7 +286,7 @@ class DeliveryEngine:
                     log = logs.get(tid, _EMPTY)
                     self._exec(project, log, step, tok, multi, rebuilt, prompt)
                 except T.SessionInvalidError:
-                    if rebuilt or not self.can_start:
+                    if rebuilt or not self.runtime.can_start:
                         raise
                     rebuilt, out = True, self._rebuild(tok, tid, dropped=dropped)
                     if out is None or not out.retry:
@@ -363,7 +366,7 @@ class DeliveryEngine:
                     if not (
                         isinstance(exc, T.SessionInvalidError)
                         and not rebuilt
-                        and self.can_start
+                        and self.runtime.can_start
                     ):
                         logger.warning("Turn for %s failed", tid, exc_info=True)
                         err = err or (exc if ret else None)
@@ -459,21 +462,6 @@ class DeliveryEngine:
             except Exception:
                 logger.warning("Background wake for %s failed", tid, exc_info=True)
 
-    def _start_session(self) -> str:
-        sid = self._runtime.start(self._sys_prompt)
-        if not isinstance(sid, str) or not sid:
-            raise ValueError("Runtime.start must return a non-empty string session_id")
-        return sid
-
-    def _discard(self, sid: str) -> None:
-        if callable(fn := getattr(self._runtime, "discard", None)):
-            try:
-                fn(sid)
-            except Exception:
-                logger.warning(
-                    "Discarding unused session %s failed", sid, exc_info=True
-                )
-
     def _exec(
         self,
         proj: str,
@@ -500,7 +488,14 @@ class DeliveryEngine:
         token = self._ipc.issue_token(sid)
         env = {T.ENV_SOCKET: self._ipc.socket_path, T.ENV_TOKEN: token}
         try:
-            self._runtime.turn(sid, prompt, env)
+            with contextlib.ExitStack() as stack:
+                files = [
+                    file
+                    for m in st.batch
+                    if m.role == "user"
+                    for file in self._core.open_files(proj, tid, m, stack)
+                ]
+                self.runtime.turn(sid, prompt, env, files)
         finally:
             self._ipc.revoke_token(token)
 

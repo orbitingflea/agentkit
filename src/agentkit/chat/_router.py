@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self, Unpack
@@ -13,7 +13,7 @@ from agentkit.chat import _external as E
 from agentkit.chat import _prompts as P
 from agentkit.chat import _session as S
 from agentkit.chat import _types as T
-from agentkit.chat._attachments import FileInput
+from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._commands import DispatchOpts, dispatch
 from agentkit.chat._core import Core
 from agentkit.chat._core_outbox import OpenOpts, PostOpts, ReceiveOpts, check_opts
@@ -302,8 +302,12 @@ class Router:
         fb = check_str(opts.get("reply_fallback", ""), "reply_fallback")
         if opts.get("reply_hint") is None:
             opts["reply_hint"] = fb or None
-        t, msg, fmt, first = self._core.receive(project, key, text, title, **opts)
         eng = self._engine
+        with ExitStack() as stack:
+            files = resolve_attachments(opts.get("files", ()), stack)
+            eng.runtime.check_files(files)
+            opts["files"] = files
+            t, msg, fmt, first = self._core.receive(project, key, text, title, **opts)
         with self._core.thread_lock(t.id), eng.lock:
             eng.note_ingest_locked(t.id)
             if eng.auto.on_ingest(t.id):
@@ -434,7 +438,7 @@ class Router:
             require_str(sid, "session_id")
             if eager:
                 raise ValueError("prompt cannot be combined with session_id")
-        elif not self._engine.can_start:
+        elif not self._engine.runtime.can_start:
             raise ValueError("Runtime cannot start new sessions")
         eng, created = self._engine, None
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import Self, Unpack
 
@@ -14,6 +14,7 @@ from agentkit.chat import _listing as L
 from agentkit.chat import _types as T
 from agentkit.chat import _validate as V
 from agentkit.chat._adapter_port import AdapterPort
+from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._lifecycle import Lifecycle, gated
 from agentkit.chat._prompts import _snippet
@@ -128,6 +129,12 @@ class Core:
         O.check_opts(opts, O.ReplyOpts, "receive_by_id")
         require_str(thread_id, "thread_id")
         return self._o.receive(project, text, thread_id=thread_id, **opts)
+
+    @gated
+    def open_files(
+        self, project: str, thread_id: str, msg: T.Message, stack: ExitStack
+    ) -> list[Attachment]:
+        return self._store.open_files(project, thread_id, msg, stack)
 
     @gated
     def ensure_thread(

@@ -1,4 +1,4 @@
-"""Attachment inputs: local paths, open binary files, and received file descriptors."""
+"""Attachment inputs (paths, open files, received fds) and their stored copies."""
 
 from __future__ import annotations
 
@@ -6,12 +6,17 @@ import contextlib
 import fcntl
 import io
 import os
+import shutil
 import stat
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from agentkit.chat._fsio import fsync_dir
 
 Attachment = tuple[str, io.BufferedIOBase]
 FileInput = str | Attachment
+StagedFiles = tuple[Path, tuple[str, ...]]
 
 
 def close_fds(fds: list[int]) -> None:
@@ -144,3 +149,42 @@ def resolve_attachments(files: object, stack: contextlib.ExitStack) -> list[Atta
                 "files must be a sequence of path strings or (name, file) pairs"
             )
     return resolved
+
+
+@contextlib.contextmanager
+def staged_attachments(parent: Path, files: object) -> Generator[StagedFiles | None]:
+    """Durably copy `files` into a temporary directory in `parent`, named by position."""
+    with contextlib.ExitStack() as stack:
+        attachments = resolve_attachments(files, stack)
+        if not attachments:
+            yield None
+            return
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(
+            stack.enter_context(TemporaryDirectory(prefix=".upload-", dir=parent))
+        )
+        for index, (_, source) in enumerate(attachments):
+            with (staging / str(index)).open("xb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+        fsync_dir(staging)
+        yield staging, tuple(name for name, _ in attachments)
+
+
+def keep_staged(staging: Path, directory: Path) -> None:
+    """Durably move a staged copy to its final `directory`."""
+    directory.parent.mkdir(exist_ok=True)
+    staging.rename(directory)
+    for path in directory.parents[:2]:
+        fsync_dir(path)
+
+
+def open_stored_attachments(
+    directory: Path, names: Sequence[str], stack: contextlib.ExitStack
+) -> list[Attachment]:
+    """Open the copies kept by `keep_staged`, registering them in `stack`."""
+    return [
+        (name, stack.enter_context((directory / str(index)).open("rb")))
+        for index, name in enumerate(names)
+    ]

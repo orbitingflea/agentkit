@@ -281,7 +281,12 @@ class Adapter(Protocol):
 
 
 class Runtime(Protocol):
-    """Lower-level agent harness contract (no tool wiring)."""
+    """Lower-level agent harness contract (no tool wiring).
+
+    A runtime that takes user attachments sets `max_file_bytes` to its per-file
+    limit and accepts `files: Sequence[Attachment]` in `turn`; the open files are
+    valid only during the call. Router refuses attachments for other runtimes.
+    """
 
     def start(self, system_prompt: str) -> str:
         """Start a new persistent agent session and return its session_id."""
