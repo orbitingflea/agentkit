@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -18,6 +19,7 @@ from agentkit.memory import (
     load_session_context,
     replay_session,
 )
+from agentkit.memory._delivery import plan_delivery
 from agentkit.memory._session_state import _load_session_state, _session_path
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 
@@ -344,20 +346,87 @@ def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:
     assert sorted(injected) == sorted(_delivered_ids(state_dir)) == sorted(ids)
 
 
-def test_compaction_between_posts_keeps_the_remaining_posts(tmp_path: Path) -> None:
+def test_compaction_replays_unsent_posts_instead_of_sending_them(
+    tmp_path: Path,
+) -> None:
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
     posts = _handle_root(ctx, reply)
     posts[0].on_delivered()
+    # A card of an unsent post changes before the compaction.
+    _write_item(tmp_path / "synced", ids[-1], summary="Newest text")
+
     replayed = replay_session(
         tmp_path / "synced", None, session="sess-large", state_dir=state_dir
     )
-    # The replay shows only the delivered cards; the unsent posts still carry the others.
-    replayed_ids = sorted(m.id for m in replayed.replayed_items)
-    assert replayed_ids == sorted(_delivered_ids(state_dir)) and replayed_ids != ids
-    assert [p.key for p in _resumed_posts(ctx)] == [p.key for p in posts[1:]]
-    for post in posts[1:]:
+    assert sorted(m.id for m in replayed.replayed_items) == ids
+    assert all(replayed.text.count(f"- {item_id} ") == 1 for item_id in ids)
+    assert "Newest text" in replayed.text
+    assert sorted(_delivered_ids(state_dir)) == ids
+    assert requests(ctx) == ()
+
+    # The replay counts as delivery, so a new batch does not repeat the changed card.
+    grown = ctx._replace(events=(*ctx.events, {**ctx.events[0], "prompt": "More"}))
+    assert _handle_root(grown, reply) == ()
+
+
+def test_replay_that_exceeds_one_hook_reply_sends_the_other_cards_as_posts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    for post in _handle_root(ctx, reply):
         post.on_delivered()
-    assert sorted(_delivered_ids(state_dir)) == sorted(ids)
+    limit = 12_000
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", limit)
+    replayed = replay_session(
+        tmp_path / "synced", None, session="sess-large", state_dir=state_dir
+    )
+    assert 0 < len(json.dumps(replayed.text)) <= limit
+    shown = [m.id for m in replayed.replayed_items]
+    assert load_session_context("sess-large", state_dir=state_dir).injected == tuple(
+        shown
+    )
+
+    posts = _resumed_posts(ctx)
+    text = "\n".join([replayed.text, *(p.text for p in posts)])
+    assert shown and all(text.count(f"- {item_id} ") == 1 for item_id in ids)
+    for post in posts:
+        assert len(post.text.encode("utf-16-le")) // 2 <= 8500
+        post.on_delivered()
+    injected = load_session_context("sess-large", state_dir=state_dir).injected
+    assert sorted(injected) == ids and requests(ctx) == ()
+
+
+def test_replay_while_a_batch_is_planned_loses_no_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
+    for post in _handle_root(ctx, reply):
+        post.on_delivered()
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 12_000)
+    texts: list[str] = []
+
+    def _replay() -> None:
+        plan = replay_session(
+            tmp_path / "synced", None, session="sess-large", state_dir=state_dir
+        )
+        texts.append(plan.text)
+
+    hook = threading.Thread(target=_replay)
+
+    def _plan_during_replay(*args: Any, **kwargs: Any) -> Any:
+        hook.start()
+        hook.join(timeout=1.0)
+        return plan_delivery(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "agentkit.memory._selector_runtime.plan_delivery", _plan_during_replay
+    )
+    grown = ctx._replace(events=(*ctx.events, {**ctx.events[0], "prompt": "More"}))
+    assert _handle_root(grown, reply) == ()
+    hook.join()
+
+    text = "\n".join([*texts, *(p.text for p in _resumed_posts(grown))])
+    assert all(text.count(f"- {item_id} ") == 1 for item_id in ids)
 
 
 def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:

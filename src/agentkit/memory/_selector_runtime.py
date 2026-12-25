@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import hashlib
 import json
-import secrets
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -21,6 +21,7 @@ from agentkit.agent import (
 )
 from agentkit.memory import HostPaths
 from agentkit.memory._delivery import CandidatePick, plan_delivery
+from agentkit.memory._delivery_state import pending_posts
 from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import channel_sort_key
@@ -38,11 +39,10 @@ from agentkit.memory._selector_snapshot import (
 )
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
-    PendingPost,
     SessionDelivery,
     _append_jsonl,
-    _load_session_state,
-    _session_path,
+    _locked_session,
+    _validate_session_id,
 )
 
 _MAX_ERROR_CHARS = 500
@@ -388,40 +388,39 @@ def plan_batch(
     turn_digest: str,
     common_log: Mapping[str, Any],
     host_config: Path | None,
+    target: SessionTarget | None,
 ) -> SessionDelivery:
-    """Plan the posts of one completed selector run, after the unsent posts of earlier ones."""
-    s_state = _load_session_state(_session_path(host_paths.state_dir, session_id))
-    unsent = s_state.delivery.posts if s_state.delivery is not None else []
-    for post in unsent:
-        s_state.apply_post(post, s_state.round + 1)
-    plan = plan_delivery(
-        run.picks,
-        run.snapshot,
-        session_id=session_id,
-        session_round=s_state.round,
-        injected=s_state.injected,
-        read_map=s_state.read,
-        seen_conflicts=s_state.seen_conflicts,
-        turn_key=turn_digest,
-        host_config=host_config,
-    )
-    # Keys never repeat, so a receipt always names one exact post.
-    plan_id = secrets.token_hex(4)
-    return SessionDelivery(
-        batch=batch_token,
-        round=plan.next_round,
-        log=dict(common_log),
-        posts=unsent
-        + [
-            PendingPost(
-                key=f"{plan_id}-{idx}",
-                text=chunk.text,
-                items=[asdict(meta) for meta in chunk.delivered_items],
-                seen_conflicts=dict(chunk.delivered_conflicts),
-            )
-            for idx, chunk in enumerate(plan.chunks, start=1)
-        ],
-    )
+    """Save and return the posts of one completed selector run, after earlier unsent posts."""
+    _validate_session_id(session_id)
+    # One lock covers the read and the save, because a compaction replay also changes the posts.
+    with _locked_session(host_paths.state_dir, session_id) as state:
+        if target is not None:
+            state.target = target.to_dict()
+        s_state = copy.deepcopy(state)
+        unsent = s_state.delivery.posts if s_state.delivery is not None else []
+        for post in unsent:
+            s_state.apply_post(post, s_state.round + 1)
+        plan = plan_delivery(
+            run.picks,
+            run.snapshot,
+            session_id=session_id,
+            session_round=s_state.round,
+            injected=s_state.injected,
+            read_map=s_state.read,
+            seen_conflicts=s_state.seen_conflicts,
+            turn_key=turn_digest,
+            host_config=host_config,
+        )
+        delivery = SessionDelivery(
+            batch=batch_token,
+            round=plan.next_round,
+            log=dict(common_log),
+            posts=unsent + pending_posts(plan.chunks),
+        )
+        state.delivery = delivery
+        if not delivery.posts:
+            state.round = delivery.round
+    return delivery
 
 
 def make_common_log(

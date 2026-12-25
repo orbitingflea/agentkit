@@ -40,7 +40,6 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._cli import main as cli_main
-from agentkit.memory._delivery_state import open_delivery
 from agentkit.memory._drain import _drain_transcript
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
@@ -307,7 +306,7 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         repo="",
         turn_context="",
     )
-    delivery = plan_batch(
+    plan_batch(
         run_state,
         host_paths=cfg.paths,
         session_id="s-sel",
@@ -315,8 +314,8 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         turn_digest="deadbeef",
         common_log=make_common_log("s-sel", {}, cwd="", repo="", wave=0),
         host_config=None,
+        target=t3_target,
     )
-    open_delivery(state_dir, "s-sel", delivery, target=t3_target)
     assert load_session_context("s-sel", state_dir=state_dir).target == t3_target
 
     nudge_out = nudge_organizer(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -426,6 +427,59 @@ def test_requests_can_send_saved_posts_without_a_model_call(
     assert seen_receipts == [(), ("a",)]
     sent = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
     assert ["post a" in sent[0], "post b" in sent[1], len(sent)] == [True, True, 2]
+
+
+def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = SimpleNamespace(call_id="c", status="ok", reply="r", error_kind=None)
+    monkeypatch.setattr(
+        _agent, "run_once", lambda *a, **k: SimpleNamespace(record=record)
+    )
+    saved: list[Post] = []
+
+    def _handle(_ctx: Ctx, _results: Any) -> tuple[Post, ...]:
+        saved.append(Post("post a", key="a"))
+        return tuple(saved)
+
+    mod = _reg(
+        monkeypatch,
+        "mr_send_after_run",
+        Plugin(
+            lambda c: "",
+            lambda c: None,
+            _handle,
+            requests=lambda c: (
+                _SendPosts(tuple(saved)) if saved else (BatchRequest("q", "s", "p"),)
+            ),
+        ),
+    )
+    log, inbox = _make_inbox(tmp_path)
+    root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
+    _queue(root, "1.json", _ev("s-time"))
+    conf: dict[str, Any] = {
+        "inbox_cmd": inbox,
+        "helper": {
+            "batch": {
+                "workspace": "empty",
+                "stateless": True,
+                "launch": {"model": "m"},
+                "launches": ["t3-thread"],
+                "when": [{"events": ["Stop"]}],
+            }
+        },
+        "plugin": {"p": {"entry": mod, "helper": "batch"}},
+    }
+    monkeypatch.setattr(_config, "RETRY_S", 0.0)
+    before = time.time()
+    with monkeypatch.context() as broken:
+        broken.setitem(conf, "inbox_cmd", [sys.executable, "-c", "raise SystemExit(1)"])
+        assert _cli.batch(root, conf) is False
+    failed = time.time()
+
+    assert _cli.batch(root, conf) is True
+    assert len(log.read_text("utf-8").splitlines()) == 1
+    assert before <= Root(root).load()["mark"]["ran_at"] <= failed
 
 
 def test_send_posts_without_posts_keeps_the_batch(

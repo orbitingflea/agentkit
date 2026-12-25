@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from agentkit._markdown import render
 from agentkit.memory._delivery import (
     DeliveredItemMeta,
+    DeliveryChunk,
+    _chunk_units,
     _extract_delivered,
     _RankedUnit,
     _resolve_live_targets,
@@ -24,6 +27,15 @@ from agentkit.memory._selector_snapshot import (
 )
 from agentkit.memory._session_state import format_read_cmd
 
+# The hook runner rejects a hook that prints more than 1 MiB.
+_MAX_HOOK_REPLY_BYTES = 1_000_000
+
+
+def fits_hook_reply(text: str) -> bool:
+    """Return whether the hook runner accepts `text` as the context of one reply."""
+    encoded = json.dumps(text, ensure_ascii=False).encode("utf-8")
+    return len(encoded) <= _MAX_HOOK_REPLY_BYTES
+
 
 @dataclass(frozen=True, slots=True)
 class ReplayPlan:
@@ -32,6 +44,7 @@ class ReplayPlan:
     text: str
     replayed_items: tuple[DeliveredItemMeta, ...]
     replayed_conflicts: Mapping[str, str]
+    overflow: tuple[DeliveryChunk, ...] = ()
 
 
 def plan_replay(
@@ -123,12 +136,25 @@ def plan_replay(
 
     read_cmd = format_read_cmd(session_id, host_config=host_config)
     header = render("memory/catalog#replay", session=session_id, command=read_cmd)
-    text = "\n".join([header, *(u.rendered for u in all_units)]) if all_units else ""
+
+    def _text(units: Sequence[_RankedUnit]) -> str:
+        return "\n".join([header, *(u.rendered for u in units)]) if units else ""
+
+    shown = all_units
+    while not fits_hook_reply(_text(shown)):
+        shown = shown[: len(shown) // 2]
     replayed_items, replayed_conflicts = _extract_delivered(
-        all_units, snapshot.items, grade_override=live_meta
+        shown, snapshot.items, grade_override=live_meta
+    )
+    overflow = _chunk_units(
+        all_units[len(shown) :],
+        first_header=header,
+        cont_header=header,
+        items=snapshot.items,
     )
     return ReplayPlan(
-        text=text,
+        text=_text(shown),
         replayed_items=replayed_items,
         replayed_conflicts=replayed_conflicts,
+        overflow=overflow,
     )

@@ -14,7 +14,6 @@ from agentkit.memory._config import load_host_paths
 from agentkit.memory._delivery_state import (
     confirm_posts,
     load_delivery,
-    open_delivery,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
 from agentkit.memory._selector_format import format_turn_context
@@ -337,11 +336,6 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             turn_digest=turn_digest,
             common_log=common_log,
             host_config=_host_config_from_ctx(ctx),
-        )
-        open_delivery(
-            host_paths.state_dir,
-            session_id,
-            delivery,
             target=target_from_ctx(events, cursor),
         )
     except (AgentKitMemoryError, OSError) as exc:

@@ -1,27 +1,47 @@
 """Ledger of the posts that the selector still has to deliver to a session.
 
 A plan is saved before its first post is sent. A post stays in the plan with the same key
-and text until it has a receipt, also when a later batch replaces the plan.
+and text until it has a receipt or a compaction replay shows its cards, also when a later
+batch replaces the plan.
 """
 
 from __future__ import annotations
 
 import contextlib
 import datetime
-from collections.abc import Collection
+import secrets
+from collections.abc import Collection, Sequence
+from dataclasses import asdict
 from pathlib import Path
 
-from agentkit.agent import SessionTarget
 from agentkit.memory import AgentKitMemoryError
+from agentkit.memory._delivery import DeliveryChunk
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
+    PendingPost,
     SessionDelivery,
     _append_jsonl,
     _load_session_state,
     _locked_session,
     _session_path,
+    _SessionState,
     _validate_session_id,
 )
+
+
+def pending_posts(chunks: Sequence[DeliveryChunk]) -> list[PendingPost]:
+    """Give the posts of one new plan their keys."""
+    # Keys never repeat, so a receipt always names one exact post.
+    plan_id = secrets.token_hex(4)
+    return [
+        PendingPost(
+            key=f"{plan_id}-{idx}",
+            text=chunk.text,
+            items=[asdict(meta) for meta in chunk.delivered_items],
+            seen_conflicts=dict(chunk.delivered_conflicts),
+        )
+        for idx, chunk in enumerate(chunks, start=1)
+    ]
 
 
 def load_delivery(state_dir: Path, session: str) -> SessionDelivery | None:
@@ -30,40 +50,32 @@ def load_delivery(state_dir: Path, session: str) -> SessionDelivery | None:
     return _load_session_state(_session_path(state_dir, session)).delivery
 
 
-def open_delivery(
-    state_dir: Path,
-    session: str,
-    delivery: SessionDelivery,
-    *,
-    target: SessionTarget | None = None,
+def settle_posts(
+    state: _SessionState, state_dir: Path, posts: Sequence[PendingPost]
 ) -> None:
-    """Save the plan of a new batch, which carries the unsent posts of the earlier plan."""
-    _validate_session_id(session)
-    with _locked_session(state_dir, session) as state:
-        if target is not None:
-            state.target = target.to_dict()
-        state.delivery = delivery
-        if not delivery.posts:
-            state.round = delivery.round
+    """Record and log unsent `posts` as delivered; the last one completes the round."""
+    delivery = state.delivery
+    if delivery is None:
+        return
+    for post in list(posts):
+        state.apply_post(post, delivery.round)
+        delivery.posts.remove(post)
+        row = {
+            **delivery.log,
+            "ts": datetime.datetime.now(datetime.UTC).isoformat(),
+            "status": "ok",
+            "newly_injected": [item["id"] for item in post.items],
+        }
+        with contextlib.suppress(AgentKitMemoryError, OSError):
+            _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, row)
+    if not delivery.posts:
+        state.round = delivery.round
 
 
 def confirm_posts(state_dir: Path, session: str, receipts: Collection[str]) -> None:
-    """Record and log each pending post in `receipts`; the last one completes the round."""
+    """Settle each unsent post that has a receipt in `receipts`."""
     _validate_session_id(session)
     with _locked_session(state_dir, session) as state:
-        delivery = state.delivery
-        if delivery is None:
-            return
-        for post in [p for p in delivery.posts if p.key in receipts]:
-            state.apply_post(post, delivery.round)
-            delivery.posts.remove(post)
-            row = {
-                **delivery.log,
-                "ts": datetime.datetime.now(datetime.UTC).isoformat(),
-                "status": "ok",
-                "newly_injected": [item["id"] for item in post.items],
-            }
-            with contextlib.suppress(AgentKitMemoryError, OSError):
-                _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, row)
-        if not delivery.posts:
-            state.round = delivery.round
+        if state.delivery is not None:
+            posts = [p for p in state.delivery.posts if p.key in receipts]
+            settle_posts(state, state_dir, posts)
