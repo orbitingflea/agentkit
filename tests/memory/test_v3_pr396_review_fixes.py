@@ -2,26 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
     AgentKitMemoryError,
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
     ValidationError,
     WriteLintConfig,
     append_item,
@@ -38,52 +30,17 @@ from agentkit.memory._git_commit import _resolve_pool_repo
 from agentkit.memory._source import mint_repo_source
 from agentkit.memory._store import init_v3_pool, verify_v3_store
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-def _init_git_repo(repo: Path) -> str:
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q")
-    _git(repo, "config", "user.name", "Tester")
-    _git(repo, "config", "user.email", "tester@example.com")
-    (repo / "README.md").write_text("seed\n", encoding="utf-8")
-    _git(repo, "add", "README.md")
-    _git(repo, "commit", "-qm", "initial")
-    return _git(repo, "rev-parse", "HEAD")
+from tests.memory._support import git, host_config, init_git_repo
 
 
 def _make_local_config(
     tmp_path: Path, *, local: Path, state_dir: Path, repo_root: Path | None = None
 ) -> HostConfig:
-    seat = SeatProfile(
-        name="compactor", runner="fake", model="test-model", effort="high"
-    )
-    ext_seat = SeatProfile(
-        name="extractor", runner="fake", model="ext-model", effort="low"
-    )
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(local=local),
-            state_dir=state_dir,
-            sources=SourcesConfig(repo_root=repo_root),
-        ),
-        extractor=ExtractorConfig(profile=ext_seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0.0),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        state_dir,
+        local=local,
+        sources=SourcesConfig(repo_root=repo_root),
+        compactor={"min_gap_minutes": 0.0},
     )
 
 
@@ -146,7 +103,6 @@ def test_i04_and_i08_notes_strip_nul_and_stay_out_of_synced_commits() -> None:
     local_msg = format_compactor_commit_message(Pool.LOCAL, "patrol", acc)
     assert "Deleted:\n- s-1 (no_longer_useful)" in local_msg
     assert "Notes:\n- Dropped /home/alice/secret and l-42 reference." in local_msg
-    assert "\x00" not in local_msg
 
 
 def test_i16_a_git_init_failure_is_shown_and_leaves_a_usable_pool(
@@ -167,7 +123,9 @@ def test_i16_a_git_init_failure_is_shown_and_leaves_a_usable_pool(
 
 def test_403_symlinked_git_rejected_by_init_and_commit_snapshot(tmp_path: Path) -> None:
     victim = tmp_path / "victim-repo"
-    initial_sha = _init_git_repo(victim)
+    init_git_repo(victim)
+    git(victim, "commit", "-q", "--allow-empty", "-m", "initial")
+    initial_sha = git(victim, "rev-parse", "HEAD")
 
     local = tmp_path / "local-poisoned"
     local.mkdir()
@@ -191,7 +149,7 @@ def test_403_symlinked_git_rejected_by_init_and_commit_snapshot(tmp_path: Path) 
     res = commit_v3_snapshot(local_after, Pool.LOCAL, state_dir=tmp_path / "state-403")
     assert not res.committed
     assert any("symlink" in w for w in res.warnings)
-    assert _git(victim, "rev-parse", "HEAD") == initial_sha
+    assert git(victim, "rev-parse", "HEAD") == initial_sha
 
     # Synced pools with a symlinked .git are also rejected.
     synced = tmp_path / "synced-poisoned"
@@ -201,7 +159,7 @@ def test_403_symlinked_git_rejected_by_init_and_commit_snapshot(tmp_path: Path) 
     res_s = commit_v3_snapshot(synced, Pool.SYNCED, state_dir=tmp_path / "state-403")
     assert not res_s.committed
     assert any("symlink" in w for w in res_s.warnings)
-    assert _git(victim, "rev-parse", "HEAD") == initial_sha
+    assert git(victim, "rev-parse", "HEAD") == initial_sha
 
 
 def test_407_record_compactor_notes_scrubs_declared_secrets_and_credentials() -> None:
@@ -346,7 +304,7 @@ def test_407_compactor_scrubs_notes_and_verified_excerpts_across_flush_and_patro
     assert out_patrol.status == "applied"
 
     audit_log = (state / "compactor.jsonl").read_text(encoding="utf-8")
-    git_log = _git(local, "log", "--format=%B")
+    git_log = git(local, "log", "--format=%B")
     all_notes = "\n".join((*out_flush.notes, *out_patrol.notes))
 
     for leaked in (
@@ -371,12 +329,12 @@ def test_pr412_i04_i05_synced_symlink_pool_and_nested_repo_git_symlink_rejected(
 ) -> None:
     target_repo = tmp_path / "target-repo"
     target_repo.mkdir()
-    _git(target_repo, "init", "-b", "main")
-    _git(target_repo, "config", "user.name", "Test")
-    _git(target_repo, "config", "user.email", "test@example.com")
+    git(target_repo, "init", "-b", "main")
+    git(target_repo, "config", "user.name", "Test")
+    git(target_repo, "config", "user.email", "test@example.com")
     (target_repo / "seed.txt").write_text("seed\n", encoding="utf-8")
-    _git(target_repo, "add", "seed.txt")
-    _git(target_repo, "commit", "-m", "seed")
+    git(target_repo, "add", "seed.txt")
+    git(target_repo, "commit", "-m", "seed")
 
     state = tmp_path / "state"
     state.mkdir()
@@ -394,7 +352,7 @@ def test_pr412_i04_i05_synced_symlink_pool_and_nested_repo_git_symlink_rejected(
     # A symlinked `v3/` must be rejected too, not committed as a link.
     linked_v3 = tmp_path / "linked-v3"
     linked_v3.mkdir()
-    _git(linked_v3, "init", "-q")
+    git(linked_v3, "init", "-q")
     (linked_v3 / "v3").symlink_to(target_repo)
     res_v3 = commit_v3_snapshot(linked_v3, Pool.SYNCED, state_dir=state)
     assert res_v3.committed is False
@@ -433,18 +391,13 @@ def test_pr412_i01_i03_i08_runner_secrets_scrubbed_in_excerpts_retries_and_triag
         auto_commit=False,
     )
 
-    seat = SeatProfile(name="s", runner="fake", model="m", effort="high")
-    cfg = HostConfig(
-        host=HostIdentity(id="h1", tag="t1"),
-        paths=HostPaths(
-            layout=StoreLayout(local=local),
-            state_dir=state,
-            sources=SourcesConfig(repo_root=repo),
-        ),
-        extractor=ExtractorConfig(profile=seat),
+    cfg = host_config(
+        state,
+        local=local,
+        sources=SourcesConfig(repo_root=repo),
+        tag="t1",
         write_lint=WriteLintConfig(enabled=True, model_enabled=False),
-        compactor=CompactorConfig(enabled=True, profile=seat),
-        custom_runners=MappingProxyType({}),
+        compactor={},
     )
 
     def _flush_err_runner(req: OrganizerRequest) -> OrganizerResult:

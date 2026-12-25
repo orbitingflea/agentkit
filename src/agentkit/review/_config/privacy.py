@@ -82,6 +82,7 @@ class PrivacyCheckConfig:
     secrets_only_spec: ClassifierSpec | None = None
     mode: PrivacyMode = "sandbox"
     regex_rules: tuple[PrivacyRegexRule, ...] = ()
+    gitleaks: bool = False
     proxy_allowed_hosts: tuple[str, ...] = DEFAULT_PROXY_ALLOWED_HOSTS
     git_gated_hosts: tuple[str, ...] = DEFAULT_GIT_GATED_HOSTS
     gate_all_git_remotes: bool = False
@@ -229,6 +230,7 @@ def _parse_privacy_check(
             "secrets_only_choices",
             "mode",
             "regex_rules",
+            "gitleaks",
             "proxy_allowed_hosts",
             "git_gated_hosts",
             "gate_all_git_remotes",
@@ -357,6 +359,7 @@ def _parse_privacy_check(
         secrets_only_spec=secrets_only_spec,
         mode=mode,
         regex_rules=regex_rules,
+        gitleaks=_as_bool(pt.get("gitleaks", False), f"{pwhere}.gitleaks"),
         proxy_allowed_hosts=proxy_allowed_hosts,
         git_gated_hosts=git_gated_hosts,
         gate_all_git_remotes=gate_all_git_remotes,

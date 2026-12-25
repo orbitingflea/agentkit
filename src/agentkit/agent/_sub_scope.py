@@ -109,8 +109,6 @@ def resolve_subscription_scope(token: str) -> SubscriptionScope:
 
 def scope_from_event(event: Mapping[str, Any]) -> SubscriptionScope:
     """Resolve the canonical subscription scope from a HookEvent payload."""
-    if not isinstance(event, Mapping):
-        raise ConfigError("hook event must be a JSON object")
     inbox = event.get("inbox_target")
     if inbox is not None:
         if not isinstance(inbox, str):
@@ -230,23 +228,15 @@ def resolve_allowlist_items(
     if allowlist is None:
         return [expand_path(raw, home=home, cwd=cwd) for raw in paths]
     by_name = dict(allowlist)
-    by_exact = {p: p for _, p in allowlist}
     by_real = {os.path.realpath(p): p for _, p in allowlist}
     allowed_desc = ", ".join(f"{name}={p}" for name, p in allowlist) or "(none)"
     resolved: list[str] = []
     for raw in paths:
-        text = os.fspath(raw)
-        if not isinstance(text, str) or not text or "\0" in text:
-            raise ConfigError(
-                "subscription path must be a non-empty string without NUL"
-            )
-        if text in by_name:
+        text = os.fspath(raw) if isinstance(raw, (str, Path)) else None
+        if text is not None and text in by_name:
             resolved.append(by_name[text])
             continue
         expanded = expand_path(raw, home=home, cwd=cwd)
-        if expanded in by_exact:
-            resolved.append(by_exact[expanded])
-            continue
         real = os.path.realpath(expanded)
         if real in by_real:
             resolved.append(by_real[real])

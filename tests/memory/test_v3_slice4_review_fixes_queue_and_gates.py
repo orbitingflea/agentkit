@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,22 +10,15 @@ import pytest
 from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     FileOp,
     GateError,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     PublishRequest,
     RedirectEntry,
-    SeatProfile,
-    SourcesConfig,
     StoreLayout,
-    WriteLintConfig,
     append_item,
     format_redirects,
     init_v3_pool,
@@ -39,17 +30,7 @@ from agentkit.memory import (
 from agentkit.memory._bookmarks import target_key
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
 from agentkit.memory._locks import _probe_run_lock
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    ).stdout
+from tests.memory._support import git, host_config, write_user_turn
 
 
 def _cfg(
@@ -58,34 +39,16 @@ def _cfg(
     *,
     step_tokens: int = 30_000,
     max_concurrency: int = 0,
-    profile_name: str = "ext-prof",
 ) -> HostConfig:
-    prof = SeatProfile(name=profile_name, runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=prof,
-            chunk_step_tokens=step_tokens,
-            chunk_overlap_tokens=0,
-            idle_fallback_seconds=0.0,
-            max_concurrency=max_concurrency,
-        ),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners={},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={
+            "chunk_step_tokens": step_tokens,
+            "chunk_overlap_tokens": 0,
+            "max_concurrency": max_concurrency,
+        },
     )
-
-
-def _write_tr(path: Path, text: str) -> Path:
-    path.write_text(
-        json.dumps({"role": "user", "ts": "2026-12-13T10:00:00Z", "content": text})
-        + "\n",
-        encoding="utf-8",
-    )
-    return path
 
 
 def test_181_slot_acquisition_oserror_returns_runner_failed_and_releases_run_lock(
@@ -93,7 +56,7 @@ def test_181_slot_acquisition_oserror_returns_runner_failed_and_releases_run_loc
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    tr = _write_tr(tmp_path / "t.jsonl", "Slot acquisition error test.")
+    tr = write_user_turn(tmp_path / "t.jsonl", "Slot acquisition error test.")
     nudge_organizer(
         synced,
         session="s-slot",
@@ -124,7 +87,7 @@ def test_slot_released_on_extract_exception(
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
-    tr = _write_tr(tmp_path / "t.jsonl", "Slot release regression test.")
+    tr = write_user_turn(tmp_path / "t.jsonl", "Slot release regression test.")
     nudge_organizer(
         synced,
         session="s-slot-rel",
@@ -156,12 +119,12 @@ def test_slot_released_on_extract_exception(
 def test_i28_partial_window_commit_on_failure(tmp_path: Path) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
     synced.mkdir()
-    _git(synced, "init", "-q")
-    _git(synced, "config", "user.name", "Tester")
-    _git(synced, "config", "user.email", "tester@example.com")
+    git(synced, "init", "-q")
+    git(synced, "config", "user.name", "Tester")
+    git(synced, "config", "user.email", "tester@example.com")
     init_v3_pool(synced, Pool.SYNCED)
-    _git(synced, "add", "v3")
-    _git(synced, "commit", "-qm", "init")
+    git(synced, "add", "v3")
+    git(synced, "commit", "-qm", "init")
 
     q1 = "Window one fact persisted before window two fails."
     tr = tmp_path / "multi.jsonl"
@@ -213,7 +176,7 @@ def test_i28_partial_window_commit_on_failure(tmp_path: Path) -> None:
     )
     assert out.status == "runner_failed"
     assert len(out.changed_files) == 1
-    assert _git(synced, "status", "--porcelain").strip() == ""
+    assert git(synced, "status", "--porcelain").strip() == ""
 
 
 def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(

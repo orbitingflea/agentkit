@@ -27,13 +27,15 @@ from agentkit.review._config import (
     HostConfig,
     SeatChain,
 )
+from agentkit.review._gitleaks import scan_gitleaks
 from agentkit.review._store import PrivacyStage
 from agentkit.review._workflow.flows import _run_classify
 from agentkit.review._workflow.privacy_regex import (
     extract_added_diff,
     iter_path_texts,
-    regex_block_result,
+    prescan_block_result,
     scan_workspace_regex,
+    workspace_texts,
 )
 from agentkit.review._workflow.prompts import _choices_block, _commits_truncated
 from agentkit.review._workflow.seats import SeatRunner
@@ -226,13 +228,18 @@ def run_fast_privacy_stage(
     repo_slug: str | None,
     runner_override: Mapping[str, RunnerFn] | None,
 ) -> tuple[ClassifyResult, SeatRunner | None, PrivacyStage]:
-    """Run deterministic regex pre-scan, then inline single-turn (with sandbox fallback) or sandbox."""
+    """Run the regex and gitleaks pre-scans, then inline single-turn (with sandbox fallback) or sandbox."""
     privacy = host.privacy_check
-    active_regex = privacy.regex_rules_for_repo(repo_slug)
-    if active_regex and (
-        hits := scan_workspace_regex(ws, active_regex, repo_slug=repo_slug)
-    ):
-        return regex_block_result(run_id, spec, ws, hits), None, "fast"
+    hits: dict[str, tuple[str, ...]] = {}
+    if active_regex := privacy.regex_rules_for_repo(repo_slug):
+        hits["regex"] = scan_workspace_regex(ws, active_regex, repo_slug=repo_slug)
+    if privacy.gitleaks:
+        hits["gitleaks"] = scan_gitleaks(
+            workspace_texts(ws, whole_patches=False),
+            scratch_dir=host.limits.scratch_dir,
+        )
+    if found := {scanner: rules for scanner, rules in hits.items() if rules}:
+        return prescan_block_result(run_id, spec, ws, found), None, "fast"
 
     stage: PrivacyStage = "fast"
     inline_seats: SeatRunner | None = None

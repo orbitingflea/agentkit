@@ -5,7 +5,6 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import _config, _root
+from agentkit.helper import _config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KILL_SITE = REPO_ROOT / "tests" / "helper" / "kill_sweep_site"
@@ -256,10 +255,10 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
     assert kills >= 6, f"expected at least 6 kill points, got {kills}"
 
 
-def test_a2_concurrent_50_hooks_and_thread_collision_safety(
+def test_a2_concurrent_50_hooks_never_drop_or_collide(
     tree: Any, clock: Any, spawner: Any
 ) -> None:
-    """50 concurrent hook processes + concurrent in-process threads never drop or collide."""
+    """50 concurrent hook processes never drop or collide."""
     pkg_dir = tree.tmp / "pkgs"
     pkg_dir.mkdir()
     _write_fake_agentkit(pkg_dir)
@@ -334,20 +333,6 @@ def test_a2_concurrent_50_hooks_and_thread_collision_safety(
         for eid in json.loads(line)
     ]
     assert Counter(delivered) == Counter(expected_ids)
-
-    # Also verify I0.3: concurrent threads in one process produce unique <ns>.<pid>.<rand8>.json names.
-    enqueue = _root.Root(tree.root_for("s-thr", "light")).enqueue
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        futs = [
-            pool.submit(enqueue, _event(session_id="s-thr", event_id=f"t-{i}"))
-            for i in range(32)
-        ]
-        for f in futs:
-            f.result()
-    names = tree.queue_files(tree.root_for("s-thr", "light"))
-    assert len(names) == 32
-    pattern = re.compile(r"^\d+\.\d+\.[0-9a-f]{8}\.json$")
-    assert all(pattern.match(n) for n in names)
 
 
 def test_a5_crash_loop_dead_letters_after_max_tries(tmp_path: Path) -> None:

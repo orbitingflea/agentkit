@@ -3,24 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     GateError,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     init_v3_pool,
@@ -29,6 +20,7 @@ from agentkit.memory import (
     run_compactor,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._support import host_config
 
 _SRC_A = "repo:a.md#L1#sha:0123456789aa"
 _SRC_B = "repo:b.md#L1#sha:0123456789ab"
@@ -36,19 +28,7 @@ _SRC_C = "repo:c.md#L1#sha:0123456789ac"
 
 
 def _make_cfg(tmp_path: Path, synced: Path, local: Path) -> HostConfig:
-    seat = SeatProfile(name="fake-seat", runner="fake", model="m")
-    return HostConfig(
-        host=HostIdentity(id="h-test", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(enabled=True, profile=seat),
-        custom_runners=MappingProxyType({}),
-    )
+    return host_config(tmp_path / "state", synced=synced, local=local, compactor={})
 
 
 def test_compactor_cross_channel_merge_split_delete_allows_prose_citations(

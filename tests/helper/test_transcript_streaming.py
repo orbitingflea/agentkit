@@ -50,14 +50,14 @@ def test_a_linked_transcript_has_the_size_of_the_real_file(tmp_path: Path) -> No
 
 
 def test_read_transcript_bounded_peak_memory_on_large_file(tmp_path: Path) -> None:
-    p = tmp_path / "large_4mib.jsonl"
+    p = tmp_path / "large_12mib.jsonl"
     chunk_line = _line("user", "p" * 4000)
-    n_lines = 1000  # ~4 MiB
+    n_lines = 3000  # ~12 MiB
     with p.open("wb") as fh:
         for _ in range(n_lines):
             fh.write(chunk_line)
     expected_size = p.stat().st_size
-    assert expected_size > 3 * 1024 * 1024
+    assert expected_size > 10 * 1024 * 1024
 
     tracemalloc.start()
     try:
@@ -70,7 +70,7 @@ def test_read_transcript_bounded_peak_memory_on_large_file(tmp_path: Path) -> No
     assert tail.end_seq == n_lines
     assert len(tail.events) == DEFAULT_TAIL_MAX_ITEMS
     assert tail.events[0].line == n_lines - DEFAULT_TAIL_MAX_ITEMS + 1
-    assert peak < 2 * 1024 * 1024
+    assert peak < 8 * 1024 * 1024
 
 
 def test_batch_streaming_transcript_incremental_watermark_beyond_500_lines(

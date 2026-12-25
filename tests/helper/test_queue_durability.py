@@ -71,7 +71,7 @@ def test_a7_transient_failure_retains_files_and_backs_off(
     conf = tree.conf({"p": mod})
 
     root = tree.root_for("s-a7", "light")
-    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-1"))
+    tree.enqueue("s-a7", "light", tree.event(session_id="s-a7", id="stop-1"))
 
     # Run 1: status="error" -> retry_at set, crashes cleared, queue file retained.
     _cli.run(root, conf)
@@ -84,7 +84,7 @@ def test_a7_transient_failure_retains_files_and_backs_off(
 
     # 10s later: hook admits stop-2 without spawning; run exits under backoff.
     clock.advance(10.0)
-    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-2"))
+    tree.enqueue("s-a7", "light", tree.event(session_id="s-a7", id="stop-2"))
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 1
     assert len(tree.queue_files(root)) == 2
@@ -100,7 +100,7 @@ def test_a7_transient_failure_retains_files_and_backs_off(
 
     # 61s later: turn succeeds -> mark updated, retry_at cleared, queue unlinked.
     clock.advance(61.0)
-    Root(root).enqueue(tree.event(session_id="s-a7", id="stop-3"))
+    tree.enqueue("s-a7", "light", tree.event(session_id="s-a7", id="stop-3"))
     _cli.run(root, conf)
     assert len(fake_agent.session_turns) == 3
     assert handled == ["ok"]
@@ -201,7 +201,34 @@ def test_i0_1_and_i0_2_future_timestamp_clamping_and_fsync(
     monkeypatch.setattr(
         _cli.os, "fsync", lambda fd: (fsync_calls.append(fd), real_fsync(fd))[1]
     )
-    Root(root).enqueue(tree.event(session_id="fsync-sess"))
-    assert len(fsync_calls) == 1
     Root(root).save(st)
-    assert len(fsync_calls) == 2
+    assert len(fsync_calls) == 1
+
+
+def test_scan_continues_when_dead_letter_rename_fails(tree: Any) -> None:
+    root = tree.root_for("s-dead-dir", "light")
+    q = root / "queue"
+    q.mkdir(parents=True)
+    (q / "1.json").write_text("{not-json", encoding="utf-8")
+    (q / "1.dead").mkdir()
+    tree.enqueue(
+        "s-dead-dir", "light", tree.event(session_id="s-dead-dir"), name="2.json"
+    )
+    scanned = Root(root).scan()
+    assert scanned is not None
+    _, files, evs = scanned
+    assert [f.name for f in files] == ["2.json"]
+    assert len(evs) == 1
+    assert not (q / "1.json").exists()
+
+    poison = tree.root_for("s-poison-dir", "light")
+    tree.enqueue(
+        "s-poison-dir", "light", tree.event(session_id="s-poison-dir"), name="1.json"
+    )
+    (poison / "queue" / "1.dead").mkdir()
+    st = Root(poison).load()
+    st["crashes"] = {"1.json": _config.MAX_TRIES}
+    Root(poison).save(st)
+    assert Root(poison).scan() is None
+    assert Root(poison).scan() is None
+    assert not (poison / "queue" / "1.json").exists()

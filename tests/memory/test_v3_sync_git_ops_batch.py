@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,28 +16,18 @@ from agentkit.memory import (
 )
 from agentkit.memory._git_commit import _sanitized_git_env
 from agentkit.memory._sync_git import read_git_v3_snapshot
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
+from tests.memory._support import git
 
 
 def _init_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@localhost")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@localhost")
 
 
 def _blob_oid(repo: Path, rel_path: str) -> str:
-    return _git(repo, "rev-parse", f"HEAD:{rel_path}")
+    return git(repo, "rev-parse", f"HEAD:{rel_path}")
 
 
 @pytest.mark.parametrize("packed", [False, True])
@@ -62,10 +51,10 @@ def test_read_git_v3_snapshot_batches_deduped_oids_and_preserves_bytes(
         target.write_bytes(content)
     (repo / "outside.txt").write_text("ignored", encoding="utf-8")
     (v3 / "notes.txt").write_text("ignored", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "seed")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "seed")
     if packed:
-        _git(repo, "repack", "-adq")
+        git(repo, "repack", "-adq")
 
     import agentkit.memory._sync_git as sg_mod
 
@@ -94,8 +83,8 @@ def test_read_git_v3_snapshot_empty_tree_skips_cat_file(
     repo = tmp_path / "repo"
     _init_repo(repo)
     (repo / "README.md").write_text("no v3 yet\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "init")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
 
     import agentkit.memory._sync_git as sg_mod
 
@@ -120,8 +109,8 @@ def test_read_git_v3_snapshot_fails_loud_on_missing_loose_blob(
     (v3 / "items").mkdir(parents=True)
     (v3 / "items" / "a.md").write_bytes(b"alpha")
     (v3 / "items" / "b.md").write_bytes(b"beta")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "seed")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "seed")
 
     oid = _blob_oid(repo, "v3/items/a.md")
     obj_path = repo / ".git" / "objects" / oid[:2] / oid[2:]
@@ -140,8 +129,8 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_loose_blob(
     v3 = repo / "v3"
     (v3 / "items").mkdir(parents=True)
     (v3 / "items" / "a.md").write_bytes(b"alpha content")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "seed")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "seed")
 
     oid = _blob_oid(repo, "v3/items/a.md")
     obj_path = repo / ".git" / "objects" / oid[:2] / oid[2:]
@@ -161,9 +150,9 @@ def test_read_git_v3_snapshot_fails_loud_on_corrupt_packfile(
     (v3 / "items").mkdir(parents=True)
     (v3 / "items" / "a.md").write_bytes(b"packed alpha content " * 50)
     (v3 / "items" / "b.md").write_bytes(b"packed beta content " * 50)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "seed")
-    _git(repo, "repack", "-adq")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "seed")
+    git(repo, "repack", "-adq")
 
     pack = next((repo / ".git" / "objects" / "pack").glob("*.pack"))
     raw = bytearray(pack.read_bytes())
@@ -182,15 +171,15 @@ def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
 ) -> None:
     bare = tmp_path / "bare.git"
     bare.mkdir()
-    _git(bare, "init", "-q", "--bare", "-b", "main")
+    git(bare, "init", "-q", "--bare", "-b", "main")
 
     repo_a = tmp_path / "a"
     repo_b = tmp_path / "b"
     state_a = tmp_path / "sa"
     state_b = tmp_path / "sb"
-    _git(tmp_path, "clone", "-q", str(bare), str(repo_a))
-    _git(repo_a, "config", "user.name", "A")
-    _git(repo_a, "config", "user.email", "a@localhost")
+    git(tmp_path, "clone", "-q", str(bare), str(repo_a))
+    git(repo_a, "config", "user.name", "A")
+    git(repo_a, "config", "user.email", "a@localhost")
     init_v3_pool(repo_a, Pool.SYNCED)
     for idx in range(10):
         append_item(
@@ -204,11 +193,11 @@ def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
             body=f"Base body {idx}.",
             auto_commit=True,
         )
-    _git(repo_a, "push", "-q", "-u", "origin", "main")
+    git(repo_a, "push", "-q", "-u", "origin", "main")
 
-    _git(tmp_path, "clone", "-q", str(bare), str(repo_b))
-    _git(repo_b, "config", "user.name", "B")
-    _git(repo_b, "config", "user.email", "b@localhost")
+    git(tmp_path, "clone", "-q", str(bare), str(repo_b))
+    git(repo_b, "config", "user.name", "B")
+    git(repo_b, "config", "user.email", "b@localhost")
 
     append_item(
         repo_a,
@@ -221,7 +210,7 @@ def test_3way_sync_merge_uses_one_cat_file_per_snapshot(
         body="Remote body.",
         auto_commit=True,
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
 
     append_item(
         repo_b,

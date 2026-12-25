@@ -82,8 +82,7 @@ def _build_argv(
             ]
         if system_prompt_file is not None:
             argv += ["--system-prompt-file", str(system_prompt_file)]
-        if extra_args:
-            argv += list(extra_args)
+        argv += extra_args
         if clean_resume is not None:
             argv += ["--resume", clean_resume]
         return argv, ()
@@ -129,8 +128,7 @@ def _build_argv(
                 argv += ["-C", str(cwd)]
             if not persist and clean_resume is None:
                 argv.append("--ephemeral")
-        if extra_args:
-            argv += list(extra_args)
+        argv += extra_args
         if clean_resume is not None:
             if not _UUID_RE.fullmatch(clean_resume):
                 raise InvalidResumeError(
@@ -161,76 +159,11 @@ def _build_argv(
             argv.append("--dangerously-skip-permissions")
             if not sandboxed and not writable:
                 argv += ["--settings", _AGY_READONLY_SETTINGS]
-        if extra_args:
-            argv += list(extra_args)
+        argv += extra_args
         if clean_resume is not None:
             argv += ["--conversation", clean_resume]
         return argv, ()
     raise ConfigError(f"unknown built-in runner {runner!r}")
-
-
-def host_argv_and_secrets(
-    runner: str,
-    program: str,
-    model: str,
-    effort: str,
-    *,
-    cwd: Path | None = None,
-    writable: bool = True,
-    persist: bool = False,
-    resume_id: str | None = None,
-    tools: Tools = FULL_TOOLS,
-    allowlist_dir: Path | None = None,
-    system_prompt_file: Path | None = None,
-    extra_args: Sequence[str] = (),
-) -> tuple[list[str], tuple[str, ...]]:
-    return _build_argv(
-        runner,
-        program,
-        model,
-        effort,
-        sandboxed=False,
-        cwd=cwd,
-        writable=writable,
-        persist=persist,
-        resume_id=resume_id,
-        tools=tools,
-        allowlist_dir=allowlist_dir,
-        system_prompt_file=system_prompt_file,
-        extra_args=extra_args,
-    )
-
-
-def host_argv(
-    runner: str,
-    program: str,
-    model: str,
-    effort: str,
-    *,
-    cwd: Path | None = None,
-    writable: bool = True,
-    persist: bool = False,
-    resume_id: str | None = None,
-    tools: Tools = FULL_TOOLS,
-    allowlist_dir: Path | None = None,
-    system_prompt_file: Path | None = None,
-    extra_args: Sequence[str] = (),
-) -> list[str]:
-    argv, _ = host_argv_and_secrets(
-        runner,
-        program,
-        model,
-        effort,
-        cwd=cwd,
-        writable=writable,
-        persist=persist,
-        resume_id=resume_id,
-        tools=tools,
-        allowlist_dir=allowlist_dir,
-        system_prompt_file=system_prompt_file,
-        extra_args=extra_args,
-    )
-    return argv
 
 
 def builtin_argv(

@@ -43,10 +43,10 @@ helper = "light"
     root = tree.root_for("sess-1", "light")
 
     def hook(event: str = "Stop") -> None:
-        before = set(Root(root).queued())
-        Root(root).enqueue(tree.event(event=event, transcript_path=str(tx)))
+        queued = tree.enqueue(
+            "sess-1", "light", tree.event(event=event, transcript_path=str(tx))
+        )
         assert not spawner.roots
-        (queued,) = set(Root(root).queued()) - before
         for path in (tx, queued):
             os.utime(path, (clock.now, clock.now))
 

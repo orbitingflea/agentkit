@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -155,11 +155,4 @@ def filter_tracker(
         return None
     if kept == tracker.pending:
         return tracker
-    return ReadTracker(
-        kept,
-        tracker.nudges,
-        tracker.transcript_path,
-        tracker.transcript_offset,
-        tracker.grace,
-        tracker.session_id,
-    )
+    return replace(tracker, pending=kept)

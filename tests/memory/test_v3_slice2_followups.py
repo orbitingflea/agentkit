@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,13 +21,13 @@ from agentkit.memory import (
     format_redirects,
     init_v3_pool,
     load_item,
-    mint_repo_source,
     publish,
     show_source,
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._ops import _plan_routing_repairs_with_deps
 from agentkit.memory._source import load_receipts
+from tests.memory._support import git, make_src
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -37,25 +35,6 @@ S3 = "s-03k9ma10003"
 S9 = "s-03k9ma10009"
 L1 = "l-03k9ma10001"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
-
-
-def _make_src(repo: Path, rel: str, text: str) -> str:
-    target = repo / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    return mint_repo_source(rel, 1, len(text.splitlines()), text)
 
 
 def test_230_234_publish_bare_dirs_and_init_bad_version(
@@ -92,9 +71,9 @@ def test_231_239_show_source_missing_only_fallback_and_multi_rev_snapshots(
     receipt_log = tmp_path / "receipts.jsonl"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src_v1 = _make_src(code, "v1.txt", "Evidence v1\n")
-    src_v2 = _make_src(code, "v2.txt", "Evidence v2\n")
-    src_l = _make_src(code, "l.txt", "Local evidence\n")
+    src_v1 = make_src(code, "v1.txt", "Evidence v1\n")
+    src_v2 = make_src(code, "v2.txt", "Evidence v2\n")
+    src_l = make_src(code, "l.txt", "Local evidence\n")
 
     id_s, _ = append_item(
         synced,
@@ -183,10 +162,10 @@ def test_232_240_241_242_redirects_h5_blocking_and_split_conflict_gate(
     receipt_log = tmp_path / "receipts.jsonl"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src1 = _make_src(code, "1.txt", "Fact 1\n")
-    src2 = _make_src(code, "2.txt", "Fact 2\n")
-    src3 = _make_src(code, "3.txt", "Fact 3\n")
-    src_l = _make_src(code, "l.txt", "Local fact\n")
+    src1 = make_src(code, "1.txt", "Fact 1\n")
+    src2 = make_src(code, "2.txt", "Fact 2\n")
+    src3 = make_src(code, "3.txt", "Fact 3\n")
+    src_l = make_src(code, "l.txt", "Local fact\n")
 
     # #240: Pre-existing H5 forbidden home path in synced remains blocking on unrelated publish!
     (synced / "v3" / "items" / f"{S9}.md").write_text(
@@ -372,15 +351,15 @@ def test_233_235_238_repair_deps_reverted_resolution_trailer_and_drain_warnings(
     code = tmp_path / "code"
     receipt_log = tmp_path / "receipts.jsonl"
     synced.mkdir()
-    _git(synced, "init", "-q")
-    _git(synced, "config", "user.name", "Tester")
-    _git(synced, "config", "user.email", "tester@example.com")
+    git(synced, "init", "-q")
+    git(synced, "config", "user.name", "Tester")
+    git(synced, "config", "user.email", "tester@example.com")
     init_v3_pool(synced, Pool.SYNCED)
-    _git(synced, "add", "v3")
-    _git(synced, "commit", "-qm", "init")
+    git(synced, "add", "v3")
+    git(synced, "commit", "-qm", "init")
 
-    src1 = _make_src(code, "a.txt", "Alpha\n")
-    src2 = _make_src(code, "b.txt", "Beta\n")
+    src1 = make_src(code, "a.txt", "Alpha\n")
+    src2 = make_src(code, "b.txt", "Beta\n")
 
     # #233: repair_routing records missing-item CAS dep (`v3/items/S9.md: None`).
     (synced / "v3" / "channels" / "global.md").write_text(
@@ -455,7 +434,7 @@ def test_233_235_238_repair_deps_reverted_resolution_trailer_and_drain_warnings(
     )
     assert res1.git is not None and res1.git.committed
     # Revert the resolution commit in git, then re-resolve the conflict.
-    _git(synced, "revert", "--no-edit", "HEAD")
+    git(synced, "revert", "--no-edit", "HEAD")
     res2 = publish(
         PublishRequest(
             pool=Pool.SYNCED,

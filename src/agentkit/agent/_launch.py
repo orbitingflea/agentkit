@@ -14,12 +14,10 @@ from agentkit.agent._host import run_host
 from agentkit.agent._limits import check_input_limit
 from agentkit.agent._sandbox import run_sandboxed
 from agentkit.agent._scrub import SecretScrubber
-from agentkit.agent._session import Session
 from agentkit.agent._store import DEFAULT_LEDGER, _Default
 from agentkit.agent._turn import (
     call_custom,
     check_common,
-    check_system_prompt,
     prepare_env,
     record_and_save,
     tools_kind,
@@ -37,10 +35,9 @@ from agentkit.agent._types import (
     Workspace,
     WorkspaceKind,
     _check_name,
+    check_system_prompt,
     check_tags,
 )
-
-__all__ = ["Session", "run"]
 
 
 def run(

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -34,14 +33,7 @@ from tests.memory.test_shared_pool import (
     _SHARED,
     Machines,
     _session,
-    running_machines,
 )
-
-
-@pytest.fixture
-def pool_machines(tmp_path: Path) -> Iterator[Machines]:
-    with running_machines(tmp_path) as made:
-        yield made
 
 
 def _run_git(cwd: Path, *args: str) -> str:
@@ -51,9 +43,9 @@ def _run_git(cwd: Path, *args: str) -> str:
 
 
 def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
-    pool_machines: Machines,
+    machines: Machines,
 ) -> None:
-    host, remote = pool_machines.paths("host"), pool_machines.paths("remote")
+    host, remote = machines.paths("host"), machines.paths("remote")
     assert host.layout.synced is not None and remote.layout.synced is not None
     first_id, _ = append_item(
         host.layout.synced,
@@ -66,9 +58,9 @@ def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
         body=_SHARED,
         auto_commit=False,
     )
-    assert pool_machines.sync() == []
+    assert machines.sync() == []
 
-    outside = pool_machines.root / "outside.md"
+    outside = machines.root / "outside.md"
     outside.write_text("outside", encoding="utf-8")
     symlink_card = remote.layout.synced / "v3" / "items" / f"{first_id}.md"
     symlink_card.unlink()
@@ -85,19 +77,19 @@ def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
         body="Second fact.",
         auto_commit=False,
     )
-    (warning,) = pool_machines.sync()
+    (warning,) = machines.sync()
     assert "symlink" in warning
     assert not committed_tx_path(remote.state_dir, Pool.SYNCED).exists()
 
     symlink_card.unlink()
-    assert pool_machines.sync() == []
+    assert machines.sync() == []
     assert len(list_catalog(remote.layout, state_dir=remote.state_dir).entries) == 2
 
 
 def test_copy_without_synced_url_refuses_extract_and_warns_on_sync(
-    pool_machines: Machines,
+    machines: Machines,
 ) -> None:
-    cfg = pool_machines.config("remote")
+    cfg = machines.config("remote")
     no_url_paths = replace(cfg.paths, synced_url=None)
     no_url_cfg = replace(cfg, paths=no_url_paths)
 
@@ -106,7 +98,7 @@ def test_copy_without_synced_url_refuses_extract_and_warns_on_sync(
 
     sid = _session(42)
     transcript = (
-        pool_machines.root / "remote" / ".claude" / "projects" / "p" / f"{sid}.jsonl"
+        machines.root / "remote" / ".claude" / "projects" / "p" / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text(
@@ -134,23 +126,23 @@ def test_copy_without_synced_url_refuses_extract_and_warns_on_sync(
     assert out.status == "runner_failed" and out.error_kind == "store_error"
     assert "without paths.synced_url" in out.error_message
     assert calls == 0
-    assert pool_machines.cards("remote", "local") == []
-    assert pool_machines.waiting() == []
+    assert machines.cards("remote", "local") == []
+    assert machines.waiting() == []
     assert iter_bookmarks(no_url_paths.state_dir) == []
 
 
 def test_cli_init_preserves_synced_url_when_synced_flag_matches_config(
-    pool_machines: Machines,
+    machines: Machines,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    folder = pool_machines.root / "cli_init"
+    folder = machines.root / "cli_init"
     folder.mkdir()
     shared_dir, shared2, other = folder / "shared", folder / "shared2", folder / "other"
     config = folder / "host.toml"
     config.write_text(
         f'[host]\nid = "c"\ntag = "c4"\n[paths]\nsynced = "{shared_dir}"\n'
-        f'synced_url = "{pool_machines.pool_url}"\nlocal = "{folder}/local"\n'
+        f'synced_url = "{machines.pool_url}"\nlocal = "{folder}/local"\n'
         f'state_dir = "{folder}/state"\n',
         encoding="utf-8",
     )
@@ -160,7 +152,7 @@ def test_cli_init_preserves_synced_url_when_synced_flag_matches_config(
     config2 = folder / "host2.toml"
     config2.write_text(
         f'[host]\nid = "c2"\ntag = "c5"\n[paths]\nsynced = "{shared2}"\n'
-        f'synced_url = "{pool_machines.pool_url}"\nstate_dir = "{folder}/state2"\n',
+        f'synced_url = "{machines.pool_url}"\nstate_dir = "{folder}/state2"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -171,7 +163,7 @@ def test_cli_init_preserves_synced_url_when_synced_flag_matches_config(
             host=None, synced=shared2, local=None, state_dir=folder / "custom-st"
         )
     )
-    assert resolved.synced_url == pool_machines.pool_url
+    assert resolved.synced_url == machines.pool_url
     assert cli_main(["init", "--synced", str(shared2)]) == 0
     assert (shared2 / ".read-only-copy").is_file()
 
@@ -190,13 +182,13 @@ def test_cli_init_preserves_synced_url_when_synced_flag_matches_config(
 
 
 def test_git_sync_commit_init_and_compactor_refuse_read_only_copy(
-    pool_machines: Machines,
+    machines: Machines,
 ) -> None:
-    remote = pool_machines.paths("remote")
+    remote = machines.paths("remote")
     assert remote.layout.synced is not None
     copy_root = remote.layout.synced
-    bare = pool_machines.root / "upstream.git"
-    _run_git(pool_machines.root, "init", "--bare", str(bare))
+    bare = machines.root / "upstream.git"
+    _run_git(machines.root, "init", "--bare", str(bare))
     _run_git(copy_root, "init")
     _run_git(copy_root, "config", "user.name", "test")
     _run_git(copy_root, "config", "user.email", "test@example.com")
@@ -218,7 +210,7 @@ def test_git_sync_commit_init_and_compactor_refuse_read_only_copy(
             copy_root,
             None,
             pool=Pool.SYNCED,
-            config=pool_machines.config("remote"),
+            config=machines.config("remote"),
             state_dir=remote.state_dir,
             auto_push=True,
         )

@@ -33,10 +33,8 @@ from agentkit.agent._session_stream_types import (
     extract_iso_date,
     extract_record_iso_date,
 )
-from agentkit.agent._view_archive import (
-    resolve_archive_config,
-    resolve_archived_for_session_id,
-)
+from agentkit.agent._view_archive import resolve_archived_for_session_id
+from agentkit.agent._view_archive_config import resolve_archive_config
 from agentkit.agent._view_render import render_trace_event
 from agentkit.agent._view_types import check_positive_int
 

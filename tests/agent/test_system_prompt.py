@@ -22,7 +22,7 @@ from agentkit.agent import (
     read_call,
     run,
 )
-from agentkit.agent._argv import builtin_argv, host_argv
+from agentkit.agent._argv import _build_argv, builtin_argv
 from agentkit.agent._host import prepare_system_prompt
 from agentkit.agent._sandbox import (
     _SANDBOX_SYSTEM_PROMPT_DIR,
@@ -135,8 +135,13 @@ def test_system_prompt_rejected_on_unsupported_runners_and_bad_values(
         with pytest.raises(ConfigError, match="system_prompt"):
             Session(cfg, host_ws, ledger_path=None, system_prompt="s")
         with pytest.raises(ConfigError, match="system_prompt"):
-            host_argv(
-                runner, f"/x/{runner}", "m", "high", system_prompt_file=Path("/tmp/p")
+            _build_argv(
+                runner,
+                f"/x/{runner}",
+                "m",
+                "high",
+                sandboxed=False,
+                system_prompt_file=Path("/tmp/p"),
             )
         with pytest.raises(ConfigError, match="system_prompt"):
             builtin_argv(

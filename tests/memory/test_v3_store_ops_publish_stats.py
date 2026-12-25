@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 import json
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -13,20 +12,12 @@ import pytest
 import agentkit.memory._ops as ops_mod
 import agentkit.memory._stats_signals as signals_mod
 from agentkit.memory import (
-    CompactorConfig,
     ConflictError,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerResult,
     Pool,
     PublishRequest,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     ValidationError,
-    WriteLintConfig,
     append_item,
     compute_stats,
     format_channel,
@@ -54,6 +45,7 @@ from agentkit.memory._stats_signals import (
     find_delivered_session_items,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._support import SMALL_DRAWERS, host_config
 
 SRC = "repo:notes.md#L1#sha:111111111111"
 
@@ -64,28 +56,11 @@ def _make_cfg(
     synced: Path | None,
     local: Path | None = None,
 ) -> HostConfig:
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    ext = SeatProfile(name="extractor", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=1,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        compactor={**SMALL_DRAWERS, "buffer_high": 1, "min_gap_minutes": 0.0},
     )
 
 

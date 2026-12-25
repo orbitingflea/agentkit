@@ -10,6 +10,7 @@ import secrets
 import stat
 import time
 from collections.abc import Callable, Generator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal, TypeAlias, TypeVar
@@ -87,8 +88,6 @@ def _read_state(path: Path) -> SubscriptionState | None:
         with contextlib.suppress(OSError):
             os.utime(fd)
         return state
-    except SubscriptionError:
-        raise
     except OSError as exc:
         raise SubscriptionError(
             f"cannot read subscription state {path}: {exc}"
@@ -262,12 +261,10 @@ def unsubscribe(
         next_tracker = filter_tracker(existing.read_tracker, norms, keep=False)
         if kept == existing.entries and next_tracker == existing.read_tracker:
             return existing
-        state = SubscriptionState(
-            SUBSCRIPTIONS_SCHEMA_VERSION,
-            kept,
-            existing.last_session_id,
-            _utc_now(),
-            allowlist=existing.allowlist,
+        state = replace(
+            existing,
+            entries=kept,
+            updated_at=_utc_now(),
             read_tracker=next_tracker,
         )
         _write_state(locked, scope.scope_id, state)
@@ -337,11 +334,11 @@ def sync_scope_state(
             and next_tracker == current.read_tracker
         ):
             return current, "same"
-        updated = SubscriptionState(
-            SUBSCRIPTIONS_SCHEMA_VERSION,
-            next_entries,
-            next_sid,
-            _utc_now(),
+        updated = replace(
+            current,
+            entries=next_entries,
+            last_session_id=next_sid,
+            updated_at=_utc_now(),
             allowlist=next_allow,
             read_tracker=next_tracker,
         )
@@ -366,23 +363,10 @@ def update_read_tracker(
             sync_pending_sentinel(home_dir, scope.scope_id, active=False)
             return None, None
         next_tracker, payload = transform(current)
-        if next_tracker is not None and not next_tracker.pending:
-            next_tracker = None
-        active = (
-            next_tracker is not None
-            and bool(next_tracker.pending)
-            and next_tracker.nudges < max_nudges
-        )
+        active = next_tracker is not None and next_tracker.nudges < max_nudges
         state = current
         if next_tracker != current.read_tracker:
-            state = SubscriptionState(
-                SUBSCRIPTIONS_SCHEMA_VERSION,
-                current.entries,
-                current.last_session_id,
-                current.updated_at,
-                allowlist=current.allowlist,
-                read_tracker=next_tracker,
-            )
+            state = replace(current, read_tracker=next_tracker)
             _write_state(subs_dir, scope.scope_id, state)
         sync_pending_sentinel(home_dir, scope.scope_id, active=active)
         return state, payload

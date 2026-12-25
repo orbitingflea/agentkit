@@ -6,26 +6,18 @@ import datetime
 import json
 import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     FileOp,
     GateError,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     PublishRequest,
-    SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     format_item,
@@ -45,6 +37,7 @@ from agentkit.memory._conflicts import RedirectEntry, format_redirects
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._stats_signals import compute_channel_signals
 from tests.memory._compactor_mcp_client import CompactorMcpClient
+from tests.memory._support import SMALL_DRAWERS, host_config
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -62,32 +55,12 @@ def _make_config(
     local: Path | None,
     repo_root: Path | None = None,
 ) -> HostConfig:
-    seat = SeatProfile(
-        name="compactor", runner="fake", model="test-model", effort="high"
-    )
-    ext_seat = SeatProfile(
-        name="extractor", runner="fake", model="ext-model", effort="low"
-    )
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(repo_root=repo_root),
-        ),
-        extractor=ExtractorConfig(profile=ext_seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=2,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=10.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        sources=SourcesConfig(repo_root=repo_root),
+        compactor={**SMALL_DRAWERS, "buffer_high": 2, "min_gap_minutes": 10.0},
     )
 
 

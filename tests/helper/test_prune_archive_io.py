@@ -1,8 +1,7 @@
-"""Tests for PR F5: Root.prune archiving, inode lock check, ENOENT retry, posted eviction, and open_regular."""
+"""Tests for Root.prune archiving, inode lock check, posted eviction, and open_regular."""
 
 from __future__ import annotations
 
-import errno
 import fcntl
 import json
 import os
@@ -12,14 +11,8 @@ from typing import Any
 
 import pytest
 
-from agentkit.agent import FileSessionTarget, SessionViewError
 from agentkit.helper import _cli, _config, _fs
 from agentkit.helper._root import Root
-
-
-def _utc_day(ts: float) -> str:
-    dt = datetime.fromtimestamp(ts, tz=UTC)
-    return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
 
 
 def _open_fd_count() -> int | None:
@@ -63,7 +56,7 @@ def test_prune_archives_idle_root_and_removes_empty_session_parent(
     Root(r_sib_idle).prune(now)
     Root(r_sib_live).prune(now)
 
-    day = _utc_day(now)
+    day = datetime.fromtimestamp(now, tz=UTC).date().isoformat()
     arch_solo = tree.state_root / "archive" / day / "sess11" / "light"
     assert not r_solo.exists()
     assert not r_solo.parent.exists()
@@ -171,7 +164,7 @@ def test_prune_aborts_cleanly_on_enotempty_race_and_sweep_skips_archive_and_slot
     assert (slots_sub / "queue" / "1.json").is_file()
 
 
-def test_lock_post_flock_inode_verification_and_enqueue_enoent_retry(
+def test_lock_post_flock_inode_verification(
     tree: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tree.state_root / "sess_ino" / "light"
@@ -215,26 +208,6 @@ def test_lock_post_flock_inode_verification_and_enqueue_enoent_retry(
     with r.lock() as got:
         assert got is True
 
-    # Root.enqueue() retries once on ENOENT (simulating concurrent Root.prune rmdir).
-    r_enq = Root(tree.state_root / "sess_enq" / "light")
-    real_atomic = _fs.atomic_write_json
-    attempts = 0
-
-    def atomic_once_enoent(path: Path, payload: Any) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            os.rmdir(r_enq.queue)
-            os.rmdir(r_enq.path)
-            raise FileNotFoundError(errno.ENOENT, "pruned", str(path))
-        real_atomic(path, payload)
-
-    monkeypatch.setattr("agentkit.helper._root.atomic_write_json", atomic_once_enoent)
-    dest = r_enq.enqueue(tree.event(session_id="sess_enq"))
-    assert attempts == 2
-    assert dest.is_file()
-    assert json.loads(dest.read_text("utf-8"))["session_id"] == "sess_enq"
-
 
 def test_save_evicts_old_posted_entries_past_idle_prune_window(
     tree: Any, clock: Any
@@ -275,9 +248,6 @@ def test_open_regular_and_unique_o_excl_enforced_across_python_io(
     for bad in (fifo, sym, sub):
         with pytest.raises(OSError):
             _fs.open_regular(bad, os.O_RDONLY)
-
-    with pytest.raises(SessionViewError):
-        FileSessionTarget(path=str(sym)).read_tail()
 
     # Root.lock(), Root.load(), and Root.scan() reject FIFO/symlink without blocking.
     r_bad = Root(tree.state_root / "sess_bad_io" / "light")

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -13,18 +12,12 @@ import pytest
 import agentkit.agent as agent_mod
 from agentkit.agent import AllowlistTools
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
     SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     format_channel,
     init_v3_pool,
@@ -43,6 +36,7 @@ from agentkit.memory._compactor_tool_state import (
     verify_requested_sources,
 )
 from tests.memory._compactor_mcp_client import CompactorMcpClient, mcp_test_env
+from tests.memory._support import host_config
 
 
 def _rpc_exchange(
@@ -72,19 +66,14 @@ def _make_cfg(
     runner: str = "fake",
     repo_root: Path | None = None,
 ) -> HostConfig:
-    seat = SeatProfile(name="compactor", runner=runner, model="m", effort="high")
     ext = SeatProfile(name="extractor", runner=runner, model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(repo_root=repo_root),
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0.0),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        sources=SourcesConfig(repo_root=repo_root),
+        seat=ext,
+        compactor={"min_gap_minutes": 0.0},
     )
 
 

@@ -66,11 +66,9 @@ def check_tags(tags: object, label: str) -> Mapping[str, str]:
     return MappingProxyType(dict(tags))
 
 
-# input_tokens excludes cache reads, output_tokens includes reasoning, and
-# context_tokens is the prompt size of the last model request (not summed).
 @dataclass(frozen=True, slots=True)
 class TokenUsage:
-    """Normalized per-turn token counts; ``input_tokens`` excludes cache reads and ``context_tokens`` is not summed."""
+    """Normalized per-turn token counts; ``input_tokens`` excludes cache reads, ``output_tokens`` includes reasoning, and ``context_tokens`` is the prompt size of the last model request."""
 
     input_tokens: int | None = None
     cache_read_tokens: int | None = None
@@ -229,11 +227,7 @@ class AllowlistTools:
     allow_readonly_builtins: bool = True
 
     def __post_init__(self) -> None:
-        if not isinstance(self.mcp_servers, Mapping):
-            raise ConfigError(
-                "AllowlistTools.mcp_servers has the wrong type:"
-                f" {type(self.mcp_servers).__name__}"
-            )
+        _check_type(self.mcp_servers, Mapping, "AllowlistTools.mcp_servers")
         servers: dict[str, McpServer] = {}
         for name, server in self.mcp_servers.items():
             _check_mcp_server_name(name, "AllowlistTools.mcp_servers key")
@@ -341,6 +335,19 @@ class HostWorkspace:
 Workspace: TypeAlias = SandboxWorkspace | HostWorkspace
 
 
+def check_system_prompt(
+    system_prompt: object,
+    runner: RunnerKind | CustomRunner,
+    *,
+    label: str = "system_prompt",
+) -> None:
+    if system_prompt is None:
+        return
+    _check_name(system_prompt, label, empty_ok=True)
+    if isinstance(runner, str) and runner != "claude":
+        raise ConfigError(f"runner {runner!r} does not support system_prompt")
+
+
 @dataclass(frozen=True, slots=True)
 class OneShotRequest:
     """Immutable turn request passed to built-in or custom runners."""
@@ -371,14 +378,11 @@ class OneShotRequest:
             raise ConfigError(
                 "SandboxWorkspace does not support AllowlistTools with mcp_servers"
             )
-        if self.system_prompt is not None:
-            _check_name(
-                self.system_prompt, "OneShotRequest.system_prompt", empty_ok=True
-            )
-            if isinstance(self.config.runner, str) and self.config.runner != "claude":
-                raise ConfigError(
-                    f"runner {self.config.runner!r} does not support system_prompt"
-                )
+        check_system_prompt(
+            self.system_prompt,
+            self.config.runner,
+            label="OneShotRequest.system_prompt",
+        )
 
 
 @dataclass(frozen=True, slots=True)

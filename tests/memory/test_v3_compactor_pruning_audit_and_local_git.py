@@ -3,27 +3,16 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     ValidationError,
-    WriteLintConfig,
     append_item,
     commit_v3_snapshot,
     init_v3_pool,
@@ -37,57 +26,24 @@ from agentkit.memory._compactor_ops import (
 )
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
+from tests.memory._support import SMALL_DRAWERS, git, host_config
 
 
 def _init_git(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q")
-    _git(repo, "config", "user.name", "Tester")
-    _git(repo, "config", "user.email", "tester@example.com")
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Tester")
+    git(repo, "config", "user.email", "tester@example.com")
 
 
 def _make_config(
     tmp_path: Path, *, synced: Path | None, local: Path | None = None
 ) -> HostConfig:
-    seat = SeatProfile(
-        name="compactor", runner="fake", model="test-model", effort="high"
-    )
-    ext_seat = SeatProfile(
-        name="extractor", runner="fake", model="ext-model", effort="low"
-    )
-    return HostConfig(
-        host=HostIdentity(id="test-host", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=ext_seat),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(
-            enabled=True,
-            profile=seat,
-            drawer_soft_min=2,
-            drawer_soft_max=5,
-            buffer_high=2,
-            buffer_batch_size=10,
-            patrol_interval_hours=4.0,
-            min_gap_minutes=0.0,
-        ),
-        custom_runners=MappingProxyType({}),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        compactor={**SMALL_DRAWERS, "buffer_high": 2, "min_gap_minutes": 0.0},
     )
 
 
@@ -172,8 +128,8 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
     synced = tmp_path / "synced"
     _init_git(synced)
     init_v3_pool(synced, Pool.SYNCED)
-    _git(synced, "add", "v3")
-    _git(synced, "commit", "-qm", "init v3")
+    git(synced, "add", "v3")
+    git(synced, "commit", "-qm", "init v3")
     cfg = _make_config(tmp_path, synced=synced)
 
     old_id, _ = append_item(
@@ -187,15 +143,31 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         body="Accurate detail about a finished 2024 migration.",
         as_of="2024-06-01",
     )
+    log_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        state_dir=cfg.paths.state_dir,
+        host_tag="a1",
+        keywords="migration, progress",
+        summary="Migration progress note",
+        sources=("repo:mig.md#L2#sha:0123456789ab",),
+        body="Step three of the migration ran today.",
+        as_of="2024-06-01",
+    )
 
     def _file_old(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
             res = mcp.call(
                 "apply_operations",
-                {"operations": [{"op": "file", "id": old_id, "channels": ["global"]}]},
+                {
+                    "operations": [
+                        {"op": "file", "id": iid, "channels": ["global"]}
+                        for iid in (old_id, log_id)
+                    ]
+                },
             )
             assert not res.is_error, res.text
-        return OrganizerResult(reply="Filed old card.")
+        return OrganizerResult(reply="Filed old cards.")
 
     run_compactor(
         synced,
@@ -228,7 +200,12 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
                             "op": "delete_item",
                             "id": old_id,
                             "reason": "no_longer_useful",
-                        }
+                        },
+                        {
+                            "op": "delete_item",
+                            "id": log_id,
+                            "reason": "progress_log",
+                        },
                     ],
                     "notes": "Pruned finished migration card.\nResolution: pair=s-a,s-b revs=1,2 hashes=3,4 host=fake",
                 },
@@ -249,9 +226,11 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
     )
     assert out.status == "applied"
     assert attempts == 2
-    assert out.deleted_reasons == ((old_id, "no_longer_useful"),)
+    reasons = {old_id: "no_longer_useful", log_id: "progress_log"}
+    assert dict(out.deleted_reasons) == reasons
     assert len(out.notes) == 1
-    assert not (synced / "v3" / "items" / f"{old_id}.md").exists()
+    for iid in reasons:
+        assert not (synced / "v3" / "items" / f"{iid}.md").exists()
 
     log_rows = [
         json.loads(line)
@@ -260,134 +239,19 @@ def test_patrol_deletion_audit_trail_in_jsonl_and_git_commit_with_recovery(
         .splitlines()
     ]
     last_row = log_rows[-1]
-    assert last_row["deleted"] == [{"id": old_id, "reason": "no_longer_useful"}]
+    assert {e["id"]: e["reason"] for e in last_row["deleted"]} == reasons
     assert len(last_row["notes"]) == 1
     assert "Pruned finished migration card." in last_row["notes"][0]
 
-    commit_msg = _git(synced, "show", "-s", "--format=%B", "HEAD")
+    commit_msg = git(synced, "show", "-s", "--format=%B", "HEAD")
     assert "Deleted:" in commit_msg
-    assert f"- {old_id} (no_longer_useful)" in commit_msg
+    for iid, reason in reasons.items():
+        assert f"- {iid} ({reason})" in commit_msg
     assert "Notes:" not in commit_msg
     assert "Resolution:" not in commit_msg
 
-    recovered = _git(synced, "show", f"HEAD~1:v3/items/{old_id}.md")
+    recovered = git(synced, "show", f"HEAD~1:v3/items/{old_id}.md")
     assert "finished 2024 migration" in recovered
-
-
-def test_buffer_triage_preserves_explicit_discard_reasons_and_notes(
-    tmp_path: Path,
-) -> None:
-    synced = tmp_path / "synced"
-    _init_git(synced)
-    init_v3_pool(synced, Pool.SYNCED)
-    _git(synced, "add", "v3")
-    _git(synced, "commit", "-qm", "init v3")
-    cfg = _make_config(tmp_path, synced=synced)
-
-    id_obj, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="retired-a",
-        summary="Low-value card A",
-        sources=("repo:a.md#L1#sha:0123456789aa",),
-        body="Low-value card A.",
-    )
-    id_map, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="obsolete-b",
-        summary="Obsolete card B",
-        sources=("repo:b.md#L1#sha:0123456789ab",),
-        body="Obsolete card B.",
-    )
-    id_default, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="pr-log",
-        summary="Progress log C",
-        sources=("repo:c.md#L1#sha:0123456789ac",),
-        body="Merged PR #12.",
-    )
-    id_direct, _ = append_item(
-        synced,
-        Pool.SYNCED,
-        state_dir=cfg.paths.state_dir,
-        host_tag="a1",
-        keywords="superseded-d",
-        summary="Superseded card D",
-        sources=("repo:d.md#L1#sha:0123456789ad",),
-        body="Superseded card D.",
-    )
-
-    def _triage_runner(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            res = mcp.call(
-                "apply_operations",
-                {
-                    "operations": [
-                        {
-                            "op": "delete_item",
-                            "id": id_obj,
-                            "reason": "no_longer_useful",
-                        },
-                        {"op": "delete_item", "id": id_map, "reason": "obsolete"},
-                        {
-                            "op": "delete_item",
-                            "id": id_default,
-                            "reason": "progress_log",
-                        },
-                        {
-                            "op": "delete_item",
-                            "id": id_direct,
-                            "reason": "superseded",
-                        },
-                    ],
-                    "notes": "Cleaned four buffered cards with explicit reasons.",
-                },
-            )
-            assert not res.is_error, res.text
-        return OrganizerResult(reply="Cleaned four buffered cards.")
-
-    out = run_compactor(
-        synced,
-        None,
-        pool=Pool.SYNCED,
-        config=cfg,
-        state_dir=cfg.paths.state_dir,
-        mode="flush",
-        runner_override={"fake": _triage_runner},
-        enforce_min_gap=False,
-    )
-    assert out.status == "applied"
-    reasons_by_id = dict(out.deleted_reasons)
-    assert reasons_by_id == {
-        id_obj: "no_longer_useful",
-        id_map: "obsolete",
-        id_default: "progress_log",
-        id_direct: "superseded",
-    }
-
-    log_rows = [
-        json.loads(line)
-        for line in (cfg.paths.state_dir / "compactor.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    assert {e["id"]: e["reason"] for e in log_rows[-1]["deleted"]} == reasons_by_id
-    assert log_rows[-1]["notes"] == [
-        "Cleaned four buffered cards with explicit reasons."
-    ]
-
-    commit_msg = _git(synced, "show", "-s", "--format=%B", "HEAD")
-    for iid, reason in reasons_by_id.items():
-        assert f"- {iid} ({reason})" in commit_msg
-    assert "Notes:" not in commit_msg
 
 
 def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -> None:
@@ -395,17 +259,17 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
     rc = cli_main(["init", "--local", str(cli_local), "--json"])
     assert rc == 0
     assert (cli_local / ".git").is_dir()
-    assert _git(cli_local, "remote").strip() == ""
-    assert "init local v3 snapshot" in _git(cli_local, "log", "-n1", "--format=%s")
+    assert git(cli_local, "remote").strip() == ""
+    assert "init local v3 snapshot" in git(cli_local, "log", "-n1", "--format=%s")
 
     # Configure a bare remote on local pool and verify auto_push NEVER pushes local.
     bare = tmp_path / "local-remote.git"
     bare.mkdir()
-    _git(bare, "init", "--bare", "-q")
-    _git(cli_local, "remote", "add", "origin", str(bare))
-    branch = _git(cli_local, "symbolic-ref", "--short", "HEAD").strip()
-    _git(cli_local, "config", f"branch.{branch}.remote", "origin")
-    _git(cli_local, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+    git(bare, "init", "--bare", "-q")
+    git(cli_local, "remote", "add", "origin", str(bare))
+    branch = git(cli_local, "symbolic-ref", "--short", "HEAD").strip()
+    git(cli_local, "config", f"branch.{branch}.remote", "origin")
+    git(cli_local, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
 
     cfg = _make_config(tmp_path, synced=None, local=cli_local)
     lid, pub_res = append_item(
@@ -420,13 +284,13 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
         auto_push=True,
     )
     assert pub_res.git is not None and pub_res.git.committed and not pub_res.git.pushed
-    assert _git(bare, "branch").strip() == ""
+    assert git(bare, "branch").strip() == ""
 
     snap_res = commit_v3_snapshot(
         cli_local, Pool.LOCAL, state_dir=cfg.paths.state_dir, auto_push=True
     )
     assert not snap_res.pushed
-    assert _git(bare, "branch").strip() == ""
+    assert git(bare, "branch").strip() == ""
 
     def _delete_local(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
@@ -458,9 +322,9 @@ def test_local_init_cutover_git_archival_and_never_auto_pushed(tmp_path: Path) -
         enforce_min_gap=False,
     )
     assert out_local.status == "applied"
-    assert _git(bare, "branch").strip() == ""
+    assert git(bare, "branch").strip() == ""
     assert not (cli_local / "v3" / "items" / f"{lid}.md").exists()
-    assert f"- {lid} (no_longer_useful)" in _git(
+    assert f"- {lid} (no_longer_useful)" in git(
         cli_local, "show", "-s", "--format=%B", "HEAD"
     )
-    assert "/var/tmp/cache" in _git(cli_local, "show", f"HEAD~1:v3/items/{lid}.md")
+    assert "/var/tmp/cache" in git(cli_local, "show", f"HEAD~1:v3/items/{lid}.md")

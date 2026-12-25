@@ -7,7 +7,6 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import pytest
@@ -20,18 +19,12 @@ from agentkit.agent import (
 )
 from agentkit.memory import (
     AgentKitMemoryError,
-    CompactorConfig,
     ConflictRecord,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     append_item,
     compute_stats,
@@ -51,17 +44,7 @@ from agentkit.memory._sync_git import read_git_v3_snapshot
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 from agentkit.memory.helper_plugin import handle, requests
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
+from tests.memory._support import git, host_config
 
 
 def _make_cfg(
@@ -72,21 +55,17 @@ def _make_cfg(
     write_lint_model: bool = False,
 ) -> HostConfig:
     seat = SeatProfile(name="seat-a", runner="mock", model="m", effort="high")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced, local=local),
-            state_dir=tmp_path / "state",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=seat),
+    return host_config(
+        tmp_path / "state",
+        synced=synced,
+        local=local,
+        seat=seat,
         write_lint=WriteLintConfig(
             enabled=True,
             model_enabled=write_lint_model,
             profile=seat if write_lint_model else None,
         ),
-        compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0),
-        custom_runners=MappingProxyType({}),
+        compactor={"min_gap_minutes": 0},
     )
 
 
@@ -207,14 +186,14 @@ def _init_bare_and_clone(tmp_path: Path, *names: str) -> tuple[Path, list[Path]]
     for idx, name in enumerate(names):
         repo = tmp_path / name
         subprocess.run(["git", "clone", "-q", str(bare), str(repo)], check=True)
-        _git(repo, "config", "user.name", name)
-        _git(repo, "config", "user.email", f"{name}@test")
+        git(repo, "config", "user.name", name)
+        git(repo, "config", "user.email", f"{name}@test")
         if idx == 0:
             init_v3_pool(repo, Pool.SYNCED, checked_date="2026-12-15")
-            _git(repo, "add", "-A")
-            _git(repo, "commit", "-qm", "init")
-            branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-            _git(repo, "push", "-q", "-u", "origin", branch)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "init")
+            branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            git(repo, "push", "-q", "-u", "origin", branch)
         clones.append(repo)
     return bare, clones
 
@@ -432,7 +411,7 @@ def test_i15_git_blob_read_failure_fails_loud(
         body="Remote body.",
         auto_commit=True,
     )
-    _git(repo_a, "push", "-q")
+    git(repo_a, "push", "-q")
     append_item(
         repo_b,
         Pool.SYNCED,
@@ -461,8 +440,8 @@ def test_i15_git_blob_read_failure_fails_loud(
     with pytest.raises(AgentKitMemoryError, match="cat-file failed"):
         read_git_v3_snapshot(str(repo_b), "HEAD", {})
 
-    head_before = _git(repo_b, "rev-parse", "HEAD")
+    head_before = git(repo_b, "rev-parse", "HEAD")
     res = sync_synced_pool(repo_b, state_dir=state_b)
     assert res.status == "error"
     assert "cat-file failed" in res.error_message
-    assert _git(repo_b, "rev-parse", "HEAD") == head_before
+    assert git(repo_b, "rev-parse", "HEAD") == head_before

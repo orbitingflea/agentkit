@@ -11,7 +11,7 @@ from pathlib import Path
 
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
 from agentkit.agent._allowlist import prepare_allowlist, write_private_text
-from agentkit.agent._argv import host_argv_and_secrets
+from agentkit.agent._argv import _build_argv
 from agentkit.agent._builtin import BwrapWrap, SpawnPlan, run_builtin
 from agentkit.agent._env_hook import PreparedLaunch, find_mount, host_bwrap_options
 from agentkit.agent._errors import ConfigError
@@ -44,7 +44,6 @@ def prepare_system_prompt(
         return
     with tempfile.TemporaryDirectory(prefix="agentkit-sysprompt-") as td:
         root = Path(os.path.realpath(td))
-        os.chmod(root, 0o700)
         path = root / "system_prompt.txt"
         write_private_text(path, system_prompt)
         yield path
@@ -76,7 +75,7 @@ def _plan_host(
     program: str,
     active: PreparedLaunch | None,
     *,
-    agy_session_used: list[tuple[Path, str]] | None = None,
+    agy_session_used: list[tuple[Path, str]],
 ) -> Generator[SpawnPlan, None, None]:
     env = _host_env(req.config, runner=runner)
     bwrap: str | None = None
@@ -122,17 +121,17 @@ def _plan_host(
         prepare_system_prompt(req.system_prompt) as system_prompt_file,
     ):
         if (
-            agy_session_used is not None
-            and session_token is not None
+            session_token is not None
             and allowlist_dir is not None
             and allowlist_dir.name == f"s-{session_token}"
         ):
             agy_session_used.append((orig_home, session_token))
-        argv, secrets = host_argv_and_secrets(
+        argv, secrets = _build_argv(
             runner,
             program,
             model,
             effort,
+            sandboxed=False,
             cwd=workspace.cwd,
             writable=workspace.writable,
             persist=req.persist_session,

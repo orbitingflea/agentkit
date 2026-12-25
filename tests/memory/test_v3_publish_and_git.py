@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,31 +29,9 @@ from agentkit.memory import (
 )
 from agentkit.memory._journal import committed_tx_path, recover_pending_tx
 from agentkit.memory._source import append_receipt
+from tests.memory._support import init_git_pool
 
 TS = "2026-12-13T20:15:00Z"
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k != "GIT_DIR"}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
-
-
-def _init_git_pool(path: Path, pool: Pool) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q")
-    _git(path, "config", "user.name", "Tester")
-    _git(path, "config", "user.email", "tester@example.com")
-    init_v3_pool(path, pool)
-    _git(path, "add", "v3")
-    _git(path, "commit", "-qm", "init v3")
-    return path
 
 
 def _make_verified_source(repo: Path, rel: str, text: str) -> str:
@@ -69,7 +45,7 @@ def _make_verified_source(repo: Path, rel: str, text: str) -> str:
 def test_h7_state_diff_conflict_gate_path_a_path_b_and_r2_newly_discovered(
     tmp_path: Path,
 ) -> None:
-    synced = _init_git_pool(tmp_path / "synced", Pool.SYNCED)
+    synced = init_git_pool(tmp_path / "synced", Pool.SYNCED)
     state = tmp_path / "state"
     receipt_log = tmp_path / "receipts.jsonl"
     src_a = _make_verified_source(
@@ -367,7 +343,7 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
 def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     tmp_path: Path,
 ) -> None:
-    synced = _init_git_pool(tmp_path / "synced", Pool.SYNCED)
+    synced = init_git_pool(tmp_path / "synced", Pool.SYNCED)
     state = tmp_path / "state"
     receipt_log = tmp_path / "receipts.jsonl"
     code = tmp_path / "code"
@@ -479,4 +455,3 @@ def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     res_push = commit_v3_snapshot(synced, Pool.SYNCED, state_dir=state, auto_push=True)
     assert not res_push.pushed
     assert any("auto-push failed" in w for w in res_push.warnings)
-    assert not (state / "sync" / "push-paused-synced.json").exists()

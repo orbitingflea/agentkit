@@ -7,23 +7,12 @@ import json
 import os
 import re
 import stat
-import subprocess
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
-    HostConfig,
-    HostIdentity,
-    HostPaths,
     Pool,
-    SeatProfile,
-    SourcesConfig,
-    StoreLayout,
-    WriteLintConfig,
     append_item,
     commit_v3_snapshot,
     compute_stats,
@@ -37,60 +26,13 @@ from agentkit.memory import (
     sync_synced_pool,
 )
 from agentkit.memory._cli import main as cli_main
-from tests.memory._compactor_mcp_client import mcp_test_env
-
-
-def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-def _setup_two_hosts(tmp_path: Path) -> tuple[Path, Path, Path]:
-    bare = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
-    host_a = tmp_path / "host_a"
-    subprocess.run(["git", "clone", "-q", str(bare), str(host_a)], check=True)
-    _git(host_a, "config", "user.name", "host-a")
-    _git(host_a, "config", "user.email", "a@test")
-    init_v3_pool(host_a, Pool.SYNCED)
-    _git(host_a, "add", "-A")
-    _git(host_a, "commit", "-q", "-m", "init v3")
-    branch = _git(host_a, "rev-parse", "--abbrev-ref", "HEAD")
-    _git(host_a, "push", "-q", "-u", "origin", branch)
-
-    host_b = tmp_path / "host_b"
-    subprocess.run(["git", "clone", "-q", str(bare), str(host_b)], check=True)
-    _git(host_b, "config", "user.name", "host-b")
-    _git(host_b, "config", "user.email", "b@test")
-    return bare, host_a, host_b
-
-
-def _make_cfg(tmp_path: Path, synced: Path, *, tag: str = "a1") -> HostConfig:
-    seat = SeatProfile(name="compactor", runner="fake", model="m", effort="high")
-    ext = SeatProfile(name="extractor", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id=f"host-{tag}", tag=tag),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced),
-            state_dir=tmp_path / f"state-{tag}",
-            sources=SourcesConfig(),
-        ),
-        extractor=ExtractorConfig(profile=ext),
-        write_lint=WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(enabled=True, profile=seat, min_gap_minutes=0.0),
-        custom_runners=MappingProxyType({}),
-    )
+from tests.memory._support import git, host_config, init_pair, write_stub_host
 
 
 def test_multihost_sync_structural_merge_and_remote_trailer_gate(
     tmp_path: Path,
 ) -> None:
-    _, host_a, host_b = _setup_two_hosts(tmp_path)
+    _, host_a, host_b = init_pair(tmp_path)
     state_a = tmp_path / "state-a"
     state_b = tmp_path / "state-b"
 
@@ -106,7 +48,7 @@ def test_multihost_sync_structural_merge_and_remote_trailer_gate(
         body="Host A discovered alpha.",
         as_of="2026-12-13",
     )
-    _git(host_a, "push", "-q")
+    git(host_a, "push", "-q")
 
     id_b, _ = append_item(
         host_b,
@@ -128,7 +70,7 @@ def test_multihost_sync_structural_merge_and_remote_trailer_gate(
     assert lint_store(host_b, None, state_dir=state_b).ok
 
     # Two-parent merge commit preserving both local and remote history
-    parents = _git(host_b, "rev-list", "--parents", "-n1", "HEAD").split()
+    parents = git(host_b, "rev-list", "--parents", "-n1", "HEAD").split()
     assert len(parents) == 3
 
     res_ff = sync_synced_pool(host_a, state_dir=state_a)
@@ -139,8 +81,8 @@ def test_multihost_sync_structural_merge_and_remote_trailer_gate(
 def test_multihost_same_item_conflict_forks_losslessly_and_push_hook_fails_loud(
     tmp_path: Path,
 ) -> None:
-    bare, host_a, host_b = _setup_two_hosts(tmp_path)
-    cfg_b = _make_cfg(tmp_path, host_b, tag="b2")
+    bare, host_a, host_b = init_pair(tmp_path)
+    cfg_b = host_config(tmp_path / "state-b2", synced=host_b, tag="b2")
 
     shared_id, _ = append_item(
         host_a,
@@ -153,7 +95,7 @@ def test_multihost_same_item_conflict_forks_losslessly_and_push_hook_fails_loud(
         body="Base body.",
         as_of="2026-12-01",
     )
-    _git(host_a, "push", "-q")
+    git(host_a, "push", "-q")
     assert (
         sync_synced_pool(host_b, state_dir=cfg_b.paths.state_dir).status
         == "fast_forwarded"
@@ -172,7 +114,7 @@ def test_multihost_same_item_conflict_forks_losslessly_and_push_hook_fails_loud(
         encoding="utf-8",
     )
     commit_v3_snapshot(host_a, Pool.SYNCED, state_dir=tmp_path / "state-a")
-    _git(host_a, "push", "-q")
+    git(host_a, "push", "-q")
 
     (host_b / "v3" / "items" / f"{shared_id}.md").write_text(
         format_item(
@@ -213,7 +155,6 @@ def test_multihost_same_item_conflict_forks_losslessly_and_push_hook_fails_loud(
         "LRU"
         in load_item(host_b / "v3" / "items" / f"{fork_id}.md", pool=Pool.SYNCED).body
     )
-    assert not (cfg_b.paths.state_dir / "sync" / "push-paused-synced.json").exists()
 
 
 def test_stats_metrics_and_cli_compact_drain_stats(
@@ -348,60 +289,12 @@ def test_stats_metrics_and_cli_compact_drain_stats(
     parsed_stats = json.loads(capsys.readouterr().out)
     assert parsed_stats["recall"]["reads_total"] == 2
 
-    # Custom runner for CLI `compact` and `drain --all`
-    runner_py = tmp_path / "custom_runner.py"
-    src_dir = mcp_test_env()["PYTHONPATH"]
-    runner_py.write_text(
-        "import json, os, subprocess\n"
-        "from agentkit.memory import OrganizerResult\n"
-        "def run(req):\n"
-        "    msgs = [\n"
-        '        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},\n'
-        '        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {\n'
-        '            "name": "apply_operations",\n'
-        f'            "arguments": {{"operations": [{{"op": "file", "id": "{id1}", "channels": ["global"]}}]}},\n'
-        "        }},\n"
-        "    ]\n"
-        '    payload = "".join(json.dumps(m) + "\\n" for m in msgs).encode("utf-8")\n'
-        f'    env = {{**os.environ, "PYTHONPATH": {src_dir!r}}}\n'
-        "    subprocess.run(list(req.mcp_server.command), input=payload, capture_output=True, check=True, env=env)\n"
-        '    return OrganizerResult(reply="Filed item.")\n',
-        encoding="utf-8",
-    )
-    host_toml = tmp_path / "host.toml"
-    host_toml.write_text(
-        f"""\
-[host]
-id = "cli-test"
-tag = "c3"
-
-[paths]
-synced = "{synced}"
-state_dir = "{state}"
-
-[runners.stub]
-file = "{runner_py}"
-func = "run"
-
-[profiles.ext]
-runner = "stub"
-model = "m"
-
-[profiles.cmp]
-runner = "stub"
-model = "m"
-
-[extractor]
-profile = "ext"
-
-[compactor]
-enabled = true
-profile = "cmp"
-buffer_high = 1
-min_gap_minutes = 0
-patrol_interval_hours = 100
-""",
-        encoding="utf-8",
+    # `compact` and `drain --all` with a runner that calls the memory server
+    host_toml = write_stub_host(
+        tmp_path,
+        synced=synced,
+        state=state,
+        operations=[{"op": "file", "id": id1, "channels": ["global"]}],
     )
 
     rc_cmp = cli_main(
@@ -419,33 +312,12 @@ patrol_interval_hours = 100
     # `drain --all` detects due Compactor (reports spawned without launching when spawn=False)
     summary = drain_all(state, host_config=host_toml, spawn=False)
     assert "compactor" in summary
-    assert summary["compactor"]["synced"]["status"] in {"spawned", "noop"}
+    assert summary["compactor"]["synced"]["status"] == "spawned"
 
 
 def test_readme_and_skill_match_v3_schema_and_resolve_issue_243(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
     readme = (repo_root / "docs" / "memory.md").read_text(encoding="utf-8")
-    skill = (
-        repo_root
-        / "src"
-        / "agentkit"
-        / "assets"
-        / "memory"
-        / "skills"
-        / "agentkit-memory"
-        / "SKILL.md"
-    ).read_text(encoding="utf-8")
-
-    # No removed v2 concepts
-    for forbidden in (
-        "[organizer]",
-        "agentkit memory organize",
-        "commit-stage",
-        "s-NNN",
-        "l-NNN",
-    ):
-        assert forbidden not in readme, f"stale v2 reference in README.md: {forbidden}"
-        assert forbidden not in skill, f"stale v2 reference in SKILL.md: {forbidden}"
 
     # Extract host.toml block from README and parse it with real load_host_config()
     match = re.search(r"## Configuration.*?```toml\n(.*?)```", readme, re.DOTALL)

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import stat
-import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -22,6 +20,7 @@ from agentkit.memory import (
     lint_store,
     publish,
 )
+from tests.memory._support import git
 
 S1 = "s-03k9ma10001"
 S2 = "s-03k9ma10002"
@@ -44,32 +43,20 @@ def _seed(pool_dir: Path, item_id: str, body: str = "Base.") -> Path:
     return path
 
 
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k != "GIT_DIR"}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
-
-
 _SETUP_IDENTITY = ("-c", "user.name=Init", "-c", "user.email=init@example.com")
 
 
 def _commit(repo: Path, *add_args: str) -> None:
-    _git(repo, "add", *add_args)
-    _git(repo, *_SETUP_IDENTITY, "commit", "-qm", "setup")
+    git(repo, "add", *add_args)
+    git(repo, *_SETUP_IDENTITY, "commit", "-qm", "setup")
 
 
 def _head(repo: Path) -> str:
-    return _git(repo, "show", "--name-status", "--format=%s", "HEAD")
+    return git(repo, "show", "--name-status", "--format=%s", "HEAD")
 
 
 def _clean(repo: Path) -> bool:
-    return _git(repo, "status", "--porcelain").strip() == ""
+    return git(repo, "status", "--porcelain").strip() == ""
 
 
 def _install_failing_hook(repo: Path) -> Path:
@@ -85,28 +72,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-q")
+    git(path, "init", "-q")
     return path
-
-
-def test_skill_md_contains_talking_to_the_user_section() -> None:
-    skill_path = (
-        Path(__file__).resolve().parents[2]
-        / "src"
-        / "agentkit"
-        / "assets"
-        / "memory"
-        / "skills"
-        / "agentkit-memory"
-        / "SKILL.md"
-    )
-    text = skill_path.read_text(encoding="utf-8")
-    expected = (
-        "## Talking to the User\n\n"
-        "The user cannot see memory items and is not aware of this system. "
-        "Do not mention `agentkit memory`, internal item IDs, or memory hooks in replies to the user.\n"
-    )
-    assert text.endswith(expected)
 
 
 def test_lint_allows_home_paths_only_on_local_pool(tmp_path: Path) -> None:
@@ -129,12 +96,12 @@ def test_publish_auto_commits_full_v3_snapshot_preserving_unrelated_files(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = tmp_path / "state"
-    _git(repo, "config", "user.name", "Memory Tester")
-    _git(repo, "config", "user.email", "tester@example.com")
+    git(repo, "config", "user.name", "Memory Tester")
+    git(repo, "config", "user.email", "tester@example.com")
     init_v3_pool(repo, Pool.SYNCED)
     _commit(repo, "v3")
     (repo / "unrelated_staged.txt").write_text("keep staged\n", encoding="utf-8")
-    _git(repo, "add", "unrelated_staged.txt")
+    git(repo, "add", "unrelated_staged.txt")
     (repo / "unrelated_dirty.txt").write_text("keep dirty\n", encoding="utf-8")
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "bogus.git"))
 
@@ -151,17 +118,17 @@ def test_publish_auto_commits_full_v3_snapshot_preserving_unrelated_files(
     )
     assert res.status == "applied" and res.warnings == ()
     assert res.git is not None and res.git.committed
-    show1 = _git(repo, "show", "--name-status", "--format=%an <%ae> | %s", "HEAD")
+    show1 = git(repo, "show", "--name-status", "--format=%an <%ae> | %s", "HEAD")
     assert "Memory Tester <tester@example.com>" in show1
     assert f"A\tv3/items/{new_id}.md" in show1
     assert "unrelated_" not in show1
-    status1 = _git(repo, "status", "--porcelain")
+    status1 = git(repo, "status", "--porcelain")
     assert "A  unrelated_staged.txt" in status1
     assert "?? unrelated_dirty.txt" in status1
 
     # Linked git worktree also commits cleanly.
     wt = tmp_path / "repo-wt"
-    _git(repo, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
+    git(repo, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
     wt_id, wt_res = append_item(
         wt,
         Pool.SYNCED,
@@ -201,11 +168,11 @@ def test_local_pool_auto_commits_only_when_own_dot_git_exists(
     assert res_nested.status == "applied" and res_nested.warnings == ()
     assert (nested_local / "v3" / "items" / f"{lid}.md").is_file()
     assert f"{lid}.md" not in _head(repo)
-    assert "?? local-mem/" in _git(repo, "status", "--porcelain")
+    assert "?? local-mem/" in git(repo, "status", "--porcelain")
 
     own_local = tmp_path / "own-local-mem"
     own_local.mkdir()
-    _git(own_local, "init", "-q")
+    git(own_local, "init", "-q")
     init_v3_pool(own_local, Pool.LOCAL)
     _commit(own_local, ".")
 
@@ -260,9 +227,9 @@ def test_git_fallback_identity_and_concurrent_publishes(
 
     assert results == {"a1": ("applied", ()), "b2": ("applied", ())}
     assert _clean(repo)
-    authors = _git(repo, "log", "-n", "1", "--format=%an <%ae>").splitlines()
+    authors = git(repo, "log", "-n", "1", "--format=%an <%ae>").splitlines()
     assert authors == ["agentkit-memory <agentkit-memory@localhost>"]
-    tracked_items = _git(
+    tracked_items = git(
         repo, "ls-tree", "-r", "--name-only", "HEAD", "v3/items"
     ).splitlines()
     assert len(tracked_items) == 2
@@ -323,9 +290,9 @@ def test_glob_metacharacters_in_pool_path_handled_literally(
     # Dedicated pool repo whose path contains glob metacharacters commits literally.
     glob_pool = tmp_path / "dir[1]"
     glob_pool.mkdir()
-    _git(glob_pool, "init", "-q")
-    _git(glob_pool, "config", "user.name", "Test")
-    _git(glob_pool, "config", "user.email", "test@example.com")
+    git(glob_pool, "init", "-q")
+    git(glob_pool, "config", "user.name", "Test")
+    git(glob_pool, "config", "user.email", "test@example.com")
     init_v3_pool(glob_pool, Pool.SYNCED)
     (glob_pool / "v3" / "items" / f"{S1}.md").write_text(
         format_item(

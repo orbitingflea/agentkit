@@ -76,6 +76,7 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     assert cli("helper", "run", str(home / "root")) == ""
     assert cli("doc", "patrol", "incremental") == ""
     assert cli("doc", "patrol", "refresh") == ""
+    assert cli("doc", "sync") == ""
     assert cli("memory", "drain", "--all") == ""
     state = home / "state"
     assert cli("memory", "drain", "--state-dir", str(state), "--all") == ""

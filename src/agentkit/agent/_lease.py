@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from agentkit.agent._env_hook import (
     _PREPARE_MAX_TIMEOUT_S,
-    HookLane,
     HookMode,
     LaunchWatch,
     PreparedLaunch,
@@ -18,7 +17,7 @@ from agentkit.agent._env_hook import (
     watch_launch,
 )
 from agentkit.agent._parse import sanitize_session_id
-from agentkit.agent._types import ErrorKind, RunnerResult
+from agentkit.agent._types import ErrorKind, LaunchLane, RunnerResult
 
 _WATCH_START_DELAY_S = 300.0
 _log = logging.getLogger("agentkit")
@@ -33,7 +32,7 @@ class _LazyLeaseWatch:
         model: str,
         cwd: str,
         delay_seconds: float,
-        env: Mapping[str, str] | None,
+        env: Mapping[str, str],
     ) -> None:
         self._prepared = prepared
         self._provider = provider
@@ -44,7 +43,6 @@ class _LazyLeaseWatch:
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._done = threading.Event()
-        self._stopped = False
         self._started = False
         self._watch: LaunchWatch | None = None
         self._thread: threading.Thread | None = None
@@ -69,9 +67,6 @@ class _LazyLeaseWatch:
         try:
             if self._cancel.wait(self._delay_seconds):
                 return
-            with self._lock:
-                if self._stopped:
-                    return
             watch = watch_launch(
                 self._prepared,
                 provider=self._provider,
@@ -82,7 +77,7 @@ class _LazyLeaseWatch:
             if watch is None:
                 return
             with self._lock:
-                if not self._stopped:
+                if not self._cancel.is_set():
                     self._watch = watch
                     return
             watch.stop()
@@ -91,11 +86,10 @@ class _LazyLeaseWatch:
 
     def stop(self) -> None:
         with self._lock:
-            self._stopped = True
+            self._cancel.set()
             watch = self._watch
             self._watch = None
             thread = self._thread
-        self._cancel.set()
         try:
             if watch is not None:
                 watch.stop()
@@ -125,7 +119,7 @@ def launch_lease(
     *,
     session_id: str,
     provider: str,
-    lane: HookLane,
+    lane: LaunchLane,
     model: str,
     cwd: str,
     mode: HookMode,
@@ -136,7 +130,7 @@ def launch_lease(
     alternate_providers: Sequence[str] = (),
     timeout_seconds: float = _PREPARE_MAX_TIMEOUT_S,
     watch_delay_seconds: float | None = None,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> Generator[LaunchLease, None, None]:
     hook_cmd = resolve_launch_hook(env)
     if hook_cmd is None:

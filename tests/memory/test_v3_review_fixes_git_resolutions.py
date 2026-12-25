@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,7 +15,6 @@ from agentkit.memory import (
     commit_v3_snapshot,
     format_item,
     init_v3_pool,
-    mint_repo_source,
     publish,
     show_source,
 )
@@ -25,39 +22,10 @@ from agentkit.memory._journal import (
     committed_tx_path,
     recover_pending_tx,
 )
+from tests.memory._support import git, init_git_pool, make_src
 
 S1 = "s-03k9ma10001"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    return proc.stdout
-
-
-def _init_git_pool(path: Path, pool: Pool) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q")
-    _git(path, "config", "user.name", "Tester")
-    _git(path, "config", "user.email", "tester@example.com")
-    init_v3_pool(path, pool)
-    _git(path, "add", "v3")
-    _git(path, "commit", "-qm", "init v3")
-    return path
-
-
-def _make_src(repo: Path, rel: str, text: str) -> str:
-    target = repo / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    return mint_repo_source(rel, 1, len(text.splitlines()), text)
 
 
 def test_i08_i16_journal_crash_recovery_and_initial_push(
@@ -66,10 +34,10 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
     state = tmp_path / "state"
     receipt_log = tmp_path / "receipts.jsonl"
     code = tmp_path / "code"
-    src1 = _make_src(code, "1.txt", "Fact 1\n")
-    src2 = _make_src(code, "2.txt", "Fact 2\n")
+    src1 = make_src(code, "1.txt", "Fact 1\n")
+    src2 = make_src(code, "2.txt", "Fact 2\n")
 
-    repo_a = _init_git_pool(tmp_path / "repo_a", Pool.SYNCED)
+    repo_a = init_git_pool(tmp_path / "repo_a", Pool.SYNCED)
 
     id1, _ = append_item(
         repo_a,
@@ -125,24 +93,24 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
     assert not (repo_a / "v3" / "items" / f"{id1}.md").exists()
 
     (repo_a / "unrelated.txt").write_text("do not commit\n", encoding="utf-8")
-    _git(repo_a, "add", "unrelated.txt")
+    git(repo_a, "add", "unrelated.txt")
     res_commit = commit_v3_snapshot(repo_a, Pool.SYNCED, state_dir=state)
     assert res_commit.committed
-    assert "unrelated.txt" not in _git(repo_a, "show", "--name-status", "HEAD")
-    assert "A  unrelated.txt" in _git(repo_a, "status", "--porcelain")
+    assert "unrelated.txt" not in git(repo_a, "show", "--name-status", "HEAD")
+    assert "A  unrelated.txt" in git(repo_a, "status", "--porcelain")
 
     # Initial commit on an unborn branch with auto_push=True pushes to remote.
     remote = tmp_path / "remote.git"
     remote.mkdir()
-    _git(remote, "init", "--bare", "-q")
+    git(remote, "init", "--bare", "-q")
     fresh = tmp_path / "fresh"
     fresh.mkdir()
-    _git(fresh, "init", "-q", "-b", "main")
-    _git(fresh, "config", "user.name", "Tester")
-    _git(fresh, "config", "user.email", "tester@example.com")
-    _git(fresh, "remote", "add", "origin", str(remote))
-    _git(fresh, "config", "branch.main.remote", "origin")
-    _git(fresh, "config", "branch.main.merge", "refs/heads/main")
+    git(fresh, "init", "-q", "-b", "main")
+    git(fresh, "config", "user.name", "Tester")
+    git(fresh, "config", "user.email", "tester@example.com")
+    git(fresh, "remote", "add", "origin", str(remote))
+    git(fresh, "config", "branch.main.remote", "origin")
+    git(fresh, "config", "branch.main.merge", "refs/heads/main")
     init_v3_pool(fresh, Pool.SYNCED)
     _, res_init = append_item(
         fresh,
@@ -158,8 +126,8 @@ def test_i08_i16_journal_crash_recovery_and_initial_push(
     )
     assert res_init.git is not None and res_init.git.committed and res_init.git.pushed
     assert (
-        _git(remote, "rev-parse", "refs/heads/main").strip()
-        == _git(fresh, "rev-parse", "HEAD").strip()
+        git(remote, "rev-parse", "refs/heads/main").strip()
+        == git(fresh, "rev-parse", "HEAD").strip()
     )
 
 
@@ -171,7 +139,7 @@ def test_i09_local_publish_recovers_committed_synced_journal_under_lock(
     state = tmp_path / "state"
     init_v3_pool(synced, Pool.SYNCED)
     init_v3_pool(local, Pool.LOCAL)
-    src = _make_src(tmp_path / "code", "s.txt", "synced fact\n")
+    src = make_src(tmp_path / "code", "s.txt", "synced fact\n")
 
     class _Crash(RuntimeError):
         pass

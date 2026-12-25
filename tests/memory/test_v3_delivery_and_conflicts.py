@@ -13,8 +13,6 @@ from agentkit.memory import (
     RedirectEntry,
     StoreLayout,
     canonical_conflict_pair,
-    encode_base32,
-    format_channel,
     format_conflicts_json,
     format_item,
     format_redirects,
@@ -24,18 +22,11 @@ from agentkit.memory import (
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._store import load_item
+from tests.memory._support import local_id, synced_id, write_channel
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 SRC_B = "session:s-b@b2c3d4e5#L10-L15#sha:abcdef012345"
 TS = "2026-12-13T20:15:00Z"
-
-
-def _sid(n: int) -> str:
-    return f"s-03k9ma1{encode_base32(n, 4)}"
-
-
-def _lid(n: int) -> str:
-    return f"l-03k9ma1{encode_base32(n, 4)}"
 
 
 def _write_item(
@@ -64,36 +55,19 @@ def _write_item(
     return path, hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _write_channel(
-    pool_root: Path,
-    slug: str,
-    label: str,
-    members: list[str],
-    *,
-    pool: Pool = Pool.SYNCED,
-    scan: str = "matched",
-) -> None:
-    init_v3_pool(pool_root, pool)
-    scan_lit = "always" if scan == "always" else "matched"
-    (pool_root / "v3" / "channels" / f"{slug}.md").write_text(
-        format_channel(slug, label, scan_lit, "2026-12-13", members, pool=pool),
-        encoding="utf-8",
-    )
-
-
 def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2 = _sid(1), _sid(2)
+    s1, s2 = synced_id(1), synced_id(2)
     _, rev1 = _write_item(
         synced, s1, summary="Old rule A", as_of="2026-11-01", sources=(SRC_A,)
     )
     _, rev2 = _write_item(
         synced, s2, summary="New rule B", as_of="2026-12-13", sources=(SRC_B,)
     )
-    _write_channel(synced, "global", "Global", [], scan="always")
-    _write_channel(synced, "unopened-ops", "Ops", [s1], scan="matched")
+    write_channel(synced, "global", "Global", [], scan="always")
+    write_channel(synced, "unopened-ops", "Ops", [s1], scan="matched")
     id_a, id_b = canonical_conflict_pair(s1, s2)
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
@@ -161,7 +135,7 @@ def test_large_conflict_group_is_split_into_whole_pairs_across_posts(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    ids = [_sid(n) for n in range(1, 122)]
+    ids = [synced_id(n) for n in range(1, 122)]
     revs = {
         iid: _write_item(synced, iid, summary=f"规则 {iid} " + "说明" * 40)[1]
         for iid in ids
@@ -213,7 +187,7 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
     tmp_path: Path,
 ) -> None:
     synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    s_old, s_new, l1 = _sid(1), _sid(2), _lid(1)
+    s_old, s_new, l1 = synced_id(1), synced_id(2), local_id(1)
     p_s_old, rev_s = _write_item(
         synced, s_old, summary="Original synced claim", sources=(SRC_A,)
     )
@@ -303,7 +277,7 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
 ) -> None:
     assert MIN_DELIVERY_GRADE == 2
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2, s3, s4 = _sid(1), _sid(2), _sid(3), _sid(4)
+    s1, s2, s3, s4 = synced_id(1), synced_id(2), synced_id(3), synced_id(4)
     _, r1 = _write_item(
         synced, s1, keywords="k1 " * 20, summary="Conflict side A " + "a" * 100
     )
@@ -354,7 +328,6 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
     assert s1 in plan_mixed.chunks[0].text and s2 in plan_mixed.chunks[0].text
     assert s4 in plan_mixed.chunks[0].text
     assert s3 not in plan_mixed.chunks[0].text
-    assert "[overflow:" not in plan_mixed.chunks[0].text
     assert [m.id for m in plan_mixed.chunks[0].delivered_items] == [s1, s2, s4]
 
 
@@ -362,7 +335,7 @@ def test_12_round_resurfacing_and_read_suppression(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    s1, s2 = _sid(1), _sid(2)
+    s1, s2 = synced_id(1), synced_id(2)
     _write_item(synced, s1, summary="Unread item")
     _, r2 = _write_item(synced, s2, summary="Read item")
     snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)

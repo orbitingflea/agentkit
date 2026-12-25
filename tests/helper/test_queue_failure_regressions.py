@@ -56,10 +56,12 @@ def test_dekker_lost_wakeup_when_hook_arrives_before_unlock(
             yield got
             if got and armed:
                 armed = False
-                Root(root).enqueue(
+                tree.enqueue(
+                    "sess-reg",
+                    "light",
                     tree.event(
                         session_id="sess-reg", transcript_path=str(tx), id="late-ready"
-                    )
+                    ),
                 )
 
     monkeypatch.setattr(Root, "lock", _lock_inject)
@@ -238,11 +240,13 @@ def test_long_failing_turn_stamps_completion_time_backoff(
 
     def _mid_turn() -> None:
         clock.advance(40.0)
-        Root(root).enqueue(tree.event(session_id="sess-reg", id="mid-turn"))
+        tree.enqueue(
+            "sess-reg", "light", tree.event(session_id="sess-reg", id="mid-turn")
+        )
         clock.advance(35.0)
 
     fake_agent.add_turn("", status="timeout", context_tokens=10, on_turn=_mid_turn)
-    Root(root).enqueue(tree.event(session_id="sess-reg", id="e-1"))
+    tree.enqueue("sess-reg", "light", tree.event(session_id="sess-reg", id="e-1"))
 
     _cli.run(root, conf)
     st = tree.read_state(root)
@@ -378,6 +382,8 @@ def test_deterministic_failure_dead_letters_and_no_transcript_path_does_not_grow
     tx_conf = tree.conf({"p": mod}, workspace="transcript", helper="tx")
     root_tx = tree.root_for("sess-no-tx", "tx")
     for i in range(20):
-        Root(root_tx).enqueue(tree.event(session_id="sess-no-tx", id=f"e-{i}"))
+        tree.enqueue(
+            "sess-no-tx", "tx", tree.event(session_id="sess-no-tx", id=f"e-{i}")
+        )
         _cli.run(root_tx, tx_conf)
     assert tree.queue_files(root_tx) == []

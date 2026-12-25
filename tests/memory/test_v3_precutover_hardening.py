@@ -6,18 +6,12 @@ import json
 from pathlib import Path
 
 from agentkit.memory import (
-    CompactorConfig,
-    ExtractorConfig,
     HostConfig,
-    HostIdentity,
-    HostPaths,
     OrganizerRequest,
     OrganizerResult,
     Pool,
     RunnerSpec,
     SeatProfile,
-    SourcesConfig,
-    StoreLayout,
     WriteLintConfig,
     init_v3_pool,
 )
@@ -25,6 +19,7 @@ from agentkit.memory._write_lint import (
     WRITE_LINT_LOG_FILENAME,
     evaluate_soft_write_lint,
 )
+from tests.memory._support import host_config
 
 
 def _ext_cfg(
@@ -34,21 +29,12 @@ def _ext_cfg(
     write_lint: WriteLintConfig | None = None,
     custom_runners: dict[str, RunnerSpec] | None = None,
 ) -> HostConfig:
-    ext = SeatProfile(name="ext", runner="fake", model="m", effort="low")
-    return HostConfig(
-        host=HostIdentity(id="h1", tag="a1"),
-        paths=HostPaths(
-            layout=StoreLayout(synced=synced), state_dir=state, sources=SourcesConfig()
-        ),
-        extractor=ExtractorConfig(
-            profile=ext,
-            chunk_step_tokens=30_000,
-            chunk_overlap_tokens=0,
-            idle_fallback_seconds=0.0,
-        ),
-        write_lint=write_lint or WriteLintConfig(enabled=False),
-        compactor=CompactorConfig(),
-        custom_runners=custom_runners or {},
+    return host_config(
+        state,
+        synced=synced,
+        extractor={"chunk_step_tokens": 30000, "chunk_overlap_tokens": 0},
+        write_lint=write_lint,
+        custom_runners=custom_runners,
     )
 
 

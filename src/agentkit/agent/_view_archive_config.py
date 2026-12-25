@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -11,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentkit.agent._errors import ConfigError
-from agentkit.agent._limits import default_host_config_path
+from agentkit.agent._limits import default_host_config_path, load_host_config_section
 
 ARCHIVE_DIR_ENV = "AGENTKIT_TRANSCRIPT_ARCHIVE_DIR"
 ARCHIVE_INDEX_ENV = "AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX"
@@ -105,30 +104,7 @@ def validate_archive_inputs(
 
 
 def _load_host_archive_config(path: Path | None) -> dict[str, object]:
-    if path is None:
-        return {}
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeError) as exc:
-        _log.warning("cannot read %s: %s", path, exc)
-        return {}
-    try:
-        data: object = json.loads(raw_text)
-    except (ValueError, RecursionError) as exc:
-        _log.warning("invalid JSON in %s: %s", path, exc)
-        return {}
-    if not isinstance(data, dict):
-        _log.warning("ignoring %s: root must be a JSON object", path)
-        return {}
-    raw_archive = data.get("transcriptArchive")
-    if raw_archive is None:
-        return {}
-    if not isinstance(raw_archive, dict):
-        _log.warning("ignoring transcriptArchive in %s: must be a JSON object", path)
-        return {}
-    return raw_archive
+    return {} if path is None else load_host_config_section("transcriptArchive", path)
 
 
 def resolve_archive_config(

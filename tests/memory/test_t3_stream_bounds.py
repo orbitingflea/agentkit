@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_t3 import serve_t3
+from fake_t3 import serve_t3, thread_page
 
 from agentkit.agent import T3SessionCursor, T3SessionTarget
 from agentkit.agent._proc import ProcOutcome
@@ -67,15 +67,7 @@ def test_t3_idle_and_pending_reads_skip_full_history_and_bound_quiet_check(
                 items = items[: int(cmd[cmd.index("--limit") + 1])]
         else:
             items = list(t3_items)
-        return ProcOutcome(
-            0,
-            json.dumps({"thread": {"threadId": "thr-ctrl"}, "items": items}).encode(
-                "utf-8"
-            ),
-            b"",
-            False,
-            False,
-        )
+        return thread_page("thr-ctrl", items)
 
     serve_t3(monkeypatch, _fake_t3)
 
@@ -147,15 +139,7 @@ def test_t3_source_excerpt_bounds_page_limit(
     def _fake_t3(cmd: list[str], **_kw: Any) -> ProcOutcome:
         seen_cmds.append(list(cmd))
         items = [_item(pos, text=f"msg {pos}") for pos in (9, 10, 11)]
-        return ProcOutcome(
-            0,
-            json.dumps({"thread": {"threadId": "thr-ex"}, "items": items}).encode(
-                "utf-8"
-            ),
-            b"",
-            False,
-            False,
-        )
+        return thread_page("thr-ex", items)
 
     serve_t3(monkeypatch, _fake_t3)
 

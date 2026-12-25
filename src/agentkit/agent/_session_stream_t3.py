@@ -27,7 +27,7 @@ from agentkit.agent._view import (
     iter_t3_pages,
     make_t3_request,
 )
-from agentkit.agent._view_archive import resolve_archive_config
+from agentkit.agent._view_archive_config import resolve_archive_config
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_trace_event

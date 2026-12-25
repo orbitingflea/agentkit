@@ -16,7 +16,7 @@ MODULES = {
 }
 
 BACKGROUND_COMMANDS = {
-    "doc": frozenset({"patrol"}),
+    "doc": frozenset({"patrol", "sync"}),
     "helper": frozenset({"sweep", "run"}),
     "memory": frozenset({"hook", "drain", "compact"}),
 }

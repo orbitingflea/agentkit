@@ -258,15 +258,12 @@ def _memrun_child_argv(
     unset_keys: list[str] = []
     set_pairs: list[str] = []
     for key in _MEMRUN_ENV_KEYS:
-        if key in child_memrun_overrides:
-            has_desired = True
-            desired: str | None = child_memrun_overrides[key]
-        elif key in proc_env:
-            has_desired = True
-            desired = proc_env[key]
-        else:
-            has_desired = False
-            desired = None
+        has_desired = key in child_memrun_overrides or key in proc_env
+        desired: str | None = (
+            child_memrun_overrides[key]
+            if key in child_memrun_overrides
+            else proc_env.get(key)
+        )
         host_val = os.environ.get(key)
         if host_val is not None:
             proc_env[key] = host_val
@@ -354,10 +351,9 @@ def run_process(
         )
         timed_out = False
         try:
-            try:
-                proc.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+            proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
         finally:
             _stop_group(proc)
         fout.seek(0)
