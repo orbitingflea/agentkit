@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _wecom_fakes import FakeWeComGateway, encrypt_wecom
 
 from agentkit.chat._prompts import (
     t3_reply_hint,
@@ -28,29 +28,6 @@ from agentkit.chat._wecom_wire import (
     split_markdown,
 )
 from agentkit.chat.wecom import cli_entrypoint
-
-
-def encrypt_wecom(plaintext: bytes, key_bytes: bytes) -> tuple[bytes, str]:
-    pad_len = 32 - (len(plaintext) % 32)
-    padded = plaintext + bytes([pad_len]) * pad_len
-    proc = subprocess.run(
-        [
-            "openssl",
-            "enc",
-            "-e",
-            "-aes-256-cbc",
-            "-nopad",
-            "-K",
-            key_bytes.hex(),
-            "-iv",
-            key_bytes[:16].hex(),
-        ],
-        input=padded,
-        capture_output=True,
-        check=True,
-        timeout=15,
-    )
-    return proc.stdout, base64.b64encode(key_bytes).decode("ascii").rstrip("=")
 
 
 def test_wire_parse_and_format() -> None:
@@ -197,11 +174,9 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
     import threading
     import time
 
-    from test_wecom import _FakeWeComGateway
-
     from agentkit.chat._wecom_ws import CMD_EVENT_CALLBACK
 
-    gw = _FakeWeComGateway()
+    gw = FakeWeComGateway()
     gw.start()
     sock_path = tmp_path / "t3bridge.sock"
     cfg = tmp_path / "wecom.json"

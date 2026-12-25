@@ -24,10 +24,9 @@ from typing import Any, BinaryIO
 
 from agentkit.chat._app import open_t3_stack, start_autotitle
 from agentkit.chat._bounded import BoundedDict, KeyedLocks
-from agentkit.chat._core import Core
 from agentkit.chat._prompts import t3_reply_hint, wecom_system_prompt
 from agentkit.chat._router import Router
-from agentkit.chat._types import Channel, DeliveryUnknown, PartialDelivery
+from agentkit.chat._types import DeliveryUnknown, PartialDelivery
 from agentkit.chat._validate import segment
 from agentkit.chat._wecom_history import WeComHistoryTracker
 from agentkit.chat._wecom_mcp import (
@@ -57,21 +56,12 @@ from agentkit.chat._wecom_wire import (
     sanitize_filename,
     split_markdown,
 )
-from agentkit.chat._wecom_ws import WeComApiError, WeComWSClient
+from agentkit.chat._wecom_ws import WeComWSClient
 
 __all__ = [
-    "ENV_T3_TOKEN",
-    "ENV_WECOM_BOT_ID",
-    "ENV_WECOM_CONFIG",
-    "ENV_WECOM_MSG_MCP_URL",
-    "ENV_WECOM_SECRET",
     "WeComAdapter",
-    "WeComApiError",
     "WeComHistoryPollConfig",
-    "WeComMsgMcpClient",
-    "WeComWSClient",
     "cli_entrypoint",
-    "load_config",
 ]
 
 logger = logging.getLogger("agentkit.chat.wecom")
@@ -122,9 +112,7 @@ def _download_media(
 class WeComAdapter:
     """WeCom AI Bot long-connection `Adapter` bridging single and group chats to Core."""
 
-    supports_reply = False
     supports_files = True
-    supports_edit_append = False
 
     def __init__(
         self,
@@ -137,10 +125,8 @@ class WeComAdapter:
         ws_url: str = DEFAULT_WS_URL,
         send_timeout: float = DEFAULT_SEND_TIMEOUT,
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
-        client: WeComWSClient | None = None,
         msg_mcp_url: str = "",
         history_poll: WeComHistoryPollConfig | None = None,
-        history_client: WeComMsgMcpClient | None = None,
     ) -> None:
         segment(project, "project")
         self._project = project
@@ -153,14 +139,14 @@ class WeComAdapter:
             None if allowed_user_ids is None else frozenset(allowed_user_ids)
         )
         self._send_timeout = send_timeout
-        self._client = client or WeComWSClient(
+        self._client = WeComWSClient(
             bot_id=bot_id,
             secret=secret,
             ws_url=ws_url,
             heartbeat_interval=heartbeat_interval,
             send_timeout=send_timeout,
+            on_message=self._on_ws_frame,
         )
-        self._client.set_on_message(self._on_ws_frame)
         self._router: Router | None = None
         self._seen: BoundedDict[str, bool] = BoundedDict(_DEDUP_CAP)
         self._in_flight: set[str] = set()
@@ -171,7 +157,7 @@ class WeComAdapter:
         self._stopped = threading.Event()
         self._group_locks: KeyedLocks[str] = KeyedLocks()
         poll_cfg = history_poll or WeComHistoryPollConfig()
-        mcp_client = history_client or (
+        mcp_client = (
             WeComMsgMcpClient(msg_mcp_url, timeout=poll_cfg.timeout)
             if msg_mcp_url
             else None
@@ -194,10 +180,6 @@ class WeComAdapter:
     def bind(self, router: Router) -> None:
         """Bind `router` to receive inbound WeCom messages."""
         self._router = router
-
-    def list_channels(self) -> list[Channel]:
-        """Return empty static channels; active per-chat projects come from Core."""
-        return []
 
     def owns_project(self, project: str) -> bool:
         """Return whether `project` is an isolated WeCom chat project for this adapter."""
@@ -483,7 +465,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         config = load_config(config_path)
-        from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
+        from agentkit.chat.t3code import T3Runtime
 
         prompt = wecom_system_prompt(config.socket_path)
         t3_kwargs: dict[str, Any] = {
@@ -526,10 +508,6 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 socket_path=config.socket_path,
                 system_prompt=prompt,
                 validate_bind_session=runtime.validate_session,
-                core_factory=Core,
-                router_factory=Router,
-                bridge_factory=T3Bridge,
-                watcher_factory=T3FailureWatcher,
             )
         )
         if config.autotitle is not None:

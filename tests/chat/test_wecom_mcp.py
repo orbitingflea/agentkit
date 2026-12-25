@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import base64
-import http.server
-import json
 import subprocess
-import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _wecom_fakes import FakeMcpServer
 
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
@@ -20,213 +17,8 @@ from agentkit.chat._wecom_mcp import (
 )
 
 
-class _FakeMcpServer:
-    """In-process Streamable HTTP MCP server emulating WeCom Message MCP."""
-
-    def __init__(self) -> None:
-        self.messages: dict[str, list[dict[str, Any]]] = {}
-        self.files: dict[str, tuple[str, bytes]] = {}
-        self.initialized_sessions: set[str] = set()
-        self.fail_next_list = False
-        self.expire_session_once = False
-        self.sse_mode = False
-        self.sse_emit_notification = False
-        self.sse_keep_open = False
-        self.always_has_more = False
-        self.rotate_media_ids = False
-        self.raw_file_content: dict[str, tuple[str, str]] = {}
-        self.tool_call_count = 0
-        self._media_seq = 0
-        self._rotated_media: dict[str, str] = {}
-        self._session_counter = 0
-        self._valid_session = ""
-        self._keep_open_release = threading.Event()
-        self._server: http.server.ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
-        self.url = ""
-
-    def start(self) -> None:
-        parent = self
-
-        class _Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                req = json.loads(self.rfile.read(length).decode("utf-8"))
-                method = req.get("method")
-                req_id = req.get("id")
-                sid = self.headers.get("Mcp-Session-Id")
-                if method == "initialize":
-                    parent._session_counter += 1
-                    parent._valid_session = f"sess-{parent._session_counter}"
-                    self._reply(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {"protocolVersion": "2025-03-26"},
-                        },
-                        session_id=parent._valid_session,
-                    )
-                    return
-                if method == "notifications/initialized":
-                    if sid:
-                        parent.initialized_sessions.add(sid)
-                    self.send_response(202)
-                    self.end_headers()
-                    return
-                if parent.expire_session_once and sid == parent._valid_session:
-                    parent.expire_session_once = False
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                if sid not in parent.initialized_sessions:
-                    self.send_response(400)
-                    self.end_headers()
-                    return
-                params = req.get("params") or {}
-                name = params.get("name")
-                args = params.get("arguments") or {}
-                parent.tool_call_count += 1
-                if name == "chat_messages_list":
-                    if parent.fail_next_list:
-                        parent.fail_next_list = False
-                        payload: dict[str, Any] = {
-                            "errcode": 40014,
-                            "errmsg": "expired for apikey=secret-placeholder",
-                        }
-                    else:
-                        chat_id = args.get("chat_id", "")
-                        begin = args.get("begin_time", "")
-                        end = args.get("end_time", "")
-                        matched = [
-                            parent._format_message(m)
-                            for m in parent.messages.get(chat_id, [])
-                            if begin <= m["send_time"] <= end
-                        ]
-                        payload = {
-                            "errcode": 0,
-                            "errmsg": "ok",
-                            "has_more": parent.always_has_more,
-                            "next_cursor": "next" if parent.always_has_more else "",
-                            "messages": matched,
-                        }
-                elif name == "message_files_get":
-                    mid = args.get("media_id", "")
-                    resolved_mid = parent._rotated_media.get(mid, mid)
-                    if resolved_mid in parent.raw_file_content:
-                        fname, encoded = parent.raw_file_content[resolved_mid]
-                        payload = {
-                            "errcode": 0,
-                            "errmsg": "ok",
-                            "media_item": {
-                                "media_id": mid,
-                                "file_name": fname,
-                                "file_path": {"file_name": fname, "content": encoded},
-                            },
-                        }
-                    elif resolved_mid not in parent.files:
-                        payload = {"errcode": 40007, "errmsg": "invalid media_id"}
-                    else:
-                        fname, raw = parent.files[resolved_mid]
-                        payload = {
-                            "errcode": 0,
-                            "errmsg": "ok",
-                            "media_item": {
-                                "media_id": mid,
-                                "file_name": fname,
-                                "file_path": {
-                                    "file_name": fname,
-                                    "content": base64.b64encode(raw).decode("ascii"),
-                                },
-                            },
-                        }
-                else:
-                    payload = {"errcode": 404, "errmsg": "unknown tool"}
-                self._reply(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{"type": "text", "text": json.dumps(payload)}]
-                        },
-                    }
-                )
-
-            def _reply(
-                self, obj: dict[str, Any], *, session_id: str | None = None
-            ) -> None:
-                self.send_response(200)
-                if session_id:
-                    self.send_header("Mcp-Session-Id", session_id)
-                if parent.sse_mode:
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.end_headers()
-                    if parent.sse_emit_notification:
-                        notif = {
-                            "jsonrpc": "2.0",
-                            "method": "notifications/progress",
-                            "params": {"progress": 1},
-                        }
-                        self.wfile.write(
-                            f"event: message\ndata: {json.dumps(notif)}\n\n".encode()
-                        )
-                        self.wfile.flush()
-                    self.wfile.write(
-                        f"event: message\ndata: {json.dumps(obj)}\n\n".encode()
-                    )
-                    self.wfile.flush()
-                    if parent.sse_keep_open:
-                        parent._keep_open_release.wait(timeout=5.0)
-                    return
-                self.send_header("Content-Type", "application/json")
-                body = json.dumps(obj).encode()
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, format: str, *args: Any) -> None:
-                pass
-
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        port = self._server.server_address[1]
-        self.url = f"http://127.0.0.1:{port}/mcp/v2/bot/msg?apikey=secret-placeholder"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-
-    def _rotate_id(self, media_id: str) -> str:
-        self._media_seq += 1
-        rotated = f"{media_id}-r{self._media_seq}"
-        self._rotated_media[rotated] = media_id
-        return rotated
-
-    def _format_message(self, msg: dict[str, Any]) -> dict[str, Any]:
-        if not self.rotate_media_ids:
-            return msg
-        cloned = json.loads(json.dumps(msg))
-        mtype = cloned.get("msg_type") or cloned.get("msgtype")
-        if mtype in ("voice", "image", "file", "video") and isinstance(
-            cloned.get(mtype), dict
-        ):
-            mid = cloned[mtype].get("media_id")
-            if isinstance(mid, str) and mid:
-                cloned[mtype]["media_id"] = self._rotate_id(mid)
-        elif mtype == "mixed" and isinstance(cloned.get("mixed"), dict):
-            for entry in cloned["mixed"].get("msg_item") or []:
-                if isinstance(entry, dict) and isinstance(entry.get("image"), dict):
-                    mid = entry["image"].get("media_id")
-                    if isinstance(mid, str) and mid:
-                        entry["image"]["media_id"] = self._rotate_id(mid)
-        return cloned
-
-    def stop(self) -> None:
-        self._keep_open_release.set()
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-
-
 def test_mcp_client_sse_json_mixed_and_secret_redaction(tmp_path: Path) -> None:
-    mcp = _FakeMcpServer()
+    mcp = FakeMcpServer()
     mcp.sse_mode = True
     mcp.sse_emit_notification = True
     mcp.sse_keep_open = True
@@ -304,7 +96,7 @@ def test_mcp_client_sse_json_mixed_and_secret_redaction(tmp_path: Path) -> None:
 def test_save_history_media_voice_wav_and_write_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mcp = _FakeMcpServer()
+    mcp = FakeMcpServer()
     mcp.files["mid-voice-1"] = ("clip.amr", b"#!AMR\nfake-amr-frames")
     mcp.start()
     try:

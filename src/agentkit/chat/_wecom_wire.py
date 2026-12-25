@@ -6,7 +6,7 @@ import base64
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +98,7 @@ class WeComConfig:
     ws_url: str
     t3code: dict[str, Any]
     autotitle: dict[str, Any] | None = None
-    history_poll: WeComHistoryPollConfig = WeComHistoryPollConfig()
+    history_poll: WeComHistoryPollConfig = field(default_factory=WeComHistoryPollConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,11 +125,11 @@ class InboundMessage:
     msgtype: str = ""
 
 
-def _check_config_keys(data: Mapping[str, Any]) -> None:
-    unknown = sorted(set(data) - _CONFIG_KEYS)
+def _check_keys(data: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(data) - allowed)
     if any(any(part in key.lower() for part in _SECRET_KEY_PARTS) for key in unknown):
-        raise ValueError(f"config must not hold secrets; {_SECRET_HINT}")
-    reject_unknown_keys(data, _CONFIG_KEYS, "config", secret_hint=_SECRET_HINT)
+        raise ValueError(f"{where} must not hold secrets; {_SECRET_HINT}")
+    reject_unknown_keys(data, allowed, where, secret_hint=_SECRET_HINT)
 
 
 def _parse_user_ids(value: object) -> frozenset[str] | None:
@@ -147,12 +147,7 @@ def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
         return WeComHistoryPollConfig()
     if not isinstance(value, Mapping):
         raise TypeError("config.history_poll must be a JSON object")
-    unknown = sorted(set(value) - _HISTORY_POLL_KEYS)
-    if any(any(part in key.lower() for part in _SECRET_KEY_PARTS) for key in unknown):
-        raise ValueError(f"config.history_poll must not hold secrets; {_SECRET_HINT}")
-    reject_unknown_keys(
-        value, _HISTORY_POLL_KEYS, "config.history_poll", secret_hint=_SECRET_HINT
-    )
+    _check_keys(value, _HISTORY_POLL_KEYS, "config.history_poll")
     days = value.get("lookback_days", DEFAULT_HISTORY_LOOKBACK_DAYS)
     if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 7):
         raise ValueError("config.history_poll.lookback_days must be an integer 1..7")
@@ -189,7 +184,7 @@ def _parse_history_poll(value: object) -> WeComHistoryPollConfig:
 def load_config(path: str | Path) -> WeComConfig:
     """Load and validate an `agentkit chat wecom` JSON config file."""
     data = load_object(path)
-    _check_config_keys(data)
+    _check_keys(data, _CONFIG_KEYS, "config")
     t3code = parse_t3code(
         data.get("t3code"), attach_only=False, secret_hint=_SECRET_HINT
     )

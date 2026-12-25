@@ -35,6 +35,8 @@ CMD_SEND_MSG = "aibot_send_msg"
 CMD_UPLOAD_INIT = "aibot_upload_media_init"
 CMD_UPLOAD_CHUNK = "aibot_upload_media_chunk"
 CMD_UPLOAD_FINISH = "aibot_upload_media_finish"
+_RECONNECT_BASE_DELAY = 1.0
+_RECONNECT_MAX_DELAY = 30.0
 
 
 class WeComApiError(RuntimeError):
@@ -58,8 +60,6 @@ class WeComWSClient:
         ws_url: str = DEFAULT_WS_URL,
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
         send_timeout: float = DEFAULT_SEND_TIMEOUT,
-        reconnect_base_delay: float = 1.0,
-        reconnect_max_delay: float = 30.0,
         on_message: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._bot_id = bot_id
@@ -67,8 +67,6 @@ class WeComWSClient:
         self._ws_url = ws_url
         self._heartbeat_interval = heartbeat_interval
         self._send_timeout = send_timeout
-        self._reconnect_base = reconnect_base_delay
-        self._reconnect_max = reconnect_max_delay
         self._on_message = on_message
 
         self._state_lock = threading.Lock()
@@ -79,10 +77,6 @@ class WeComWSClient:
         self._async_stop: asyncio.Event | None = None
         self._ready_event = threading.Event()
         self._authenticated_once = False
-
-    def set_on_message(self, callback: Callable[[dict[str, Any]], None]) -> None:
-        """Set callback invoked for each `aibot_msg_callback` frame."""
-        self._on_message = callback
 
     def wait_ready(self, timeout: float = 15.0) -> bool:
         """Block until the first `aibot_subscribe` succeeds or `timeout` elapses."""
@@ -148,8 +142,8 @@ class WeComWSClient:
                 if self._stop_event.is_set():
                     break
                 delay = min(
-                    self._reconnect_base * (2 ** min(attempt - 1, 5)),
-                    self._reconnect_max,
+                    _RECONNECT_BASE_DELAY * (2 ** min(attempt - 1, 5)),
+                    _RECONNECT_MAX_DELAY,
                 )
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(async_stop.wait(), timeout=delay)
@@ -309,7 +303,6 @@ class WeComWSClient:
         cmd: str,
         body: dict[str, Any],
         *,
-        timeout: float | None = None,
         is_delivery: bool = False,
     ) -> dict[str, Any]:
         with self._state_lock:
@@ -317,7 +310,7 @@ class WeComWSClient:
             ws = self._ws
         if loop is None or ws is None or loop.is_closed():
             raise RuntimeError("WeCom WebSocket is not connected")
-        wait = self._send_timeout if timeout is None else timeout
+        wait = self._send_timeout
         fut = asyncio.run_coroutine_threadsafe(
             self._rpc(ws, cmd, body, timeout=wait, is_delivery=is_delivery), loop
         )
