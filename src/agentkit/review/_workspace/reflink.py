@@ -19,6 +19,13 @@ from agentkit.review._git import RepoInfo, run_git
 _FICLONE = 0x40049409
 _HASH_CHUNK_BYTES = 1024 * 1024
 _SMUDGE_ATTRS: tuple[str, ...] = ("eol", "ident", "working-tree-encoding")
+_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_LEAF_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_DST_OPEN_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+_HASH_SPECS: dict[str, tuple[Callable[[bytes], Any], int]] = {
+    "sha1": (hashlib.sha1, 20),
+    "sha256": (hashlib.sha256, 32),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +41,12 @@ class _BlobEntry:
 def _ficlone(dst_fd: int, src_fd: int) -> None:
     """Clone src_fd data extents into dst_fd via Linux ioctl(FICLONE)."""
     fcntl.ioctl(dst_fd, _FICLONE, src_fd)
+
+
+def _close_fd(fd: int) -> None:
+    if fd != -1:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def _is_safe_git_rel_bytes(raw_rel: bytes) -> bool:
@@ -73,11 +86,7 @@ def _smudged_paths(
     flagged: set[bytes] = set()
     for i in range(0, len(parts) - 2, 3):
         rel_b, attr_b, val_b = parts[i], parts[i + 1], parts[i + 2]
-        if attr_b == b"eol" and val_b in (b"unspecified", b"unset", b"lf"):
-            continue
-        if attr_b == b"ident" and val_b in (b"unspecified", b"unset"):
-            continue
-        if attr_b == b"working-tree-encoding" and val_b in (b"unspecified", b"unset"):
+        if val_b in (b"unspecified", b"unset") or (attr_b == b"eol" and val_b == b"lf"):
             continue
         flagged.add(rel_b)
     return flagged
@@ -91,11 +100,7 @@ def _verify_cloned_blob(
         os.lseek(dst_fd, 0, os.SEEK_SET)
         h = hash_ctor(f"blob {size}\0".encode("ascii"))
         total = 0
-        while True:
-            want = min(_HASH_CHUNK_BYTES, size - total + 1)
-            chunk = os.read(dst_fd, want)
-            if not chunk:
-                break
+        while chunk := os.read(dst_fd, min(_HASH_CHUNK_BYTES, size - total + 1)):
             total += len(chunk)
             if total > size:
                 return False
@@ -121,11 +126,8 @@ class _DirStack:
         while common < limit and self._stack[common][0] == parts[common]:
             common += 1
         while len(self._stack) > common:
-            _, old_fd = self._stack.pop()
-            with contextlib.suppress(OSError):
-                os.close(old_fd)
+            _close_fd(self._stack.pop()[1])
         cur_fd = self._stack[-1][1] if self._stack else self._root_fd
-        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         for idx in range(common, len(parts)):
             part = parts[idx]
             rel_prefix = b"/".join(parts[: idx + 1])
@@ -138,7 +140,7 @@ class _DirStack:
                     return -1, parts[: idx + 1]
                 self._seen_created.add(rel_prefix)
             try:
-                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=cur_fd)
             except OSError:
                 return -1, parts[: idx + 1]
             self._stack.append((part, next_fd))
@@ -147,36 +149,187 @@ class _DirStack:
 
     def close(self) -> None:
         while self._stack:
-            _, old_fd = self._stack.pop()
-            with contextlib.suppress(OSError):
-                os.close(old_fd)
-        if self._root_fd != -1:
-            with contextlib.suppress(OSError):
-                os.close(self._root_fd)
-            self._root_fd = -1
+            _close_fd(self._stack.pop()[1])
+        _close_fd(self._root_fd)
+        self._root_fd = -1
+
+
+def _parse_tree_entries(
+    tree_out: bytes, digest_len: int
+) -> tuple[list[_BlobEntry], list[bytes], list[bytes]] | None:
+    """Classify ls-tree output into clone candidates, .gitattributes paths, and fallback paths."""
+    candidates: list[_BlobEntry] = []
+    attr_paths: list[bytes] = []
+    fallback_paths: list[bytes] = []
+    seen_folded: set[str] = set()
+    dir_folded: dict[str, bytes] = {}
+
+    for raw in tree_out.split(b"\0"):
+        if not raw:
+            continue
+        meta, sep, raw_rel = raw.partition(b"\t")
+        parts = meta.split()
+        if sep != b"\t" or len(parts) != 4 or not _is_safe_git_rel_bytes(raw_rel):
+            return None
+        folded_rel = raw_rel.decode("utf-8", "surrogateescape").casefold()
+        if folded_rel in seen_folded:
+            return None
+        seen_folded.add(folded_rel)
+        segs = raw_rel.split(b"/")
+        for depth in range(1, len(segs)):
+            prefix = b"/".join(segs[:depth])
+            folded_prefix = prefix.decode("utf-8", "surrogateescape").casefold()
+            if dir_folded.setdefault(folded_prefix, prefix) != prefix:
+                return None
+
+        mode, obj_type, oid_b, size_b = parts
+        leaf = segs[-1]
+        leaf_folded = leaf.decode("utf-8", "surrogateescape").casefold()
+        is_regular = obj_type == b"blob" and mode in (b"100644", b"100755")
+        is_special = (obj_type == b"blob" and mode == b"120000") or (
+            obj_type == b"commit" and mode == b"160000"
+        )
+        if not is_regular and not is_special:
+            return None
+        if leaf_folded == ".gitattributes":
+            if leaf != b".gitattributes" or not is_regular:
+                return None
+            attr_paths.append(raw_rel)
+            continue
+        if is_special or leaf_folded == ".gitmodules":
+            fallback_paths.append(raw_rel)
+            continue
+        try:
+            blob_size = int(size_b)
+            oid_bytes = bytes.fromhex(oid_b.decode("ascii"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if blob_size < 0 or len(oid_bytes) != digest_len:
+            return None
+        if blob_size == 0:
+            fallback_paths.append(raw_rel)
+        else:
+            candidates.append(
+                _BlobEntry(
+                    raw_rel,
+                    tuple(segs[:-1]),
+                    leaf,
+                    mode == b"100755",
+                    oid_bytes,
+                    blob_size,
+                )
+            )
+
+    if any(p in dir_folded for p in seen_folded):
+        return None
+    return candidates, attr_paths, fallback_paths
+
+
+def _clone_candidates(
+    wt: Path,
+    stage_code: Path,
+    candidates: list[_BlobEntry],
+    hash_ctor: Callable[[bytes], Any],
+) -> tuple[int, list[bytes], bool]:
+    """Reflink and OID-verify candidate blobs from wt into stage_code."""
+    try:
+        wt_fd = os.open(wt, _DIR_OPEN_FLAGS)
+    except OSError:
+        return 0, [], True
+    try:
+        dst_root_fd = os.open(stage_code, _DIR_OPEN_FLAGS)
+    except OSError:
+        _close_fd(wt_fd)
+        return 0, [], True
+
+    src_stack = _DirStack(wt_fd)
+    dst_stack = _DirStack(dst_root_fd, create=True)
+    probed = False
+    cloned_count = 0
+    aborted = False
+    fallback: list[bytes] = []
+    dead_src_prefix: tuple[bytes, ...] | None = None
+
+    try:
+        for entry in sorted(candidates, key=lambda e: (e.parent_parts, e.leaf)):
+            if (
+                dead_src_prefix is not None
+                and entry.parent_parts[: len(dead_src_prefix)] == dead_src_prefix
+            ):
+                fallback.append(entry.raw_rel)
+                continue
+            dead_src_prefix = None
+            src_dir_fd, bad_prefix = src_stack.enter(entry.parent_parts)
+            if bad_prefix is not None:
+                dead_src_prefix = bad_prefix
+                fallback.append(entry.raw_rel)
+                continue
+            try:
+                st = os.stat(entry.leaf, dir_fd=src_dir_fd, follow_symlinks=False)
+            except OSError:
+                fallback.append(entry.raw_rel)
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size != entry.size:
+                fallback.append(entry.raw_rel)
+                continue
+
+            src_fd = dst_fd = dst_dir_fd = -1
+            created_dst = False
+            try:
+                src_fd = os.open(entry.leaf, _LEAF_OPEN_FLAGS, dir_fd=src_dir_fd)
+                fst = os.fstat(src_fd)
+                if not stat.S_ISREG(fst.st_mode) or fst.st_size != entry.size:
+                    fallback.append(entry.raw_rel)
+                    continue
+                dst_dir_fd, dst_err = dst_stack.enter(entry.parent_parts)
+                if dst_err is not None:
+                    aborted = True
+                    break
+                dst_mode = 0o777 if entry.is_exec else 0o666
+                dst_fd = os.open(
+                    entry.leaf, _DST_OPEN_FLAGS, dst_mode, dir_fd=dst_dir_fd
+                )
+                created_dst = True
+                try:
+                    _ficlone(dst_fd, src_fd)
+                except OSError:
+                    if not probed:
+                        aborted = True
+                        break
+                    fallback.append(entry.raw_rel)
+                    continue
+                probed = True
+                _close_fd(src_fd)
+                src_fd = -1
+                if _verify_cloned_blob(dst_fd, entry.size, entry.oid_bytes, hash_ctor):
+                    created_dst = False
+                    cloned_count += 1
+                else:
+                    fallback.append(entry.raw_rel)
+            except OSError:
+                fallback.append(entry.raw_rel)
+            finally:
+                _close_fd(src_fd)
+                _close_fd(dst_fd)
+                if created_dst and dst_dir_fd != -1:
+                    with contextlib.suppress(OSError):
+                        os.unlink(entry.leaf, dir_fd=dst_dir_fd)
+    finally:
+        src_stack.close()
+        dst_stack.close()
+
+    return cloned_count, fallback, aborted
 
 
 def _checkout_reflink(
     repo: RepoInfo, diff_base: str, stage_code: Path, dest_git: Path
 ) -> bool:
-    """Seed stage_code via ioctl(FICLONE) and verify raw blob OIDs directly.
-
-    Treats repo.work_tree strictly as untrusted bytes (runs zero git commands
-    or subprocesses against it). Returns True only when stage_code is fully
-    checked out at diff_base with at least one verified CoW-reflinked file.
-    """
+    """Seed stage_code via ioctl(FICLONE) and verify raw blob OIDs directly."""
     wt = repo.work_tree
-    if wt is None:
-        return False
-    hash_map: dict[str, tuple[Callable[[bytes], Any], int]] = {
-        "sha1": (hashlib.sha1, 20),
-        "sha256": (hashlib.sha256, 32),
-    }
-    hash_spec = hash_map.get(repo.object_format)
-    if hash_spec is None:
+    hash_spec = _HASH_SPECS.get(repo.object_format)
+    if wt is None or hash_spec is None:
         return False
     hash_ctor, digest_len = hash_spec
-
     git_env = {"GIT_DIR": str(dest_git), "GIT_WORK_TREE": str(stage_code)}
 
     def _drop_index() -> bool:
@@ -193,12 +346,13 @@ def _checkout_reflink(
                 child.unlink(missing_ok=True)
         return _drop_index()
 
-    read_res = run_git(
-        stage_code, "read-tree", diff_base, extra_env=git_env, check=False
-    )
-    if read_res.returncode != 0:
+    if (
+        run_git(
+            stage_code, "read-tree", diff_base, extra_env=git_env, check=False
+        ).returncode
+        != 0
+    ):
         return _drop_index()
-
     tree_res = run_git(
         dest_git,
         "ls-tree",
@@ -211,197 +365,33 @@ def _checkout_reflink(
     )
     if tree_res.returncode != 0:
         return _drop_index()
-    tree_out = tree_res.stdout
-    candidates: list[_BlobEntry] = []
-    attr_paths: list[bytes] = []
-    fallback_paths: list[bytes] = []
-    seen_folded: set[str] = set()
-    dir_folded: dict[str, bytes] = {}
-    has_gitattributes = False
-
-    for raw in tree_out.split(b"\0"):
-        if not raw:
-            continue
-        meta, sep, raw_rel = raw.partition(b"\t")
-        parts = meta.split()
-        if sep != b"\t" or len(parts) != 4 or not _is_safe_git_rel_bytes(raw_rel):
-            return _drop_index()
-        folded_rel = raw_rel.decode("utf-8", "surrogateescape").casefold()
-        if folded_rel in seen_folded:
-            return _drop_index()
-        seen_folded.add(folded_rel)
-        segs = raw_rel.split(b"/")
-        for depth in range(1, len(segs)):
-            prefix = b"/".join(segs[:depth])
-            folded_prefix = prefix.decode("utf-8", "surrogateescape").casefold()
-            prev = dir_folded.setdefault(folded_prefix, prefix)
-            if prev != prefix:
-                return _drop_index()
-
-        mode, obj_type, oid_b, size_b = parts
-        leaf = segs[-1]
-        leaf_folded = leaf.decode("utf-8", "surrogateescape").casefold()
-        is_regular = obj_type == b"blob" and mode in (b"100644", b"100755")
-        is_special = (obj_type == b"blob" and mode == b"120000") or (
-            obj_type == b"commit" and mode == b"160000"
-        )
-        if not is_regular and not is_special:
-            return _drop_index()
-        if leaf_folded == ".gitattributes":
-            if leaf != b".gitattributes" or not is_regular:
-                return _drop_index()
-            has_gitattributes = True
-            attr_paths.append(raw_rel)
-            continue
-        if is_special or leaf_folded == ".gitmodules":
-            fallback_paths.append(raw_rel)
-            continue
-        try:
-            blob_size = int(size_b)
-            oid_bytes = bytes.fromhex(oid_b.decode("ascii"))
-        except (UnicodeDecodeError, ValueError):
-            return _drop_index()
-        if blob_size < 0 or len(oid_bytes) != digest_len:
-            return _drop_index()
-        if blob_size == 0:
-            fallback_paths.append(raw_rel)
-        else:
-            candidates.append(
-                _BlobEntry(
-                    raw_rel=raw_rel,
-                    parent_parts=tuple(segs[:-1]),
-                    leaf=leaf,
-                    is_exec=mode == b"100755",
-                    oid_bytes=oid_bytes,
-                    size=blob_size,
-                )
-            )
-
-    if any(p in dir_folded for p in seen_folded):
+    parsed = _parse_tree_entries(tree_res.stdout, digest_len)
+    if parsed is None:
         return _drop_index()
+    candidates, attr_paths, fallback_paths = parsed
 
-    if has_gitattributes and candidates:
+    if attr_paths and candidates:
         smudged = _smudged_paths(stage_code, git_env, candidates)
         if smudged is None:
             return _drop_index()
-        kept: list[_BlobEntry] = []
-        for entry in candidates:
-            if entry.raw_rel in smudged:
-                fallback_paths.append(entry.raw_rel)
-            else:
-                kept.append(entry)
-        candidates = kept
-
+        fallback_paths.extend(e.raw_rel for e in candidates if e.raw_rel in smudged)
+        candidates = [e for e in candidates if e.raw_rel not in smudged]
     if not candidates:
         return _drop_index()
 
-    candidates.sort(key=lambda e: (e.parent_parts, e.leaf))
-    try:
-        wt_fd = os.open(wt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return _drop_index()
-    try:
-        dst_root_fd = os.open(
-            stage_code,
-            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-        )
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.close(wt_fd)
-        return _drop_index()
-
-    src_stack = _DirStack(wt_fd)
-    dst_stack = _DirStack(dst_root_fd, create=True)
-    probed = False
-    cloned_count = 0
-    dead_src_prefix: tuple[bytes, ...] | None = None
-    leaf_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    dst_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    aborted = False
-
-    try:
-        for entry in candidates:
-            if (
-                dead_src_prefix is not None
-                and entry.parent_parts[: len(dead_src_prefix)] == dead_src_prefix
-            ):
-                fallback_paths.append(entry.raw_rel)
-                continue
-            dead_src_prefix = None
-            src_dir_fd, bad_prefix = src_stack.enter(entry.parent_parts)
-            if bad_prefix is not None:
-                dead_src_prefix = bad_prefix
-                fallback_paths.append(entry.raw_rel)
-                continue
-            try:
-                st = os.stat(entry.leaf, dir_fd=src_dir_fd, follow_symlinks=False)
-            except OSError:
-                fallback_paths.append(entry.raw_rel)
-                continue
-            if not stat.S_ISREG(st.st_mode) or st.st_size != entry.size:
-                fallback_paths.append(entry.raw_rel)
-                continue
-
-            src_fd = -1
-            dst_fd = -1
-            dst_dir_fd = -1
-            created_dst = False
-            try:
-                src_fd = os.open(entry.leaf, leaf_flags, dir_fd=src_dir_fd)
-                fst = os.fstat(src_fd)
-                if not stat.S_ISREG(fst.st_mode) or fst.st_size != entry.size:
-                    fallback_paths.append(entry.raw_rel)
-                    continue
-                dst_dir_fd, dst_err = dst_stack.enter(entry.parent_parts)
-                if dst_err is not None:
-                    aborted = True
-                    break
-                dst_mode = 0o777 if entry.is_exec else 0o666
-                dst_fd = os.open(entry.leaf, dst_flags, dst_mode, dir_fd=dst_dir_fd)
-                created_dst = True
-                try:
-                    _ficlone(dst_fd, src_fd)
-                except OSError:
-                    if not probed:
-                        aborted = True
-                        break
-                    fallback_paths.append(entry.raw_rel)
-                    continue
-                probed = True
-                close_src = src_fd
-                src_fd = -1
-                with contextlib.suppress(OSError):
-                    os.close(close_src)
-                if _verify_cloned_blob(dst_fd, entry.size, entry.oid_bytes, hash_ctor):
-                    created_dst = False
-                    cloned_count += 1
-                else:
-                    fallback_paths.append(entry.raw_rel)
-            except OSError:
-                fallback_paths.append(entry.raw_rel)
-            finally:
-                if src_fd != -1:
-                    with contextlib.suppress(OSError):
-                        os.close(src_fd)
-                if dst_fd != -1:
-                    with contextlib.suppress(OSError):
-                        os.close(dst_fd)
-                if created_dst and dst_dir_fd != -1:
-                    with contextlib.suppress(OSError):
-                        os.unlink(entry.leaf, dir_fd=dst_dir_fd)
-    finally:
-        src_stack.close()
-        dst_stack.close()
-
+    cloned_count, extra_fallback, aborted = _clone_candidates(
+        wt, stage_code, candidates, hash_ctor
+    )
     if aborted or cloned_count == 0:
         return _reset_stage()
 
     tail_paths = [
         *fallback_paths,
+        *extra_fallback,
         *sorted(attr_paths, key=lambda p: p.count(b"/"), reverse=True),
     ]
-    if tail_paths:
-        co_res = run_git(
+    if tail_paths and (
+        run_git(
             stage_code,
             "checkout-index",
             "-f",
@@ -411,17 +401,19 @@ def _checkout_reflink(
             stdin=b"\0".join(tail_paths) + b"\0",
             extra_env=git_env,
             check=False,
-        )
-        if co_res.returncode != 0:
-            return _reset_stage()
-    refresh_env = {**git_env, "GIT_ATTR_SOURCE": diff_base}
-    refresh = run_git(
-        stage_code,
-        "update-index",
-        "--refresh",
-        extra_env=refresh_env,
-        check=False,
-    )
-    if refresh.returncode != 0:
+        ).returncode
+        != 0
+    ):
+        return _reset_stage()
+    if (
+        run_git(
+            stage_code,
+            "update-index",
+            "--refresh",
+            extra_env={**git_env, "GIT_ATTR_SOURCE": diff_base},
+            check=False,
+        ).returncode
+        != 0
+    ):
         return _reset_stage()
     return True

@@ -7,13 +7,13 @@ import hashlib
 import os
 import shutil
 import stat
-import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from agentkit.review import InputError
+from agentkit.review._workspace.reflink import _ficlone
 
 _GitPolicy = Literal["allow", "skip", "forbid"]
 _EntryKind = Literal["dir", "file", "symlink", "other"]
@@ -76,17 +76,19 @@ def walk_tree(
                 stack.append(entry)
 
 
-def _copy_file_reflink(src: Path, dst: Path) -> None:
-    """Copy a single file via cp --reflink=auto without following symlinks."""
+def _copy_file(src: Path, dst: Path) -> None:
+    """Copy one regular file via ioctl(FICLONE) when supported, else copy bytes."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(dst.parent, 0o700)
-    cmd = ["cp", "--reflink=auto", "-P", "--preserve=mode,timestamps", "--"]
-    proc = subprocess.run([*cmd, str(src), str(dst)], capture_output=True, check=False)
-    if proc.returncode == 0:
-        return
     try:
-        shutil.copy2(src, dst, follow_symlinks=False)
+        with src.open("rb") as sf, dst.open("wb") as df:
+            try:
+                _ficlone(df.fileno(), sf.fileno())
+            except OSError:
+                shutil.copyfileobj(sf, df, 1024 * 1024)
+        shutil.copystat(src, dst, follow_symlinks=False)
     except OSError as exc:
+        dst.unlink(missing_ok=True)
         raise InputError(f"cannot copy {src}: {exc}") from exc
 
 
@@ -142,7 +144,7 @@ def _copy_plain_tree(
     if stat.S_ISREG(st.st_mode):
         if st.st_size > max_bytes:
             raise InputError(f"file {src} exceeds max_bytes {max_bytes}")
-        _copy_file_reflink(real_src, dst / real_src.name)
+        _copy_file(real_src, dst / real_src.name)
         return [real_src.name]
     if not stat.S_ISDIR(st.st_mode):
         raise InputError(f"unsupported file kind: {src}")
@@ -166,7 +168,7 @@ def _copy_plain_tree(
             total += entry.size
             if total > max_bytes:
                 raise InputError(f"input {src} exceeds max_bytes {max_bytes}")
-            _copy_file_reflink(entry.path, target_p)
+            _copy_file(entry.path, target_p)
             files.append(entry.rel.as_posix())
         else:
             raise InputError(f"special file refused: {entry.path}")
