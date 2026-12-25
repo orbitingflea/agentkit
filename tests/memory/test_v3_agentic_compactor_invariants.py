@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import MappingProxyType
 
@@ -488,6 +489,7 @@ def test_toolless_or_legacy_reply_fails_without_advancing_checked(
     )
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_a_store_error_after_a_good_apply_fails_the_run(tmp_path: Path) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)

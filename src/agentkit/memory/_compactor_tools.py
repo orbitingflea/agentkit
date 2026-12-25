@@ -314,7 +314,7 @@ class CompactorToolSession:
             )
         except ValidationError as exc:
             return self._apply_error("validation_error", str(exc))
-        except (AgentKitMemoryError, OSError) as exc:
+        except (AgentKitMemoryError, OSError, ValueError) as exc:
             return self._apply_error("store_error", str(exc))
 
     def _apply(self, args: Mapping[str, Any]) -> McpToolReply:
