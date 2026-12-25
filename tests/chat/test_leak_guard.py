@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import random
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -273,6 +275,66 @@ _SAFE_TEXTS = [
 
 @pytest.mark.parametrize("text", _SAFE_TEXTS)
 def test_allows_normal_discussion_var_names_and_placeholders(text: str) -> None:
+    check_outbound_text(text)
+
+
+_KEY_BODY = base64.b64encode(random.Random(492).randbytes(1200)).decode()
+_KEY_LINES = [_KEY_BODY[i : i + 64] for i in range(0, len(_KEY_BODY), 64)]
+_PEM_HEADERS = ["Proc-Type: 4,ENCRYPTED", "DEK-Info: DES-EDE3-CBC,3F17F5316E2BAC89", ""]
+
+
+def _pem(body: list[str], label: str = "PRIVATE KEY") -> list[str]:
+    return [f"-----BEGIN {label}-----", *body, f"-----END {label}-----"]
+
+
+_KEY_LAYOUTS: dict[str, Callable[[list[str]], str]] = {
+    "plain": "\n".join,
+    "crlf": "\r\n".join,
+    "spaces": " ".join,
+    "json": lambda lines: '{"private_key": "' + "\\n".join(lines) + '\\n"}',
+    "json in json": "\\\\n".join,
+    "json with escaped slashes": lambda lines: (
+        "\\r\\n".join(lines).replace("/", "\\/")
+    ),
+    "quoted": lambda lines: "\n".join(f"> {line}" for line in lines),
+    "numbered": lambda lines: "\n".join(
+        f"{i:6}\t{line}" for i, line in enumerate(lines)
+    ),
+    "source code": lambda lines: "\n".join(f'"{line}\\n" +' for line in lines),
+}
+_KEYS = {
+    "whole": _pem(_KEY_LINES),
+    "encrypted": _pem(_PEM_HEADERS + _KEY_LINES, "RSA PRIVATE KEY"),
+    "pgp": _pem(
+        ["Version: Tool v2.0 (Linux)", "", *_KEY_LINES], "PGP PRIVATE KEY BLOCK"
+    ),
+    "word in body": _pem(["fAkE" + _KEY_LINES[0], *_KEY_LINES[1:]]),
+    "cut off": _pem(_KEY_LINES)[:2],
+}
+
+
+@pytest.mark.parametrize("layout", _KEY_LAYOUTS)
+@pytest.mark.parametrize("key", _KEYS)
+def test_blocks_private_keys_in_every_layout(key: str, layout: str) -> None:
+    with pytest.raises(OutboundLeakError, match="private_key"):
+        check_outbound_text(_KEY_LAYOUTS[layout](_KEYS[key]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\n".join(_pem(["..."])),
+        "\n".join(_pem(["MIIEvQIBADANBg..."])),
+        "\n".join(_pem(["<your private key>"])),
+        "\n".join(_pem(["YOUR_PRIVATE_KEY_GOES_HERE_PLEASE_REPLACE"])),
+        "\n".join(_pem(["MIIEpAIBAAKCAQEA" + "x" * 48])),
+        "\n".join([*_pem(["..."]), _KEY_BODY]),
+        f"`-----BEGIN PRIVATE KEY-----` was added in {_HEX32}.",
+        f'"-----BEGIN PRIVATE KEY-----" was added in {_HEX32}.',
+        "-----BEGIN PRIVATE KEY----- is the first line of every key file on disk.",
+    ],
+)
+def test_allows_private_key_markers_without_a_key(text: str) -> None:
     check_outbound_text(text)
 
 
