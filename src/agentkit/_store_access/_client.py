@@ -84,7 +84,7 @@ class _ExactReader:
             return b""
         limit = self._remaining + 1 if size < 0 or size >= self._remaining else size
         chunk = self._source.read(limit)
-        if len(chunk) > self._remaining:
+        if not chunk or len(chunk) > self._remaining:
             raise StoreError("upload source changed during transfer")
         self._remaining -= len(chunk)
         return chunk

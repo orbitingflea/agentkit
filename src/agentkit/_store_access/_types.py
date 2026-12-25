@@ -103,7 +103,7 @@ class Artifact:
             or not isinstance(sha256, str)
             or not isinstance(content_type, str)
             or not isinstance(created_at, str)
-            or not isinstance(raw_aliases, list)
+            or not isinstance(raw_aliases, (list, tuple))
             or not all(isinstance(item, str) for item in raw_aliases)
         ):
             raise StoreError("invalid artifact metadata payload")
