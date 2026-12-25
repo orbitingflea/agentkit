@@ -45,11 +45,16 @@ class FakeZoomDom:
     def __init__(self, state: ZoomPageState | None = None) -> None:
         self.state = state or ZoomPageState()
         self.sent: list[str] = []
+        self.open_chat_calls = 0
         self.fail_on_send_call: int | None = None
         self.closed = False
 
     def poll_state(self) -> ZoomPageState:
         return self.state
+
+    def open_chat(self) -> bool:
+        self.open_chat_calls += 1
+        return True
 
     def send_chat(self, text: str) -> None:
         if self.fail_on_send_call == len(self.sent) + 1:
@@ -167,6 +172,9 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         )
         adapter.poll_once()
         assert adapter.meeting_key == "zoom-1234567890"
+        assert dom.open_chat_calls == 1
+        adapter.poll_once()
+        assert dom.open_chat_calls == 1
 
         dom.state = ZoomPageState(
             url="https://app.zoom.us/wc/1234567890/join",
@@ -251,7 +259,7 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
         ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,
-            chat_messages=(ZoomChatMessage("dom-1", "Alice", "old"),),
+            chat_messages=(ZoomChatMessage("chat-item-container-0", "Alice", "old"),),
         )
     )
     runtime = AudioFileRuntime()
@@ -270,7 +278,9 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
         dom.state = ZoomPageState(
             in_meeting=True,
             chat_input_ready=True,
-            chat_messages=(ZoomChatMessage("dom-1", "Alice", "rejoin history"),),
+            chat_messages=(
+                ZoomChatMessage("chat-item-container-0", "Alice", "rejoin history"),
+            ),
         )
         adapter.poll_once()
         assert runtime.calls == []
@@ -279,13 +289,35 @@ def test_rejoin_resets_initial_chat_error_retry_and_capture_start_closes_dom(
             in_meeting=True,
             chat_input_ready=True,
             chat_messages=(
-                ZoomChatMessage("dom-1", "Alice", "rejoin history"),
-                ZoomChatMessage("dom-2", "Bob", "live after rejoin"),
+                ZoomChatMessage("chat-item-container-0", "Alice", "rejoin history"),
+                ZoomChatMessage("chat-item-container-1", "Bob", "live after rejoin"),
             ),
         )
         adapter.poll_once()
         _wait_until(lambda: len(runtime.calls) == 1)
         assert "live after rejoin" in runtime.calls[0][1]
+
+    runtime_restart = AudioFileRuntime()
+    dom_restart = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
+    adapter_restart = ZoomWebAdapter(dom=dom_restart, meeting_key="zoom-static")
+    with (
+        Core(data_dir=tmp_path, adapter=adapter_restart) as core_r,
+        Router(core_r, runtime=runtime_restart, data_dir=tmp_path) as router_r,
+    ):
+        adapter_restart.bind(router_r)
+        adapter_restart.poll_once()
+        dom_restart.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("chat-item-container-0", "Alice", "next week first"),
+                ZoomChatMessage("chat-item-container-1", "Bob", "next week second"),
+            ),
+        )
+        adapter_restart.poll_once()
+        _wait_until(lambda: len(runtime_restart.calls) >= 1)
+        joined = "\n".join(text for _, text, _ in runtime_restart.calls)
+        assert "next week first" in joined and "next week second" in joined
 
     class FlakyRouter:
         def __init__(self) -> None:

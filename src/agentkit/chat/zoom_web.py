@@ -57,6 +57,8 @@ class ZoomWebDomPort(Protocol):
 
     def poll_state(self) -> ZoomPageState: ...
 
+    def open_chat(self) -> bool: ...
+
     def send_chat(self, text: str) -> None: ...
 
     def close(self) -> None: ...
@@ -141,6 +143,7 @@ class ZoomWebAdapter:
         self._delivery_thread: threading.Thread | None = None
         self._in_meeting = False
         self._seen_initial_chat = False
+        self._chat_open_attempted = False
         self._detected_self_name = ""
         self._speaker_id = "meeting"
         self._speaker_seen_at = 0.0
@@ -257,13 +260,24 @@ class ZoomWebAdapter:
             )
         )
 
+    def _reset_meeting_state_locked(self) -> None:
+        self._seen_initial_chat = False
+        self._chat_open_attempted = False
+        self._seen_chat.clear()
+        self._meeting_epoch += 1
+
+    def _queue_clips(self, clips: list[AudioClip], key: str, title: str) -> None:
+        for clip in clips:
+            self._enqueue_or_run(
+                functools.partial(self._deliver_clip, clip, key, title)
+            )
+
     def poll_once(self, *, now: float | None = None) -> ZoomPageState:
         """Poll Zoom Web DOM once, updating speaker state and delivering new chat."""
         ts = self._clock() if now is None else now
         state = self._dom.poll_state()
         flushed: list[AudioClip] = []
-        flushed_key = ""
-        flushed_title = ""
+        flushed_key = flushed_title = ""
         to_deliver: list[tuple[ZoomChatMessage, bool]] = []
         with self._lock:
             was_in, prev_key, prev_title = (
@@ -281,9 +295,7 @@ class ZoomWebAdapter:
                     self._meeting_key = detected
                     if not self._explicit_title:
                         self._meeting_title = detected
-                    self._seen_initial_chat = False
-                    self._seen_chat.clear()
-                    self._meeting_epoch += 1
+                    self._reset_meeting_state_locked()
             if state.self_name:
                 self._detected_self_name = " ".join(state.self_name.split()).lower()
             if (
@@ -297,9 +309,14 @@ class ZoomWebAdapter:
             if was_in and not state.in_meeting:
                 flushed = self._segmenter.flush_all()
                 flushed_key, flushed_title = prev_key, prev_title
-                self._seen_initial_chat = False
-                self._seen_chat.clear()
-                self._meeting_epoch += 1
+                self._reset_meeting_state_locked()
+            if state.in_meeting and state.chat_input_ready:
+                self._chat_open_attempted = True
+            should_open_chat = (
+                state.in_meeting
+                and not state.chat_input_ready
+                and not self._chat_open_attempted
+            )
             if state.in_meeting or not self._require_in_meeting:
                 first_batch = not self._seen_initial_chat
                 if state.chat_messages or state.chat_input_ready:
@@ -315,10 +332,15 @@ class ZoomWebAdapter:
                 self._meeting_title,
                 self._meeting_epoch,
             )
-        for clip in flushed:
-            self._enqueue_or_run(
-                functools.partial(self._deliver_clip, clip, flushed_key, flushed_title)
-            )
+        if should_open_chat:
+            try:
+                if self._dom.open_chat():
+                    with self._lock:
+                        if self._meeting_epoch == active_epoch:
+                            self._chat_open_attempted = True
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Zoom Web chat open failed: %s", exc)
+        self._queue_clips(flushed, flushed_key, flushed_title)
         for msg, addressed in to_deliver:
             self._enqueue_or_run(
                 functools.partial(
@@ -351,10 +373,7 @@ class ZoomWebAdapter:
                 self._meeting_title,
             )
         clips = self._segmenter.push_pcm16(speaker_id, pcm, now=ts)
-        for clip in clips:
-            self._enqueue_or_run(
-                functools.partial(self._deliver_clip, clip, key, title)
-            )
+        self._queue_clips(clips, key, title)
         return clips
 
     def tick_audio(self, *, now: float | None = None) -> list[AudioClip]:
@@ -363,10 +382,7 @@ class ZoomWebAdapter:
         with self._lock:
             key, title = self._meeting_key, self._meeting_title
         clips = self._segmenter.tick(now=ts)
-        for clip in clips:
-            self._enqueue_or_run(
-                functools.partial(self._deliver_clip, clip, key, title)
-            )
+        self._queue_clips(clips, key, title)
         return clips
 
     def flush_audio(self) -> list[AudioClip]:
@@ -374,10 +390,7 @@ class ZoomWebAdapter:
         with self._lock:
             key, title = self._meeting_key, self._meeting_title
         clips = self._segmenter.flush_all()
-        for clip in clips:
-            self._enqueue_or_run(
-                functools.partial(self._deliver_clip, clip, key, title)
-            )
+        self._queue_clips(clips, key, title)
         return clips
 
     def _enqueue_or_run(self, task: Callable[[], None]) -> None:
@@ -396,11 +409,7 @@ class ZoomWebAdapter:
         if router is None:
             return
         fn = router.on_message if addressed else router.ingest_message
-        ext_id = (
-            f"zoom-chat-in:{self._run_id}:{epoch}:{msg.id}"
-            if msg.id.startswith("dom-")
-            else f"zoom-chat-in:{msg.id}"
-        )
+        ext_id = f"zoom-chat-in:{self._run_id}:{epoch}:{msg.id}"
         try:
             with self._deliver_lock:
                 fn(
