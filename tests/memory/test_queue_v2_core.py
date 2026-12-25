@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import threading
@@ -246,17 +245,25 @@ def _changing(path: Path) -> Generator[None]:
     data = path.read_bytes()
     path.write_bytes(data + b"\n" * 5_000_000)
     is_done = threading.Event()
+    ask = stream.read_answer
 
     def change() -> None:
-        for step in itertools.count(path.stat().st_mtime_ns):
+        step = path.stat().st_mtime_ns
+        while not is_done.is_set():
+            step += 1
             os.utime(path, ns=(step, step))
-            if is_done.is_set():
-                return
+
+    def read(request: Mapping[str, Any]) -> Any:
+        # One read can end before the writer runs.
+        answers = (ask(request) for _ in range(1000))
+        return next(a for a in answers if a is None or request["op"] != "read")
 
     writer = threading.Thread(target=change)
     writer.start()
     try:
-        yield
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(stream, "read_answer", read)
+            yield
     finally:
         is_done.set()
         writer.join()
@@ -429,9 +436,7 @@ def test_late_append_during_extraction(
     assert not chat.due(702)
 
 
-def test_no_acknowledgement_for_an_unstable_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_acknowledgement_for_an_unstable_read(tmp_path: Path) -> None:
     chat = _Conversation(tmp_path, _message("codex", "first"))
     bookmark = bookmark_path(chat.state, chat.key)
     before = bookmark.read_bytes()
@@ -529,9 +534,7 @@ def test_manual_extraction_updates_the_next_scheduled_destination(
     assert "automatic" in chat.prompts[-1]
 
 
-def test_first_manual_read_interrupted_by_a_write_is_retried(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_first_manual_read_interrupted_by_a_write_is_retried(tmp_path: Path) -> None:
     from agentkit.memory import extract_session
 
     chat = _Conversation(tmp_path, _message("claude", "initial"))
