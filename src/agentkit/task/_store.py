@@ -314,7 +314,7 @@ class TaskStore:
                     next_id = max(
                         counter_val or 1, max_seen + 1, task_number(checked_id) + 1
                     )
-                    if next_id < _MAX_SAFE_NEXT_ID:
+                    if next_id <= _MAX_SAFE_NEXT_ID:
                         _write_next_id(pinned, next_id)
                     pinned.unlink(target_name)
                 except FileNotFoundError as exc:
