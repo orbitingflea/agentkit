@@ -54,12 +54,6 @@ _find_subcmd() {
         shift
         [ "$#" -gt 0 ] && shift
         ;;
-      --git-dir=*|--work-tree=*|--namespace=*|--exec-path=*|--config-env=*|--super-prefix=*|--list-cmds=*|--attr-source=*|-C*|-c*)
-        shift
-        ;;
-      --paginate|-p|--no-pager|-P|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--version|-v|--help|-h|--html-path|--man-path|--info-path)
-        shift
-        ;;
       --)
         shift
         [ "$#" -gt 0 ] && printf '%s' "$1"
@@ -84,32 +78,22 @@ REAL_GIT=$(_find_real_git) || {
 
 SUBCMD=$(_find_subcmd "$@")
 if [ "$SUBCMD" = "push" ]; then
-  if ! command -v __AGENTKIT_BIN__ >/dev/null 2>&1; then
+  if ! command -v agentkit >/dev/null 2>&1; then
     printf 'error: git push blocked: agentkit binary not found in PATH\\n' >&2
     exit 1
   fi
-  exec __AGENTKIT_BIN__ review git-push-gate__HOST_ARG__ --real-git "$REAL_GIT" --exec -- "$@"
+  exec agentkit review git-push-gate__HOST_ARG__ --real-git "$REAL_GIT" --exec -- "$@"
 fi
 
 exec "$REAL_GIT" "$@"
 """
 
 
-def render_git_wrapper(
-    *,
-    host_config: Path | None = None,
-    agentkit_bin: str = "agentkit",
-) -> str:
+def render_git_wrapper(*, host_config: Path | None = None) -> str:
     """Render the portable POSIX sh thin git wrapper script."""
-    resolved_host = None if host_config is None else host_config.expanduser().resolve()
-    resolved_bin = (
-        str(Path(agentkit_bin).expanduser().resolve())
-        if "/" in agentkit_bin
-        else agentkit_bin
-    )
     host_arg = (
-        "" if resolved_host is None else f" --host {shlex.quote(str(resolved_host))}"
+        ""
+        if host_config is None
+        else f" --host {shlex.quote(str(host_config.expanduser().resolve()))}"
     )
-    return _WRAPPER_TEMPLATE.replace(
-        "__AGENTKIT_BIN__", shlex.quote(resolved_bin)
-    ).replace("__HOST_ARG__", host_arg)
+    return _WRAPPER_TEMPLATE.replace("__HOST_ARG__", host_arg)

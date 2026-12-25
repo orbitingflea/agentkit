@@ -29,7 +29,6 @@ from agentkit.memory._session_state import (
     _TELEMETRY_FILENAME,
     _append_jsonl,
     _locked_session,
-    _revision_to_dict,
     _scan_pool_safe,
     _validate_session_id,
     default_state_dir,
@@ -133,7 +132,6 @@ def read_item_detail(
     need_local = layout.local is not None
 
     channels: tuple[str, ...] = ()
-    conflicts: tuple[ConflictRecord, ...] = ()
     with read_locked_pools(effective_state, synced=need_synced, local=need_local):
         verify_v3_store(root, pool)
         items_dir = pool_items_dir(root, pool)
@@ -174,13 +172,11 @@ def read_item_detail(
         if pool is Pool.SYNCED and layout.local is not None:
             try:
                 local_routing = _load_routing_unlocked(layout, (Pool.LOCAL,))
-                seen_pairs = {(c.id_a, c.id_b) for c in matched_conflicts}
-                for c in local_routing.conflicts:
-                    if (c.id_b == item.id or item.id in c.resolved_partner_ids) and (
-                        c.id_a,
-                        c.id_b,
-                    ) not in seen_pairs:
-                        matched_conflicts.append(c)
+                matched_conflicts.extend(
+                    c
+                    for c in local_routing.conflicts
+                    if c.id_b == item.id or item.id in c.resolved_partner_ids
+                )
             except (ValidationError, OSError):
                 pass
         conflicts = tuple(matched_conflicts)
@@ -198,9 +194,10 @@ def read_item_detail(
         if session is not None:
             with _locked_session(state_dir, session) as state:
                 state.read_seq += 1
-                state.read[item.id] = _revision_to_dict(
-                    item.revision, read_seq=state.read_seq
-                )
+                state.read[item.id] = {
+                    "sha256": item.revision.sha256,
+                    "read_seq": state.read_seq,
+                }
 
     return ReadResult(
         id=item.id,
@@ -308,12 +305,3 @@ def show_source(
                 )
             results.append(found)
     return tuple(results)
-
-
-__all__ = [
-    "ReadResult",
-    "list_catalog",
-    "read_item",
-    "read_item_detail",
-    "show_source",
-]

@@ -96,7 +96,7 @@ def test_web_cli_passes_reply_hint_to_t3_runtime(
 
         import agentkit.chat.t3code as t3code_mod
 
-        monkeypatch.setattr(_web_cli, "_install_signals", fake_install_signals)
+        monkeypatch.setattr(_web_cli, "install_signals", fake_install_signals)
         monkeypatch.setattr(_web_cli, "WebServer", _DummyCM)
         monkeypatch.setattr(t3code_mod, "T3Bridge", _DummyCM)
         monkeypatch.setattr(t3code_mod, "T3FailureWatcher", _DummyCM)

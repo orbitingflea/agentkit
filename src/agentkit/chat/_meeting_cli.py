@@ -30,7 +30,6 @@ from agentkit.chat._app_config import (
     reject_unknown_keys,
     require_path,
 )
-from agentkit.chat._ipc import IPCError, send_command
 from agentkit.chat._meeting_attendee import (
     ENV_ATTENDEE_API_KEY,
     ENV_MEETING_CONFIG,
@@ -42,6 +41,7 @@ from agentkit.chat._meeting_attendee import (
 )
 from agentkit.chat._meeting_server import MeetingReceiverServer, append_query_token
 from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
+from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._t3_client import validate_http_url
 from agentkit.chat._validate import opt_bool, positive_int, segment
 from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
@@ -295,10 +295,7 @@ def _run_join(argv: Sequence[str]) -> int:
     except (OSError, TypeError, ValueError) as exc:
         return _fail(exc, prog=parser.prog)
     session_id = "" if args.new_thread else os.environ.get(ENV_T3_THREAD_ID, "")
-    payload: dict[str, Any] = {
-        "meeting_url": args.meeting_url,
-        "new_thread": bool(args.new_thread),
-    }
+    payload: dict[str, Any] = {"meeting_url": args.meeting_url}
     if args.title is not None:
         payload["title"] = args.title
     if args.bot_name is not None:
@@ -386,7 +383,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         )
         adapter.bind(t3_stack.router, validate_session=runtime.validate_session)
         if cfg.autotitle is not None:
-            start_autotitle(stack, t3_stack.core, cfg.data_dir, cfg.autotitle)
+            start_autotitle(stack, t3_stack.core, cfg.autotitle)
         stack.enter_context(
             MeetingReceiverServer(
                 secret_token=secret,
@@ -400,8 +397,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             )
         )
         try:
-            while not stop.wait(0.5):
-                pass
+            stop.wait()
         finally:
             adapter.flush_all()
     return 0

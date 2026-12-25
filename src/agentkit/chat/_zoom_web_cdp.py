@@ -224,24 +224,26 @@ class CdpClient:
         self._cmd_id = 0
 
     def _best_page_locked(self) -> str:
-        """Return the address of the best tab; the connected one wins a tie."""
+        """Return the address of the best tab. In a tie, the tab after this one wins."""
         try:
             targets = _http_get_json(
                 f"{self._cdp_url}/json/list", timeout=_CDP_TIMEOUT_S
             )
         except (OSError, ValueError) as exc:
             raise CdpError(f"failed to list CDP targets: {exc}") from exc
-        best = (0, False, "")
+        here = 0
+        pages: list[tuple[int, str]] = []
         for page in targets:
             address = page.get("webSocketDebuggerUrl")
             if page.get("type") != "page" or not isinstance(address, str):
                 continue
-            rank = _rank_page(str(page.get("url", "")), self._target_url_hint)
-            if rank and (rank, address == self._target_ws_url) > best[:2]:
-                best = (rank, address == self._target_ws_url, address)
-        if not best[0]:
+            if rank := _rank_page(str(page.get("url", "")), self._target_url_hint):
+                pages.append((rank, address))
+                if address == self._target_ws_url:
+                    here = len(pages)
+        if not pages:
             raise CdpError("no matching Zoom Web Chrome tab found")
-        return best[2]
+        return max(pages[here:] + pages[:here], key=lambda page: page[0])[1]
 
     def _ensure_connected_locked(self) -> Any:
         if self._ws is not None:
@@ -249,7 +251,7 @@ class CdpClient:
         from websockets.exceptions import WebSocketException
         from websockets.sync.client import connect
 
-        address = self._best_page_locked()
+        address = self._target_ws_url = self._best_page_locked()
         try:
             self._ws = connect(
                 address,
@@ -260,7 +262,6 @@ class CdpClient:
             ).__enter__()
         except (OSError, ValueError, WebSocketException) as exc:
             raise CdpError(f"failed to connect to CDP target: {exc}") from exc
-        self._target_ws_url = address
         return self._ws
 
     def _drop_locked(self) -> None:
@@ -272,16 +273,18 @@ class CdpClient:
                 pass
 
     def refresh_target(self) -> bool:
-        """Drop the active socket if a better matching Zoom Web tab is now open."""
+        """Leave a tab that shows no meeting if another tab may show it."""
         with self._lock:
             if self._ws is None:
                 return False
+            left = self._target_ws_url
             try:
-                if self._best_page_locked() == self._target_ws_url:
+                if self._best_page_locked() == left:
                     return False
             except CdpError:
                 return False
             self._drop_locked()
+            self._target_ws_url = left
             return True
 
     def command(

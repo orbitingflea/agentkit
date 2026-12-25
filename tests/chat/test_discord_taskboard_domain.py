@@ -21,9 +21,9 @@ from agentkit.chat._taskboard import (
     CommandTaskProvider,
     TaskboardConfig,
     TaskboardError,
-    collect_projects,
     decode_action,
     encode_action,
+    filter_projects,
     parse_tasks,
     prepare_board,
 )
@@ -248,15 +248,13 @@ def test_prepare_board_filters_counts_sorts_and_paginates() -> None:
     assert done_page.counts.done == 1
 
 
-def test_collect_projects_prefix_first_and_capped() -> None:
-    tasks = [make_task(f"t-{i}", projects=(f"proj-{i:02d}",)) for i in range(30)]
-    tasks.append(make_task("t-extra", projects=("my-proj", "PROJ-alpha")))
-    assert len(collect_projects(tasks)) == 25
-    matched = collect_projects(tasks, "proj")
-    assert matched[0] == "PROJ-alpha"
-    assert "my-proj" not in matched[:24] or matched.index("PROJ-alpha") < matched.index(
-        "my-proj"
-    )
+def test_filter_projects_prefix_first_and_capped() -> None:
+    names = [f"proj-{i:02d}" for i in range(30)] + ["my-proj", "PROJ-alpha"]
+    assert len(filter_projects(names)) == 25
+    assert filter_projects(["my-proj", "PROJ-alpha", "x"], "proj") == [
+        "PROJ-alpha",
+        "my-proj",
+    ]
 
 
 def test_taskboard_config_validation() -> None:

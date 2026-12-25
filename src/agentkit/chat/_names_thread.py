@@ -117,7 +117,6 @@ _Strs = Sequence[str]
 class NameAutomaton:
     lim: m.Limits
     codec: m.NameCodec
-    unclear_window: float = 60.0
 
     def backoff(self, step: int, ra: float | None = None) -> tuple[float, int]:
         if ra is not None:
@@ -190,7 +189,7 @@ class NameAutomaton:
             return replace(st, need_write=True, sleep_until=0.0, title_since=ts), None
         base = snap.title if snap is not None else ""
         added = snap is not None and base not in snap.title_shown
-        u = now + self.unclear_window
+        u = now + self.lim.unclear_window
         inf = InflightWrite(p.target, base, p.cls, ss, snap, added, u, now)
         return replace(st, need_write=True, title_since=ts), inf
 

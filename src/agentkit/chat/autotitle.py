@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
-from pathlib import Path
-from typing import Any, Self
+from typing import Self, get_args
 
+from agentkit.chat._adapter_port import accepts_kwarg
 from agentkit.chat._autotitle_cmd import (
     CommandTitleGenerator,
     KeepTitle,
@@ -53,28 +52,12 @@ _Generate = tuple[str, str, str, int, bool]
 _Row = tuple[str, str, Thread | None]
 
 
-def _accepts_stop_event(generate: Callable[..., object]) -> bool:
-    try:
-        params = inspect.signature(generate).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        p.kind is p.VAR_KEYWORD
-        or (
-            p.name == "stop_event"
-            and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
-        )
-        for p in params
-    )
-
-
 class AutoTitleWatcher:
     """Poll thread logs and apply short titles at quiet agent-reply milestones."""
 
     def __init__(
         self,
         core: Core,
-        data_dir: str | Path | None = None,
         *,
         generate: TitleGenerator,
         milestones: Sequence[int] = (1, 5),
@@ -85,7 +68,6 @@ class AutoTitleWatcher:
         clock: Callable[[], float] = time.monotonic,
         start: bool = True,
     ) -> None:
-        _ = data_dir
         if isinstance(milestones, (str, bytes)) or not isinstance(milestones, Sequence):
             raise TypeError("milestones must be a sequence of positive ints")
         if not milestones:
@@ -103,7 +85,7 @@ class AutoTitleWatcher:
             raise TypeError("clock must be callable")
         self._core = core
         self._generate: Callable[..., object] = generate
-        self._pass_stop = _accepts_stop_event(generate)
+        self._pass_stop = accepts_kwarg(generate, "stop_event")
         self._project_filter = project_filter
         self._on_error = on_error
         self._clock = clock
@@ -222,6 +204,8 @@ class AutoTitleWatcher:
                 )
             else:
                 outcome = self._generate(expected, messages, was_initial)
+            if not isinstance(outcome, get_args(TitleOutcome)):
+                raise TypeError(f"title generator returned {outcome!r}")
         except Exception as exc:
             if self._stop.is_set():
                 return False
@@ -233,34 +217,17 @@ class AutoTitleWatcher:
                     exc,
                     exc_info=True,
                 )
-            with self._lock:
-                self._fail(key, stage)
+            self._fail(key, stage)
             return False
         if self._stop.is_set():
             return False
-        if isinstance(outcome, NoResult):
-            with self._lock:
-                self._fail(key, stage)
+        new_title = ""
+        if isinstance(outcome, SetTitle):
+            new_title = " ".join(outcome.title.split())
+        if not new_title and not isinstance(outcome, KeepTitle):
+            self._fail(key, stage)
             return False
-        if isinstance(outcome, KeepTitle):
-            self._commit(key, context, thread_id, None, expected, stage, keep=True)
-            return False
-        if not isinstance(outcome, SetTitle):
-            self._report_error(
-                f"{context} milestone {stage}",
-                TypeError(
-                    f"title generator returned unsupported outcome: {type(outcome).__name__}"
-                ),
-            )
-            with self._lock:
-                self._fail(key, stage)
-            return False
-        new_title = " ".join(outcome.title.split())
-        if not new_title:
-            with self._lock:
-                self._fail(key, stage)
-            return False
-        if new_title == expected:
+        if new_title in ("", expected):
             self._commit(key, context, thread_id, None, expected, stage, keep=True)
             return False
         return self._commit(
@@ -289,19 +256,21 @@ class AutoTitleWatcher:
         except Exception as exc:
             if not self._dispatch_error(context, exc):
                 logger.warning("autotitle error (%s): %s", context, exc, exc_info=True)
-            with self._lock:
-                self._fail(key, stage)
+            self._fail(key, stage)
             return False
         with self._lock:
             self._backoff.pop(key, None)
         return applied
 
     def _fail(self, key: _Key, stage: int) -> None:
-        # Caller holds self._lock. Back off without consuming the milestone.
-        prev = self._backoff.get(key)
-        failures = prev[1] + 1 if prev is not None and prev[0] == stage else 1
-        delay = min(_BACKOFF_SECONDS * 2 ** min(failures - 1, 6), _MAX_BACKOFF_SECONDS)
-        self._backoff[key] = (stage, failures, self._clock() + delay)
+        """Back off without consuming the milestone."""
+        with self._lock:
+            prev = self._backoff.get(key)
+            failures = prev[1] + 1 if prev is not None and prev[0] == stage else 1
+            delay = min(
+                _BACKOFF_SECONDS * 2 ** min(failures - 1, 6), _MAX_BACKOFF_SECONDS
+            )
+            self._backoff[key] = (stage, failures, self._clock() + delay)
 
     def _forget(self, key: _Key) -> None:
         # Caller holds self._lock.
@@ -312,11 +281,7 @@ class AutoTitleWatcher:
     def _prune(self, seen: set[_Key]) -> None:
         # Caller holds self._lock.
         keep = seen | self._in_flight
-        caches: tuple[dict[_Key, Any], ...] = (
-            self._activity,
-            self._backoff,
-        )
-        for cache in caches:
+        for cache in (self._activity, self._backoff):
             for key in cache.keys() - keep:
                 del cache[key]
         contexts = {f"{p}/{t}" for p, t in keep}

@@ -13,7 +13,7 @@ import pytest
 from support.chat import chat, is_msg_id, last_prompt_id
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, SessionInvalidError
-from agentkit.chat._ipc import IPCError, send_command
+from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.testing import RecordingAdapter
 

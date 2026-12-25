@@ -246,8 +246,6 @@ def sanitize_filename(name: str, fallback: str = "attachment") -> str:
     p = Path(base)
     stem = _SAFE_NAME_RE.sub("_", p.stem).strip("._")
     suffix = _SAFE_NAME_RE.sub("", p.suffix)
-    if suffix and not suffix.startswith("."):
-        suffix = ""
     if not stem and not suffix:
         return fallback
     default_stem = Path(fallback).stem if fallback else ""

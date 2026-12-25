@@ -1,21 +1,21 @@
 -- Each question keeps what always holds.
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.desk.specs.Base use
-    Any, Apart, Arrives, Carries, Claims, Clash, Closes, Decides, Due, Fails, Failed, Finished, Finishes, Follows, In, InThread, IsJob, IsRow, Joins,
-    Leaves, Loads, Names, NoneWaits, Opens, OwnedBy, Picks, PicksFirst, Posts, Quits, Renews, Shows, Single, Splits, Takes, Wakes, Working,
-    agent, idle, name, owner, owner_from, reloaded, replaced, running, start_of, vacant
+    Any, Apart, Arrives, Carries, Claims, Closes, Decides, Due, Fails, Failed, Finished, Finishes, Follows, In, IsJob, IsRow, Joins, Leaves, Loads,
+    Names, Opens, Picks, PicksFirst, Posts, Quits, Renews, Shows, Single, Takes, Wakes, Working, agent, idle, name, owner, owner_from, reloaded,
+    running, start_of, vacant
 from Rattle.desk.specs.Lemmas.Lists use
-    apart-out, apart-push, in-either, in-more, renewed-apart, renewed-in, single-out, single-push, split-either, split-item, split-keeps,
-    take-keeps, working-either, working-end, working-more
+    apart-out, apart-push, renewed-apart, renewed-in, single-out, single-push, split-item, split-keeps, take-keeps, working-either, working-end,
+    working-more
 from Rattle.desk.specs.Lemmas.Rows use
     all-push, cover, fine-for, fine-of, from-read, grown-new, grown-old, idle-fits, moved, quiet-not, same-place, settled-quiet,
     still-working, turn-fits, vacant-owner
 from Rattle.desk.specs.Rules use Covered, Fine, RowFine, Sound, TurnFits
 from Rattle.desk.specs.World use Accepted, AllTrue, Both, Earlier, Grows, Inherits, Inside, Ledger, Named, Nothing, Reason, Taken, Told
 from Rattle.desk.types use Desk, Job, Owner, Row, Session, Step as Outcome, Stop, Take, Thread, Turn, View
-from Rattle.history.specs use At, Calls, HasFiles, Settles, Text, Waits
+from Rattle.history.specs use At, Calls, HasFiles, Settles, Text
 from Rattle.history.types use Entry
 from std.List use append-nil
 from std.Path use ap, subst, sym, ◌∙◌
@@ -442,8 +442,6 @@ mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Set
       → After after
   finishes {who} {log} {desk} {after} sound is log-is keeps grows = go is.found is.takes is.rows
     where
-      job : Job
-      job = idle who false
       single : Single (is.left ++ [ idle who false ])
       single =
         let (kept, free) = single-out is.ends sound.single in

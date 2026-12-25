@@ -334,6 +334,7 @@ def test_blocks_private_keys_in_every_layout(key: str, layout: str) -> None:
         f'"-----BEGIN PRIVATE KEY-----" was added in {_HEX32}.',
         "-----BEGIN PRIVATE KEY----- is the first line of every key file on disk.",
         '"-----BEGIN PRIVATE KEY-----" in src/agentkit/chat/LeakGuard/PrivateKeyDetector.py',
+        r"-----BEGIN PRIVATE KEY----- is in C:\Users\Alice\Documents\MyProject\Tests\Guard.py",
         "'-----BEGIN PRIVATE KEY-----', 'OutboundLeakErrorHandler', 'PrivateKeyDetectorRule'",
         (
             "-----BEGIN PRIVATE KEY----- https://github.example/Tool/Repo/blob/"

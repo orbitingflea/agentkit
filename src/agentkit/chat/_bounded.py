@@ -110,10 +110,6 @@ class KeyedLocks(Generic[K]):
         with self._guard:
             return len(self._entries)
 
-    def __contains__(self, key: object) -> bool:
-        with self._guard:
-            return key in self._entries
-
     @contextmanager
     def acquire(self, key: K) -> Generator[None]:
         """Serialize callers sharing `key` and evict the entry when the last exits."""

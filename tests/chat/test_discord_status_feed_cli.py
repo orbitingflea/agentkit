@@ -390,8 +390,8 @@ def test_cli_wires_autotitle_watcher(
     adapter_kwargs: list[dict[str, Any]] = []
 
     class FakeWatcher:
-        def __init__(self, core: Any, data_dir: Any, **kwargs: Any) -> None:
-            made.append({"data_dir": data_dir, **kwargs})
+        def __init__(self, core: Any, **kwargs: Any) -> None:
+            made.append(kwargs)
 
         def __enter__(self) -> Self:
             return self
@@ -431,7 +431,7 @@ def test_cli_wires_autotitle_watcher(
     assert project_filter("other-1-2") is False
     assert "on_first_attempt" not in first
     assert len(adapter_kwargs) == 1 and adapter_kwargs[0]["title_hold"] == 5
-    assert first == {"data_dir": config["data_dir"], "interval": 3}
+    assert first == {"interval": 3}
     assert closed == {"closed": True}
 
 

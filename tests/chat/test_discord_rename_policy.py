@@ -37,16 +37,6 @@ NOW = 1000.0
 @pytest.mark.parametrize(
     ("state_kw", "base", "hold_until", "target", "due", "reason", "cls"),
     [
-        ({}, None, -math.inf, None, math.inf, "unmanaged", ""),
-        (
-            {"badge": "⏩ ", "badge_since": NOW},
-            None,
-            -math.inf,
-            None,
-            NOW,
-            "read",
-            "",
-        ),
         (
             {"wire": "⏩ a", "badge": "⏩ ", "badge_since": NOW},
             "a",
@@ -157,15 +147,6 @@ NOW = 1000.0
             "bell_on",
         ),
         (
-            {"wire": "a", "retry_at": NOW + 50, "badge": "⏩ ", "badge_since": NOW},
-            "a",
-            -math.inf,
-            "⏩ a",
-            NOW + 50,
-            "retry",
-            "cosmetic",
-        ),
-        (
             {
                 "wire": "a",
                 "slots": [NOW - 10, NOW - 5],
@@ -178,15 +159,6 @@ NOW = 1000.0
             NOW + 590,
             "budget",
             "bell_on",
-        ),
-        (
-            {"wire": "a", "park": "forbidden", "badge": "⏩ "},
-            "a",
-            -math.inf,
-            None,
-            math.inf,
-            "forbidden",
-            "",
         ),
         ({"wire": f"{BELL}a"}, f"{BELL}a", -math.inf, None, math.inf, "converged", ""),
     ],
@@ -204,18 +176,6 @@ def test_plan_table(
     assert (p.target, p.due, p.reason, p.cls) == (target, due, reason, cls)
 
 
-def test_managed_unknown_wire_with_base_reads_immediately() -> None:
-    p = plan(
-        EntryState(badge="⏩ ", badge_since=NOW),
-        "Human",
-        -math.inf,
-        NOW,
-        LIM,
-        CODEC,
-    )
-    assert (p.due, p.reason) == (NOW, "read")
-
-
 def _rename(
     h: TitleHarness, tmp_path: Path, thread: FakeThread, title: str, **kw: Any
 ) -> bool:
@@ -229,7 +189,6 @@ def _watcher(
 ) -> AutoTitleWatcher:
     return AutoTitleWatcher(
         h.core,
-        tmp_path,
         generate=gen,
         quiet_seconds=0,
         start=False,

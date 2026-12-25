@@ -14,7 +14,7 @@ import pytest
 from support.chat import chat, last_prompt_id, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, Thread, ThreadSummary
-from agentkit.chat._ipc import send_command
+from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, SessionInvalidError
 from agentkit.chat.testing import RecordingAdapter

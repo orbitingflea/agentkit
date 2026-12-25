@@ -30,7 +30,6 @@ from agentkit.memory._session_state import (
 from agentkit.memory._store import load_item
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
-SRC_B = "session:s-b@b2c3d4e5#L10-L15#sha:abcdef012345"
 TS = "2026-12-13T20:15:00Z"
 
 

@@ -69,8 +69,6 @@ def check_list_status(status: Any) -> ListStatus:
 def parse_time_spec(
     raw: str, *, now: float | None = None, is_until: bool = False
 ) -> float:
-    if not isinstance(raw, str):
-        raise TypeError("time value must be a string")
     if not (text := raw.strip()):
         raise ValueError(f"Invalid time value: {raw!r} {_TIME_HINT}")
     cur = time.time() if now is None else now
@@ -158,20 +156,20 @@ def format_age(active_at: float, now: float) -> str:
     return datetime.fromtimestamp(active_at, tz=UTC).strftime("%Y-%m-%d")
 
 
-def _row_line(r: ListedThread, now: float | None) -> str:
+def _row_line(r: ListedThread, now: float) -> str:
     parts = [_one_line(r.id)]
-    if now is not None and (age := format_age(r.active_at, now)):
+    if age := format_age(r.active_at, now):
         parts.append(age)
     if r.key and r.key != r.id:
         parts.append(f"key={_one_line(r.key)}")
     if r.status != "open":
         parts.append(f"({_one_line(r.status)})")
-    if now is not None and r.busy:
+    if r.busy:
         parts.append("[busy]")
     t = " ".join(r.title.split())
-    if now is not None and len(t) > _MAX_TITLE_CHARS:
+    if len(t) > _MAX_TITLE_CHARS:
         t = t[: _MAX_TITLE_CHARS - 1] + "\u2026"
-    if t and t != r.key and (now is None or t != r.id):
+    if t and t not in (r.key, r.id):
         parts.append(t)
     return render("chat/prompts#listing", text=" ".join(parts))
 
@@ -185,7 +183,8 @@ def render_list(
     capped_sources: Sequence[str] = (),
     unavailable: Sequence[UnavailableChannel] = (),
     now: float | None = None,
-) -> tuple[str, list[str], int]:
+) -> dict[str, Any]:
+    """Return the listing as `text`, with `notes` when there are any."""
     cur = time.time() if now is None else now
     words = tuple(q.search.lower().split()) if q.search else ()
     matched = [
@@ -200,7 +199,9 @@ def render_list(
     matched.sort(key=lambda r: (-r.active_at, r.channel_id, r.id))
     shown, hidden = matched[: q.limit], matched[q.limit :]
     lbls = {r.channel_id: r.channel_label for r in rows if r.channel_label}
-    lbls.update({c.id: c.label for c in channels if c.label or c.id not in lbls})
+    lbls.update(
+        {c.id: c.label for c in reversed(channels) if c.label or c.id not in lbls}
+    )
     totals = Counter(r.channel_id for r in matched)
     groups: dict[str, list[ListedThread]] = {}
     for r in shown:
@@ -275,7 +276,8 @@ def render_list(
         fdesc = f" matching {' '.join(flts)}" if flts else ""
         htxt = f" Try {' or '.join(hints)}." if hints else ""
         notes.append(f"No {q.status} threads in {scope}{fdesc}.{htxt}")
-    return "\n".join(lines), notes, len(shown)
+    text = "\n".join(lines)
+    return {"text": text, "notes": notes} if notes else {"text": text}
 
 
 def suggest_channel(unknown: str, channels: Sequence[Channel]) -> Channel | None:
@@ -311,22 +313,6 @@ def unknown_channel_error(channel: str, channels: Sequence[Channel]) -> str:
         avail = ", ".join(_hdr(c, lbls) for c in sorted(lbls))
         parts.append(f"Available channels: {avail}.")
     return " ".join(parts)
-
-
-def format_thread_rows(
-    channels: Sequence[Channel], rows: Sequence[ListedThread], limit: int | None
-) -> str:
-    groups: dict[str, list[ListedThread]] = {}
-    for r in rows[:limit] if limit is not None else rows:
-        groups.setdefault(r.channel_id, []).append(r)
-    for cid in sorted({c.id for c in channels} - groups.keys()):
-        groups[cid] = []
-    lbls = {c.id: c.label for c in channels}
-    lines: list[str] = []
-    for cid, ms in groups.items():
-        lines.append(_hdr(cid, lbls))
-        lines.extend(_row_line(m, None) for m in ms)
-    return "\n".join(lines)
 
 
 def indent_lines(text: str) -> str:

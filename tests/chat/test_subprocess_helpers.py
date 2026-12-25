@@ -67,14 +67,17 @@ def test_line_framer_normal_multichunk_overflow_and_tail() -> None:
 
 
 def test_stderr_tail_caps_lines_and_length() -> None:
-    tail = StderrTail(max_lines=3, max_line_bytes=20, max_line_chars=10, max_chars=25)
-    tail.feed(b"line1\nline2\nvery-long-line-exceeding-limit\nline4")
+    tail = StderrTail()
+    tail.feed(b"first\n" + b"x" * 5000 + b"\n")
+    for i in range(19):
+        tail.feed(f"line{i} {'y' * 300}\n".encode())
+    tail.feed(b"last")
     result = tail.finish()
     lines = result.splitlines()
-    assert len(lines) <= 3
-    assert len(result) <= 25
-    assert "line1" not in result
-    assert lines[-1] == "line4"
+    assert len(lines) <= 20
+    assert len(result) <= 2000
+    assert all(len(line) <= 200 for line in lines)
+    assert "first" not in result
 
 
 def test_nonblocking_pipe_read_and_drain() -> None:
@@ -84,8 +87,8 @@ def test_nonblocking_pipe_read_and_drain() -> None:
         assert read_nonblocking(r_fd, 64) is None
 
         os.write(w_fd, b"hello world")
-        assert drain_nonblocking(r_fd, 5, chunk_size=3) == b"hello"
-        assert drain_nonblocking(r_fd, 64, chunk_size=3) == b" world"
+        assert drain_nonblocking(r_fd, 5) == b"hello"
+        assert drain_nonblocking(r_fd, 64) == b" world"
         assert drain_nonblocking(r_fd, 64) == b""
 
         os.close(w_fd)
@@ -124,11 +127,11 @@ def test_kill_group_and_teardown_kills_process_tree(tmp_path: Path) -> None:
                 break
             time.sleep(0.02)
         assert child_pid is not None
-        assert has_other_group_members(proc.pid, proc.pid) is True
+        assert has_other_group_members(proc.pid) is True
         assert kill_group(proc.pid, 0) is True
 
         assert leader_exited(proc) is False
-        rc = teardown_process_group(proc, proc.pid, term_grace=0.1, kill_grace=0.5)
+        rc = teardown_process_group(proc, term_grace=0.1, kill_grace=0.5)
         assert rc != 0
         assert leader_exited(proc) is True
 
@@ -137,10 +140,10 @@ def test_kill_group_and_teardown_kills_process_tree(tmp_path: Path) -> None:
         while time.monotonic() < deadline and kill_group(proc.pid, 0):
             time.sleep(0.02)
         assert kill_group(proc.pid, 0) is False
-        assert has_other_group_members(proc.pid, proc.pid) is False
+        assert has_other_group_members(proc.pid) is False
     finally:
         if proc.returncode is None:
-            kill_process_tree(proc, signal.SIGKILL)
+            kill_process_tree(proc)
             proc.wait(timeout=2.0)
         if child_pid is not None:
             try:
@@ -177,9 +180,9 @@ def test_kill_process_tree_and_terminate_async_group() -> None:
         start_new_session=True,
     )
     try:
-        assert kill_process_tree(proc, signal.SIGKILL) is True
+        assert kill_process_tree(proc) is True
         assert proc.wait(timeout=2.0) != 0
-        assert kill_process_tree(proc, signal.SIGKILL) is False
+        assert kill_process_tree(proc) is False
     finally:
         if proc.returncode is None:
             proc.kill()

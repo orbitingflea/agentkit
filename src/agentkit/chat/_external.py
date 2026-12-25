@@ -112,7 +112,6 @@ def validate_externals(
 
 def parse_external_channel(prefix: str, channel: str | None) -> str | None:
     """Return optional sub-channel after `f'{prefix}:'`, or None for `None`/`prefix`."""
-    validate_prefix(prefix)
     if channel is None or channel == prefix:
         return None
     if not isinstance(channel, str):
@@ -174,19 +173,6 @@ def open_external(
         )
 
 
-def _fetch_page(
-    backend: ExternalBackend,
-    channel: str | None,
-    *,
-    status: ListStatus,
-    limit: int,
-) -> ThreadPage:
-    result: Any = backend.list_threads(channel, status=status, limit=limit)
-    if not isinstance(result, ThreadPage):
-        raise TypeError(f"{backend.prefix}.list_threads must return ThreadPage")
-    return result
-
-
 def _backend_label(backend: ExternalBackend) -> str:
     try:
         channels = backend.list_channels()
@@ -214,18 +200,7 @@ def list_external_channel(
     now: float | None = None,
 ) -> dict[str, Any]:
     """List threads for one targeted external channel."""
-    page = _fetch_page(backend, channel, status=query.status, limit=MAX_LIST_LIMIT)
-    return _format_single_page(backend, channel, page, query, now=now)
-
-
-def _format_single_page(
-    backend: ExternalBackend,
-    channel: str,
-    page: ThreadPage,
-    query: ListQuery,
-    *,
-    now: float | None = None,
-) -> dict[str, Any]:
+    page = backend.list_threads(channel, status=query.status, limit=MAX_LIST_LIMIT)
     rows = list(page.threads)
     channels: list[Channel] = []
     if rows:
@@ -241,7 +216,7 @@ def _format_single_page(
         frozenset(ch.id for ch in channels) if not page.complete else frozenset()
     )
     capped_sources = (_source_name(backend),) if not page.complete else ()
-    text, notes, _ = render_list(
+    return render_list(
         channels,
         rows,
         query,
@@ -249,10 +224,6 @@ def _format_single_page(
         capped_sources=capped_sources,
         now=now,
     )
-    result: dict[str, Any] = {"text": text}
-    if notes:
-        result["notes"] = notes
-    return result
 
 
 def list_with_externals_rows(
@@ -272,10 +243,9 @@ def list_with_externals_rows(
 
     for backend in externals:
         try:
-            page = _fetch_page(backend, None, status=query.status, limit=MAX_LIST_LIMIT)
-            ext_channels: Sequence[Channel] = (
-                () if page.threads else backend.list_channels()
-            )
+            page = backend.list_threads(None, status=query.status, limit=MAX_LIST_LIMIT)
+            found = [Channel(r.channel_id, r.channel_label) for r in page.threads]
+            found = found or backend.list_channels()
         except Exception as exc:
             logger.warning(
                 "External backend %r failed during list", backend.prefix, exc_info=True
@@ -284,30 +254,14 @@ def list_with_externals_rows(
                 UnavailableChannel(backend.prefix, _backend_label(backend), str(exc))
             )
             continue
-        ext_rows = list(page.threads)
-        rows.extend(ext_rows)
-        ext_channel_ids: set[str] = set()
-        if ext_rows:
-            for row in ext_rows:
-                ext_channel_ids.add(row.channel_id)
-                channels.append(Channel(row.channel_id, row.channel_label))
-        else:
-            for ch in ext_channels:
-                ext_channel_ids.add(ch.id)
-                channels.append(ch)
+        rows.extend(page.threads)
+        channels.extend(found)
         if not page.complete:
-            capped_channels.update(ext_channel_ids)
+            capped_channels.update(ch.id for ch in found)
             capped_sources.append(_source_name(backend))
 
-    # Deduplicate channels preserving first non-empty label.
-    merged_channels: dict[str, str] = {}
-    for ch in channels:
-        if ch.id not in merged_channels or (ch.label and not merged_channels[ch.id]):
-            merged_channels[ch.id] = ch.label
-    dedup_channels = [Channel(cid, lbl) for cid, lbl in merged_channels.items()]
-
-    text, notes, _ = render_list(
-        dedup_channels,
+    return render_list(
+        channels,
         rows,
         query,
         capped_channels=frozenset(capped_channels),
@@ -315,10 +269,6 @@ def list_with_externals_rows(
         unavailable=unavailable,
         now=now,
     )
-    result: dict[str, Any] = {"text": text}
-    if notes:
-        result["notes"] = notes
-    return result
 
 
 def collect_available_channels(

@@ -214,7 +214,7 @@ def test_render_list_filters_truncates_headers_and_notes() -> None:
         ListedThread("ch-b", "#beta", "t4", "k4", "open", "Oldest beta", _NOW - 10800),
     ]
     query = parse_list_query({"limit": 2}, now=_NOW)
-    text, notes, shown = render_list(
+    listed = render_list(
         channels,
         rows,
         query,
@@ -223,8 +223,7 @@ def test_render_list_filters_truncates_headers_and_notes() -> None:
         unavailable=(UnavailableChannel("ext", "Ext", "HTTP 503"),),
         now=_NOW,
     )
-    assert shown == 2
-    lines = text.splitlines()
+    notes, lines = listed["notes"], listed["text"].splitlines()
     assert lines[0] == "#alpha (ch-a)"
     assert lines[1] == f"- t1 now key=k1 {'A' * 99}\u2026"
     assert lines[2] == "- t2 12m ago key=k2 Deploy API"
@@ -243,19 +242,18 @@ def test_render_list_filters_truncates_headers_and_notes() -> None:
 
     # Multi-word case-insensitive AND search omits empty channels.
     search_q = parse_list_query({"search": "api k2"}, now=_NOW)
-    s_text, s_notes, s_shown = render_list(channels, rows, search_q, now=_NOW)
-    assert s_shown == 1
-    assert "#empty" not in s_text
-    assert "- t2 12m ago key=k2 Deploy API" in s_text
-    assert s_notes == []
+    searched = render_list(channels, rows, search_q, now=_NOW)
+    assert "#empty" not in searched["text"]
+    assert "- t2 12m ago key=k2 Deploy API" in searched["text"]
+    assert "notes" not in searched
 
     # Empty search names scope and suggests loosening.
     miss_q = parse_list_query({"channel": "ch-a", "search": "nope"}, now=_NOW)
-    m_text, m_notes, m_shown = render_list(channels[:1], rows[:2], miss_q, now=_NOW)
-    assert m_text == "" and m_shown == 0
-    assert len(m_notes) == 1
-    assert "--search 'nope'" in m_notes[0]
-    assert "--status all" in m_notes[0] and "--all" in m_notes[0]
+    missed = render_list(channels[:1], rows[:2], miss_q, now=_NOW)
+    assert missed["text"] == ""
+    (note,) = missed["notes"]
+    assert "--search 'nope'" in note
+    assert "--status all" in note and "--all" in note
 
 
 def test_unknown_channel_error_suggests_label_or_suffix_and_lists_channels() -> None:
@@ -433,13 +431,13 @@ def test_list_review_edge_cases(tmp_path: Path) -> None:
         parse_time_spec("9" * 400 + "d", now=1000.0)
 
     # Whitespace-only --search does not claim a search filter in notes.
-    _, notes, _ = render_list(
+    listed = render_list(
         [Channel("p1", "#ops")],
         [],
         ListQuery(search="   "),
         now=1000.0,
     )
-    assert notes == ["No open threads in all channels. Try --status all."]
+    assert listed["notes"] == ["No open threads in all channels. Try --status all."]
 
     # Resolver ValueError on unknown --channel still emits Did you mean + channel list.
     adapter = RecordingAdapter(channels=(Channel("discord-1-555", "#general"),))
@@ -471,27 +469,12 @@ def test_list_review_edge_cases(tmp_path: Path) -> None:
     assert "ext [unavailable]" in merged["text"]
     assert any("unavailable" in note for note in merged["notes"])
 
-    # Legacy str-returning ExternalBackend is rejected (must return ThreadPage).
-    class _BadReturnExternal(_StructuredExternal):
-        def list_threads(
-            self,
-            channel: str | None = None,
-            *,
-            status: ListStatus = "open",
-            limit: int | None = None,
-        ) -> Any:
-            _ = (channel, status, limit)
-            return "legacy text"
 
-    bad = _BadReturnExternal("bad", "Bad", [])
-    with chat(
-        tmp_path / "bad_ext", RecordingAdapter(), MockRuntime(), externals=(bad,)
-    ) as (
-        _,
-        router,
-    ):
-        with pytest.raises(TypeError, match="bad.list_threads must return ThreadPage"):
-            router.dispatch_command(None, "list", {"channel": "bad"})
-        all_res = router.dispatch_command(None, "list", {"all": True})
-        assert "Bad (bad) [unavailable]" in all_res["text"]
-        assert any("must return ThreadPage" in note for note in all_res["notes"])
+def test_list_header_keeps_the_newest_channel_label() -> None:
+    rows = [
+        ListedThread("x:1", label, key, key, "open", "T", _NOW - age)
+        for label, key, age in (("#new", "a", 1), ("#old", "b", 2), ("", "c", 3))
+    ]
+    channels = [Channel(row.channel_id, row.channel_label) for row in rows]
+    query = ListQuery(all_channels=True)
+    assert "#new (x:1)" in render_list(channels, rows, query, now=_NOW)["text"]

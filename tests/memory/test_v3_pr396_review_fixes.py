@@ -36,7 +36,7 @@ from agentkit.memory._compactor_context import (
 from agentkit.memory._compactor_ops import compile_compactor_operations
 from agentkit.memory._git_commit import _resolve_pool_repo
 from agentkit.memory._source import mint_repo_source
-from agentkit.memory._store import init_v3_pool
+from agentkit.memory._store import init_v3_pool, verify_v3_store
 from tests.memory._compactor_mcp_client import CompactorMcpClient
 
 
@@ -149,7 +149,7 @@ def test_i04_and_i08_notes_strip_nul_and_stay_out_of_synced_commits() -> None:
     assert "\x00" not in local_msg
 
 
-def test_i16_init_v3_pool_tolerates_git_init_failure(
+def test_i16_a_git_init_failure_is_shown_and_leaves_a_usable_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import agentkit.memory._store as store_mod
@@ -159,7 +159,9 @@ def test_i16_init_v3_pool_tolerates_git_init_failure(
 
     monkeypatch.setattr(store_mod, "ensure_local_pool_git_repo", _boom)
     local = tmp_path / "local"
-    init_v3_pool(local, Pool.LOCAL)
+    with pytest.raises(AgentKitMemoryError, match="git unavailable"):
+        init_v3_pool(local, Pool.LOCAL)
+    verify_v3_store(local, Pool.LOCAL)
     assert (local / "v3" / "channels" / "global.md").is_file()
 
 

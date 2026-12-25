@@ -148,9 +148,6 @@ def snippet(text: str) -> str:
     return flat[: _SNIPPET_CHARS - 3].rstrip() + "..."
 
 
-_snippet = snippet
-
-
 def format_reply_tag(msg: Message, ref: Message | None, *, fallback: str = "") -> str:
     if ref is not None:
         parts = ([ref.text] if ref.text.strip() else []) + [

@@ -131,7 +131,10 @@ def merge_v3_snapshots(
             links.append((id_x, id_y, rec))
     for id_x, id_y, rec in links:
         noted = {rec.id_a: rec.rev_a, rec.id_b: rec.rev_b}
-        for x, y in itertools.product(_live(id_x), _live(id_y)):
+        live_x, live_y = _live(id_x), _live(id_y)
+        if live_x == live_y:
+            continue  # The remote merged these two cards into the same cards.
+        for x, y in itertools.product(live_x, live_y):
             if x == y or (pair := canonical_conflict_pair(x, y)) in conflicts:
                 continue
             rev_a, rev_b = (

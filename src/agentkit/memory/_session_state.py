@@ -22,7 +22,6 @@ from agentkit.memory import (
     AgentKitMemoryError,
     CatalogEntry,
     Pool,
-    RevisionMarker,
     SeatProfile,
     SessionContext,
     ValidationError,
@@ -298,10 +297,6 @@ class _SessionState:
         }
 
 
-def _int_or_zero(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
 def _clamp_grade(value: object) -> int:
     if isinstance(value, bool):
         return 2
@@ -402,8 +397,6 @@ def _load_session_state(state_path: Path) -> _SessionState:
                 and isinstance(val.get("sha256"), str)
             ):
                 state.read[key] = {
-                    "mtime_ns": _int_or_zero(val.get("mtime_ns", 0)),
-                    "size": nonneg_int(val.get("size", 0)),
                     "sha256": val["sha256"],
                     "read_seq": nonneg_int(val.get("read_seq", 0)),
                 }
@@ -455,15 +448,6 @@ def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
         target=target,
         read=_ordered_seq_ids(state.read, "read_seq"),
     )
-
-
-def _revision_to_dict(rev: RevisionMarker, *, read_seq: int = 0) -> dict[str, Any]:
-    return {
-        "mtime_ns": rev.mtime_ns,
-        "size": rev.size,
-        "sha256": rev.sha256,
-        "read_seq": read_seq,
-    }
 
 
 def _load_entry(path: Path, pool: Pool, warnings: list[str]) -> CatalogEntry | None:

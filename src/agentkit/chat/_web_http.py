@@ -85,11 +85,8 @@ def origin_allowed(value: str, hosts: frozenset[str], port: int) -> bool:
         return False
     if (
         parts.scheme not in _DEFAULT_ORIGIN_PORTS
-        or not parts.netloc
         or parts.netloc.endswith(":")
         or parts.path
-        or parts.query
-        or parts.fragment
     ):
         return False
     effective_port = (

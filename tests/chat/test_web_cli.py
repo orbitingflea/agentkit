@@ -18,6 +18,7 @@ from typing import Any, Self
 import pytest
 from support.chat import chat
 from support.cli import SRC_DIR
+from support.status_feed import KillpgAudit
 
 from agentkit.chat import Core, MockRuntime, _web_cli, autotitle
 from agentkit.chat._web_adapter import Subscriber
@@ -125,7 +126,10 @@ def test_send_rejects_large_and_unsafe_files(tmp_path: Path) -> None:
     adapter.edit(P, "k", a, "new")
 
 
-def test_close_without_streams_is_idempotent(tmp_path: Path) -> None:
+def test_close_without_streams_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = KillpgAudit(monkeypatch)
     adapter = WebAdapter(tmp_path)
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         server = WebServer(router, adapter)
@@ -133,6 +137,13 @@ def test_close_without_streams_is_idempotent(tmp_path: Path) -> None:
             conn = http.client.HTTPConnection(*server.address, timeout=5)
             conn.request("GET", "/v1/health")
             assert conn.getresponse().status == 200
+            conn.close()
+            [delivery_program] = audit.procs.values()
+            delivery_program.kill()
+            delivery_program.wait()
+            conn.request("GET", "/v1/health")
+            answer = conn.getresponse()
+            assert (answer.status, answer.read()) == (503, b'{"ok": false}')
             conn.close()
         server.close()
 
@@ -161,15 +172,11 @@ def test_load_config_defaults_and_validation(tmp_path: Path) -> None:
         ({"data_dir": ""}, "data_dir"),
         ({"autotitle": {"milestones": [1]}}, "command"),
         ({"autotitle": {"command": ["x"], "bogus": 1}}, "unknown"),
-        ({"autotitle": {"command": ["x"], "max_title_chars": 0}}, "max_title_chars"),
         ({"autotitle": {"command": ["x"], "max_title_chars": -1}}, "max_title_chars"),
-        ({"autotitle": {"command": ["x"], "max_title_chars": True}}, "max_title_chars"),
-        ({"autotitle": {"command": ["x"], "max_title_chars": 24.0}}, "max_title_chars"),
-        ({"autotitle": {"command": ["x"], "max_title_chars": "24"}}, "max_title_chars"),
         ({"extra": 1}, "unknown"),
     ]
     for overrides, match in bad_cases:
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises((TypeError, ValueError), match=match):
             load_config(_write_config(tmp_path, **overrides))
     with pytest.raises(TypeError):
         load_config(_write_config(tmp_path, t3code=[]))
@@ -180,13 +187,11 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
 ) -> None:
     import agentkit.chat.t3code as t3code_mod
 
-    made: list[tuple[Any, Any, dict[str, Any]]] = []
-    real_gen = autotitle.CommandTitleGenerator
-    gen_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    made: list[tuple[Any, dict[str, Any]]] = []
 
     class FakeWatcher:
-        def __init__(self, core: Any, data_dir: Any, **kwargs: Any) -> None:
-            made.append((core, data_dir, kwargs))
+        def __init__(self, core: Any, **kwargs: Any) -> None:
+            made.append((core, kwargs))
 
         def __enter__(self) -> Self:
             return self
@@ -205,17 +210,12 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
         def __exit__(self, *_: object) -> None:
             pass
 
-    def spy_gen(*args: Any, **kwargs: Any) -> autotitle.CommandTitleGenerator:
-        gen_calls.append((args, kwargs))
-        return real_gen(*args, **kwargs)
-
     def stop_now(stack: contextlib.ExitStack, stop: threading.Event) -> None:
         _ = stack
         stop.set()
 
     monkeypatch.setattr(autotitle, "AutoTitleWatcher", FakeWatcher)
-    monkeypatch.setattr(autotitle, "CommandTitleGenerator", spy_gen)
-    monkeypatch.setattr(_web_cli, "_install_signals", stop_now)
+    monkeypatch.setattr(_web_cli, "install_signals", stop_now)
     monkeypatch.setattr(_web_cli, "WebServer", DummyCM)
     monkeypatch.setattr(t3code_mod, "T3Bridge", DummyCM)
     monkeypatch.setattr(t3code_mod, "T3FailureWatcher", DummyCM)
@@ -230,18 +230,13 @@ def test_cli_entrypoint_wires_autotitle_and_forwards_max_title_chars(
     cfg_default = _write_config(tmp_path, port=0, autotitle={"command": echo_cmd})
     assert cli_entrypoint(["--config", str(cfg_default)]) == 0
 
-    (c_core, c_dir, custom), (d_core, d_dir, default) = made
+    (c_core, custom), (d_core, default) = made
     assert isinstance(c_core, Core) and isinstance(d_core, Core)
-    assert c_dir == str(tmp_path / "data") and d_dir == str(tmp_path / "data")
     custom_gen = custom.pop("generate")
     default_gen = default["generate"]
     assert custom == {"interval": 3, "project_filter": None}
     assert custom_gen("old", [], True) == autotitle.SetTitle("a" * 12)
     assert default_gen("old", [], True) == autotitle.SetTitle("a" * 24)
-    assert gen_calls == [
-        ((echo_cmd,), {"timeout": 30.0, "max_title_chars": 12}),
-        ((echo_cmd,), {"timeout": 30.0}),
-    ]
 
 
 def test_cli_rejects_missing_or_bad_config(

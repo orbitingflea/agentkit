@@ -2,25 +2,19 @@
 
 from __future__ import annotations
 
-import base64
-import shutil
-import tempfile
 import threading
 import urllib.error
 import urllib.request
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import pytest
-from support.attendee import FakeAttendee
-from support.audio import tone
+from support.attendee import FakeAttendee, ended, event, receiver, speech
 from support.chat import chat, wait_until
 
 from agentkit.chat._core import Core
-from agentkit.chat._meeting_attendee import AttendeeClient, ListenAddress
-from agentkit.chat._meeting_server import MeetingReceiverServer
+from agentkit.chat._meeting_attendee import AttendeeClient
 from agentkit.chat._router import Router
 from agentkit.chat._runtime_port import Attachment
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
@@ -57,13 +51,6 @@ class GatedRuntime(MockRuntime):
         super().turn(session_id, input_text, env)
 
 
-@pytest.fixture
-def attendee() -> Generator[FakeAttendee]:
-    srv = FakeAttendee()
-    yield srv
-    srv.close()
-
-
 @contextmanager
 def meeting(
     data_dir: Path, attendee: FakeAttendee, runtime: MockRuntime
@@ -79,23 +66,17 @@ def meeting(
         yield adapter, core, router
 
 
-def event(trigger: str, bot_id: str = "bot_1", **data: object) -> dict[str, Any]:
-    return {"trigger": trigger, "bot_id": bot_id, "data": data}
-
-
-def ended(bot_id: str = "bot_1", state: str = "ended") -> dict[str, Any]:
-    return event("bot.state_change", bot_id, new_state=state)
-
-
-def speech(speaker: str = "p_alice", bot_id: str = "bot_1") -> dict[str, Any]:
-    chunk = base64.b64encode(tone(0.6)).decode()
-    return event(
-        "realtime_audio.per_participant", bot_id, participant_uuid=speaker, chunk=chunk
-    )
-
-
 def texts(core: Core, bot_id: str = "bot_1") -> list[str]:
     return [msg.text for msg in core.list_messages("meeting", bot_id)]
+
+
+def speak_until_named(adapter: MeetingAdapter, core: Core) -> None:
+    def is_named() -> bool:
+        adapter.handle_audio_frame(speech("p_bob"))
+        adapter.flush_all()
+        return "[voice] Bob" in texts(core)[-1]
+
+    wait_until(is_named)
 
 
 def test_speaker_names_and_own_name_survive_a_restart(
@@ -108,9 +89,7 @@ def test_speaker_names_and_own_name_survive_a_restart(
     attendee.names = [("p_alice", "Alice"), ("p_bob", "Bob")]
 
     with meeting(tmp_path / "data", attendee, runtime) as (adapter, core, _):
-        adapter.handle_audio_frame(speech("p_bob"))
-        adapter.flush_all()
-        assert "[voice] Bob" in texts(core)[-1]
+        speak_until_named(adapter, core)
 
         adapter.send("meeting", "bot_1", "On it")
         echo = event("chat_messages.update", sender_name="Research Bot", text="On it")
@@ -121,7 +100,7 @@ def test_speaker_names_and_own_name_survive_a_restart(
 def test_speaker_names_are_asked_for_again_after_a_failure(
     tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("agentkit.chat.meeting._NAMES_RETRY_S", 0.0)
+    monkeypatch.setattr("agentkit.chat.meeting._NAMES_RETRY_S", 0.05)
     attendee.names, attendee.names_fail = [("p_bob", "Bob")], True
     with meeting(tmp_path / "data", attendee, GatedRuntime()) as (adapter, core, _):
         adapter.join_meeting(URL)
@@ -130,9 +109,7 @@ def test_speaker_names_are_asked_for_again_after_a_failure(
         assert "Bob" not in texts(core)[-1]
 
         attendee.names_fail = False
-        adapter.handle_audio_frame(speech("p_bob"))
-        adapter.flush_all()
-        assert "[voice] Bob" in texts(core)[-1]
+        speak_until_named(adapter, core)
 
 
 def test_a_failed_part_keeps_the_parts_before_it(
@@ -207,6 +184,40 @@ def test_the_last_words_reach_the_same_session_before_it_joins_again(
         assert "[voice]" in runtime.calls[-1][1]
 
 
+def test_a_slow_answer_about_names_holds_up_no_audio(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = threading.Event()
+
+    def slow_names(_client: AttendeeClient, _bot_id: str) -> dict[str, str]:
+        assert answer.wait(30)
+        return {}
+
+    monkeypatch.setattr(AttendeeClient, "participant_names", slow_names)
+    with meeting(tmp_path / "data", attendee, GatedRuntime()) as (adapter, core, _):
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech())
+        adapter.flush_all()
+        assert "[voice]" in texts(core)[0]
+        answer.set()
+
+
+def test_last_messages_that_cannot_be_delivered_do_not_stop_the_next_meeting(
+    tmp_path: Path, attendee: FakeAttendee
+) -> None:
+    runtime = GatedRuntime()
+    runtime.fails = True
+    with meeting(tmp_path / "data", attendee, runtime) as (adapter, core, router):
+        sid = runtime.start("SYS")
+        adapter.join_meeting(URL, session_id=sid)
+        adapter.handle_webhook(event("chat_messages.update", id="m1", text="Hello"))
+        adapter.handle_webhook(ended())
+        joined = adapter.join_meeting(URL, session_id=sid)
+        [sub] = router.subscriptions_for(sid)
+        found = core.find_thread_by_id(sub.thread_id)
+        assert found is not None and found[1].key == joined["bot_id"] == "bot_2"
+
+
 def test_a_failed_last_turn_is_tried_again_after_a_restart(
     tmp_path: Path, attendee: FakeAttendee
 ) -> None:
@@ -240,24 +251,11 @@ def test_a_bot_that_cannot_be_bound_is_called_back(
         assert attendee.left == ["bot_1"]
 
 
-def test_a_token_that_is_not_ascii_is_refused() -> None:
-    sock_dir = Path(tempfile.mkdtemp(prefix="akm-"))
-    try:
-        with (
-            MeetingReceiverServer(
-                secret_token="tok",
-                webhook_listen=ListenAddress("127.0.0.1", 0),
-                websocket_listen=ListenAddress("127.0.0.1", 0),
-                control_socket_path=sock_dir / "m.sock",
-                on_webhook=lambda _: None,
-                on_audio_frame=lambda _: None,
-                on_tick=lambda: None,
-                on_control=lambda _s, _c, _a: {},
-            ) as server,
-            pytest.raises(urllib.error.HTTPError) as refused,
-        ):
-            url = f"http://127.0.0.1:{server.webhook_port}/hook?token=%C3%A9"
-            urllib.request.urlopen(url, data=b"{}", timeout=5)
-        assert refused.value.code == 403
-    finally:
-        shutil.rmtree(sock_dir, ignore_errors=True)
+def test_a_token_that_is_not_ascii_is_refused(sock_dir: Path) -> None:
+    with (
+        receiver(sock_dir / "m.sock") as server,
+        pytest.raises(urllib.error.HTTPError) as refused,
+    ):
+        url = f"http://127.0.0.1:{server.webhook_port}/hook?token=%C3%A9"
+        urllib.request.urlopen(url, data=b"{}", timeout=5)
+    assert refused.value.code == 403

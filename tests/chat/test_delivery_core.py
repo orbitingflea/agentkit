@@ -13,7 +13,7 @@ from support.chat import chat
 
 from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat._attachments import Attachment
-from agentkit.chat._types import ENV_SOCKET
+from agentkit.chat._types import ENV_SOCKET, ThreadLog
 from agentkit.chat.testing import RecordingAdapter
 
 Act = Callable[[int, str], None]
@@ -194,3 +194,27 @@ def test_a_name_that_is_no_text_stops_nothing(tmp_path: Path) -> None:
             "sess-1"
         ]
     assert len(runtime.calls) == 2
+
+
+def test_a_log_that_breaks_after_the_wake_gives_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime, reads = MockRuntime(), 0
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        seen = router.ingest_message("p1", "k1", "hi")
+        read_log = core.thread_log
+
+        def read_once(project: str, tid: str) -> ThreadLog:
+            nonlocal reads
+            reads += 1
+            if reads > 1:
+                raise OSError("disk is away")
+            return read_log(project, tid)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "thread_log", read_once)
+            with pytest.raises(OSError, match="disk is away"):
+                router.wake(seen.thread.id, sync=True)
+        assert runtime.calls == []
+        router.wake(seen.thread.id, sync=True)
+    assert len(runtime.calls) == 1

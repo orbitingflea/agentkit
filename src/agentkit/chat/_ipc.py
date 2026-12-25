@@ -7,31 +7,13 @@ import secrets
 import shutil
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._attachments import close_fds, open_regular_file_fd
-from agentkit.chat._rpc import (
-    DEFAULT_FILE_COMMANDS as _FILE_COMMANDS,
-)
-from agentkit.chat._rpc import (
-    DEFAULT_IO_TIMEOUT,
-    MAX_LINE_BYTES,
-    IPCError,
-    UnixRpcServer,
-    send_command,
-)
-
-__all__ = [
-    "MAX_LINE_BYTES",
-    "CommandHandler",
-    "IPCError",
-    "IPCServer",
-    "close_fds",
-    "open_regular_file_fd",
-    "send_command",
-]
+from agentkit.chat._lifecycle import Lifecycle
+from agentkit.chat._rpc import DEFAULT_IO_TIMEOUT, UnixRpcServer
 
 CommandHandler = Callable[[str, str, dict[str, Any]], dict[str, Any]]
 
@@ -51,9 +33,8 @@ class IPCServer:
     ) -> None:
         self._cond = threading.Condition(threading.Lock())
         self._tokens: dict[str, str] = {}
-        self._in_flight: dict[str, int] = {}
-        self._closed = False
-        self._close_done = False
+        self._in_flight: Counter[str] = Counter()
+        self._life = Lifecycle(self._cond, "Router")
         self._dir = Path(tempfile.mkdtemp(prefix="agentkit-chat-"))
         self.socket_path = str(self._dir / "core.sock")
         try:
@@ -61,7 +42,6 @@ class IPCServer:
                 self.socket_path,
                 handler,
                 io_timeout=io_timeout,
-                file_commands=_FILE_COMMANDS,
                 enter_request=self._enter_token,
                 thread_name="agentkit-chat-ipc",
                 closed_error="Router is closed",
@@ -78,24 +58,20 @@ class IPCServer:
             session_id = self._tokens.get(token)
             if session_id is None:
                 raise PermissionError("unauthorized or expired turn token")
-            self._in_flight[token] = self._in_flight.get(token, 0) + 1
+            self._in_flight[token] += 1
         try:
             yield session_id
         finally:
             with self._cond:
-                remaining = self._in_flight[token] - 1
-                if remaining == 0:
+                self._in_flight[token] -= 1
+                if not self._in_flight[token]:
                     del self._in_flight[token]
-                else:
-                    self._in_flight[token] = remaining
                 self._cond.notify_all()
 
     def issue_token(self, session_id: str) -> str:
         """Return a new token that runs commands as `session_id`."""
         token = secrets.token_urlsafe(24)
-        with self._cond:
-            if self._closed:
-                raise RuntimeError("Router is closed")
+        with self._life.enter(), self._cond:
             self._tokens[token] = session_id
         return token
 
@@ -103,21 +79,12 @@ class IPCServer:
         """Invalidate `token` and wait for its in-flight commands to finish."""
         with self._cond:
             self._tokens.pop(token, None)
-            while self._in_flight.get(token, 0) > 0:
+            while self._in_flight[token]:
                 self._cond.wait()
 
     def close(self) -> None:
-        with self._cond:
-            if self._closed:
-                while not self._close_done:
-                    self._cond.wait()
-                return
-            self._closed = True
-            self._tokens.clear()
-        try:
-            self._rpc.close()
-            shutil.rmtree(self._dir, ignore_errors=True)
-        finally:
-            with self._cond:
-                self._close_done = True
-                self._cond.notify_all()
+        self._life.close(on_mark=self._tokens.clear, after_mark=self._cleanup)
+
+    def _cleanup(self) -> None:
+        self._rpc.close()
+        shutil.rmtree(self._dir, ignore_errors=True)

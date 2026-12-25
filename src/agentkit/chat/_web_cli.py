@@ -13,13 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import (
-    install_signals as _install_signals,
-)
-from agentkit.chat._app import (
-    open_t3_stack,
-    start_autotitle,
-)
+from agentkit.chat._app import install_signals, open_t3_stack, start_autotitle
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
@@ -135,8 +129,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         return 2
     stop = threading.Event()
     with contextlib.ExitStack() as stack:
-        stack.callback(adapter.close)
-        _install_signals(stack, stop)
+        install_signals(stack, stop)
         try:
             t3 = stack.enter_context(
                 open_t3_stack(
@@ -149,7 +142,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 )
             )
             if config.autotitle is not None:
-                start_autotitle(stack, t3.core, config.data_dir, config.autotitle)
+                start_autotitle(stack, t3.core, config.autotitle)
             server = stack.enter_context(
                 WebServer(
                     t3.router,
@@ -165,6 +158,5 @@ def run(argv: Sequence[str] | None = None) -> int:
         print(
             f"agentkit chat web: listening on {server.url}", file=sys.stderr, flush=True
         )
-        while not stop.wait(0.5):
-            pass
+        stop.wait()
     return 0

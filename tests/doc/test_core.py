@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from importlib.resources import files
+from pathlib import Path
+
+import pytest
+
+from agentkit.doc import (
+    ENV_CONFIG,
+    ENV_STATE_DIR,
+    ConfigError,
+    DocError,
+    RepoConfig,
+    RepoState,
+    default_config_path,
+    default_state_dir,
+    discover_folders,
+    inspect_repo_status,
+    load_config,
+    load_state,
+    normalize_folder,
+    record_folder_visit,
+    select_oldest_unvisited,
+    set_checkpoint,
+)
+from agentkit.doc._git import head_sha
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        stdin=subprocess.DEVNULL,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _init_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q")
+    _git(path, "config", "user.name", "Test")
+    _git(path, "config", "user.email", "test@example.com")
+
+
+def _commit(path: Path, rel: str, content: str, msg: str) -> str:
+    target = path / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(path, "add", rel)
+    _git(path, "commit", "-q", "-m", msg)
+    sha = head_sha(path)
+    assert sha is not None
+    return sha
+
+
+def test_packaged_skill_assets_present() -> None:
+    skill_dir = files("agentkit").joinpath("assets/doc/skills/agentkit-doc")
+    assert (
+        skill_dir.joinpath("SKILL.md").read_text(encoding="utf-8").startswith("---\n")
+    )
+    assert "Open Knowledge Format" in skill_dir.joinpath("OKF-SPEC.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_config_env_overrides_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(ENV_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_STATE_DIR, raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    assert default_config_path() == tmp_path / ".config/agentkit-doc/config.toml"
+    assert default_state_dir() == tmp_path / ".local/state/agentkit-doc"
+
+    monkeypatch.setenv(ENV_CONFIG, str(tmp_path / "custom.toml"))
+    monkeypatch.setenv(ENV_STATE_DIR, str(tmp_path / "custom-state"))
+    assert default_config_path() == tmp_path / "custom.toml"
+    assert default_state_dir() == tmp_path / "custom-state"
+
+    cfg_file = tmp_path / "cfg/config.toml"
+    cfg_file.parent.mkdir()
+    cfg_file.write_text(
+        '[patrol]\nrunner = "claude"\nmodel = "m"\n[repos.docs]\npath = "../docs"\ncode_roots = ["../src"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    assert cfg.repos["docs"].path == (tmp_path / "docs").resolve()
+    assert cfg.repos["docs"].code_roots == ((tmp_path / "src").resolve(),)
+    assert cfg.patrol is not None and cfg.patrol.model == "m"
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('[patrol]\nrunner = "bogus"\nmodel = "m"\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(bad)
+
+
+def test_state_and_folder_normalization(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    assert load_state(state_dir).repos == {}
+    assert not state_dir.exists()
+    set_checkpoint(state_dir, "docs", "a" * 40)
+    assert record_folder_visit(
+        state_dir, "docs", "./guides/", visited_at="2026-12-25T10:00:00Z"
+    ) == (
+        "guides",
+        "2026-12-25T10:00:00Z",
+    )
+    loaded = load_state(state_dir)
+    assert loaded.repos["docs"].checkpoint == "a" * 40
+    assert loaded.repos["docs"].folder_visits == {"guides": "2026-12-25T10:00:00Z"}
+    assert normalize_folder("./") == "."
+    with pytest.raises(DocError):
+        normalize_folder("../escape")
+
+
+def test_git_isolation_checkpoint_and_folder_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    _init_repo(other)
+    _commit(other, "other.md", "# Other\n", "other")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    repo_dir = tmp_path / "docs"
+    _init_repo(repo_dir)
+    c1 = _commit(repo_dir, "index.md", "# Docs\n", "init")
+    repo = RepoConfig(name="docs", path=repo_dir)
+
+    assert inspect_repo_status(repo, RepoState(checkpoint=c1)).has_unconfirmed is False
+    sub = repo_dir / "guides"
+    sub.mkdir()
+    with pytest.raises(DocError, match="standalone git repository root"):
+        inspect_repo_status(RepoConfig(name="sub", path=sub), None)
+
+    c2 = _commit(repo_dir, "guides/a.md", "# A\n", "add a")
+    (repo_dir / "guides/draft.md").write_text("draft\n", encoding="utf-8")
+    st = inspect_repo_status(repo, RepoState(checkpoint=c1))
+    assert st.has_unconfirmed and st.unconfirmed_commit_count == 1
+    assert [c.sha for c in st.unconfirmed_commits] == [c2]
+    assert st.dirty_files == ("?? guides/draft.md",)
+
+    (repo_dir / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (repo_dir / "ignored/README.md").parent.mkdir()
+    (repo_dir / "ignored/README.md").write_text("# Ignored\n", encoding="utf-8")
+    folders = discover_folders(repo_dir)
+    assert folders == (".", "guides")
+    assert select_oldest_unvisited(folders, {".": "2026-12-24T00:00:00Z"}) == (
+        "guides",
+        None,
+    )
+
+
+def test_cli_status_checkpoint_and_mark_visited(tmp_path: Path) -> None:
+    repo = tmp_path / "wiki"
+    _init_repo(repo)
+    head = _commit(repo, "index.md", "# Wiki\n", "init")
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[repos.wiki]\npath = "{repo}"\n', encoding="utf-8")
+    state = tmp_path / "state"
+    common = ["--config", str(cfg), "--state-dir", str(state)]
+    env = {**os.environ, "HOME": str(tmp_path)}
+
+    def run_cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "agentkit", "doc", *args],
+            stdin=subprocess.DEVNULL,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    before = json.loads(run_cli("status", *common, "--json").stdout)
+    assert before["repos"][0]["has_unconfirmed"] is True
+    ckpt = json.loads(run_cli("checkpoint", *common, "--repo", "wiki", "--json").stdout)
+    assert ckpt["updated"] == [{"repo": "wiki", "checkpoint": head}]
+    after = json.loads(run_cli("status", *common, "--json").stdout)
+    assert after["repos"][0]["has_unconfirmed"] is False
+    visit = json.loads(
+        run_cli("mark-visited", ".", *common, "--repo", "wiki", "--json").stdout
+    )
+    assert visit["folder"] == "."
+
+    bad_cfg = tmp_path / "multi.toml"
+    bad_cfg.write_text(
+        f'[repos.a]\npath = "{repo}"\n[repos.b]\npath = "{tmp_path / "missing"}"\n',
+        encoding="utf-8",
+    )
+    bad_state = tmp_path / "bad-state"
+    failed = run_cli(
+        "checkpoint",
+        "--config",
+        str(bad_cfg),
+        "--state-dir",
+        str(bad_state),
+        check=False,
+    )
+    assert failed.returncode == 2
+    assert load_state(bad_state).repos == {}

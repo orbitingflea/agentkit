@@ -214,7 +214,6 @@ def run(argv: Sequence[str] | None = None) -> int:
                 start_autotitle(
                     stack,
                     t3.core,
-                    config.data_dir,
                     config.autotitle,
                     project_filter=adapter.owns_project,
                 )

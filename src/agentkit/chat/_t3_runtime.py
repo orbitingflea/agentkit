@@ -11,9 +11,9 @@ from typing import Any
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import BoundedDict
-from agentkit.chat._t3_client import T3Client, _require_str, live_thread, rpc
+from agentkit.chat._t3_client import T3Client, live_thread, rpc
 from agentkit.chat._types import SessionInvalidError
-from agentkit.chat._validate import positive_int
+from agentkit.chat._validate import check_str, positive_int, require_str
 
 # Matches JavaScript's String.prototype.trim() (WhiteSpace + LineTerminator).
 _JS_WHITESPACE = (
@@ -60,16 +60,14 @@ class T3Runtime:
         # Without `project_id` the runtime only attaches to existing T3 threads.
         strict = project_id is not None
         self._project_id = (
-            None
-            if project_id is None
-            else _require_str(project_id, "project_id", non_empty=True)
+            None if project_id is None else require_str(project_id, "project_id")
         )
-        self._runtime_mode = _require_str(runtime_mode, "runtime_mode")
-        self._interaction_mode = _require_str(interaction_mode, "interaction_mode")
-        self._title_prefix = _require_str(title_prefix, "title_prefix")
+        self._runtime_mode = check_str(runtime_mode, "runtime_mode")
+        self._interaction_mode = check_str(interaction_mode, "interaction_mode")
+        self._title_prefix = check_str(title_prefix, "title_prefix")
         if isinstance(tags, (str, bytes)) or not isinstance(tags, Sequence):
             raise TypeError("tags must be a sequence of strings")
-        stripped = [_require_str(tag, "tags").strip(_JS_WHITESPACE) for tag in tags]
+        stripped = [check_str(tag, "tags").strip(_JS_WHITESPACE) for tag in tags]
         for tag in stripped:
             # Matches T3 Code's ThreadTag: JS-trimmed, 1..64 UTF-16 units, no Cc.
             if not tag or len(tag.encode("utf-16-le")) // 2 > 64:
@@ -77,11 +75,11 @@ class T3Runtime:
             if any(unicodedata.category(ch) == "Cc" for ch in tag):
                 raise ValueError("tags must not contain control characters")
         self._tags = tuple(dict.fromkeys(stripped))
-        self._system_prompt = _require_str(system_prompt, "system_prompt")
-        self._reply_hint = _require_str(reply_hint, "reply_hint")
+        self._system_prompt = check_str(system_prompt, "system_prompt")
+        self._reply_hint = check_str(reply_hint, "reply_hint")
         self._model_selection: dict[str, Any] = {
-            "instanceId": _require_str(provider, "provider", non_empty=strict),
-            "model": _require_str(model, "model", non_empty=strict),
+            "instanceId": require_str(provider, "provider", non_empty=strict),
+            "model": require_str(model, "model", non_empty=strict),
         }
         if model_options:
             self._model_selection["options"] = [
@@ -223,7 +221,7 @@ class T3Runtime:
 
     def validate_session(self, session_id: str) -> None:
         """Raise unless `session_id` is a live T3 thread allowed by this runtime's mode."""
-        _require_str(session_id, "session_id", non_empty=True)
+        require_str(session_id, "session_id")
 
         def attempt(deadline: float) -> None:
             with self._client.connect(deadline) as ws:

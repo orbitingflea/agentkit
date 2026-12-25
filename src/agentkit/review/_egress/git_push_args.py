@@ -25,18 +25,6 @@ _GLOBAL_OPTS_WITH_VALUE: frozenset[str] = frozenset(
         "--attr-source",
     }
 )
-_GLOBAL_VALUE_PREFIXES: tuple[str, ...] = (
-    "--git-dir=",
-    "--work-tree=",
-    "--namespace=",
-    "--exec-path=",
-    "--config-env=",
-    "--super-prefix=",
-    "--list-cmds=",
-    "--attr-source=",
-    "-C",
-    "-c",
-)
 # Value-taking `git push` long options as (full_name, shortest_unambiguous_prefix).
 _PUSH_VALUE_LONG_OPTS: tuple[tuple[str, str], ...] = (
     ("--push-option", "--push"),
@@ -45,6 +33,11 @@ _PUSH_VALUE_LONG_OPTS: tuple[tuple[str, str], ...] = (
     ("--exec", "--e"),
     ("--recurse-submodules", "--recu"),
 )
+# Other host names that serve the repositories of github.com.
+_GITHUB_ALIASES: dict[str, str] = {
+    "ssh.github.com": "github.com",
+    "www.github.com": "github.com",
+}
 _HTTP_REMOTE_RE = re.compile(
     r"^https?://(?:[^/@]+@)?([^/:]+)(?::\d+)?/(.+?)/?$", re.IGNORECASE
 )
@@ -116,10 +109,6 @@ def parse_git_push_args(git_args: Sequence[str]) -> ParsedPushCommand:
             if i < n:
                 global_opts.append(args[i])
                 i += 1
-            continue
-        if tok.startswith(_GLOBAL_VALUE_PREFIXES) and tok not in ("-C", "-c"):
-            global_opts.append(tok)
-            i += 1
             continue
         if tok == "--":
             i += 1
@@ -221,17 +210,13 @@ def prepare_push_args(
         if tok.startswith("-") and len(tok) > 1:
             if force_dry_run:
                 kept, takes_val = _strip_short_dry_run(tok)
-                if kept is not None:
-                    out.append(kept)
-                if takes_val and i + 1 < n:
-                    out.append(push_args[i + 1])
-                i += 2 if takes_val else 1
             else:
-                _, _, takes_val = _scan_short_cluster(tok)
-                out.append(tok)
-                if takes_val and i + 1 < n:
-                    out.append(push_args[i + 1])
-                i += 2 if takes_val else 1
+                kept, takes_val = tok, _scan_short_cluster(tok)[2]
+            if kept is not None:
+                out.append(kept)
+            if takes_val and i + 1 < n:
+                out.append(push_args[i + 1])
+            i += 2 if takes_val else 1
             continue
         out.append(tok)
         i += 1
@@ -281,11 +266,7 @@ def classify_git_remote(
 ) -> tuple[bool, str | None]:
     """Return (is_gated, repo_slug) for a git remote URL."""
     url = remote_url.strip()
-    gated_set = {h.lower() for h in gated_hosts}
-    if not url:
-        return gate_all_remotes, None
-    if url.startswith(("file://", "/", "./", "../")):
-        return gate_all_remotes, None
+    gated_set = {_GITHUB_ALIASES.get(host, host) for host in gated_hosts}
 
     host: str | None = None
     path_part = ""
@@ -303,10 +284,10 @@ def classify_git_remote(
     if host is None:
         return gate_all_remotes, None
     slug = _slug_from_remote_path(path_part)
-    if host in gated_set:
+    if _GITHUB_ALIASES.get(host, host) in gated_set:
         return True, slug
     if is_ssh:
         resolved = _resolve_ssh_hostname(host)
-        if resolved is not None and resolved in gated_set:
+        if resolved and _GITHUB_ALIASES.get(resolved, resolved) in gated_set:
             return True, slug
     return gate_all_remotes, slug if gate_all_remotes else None

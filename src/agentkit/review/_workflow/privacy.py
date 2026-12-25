@@ -13,6 +13,7 @@ from typing import TypeVar
 from agentkit.agent import SecretScrubber
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
+    AgentKitReviewError,
     AttachmentInput,
     ClassifyResult,
     ConfigError,
@@ -67,6 +68,7 @@ from agentkit.review._workspace import (
 
 _T = TypeVar("_T")
 _DB_ERRORS = (OSError, RuntimeError, ValueError, sqlite3.Error)
+CHECK_ERRORS = (AgentKitReviewError, *_DB_ERRORS)
 
 
 def _db_op(fn: Callable[[], _T]) -> _T:

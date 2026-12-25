@@ -354,8 +354,8 @@ def test_rotating_media_ids_and_cross_namespace_ws_dedup(
                     "voice": {"media_id": "mid-voice-2"},
                 }
             )
-            clock.advance(15.0)
-            assert _wait_turns(2)
+            while not _wait_turns(2, timeout=0.5):
+                clock.advance(15.0)
             _run_extra_poll()
             assert len(seen_turns) == 2
             assert len(list((data_dir / "wecom_media").glob("*.wav"))) == 2

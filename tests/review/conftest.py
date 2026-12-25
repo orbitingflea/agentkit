@@ -286,6 +286,19 @@ class HostConfigWriter:
             **kw,
         )
 
+    def privacy(self, name: str = "host.toml", **kw: Any) -> Path:
+        """Write a host config that has a fast and two strong privacy profiles."""
+        return self(
+            name,
+            profiles={
+                "fast": ("fake", "m-fast"),
+                "strong": ("fake", "m-strong"),
+                "alt": ("fake", "m-alt"),
+            },
+            panel={"finders": ["strong"], "voters": ["strong"], "classifier": "strong"},
+            **kw,
+        )
+
     def write_plugin(self, name: str, body: str) -> Path:
         path = self.root / name
         path.write_text(

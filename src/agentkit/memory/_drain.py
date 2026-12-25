@@ -27,7 +27,11 @@ from agentkit.memory._bookmarks import (
     validate_key,
 )
 from agentkit.memory._compactor_due import spawn_due_compactors
-from agentkit.memory._config import load_host_config, load_host_paths
+from agentkit.memory._config import (
+    default_host_config_path,
+    load_host_config,
+    load_host_paths,
+)
 from agentkit.memory._extract import ExtractOutcome, extract_batches
 from agentkit.memory._extract_io import commit_validated_pool_snapshot
 from agentkit.memory._locks import (
@@ -232,8 +236,9 @@ def drain_all(
             commit_validated_pool_snapshot(
                 hp.layout, pool, state_dir=real_state, warnings=warnings
             )
-    except (OSError, AgentKitMemoryError):
-        pass
+    except (OSError, AgentKitMemoryError) as exc:
+        if host_config is not None or default_host_config_path().is_file():
+            warnings.append(f"pools not synced or committed: {exc}")
 
     spawned: list[str] = []
     cleaned_bookmarks = 0

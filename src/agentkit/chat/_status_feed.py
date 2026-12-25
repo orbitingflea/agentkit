@@ -61,7 +61,7 @@ def _parse_snapshot(raw: bytes) -> dict[str, str] | None:
         return None
     snapshot: dict[str, str] = {}
     for key, value in parsed.items():
-        if not isinstance(key, str) or not key:
+        if not key:
             return None
         if not isinstance(value, str) or not value:
             return None
@@ -100,7 +100,6 @@ class StatusFeedWatcher:
         self._ready = threading.Event()
         self._started_ok = False
         self._proc: subprocess.Popen[bytes] | None = None
-        self._pgid: int | None = None
         self._thread: threading.Thread | None = None
         self._startup_error: RuntimeError | None = None
         self._last_stderr = ""
@@ -144,10 +143,8 @@ class StatusFeedWatcher:
 
     def _signal_active_group(self, sig: int) -> None:
         with self._proc_lock:
-            proc = self._proc
-            pgid = self._pgid
-            if proc is not None and pgid is not None and proc.returncode is None:
-                kill_group(pgid, sig)
+            if self._proc is not None and self._proc.returncode is None:
+                kill_group(self._proc.pid, sig)
 
     def close(self) -> None:
         """Stop supervising, terminate the active process group, and join thread."""
@@ -195,25 +192,17 @@ class StatusFeedWatcher:
                     f"status feed exited with code {rc} before emitting "
                     f"a valid snapshot{detail}"
                 )
-                self._ready.set()
                 return
 
             if healthy_uptime >= self._max_restart_delay:
                 delay = self._restart_delay
 
-            if stderr_tail:
-                logger.warning(
-                    "Status feed exited unexpectedly (code %s); restarting in %.1fs; stderr:\n%s",
-                    rc,
-                    delay,
-                    stderr_tail,
-                )
-            else:
-                logger.warning(
-                    "Status feed exited unexpectedly (code %s); restarting in %.1fs",
-                    rc,
-                    delay,
-                )
+            logger.warning(
+                "Status feed exited unexpectedly (code %s); restarting in %.1fs%s",
+                rc,
+                delay,
+                f"; stderr:\n{stderr_tail}" if stderr_tail else "",
+            )
             if self._stop.wait(delay):
                 return
             delay = min(delay * 2, self._max_restart_delay)
@@ -222,7 +211,6 @@ class StatusFeedWatcher:
         self, proc: subprocess.Popen[bytes], initialized: bool
     ) -> tuple[int, bool, float, bool, str]:
         assert proc.stdout is not None and proc.stderr is not None
-        pgid = proc.pid
         stdout_fd = proc.stdout.fileno()
         stderr_fd = proc.stderr.fileno()
         os.set_blocking(stdout_fd, False)
@@ -239,7 +227,6 @@ class StatusFeedWatcher:
         last_alive: float | None = None
         startup_failed = False
         stdout_eof = False
-        stderr_eof = False
 
         def handle_line(raw: bytes) -> None:
             nonlocal initialized, healthy_since, last_alive, startup_failed
@@ -266,11 +253,20 @@ class StatusFeedWatcher:
                 self._started_ok = True
                 self._ready.set()
 
+        def done() -> bool:
+            return self._stop.is_set() or startup_failed
+
+        def feed(chunk: bytes) -> None:
+            for line in framer.feed(chunk):
+                handle_line(line)
+                if done():
+                    break
+
         try:
             with selectors.DefaultSelector() as sel:
                 sel.register(stdout_fd, selectors.EVENT_READ, "stdout")
                 sel.register(stderr_fd, selectors.EVENT_READ, "stderr")
-                while not self._stop.is_set() and not startup_failed:
+                while not done():
                     events = sel.select(timeout=_POLL_INTERVAL)
                     for key, _ in events:
                         if key.data == "stdout":
@@ -279,44 +275,23 @@ class StatusFeedWatcher:
                                 sel.unregister(stdout_fd)
                                 stdout_eof = True
                             elif chunk is not None:
-                                for line in framer.feed(chunk):
-                                    handle_line(line)
-                                    if self._stop.is_set() or startup_failed:
-                                        break
+                                feed(chunk)
                         else:
                             chunk = read_nonblocking(stderr_fd, READ_CHUNK_BYTES)
                             if chunk == b"":
                                 sel.unregister(stderr_fd)
-                                stderr_eof = True
                             elif chunk is not None:
                                 stderr_tail.feed(chunk)
-                    if (
-                        self._stop.is_set()
-                        or startup_failed
-                        or stdout_eof
-                        or leader_exited(proc)
-                    ):
+                    if done() or stdout_eof or leader_exited(proc):
                         break
                     if healthy_since is not None:
                         last_alive = time.monotonic()
 
-            if not self._stop.is_set() and not startup_failed:
-                if not stdout_eof:
-                    drained = drain_nonblocking(stdout_fd, _MAX_DRAIN_BYTES)
-                    if drained:
-                        for line in framer.feed(drained):
-                            handle_line(line)
-                            if self._stop.is_set() or startup_failed:
-                                break
-                if not self._stop.is_set() and not startup_failed:
-                    tail_line = framer.finish()
-                    if tail_line is not None:
-                        handle_line(tail_line)
-
-            if not stderr_eof:
-                drained_err = drain_nonblocking(stderr_fd, _MAX_DRAIN_BYTES)
-                if drained_err:
-                    stderr_tail.feed(drained_err)
+            if not done():
+                feed(drain_nonblocking(stdout_fd, _MAX_DRAIN_BYTES))
+            if not done() and (tail_line := framer.finish()) is not None:
+                handle_line(tail_line)
+            stderr_tail.feed(drain_nonblocking(stderr_fd, _MAX_DRAIN_BYTES))
         finally:
             healthy_uptime = (
                 0.0
@@ -327,7 +302,7 @@ class StatusFeedWatcher:
                 proc.stdout.close()
             with contextlib.suppress(OSError, ValueError):
                 proc.stderr.close()
-            rc = self._teardown_group(proc, pgid)
+            rc = self._teardown_group(proc)
             err_text = stderr_tail.finish()
             self._last_stderr = err_text
 
@@ -370,27 +345,16 @@ class StatusFeedWatcher:
                     logger.warning("Failed to restart status feed: %s", exc)
                 return None
             self._proc = proc
-            self._pgid = proc.pid
             return proc
 
-    def _teardown_group(self, proc: subprocess.Popen[bytes], pgid: int) -> int:
+    def _teardown_group(self, proc: subprocess.Popen[bytes]) -> int:
         def clear_active() -> None:
             with self._proc_lock:
                 if self._proc is proc:
                     self._proc = None
-                    self._pgid = None
 
         return teardown_process_group(
             proc,
-            pgid,
             term_grace=_TERM_GRACE_SECONDS,
             before_wait=clear_active,
         )
-
-
-__all__ = [
-    "DEFAULT_MAX_RESTART_DELAY",
-    "DEFAULT_RESTART_DELAY",
-    "DEFAULT_STARTUP_TIMEOUT",
-    "StatusFeedWatcher",
-]

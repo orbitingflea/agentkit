@@ -27,7 +27,6 @@ _DIFF_TREE_ARGS = (
     "--no-textconv",
     "--no-color",
 )
-_GITHUB_PUBLIC_HOSTS: tuple[str, ...] = ("github.com", "ssh.github.com")
 _REMOTE_TIMEOUT_SECONDS = 60.0
 _TEMP_REMOTE = "agentkit-published"
 # Neither the user's refs nor their settings may take part in the fetch.
@@ -108,7 +107,7 @@ def _other_github_slugs(
     """Return the owner/repo of each configured GitHub fetch remote other than remote_url."""
 
     def github_slug(url: str) -> str | None:
-        return classify_git_remote(url, gated_hosts=_GITHUB_PUBLIC_HOSTS)[1]
+        return classify_git_remote(url, gated_hosts=("github.com",))[1]
 
     remotes = _remote_git([*git, "remote", "-v"], cwd=cwd, env=os.environ) or ""
     slugs = {
@@ -158,6 +157,9 @@ def read_published_commits(
         }
     )
     tips = set(remote_tips)
+    if repo.shallow is not None:
+        # A remote refuses a push from a shallow clone unless it has the commits at the cut.
+        tips.update(repo.shallow.read_text(encoding="ascii").split())
     for slug in _other_github_slugs(git, cwd, remote_url):
         url = f"https://github.com/{slug}.git"
         public_git = [real_git, "-C", str(scratch)]

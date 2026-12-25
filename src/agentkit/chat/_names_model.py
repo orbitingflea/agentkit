@@ -76,11 +76,8 @@ class EntryView(NamedTuple):
 
 @dataclass(slots=True)
 class EntryState:
-    wire: str | None = None
+    wire: str
     slots: list[float] = field(default_factory=list)
-    retry_at: float = -math.inf
-    park: ParkReason | None = None
-    dirty: bool = False
     badge: str | None = None
     badge_since: float = -math.inf
     title_since: float = -math.inf
@@ -196,17 +193,8 @@ def plan(
     now: float,
     lim: Limits,
     codec: NameCodec,
-    *,
-    global_retry_at: float = -math.inf,
 ) -> Plan:
     """Compute the next action, target name, due time, and class for a thread."""
-    if st.park is not None:
-        return Plan(None, math.inf, st.park)
-    retry = max(st.retry_at, global_retry_at)
-    if st.wire is None or st.dirty:
-        if st.wire is None and base is None and st.badge is None:
-            return Plan(None, math.inf, "unmanaged")
-        return Plan(None, max(now, retry), "read")
     mgd = st.badge is not None
     wb, wbase = codec.split(st.wire, mgd)
     want = wbase if base is None else codec.split(base, mgd)[1]
@@ -228,7 +216,7 @@ def plan(
     live = sorted(t for t in st.slots if t > now - lim.window)
     k = len(live) - (lim.cap - need)
     bud = -math.inf if k <= 0 else live[k - 1] + lim.window
-    due, reason = max([*gates, (retry, "retry"), (bud, "budget")], key=lambda g: g[0])
+    due, reason = max([*gates, (bud, "budget")], key=lambda g: g[0])
     nb = st.badge if sp and (not tp or now >= sat) else (wb if mgd else "")
     target = codec.compose(want, nb or "")
     if target != st.wire:

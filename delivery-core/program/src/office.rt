@@ -1,13 +1,13 @@
 //! Turns each question into a step of the desk, and each step into an answer.
 
 use desk::{
-    Claimed, Desk, Joined, Owner, Row, Step, View, arrive, check_from, claim, close, fail, finish, is_unused, join, leave, load, name_from,
-    open, pick, pick_first, posted, quit, renew, wake,
+    Claimed, Desk, Joined, Owner, Step, View, arrive, check_from, claim, close, fail, finish, is_unused, join, leave, load, name_from,
+    open, owner_of, pick, pick_first, posted, quit, renew, wake,
 };
 use history::{Entry, is_news};
 
 use crate::lights::Lights;
-use crate::wire::{bit, count, flag, number, owner, owner_text, row_text, rows, text};
+use crate::wire::{bit, flag, number, owner, owner_text, row_text, rows};
 
 /// What only the caller can do.
 pub trait Caller {
@@ -31,21 +31,13 @@ pub struct Office {
 }
 
 fn place(text: &str) -> Result<Option<usize>, String> {
-    if text.is_empty() { Ok(None) } else { Ok(Some(count(text)?)) }
+    if text.is_empty() { Ok(None) } else { Ok(Some(number(text)?)) }
 }
 
 fn desk_text(desk: &Desk) -> String {
     let mut rows: Vec<String> = desk.rows.iter().map(row_text).collect();
     rows.sort();
     format!("{}{}", desk.next, rows.concat())
-}
-
-fn is_owned(row: &Row, owner: &Owner) -> bool {
-    match (owner, &row.session) {
-        (Owner::Session(name), Some(session)) => name == session,
-        (Owner::Thread(name), None) => *name == row.thread,
-        _ => false,
-    }
 }
 
 impl Office {
@@ -82,7 +74,7 @@ impl Office {
     }
 
     fn threads_of(&self, owner: &Owner) -> Vec<String> {
-        self.desk.rows.iter().filter(|row| is_owned(row, owner)).map(|row| row.thread.clone()).collect()
+        self.desk.rows.iter().filter(|row| owner_of(row) == *owner).map(|row| row.thread.clone()).collect()
     }
 
     fn views_of(&self, owner: &Owner, caller: &mut impl Caller) -> Result<Vec<View>, String> {
@@ -179,10 +171,10 @@ impl Office {
         let [next, limit, is_inside, is_complete, is_saved, size, rest @ ..] = fields else {
             return Err("incomplete load".to_string());
         };
-        self.limit = count(limit)?;
+        self.limit = number(limit)?;
         self.is_inside = flag(is_inside)?;
         let is_saved = flag(is_saved)?;
-        let size = 7 * count(size)?;
+        let size = 7 * number::<usize>(size)?;
         if size > rest.len() {
             return Err("incomplete load".to_string());
         }
@@ -192,7 +184,7 @@ impl Office {
             let [name, is_done, length] = thread else {
                 return Err("a thread has three fields".to_string());
             };
-            let length = count(length)?;
+            let length = number(length)?;
             let read = if flag(is_done)? || !is_saved { length } else { 0 };
             threads.push((name.to_string(), read, length > 0));
         }
@@ -262,7 +254,7 @@ impl Office {
             ["rows", "thread", name] => Ok(self.desk.rows.iter().filter(|row| row.thread == *name).map(row_text).collect()),
             ["rows", "session", name] => {
                 let owner = Owner::Session(name.to_string());
-                Ok(self.desk.rows.iter().filter(|row| is_owned(row, &owner)).map(row_text).collect())
+                Ok(self.desk.rows.iter().filter(|row| owner_of(row) == owner).map(row_text).collect())
             }
             ["pick", kind, name] => {
                 let owner = owner(kind, name)?;
@@ -290,10 +282,11 @@ impl Office {
                 let old = old.to_string();
                 let views = self.views_of(&Owner::Session(old.clone()), caller)?;
                 let claimed = renew(self.desk.clone(), &old, &session.to_string(), &views);
-                if let Claimed::Given(_) = &claimed {
+                let answer = self.claimed(claimed, session, caller)?;
+                if self.threads_of(&Owner::Session(old.clone())).is_empty() {
                     self.busy.retain(|busy| *busy != old);
                 }
-                self.claimed(claimed, session, caller)
+                Ok(answer)
             }
             ["finish", kind, name] => {
                 let owner = owner(kind, name)?;
@@ -321,7 +314,9 @@ impl Office {
             }
             ["posted", thread, session, after] => {
                 let thread = thread.to_string();
-                let log = caller.log(&thread)?.unwrap_or_default();
+                let Some(log) = caller.log(&thread)? else {
+                    return Ok(String::new());
+                };
                 let next = posted(self.desk.clone(), &thread, &session.to_string(), &log, place(after)?, self.is_inside);
                 if let Some(after) = next {
                     self.progress(after, caller)?;
@@ -543,6 +538,35 @@ mod tests {
         check(&mut office, &mut desktop, &[
             ("leave\tt\ts", "\t0"),
             ("rows\tthread\tt", "\tt\ts\ts\t0\t1\t0\t0"),
+        ]);
+    }
+
+    #[test]
+    fn a_full_disk_keeps_the_old_session_writing() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[("join\tt\ts\t0", "\tnow"), ("wake\tt", "\tsession\ts"), ("busy\ts\t1", "")]);
+        desktop.is_full = true;
+        office.answer("renew\ts\tn", &mut desktop).unwrap();
+        check(&mut office, &mut desktop, &[("status", "\tsession\ts\tbusy\ts")]);
+    }
+
+    #[test]
+    fn a_post_to_a_log_that_cannot_be_read_moves_past_nothing() {
+        let (mut office, mut desktop) = started();
+        write(&mut desktop, HUMAN);
+        check(&mut office, &mut desktop, &[("join\tt\ts\t0", "\tnow")]);
+        for entry in [FILE, AGENT] {
+            write(&mut desktop, entry);
+        }
+        check(&mut office, &mut desktop, &[("posted\tt\ts\t1", "")]);
+        let log = desktop.log.clone();
+        desktop.log = "gone".to_string();
+        check(&mut office, &mut desktop, &[("posted\tt\ts\t2", "")]);
+        desktop.log = log;
+        check(&mut office, &mut desktop, &[
+            ("wake\tt", "\tsession\ts"),
+            ("pick\tsession\ts", "\tturn\tt\ts\t0\t0\t0\t1\t1"),
         ]);
     }
 

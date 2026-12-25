@@ -17,12 +17,13 @@ from agentkit.chat._ipc import IPCServer
 from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._prompts import format_turn_prompt
 from agentkit.chat._router_core import DISK_ERRS, DeliveryCore, Logs, groups
-from agentkit.chat._router_store import HISTORY_MESSAGES, RouterStore, Row
+from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._runtime_port import RuntimePort
 
 logger = logging.getLogger(__name__)
 _FAIL_NOTICE = "Failed to dispatch message to runtime."
-Owner = tuple[str, str]
+HISTORY_MESSAGES = 50
+Owner = tuple[str, ...]
 
 
 class _LostError(RuntimeError):
@@ -96,7 +97,7 @@ class DeliveryEngine:
             else:
                 found = self.read_log(tid)
                 threads[tid] = (item.status, found[1] if found else T.ThreadLog())
-        rows, number, is_saved = self._store.load(threads, is_complete)
+        rows, number, is_saved = self._store.load(is_complete)
         limit = self.runtime.max_turn_files or sys.maxsize
         flags = (not self.runtime.async_turns, is_complete, is_saved)
         old = [field for row in rows for field in _fields(row)]
@@ -151,20 +152,19 @@ class DeliveryEngine:
 
         Raises the error of a log that cannot be read, or only logs it without `strict`.
         """
-        answer = self.ask("wake", tid, strict=strict)
-        owners = [(kind, name) for kind, name in groups(answer, 2)]
-        if not sync or not owners:
-            self._submit(owners, notify=True)
-            return
-        try:
-            futs = self._submit(owners[1:], notify=False)
-        except BaseException:
-            self.quit(owners[0])
-            raise
-        error = self._drain(owners[0], notify=False)
-        for err in (error, *(fut.exception() or fut.result() for fut in futs)):
-            if err is not None:
-                raise err
+        while owners := groups(self.ask("wake", tid, strict=strict), 2):
+            if not sync:
+                self._submit(owners, notify=True)
+                return
+            try:
+                futs = self._submit(owners[1:], notify=False)
+            except BaseException:
+                self.quit(owners[0])
+                raise
+            error = self._drain(owners[0], notify=False)
+            for err in (error, *(fut.exception() or fut.result() for fut in futs)):
+                if err is not None:
+                    raise err
 
     def _submit(
         self, owners: Sequence[Owner], *, notify: bool
