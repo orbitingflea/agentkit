@@ -380,12 +380,25 @@ def check_page(repo_root: Path, rel_path: str) -> list[CheckIssue]:
     return issues
 
 
+def _check_size(repo: RepoConfig, root: Path, rel_path: str) -> list[CheckIssue]:
+    name = PurePosixPath(rel_path).name
+    if name == "log.md":
+        return []
+    limit = repo.max_index_bytes if name == "index.md" else repo.max_page_bytes
+    size = (root / rel_path).stat().st_size
+    if size <= limit:
+        return []
+    message = f"{size} bytes exceeds the {limit}-byte limit; split or shorten it"
+    return [CheckIssue(rel_path, "page_too_large", message)]
+
+
 def check_repo(repo: RepoConfig) -> RepoCheckResult:
-    """Run deterministic OKF v0.2 checks across the documentation tree of one repo."""
+    """Run OKF v0.2 and size checks across the documentation tree of one repo."""
     root = ensure_git_repo(repo.path)
     files = list_markdown_files(repo)
     issues: list[CheckIssue] = []
     for rel in files:
+        issues.extend(_check_size(repo, root, rel))
         issues.extend(check_page(root, rel))
     return RepoCheckResult(
         repo=repo.name,

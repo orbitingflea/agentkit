@@ -6,6 +6,7 @@ import math
 import os
 import re
 import tomllib
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,9 @@ ENV_CONFIG = "AGENTKIT_DOC_CONFIG"
 ENV_STATE_DIR = "AGENTKIT_DOC_STATE_DIR"
 DEFAULT_PATROL_EFFORT = "high"
 DEFAULT_PATROL_TIMEOUT_SECONDS = 1800.0
+DEFAULT_BRANCH = "main"
+DEFAULT_MAX_PAGE_BYTES = 10_240
+DEFAULT_MAX_INDEX_BYTES = 10_240
 _MAX_CONFIG_BYTES = 1_048_576
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _TOP_KEYS = frozenset({"repos", "patrol"})
@@ -26,6 +30,11 @@ _REPO_KEYS = frozenset(
         "path",
         "subdir",
         "ignore",
+        "remote",
+        "branch",
+        "max_page_bytes",
+        "max_index_bytes",
+        "links",
         "code_roots",
         "transcript_roots",
         "transcript_archives",
@@ -53,6 +62,11 @@ class RepoConfig:
     code_roots: tuple[Path, ...] = ()
     transcript_roots: tuple[Path, ...] = ()
     transcript_archives: tuple[Path, ...] = ()
+    remote: str | None = None
+    branch: str = DEFAULT_BRANCH
+    max_page_bytes: int = DEFAULT_MAX_PAGE_BYTES
+    max_index_bytes: int = DEFAULT_MAX_INDEX_BYTES
+    links: tuple[tuple[Path, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +150,45 @@ def _parse_ignore(raw: Any, field: str) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def _parse_remote(entry: dict[str, Any], section: str) -> str | None:
+    if "remote" not in entry:
+        return None
+    remote = _req_str(entry, "remote", section)
+    try:
+        parts = urllib.parse.urlsplit(remote)
+    except ValueError as exc:
+        raise ConfigError(f"{section}.remote is not a valid URL: {exc}") from exc
+    if parts.password or (parts.scheme in ("http", "https") and parts.username):
+        raise ConfigError(
+            f"{section}.remote must not contain credentials; use a Git credential helper"
+        )
+    if "subdir" in entry:
+        raise ConfigError(
+            f"{section}: remote syncs the whole repository, so it cannot be used with subdir"
+        )
+    return remote
+
+
+def _parse_limit(entry: dict[str, Any], key: str, default: int, section: str) -> int:
+    value = entry.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"{section}.{key} must be a positive integer")
+    return value
+
+
+def _parse_links(
+    raw: Any, base_dir: Path, section: str
+) -> tuple[tuple[Path, str], ...]:
+    table = _table(raw, section)
+    return tuple(
+        (
+            _resolve_path(str(Path(link).parent), base_dir, section) / Path(link).name,
+            _req_str(table, link, section),
+        )
+        for link in sorted(table)
+    )
+
+
 def _parse_patrol(raw: Any) -> PatrolConfig:
     tbl = _table(raw, "patrol", _PATROL_KEYS)
     runner = _req_str(tbl, "runner", "patrol")
@@ -201,6 +254,19 @@ def load_config(path: Path | None = None) -> DocConfig:
                 base_dir,
                 f"repos.{name}.transcript_archives",
             ),
+            remote=_parse_remote(entry, f"repos.{name}"),
+            branch=(
+                _req_str(entry, "branch", f"repos.{name}")
+                if "branch" in entry
+                else DEFAULT_BRANCH
+            ),
+            max_page_bytes=_parse_limit(
+                entry, "max_page_bytes", DEFAULT_MAX_PAGE_BYTES, f"repos.{name}"
+            ),
+            max_index_bytes=_parse_limit(
+                entry, "max_index_bytes", DEFAULT_MAX_INDEX_BYTES, f"repos.{name}"
+            ),
+            links=_parse_links(entry.get("links", {}), base_dir, f"repos.{name}.links"),
         )
     patrol = _parse_patrol(parsed["patrol"]) if "patrol" in parsed else None
     return DocConfig(

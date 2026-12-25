@@ -24,6 +24,7 @@ from agentkit.doc._git import (
     select_global_oldest_unvisited,
     select_oldest_unvisited,
 )
+from agentkit.doc._init import InitResult, init_repo
 from agentkit.doc._patrol import (
     ORGANIZER_ENV_VAR,
     PatrolRunResult,
@@ -41,6 +42,7 @@ from agentkit.doc._state import (
     set_checkpoint,
     set_checkpoints,
 )
+from agentkit.doc._sync import SyncResult, ensure_private_remote, sync_repo
 
 __all__ = [
     "ENV_CONFIG",
@@ -52,12 +54,14 @@ __all__ = [
     "DocConfig",
     "DocError",
     "DocState",
+    "InitResult",
     "PatrolConfig",
     "PatrolRunResult",
     "RepoCheckResult",
     "RepoConfig",
     "RepoState",
     "RepoStatus",
+    "SyncResult",
     "build_incremental_prompt",
     "build_refresh_prompt",
     "check_page",
@@ -66,6 +70,8 @@ __all__ = [
     "default_config_path",
     "default_state_dir",
     "discover_folders",
+    "ensure_private_remote",
+    "init_repo",
     "inspect_repo_status",
     "list_folder_markdown_files",
     "list_markdown_files",
@@ -79,4 +85,5 @@ __all__ = [
     "select_oldest_unvisited",
     "set_checkpoint",
     "set_checkpoints",
+    "sync_repo",
 ]
