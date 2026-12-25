@@ -311,7 +311,7 @@ def test_empty_existing_file_becomes_a_ledger(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_unreadable_parent_raises_ledger_error(
-    tmp_path: Path, make_record: MakeRecord
+    tmp_path: Path, make_record: MakeRecord, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     locked = tmp_path / "locked"
     locked.mkdir()
@@ -319,14 +319,17 @@ def test_unreadable_parent_raises_ledger_error(
     save_call(make_record(), ledger_path=ledger)
     locked.chmod(0)
     try:
-        with pytest.raises(LedgerError):
-            read_call("call-1", ledger_path=ledger)
-        with pytest.raises(LedgerError):
-            list_calls(ledger_path=ledger)
-        with pytest.raises(LedgerError):
-            save_call(make_record(call_id="c2"), ledger_path=ledger)
-        with pytest.raises(LedgerError):
-            prune_transcripts(before=datetime.now(UTC), ledger_path=ledger)
+        for fake_py314 in (False, True):
+            if fake_py314:
+                monkeypatch.setattr(Path, "exists", lambda _self: False)
+            with pytest.raises(LedgerError):
+                read_call("call-1", ledger_path=ledger)
+            with pytest.raises(LedgerError):
+                list_calls(ledger_path=ledger)
+            with pytest.raises(LedgerError):
+                save_call(make_record(call_id="c2"), ledger_path=ledger)
+            with pytest.raises(LedgerError):
+                prune_transcripts(before=datetime.now(UTC), ledger_path=ledger)
     finally:
         locked.chmod(0o700)
 

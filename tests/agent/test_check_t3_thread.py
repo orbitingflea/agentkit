@@ -1,26 +1,21 @@
 from __future__ import annotations
 
-import json
-import tracemalloc
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 import test_view_archive_t3 as t3
 
-from agentkit.agent import SessionViewError, check_t3_thread, unique_json_object
+from agentkit.agent import SessionViewError
+from agentkit.agent._view_archive_config import ArchiveConfig
+from agentkit.agent._view_archive_t3 import read_t3_archive
 
 Tables = dict[str, list[dict[str, Any]]]
 
 
 def change(table: str, index: int = 0, **fields: Any) -> Callable[[Tables], None]:
     return lambda tables: tables[t3.PREFIX + table][index].update(fields)
-
-
-def test_returns_the_sessions_that_the_rows_prove() -> None:
-    data = t3.fixture()
-    known = check_t3_thread(t3.THREAD, data["tables"])
-    assert known == set(map(tuple, data["metadata"]["aliases"]))
 
 
 @pytest.mark.parametrize(
@@ -48,35 +43,16 @@ def test_returns_the_sessions_that_the_rows_prove() -> None:
         lambda tables: tables["extension"][0].update(n=[1]),
     ],
 )
-def test_rejects_a_damaged_row(damage: Callable[[Tables], None]) -> None:
-    tables = t3.fixture()["tables"]
-    damage(tables)
+def test_rejects_a_damaged_row(
+    tmp_path: Path, damage: Callable[[Tables], None]
+) -> None:
+    data = t3.fixture()
+    damage(data["tables"])
+    t3.write(tmp_path, data)
+    cfg = ArchiveConfig(
+        archive_dir=None, archive_index=tmp_path / "index.tsv", pack_dir=tmp_path
+    )
+    archive = read_t3_archive(cfg, t3.THREAD, view="activity", limit=None)
+    assert archive is not None
     with pytest.raises(SessionViewError, match="t3thread1"):
-        check_t3_thread(t3.THREAD, tables)
-
-
-def test_reads_the_rows_one_at_a_time() -> None:
-    size, count = 1 << 20, 48
-    tables: dict[str, Any] = t3.fixture()["tables"]
-
-    def rows() -> Iterator[dict[str, Any]]:
-        for number in range(count):
-            text = chr(97 + number % 26) * size
-            yield {"thread_id": t3.THREAD, "number": number, "text": text}
-
-    tracemalloc.start()
-    try:
-        check_t3_thread(t3.THREAD, {**tables, "extension": rows()})
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 8 * size
-
-
-def test_unique_json_object() -> None:
-    def load(text: str) -> Any:
-        return json.loads(text, object_pairs_hook=unique_json_object)
-
-    assert load('{"a":{"b":1},"c":2}') == {"a": {"b": 1}, "c": 2}
-    with pytest.raises(ValueError, match="repeated"):
-        load('{"a":{"b":1,"b":2}}')
+        _ = archive.view

@@ -364,10 +364,6 @@ def test_agy_decoding_wrappers_exit_headers_and_partial_call_id() -> None:
     assert events[7].is_error is True and events[7].exit_code == 2
     assert events[7].status == "DONE"
 
-    partial = agentkit.agent.decode_transcript_bytes(data, start_line=4)
-    assert [e.line for e in partial] == [4, 5]
-    assert [e.call_id for e in partial] == [None, None]
-
 
 def test_compact_antigravity_fails_loud_and_never_switches(tmp_path: Path) -> None:
     compact = tmp_path / "transcript.jsonl"

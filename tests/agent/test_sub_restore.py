@@ -396,3 +396,9 @@ def test_early_returns_bypass_scope_resolution_on_bad_target_or_sid(
         "cwd": str(tmp_path),
     }
     assert agentkit.agent.run_restoration(prompt_codex_announced, home=home) is None
+
+
+def test_default_spec_strips_surrounding_spaces() -> None:
+    from agentkit.agent._sub_cli import _default_spec
+
+    assert _default_spec("interactive-cli= ~/a.md ") == ("interactive-cli", "~/a.md")

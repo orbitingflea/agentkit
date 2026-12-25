@@ -11,8 +11,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_view_archive_t3 as t3
+from fake_t3 import serve_t3
 
-from agentkit.agent import FileSessionTarget, SessionViewError
+from agentkit._source_hash import parse_source_locator
+from agentkit.agent import (
+    FileSessionTarget,
+    SessionViewError,
+    resolve_session_source_excerpt,
+)
+from agentkit.agent._proc import ProcOutcome
 from agentkit.agent._session_stream_types import (
     FileSessionCursor,
     parse_session_cursor,
@@ -107,3 +115,69 @@ def test_an_unfinished_line_does_not_hide_that_the_file_changed(
 
     settled = target.read_tail(cursor=raced.end_cursor)
     assert settled.has_pending and not settled.has_more
+
+
+def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_extra_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uid = "thr-pos-align"
+    data = t3.fixture(uid=uid)
+    data["tables"][t3.PREFIX + "messages"] = [
+        {
+            "thread_id": uid,
+            "message_id": "m-unused",
+            "role": "user",
+            "created_at": "2026-12-20T00:00:00Z",
+            "payload_json": json.dumps(
+                {"id": "m-unused", "role": "user", "text": "UNLINKED_MSG"}
+            ),
+        }
+    ]
+
+    def _turn(
+        ordinal: int, tid: str, run: str, kind: str, msg: str, text: str
+    ) -> dict[str, Any]:
+        return {
+            "thread_id": uid,
+            "ordinal": ordinal,
+            "turn_item_id": tid,
+            "run_id": run,
+            "type": kind,
+            "payload_json": json.dumps(
+                {"type": kind, "threadId": uid, "messageId": msg, "text": text}
+            ),
+        }
+
+    data["tables"][t3.PREFIX + "turn_items"] = [
+        _turn(
+            1,
+            "t0",
+            "r1",
+            "user_message",
+            "m0",
+            "Context handoff (s)\n\nUser message:\nASK",
+        ),
+        _turn(2, "t1", "r1", "user_message", "m1", ""),
+        _turn(3, "t2", "r1", "assistant_message", "m2", "TARGET_REPLY"),
+        _turn(4, "t3", "r2", "assistant_message", "m3", "SECOND_RUN_REPLY"),
+    ]
+    t3.write(tmp_path, data)
+    (tmp_path / ".agentkit").mkdir()
+    (tmp_path / ".agentkit" / "config.json").write_text(
+        json.dumps({"transcriptArchive": {"index": "~/index.tsv", "packDir": "~"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    serve_t3(
+        monkeypatch,
+        lambda _cmd, **_kw: ProcOutcome(1, b"", b"thread not found", False, False),
+    )
+    sha = "#sha:000000000000"
+    res = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:2-2{sha}"))
+    assert res.found and res.excerpt == "Assistant: TARGET_REPLY"
+    run2 = resolve_session_source_excerpt(
+        parse_source_locator(f"t3:{uid}@r2#pos:0-0{sha}")
+    )
+    assert run2.found and run2.excerpt == "Assistant: SECOND_RUN_REPLY"
+    oob = resolve_session_source_excerpt(parse_source_locator(f"t3:{uid}#pos:4-4{sha}"))
+    assert not oob.found and oob.reason == "line_range_out_of_bounds"

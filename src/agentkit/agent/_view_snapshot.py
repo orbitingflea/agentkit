@@ -29,7 +29,6 @@ def make_t3_view(answer: Mapping[str, Any], view: SessionViewKind) -> SessionVie
         provider=answer["provider"],
         thread=answer["thread"],
         error=answer["error"],
-        total_lines=None,
     )
 
 
@@ -41,6 +40,8 @@ def decode_t3_session_view(
 ) -> SessionView:
     """Decode stored T3 `thread show --json` bytes into a projected SessionView."""
     resolved_view = validate_session_view_kind(view)
+    if limit is not None:
+        check_positive_int(limit, "limit")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:

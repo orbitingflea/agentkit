@@ -107,11 +107,7 @@ from agentkit.agent._types import (
 )
 from agentkit.agent._view import read_session_view, render_session_view
 from agentkit.agent._view_archive_dir import KNOWN_PROVIDERS
-from agentkit.agent._view_archive_t3 import (
-    check_t3_thread,
-    read_t3_archive,
-    unique_json_object,
-)
+from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import (
     decode_transcript_bytes,
     estimate_event_work_tokens,
@@ -196,7 +192,6 @@ __all__ = [
     "auth_file_secrets",
     "build_mounts_map",
     "check_input_limit",
-    "check_t3_thread",
     "decode_jsonl_session_view",
     "decode_t3_session_view",
     "decode_transcript_bytes",
@@ -230,7 +225,6 @@ __all__ = [
     "save_call",
     "settle_round",
     "subscribe",
-    "unique_json_object",
     "unsubscribe",
     "validate_mounts",
 ]

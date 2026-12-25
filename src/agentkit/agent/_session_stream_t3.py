@@ -303,29 +303,30 @@ def _resolve_t3_source_excerpt(
                 if cfg.enabled
                 else None
             )
-            stored = archived.view.events if archived else None
+            archived_view = archived.view_for_run(run_id) if archived else None
         except (ConfigError, SessionViewError):
-            stored = None
-        if stored is None:
+            archived_view = None
+        if archived_view is None:
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-        source_label = (
-            f"archive:t3:{thread_id}#{run_id}"
-            if run_id is not None
-            else f"archive:t3:{thread_id}"
-        )
-        events = [
-            ev
-            for ev in stored
-            if ev.item_id is not None and (run_id is None or ev.run_id == run_id)
-        ]
+        source_label = f"archive:{source_label}"
+        stored = archived_view.events
         if item_id is not None:
-            selected = [ev for ev in events if ev.item_id == item_id]
+            selected = [
+                ev
+                for ev in stored
+                if ev.item_id == item_id and (run_id is None or ev.run_id == run_id)
+            ]
         elif pos_start is not None and end is not None:
-            if end >= len(events):
+            turn_count = (archived_view.thread or {}).get("turn_count", 0)
+            if end >= turn_count:
                 return ResolvedSessionExcerpt(
                     found=False, reason="line_range_out_of_bounds"
                 )
-            selected = events[pos_start : end + 1]
+            selected = [
+                ev
+                for ev in stored
+                if ev.line is not None and pos_start + 1 <= ev.line <= end + 1
+            ]
         selected = [ev for ev in selected if ev.kind != "tool_result"]
 
     if not selected:

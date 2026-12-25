@@ -19,13 +19,16 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     if HEADER.iter().any(|name| data.get(name).is_none() || data.get(name) != request.value(name)) {
         return Err(invalid());
     }
-    let thread = archive::decode(&data, view == View::Messages).ok_or_else(invalid)?;
+    let run_id = request.text("run_id");
+    let thread = archive::decode(&data, view == View::Messages, run_id.as_deref())
+        .ok_or_else(invalid)?;
     let events = request.latest(project(thread.events, view, &request.templates()));
     let rows = thread.rows.into_iter().map(|(name, count)| (name, number(count))).collect();
     Ok(object(vec![
         ("events", list(&events)),
         ("rows", Value::Object(rows)),
         ("tree", Value::List(thread.tree)),
+        ("turn_count", number(thread.turn_count as i64)),
     ]))
 }
 

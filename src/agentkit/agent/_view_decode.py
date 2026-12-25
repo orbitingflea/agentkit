@@ -34,35 +34,13 @@ def read_file_view(
 def decode_transcript_bytes(
     data: bytes,
     *,
-    start_line: int = 1,
     end_line: int | None = None,
-    tail_start_line: int = 1,
-    max_tail_lines: int | None = None,
-    max_line_bytes: int | None = None,
-    max_scan_bytes: int | None = None,
     path: Path | str | None = None,
 ) -> tuple[SessionEvent, ...]:
     """Decode complete JSONL transcript lines from bytes into normalized SessionEvent tuples."""
     if end_line is not None and end_line < 1:
         raise ConfigError(f"end_line must be >= 1: {end_line!r}")
-    limits = {
-        "max_tail_lines": max_tail_lines,
-        "max_line_bytes": max_line_bytes,
-        "max_scan_bytes": max_scan_bytes,
-    }
-    if any(limit is not None and limit <= 0 for limit in limits.values()):
-        return ()
-    return decode_events(
-        read_file_view(
-            path,
-            data,
-            view="activity",
-            start_line=start_line,
-            end_line=end_line,
-            tail_start_line=tail_start_line,
-            **limits,
-        )
-    )
+    return decode_events(read_file_view(path, data, view="activity", end_line=end_line))
 
 
 def _project(

@@ -26,36 +26,23 @@ fn line_ends(bytes: &[u8]) -> Vec<usize> {
     bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n').map(|(at, _)| at).collect()
 }
 
-fn select<'a>(bytes: &'a [u8], ends: &[usize], request: &Request) -> Vec<(i64, Option<&'a [u8]>)> {
-    let size = |name: &str| request.size(name).unwrap_or(usize::MAX);
-    let base = request.number("tail_start_line").unwrap_or(1).max(1);
-    let first = request.number("start_line").unwrap_or(1);
+fn select<'a>(bytes: &'a [u8], ends: &[usize], request: &Request) -> Vec<(i64, &'a [u8])> {
+    let first = request.number("start_line").unwrap_or(1).max(1);
     let last = request.number("end_line").unwrap_or(i64::MAX);
-    let max_scan = size("max_scan_bytes");
-    let max_line = size("max_line_bytes").min(max_scan);
-    let (mut visits, mut scanned) = (0, 0);
     let mut out = Vec::new();
-    for (index, &end) in ends.iter().enumerate().rev() {
-        let line = base + index as i64;
+    for (index, &end) in ends.iter().enumerate() {
+        let line = index as i64 + 1;
         if line > last {
+            break;
+        }
+        if line < first {
             continue;
         }
-        if line < first || visits >= size("max_tail_lines") {
-            break;
-        }
-        visits += 1;
         let start = if index == 0 { 0 } else { ends[index - 1] + 1 };
-        let length = end - start;
-        if length > max_line {
-            out.push((line, None));
-        } else if length > max_scan - scanned {
-            break;
-        } else if length > 0 {
-            out.push((line, Some(&bytes[start..end])));
-            scanned += length;
+        if end > start {
+            out.push((line, &bytes[start..end]));
         }
     }
-    out.reverse();
     out
 }
 
@@ -76,22 +63,16 @@ pub fn view(request: &Request) -> Result<Value, Fault> {
     let mut events = Vec::new();
     let mut provider = None;
     for (line, body) in select(&bytes, &ends, request) {
-        let Some(body) = body else {
-            decoder.skip();
-            continue;
-        };
         let body = String::from_utf8_lossy(body);
         let (found, harness) = decoder.line(&body, Some(line)).map_err(Fault::View)?;
         events.extend(found);
         provider = provider.or(harness);
     }
     let events = request.latest(project(events, request.view()?, &request.templates()));
-    let base = request.number("tail_start_line").unwrap_or(1).max(1);
-    let lines = if ends.is_empty() { 0 } else { base + ends.len() as i64 - 1 };
     Ok(object(vec![
         ("events", list(&events)),
         ("provider", provider.map_or(Value::Null, text)),
-        ("total_lines", number(lines)),
+        ("total_lines", number(ends.len() as i64)),
     ]))
 }
 

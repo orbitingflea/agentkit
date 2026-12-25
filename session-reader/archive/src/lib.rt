@@ -22,6 +22,7 @@ pub struct Thread {
     pub events: Vec<Event>,
     pub tree: Vec<Value>,
     pub rows: Vec<(String, i64)>,
+    pub turn_count: usize,
 }
 
 fn failures(tables: &Value) -> Option<Vec<Event>> {
@@ -51,11 +52,11 @@ fn failures(tables: &Value) -> Option<Vec<Event>> {
 }
 
 /// Decodes a stored thread, or gives nothing when it is damaged.
-pub fn decode(data: &Value, is_for_messages: bool) -> Option<Thread> {
+pub fn decode(data: &Value, is_for_messages: bool, run_id: Option<&str>) -> Option<Thread> {
     check::check(data)?;
     let tables = data.get("tables")?;
     let mut messages = Messages::open(tables)?;
-    let turns = turns::decode(tables, &mut messages, is_for_messages)?;
+    let (turns, turn_count) = turns::decode(tables, &mut messages, is_for_messages, run_id)?;
     let mut extra = messages.unused()?;
     extra.extend(failures(tables)?);
     let tree = if is_for_messages { tree::cards(tables)? } else { Vec::new() };
@@ -63,5 +64,5 @@ pub fn decode(data: &Value, is_for_messages: bool) -> Option<Thread> {
     for (name, items) in tables.as_fields()? {
         rows.push((name.clone(), items.as_list()?.len() as i64));
     }
-    Some(Thread { events: merge::merge(turns, extra), tree, rows })
+    Some(Thread { events: merge::merge(turns, extra), tree, rows, turn_count })
 }

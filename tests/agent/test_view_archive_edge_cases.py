@@ -310,6 +310,17 @@ def test_missing_prefixed_key_cannot_read_unprefixed_file(
         )
 
 
+def test_non_ascii_version_suffix_is_skipped(tmp_path: Path) -> None:
+    root = tmp_path / "archive"
+    day = root / "claude" / "2026-12-01"
+    _write(day / f"{UID}__v²" / f"{UID}.jsonl", _claude("bad", "version"))
+    _write(day / UID / f"{UID}.jsonl", _claude("good", "reply"))
+    view = agentkit.agent.read_session_view(
+        path=tmp_path / f"{UID}.jsonl", archive_dir=root
+    )
+    assert [e.text for e in view.events] == ["good", "reply"]
+
+
 @pytest.mark.parametrize("mount", ["volume", "reader"])
 def test_volume_key_at_mounted_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str
