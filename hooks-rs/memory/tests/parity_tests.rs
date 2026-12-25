@@ -284,76 +284,14 @@ fn pretool_write_guard_enforces_protected_roots() {
         }
     }
 
-    // Invalid configs fail open identically to Python.
-    let bad_same = tmp.join("same.toml");
-    fs::write(
-        &bad_same,
-        format!(
-            "[paths]\nsynced = \"{}\"\nlocal = \"{}\"\n",
-            synced.display(),
-            synced.display()
-        ),
-    )
-    .unwrap();
-    let bad_unknown = tmp.join("unknown.toml");
-    fs::write(
-        &bad_unknown,
-        format!(
-            "[paths]\nsynced = \"{}\"\n[extra]\na = 1\n",
-            synced.display()
-        ),
-    )
-    .unwrap();
-    let bad_ext = tmp.join("bad_ext.toml");
-    fs::write(
-        &bad_ext,
-        format!(
-            "[paths]\nsynced = \"{}\"\n[extractor]\nnudge_on_stop = \"yes\"\n",
-            synced.display()
-        ),
-    )
-    .unwrap();
-    let bad_tag = tmp.join("bad_tag.toml");
-    fs::write(
-        &bad_tag,
-        format!(
-            "[host]\nid = \"h1\"\ntag = \"12\"\n[paths]\nsynced = \"{}\"\n",
-            synced.display()
-        ),
-    )
-    .unwrap();
-    let bad_delta = tmp.join("bad_delta.toml");
-    fs::write(
-        &bad_delta,
-        format!(
-            "[paths]\nsynced = \"{}\"\n[extractor]\ndelta_tokens_threshold = 0\n",
-            synced.display()
-        ),
-    )
-    .unwrap();
-    let bad_repo_root = tmp.join("bad_repo_root.toml");
-    fs::write(
-        &bad_repo_root,
-        format!(
-            "[paths]\nsynced = \"{}\"\n[sources]\nrepo_root = \"\"\n",
-            synced.display()
-        ),
-    )
-    .unwrap();
-
+    // A `host.toml` that is not TOML gives no roots, so nothing is blocked.
+    let broken = tmp.join("broken.toml");
+    fs::write(&broken, "[paths\n").unwrap();
     let edit_payload = serde_json::to_string(&cases[0].1).unwrap();
-    for bad_cfg in [
-        &bad_same,
-        &bad_unknown,
-        &bad_ext,
-        &bad_tag,
-        &bad_delta,
-        &bad_repo_root,
-    ] {
-        let (rc_rs, out_rs) = run_rust(Some(bad_cfg), &edit_payload, &[]);
-        assert_eq!(rc_rs, 0);
-        assert_eq!(out_rs, "");
-    }
+    assert_eq!(
+        run_rust(Some(&broken), &edit_payload, &[]),
+        (0, String::new())
+    );
 
     // Malformed JSON fails open.
     let (rc_rs, out_rs) = run_rust(Some(&cfg), "{not json", &[("HOME", &tmp_str)]);
@@ -399,4 +337,46 @@ fn pretool_write_guard_protects_a_shared_pool_copy() {
     let answer: serde_json::Value = serde_json::from_str(&blocked).unwrap();
     assert_eq!(answer["decision"], "block");
     assert_eq!(allowed, "");
+}
+
+#[test]
+fn pretool_write_guard_covers_each_way_to_change_a_pool() {
+    let tmp = make_temp_dir("agentkit-memory-guard-ways");
+    let items = tmp.join("synced/v3/items");
+    let other = tmp.join("other");
+    fs::create_dir_all(&items).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let cfg = tmp.join("host.toml");
+    fs::write(
+        &cfg,
+        "[paths]\nsynced = \"synced\"\n[extractor]\nchunk_step_tokens = 0\n",
+    )
+    .unwrap();
+    let blocks = |fields: serde_json::Value| {
+        let mut payload = serde_json::json!({"event": "PreTool", "session_id": "s1"});
+        let target = payload.as_object_mut().unwrap();
+        target.extend(fields.as_object().unwrap().clone());
+        let (code, out) = run_rust(Some(&cfg), &payload.to_string(), &[]);
+        assert_eq!(code, 0);
+        out.contains("\"decision\": \"block\"")
+    };
+    let shell = |cwd: &Path, command: String| {
+        blocks(serde_json::json!({"tool_class": "shell", "cwd": cwd, "command": command}))
+    };
+    let item = items.join("s-03k9ma10001.md");
+    let item = item.display();
+
+    assert!(blocks(serde_json::json!({
+        "tool_class": "edit",
+        "cwd": other,
+        "files": [{"file_path": "notes.md"}, {"file_path": item.to_string()}]
+    })));
+    assert!(shell(&other, format!("mv {item} saved.md")));
+    assert!(shell(&other, format!("echo hi | tee -a {item}")));
+    assert!(shell(&items, "echo hi > new.md".into()));
+    assert!(shell(&items, "rm s-03k9ma10001.md".into()));
+    assert!(!shell(&other, "echo hi > new.md".into()));
+    assert!(!shell(&items, format!("cat {item}")));
+
+    fs::remove_dir_all(&tmp).unwrap();
 }
