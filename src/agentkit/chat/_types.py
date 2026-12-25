@@ -151,12 +151,6 @@ class LogEntry:
     ext_id: str = ""
 
 
-def _check_non_negative_limit(limit: int) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
-        raise ValueError("limit must be a non-negative integer")
-    return limit
-
-
 @dataclass(frozen=True, slots=True)
 class ThreadLog:
     """Immutable snapshot of a thread's log in write order, deleted entries included."""
@@ -172,14 +166,6 @@ class ThreadLog:
     def ids(self) -> tuple[str, ...]:
         """Return every message ID ever written, including deleted ones."""
         return tuple(entry.message.id for entry in self.entries)
-
-    @property
-    def last_id(self) -> str | None:
-        """Return the newest live message ID, or None when no live messages exist."""
-        for entry in reversed(self.entries):
-            if not entry.deleted:
-                return entry.message.id
-        return None
 
     def pos(self, msg_id: str | None) -> int | None:
         """Return the 0-based index of `msg_id` (counting deleted entries), or None."""
@@ -198,35 +184,6 @@ class ThreadLog:
         if idx is None:
             raise ValueError(f"Unknown message id: {anchor!r}")
         return [entry.message for entry in self.entries[idx + 1 :] if not entry.deleted]
-
-    def before(self, anchor: str, limit: int) -> list[Message]:
-        """Return up to `limit` newest live messages strictly before `anchor`."""
-        _check_non_negative_limit(limit)
-        idx = self.pos(anchor)
-        if idx is None:
-            raise ValueError(f"Unknown message id: {anchor!r}")
-        if limit == 0:
-            return []
-        prior = [entry.message for entry in self.entries[:idx] if not entry.deleted]
-        return prior[-limit:]
-
-    def through(self, anchor: str, limit: int) -> list[Message]:
-        """Return up to `limit` newest live messages at or before `anchor`."""
-        _check_non_negative_limit(limit)
-        idx = self.pos(anchor)
-        if idx is None:
-            raise ValueError(f"Unknown message id: {anchor!r}")
-        if limit == 0:
-            return []
-        upto = [entry.message for entry in self.entries[: idx + 1] if not entry.deleted]
-        return upto[-limit:]
-
-    def last_by(self, author_id: str) -> str | None:
-        """Return the newest message ID by `author_id` (deleted included), or None."""
-        for entry in reversed(self.entries):
-            if entry.message.author_id == author_id:
-                return entry.message.id
-        return None
 
 
 @dataclass(frozen=True, slots=True)

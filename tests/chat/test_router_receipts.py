@@ -116,12 +116,10 @@ def test_web_cli_passes_reply_hint_to_t3_runtime(
 
 
 def test_t3_runtime_sent_prompts_avoids_redundant_reply_hint_and_bounds_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     # New-12: turn-1 pending prompt is cached (bounded LRU) and recognized on turn 2
     # so reply_hint is not redundantly prepended until it falls out of T3's window or cache.
-    import agentkit.chat.t3code as t3code_mod
-
     fake = FakeT3()
     try:
         hint = t3_reply_hint(tmp_path / "bridge.sock")
@@ -147,11 +145,13 @@ def test_t3_runtime_sent_prompts_avoids_redundant_reply_hint_and_bounds_cache(
             )
 
         # LRU cache evicts the oldest session once the cap is exceeded.
-        monkeypatch.setattr(t3code_mod, "_SENT_PROMPTS_CAP", 2)
-        rt_cap = make_t3_runtime(fake, system_prompt="", reply_hint=hint)
-        sids = [rt_cap.start("Use post --after <msg_id>.") for _ in range(3)]
-        for sid in sids:
-            rt_cap.turn(sid, "[m-1] turn 1", {})
+        rt_cap = make_t3_runtime(
+            fake, system_prompt="", reply_hint=hint, prompt_cache_cap=2
+        )
+        sids: list[str] = []
+        for _ in range(3):
+            sids.append(rt_cap.start("Use post --after <msg_id>."))
+            rt_cap.turn(sids[-1], "[m-1] turn 1", {})
         rt_cap.turn(sids[2], "[m-2] kept", {})
         rt_cap.turn(sids[0], "[m-2] evicted", {})
         recent = fake.commands("message.dispatch")[-2:]

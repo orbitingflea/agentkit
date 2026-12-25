@@ -95,8 +95,10 @@ def test_discord_to_core_partial_delivery_end_to_end(
 
         thread.edit_errors[orig_id] = HTTPError(400)
         monkeypatch.setattr(thread, "get_partial_message", fail_edit_and_rollback)
+        stored = h.core.find_thread_by_key(project, key)
+        assert stored is not None
         with pytest.raises(PartialDelivery) as append_exc:
-            h.core.edit_last(project, key, three)
+            h.core.edit_last_by_id(project, stored.id, three)
         extra_ids = [m.id for m in thread.sent]
         expected_ext = f"{orig_id},{extra_ids[0]},{extra_ids[1]}"
         assert append_exc.value.ext_id == expected_ext

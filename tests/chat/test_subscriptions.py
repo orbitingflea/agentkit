@@ -253,7 +253,7 @@ def test_core_works_without_runtime_and_checks_unread_before_send(
         assert core.ensure_thread("p1", "k1", title="T") == (thread, False)
         _, msg, text, first = core.receive("p1", "k1", "hi")
         assert is_msg_id(msg.id, 1) and (text, first) == (f"[{msg.id}] hi", True)
-        _, msg2, _, first2 = core.receive_by_id("p1", thread.id, "more")
+        _, msg2, _, first2 = core.receive("p1", "k1", "more")
         assert is_msg_id(msg2.id, 2) and first2 is False
 
         with pytest.raises(PostConflict) as empty:
@@ -275,7 +275,7 @@ def test_core_works_without_runtime_and_checks_unread_before_send(
         log = core.thread_log("p1", thread.id)
         (last,) = log.after(msg2.id)
         assert (last.text, last.author_id) == ("ok!", "sess-1")
-        assert log.last_id == msg_id
+        assert log.live[-1].id == msg_id
         assert core.list_messages("p1", "k1")[0].author_id is None
         lines = (tmp_path / "p1" / "threads" / f"{thread.id}.jsonl").read_text()
         assert lines.count('"author_id"') == 1

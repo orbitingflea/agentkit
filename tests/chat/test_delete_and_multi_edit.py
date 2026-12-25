@@ -41,11 +41,9 @@ def test_store_delete_tombstones_cursors_and_ext_id_edits(tmp_path: Path) -> Non
     assert [m.id for m, _ in store.list_message_records("p1", "t1")] == [m1.id, m3.id]
     assert store.get_message_with_ext_id("p1", "t1", m2.id) is None
     assert store.find_by_ext_id("p1", "t1", "20") is None
-    assert store.last_message_id("p1", "t1") == m3.id
     assert [m.id for m in store.list_messages_after("p1", "t1", m2.id)] == [m3.id]
 
     store.append_delete("p1", "t1", m3.id)
-    assert store.last_message_id("p1", "t1") == m1.id
     assert store.list_messages_after("p1", "t1", m3.id) == []
     assert store.list_messages_after("p1", "t1", m2.id) == []
 

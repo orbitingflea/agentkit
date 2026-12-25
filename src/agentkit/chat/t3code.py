@@ -28,7 +28,6 @@ ENV_T3_THREAD_ID = "T3CODE_THREAD_ID"
 ENV_T3_SOCKET = "AGENTKIT_CHAT_T3_SOCKET"
 # Commands a caller may run without setting `T3CODE_THREAD_ID`.
 _ANONYMOUS_COMMANDS = frozenset({"list", "read", "open-thread"})
-_SENT_PROMPTS_CAP = 4096
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

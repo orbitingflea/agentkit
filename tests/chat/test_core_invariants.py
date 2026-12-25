@@ -56,7 +56,6 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
     calls: list[Callable[[], Any]] = [
         lambda: core.ensure_thread("p1", "k2", title="New"),
         lambda: core.receive("p1", "k1", "late"),
-        lambda: core.receive_by_id("p1", thread.id, "late"),
         lambda: core.on_close("p1", "k1"),
         lambda: core.on_rename("p1", "k1", "k1-new", "Renamed"),
         lambda: core.open_thread("p1", "Opened", "body"),
@@ -64,7 +63,6 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.post_by_id("p1", thread.id, "late"),
         lambda: core.edit("p1", "k1", msg_id, "late"),
         lambda: core.edit_by_id("p1", thread.id, msg_id, "late"),
-        lambda: core.edit_last("p1", "k1", "late"),
         lambda: core.edit_last_by_id("p1", thread.id, "late"),
         lambda: core.delete("p1", "k1", msg_id),
         lambda: core.delete_by_id("p1", thread.id, msg_id),
@@ -72,7 +70,6 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.update_thread_by_id("p1", thread.id, status="done"),
         lambda: core.notify_by_id("p1", thread.id, "late"),
         lambda: core.set_busy_by_id("p1", thread.id, True),
-        lambda: core.set_display_status(thread.id, "blocked"),
         lambda: core.sync_display_statuses({thread.id: "blocked"}),
         lambda: core.set_title(thread.id, "Late"),
         lambda: core.adopt_title("p1", "k1", "Adopted"),
@@ -228,7 +225,7 @@ def test_i2_core_records_partial_delivery_and_forwards_has_files(
     root_err = OSError("chunk failed")
 
     with Core(data_dir=tmp_path / "data", adapter=adapter) as core:
-        core.receive("p1", "k1", "hi", ext_id="u1")
+        thread, _, _, _ = core.receive("p1", "k1", "hi", ext_id="u1")
         adapter.changes.clear()
 
         # Partial send with empty ext_id logs nothing and fires no on_change.
@@ -279,13 +276,13 @@ def test_i2_core_records_partial_delivery_and_forwards_has_files(
         assert adapter.edit_calls[-1] == ("100", "gone", False)
         assert partial_msg_id not in {m.id for m in core.list_messages("p1", "k1")}
 
-        # Partial edit_last updates surviving ext_id on the latest agent message.
+        # Partial edit_last_by_id updates surviving ext_id on the latest agent message.
         adapter.send_plan.append("250,251")
         last_id = core.post("p1", "k1", "latest")
         adapter.changes.clear()
         adapter.edit_plan.append(PartialDelivery("251", root_err))
         with pytest.raises(PartialDelivery):
-            core.edit_last("p1", "k1", "latest-shorter")
+            core.edit_last_by_id("p1", thread.id, "latest-shorter")
         assert adapter.edit_calls[-1] == ("250,251", "latest-shorter", False)
         recs_map = {
             m.id: (m.text, ext) for m, ext in core.list_message_records("p1", "k1")
@@ -337,7 +334,6 @@ def test_i9_core_ensure_thread_and_outbound_entries_block_leaks(
             lambda: core.open_thread("p1", "Safe", canary),
             lambda: core.post("p1", "k1", canary),
             lambda: core.edit("p1", "k1", m_agent, canary),
-            lambda: core.edit_last("p1", "k1", canary),
             lambda: core.edit_last_by_id("p1", clean.id, canary),
             lambda: core.notify_by_id("p1", clean.id, canary),
         ):

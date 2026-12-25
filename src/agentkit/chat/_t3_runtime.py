@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 import threading
 import unicodedata
 import uuid
@@ -22,7 +21,6 @@ _JS_WHITESPACE = (
     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
     "\u2028\u2029\u202f\u205f\u3000"
 )
-_PROMPTS_CAP = 4096
 logger = logging.getLogger("agentkit.chat.t3code")
 
 
@@ -48,7 +46,7 @@ class T3Runtime:
         reply_hint: str = "",
         retry_delays: Sequence[float] = (1.0, 3.0, 6.0),
         tags: Sequence[str] = (),
-        prompt_cache_cap: int | None = None,
+        prompt_cache_cap: int = 4096,
     ) -> None:
         self._client = T3Client(
             base_url=base_url,
@@ -56,14 +54,7 @@ class T3Runtime:
             timeout=timeout,
             retry_delays=retry_delays,
         )
-        pending_cap = (
-            _PROMPTS_CAP
-            if prompt_cache_cap is None
-            else positive_int(prompt_cache_cap, "prompt_cache_cap")
-        )
-        sent_cap = (
-            _default_sent_prompts_cap() if prompt_cache_cap is None else pending_cap
-        )
+        cap = positive_int(prompt_cache_cap, "prompt_cache_cap")
         # Without `project_id` the runtime only attaches to existing T3 threads.
         strict = project_id is not None
         self._project_id = (
@@ -95,8 +86,8 @@ class T3Runtime:
                 {"id": key, "value": value} for key, value in model_options.items()
             ]
         self._lock = threading.Lock()
-        self._pending_prompts: BoundedDict[str, str] = BoundedDict(pending_cap)
-        self._sent_prompts: BoundedDict[str, str] = BoundedDict(sent_cap)
+        self._pending_prompts: BoundedDict[str, str] = BoundedDict(cap)
+        self._sent_prompts: BoundedDict[str, str] = BoundedDict(cap)
 
     @property
     def client(self) -> T3Client:
@@ -260,10 +251,3 @@ class T3Runtime:
     def _drop_pending(self, session_id: str) -> None:
         with self._lock:
             self._pending_prompts.pop(session_id, None)
-
-
-def _default_sent_prompts_cap() -> int:
-    facade = sys.modules.get("agentkit.chat.t3code")
-    return positive_int(
-        getattr(facade, "_SENT_PROMPTS_CAP", _PROMPTS_CAP), "_SENT_PROMPTS_CAP"
-    )

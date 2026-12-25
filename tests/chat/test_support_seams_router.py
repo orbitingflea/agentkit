@@ -65,8 +65,11 @@ def test_recording_adapter_records_all_optional_hooks_and_waiters(
         core.set_busy_by_id("p1", thread.id, True)
         assert adapter.wait_busy(1) == [("p1", "k1", True)]
 
-        assert core.set_display_status(thread.id, "blocked")
-        assert adapter.statuses == [("p1", "k1", "blocked")]
+        assert core.sync_display_statuses({thread.id: "blocked"}) == 2
+        assert sorted(adapter.statuses) == [
+            ("p1", "k1", "blocked"),
+            ("p1", "t-1", None),
+        ]
         assert adapter.live_statuses[("p1", "k1")] == "blocked"
 
         core.set_title(thread.id, "New title")

@@ -158,10 +158,10 @@ def test_b0_receive_deduplicates_live_and_tombstoned_ext_id(tmp_path: Path) -> N
         assert adapter.changes == []
         assert len(core.thread_log("p1", thread.id).entries) == 1
 
-        # Tombstoned ext_id is still deduplicated by receive_by_id.
+        # Tombstoned ext_id is still deduplicated.
         ThreadStore(tmp_path).append_delete("p1", thread.id, m1.id)
-        _, m_dead_dup, _, first_dead = core.receive_by_id(
-            "p1", thread.id, "re-ingest", ext_id="u-1"
+        _, m_dead_dup, _, first_dead = core.receive(
+            "p1", "k1", "re-ingest", ext_id="u-1"
         )
         assert (m_dead_dup.id, first_dead) == (m1.id, False)
         assert len(core.thread_log("p1", thread.id).entries) == 1

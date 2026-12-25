@@ -56,18 +56,12 @@ def test_thread_log_empty_and_live_deleted_anchor_queries() -> None:
     assert empty.entries == ()
     assert empty.live == []
     assert empty.ids == ()
-    assert empty.last_id is None
     assert empty.pos(None) is None
     assert empty.pos("m-1") is None
     assert empty.after(None) == []
     assert empty.after("") == []
-    assert empty.last_by("sess-1") is None
     with pytest.raises(ValueError, match="Unknown message id"):
         empty.after("m-1")
-    with pytest.raises(ValueError, match="Unknown message id"):
-        empty.before("m-1", 5)
-    with pytest.raises(ValueError, match="Unknown message id"):
-        empty.through("m-1", 5)
 
     m1 = _msg("m-1", "one", role="user")
     m2 = _msg("m-2", "two", role="agent", author_id="sess-1")
@@ -86,7 +80,6 @@ def test_thread_log_empty_and_live_deleted_anchor_queries() -> None:
 
     assert log.live == [m1, m3, m4]
     assert log.ids == ("m-1", "m-2", "m-3", "m-4", "m-5")
-    assert log.last_id == "m-4"
     assert [log.pos(mid) for mid in ("m-1", "m-2", "m-3", "m-4", "m-5")] == [
         0,
         1,
@@ -96,8 +89,6 @@ def test_thread_log_empty_and_live_deleted_anchor_queries() -> None:
     ]
     assert log.pos(None) is None
     assert log.pos("missing") is None
-    assert log.last_by("sess-1") == "m-5"
-    assert log.last_by("sess-2") is None
 
     assert log.after(None) == [m1, m3, m4]
     assert log.after("") == [m1, m3, m4]
@@ -106,30 +97,10 @@ def test_thread_log_empty_and_live_deleted_anchor_queries() -> None:
     assert log.after("m-4") == []
     assert log.after("m-5") == []
 
-    assert log.before("m-1", 5) == []
-    assert log.before("m-2", 5) == [m1]
-    assert log.before("m-4", 1) == [m3]
-    assert log.before("m-4", 5) == [m1, m3]
-    assert log.before("m-5", 2) == [m3, m4]
-    assert log.before("m-5", 0) == []
-
-    assert log.through("m-1", 5) == [m1]
-    assert log.through("m-2", 5) == [m1]
-    assert log.through("m-4", 2) == [m3, m4]
-    assert log.through("m-5", 2) == [m3, m4]
-    assert log.through("m-5", 0) == []
-
     all_deleted = ThreadLog((LogEntry(m1, deleted=True),))
     assert all_deleted.live == []
-    assert all_deleted.last_id is None
     assert all_deleted.pos("m-1") == 0
     assert all_deleted.after("m-1") == []
-
-    for bad_limit in (-1, True, False, cast(Any, "2")):
-        with pytest.raises(ValueError, match="non-negative integer"):
-            log.before("m-4", bad_limit)
-        with pytest.raises(ValueError, match="non-negative integer"):
-            log.through("m-4", bad_limit)
 
 
 def test_partial_delivery_and_list_contract_types() -> None:
@@ -258,7 +229,6 @@ def test_codec_and_folding_add_edit_delete_match_store_schema(tmp_path: Path) ->
     assert log.live[1].text == "v3"
     assert log.live[1].files == ("a.txt", "b.png")
     assert log.pos("m-3") == 2
-    assert log.last_id == "m-2"
 
 
 def test_torn_tail_read_and_append_recovery(tmp_path: Path) -> None:
@@ -358,8 +328,6 @@ def test_store_log_and_core_thread_log_integration(tmp_path: Path) -> None:
     assert [m.id for m in store_log.live] == [m1.id, m3.id]
     assert store_log.pos(m2.id) == 1
     assert [m.id for m in store_log.after(m2.id)] == [m3.id]
-    assert [m.id for m in store_log.before(m2.id, 5)] == [m1.id]
-    assert [m.id for m in store_log.through(m2.id, 5)] == [m1.id]
 
     core = Core(data_dir=tmp_path, adapter=MockAdapter())
     try:

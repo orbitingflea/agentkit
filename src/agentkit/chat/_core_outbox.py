@@ -29,15 +29,12 @@ _R = TypeVar("_R")
 _DELIVERY_ERRS = (PartialDelivery, DeliveryUnknown)
 
 
-class ReplyOpts(TypedDict, total=False):
+class ReceiveOpts(TypedDict, total=False):
     ext_id: str
     reply_to_ext_id: str
     reply_fallback: str
     reply_hint: str | None
     addressed: bool
-
-
-class ReceiveOpts(ReplyOpts, total=False):
     title_fixed: bool
     adoption_floor: int | None
     files: Sequence[FileInput]
@@ -188,10 +185,8 @@ class Outbox:
     def receive(
         self,
         p: str,
+        key: str,
         text: str,
-        *,
-        key: str | None = None,
-        thread_id: str | None = None,
         title: str | None = None,
         **opts: Unpack[ReceiveOpts],
     ) -> tuple[Thread, Message, str, bool]:
@@ -201,12 +196,11 @@ class Outbox:
         r_hint = opts.get("reply_hint")
         addr = opts.get("addressed", True)
         t_fix, floor = opts.get("title_fixed", False), opts.get("adoption_floor")
-        if key is not None:
-            segment(p, "project")
-            require_str(key, "Thread key")
-            _opt_str(title, "title")
-            _bool(t_fix, "title_fixed")
-            check_opt_uint(floor, "adoption_floor")
+        segment(p, "project")
+        require_str(key, "Thread key")
+        _opt_str(title, "title")
+        _bool(t_fix, "title_fixed")
+        check_opt_uint(floor, "adoption_floor")
         check_str(text, "text")
         _opt_str(r_hint, "reply_hint")
         _bool(addr, "addressed")
@@ -234,25 +228,23 @@ class Outbox:
             return m, fmt(m, ref)
 
         with st.staged_files(p, opts.get("files", ())) as staged:
-            if key is not None:
-                made: tuple[Thread, Message, str] | None = None
-                with st.locked():
-                    if (ex := st.find_by_key(p, key)) is None:
-                        tid = uuid.uuid4().hex[:12]
-                        init = key if title is None else title
-                        auto = None if t_fix else 0
-                        t = Thread(
-                            tid, key, init, "", "open", auto, None, (init,), floor
-                        )
-                        m, body = add(tid, staged)
-                        st.save(p, t)
-                        made = (t, m, body)
-                    else:
-                        thread_id = ex.id
-                if made is not None:
-                    self._notify(p, made[0].id)
-                    return (*made, True)
-            assert thread_id is not None
+            made: tuple[Thread, Message, str] | None = None
+            with st.locked():
+                if (ex := st.find_by_key(p, key)) is None:
+                    thread_id = uuid.uuid4().hex[:12]
+                    init = key if title is None else title
+                    auto = None if t_fix else 0
+                    t = Thread(
+                        thread_id, key, init, "", "open", auto, None, (init,), floor
+                    )
+                    m, body = add(thread_id, staged)
+                    st.save(p, t)
+                    made = (t, m, body)
+                else:
+                    thread_id = ex.id
+            if made is not None:
+                self._notify(p, thread_id)
+                return (*made, True)
             with self._locks.acquire(thread_id), st.locked():
                 t = st.require(p, thread_id)
                 if ext_id and (dup := st.find_by_ext_id_any(p, thread_id, ext_id)):
