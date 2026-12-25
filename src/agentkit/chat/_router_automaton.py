@@ -6,10 +6,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from agentkit.chat._router_typing import TypingAutomaton, TypingFlight, TypingHave
+from agentkit.chat._router_typing import TypingAutomaton
 from agentkit.chat._types import Message, Subscription, ThreadLog, ThreadStatus
-
-__all__ = ["TypingAutomaton", "TypingFlight", "TypingHave"]
 
 TAIL_MESSAGES = 50
 _EMPTY_LOG = ThreadLog()
@@ -30,12 +28,19 @@ class Row:
     fresh: bool
     as_id: str
     sub_gen: int
+    replay_until: int = -1
 
     def __post_init__(self) -> None:
         if self.cur < -1:
             raise ValueError(f"cur must be >= -1, got {self.cur}")
-        if self.session_id is None and (self.as_id or self.sub_gen != 0):
-            raise ValueError("vacant row must have empty as_id and sub_gen == 0")
+        if isinstance(self.replay_until, bool) or self.replay_until < -1:
+            raise ValueError(f"replay_until must be >= -1, got {self.replay_until}")
+        if self.session_id is None and (
+            self.as_id or self.sub_gen != 0 or self.replay_until != -1
+        ):
+            raise ValueError(
+                "vacant row must have empty as_id, sub_gen == 0, and replay_until == -1"
+            )
         if self.session_id is not None and not (
             self.session_id and self.as_id and self.sub_gen > 0
         ):
@@ -134,6 +139,16 @@ def _cap_files(
     return out
 
 
+def _replay_end(log: ThreadLog, cur: int, as_id: str) -> int:
+    if not as_id:
+        return -1
+    for i in range(len(log.entries) - 1, max(-1, cur), -1):
+        e = log.entries[i]
+        if not e.deleted and e.message.author_id == as_id:
+            return i
+    return -1
+
+
 def _snapshot(
     r: Row, log: ThreadLog, *, max_files: int = 0
 ) -> tuple[DrainStep, str | None]:
@@ -141,12 +156,17 @@ def _snapshot(
     u = [m for _, m in idx if m.role == "user" and m.addressed]
     kind: Literal["spawn", "turn"] = "spawn" if r.session_id is None else "turn"
     earl = earlier(r, log) if r.fresh else ()
-    if r.fresh:
+    if r.fresh or r.cur < r.replay_until:
         s = max(0, r.cur + 1)
         items = [
             (i, e.message)
             for i, e in enumerate(log.entries[s:], start=s)
             if not e.deleted
+            and (
+                (i <= r.replay_until if r.replay_until >= 0 else r.fresh)
+                or not r.as_id
+                or e.message.author_id != r.as_id
+            )
         ]
     else:
         items = idx
@@ -178,7 +198,8 @@ def migrate_v1_rows(
         else:
             live = [i for i, e in enumerate(log.entries) if not e.deleted]
             cur, fresh = (live[-tail_limit] - 1 if len(live) > tail_limit else -1), True
-        rows.append(Row(tid, sid, cur, fresh, sid, gen))
+        ru = _replay_end(log, cur, sid) if fresh else -1
+        rows.append(Row(tid, sid, cur, fresh, sid, gen, ru))
         gen += 1
     for t in sorted(threads):
         if t not in cov:
@@ -333,18 +354,25 @@ class RouterAutomaton:
         return sid
 
     def advance_cursor(
-        self, tid: str, sid: str, pos: int, log: ThreadLog, *, turn_ok: bool = False
+        self,
+        tid: str,
+        sid: str,
+        pos: int,
+        log: ThreadLog,
+        *,
+        turn_ok: bool = False,
     ) -> bool:
         if (r := self.row_for(tid, sid)) is None:
             return False
-        cur = own_end(log, max(r.cur, pos), r.as_id)
+        base = max(r.cur, pos)
+        cur = base if base < r.replay_until else own_end(log, base, r.as_id)
+        next_replay = r.replay_until if cur < r.replay_until else -1
         if turn_ok:
             self.failed.pop(r.key, None)
-        elif cur == r.cur:
+        elif cur == r.cur and next_replay == r.replay_until:
             return False
-        self.rows[tid][sid] = Row(
-            tid, sid, cur, False if turn_ok else r.fresh, r.as_id, r.sub_gen
-        )
+        fresh = False if turn_ok else r.fresh
+        self.rows[tid][sid] = Row(tid, sid, cur, fresh, r.as_id, r.sub_gen, next_replay)
         return True
 
     def can_rebuild(self, sid: str) -> bool:
@@ -369,8 +397,14 @@ class RouterAutomaton:
         renamed: list[str] = []
         for tid in sorted(self.rows):
             if (r := self.rows[tid].pop(old_sid, None)) is not None:
+                lg = logs.get(tid) if logs is not None else None
+                ru = (
+                    max(r.replay_until, _replay_end(lg, r.cur, r.as_id))
+                    if lg is not None
+                    else r.replay_until
+                )
                 self.rows[tid][new_sid] = Row(
-                    tid, new_sid, r.cur, True, r.as_id, r.sub_gen
+                    tid, new_sid, r.cur, True, r.as_id, r.sub_gen, ru
                 )
                 renamed.append(tid)
         self.failed = {k: v for k, v in self.failed.items() if k[1] != old_sid}

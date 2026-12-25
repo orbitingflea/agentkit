@@ -228,7 +228,7 @@ class DeliveryEngine:
         s2, keep = self.runtime.start(self._sys_prompt), False
         try:
             while True:
-                logs = self._token_logs(old_sid)[1] if prompt_tid is not None else None
+                logs = self._token_logs(old_sid)[1]
                 with self.lock:
                     if prompt_tid is not None and old_sid in self._rewake:
                         continue

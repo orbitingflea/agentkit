@@ -22,6 +22,7 @@ _READ_ERRS = (OSError, ValueError, TypeError, RuntimeError)
 _V1_KEYS = frozenset({"thread_id", "session_id", "cursor_msg_id"})
 _V2_KEYS = ("thread_id", "session_id", "cur", "fresh", "as_id", "sub_gen")
 _V2_SET = frozenset(_V2_KEYS)
+_V2_ALL = _V2_SET | frozenset({"replay_until"})
 ThreadSnapshotFn = Callable[[], Mapping[str, tuple[ThreadStatus, ThreadLog]]]
 
 
@@ -90,7 +91,13 @@ class RouterStore:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
     def _write_locked(self, rows: Sequence[Row], gen: int) -> None:
-        data = {"version": 2, "next_sub_gen": gen, "rows": [asdict(r) for r in rows]}
+        ser = []
+        for r in rows:
+            d = asdict(r)
+            if r.replay_until < 0:
+                del d["replay_until"]
+            ser.append(d)
+        data = {"version": 2, "next_sub_gen": gen, "rows": ser}
         body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
         atomic_write_text(self._path, body, prefix=".subscriptions.")
 
@@ -129,14 +136,21 @@ def _parse_v2(raw: Any, path: Path) -> tuple[tuple[Row, ...], int]:
         raise ValueError(f"Malformed subscriptions file: {path}")
     rows: list[Row] = []
     for it in raw["rows"]:
-        if not isinstance(it, dict) or it.keys() != _V2_SET:
+        if not isinstance(it, dict) or not (_V2_SET <= it.keys() <= _V2_ALL):
             raise ValueError(f"Malformed row in {path}")
         t, s, c, f, a, g = (it[k] for k in _V2_KEYS)
+        ru = it.get("replay_until", -1)
         ok_r = isinstance(t, str) and t and isinstance(s, str | None) and type(c) is int
-        if not (ok_r and isinstance(f, bool) and isinstance(a, str) and type(g) is int):
+        if not (
+            ok_r
+            and isinstance(f, bool)
+            and isinstance(a, str)
+            and type(g) is int
+            and type(ru) is int
+        ):
             raise ValueError(f"Malformed row in {path}")
         try:
-            rows.append(Row(t, s, c, f, a, g))
+            rows.append(Row(t, s, c, f, a, g, ru))
         except ValueError as exc:
             raise ValueError(f"Malformed row in {path}: {exc}") from None
     return tuple(rows), raw["next_sub_gen"]
