@@ -485,3 +485,54 @@ def test_copy_history_copies_non_pack_prefix_packs_such_as_loose_packs(
     run_git(dest, "fsck", "--full", "--strict")
     assert run_git(dest, "cat-file", "-t", sha2).stdout.strip() == b"commit"
     assert run_git(dest, "cat-file", "-p", f"{sha2}:b.txt").stdout == b"two\n"
+
+
+def test_copy_history_preserves_colliding_custom_pack_names_across_alternates(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    def _rename_pack(pack_dir: Path, new_stem: str) -> None:
+        packs = sorted(pack_dir.glob("pack-*.pack"))
+        assert len(packs) == 1
+        for suf in (".pack", ".idx", ".rev"):
+            src = packs[0].with_suffix(suf)
+            if src.exists():
+                src.rename(pack_dir / f"{new_stem}{suf}")
+
+    git_repo.commit("c1", files={"from_alt.txt": "alt-payload\n"})
+    git_repo.git("repack", "-adq")
+    _rename_pack(git_repo.path / ".git" / "objects" / "pack", "base")
+
+    clone_path = tmp_path / "shared_clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(git_repo.path), str(clone_path)],
+        env=clean_env(),
+        check=True,
+    )
+    clone = type(git_repo)(clone_path)
+    clone.git("config", "user.name", "Test")
+    clone.git("config", "user.email", "test@example.invalid")
+    clone.commit("c2", files={"from_clone_1.txt": "clone-one\n"})
+    clone.git("repack", "-ldq")
+    _rename_pack(clone_path / ".git" / "objects" / "pack", "base")
+
+    head_sha = clone.commit("c3", files={"from_clone_2.txt": "clone-two\n"})
+    clone.git("repack", "-ldq")
+    _rename_pack(clone_path / ".git" / "objects" / "pack", "alt-1-base")
+
+    dest = _init_bare(tmp_path / "dest_colliding" / ".git")
+    copy_history(discover_repo(clone_path), head_sha, dest)
+    run_git(dest, "fsck", "--full", "--strict")
+    rev_out = run_git(dest, "rev-list", "--objects", head_sha).stdout
+    assert rev_out.strip()
+    assert (
+        run_git(dest, "cat-file", "-p", f"{head_sha}:from_alt.txt").stdout
+        == b"alt-payload\n"
+    )
+    assert (
+        run_git(dest, "cat-file", "-p", f"{head_sha}:from_clone_1.txt").stdout
+        == b"clone-one\n"
+    )
+    assert (
+        run_git(dest, "cat-file", "-p", f"{head_sha}:from_clone_2.txt").stdout
+        == b"clone-two\n"
+    )
