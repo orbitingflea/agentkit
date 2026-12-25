@@ -1,4 +1,4 @@
-"""Invariants for simplified Area 3 drain, slots, foreground bypass, AST checks, and systemd."""
+"""Invariants for simplified Area 3 drain, slots and foreground bypass."""
 
 from __future__ import annotations
 

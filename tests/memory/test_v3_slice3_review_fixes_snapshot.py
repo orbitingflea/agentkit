@@ -20,7 +20,6 @@ from agentkit.memory._selector_snapshot import extend_selector_snapshot
 from agentkit.memory._store import load_item
 from tests.memory._support import local_id, synced_id, write_channel, write_item
 
-SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
 
 

@@ -39,7 +39,6 @@ def _cfg(
     *,
     step_tokens: int = 30_000,
     max_concurrency: int = 0,
-    profile_name: str = "ext-prof",
 ) -> HostConfig:
     return host_config(
         state,

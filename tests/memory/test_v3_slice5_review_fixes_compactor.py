@@ -38,7 +38,7 @@ from agentkit.memory._quota import (
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import FAKE_SEAT, SMALL_DRAWERS, host_config
+from tests.memory._support import SMALL_DRAWERS, host_config
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
 
@@ -117,7 +117,7 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
     )
     assert out_q1.status == "runner_failed"
     assert secret not in out_q1.error_message
-    nb1 = load_profile_quota_not_before(cfg.paths.state_dir, FAKE_SEAT.name, now=now)
+    nb1 = load_profile_quota_not_before(cfg.paths.state_dir, "compactor", now=now)
     assert nb1 is not None and nb1 == pytest.approx(now + 240.0)
     st1 = load_compactor_state(cfg.paths.state_dir, Pool.SYNCED)
     assert st1.last_run_at == now
@@ -142,10 +142,10 @@ def test_i04_i13_i14_i46_outage_backoff_scrub_cas_rerender_and_verify_cap(
         now_fn=lambda: now + 300.0,
     )
     nb2 = load_profile_quota_not_before(
-        cfg.paths.state_dir, FAKE_SEAT.name, now=now + 300.0
+        cfg.paths.state_dir, "compactor", now=now + 300.0
     )
     assert nb2 is not None and nb2 == pytest.approx(now + 600.0)
-    clear_profile_quota_backoff(cfg.paths.state_dir, FAKE_SEAT.name)
+    clear_profile_quota_backoff(cfg.paths.state_dir, "compactor")
 
     def _bad_tool_runner(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
@@ -426,7 +426,7 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
         assert out.status == "runner_failed"
 
     assert load_profile_quota_not_before(
-        cfg.paths.state_dir, FAKE_SEAT.name, now=now + 61.0
+        cfg.paths.state_dir, "compactor", now=now + 61.0
     ) == pytest.approx(now + 361.0)
 
     def _file_ok(req: OrganizerRequest) -> OrganizerResult:
@@ -452,9 +452,7 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
     )
     assert ok_out.status == "applied"
     assert (
-        load_profile_quota_not_before(
-            cfg.paths.state_dir, FAKE_SEAT.name, now=now + 362.0
-        )
+        load_profile_quota_not_before(cfg.paths.state_dir, "compactor", now=now + 362.0)
         is None
     )
 
@@ -477,5 +475,5 @@ def test_compactor_success_resets_profile_outage_attempts(tmp_path: Path) -> Non
     )
     assert out_fresh.status == "runner_failed"
     assert load_profile_quota_not_before(
-        cfg.paths.state_dir, FAKE_SEAT.name, now=now + 400.0
+        cfg.paths.state_dir, "compactor", now=now + 400.0
     ) == pytest.approx(now + 460.0)

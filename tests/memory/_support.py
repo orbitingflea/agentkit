@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -33,11 +34,12 @@ from tests.memory._compactor_mcp_client import mcp_test_env
 
 
 def git(repo: Path, *args: str) -> str:
-    """Run git in ``repo`` without inherited GIT_ settings, except the global config."""
+    """Run git in ``repo`` without inherited GIT_ settings, except the config choice."""
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith("GIT_") or name == "GIT_CONFIG_GLOBAL"
+        if not name.startswith("GIT_")
+        or name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
     }
     proc = subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -106,9 +108,15 @@ def host_config(
     compactor: Mapping[str, Any] | None = None,
     custom_runners: Mapping[str, Any] | None = None,
 ) -> HostConfig:
-    """A host whose agents all run on ``seat``; ``compactor=None`` turns it off."""
+    """A host that runs on ``seat``; ``compactor=None`` turns the compactor off.
+
+    The compactor's profile has its own name, so a test can tell the two apart.
+    """
     extract: dict[str, Any] = {"profile": seat, "idle_fallback_seconds": 0.0}
-    compact: dict[str, Any] = {"enabled": True, "profile": seat}
+    compact: dict[str, Any] = {
+        "enabled": True,
+        "profile": replace(seat, name="compactor"),
+    }
     return HostConfig(
         host=HostIdentity(id=f"host-{tag}", tag=tag),
         paths=HostPaths(

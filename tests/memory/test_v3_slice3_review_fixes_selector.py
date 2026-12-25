@@ -42,7 +42,6 @@ from tests.memory._support import (
     write_paths_config,
 )
 
-SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 TS = "2026-12-13T20:15:00Z"
 
 
