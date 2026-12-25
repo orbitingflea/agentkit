@@ -43,6 +43,6 @@ pub fn current_home() -> Option<PathBuf> {
             return Some(PathBuf::from(home));
         }
     }
-    let uid = unsafe { libc::geteuid() };
+    let uid = unsafe { libc::getuid() };
     passwd_home_for_uid(uid)
 }
