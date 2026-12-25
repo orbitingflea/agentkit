@@ -149,7 +149,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 )
             )
             if config.autotitle is not None:
-                start_autotitle(stack, t3.core, config.data_dir, config.autotitle)
+                start_autotitle(stack, t3.core, config.autotitle)
             server = stack.enter_context(
                 WebServer(
                     t3.router,

@@ -69,10 +69,8 @@ class TitleOpts(TypedDict, total=False):
     keep: bool
 
 
-def check_opts(opts: Mapping[str, Any], td: type, name: str) -> None:
-    allowed = getattr(td, "__required_keys__", frozenset()) | getattr(
-        td, "__optional_keys__", frozenset()
-    )
+def check_opts(opts: Mapping[str, Any], td: Any, name: str) -> None:
+    allowed = td.__required_keys__ | td.__optional_keys__
     if extra := opts.keys() - allowed:
         k = next(iter(extra))
         raise TypeError(f"{name}() got unexpected keyword argument {k!r}")

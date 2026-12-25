@@ -15,25 +15,10 @@ from typing import Any
 from agentkit.chat._validate import positive_int
 
 READ_CHUNK_BYTES = 16 * 1024
-_DEFAULT_MAX_STDERR_LINE_BYTES = 4096
-_DEFAULT_STDERR_TAIL_LINES = 20
-_DEFAULT_MAX_LOG_LINE_CHARS = 200
-_DEFAULT_MAX_STDERR_CHARS = 2000
-
-__all__ = [
-    "READ_CHUNK_BYTES",
-    "LineFramer",
-    "StderrTail",
-    "clip_text",
-    "drain_nonblocking",
-    "has_other_group_members",
-    "kill_group",
-    "kill_process_tree",
-    "leader_exited",
-    "read_nonblocking",
-    "teardown_process_group",
-    "terminate_async_group",
-]
+_MAX_STDERR_LINES = 20
+_MAX_STDERR_LINE_BYTES = 4096
+_MAX_STDERR_LINE_CHARS = 200
+_MAX_STDERR_CHARS = 2000
 
 
 def clip_text(text: str, limit: int) -> str:
@@ -106,18 +91,8 @@ class LineFramer:
 class StderrTail:
     """Bounded stderr collector retaining the last clipped diagnostic lines."""
 
-    def __init__(
-        self,
-        *,
-        max_lines: int = _DEFAULT_STDERR_TAIL_LINES,
-        max_line_bytes: int = _DEFAULT_MAX_STDERR_LINE_BYTES,
-        max_line_chars: int = _DEFAULT_MAX_LOG_LINE_CHARS,
-        max_chars: int = _DEFAULT_MAX_STDERR_CHARS,
-    ) -> None:
-        self._lines: deque[str] = deque(maxlen=positive_int(max_lines, "max_lines"))
-        self._max_line_bytes = positive_int(max_line_bytes, "max_line_bytes")
-        self._max_line_chars = positive_int(max_line_chars, "max_line_chars")
-        self._max_chars = positive_int(max_chars, "max_chars")
+    def __init__(self) -> None:
+        self._lines: deque[str] = deque(maxlen=_MAX_STDERR_LINES)
         self._buf = bytearray()
         self._truncating = False
 
@@ -128,7 +103,7 @@ class StderrTail:
             nl = chunk.find(b"\n", pos)
             seg_end = end if nl == -1 else nl
             if not self._truncating:
-                room = self._max_line_bytes - len(self._buf)
+                room = _MAX_STDERR_LINE_BYTES - len(self._buf)
                 if seg_end - pos > room:
                     self._buf.extend(chunk[pos : pos + room])
                     self._truncating = True
@@ -143,11 +118,11 @@ class StderrTail:
     def finish(self) -> str:
         if self._buf:
             self._emit_line()
-        return clip_text("\n".join(self._lines).strip(), self._max_chars)
+        return clip_text("\n".join(self._lines).strip(), _MAX_STDERR_CHARS)
 
     def _emit_line(self) -> None:
         text = self._buf.decode("utf-8", errors="replace").rstrip("\r\n")
-        self._lines.append(clip_text(text, self._max_line_chars))
+        self._lines.append(clip_text(text, _MAX_STDERR_LINE_CHARS))
         self._buf.clear()
         self._truncating = False
 
@@ -162,14 +137,12 @@ def read_nonblocking(fd: int, size: int = READ_CHUNK_BYTES) -> bytes | None:
         return b""
 
 
-def drain_nonblocking(
-    fd: int, limit: int, *, chunk_size: int = READ_CHUNK_BYTES
-) -> bytes:
+def drain_nonblocking(fd: int, limit: int) -> bytes:
     """Drain up to `limit` immediately available bytes from non-blocking `fd`."""
     chunks: list[bytes] = []
     remaining = limit
     while remaining > 0:
-        chunk = read_nonblocking(fd, min(chunk_size, remaining))
+        chunk = read_nonblocking(fd, min(READ_CHUNK_BYTES, remaining))
         if not chunk:
             break
         chunks.append(chunk)
@@ -182,21 +155,18 @@ def kill_group(pgid: int, sig: int) -> bool:
     try:
         os.killpg(pgid, sig)
         return True
-    except (AttributeError, ProcessLookupError, OSError):
+    except OSError:
         return False
 
 
-def kill_process_tree(proc: subprocess.Popen[Any], sig: int = signal.SIGKILL) -> bool:
-    """Signal `proc`'s process group, falling back to signaling `proc` directly."""
+def kill_process_tree(proc: subprocess.Popen[Any]) -> bool:
+    """Kill `proc`'s process group, falling back to killing `proc` directly."""
     if proc.returncode is not None:
         return False
-    if kill_group(proc.pid, sig):
+    if kill_group(proc.pid, signal.SIGKILL):
         return True
     try:
-        if sig == signal.SIGKILL:
-            proc.kill()
-        else:
-            proc.send_signal(sig)
+        proc.kill()
         return True
     except OSError:
         return False
@@ -211,7 +181,7 @@ async def terminate_async_group(
         if proc.returncode is not None:
             return
         if not kill_group(proc.pid, sig):
-            with contextlib.suppress(ProcessLookupError, OSError):
+            with contextlib.suppress(OSError):
                 (proc.kill if sig == signal.SIGKILL else proc.terminate)()
 
     send(signal.SIGTERM)
@@ -249,8 +219,8 @@ def leader_exited(proc: subprocess.Popen[Any]) -> bool:
         return True
 
 
-def has_other_group_members(pgid: int, leader_pid: int) -> bool:
-    """Return whether any non-leader process still belongs to `pgid`."""
+def has_other_group_members(leader_pid: int) -> bool:
+    """Return whether another process still belongs to the group of `leader_pid`."""
     with os.scandir("/proc") as entries:
         for entry in entries:
             name = entry.name
@@ -260,7 +230,7 @@ def has_other_group_members(pgid: int, leader_pid: int) -> bool:
             if pid == leader_pid:
                 continue
             try:
-                if os.getpgid(pid) == pgid:
+                if os.getpgid(pid) == leader_pid:
                     return True
             except OSError:
                 continue
@@ -269,44 +239,32 @@ def has_other_group_members(pgid: int, leader_pid: int) -> bool:
 
 def teardown_process_group(
     proc: subprocess.Popen[Any],
-    pgid: int,
     *,
     term_grace: float = 2.0,
     kill_grace: float = 0.5,
     before_wait: Callable[[], None] | None = None,
 ) -> int:
-    """SIGTERM then SIGKILL `pgid` without reaping until descendants clear, then wait."""
+    """SIGTERM then SIGKILL `proc`'s group without reaping until it clears, then wait."""
+
+    def clears(grace: float) -> bool:
+        deadline = time.monotonic() + grace
+        while not leader_exited(proc) or has_other_group_members(proc.pid):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.02, remaining))
+        return True
+
     try:
         if proc.returncode is None:
-            kill_group(pgid, signal.SIGTERM)
-            exited = leader_exited(proc)
-            if not exited and not kill_group(pgid, 0):
+            if not kill_group(proc.pid, signal.SIGTERM):
                 with contextlib.suppress(OSError):
                     proc.terminate()
-            deadline = time.monotonic() + term_grace
-            group_clear = False
-            while True:
-                if not exited:
-                    exited = leader_exited(proc)
-                if exited and not has_other_group_members(pgid, proc.pid):
-                    group_clear = True
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                time.sleep(min(0.02, remaining))
-            if not group_clear and proc.returncode is None:
-                killed_group = kill_group(pgid, signal.SIGKILL)
-                if not exited and not killed_group:
+            if not clears(term_grace):
+                if not kill_group(proc.pid, signal.SIGKILL):
                     with contextlib.suppress(OSError):
                         proc.kill()
-                kill_deadline = time.monotonic() + kill_grace
-                while time.monotonic() < kill_deadline:
-                    if not exited:
-                        exited = leader_exited(proc)
-                    if exited and not has_other_group_members(pgid, proc.pid):
-                        break
-                    time.sleep(0.01)
+                clears(kill_grace)
     finally:
         if before_wait is not None:
             before_wait()

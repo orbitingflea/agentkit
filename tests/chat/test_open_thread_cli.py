@@ -130,7 +130,7 @@ def test_autotitle_skips_opened_threads(tmp_path: Path) -> None:
 
     with chat(tmp_path, RecordingAdapter(), MockRuntime()) as (core, router):
         watcher = AutoTitleWatcher(
-            core, tmp_path, generate=generate, quiet_seconds=0, start=False
+            core, generate=generate, quiet_seconds=0, start=False
         )
         router.open_thread(P, "Explicit", "opener")
         router.on_message(P, "human", "hello")
@@ -150,7 +150,7 @@ def test_autotitle_skips_opened_threads(tmp_path: Path) -> None:
         store.append_message(P, opened.id, "user", "u")
         store.append_message(P, opened.id, "agent", "a")
         with AutoTitleWatcher(
-            core, tmp_path, generate=generate, quiet_seconds=0, start=False
+            core, generate=generate, quiet_seconds=0, start=False
         ) as again:
             assert again.poll_once() == 0
         assert calls == ["human"]

@@ -12,7 +12,7 @@ from support.chat import chat, is_msg_id, last_prompt_id
 from support.cli import run_t3_cli
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalidError
-from agentkit.chat._ipc import send_command
+from agentkit.chat._rpc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.router import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat.t3code import T3Bridge

@@ -184,9 +184,9 @@ def test_command_stop_and_timeout_are_prompt_and_clean() -> None:
 @pytest.mark.parametrize(
     ("args", "kwargs", "error"),
     [
-        ([], {}, TypeError),
+        ([], {}, ValueError),
         ("echo", {}, TypeError),
-        (["echo", ""], {}, TypeError),
+        (["echo", ""], {}, ValueError),
         (["echo"], {"timeout": 0}, ValueError),
         (["echo"], {"timeout": True}, TypeError),
         (["echo"], {"timeout": float("inf")}, ValueError),
@@ -247,7 +247,6 @@ class Env:
         kw.setdefault("start", False)
         return AutoTitleWatcher(
             self.core,
-            self.root,
             generate=gen,
             clock=lambda: self.now,
             on_error=lambda ctx, exc: self.errors.append(f"{ctx}: {exc}"),
@@ -446,4 +445,4 @@ def test_watcher_validation(
 ) -> None:
     kwargs = {"generate": Gen(), "start": False, **kwargs}
     with pytest.raises(error):
-        AutoTitleWatcher(env.core, env.root, **kwargs)
+        AutoTitleWatcher(env.core, **kwargs)

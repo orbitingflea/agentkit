@@ -123,8 +123,7 @@ class MeetingReceiverServer:
             self._control = UnixRpcServer(
                 control_socket_path,
                 self._on_control,
-                prepare_path=True,
-                unlink_socket=True,
+                fixed_path=True,
                 thread_name="agentkit-meeting-control",
                 closed_error="meeting control socket is closed",
             )

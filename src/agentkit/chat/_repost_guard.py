@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 
 from agentkit._markdown import render
-from agentkit.chat._types import Message
+from agentkit.chat._types import Adapter, Message
 
 _MENTION_RE = re.compile(r"<@!?\d+>|@_?\*\*[^*\r\n]+\*\*")
 _WS_RE = re.compile(r"\s+")
@@ -101,19 +101,17 @@ def recent_agent_records(
     *,
     author_ids: Collection[str] | None = None,
     fallback_any_agent: bool = False,
-    max_candidates: int = RECENT_AGENT_LIMIT,
-    window: int = RECENT_MESSAGE_WINDOW,
 ) -> list[tuple[Message, str]]:
-    """Return up to `max_candidates` recent live agent records, newest first."""
+    """Return the recent live agent records, newest first."""
     restrict_author = author_ids is not None and not fallback_any_agent
     found: list[tuple[Message, str]] = []
-    for msg, ext_id in reversed(records[-window:]):
+    for msg, ext_id in reversed(records[-RECENT_MESSAGE_WINDOW:]):
         if msg.role != "agent":
             continue
         if restrict_author and (author_ids is None or msg.author_id not in author_ids):
             continue
         found.append((msg, ext_id))
-        if len(found) >= max_candidates:
+        if len(found) >= RECENT_AGENT_LIMIT:
             break
     return found
 
@@ -140,8 +138,6 @@ def _effective_length(normalized: str) -> int:
 
 
 def _shingles(normalized: str) -> Counter[str]:
-    if len(normalized) < _SHINGLE_SIZE:
-        return Counter()
     end = len(normalized) - _SHINGLE_SIZE + 1
     return Counter(normalized[idx : idx + _SHINGLE_SIZE] for idx in range(end))
 
@@ -151,8 +147,6 @@ def _score_shingles(
 ) -> tuple[float, float]:
     total_prev = prev_shingles.total()
     total_new = new_shingles.total()
-    if total_prev == 0 or total_new == 0:
-        return 0.0, 0.0
     shared = (prev_shingles & new_shingles).total()
     return (2.0 * shared) / (total_prev + total_new), shared / total_prev
 
@@ -171,8 +165,6 @@ def find_repost_match(
     if _effective_length(norm_new) < MIN_NEW_EFFECTIVE_LEN:
         return None
     new_shingles = _shingles(norm_new)
-    if not new_shingles:
-        return None
     latest = select_last_agent_record(
         records, author_ids=author_ids, fallback_any_agent=fallback_any_agent
     )
@@ -235,27 +227,21 @@ def check_repost_records(
     records: Sequence[tuple[Message, str]],
     text: str,
     *,
-    adapter: object,
+    adapter: Adapter,
     author_ids: Collection[str] | None = None,
     fallback_any_agent: bool = False,
     reply_to: str | None = None,
 ) -> None:
     """Raise `DuplicateRepostError` if `text` heavily overlaps a recent editable post."""
-    adapter_can_edit = getattr(adapter, "can_edit", None)
-    can_edit: CanEditCheck | None = (
-        None
-        if adapter_can_edit is None
-        else lambda ext, body, append: bool(
-            adapter_can_edit(ext, body, allow_append=append)
-        )
-    )
     matched = find_repost_match(
         records,
         text,
         author_ids=author_ids,
         fallback_any_agent=fallback_any_agent,
         reply_to=reply_to,
-        can_edit=can_edit,
+        can_edit=lambda ext, body, append: adapter.can_edit(
+            ext, body, allow_append=append
+        ),
     )
     if matched is not None:
         prev, is_latest, similarity = matched

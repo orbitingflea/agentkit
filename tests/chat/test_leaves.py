@@ -47,13 +47,13 @@ def test_keyed_locks_mutual_exclusion_and_eviction() -> None:
     assert len(locks) == 0
 
     with locks.acquire("k1"):
-        assert "k1" in locks
+        assert "k1" in locks._entries
         assert len(locks) == 1
         with locks.acquire("k1"):
             assert len(locks) == 1
-        assert "k1" in locks
+        assert "k1" in locks._entries
     assert len(locks) == 0
-    assert "k1" not in locks
+    assert "k1" not in locks._entries
 
     active = 0
     max_active = 0

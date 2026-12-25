@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,27 +13,10 @@ from agentkit.chat._t3_failures import (
     failed_run_id,
     failure_notice,
     is_busy,
-    is_delay,
     is_int_seq,
     parse_iso_utc,
     parse_snapshot_threads,
     thread_id,
-)
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-_FORBIDDEN_IMPORTS = frozenset(
-    {
-        "asyncio",
-        "json",
-        "logging",
-        "os",
-        "pathlib",
-        "socket",
-        "subprocess",
-        "threading",
-        "time",
-        "websockets",
-    }
 )
 
 
@@ -58,23 +39,6 @@ def _thread(
         data["latestRunCompletedAt"] = completed_at
     data.update(extra)
     return data
-
-
-def test_t3_failures_module_has_no_io_or_concurrency_imports() -> None:
-    source = (REPO_ROOT / "src" / "agentkit" / "chat" / "_t3_failures.py").read_text(
-        encoding="utf-8"
-    )
-    tree = ast.parse(source)
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-            if node.module.startswith("agentkit.chat."):
-                assert node.module == "agentkit.chat._bounded"
-    assert imported.isdisjoint(_FORBIDDEN_IMPORTS)
 
 
 def test_failure_tracker_seeding_reconcile_cutoff_and_retries() -> None:
@@ -270,10 +234,6 @@ def test_failure_tracker_busy_transitions_and_pure_helpers() -> None:
     )
     assert is_int_seq(5) is True
     assert is_int_seq(True) is False
-    assert is_delay(0) is True
-    assert is_delay(-1.0) is False
-    assert is_delay(float("nan")) is False
-    assert is_delay(False) is False
     assert thread_id({"id": "abc"}) == "abc"
     assert thread_id({"id": 123}) == ""
     assert failed_run_id(_thread("s1", run_id="r1")) == "r1"

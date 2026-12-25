@@ -9,7 +9,6 @@ import json
 import logging
 import math
 import os
-import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -98,7 +97,6 @@ class Ledger:
             None if self.path is None else self.path.with_name("names.lock")
         )
         self._lock_fd: int | None = None
-        self._io_lock = threading.Lock()
 
     @property
     def is_locked(self) -> bool:
@@ -160,8 +158,7 @@ class Ledger:
             "patch_retry_at": st.patch_retry_at,
         }
         text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-        with self._io_lock:
-            atomic_write_text(self.path, text)
+        atomic_write_text(self.path, text)
 
 
 class Pacer:

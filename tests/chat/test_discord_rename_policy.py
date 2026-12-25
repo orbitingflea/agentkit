@@ -229,7 +229,6 @@ def _watcher(
 ) -> AutoTitleWatcher:
     return AutoTitleWatcher(
         h.core,
-        tmp_path,
         generate=gen,
         quiet_seconds=0,
         start=False,

@@ -33,7 +33,8 @@ from agentkit.chat import (
     MockRuntime,
     _t3_client,
 )
-from agentkit.chat._ipc import IPCServer, open_regular_file_fd
+from agentkit.chat._attachments import open_regular_file_fd
+from agentkit.chat._ipc import IPCServer
 from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
 from agentkit.chat.testing import RecordingAdapter
 

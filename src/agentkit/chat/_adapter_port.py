@@ -16,7 +16,7 @@ from agentkit.chat._types import Adapter, Channel
 logger = logging.getLogger(__name__)
 
 
-def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+def accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     """Return whether `fn` accepts keyword argument `name`."""
     try:
         params = inspect.signature(fn).parameters.values()
@@ -81,7 +81,7 @@ class AdapterPort:
         self._send: Callable[..., str] = raw.send
         self._edit: Callable[..., str | None] = raw.edit
         self._can_edit: Callable[..., Any] | None = getattr(raw, "can_edit", None)
-        self.supports_edit_has_files: bool = _accepts_kwarg(self._edit, "has_files")
+        self.supports_edit_has_files: bool = accepts_kwarg(self._edit, "has_files")
         self._delete: Callable[[str, str, str], None] | None = getattr(
             raw, "delete", None
         )
@@ -117,8 +117,6 @@ class AdapterPort:
 
     def check_title(self, title: str) -> None:
         """Enforce the outbound leak guard on a thread title before persistence or send."""
-        if not isinstance(title, str):
-            raise TypeError("title must be a string")
         check_outbound_text(title, field="title")
 
     def send(
@@ -131,8 +129,6 @@ class AdapterPort:
         files: Sequence[Attachment] = (),
     ) -> str:
         """Guard outbound `text` and forward to `adapter.send` using supported kwargs."""
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
         if reply_to is not None and not self.supports_reply:
             raise ValueError("Adapter does not support replies")
         if files and not self.supports_files:
@@ -159,12 +155,6 @@ class AdapterPort:
         allow_append: bool = False,
     ) -> str | None:
         """Guard outbound `text` and forward to `adapter.edit`, passing supported kwargs."""
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
-        if not isinstance(has_files, bool):
-            raise TypeError("has_files must be a bool")
-        if not isinstance(allow_append, bool):
-            raise TypeError("allow_append must be a bool")
         check_outbound_text(text, field="text")
         kwargs: dict[str, Any] = {}
         if self.supports_edit_has_files:
@@ -178,8 +168,6 @@ class AdapterPort:
 
     def can_edit(self, ext_id: str, text: str, *, allow_append: bool = False) -> bool:
         """Return whether the adapter can replace `ext_id` in place."""
-        if not isinstance(allow_append, bool):
-            raise TypeError("allow_append must be a bool")
         if self._can_edit is None:
             return True
         return bool(self._can_edit(ext_id, text, allow_append=allow_append))
@@ -192,8 +180,6 @@ class AdapterPort:
 
     def notify(self, project: str, key: str, text: str) -> None:
         """Guard outbound `text` and send via `adapter.notify` (falling back to `send`)."""
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
         check_outbound_text(text, field="text")
         self._notify(project, key, text)
 

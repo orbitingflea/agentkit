@@ -15,8 +15,8 @@ from urllib.parse import unquote
 
 from agentkit._markdown import render
 from agentkit.chat._subprocess import clip_text, terminate_async_group
+from agentkit.chat._validate import check_seconds, positive_int
 from agentkit.chat._validate import command as validate_command
-from agentkit.chat._validate import positive_int, seconds
 
 TaskState = Literal["blocked", "in_progress", "todo", "done"]
 BoardFilter = Literal["active", "blocked", "in_progress", "todo", "done"]
@@ -99,13 +99,6 @@ class BoardPage:
     total_pages: int
 
 
-def _check_timeout(timeout: object) -> float:
-    try:
-        return seconds(timeout, "timeout")
-    except (TypeError, ValueError):
-        raise ValueError("timeout must be a finite positive number") from None
-
-
 @dataclass(frozen=True, slots=True)
 class TaskboardConfig:
     command: tuple[str, ...]
@@ -121,7 +114,7 @@ class TaskboardConfig:
             self.command_name
         ):
             raise ValueError("command_name must match ^[a-z0-9_-]{1,32}$")
-        _check_timeout(self.timeout)
+        check_seconds(self.timeout, "timeout")
         try:
             positive_int(self.page_size, "page_size", max_value=8)
         except (TypeError, ValueError):
@@ -134,13 +127,7 @@ class TaskboardConfig:
         if unknown:
             raise ValueError(f"config.taskboard has unknown keys: {', '.join(unknown)}")
         cmd = validate_command(data.get("command"), "config.taskboard.command")
-        raw_timeout = data.get("timeout", 10.0)
-        return cls(
-            command=cmd,
-            command_name=data.get("command_name", "taskboard"),
-            timeout=_check_timeout(raw_timeout),
-            page_size=data.get("page_size", 8),
-        )
+        return cls(**{**data, "command": cmd})
 
 
 def _esc(val: str, *, escape_tilde: bool = False) -> str:
@@ -297,7 +284,7 @@ class CommandTaskProvider:
 
     def __init__(self, command: Sequence[str], *, timeout: float = 10.0) -> None:
         self._command = validate_command(command, "command")
-        self._timeout = _check_timeout(timeout)
+        self._timeout = check_seconds(timeout, "timeout")
 
     async def fetch_tasks(self) -> list[TaskItem]:
         try:
@@ -354,15 +341,7 @@ def rel_age(updated_at: str, now: datetime | None = None) -> str | None:
     return f"{sec // 3600}h" if sec < 86400 else f"{sec // 86400}d"
 
 
-@dataclass(frozen=True, slots=True)
-class _Desc:
-    value: Any
-
-    def __lt__(self, other: _Desc) -> bool:
-        return bool(self.value > other.value)
-
-
-def _sort_key(task: TaskItem) -> tuple[int, _Desc, _Desc]:
+def _recency(task: TaskItem) -> tuple[tuple[int, float, str], tuple[int, int, str]]:
     dt = _parse_ts(task.updated_at)
     ts = (
         (1, dt.timestamp(), task.updated_at)
@@ -370,65 +349,41 @@ def _sort_key(task: TaskItem) -> tuple[int, _Desc, _Desc]:
         else (0 if task.updated_at else -1, 0.0, task.updated_at)
     )
     m = _ID_NUM_RE.search(task.id)
-    idk = (1, int(m.group(1)), task.id) if m else (0, 0, task.id)
-    return (STATE_ORDER[task.state], _Desc(ts), _Desc(idk))
+    return ts, ((1, int(m.group(1)), task.id) if m else (0, 0, task.id))
 
 
 def prepare_board(
     tasks: Sequence[TaskItem], state: BoardState, *, page_size: int = 8
 ) -> BoardPage:
     """Filter, count, sort, and slice tasks for `state`."""
-    size = max(1, min(page_size, 8))
-    dedup: dict[str, TaskItem] = {}
-    for task in tasks:
-        dedup.setdefault(task.id, task)
-    eff_project = state.project
-    eff_hash = None if eff_project else state.project_hash
-    if eff_project:
-        scoped = [t for t in dedup.values() if eff_project in t.projects]
-    elif eff_hash:
-        matched = sorted(
-            {
-                p
-                for t in dedup.values()
-                for p in t.projects
-                if _project_hash(p) == eff_hash
-            }
-        )
-        if len(matched) == 1:
-            eff_project, eff_hash = matched[0], None
-            scoped = [t for t in dedup.values() if eff_project in t.projects]
-        elif matched:
-            mset = set(matched)
-            scoped = [t for t in dedup.values() if any(p in mset for p in t.projects)]
-        else:
-            scoped = []
+    project, project_hash = state.project, state.project_hash
+    if not project and project_hash:
+        names = (p for t in tasks for p in t.projects)
+        project = next((p for p in names if _project_hash(p) == project_hash), None)
+    if project:
+        project_hash = None
+        scoped = [t for t in tasks if project in t.projects]
     else:
-        scoped = list(dedup.values())
+        scoped = [] if project_hash else list(tasks)
     counts = BoardCounts(
         sum(t.state == "blocked" for t in scoped),
         sum(t.state == "in_progress" for t in scoped),
         sum(t.state == "todo" for t in scoped),
         sum(t.state == "done" for t in scoped),
     )
-    filtered = sorted(
-        (
-            t
-            for t in scoped
-            if (
-                t.state != "done"
-                if state.filter == "active"
-                else t.state == state.filter
-            )
-        ),
-        key=_sort_key,
-    )
-    pages = math.ceil(len(filtered) / size) if filtered else 0
+    filtered = [
+        t
+        for t in scoped
+        if (t.state != "done" if state.filter == "active" else t.state == state.filter)
+    ]
+    filtered.sort(key=_recency, reverse=True)
+    filtered.sort(key=lambda t: STATE_ORDER[t.state])
+    pages = math.ceil(len(filtered) / page_size) if filtered else 0
     pg = max(0, min(state.page, max(pages - 1, 0)))
-    items = tuple(filtered[pg * size : (pg + 1) * size])
+    items = tuple(filtered[pg * page_size : (pg + 1) * page_size])
     exp = state.expanded if any(t.id == state.expanded for t in items) else None
     return BoardPage(
-        BoardState(state.filter, pg, exp, eff_project, eff_hash),
+        BoardState(state.filter, pg, exp, project, project_hash),
         counts,
         items,
         len(filtered),
@@ -445,11 +400,6 @@ def filter_projects(names: Sequence[str], current: str = "") -> list[str]:
     matched = [n for n in distinct if needle in n.casefold()]
     matched.sort(key=lambda n: (not n.casefold().startswith(needle), n))
     return matched[:25]
-
-
-def collect_projects(tasks: Sequence[TaskItem], current: str = "") -> list[str]:
-    """Return up to 25 distinct project labels from `tasks` matching `current`."""
-    return filter_projects([p for t in tasks for p in t.projects if p], current)
 
 
 def safe_title(title: str, limit: int = 120) -> str:

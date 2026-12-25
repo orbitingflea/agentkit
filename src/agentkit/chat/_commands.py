@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 from agentkit.chat import _external as E
 from agentkit.chat import _listing as L
 from agentkit.chat import _session as S
+from agentkit.chat._core_outbox import check_opts
 from agentkit.chat._leak_guard import check_outbound_text
 from agentkit.chat._types import Channel, ListedThread
 from agentkit.chat._validate import check_str, opt_bool, opt_str
@@ -47,9 +48,7 @@ def dispatch(
     **opts: Unpack[DispatchOpts],
 ) -> dict[str, Any]:
     """Run one agent CLI command; see `Router.dispatch_command`."""
-    if extra := opts.keys() - DispatchOpts.__optional_keys__:
-        k = next(iter(extra))
-        raise TypeError(f"dispatch() got unexpected keyword argument {k!r}")
+    check_opts(opts, DispatchOpts, "dispatch")
     sid = "" if session_id is None else check_str(session_id, "session_id")
     res_ch, val_sid = opts.get("resolve_channel"), opts.get("validate_session")
     if cmd == "list":
@@ -67,8 +66,7 @@ def dispatch(
 def _list_out(
     chans: Sequence[Channel], rows: Sequence[ListedThread], q: L.ListQuery
 ) -> dict[str, Any]:
-    text, notes, _ = L.render_list(chans, rows, q)
-    return {"text": text, "notes": notes} if notes else {"text": text}
+    return L.render_list(chans, rows, q)
 
 
 def _handle_list(

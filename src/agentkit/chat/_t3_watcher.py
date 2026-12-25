@@ -15,6 +15,7 @@ from agentkit.chat import _t3_client as tc
 from agentkit.chat import _t3_failures as tf
 from agentkit.chat._router import Router
 from agentkit.chat._t3_runtime import T3Runtime
+from agentkit.chat._validate import check_seconds
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -43,11 +44,13 @@ class T3FailureWatcher:
         self._tracker = tf.FailureTracker(
             settle_delay, datetime.now(UTC) - timedelta(seconds=60)
         )
-        delays = tuple(reconnect_delays)
-        if not delays or not all(tf.is_delay(d) for d in delays):
-            raise ValueError("reconnect_delays must be finite non-negative numbers")
+        self._reconnect_delays = tuple(
+            check_seconds(delay, "reconnect_delays", allow_zero=True)
+            for delay in reconnect_delays
+        )
+        if not self._reconnect_delays:
+            raise ValueError("reconnect_delays must not be empty")
         self._router, self._runtime = router, runtime
-        self._reconnect_delays = tuple(float(d) for d in delays)
         self._stop, self._ws_lock = threading.Event(), threading.Lock()
         self._ws: ClientConnection | None = None
         self._healthy = False

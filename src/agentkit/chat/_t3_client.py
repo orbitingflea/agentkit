@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-import math
 import os
 import time
 import urllib.error
@@ -19,6 +18,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeVar
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import SessionInvalidError
+from agentkit.chat._validate import check_seconds, check_str
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -90,19 +90,11 @@ class _OversizeT3Error(RuntimeError):
     """A WebSocket 1009 (message too big) failure that retries will not fix."""
 
 
-def _require_str(value: object, field: str, *, non_empty: bool = False) -> str:
-    if not isinstance(value, str):
-        raise TypeError(f"{field} must be a string")
-    if non_empty and not value:
-        raise ValueError(f"{field} must be non-empty")
-    return value
-
-
 def validate_http_url(
     base_url: object, field: str = "base_url"
 ) -> tuple[str, urllib.parse.SplitResult]:
     """Validate an http(s) base URL with no query/fragment; return `(cleaned, parts)`."""
-    cleaned = _require_str(base_url, field).strip().rstrip("/")
+    cleaned = check_str(base_url, field).strip().rstrip("/")
     parts = urllib.parse.urlsplit(cleaned)
     if (
         parts.scheme not in ("http", "https")
@@ -126,35 +118,18 @@ class T3Client:
         retry_delays: Sequence[float] = (1.0, 3.0, 6.0),
     ) -> None:
         cleaned_url, parts = validate_http_url(base_url)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError("timeout must be a finite positive number")
-        for delay in retry_delays:
-            if (
-                isinstance(delay, bool)
-                or not isinstance(delay, (int, float))
-                or not math.isfinite(delay)
-                or delay < 0
-            ):
-                raise ValueError("retry_delays must be finite non-negative numbers")
+        self._timeout = check_seconds(timeout, "timeout")
+        self._retry_delays = tuple(
+            check_seconds(delay, "retry_delays", allow_zero=True)
+            for delay in retry_delays
+        )
         ws_scheme = "wss" if parts.scheme == "https" else "ws"
         self._base_url = cleaned_url
         self._ws_url = f"{ws_scheme}://{parts.netloc}{parts.path}/ws"
-        cleaned_token = _require_str(token, "token")
+        cleaned_token = check_str(token, "token")
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned_token):
             raise ValueError("token must not contain control characters")
         self._token = cleaned_token
-        self._timeout = float(timeout)
-        self._retry_delays = tuple(float(delay) for delay in retry_delays)
-
-    @property
-    def timeout(self) -> float:
-        """Per-operation timeout in seconds."""
-        return self._timeout
 
     def with_retries(self, attempt: Callable[[float], _R]) -> _R:
         """Run `attempt(deadline)` retrying transient transport errors until timeout."""
@@ -375,10 +350,7 @@ def live_thread(
 def _ws_close_codes(exc: Exception) -> tuple[int | None, int | None]:
     rcvd = getattr(getattr(exc, "rcvd", None), "code", None)
     sent = getattr(getattr(exc, "sent", None), "code", None)
-    return (
-        rcvd if isinstance(rcvd, int) and not isinstance(rcvd, bool) else None,
-        sent if isinstance(sent, int) and not isinstance(sent, bool) else None,
-    )
+    return rcvd, sent
 
 
 def _ws_error(prefix: str, exc: Exception) -> RuntimeError:

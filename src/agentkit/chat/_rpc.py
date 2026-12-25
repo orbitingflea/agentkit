@@ -11,7 +11,7 @@ import socket
 import socketserver
 import stat
 import threading
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Self
@@ -24,27 +24,12 @@ logger = logging.getLogger(__name__)
 MAX_LINE_BYTES = 16 * 1024 * 1024
 MAX_IPC_FDS = 16
 DEFAULT_IO_TIMEOUT = 30.0
-DEFAULT_FILE_COMMANDS = frozenset({"post", "open-thread"})
+_FILE_COMMANDS = frozenset({"post", "open-thread"})
 
 RpcHandler = Callable[[str, str, dict[str, Any]], dict[str, Any]]
 RequestGate = Callable[[str, str, dict[str, Any]], AbstractContextManager[str]]
 
 _FD_ITEMSIZE = array.array("i").itemsize
-_CMSG_CLOEXEC = getattr(socket, "MSG_CMSG_CLOEXEC", 0)
-
-__all__ = [
-    "DEFAULT_FILE_COMMANDS",
-    "DEFAULT_IO_TIMEOUT",
-    "MAX_IPC_FDS",
-    "MAX_LINE_BYTES",
-    "IPCError",
-    "RequestGate",
-    "RpcHandler",
-    "UnixRpcServer",
-    "prepare_socket_path",
-    "recv_request",
-    "send_command",
-]
 
 
 class IPCError(RuntimeError):
@@ -58,16 +43,15 @@ def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
     cmsg_space = socket.CMSG_SPACE(MAX_IPC_FDS * _FD_ITEMSIZE)
     try:
         while True:
-            chunk, ancdata, flags, _ = sock.recvmsg(65536, cmsg_space, _CMSG_CLOEXEC)
+            chunk, ancdata, flags, _ = sock.recvmsg(
+                65536, cmsg_space, socket.MSG_CMSG_CLOEXEC
+            )
             for cmsg_level, cmsg_type, cmsg_data in ancdata:
                 if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
                     received = array.array("i")
                     usable = len(cmsg_data) - (len(cmsg_data) % _FD_ITEMSIZE)
                     received.frombytes(cmsg_data[:usable])
-                    for fd in received:
-                        if not _CMSG_CLOEXEC:
-                            os.set_inheritable(fd, False)
-                        fds.append(fd)
+                    fds.extend(received)
             if flags & socket.MSG_CTRUNC or len(fds) > MAX_IPC_FDS:
                 raise ValueError(f"too many attached files (max {MAX_IPC_FDS})")
             if not chunk:
@@ -79,10 +63,7 @@ def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
         close_fds(fds)
         raise
     nl = buf.find(b"\n")
-    raw = bytes(buf[: nl + 1] if nl >= 0 else buf)
-    if len(raw) > MAX_LINE_BYTES:
-        close_fds(fds)
-    return raw, fds
+    return bytes(buf[: nl + 1] if nl >= 0 else buf), fds
 
 
 def prepare_socket_path(socket_path: str | Path) -> Path:
@@ -144,7 +125,8 @@ class UnixRpcServer:
 
     Accepted sockets get `io_timeout`, `_in_flight` tracks every active
     connection through socket close, and `close()` drains `_in_flight` to zero
-    before returning.
+    before returning. With `fixed_path` the server removes a stale socket at
+    `socket_path` before it binds, and removes its own socket when it closes.
     """
 
     def __init__(
@@ -153,19 +135,15 @@ class UnixRpcServer:
         handler: RpcHandler,
         *,
         io_timeout: float = DEFAULT_IO_TIMEOUT,
-        file_commands: Collection[str] = DEFAULT_FILE_COMMANDS,
         enter_request: RequestGate | None = None,
-        prepare_path: bool = False,
-        unlink_socket: bool = False,
+        fixed_path: bool = False,
         thread_name: str = "agentkit-chat-rpc",
         closed_error: str = "RPC server is closed",
-        serve_poll_interval: float = 0.05,
     ) -> None:
         self._io_timeout = seconds(io_timeout, "io_timeout")
         self._handler = handler
-        self._file_commands = frozenset(file_commands)
         self._enter_request = enter_request
-        self._unlink_socket = unlink_socket
+        self._fixed_path = fixed_path
         self._closed_error = closed_error
         self._cond = threading.Condition(threading.Lock())
         self._in_flight = 0
@@ -174,7 +152,7 @@ class UnixRpcServer:
 
         path = (
             prepare_socket_path(socket_path)
-            if prepare_path
+            if fixed_path
             else Path(socket_path).absolute()
         )
         self._socket_path = str(path)
@@ -188,13 +166,13 @@ class UnixRpcServer:
             self._server = server
             self._thread = threading.Thread(
                 target=self._server.serve_forever,
-                kwargs={"poll_interval": serve_poll_interval},
+                kwargs={"poll_interval": 0.05},
                 name=thread_name,
                 daemon=True,
             )
             self._thread.start()
         except BaseException:
-            if self._unlink_socket:
+            if self._fixed_path:
                 self._unlink_own_socket()
             if server is not None:
                 server.server_close()
@@ -234,7 +212,7 @@ class UnixRpcServer:
             self._closed = True
         try:
             self._server.shutdown()
-            if self._unlink_socket:
+            if self._fixed_path:
                 self._unlink_own_socket()
             self._server.server_close()
             self._thread.join(timeout=2.0)
@@ -315,7 +293,7 @@ class UnixRpcServer:
                     if self._enter_request is not None
                     else token
                 )
-                if cmd in self._file_commands and ("files" in args or fds):
+                if cmd in _FILE_COMMANDS and ("files" in args or fds):
                     args = {
                         **args,
                         "files": open_ipc_attachments(
@@ -338,13 +316,10 @@ def send_command(
     args: dict[str, Any],
     *,
     fds: Sequence[int] = (),
-    io_timeout: float | None = None,
 ) -> dict[str, Any]:
     """Send one JSON command (and optional `SCM_RIGHTS` fds) to a Unix RPC socket."""
     if len(fds) > MAX_IPC_FDS:
         raise IPCError(f"too many attached files (max {MAX_IPC_FDS})")
-    if io_timeout is not None:
-        io_timeout = seconds(io_timeout, "io_timeout")
     payload = (
         json.dumps(
             {"token": token, "cmd": cmd, "args": args},
@@ -356,16 +331,13 @@ def send_command(
         raise IPCError("request too large")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            if io_timeout is not None:
-                sock.settimeout(io_timeout)
             sock.connect(str(socket_path))
             if fds:
                 ancdata = [
                     (socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))
                 ]
                 sent = sock.sendmsg([payload[:1]], ancdata)
-                if sent < len(payload):
-                    sock.sendall(payload[sent:])
+                sock.sendall(payload[sent:])
             else:
                 sock.sendall(payload)
             sock.shutdown(socket.SHUT_WR)

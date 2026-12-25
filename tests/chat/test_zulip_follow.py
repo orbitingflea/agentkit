@@ -12,7 +12,7 @@ from support.chat import chat, last_prompt_id
 from support.zulip_server import FakeZulipServer
 
 from agentkit.chat import Core, MockRuntime, Router
-from agentkit.chat._ipc import send_command
+from agentkit.chat._rpc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.zulip import StreamConfig, ZulipAdapter
 

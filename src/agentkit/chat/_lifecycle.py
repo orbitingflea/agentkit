@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import threading
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -52,18 +52,9 @@ class Lifecycle:
         with self._cond:
             return self._closed
 
-    @property
-    def active(self) -> int:
-        """Return the number of threads currently inside `enter()`."""
-        with self._cond:
-            return self._active
-
-    def enter(self) -> AbstractContextManager[None]:
-        """Return a context manager guarding one action against concurrent `close()`."""
-        return self._enter()
-
     @contextmanager
-    def _enter(self) -> Generator[None]:
+    def enter(self) -> Generator[None]:
+        """Guard one action against concurrent `close()`."""
         depth: int = getattr(self._local, "depth", 0)
         if depth > 0:
             self._local.depth = depth + 1

@@ -9,11 +9,11 @@ import time
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 from agentkit._markdown import render
 from agentkit.chat._subprocess import kill_process_tree
 from agentkit.chat._types import Message
+from agentkit.chat._validate import command as check_command
 from agentkit.chat._validate import positive_int, seconds
 
 
@@ -137,19 +137,10 @@ class CommandTitleGenerator:
         command: Sequence[str],
         *,
         timeout: float = 30.0,
-        cwd: str | Path | None = None,
         max_title_chars: int = _DEFAULT_MAX_TITLE_CHARS,
     ) -> None:
-        if (
-            isinstance(command, (str, bytes))
-            or not isinstance(command, Sequence)
-            or not command
-            or not all(isinstance(part, str) and part for part in command)
-        ):
-            raise TypeError("command must be a non-empty sequence of non-empty strings")
-        self._command = tuple(command)
+        self._command = check_command(command, "command")
         self._timeout = seconds(timeout, "timeout", allow_zero=False)
-        self._cwd = cwd
         self._max_title_chars = positive_int(max_title_chars, "max_title_chars")
 
     def __call__(
@@ -182,7 +173,7 @@ class CommandTitleGenerator:
             text=True,
             encoding="utf-8",
             errors="replace",
-            cwd=str(self._cwd or tempfile.gettempdir()),
+            cwd=tempfile.gettempdir(),
             start_new_session=True,
         )
         pending: str | None = prompt

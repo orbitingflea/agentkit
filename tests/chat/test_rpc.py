@@ -56,7 +56,7 @@ def test_rpc_roundtrip_permissions_and_attachments(tmp_path: Path) -> None:
     sample.write_text("hello attachment", encoding="utf-8")
 
     with _short_sock(tmp_path) as sock_path:
-        with UnixRpcServer(sock_path, handler, unlink_socket=True) as srv:
+        with UnixRpcServer(sock_path, handler, fixed_path=True) as srv:
             mode = stat.S_IMODE(os.lstat(srv.socket_path).st_mode)
             assert mode == 0o600
 
@@ -128,7 +128,7 @@ def test_rpc_stalled_client_times_out_without_hanging_close_or_leaking_fds(
             sock_path,
             lambda _p, _c, _a: {"ok": True},
             io_timeout=0.15,
-            unlink_socket=True,
+            fixed_path=True,
         )
         # Connect a stalled client that sends partial JSON + an SCM_RIGHTS FD and hangs.
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -163,7 +163,7 @@ def test_rpc_close_drains_in_flight_handler(tmp_path: Path) -> None:
         return {"done": True}
 
     with _short_sock(tmp_path) as sock_path:
-        srv = UnixRpcServer(sock_path, slow_handler, io_timeout=5.0, unlink_socket=True)
+        srv = UnixRpcServer(sock_path, slow_handler, io_timeout=5.0, fixed_path=True)
         out: list[dict[str, Any]] = []
         client_thread = threading.Thread(
             target=lambda: out.append(send_command(srv.socket_path, "tok", "work", {}))
@@ -212,7 +212,7 @@ def test_rpc_prepare_socket_path_and_inode_safe_unlink(tmp_path: Path) -> None:
             live_path,
             lambda _p, _c, _a: {},
             prepare_path=True,
-            unlink_socket=True,
+            fixed_path=True,
         )
         with pytest.raises(RuntimeError, match="already in use"):
             prepare_socket_path(live_path)
