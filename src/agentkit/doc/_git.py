@@ -180,7 +180,7 @@ def collect_unconfirmed_diff(
 ) -> str:
     """Build a bounded unified diff covering commits above checkpoint and dirty files."""
     root = ensure_git_repo(repo_path)
-    diff_base = ("diff", "--no-color", "--no-ext-diff")
+    diff_base = ("-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff")
     parts: list[str] = []
 
     if status.head is not None:
