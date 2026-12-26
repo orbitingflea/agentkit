@@ -14,6 +14,29 @@ from typing import Any
 from agentkit.chat._meeting_attendee import ListenAddress
 from agentkit.chat._meeting_server import MeetingReceiverServer
 from support.audio import tone
+from support.cli import bridge_config
+
+
+def sample_meeting_config(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
+    """Return a valid sample `agentkit chat meeting` JSON config dict."""
+    return (
+        bridge_config(
+            tmp_path,
+            socket_name="t3bridge.sock",
+            t3code_overrides={
+                "base_url": "http://127.0.0.1:19999",
+                "project_id": "proj_1",
+                "provider": "antigravity",
+                "model": "test-model",
+            },
+        )
+        | {
+            "attendee_url": "http://127.0.0.1:19998",
+            "webhook_url": "https://meet.example.com/hook",
+            "websocket_url": "wss://meet.example.com/ws",
+        }
+        | overrides
+    )
 
 
 def event(trigger: str, bot_id: str = "bot_1", **data: object) -> dict[str, Any]:

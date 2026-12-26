@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._bounded import BoundedDict
+from agentkit.chat._validate import opt_int
 from agentkit.chat._zulip_settings import (
     StreamConfig,
     ZulipSettings,
@@ -34,15 +35,11 @@ _SENT_CACHE_MAX = 10_000
 _GUEST_ROLE = 600
 _TOMBSTONE_RE = re.compile(r" \[merged-[0-9]+(?:-[0-9]+)?\]$")
 
-__all__ = ["RealmState", "StreamInfo", "UserInfo", "is_merge_tombstone", "opt_int"]
+__all__ = ["RealmState", "is_merge_tombstone"]
 
 
 def is_merge_tombstone(key: str) -> bool:
     return bool(_TOMBSTONE_RE.search(key))
-
-
-def opt_int(val: object) -> int | None:
-    return val if isinstance(val, int) and not isinstance(val, bool) else None
 
 
 def _parse_iso_epoch(raw: str) -> float | None:

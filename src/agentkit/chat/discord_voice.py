@@ -127,6 +127,10 @@ class DiscordVoiceAdapter:
     ) -> str:
         guild_id, tid = self._target(project, key)
         first_id = None if reply_to is None else parse_message_ids(reply_to)[0]
+        if isinstance(files, str) or not isinstance(files, Sequence):
+            raise TypeError(
+                "files must be a sequence of path strings or (name, file) pairs"
+            )
         if len(files) > DISCORD_MAX_FILES:
             raise ValueError(f"Discord allows at most {DISCORD_MAX_FILES} files")
         with contextlib.ExitStack() as stack:

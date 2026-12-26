@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from support.chat import RecordingAdapter
 from support.cli import run_t3_cli
 from support.discord_harness import HTTPError, running
 from support.t3_server import (
@@ -26,7 +27,6 @@ from support.t3_server import (
 from agentkit.chat import DeliveryUnknown, PartialDelivery, t3code
 from agentkit.chat._app import open_t3_stack
 from agentkit.chat.t3code import T3FailureWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_discord_to_core_partial_delivery_end_to_end(

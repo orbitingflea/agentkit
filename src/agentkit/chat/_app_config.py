@@ -42,12 +42,6 @@ _VOICE_INT_KEYS = frozenset({"sample_rate", "frame_ms"})
 _VOICE_ZERO_KEYS = frozenset({"pre_roll_s", "early_chunk_s"})
 
 __all__ = [
-    "AUTOTITLE_BASE_KEYS",
-    "AUTOTITLE_KEYS",
-    "STATUS_FEED_KEYS",
-    "T3_ATTACH_KEYS",
-    "T3_SPAWN_KEYS",
-    "T3_SPAWN_REQUIRED_KEYS",
     "load_object",
     "parse_autotitle",
     "parse_status_feed",

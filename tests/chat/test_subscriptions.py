@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from support.chat import chat, is_msg_id, wait_until
+from support.chat import RecordingAdapter, chat, is_msg_id, wait_until
 
 from agentkit.chat import (
     Core,
@@ -19,7 +19,6 @@ from agentkit.chat import (
 )
 from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_router_store_v2_round_trip_and_malformed_rejection(tmp_path: Path) -> None:

@@ -21,12 +21,10 @@ __all__ = [
     "ENV_MEETING_CONFIG",
     "ENV_MEETING_SECRET",
     "ENV_MEETING_SOCKET",
-    "ENV_T3_TOKEN",
     "ENV_ZOOM_SECRET_TOKEN",
     "AttendeeClient",
     "AttendeeError",
     "ListenAddress",
-    "MeetingPlatform",
     "detect_meeting_platform",
     "parse_utc_timestamp",
 ]
@@ -37,7 +35,6 @@ ENV_ATTENDEE_API_KEY = "AGENTKIT_CHAT_ATTENDEE_API_KEY"
 ENV_MEETING_CONFIG = "AGENTKIT_CHAT_MEETING_CONFIG"
 ENV_MEETING_SECRET = "AGENTKIT_CHAT_MEETING_SECRET"
 ENV_MEETING_SOCKET = "AGENTKIT_CHAT_MEETING_SOCKET"
-ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
 ENV_ZOOM_SECRET_TOKEN = "AGENTKIT_CHAT_ZOOM_SECRET_TOKEN"
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
@@ -210,14 +207,28 @@ class AttendeeClient:
         """Return the names of everyone the bot has met in its meeting, by speaker id."""
         names: dict[str, str] = {}
         action = "participants"
-        while True:
+        seen_actions: set[str] = set()
+        while action not in seen_actions:
+            seen_actions.add(action)
             page = self._request_bot("GET", bot_id, action)
             for person in page.get("results") or ():
-                if isinstance(name := person.get("name"), str):
-                    names[str(person.get("uuid"))] = name
-            if not (following := page.get("next")):
-                return names
-            action = f"participants?{urllib.parse.urlsplit(following).query}"
+                if not isinstance(person, Mapping):
+                    continue
+                uid = person.get("uuid")
+                name = person.get("name")
+                if uid is None or not isinstance(name, str):
+                    continue
+                key = str(uid).strip()
+                if key:
+                    names[key] = name
+            following = page.get("next")
+            if not isinstance(following, str) or not following:
+                break
+            query = urllib.parse.urlsplit(following).query
+            if not query:
+                break
+            action = f"participants?{query}"
+        return names
 
     def create_zoom_oauth_connection(
         self, *, authorization_code: str, redirect_uri: str

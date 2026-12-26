@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import http.client
+import http.server
 import json
 import socket
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.attendee import receiver, sample_meeting_config
 from support.audio import tone
+from support.cli import write_config
 from support.t3_server import FakeT3, make_t3_runtime
 
 from agentkit.chat._meeting_attendee import (
+    AttendeeClient,
     ListenAddress,
     detect_meeting_platform,
 )
@@ -36,28 +42,27 @@ def test_detect_meeting_platform_and_message_splitting() -> None:
 
 
 def test_load_config_validates_voice_ws_and_rejects_secrets(tmp_path: Path) -> None:
-    cfg_path = tmp_path / "meeting.json"
-    base: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3.sock"),
-        "attendee_url": "http://127.0.0.1:8000",
-        "webhook_url": "http://127.0.0.1:8790/hook",
-        "websocket_url": "ws://127.0.0.1:8789/ws",
-        "zoom_oauth_connection_user_id": "user-123",
-        "voice": {
+    base = sample_meeting_config(
+        tmp_path,
+        socket_path=str(tmp_path / "t3.sock"),
+        attendee_url="http://127.0.0.1:8000",
+        webhook_url="http://127.0.0.1:8790/hook",
+        websocket_url="ws://127.0.0.1:8789/ws",
+        zoom_oauth_connection_user_id="user-123",
+        voice={
             "min_speech_s": 0.3,
             "pause_check_s": 0.5,
             "silence_commit_s": 1.2,
             "early_chunk_s": 0.0,
         },
-        "t3code": {
+        t3code={
             "base_url": "http://127.0.0.1:3773",
             "project_id": "proj-1",
             "provider": "claudeAgent",
             "model": "claude-sonnet-4-5",
         },
-    }
-    cfg_path.write_text(json.dumps(base), encoding="utf-8")
+    )
+    cfg_path = write_config(tmp_path, base, "meeting.json")
     loaded = load_config(cfg_path)
     assert loaded.project == "meeting"
     assert loaded.use_t3_turn_endpoint is False
@@ -67,7 +72,7 @@ def test_load_config_validates_voice_ws_and_rejects_secrets(tmp_path: Path) -> N
     assert loaded.voice.early_chunk_s == 0.0
 
     bad = dict(base, api_key="leaked")
-    cfg_path.write_text(json.dumps(bad), encoding="utf-8")
+    write_config(tmp_path, bad, "meeting.json")
     with pytest.raises(ValueError, match="must not hold secrets"):
         load_config(cfg_path)
 
@@ -99,3 +104,82 @@ def test_meeting_receiver_ws_port_conflict_surfaces_clean_error(sock_dir: Path) 
                 on_tick=lambda: None,
                 on_control=lambda _s, _c, _a: {},
             )
+
+
+def test_meeting_receiver_binds_ipv6_loopback(sock_dir: Path) -> None:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable")
+    from websockets.sync.client import connect
+
+    with receiver(
+        sock_dir / "ipv6.sock",
+        webhook_listen=ListenAddress("::1", 0),
+        websocket_listen=ListenAddress("::1", 0),
+    ) as srv:
+        conn = http.client.HTTPConnection("::1", srv.webhook_port, timeout=5)
+        conn.request("GET", "/healthz")
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert (resp.status, body) == (200, b"ok")
+        with connect(f"ws://[::1]:{srv.websocket_port}/ws?token=tok"):
+            pass
+
+
+def test_participant_names_guards_cyclic_pagination_and_missing_uuid() -> None:
+    requests: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            if "cursor=2" in self.path:
+                payload = {
+                    "results": [
+                        {"uuid": "p_bob", "name": "Bob"},
+                        {"uuid": "", "name": "Blank"},
+                    ],
+                    "next": "http://127.0.0.1/api/v1/bots/b1/participants?cursor=1",
+                }
+            elif "cursor=1" in self.path:
+                payload = {
+                    "results": [
+                        {"uuid": None, "name": "NoUuid"},
+                        {"name": "MissingUuid"},
+                        {"uuid": "p_alice", "name": "Alice"},
+                    ],
+                    "next": "http://127.0.0.1/api/v1/bots/b1/participants?cursor=2",
+                }
+            else:
+                payload = {
+                    "results": [{"uuid": "p_start", "name": "Start"}],
+                    "next": "http://127.0.0.1/api/v1/bots/b1/participants?cursor=1",
+                }
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = AttendeeClient(
+            base_url=f"http://127.0.0.1:{srv.server_address[1]}",
+            api_key="secret",
+        )
+        names = client.participant_names("b1")
+        assert names == {"p_start": "Start", "p_alice": "Alice", "p_bob": "Bob"}
+        assert "None" not in names
+        assert len(requests) == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

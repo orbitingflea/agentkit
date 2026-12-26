@@ -8,7 +8,8 @@ import threading
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from agentkit.chat._zulip_events import RealmState, opt_int
+from agentkit.chat._validate import opt_int
+from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_http import ZulipApiError, ZulipClient, ZulipTransportError
 from agentkit.chat._zulip_outbound import LocalEchoTracker, TopicCreateGate
 from agentkit.chat._zulip_settings import ZulipSettings, stream_project
@@ -45,7 +46,7 @@ EVENT_TYPES = (
 )
 _MAX_BACKOFF_SECONDS = 30.0
 
-__all__ = ["EVENT_TYPES", "ZulipIngest"]
+__all__ = ["ZulipIngest"]
 
 
 class ZulipIngest:
@@ -70,6 +71,7 @@ class ZulipIngest:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._queue_id: str | None = None
+        self._deleted_queue_id: str | None = None
 
     @property
     def active_queue_id(self) -> str | None:
@@ -92,12 +94,20 @@ class ZulipIngest:
 
     def stop(self) -> None:
         self._stop.set()
-        self._delete_queue()
-
-    def _delete_queue(self) -> None:
         if qid := self._queue_id:
+            threading.Thread(
+                target=self._delete_queue,
+                args=(qid,),
+                name="agentkit-chat-zulip-stop",
+                daemon=True,
+            ).start()
+
+    def _delete_queue(self, qid: str | None = None) -> None:
+        target = self._queue_id if qid is None else qid
+        if target and target != self._deleted_queue_id:
+            self._deleted_queue_id = target
             with contextlib.suppress(ZulipApiError, ZulipTransportError):
-                self._client.delete_event_queue(qid, timeout=3.0)
+                self._client.delete_event_queue(target, timeout=3.0)
 
     def run(self) -> None:
         """Run the blocking register -> reconcile -> catch-up -> poll loop until `stop()`."""

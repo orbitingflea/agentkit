@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from support.chat import last_prompt_id, thread_id_for, wait_until
+from support.chat import RecordingAdapter, last_prompt_id, thread_id_for, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_inprocess_core_router_restart_recovery_smoke(tmp_path: Path) -> None:

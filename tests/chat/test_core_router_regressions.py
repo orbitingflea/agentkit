@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._cli import build_parser, run_cli
@@ -18,7 +18,6 @@ from agentkit.chat._router_store import RouterStore
 from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, Thread
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_cli_list_validation_delegates_to_parse_list_query(

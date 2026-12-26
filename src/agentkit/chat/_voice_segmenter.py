@@ -18,7 +18,6 @@ from agentkit._markdown import render
 
 __all__ = [
     "AudioClip",
-    "ClipKind",
     "MultiSpeakerSegmenter",
     "TurnEndpointFn",
     "VoiceSegmenterConfig",
@@ -26,7 +25,7 @@ __all__ = [
     "format_voice_message",
 ]
 
-from agentkit.chat._validate import check_seconds
+from agentkit.chat._validate import check_positive_int, check_seconds
 
 logger = logging.getLogger("agentkit.chat.voice_segmenter")
 
@@ -53,9 +52,7 @@ class VoiceSegmenterConfig:
 
     def __post_init__(self) -> None:
         for name in ("sample_rate", "frame_ms"):
-            val = getattr(self, name)
-            if isinstance(val, bool) or val <= 0:
-                raise ValueError(f"{name} must be a positive integer")
+            check_positive_int(getattr(self, name), name)
         if (self.sample_rate * self.frame_ms) % 1000 != 0:
             raise ValueError("sample_rate * frame_ms must be divisible by 1000")
         for name in (
@@ -108,8 +105,7 @@ def encode_wav_pcm16(pcm: bytes, sample_rate: int = 16_000) -> bytes:
     """Wrap raw mono little-endian signed 16-bit PCM bytes in a WAV container."""
     if len(pcm) % 2 != 0:
         raise ValueError("PCM16 payload must have an even byte length")
-    if isinstance(sample_rate, bool) or sample_rate <= 0:
-        raise ValueError("sample_rate must be a positive integer")
+    check_positive_int(sample_rate, "sample_rate")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)

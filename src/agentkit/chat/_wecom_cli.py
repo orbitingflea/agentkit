@@ -41,7 +41,7 @@ from agentkit.chat._wecom_wire import (
 )
 from agentkit.chat.wecom import WeComAdapter
 
-__all__ = ["WeComConfig", "cli_entrypoint", "load_config"]
+__all__ = ["cli_entrypoint", "load_config"]
 
 _SECRET_HINT = (
     f"put credentials in {ENV_WECOM_BOT_ID}, {ENV_WECOM_SECRET}, "

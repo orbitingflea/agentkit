@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 from support.chat import PartialAdapter as _PartialAdapter
+from support.chat import RecordingAdapter
 
 from agentkit.chat import Channel, Core, OutboundLeakError, PartialDelivery
 from agentkit.chat._types import ListedThread
-from agentkit.chat.testing import RecordingAdapter
 
 _CANARY_TOKEN = "ghp_" + "k9mPqR2vWx7nZb4cDf8hJk3sTy6uLp5qMn0r"
 _CANARY_ENV = "HOME=/home/ubuntu\nPATH=/usr/bin:/bin\nUSER=ubuntu\nSHELL=/bin/bash"

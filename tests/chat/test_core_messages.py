@@ -8,12 +8,11 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id, send_cli
+from support.chat import RecordingAdapter, chat, is_msg_id, last_prompt_id, send_cli
 
 from agentkit.chat import MockAdapter, MockRuntime, SessionInvalidError
 from agentkit.chat._rpc import IPCError
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter
 
 
 class _ChunkExtAdapter(RecordingAdapter):

@@ -7,6 +7,7 @@ from typing import Any, Literal, NamedTuple
 
 import agentkit.chat._discord_wire as w
 from agentkit.chat._discord_names import THREAD_CHANNEL_TYPES, type_value
+from agentkit.chat._validate import opt_int
 
 ChannelKind = Literal["parent", "thread", "uncached", "ignore"]
 
@@ -51,10 +52,6 @@ class ReconcileInactiveEvent(NamedTuple):
 
 
 ThreadEvent = MessageEvent | ThreadUpdateEvent | SyncEvent | ReconcileInactiveEvent
-
-
-def opt_int(v: object) -> int | None:
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def classify_channel_kind(raw_kind: object) -> ChannelKind:

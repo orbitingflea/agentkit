@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from support.chat import (
     PausedStart,
+    RecordingAdapter,
     catch,
     chat,
     join_thread,
@@ -19,7 +20,6 @@ from support.chat import (
 
 from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat._types import ThreadLog
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_coalesced_wakes_preserve_reply_fallback_quotes(

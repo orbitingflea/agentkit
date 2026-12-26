@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, cursor_of, is_msg_id, last_prompt_id
+from support.chat import RecordingAdapter, chat, cursor_of, is_msg_id, last_prompt_id
 from support.cli import run_cli
 from support.external import FakeExternal
 
@@ -19,7 +19,6 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_missing_empty_whitespace_and_unknown_after_never_leak_tip_id(

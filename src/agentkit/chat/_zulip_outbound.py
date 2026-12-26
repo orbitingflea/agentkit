@@ -14,7 +14,8 @@ from typing import TypeVar
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
-from agentkit.chat._zulip_events import RealmState, opt_int
+from agentkit.chat._validate import opt_int
+from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_http import (
     ZulipApiError,
     ZulipClient,
@@ -43,7 +44,6 @@ __all__ = [
     "compose_outbound_body",
     "delete_message_ids",
     "format_operator_ping",
-    "is_uncertain_write_error",
     "resolve_edit_decorations",
     "send_chunk_with_reconcile",
     "upload_attachments",

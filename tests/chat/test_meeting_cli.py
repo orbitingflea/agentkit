@@ -7,28 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.attendee import receiver
+from support.attendee import receiver, sample_meeting_config
+from support.cli import write_config
 from support.t3_server import FakeT3
 
 from agentkit.chat import _meeting_cli
-from agentkit.chat._meeting_attendee import ENV_ATTENDEE_API_KEY, ENV_T3_TOKEN
+from agentkit.chat._app import ENV_T3_TOKEN
+from agentkit.chat._meeting_attendee import ENV_ATTENDEE_API_KEY
 from agentkit.chat.meeting import cli_entrypoint
-
-
-def _sample_config(tmp_path: Path) -> dict[str, Any]:
-    return {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3bridge.sock"),
-        "attendee_url": "http://127.0.0.1:19998",
-        "webhook_url": "https://meet.example.com/hook",
-        "websocket_url": "wss://meet.example.com/ws",
-        "t3code": {
-            "base_url": "http://127.0.0.1:19999",
-            "project_id": "proj_1",
-            "provider": "antigravity",
-            "model": "test-model",
-        },
-    }
 
 
 def test_meeting_join_resolves_default_control_socket(
@@ -55,7 +41,7 @@ def test_meeting_join_resolves_default_control_socket(
 
     sock = sock_dir / "meeting.sock"
     with receiver(sock, on_control=lambda session, _c, _a: {"session": session}):
-        sample = _sample_config(tmp_path) | {"control_socket_path": str(sock)}
+        sample = sample_meeting_config(tmp_path, control_socket_path=str(sock))
         config.write_text(json.dumps(sample), encoding="utf-8")
         assert join() == 0
         assert json.loads(capsys.readouterr().out) == {"session": "tid-existing"}
@@ -83,10 +69,9 @@ def test_meeting_server_reports_a_value_that_a_client_rejects(
 ) -> None:
     monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
     monkeypatch.setenv(ENV_T3_TOKEN, "token")
-    config = _sample_config(tmp_path)
+    config = sample_meeting_config(tmp_path)
     config["t3code"]["base_url"] = "ftp://127.0.0.1"
-    path = tmp_path / "meeting.json"
-    path.write_text(json.dumps(config), encoding="utf-8")
+    path = write_config(tmp_path, config, "meeting.json")
     assert cli_entrypoint(["--config", str(path)]) == 2
     assert "base_url" in capsys.readouterr().err
 
@@ -105,7 +90,7 @@ def test_the_end_of_speech_detector_is_used_only_if_t3_can_prepare_it(
     path = tmp_path / "meeting.json"
     monkeypatch.setenv(ENV_T3_TOKEN, fake.token)
     for base_url in (fake.base_url, "http://127.0.0.1:1"):
-        config = _sample_config(tmp_path) | {"use_t3_turn_endpoint": True}
+        config = sample_meeting_config(tmp_path, use_t3_turn_endpoint=True)
         config["t3code"]["base_url"] = base_url
         path.write_text(json.dumps(config), encoding="utf-8")
         assert cli_entrypoint(["--config", str(path)]) == 2

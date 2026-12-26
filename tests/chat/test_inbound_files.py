@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.t3_server import UPLOAD_URL_TAG, FakeT3, make_t3_runtime
 
 from agentkit.chat import MockRuntime, SessionInvalidError, _attachments
 from agentkit.chat._attachments import Attachment
-from agentkit.chat.testing import RecordingAdapter
 
 
 class FileRuntime(MockRuntime):

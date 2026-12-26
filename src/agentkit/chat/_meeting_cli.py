@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.chat._app import (
+    ENV_T3_TOKEN,
     install_signals,
     open_t3_stack,
     start_autotitle,
@@ -35,7 +36,6 @@ from agentkit.chat._meeting_attendee import (
     ENV_MEETING_CONFIG,
     ENV_MEETING_SECRET,
     ENV_MEETING_SOCKET,
-    ENV_T3_TOKEN,
     ENV_ZOOM_SECRET_TOKEN,
     AttendeeClient,
     ListenAddress,
@@ -54,7 +54,7 @@ from agentkit.chat._voice_segmenter import TurnEndpointFn, VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter
 from agentkit.chat.t3code import ENV_T3_THREAD_ID, T3Runtime
 
-__all__ = ["MeetingConfig", "cli_entrypoint", "load_config"]
+__all__ = ["cli_entrypoint", "load_config"]
 
 logger = logging.getLogger("agentkit.chat.meeting")
 

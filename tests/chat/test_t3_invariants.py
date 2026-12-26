@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.t3_server import (
     DISPATCH_TAG,
     FAILED_NOTICE,
@@ -33,7 +33,6 @@ from agentkit.chat import (
 from agentkit.chat._attachments import open_regular_file_fd
 from agentkit.chat._ipc import IPCServer
 from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _is_open(path: Path) -> bool:

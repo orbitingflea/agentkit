@@ -14,9 +14,6 @@ from pathlib import Path
 from typing import Self
 
 __all__ = [
-    "DEFAULT_FRAME_BYTES",
-    "DEFAULT_FRAME_MS",
-    "DEFAULT_SAMPLE_RATE",
     "IsolatedAudioSink",
     "PcmAudioCapture",
     "parec_command",

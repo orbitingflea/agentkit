@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.t3_server import (
     AUTH_NOTICE,
     FAILED_NOTICE,
@@ -26,7 +26,6 @@ from support.t3_server import (
 
 from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_watcher_seeds_old_failures_and_notifies_new_run_once(

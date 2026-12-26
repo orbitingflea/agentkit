@@ -12,29 +12,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.cli import bridge_config, write_config
+from support.t3_server import FakeT3
+from support.zoom_web_cdp import FakeCdpServer
 
-from agentkit.chat._zoom_web_cli import ENV_T3_TOKEN, ENV_ZOOM_WEB_CONFIG, load_config
+from agentkit.chat._app import ENV_T3_TOKEN
+from agentkit.chat._zoom_web_cli import ENV_ZOOM_WEB_CONFIG, load_config
 from agentkit.chat.zoom_web import cli_entrypoint
-from tests.chat.support.t3_server import FakeT3
-from tests.chat.support.zoom_web_cdp import FakeCdpServer
 
 
 def _base_config(
     tmp_path: Path, base_url: str = "http://127.0.0.1:3773"
 ) -> dict[str, Any]:
-    return {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3.sock"),
-        "meeting_url": "https://app.zoom.us/wc/1234567890/join",
-        "audio_capture": False,
-        "poll_interval": 0.05,
-        "t3code": {
+    return bridge_config(
+        tmp_path,
+        socket_name="t3.sock",
+        t3code_overrides={
             "base_url": base_url,
-            "project_id": "proj-1",
             "provider": "claudeAgent",
             "model": "claude-sonnet-4-5",
         },
-    }
+        meeting_url="https://app.zoom.us/wc/1234567890/join",
+        audio_capture=False,
+        poll_interval=0.05,
+    )
 
 
 def test_load_config_example_and_validation(
@@ -46,8 +47,9 @@ def test_load_config_example_and_validation(
     assert cfg.project == "zoom-web"
     assert cfg.audio_capture is True
 
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"data_dir": "d", "socket_path": "s", "t3_token": "x"}))
+    bad = write_config(
+        tmp_path, {"data_dir": "d", "socket_path": "s", "t3_token": "x"}, "bad.json"
+    )
     with pytest.raises(ValueError, match="secrets"):
         load_config(bad)
 
@@ -63,8 +65,11 @@ def test_load_config_example_and_validation(
         ({"voice": {"silence_comit_s": 1}}, ValueError),
         ({"voice": {"sample_rate": 16000.0}}, TypeError),
     ):
-        p = tmp_path / f"bad_{next(iter(patch))}.json"
-        p.write_text(json.dumps({**_base_config(tmp_path), **patch}))
+        p = write_config(
+            tmp_path,
+            {**_base_config(tmp_path), **patch},
+            f"bad_{next(iter(patch))}.json",
+        )
         with pytest.raises(exc_type):
             load_config(p)
 

@@ -155,20 +155,19 @@ class TypingManager:
             ):
                 self._activate_locked(new_slot, new_topic)
 
-    def close(self) -> None:
+    def close(self, *, wait: bool = True) -> None:
         with self._cond:
-            if self._closed:
-                return
-            self._closed = True
-            for (sid, _), (topic, _, started) in self._active.items():
-                if started:
-                    self._stops.append((sid, topic))
-            self._busy.clear()
-            self._active.clear()
-            self._mode.clear()
-            self._cond.notify_all()
+            if not self._closed:
+                self._closed = True
+                for (sid, _), (topic, _, started) in self._active.items():
+                    if started:
+                        self._stops.append((sid, topic))
+                self._busy.clear()
+                self._active.clear()
+                self._mode.clear()
+                self._cond.notify_all()
             thread = self._thread
-        if thread is not None:
+        if wait and thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5.0)
             with self._cond:
                 if self._thread is thread:

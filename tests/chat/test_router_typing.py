@@ -7,7 +7,14 @@ import time
 from pathlib import Path
 
 import pytest
-from support.chat import chat, join_thread, start_thread, thread_id_for, wait_until
+from support.chat import (
+    RecordingAdapter,
+    chat,
+    join_thread,
+    start_thread,
+    thread_id_for,
+    wait_until,
+)
 from support.t3_server import (
     SYNCED,
     FakeT3,
@@ -19,7 +26,6 @@ from support.t3_server import (
 
 from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_public_set_session_busy_does_not_gate_wakes(tmp_path: Path) -> None:

@@ -472,7 +472,7 @@ class ZulipAdapter:
     def stop(self) -> None:
         """Signal the Zulip event loop and typing worker to shut down cleanly."""
         self._ingest.stop()
-        self._typing.close()
+        self._typing.close(wait=False)
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

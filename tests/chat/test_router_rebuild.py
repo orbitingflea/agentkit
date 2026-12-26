@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from support.chat import (
+    RecordingAdapter,
     chat,
     is_msg_id,
     join_thread,
@@ -28,7 +29,6 @@ from agentkit.chat import (
     SessionInvalidError,
     Subscription,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 # `sess-1` expires on "expire"; its rebuild starts `sess-3`.
 _OLD, _NEW = "sess-1", "sess-3"

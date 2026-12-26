@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 
 from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
+from agentkit.chat._zulip_events import RealmState
+from agentkit.chat._zulip_http import ZulipClient
 from agentkit.chat._zulip_sync import catch_up_streams
+from agentkit.chat._zulip_typing import TypingManager
 from agentkit.chat.zulip import StreamConfig, ZulipAdapter
 
 
@@ -374,3 +378,83 @@ def test_stop_during_catch_up_leaves_the_later_messages() -> None:
 
     catch_up_streams(Mock(), Mock(), client, Mock(), state, stop, handle)
     assert handled == [2]
+
+
+def test_stop_does_not_block_on_delete_queue_or_typing_join(tmp_path: Path) -> None:
+    delete_entered = threading.Event()
+    delete_release = threading.Event()
+    typing_entered = threading.Event()
+    typing_release = threading.Event()
+
+    class SlowCloseClient(ZulipClient):
+        def delete_event_queue(self, queue_id: str, *, timeout: float = 5.0) -> None:
+            delete_entered.set()
+            delete_release.wait(timeout=5.0)
+            super().delete_event_queue(queue_id, timeout=timeout)
+
+        def set_typing(
+            self,
+            stream_id: int,
+            topic: str,
+            op: Literal["start", "stop"],
+            *,
+            timeout: float = 5.0,
+        ) -> None:
+            if op == "start":
+                typing_entered.set()
+                typing_release.wait(timeout=5.0)
+            super().set_typing(stream_id, topic, op, timeout=timeout)
+
+    with FakeZulipServer() as srv:
+        srv.add_stream(10, "dev")
+        client = SlowCloseClient(srv.credentials, timeout=5.0)
+        adapter = ZulipAdapter(
+            credentials=srv.credentials, streams=[10], poll_timeout=2.0, client=client
+        )
+        worker = threading.Thread(target=adapter.run, daemon=True)
+        worker.start()
+        assert adapter.wait_ready(timeout=5.0)
+        adapter.set_busy("zulip-10", "deploy", True)
+        assert typing_entered.wait(timeout=5.0)
+
+        t0 = time.monotonic()
+        adapter.stop()
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5
+        assert delete_entered.wait(timeout=2.0)
+
+        delete_release.set()
+        typing_release.set()
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+
+
+def test_typing_close_wait_false_then_wait_true_joins_worker() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    class FakeClient:
+        def set_typing(
+            self,
+            stream_id: int,
+            topic: str,
+            op: Literal["start", "stop"],
+            *,
+            timeout: float = 5.0,
+        ) -> None:
+            _ = (stream_id, topic, timeout)
+            calls.append(op)
+            if op == "start":
+                entered.set()
+                release.wait(timeout=5.0)
+
+    mgr = TypingManager(cast(Any, FakeClient()), RealmState())
+    mgr.set_busy(10, "t", True)
+    assert entered.wait(timeout=5.0)
+    t0 = time.monotonic()
+    mgr.close(wait=False)
+    assert time.monotonic() - t0 < 0.5
+    release.set()
+    mgr.close(wait=True)
+    assert calls == ["start", "stop"]

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.cli import run_t3_cli
 
 from agentkit.chat import Channel, MockRuntime
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_bound_and_external_callers_list_and_read(tmp_path: Path, sock: Path) -> None:

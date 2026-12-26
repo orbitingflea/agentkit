@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from support.chat import RecordingAdapter
 
 from agentkit.chat import Channel, MockAdapter, OutboundLeakError, PartialDelivery
 from agentkit.chat._adapter_port import AdapterPort
 from agentkit.chat._web_adapter import WebAdapter
-from agentkit.chat.testing import RecordingAdapter
 
 _CANARY_TOKEN = "ghp_" + "k9mPqR2vWx7nZb4cDf8hJk3sTy6uLp5qMn0r"
 _CANARY_ENV = "HOME=/home/ubuntu\nPATH=/usr/bin:/bin\nUSER=ubuntu\nSHELL=/bin/bash"

@@ -11,12 +11,11 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.status_feed import copy_new_text, write_script
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import StatusFeedWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_validation_and_lifecycle_errors(tmp_path: Path) -> None:

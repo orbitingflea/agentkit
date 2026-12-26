@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.cli import run_cli
 from support.external import FakeExternal
 
@@ -29,7 +29,6 @@ from agentkit.chat._listing import (
 )
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, ListedThread
-from agentkit.chat.testing import RecordingAdapter
 
 _NOW = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC).timestamp()
 

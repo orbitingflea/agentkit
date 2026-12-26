@@ -302,3 +302,20 @@ def test_phase2_wire_helpers_permalink_reply_uploads_and_topics() -> None:
     long_pick = pick_topic_name("abcdefghijklmno", {"abcdefghij"}, max_length=10)
     assert long_pick == "abcdef (2)"
     assert len(long_pick) <= 10
+
+
+def test_pick_topic_name_handles_tiny_limits_without_looping() -> None:
+    tiny = pick_topic_name("hello", {"hel"}, max_length=3)
+    assert tiny == "2" and len(tiny) <= 3
+    overflow = pick_topic_name(
+        "hello",
+        {"hello", *(f"h ({i})" for i in range(2, 10))},
+        max_length=5,
+    )
+    assert overflow == "10" and len(overflow) <= 5
+    with pytest.raises(ValueError, match="Cannot pick a unique topic name"):
+        pick_topic_name(
+            "hello",
+            {"h", *(str(i) for i in range(2, 10))},
+            max_length=1,
+        )

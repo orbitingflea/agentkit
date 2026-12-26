@@ -11,6 +11,7 @@ from typing import Any, Self
 
 import pytest
 from support.chat import (
+    RecordingAdapter,
     chat,
     join_thread,
     start_thread,
@@ -30,7 +31,6 @@ from agentkit.chat import (
 )
 from agentkit.chat._listing import format_messages
 from agentkit.chat.t3code import T3Runtime, t3_reply_hint
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_web_cli_passes_reply_hint_to_t3_runtime(

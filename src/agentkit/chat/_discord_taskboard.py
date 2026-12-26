@@ -23,6 +23,7 @@ from agentkit.chat._taskboard import (
     ICONS,
     MAX_CONTENT_LEN,
     BoardFilter,
+    BoardPage,
     BoardState,
     CommandTaskProvider,
     TaskboardConfig,
@@ -48,22 +49,17 @@ AUTOCOMPLETE_TIMEOUT = 2.0
 logger = logging.getLogger("agentkit.chat.discord")
 
 
-def build_board_view(
-    tasks: Sequence[TaskItem],
-    state: BoardState,
+def _build_board_view(
+    page: BoardPage,
     *,
-    page_size: int = 8,
     resolve_thread_mention: Callable[[str | None], str | None] | None = None,
     now: datetime | None = None,
 ) -> Any:
-    """Build a stateless Components V2 `LayoutView` for the given tasks and state."""
-
     class _BoardView(discord.ui.LayoutView):
         def is_dispatchable(self) -> bool:
             return False
 
     ui, bs = discord.ui, discord.ButtonStyle
-    page = prepare_board(tasks, state, page_size=page_size)
     eff, header = page.state, format_header(page)
     titles = [
         render("chat/board#task", icon=ICONS[t.state], title=safe_title(t.title))
@@ -155,6 +151,22 @@ def build_board_view(
         )
     )
     return view
+
+
+def build_board_view(
+    tasks: Sequence[TaskItem],
+    state: BoardState,
+    *,
+    page_size: int = 8,
+    resolve_thread_mention: Callable[[str | None], str | None] | None = None,
+    now: datetime | None = None,
+) -> Any:
+    """Build a stateless Components V2 `LayoutView` for the given tasks and state."""
+    return _build_board_view(
+        prepare_board(tasks, state, page_size=page_size),
+        resolve_thread_mention=resolve_thread_mention,
+        now=now,
+    )
 
 
 def register_taskboard_command(
@@ -283,10 +295,8 @@ class TaskboardController:
                             self.resolve_thread_mention, core, task.thread_key
                         )
                         break
-            return build_board_view(
-                tasks,
-                page.state,
-                page_size=self._cfg.page_size,
+            return _build_board_view(
+                page,
                 resolve_thread_mention=(
                     lambda key: mention if exp_key and key == exp_key else None
                 ),

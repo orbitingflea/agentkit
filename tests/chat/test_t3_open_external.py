@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, is_msg_id
+from support.chat import RecordingAdapter, chat, is_msg_id
 from support.cli import run_t3_cli
 from support.t3_server import (
     FakeT3,
@@ -17,7 +17,6 @@ import agentkit.chat._t3_client as t3_client_mod
 from agentkit.chat import MockAdapter, MockRuntime, Router, SessionInvalidError
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat.t3code import T3Bridge, T3Runtime, t3_reply_hint
-from agentkit.chat.testing import RecordingAdapter
 
 
 class _Hooks:

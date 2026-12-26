@@ -8,11 +8,18 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import PausedStart, catch, chat, start_thread, wait_until
+from support.chat import (
+    PausedStart,
+    RecordingAdapter,
+    catch,
+    chat,
+    start_thread,
+    wait_until,
+)
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, ThreadSummary
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter, TurnCallback
+from agentkit.chat.testing import TurnCallback
 
 P = "p1"
 

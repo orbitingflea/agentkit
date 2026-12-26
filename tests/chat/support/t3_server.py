@@ -16,8 +16,7 @@ from websockets.sync.server import ServerConnection, serve
 
 from agentkit.chat import Core, MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
-from agentkit.chat.testing import RecordingAdapter
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 
 TICKET_PATH = "/api/auth/websocket-ticket/rpc"
 TURN_ENDPOINT_PATH = "/api/fork/voice/turn-endpoint"

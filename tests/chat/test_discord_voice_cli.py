@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.cli import write_config
 from support.t3_server import FakeT3
 
 from agentkit.chat._app import ENV_T3_TOKEN
@@ -39,9 +40,7 @@ def config(tmp_path: Path) -> Iterator[dict[str, Any]]:
 
 
 def _write(tmp_path: Path, config: dict[str, Any]) -> str:
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
-    return str(path)
+    return str(write_config(tmp_path, config))
 
 
 def test_example_config_loads() -> None:

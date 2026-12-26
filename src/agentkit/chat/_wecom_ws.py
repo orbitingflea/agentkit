@@ -85,12 +85,13 @@ class WeComWSClient:
         self._stop_event.set()
         loop, async_stop, ws = self._loop, self._async_stop, self._ws
         if loop is not None and not loop.is_closed():
-            if async_stop is not None:
-                loop.call_soon_threadsafe(async_stop.set)
-            if ws is not None:
-                loop.call_soon_threadsafe(
-                    lambda sock=ws: asyncio.ensure_future(sock.close())
-                )
+            with contextlib.suppress(RuntimeError):
+                if async_stop is not None:
+                    loop.call_soon_threadsafe(async_stop.set)
+                if ws is not None:
+                    loop.call_soon_threadsafe(
+                        lambda sock=ws: asyncio.ensure_future(sock.close())
+                    )
 
     def run_forever(self) -> None:
         """Run the WebSocket connection and reconnect loop until `stop()`."""
@@ -291,9 +292,10 @@ class WeComWSClient:
             if not fut.cancel():
                 return fut.result()
             if not loop.is_closed():
-                loop.call_soon_threadsafe(
-                    lambda sock=ws: asyncio.ensure_future(sock.close())
-                )
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(
+                        lambda sock=ws: asyncio.ensure_future(sock.close())
+                    )
             err = TimeoutError(f"WeCom {cmd} timed out waiting for event loop")
             if is_delivery:
                 raise DeliveryUnknown(err) from exc

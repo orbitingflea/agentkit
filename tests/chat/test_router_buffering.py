@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from support.chat import (
+    RecordingAdapter,
     chat,
     cursor_of,
     is_msg_id,
@@ -22,7 +23,6 @@ from support.cli import run_cli, run_t3_cli
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, PostConflict, Router
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_busy_turn_buffers_coalesces_and_flushes_on_idle(tmp_path: Path) -> None:

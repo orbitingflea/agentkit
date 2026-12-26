@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Self, cast
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 
 from agentkit.chat import (
     Core,
@@ -25,7 +25,6 @@ from agentkit.chat._prompts import format_delta
 from agentkit.chat._repost_guard import find_repost_match
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Message, Thread
-from agentkit.chat.testing import RecordingAdapter
 
 _EN_BODY = (
     "Deployment status for the payment service after running the integration suite: "
