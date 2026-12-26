@@ -263,7 +263,11 @@ class ThreadStore:
     def find_by_id(self, tid: str) -> list[tuple[str, Thread]]:
         if not is_valid_segment(tid) or tid[0] == ".":
             return []
-        return [(p, t) for p in self.list_projects() if (t := self.load_exact(p, tid))]
+        if not self._root.is_dir():
+            return []
+        with os.scandir(self._root) as it:
+            projects = sorted(de.name for de in it if is_valid_segment(de.name))
+        return [(p, t) for p in projects if (t := self.load_exact(p, tid))]
 
     def append_message(
         self,

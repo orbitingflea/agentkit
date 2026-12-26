@@ -85,7 +85,8 @@ class DeliveryEngine:
             return None
 
     def _load(self) -> list[str]:
-        threads: dict[str, tuple[T.ThreadStatus, T.ThreadLog]] = {}
+        statuses: dict[str, T.ThreadStatus] = {}
+        readable: set[str] = set()
         is_complete = True
         for project, tid, item in self._core.scan_threads():
             if not tid:
@@ -93,24 +94,28 @@ class DeliveryEngine:
                 logger.warning("Skipping unreadable project %s: %s", project, item)
             elif isinstance(item, Exception):
                 logger.warning("Skipping unreadable thread %s: %s", tid, item)
-                threads.setdefault(tid, ("done", T.ThreadLog()))
+                statuses.setdefault(tid, "done")
             else:
-                found = self.read_log(tid)
-                threads[tid] = (item.status, found[1] if found else T.ThreadLog())
+                statuses[tid] = item.status
+                readable.add(tid)
         rows, number, is_saved = self._store.load(is_complete)
+        saved_tids = {row.thread_id for row in rows}
         limit = self.runtime.max_turn_files or sys.maxsize
         flags = (not self.runtime.async_turns, is_complete, is_saved)
         old = [field for row in rows for field in _fields(row)]
-        found_threads = [
-            field
-            for tid, (status, log) in sorted(threads.items())
-            for field in (tid, status == "done", len(log.entries))
-        ]
+        found_threads: list[str | int | None] = []
+        for tid, status in sorted(statuses.items()):
+            if tid in readable and tid not in saved_tids:
+                found = self.read_log(tid)
+                length = len(found[1].entries) if found else 0
+            else:
+                length = 0
+            found_threads.extend((tid, status == "done", length))
         if self.ask("load", number, limit, *flags, len(rows), *old, *found_threads) != [
             "ready"
         ]:
             raise ValueError("Malformed subscriptions file: two rows clash")
-        return list(threads)
+        return list(statuses)
 
     def start_recovery(self) -> None:
         for tid in self._threads:
