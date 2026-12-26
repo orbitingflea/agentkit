@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.modules import MODULES, enabled, helper_config
+from agentkit.modules import MODULES, enabled, helper_config, is_background_command
 
 
 @pytest.fixture
@@ -82,8 +82,22 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     assert cli("doc", "patrol", "incremental") == ""
     assert cli("doc", "patrol", "refresh") == ""
     assert cli("doc", "sync") == ""
-    assert cli("memory", "drain", "--all") == ""
+    cfg = home / "doc.toml"
     state = home / "state"
+    assert (
+        cli(
+            "doc",
+            "--config",
+            str(cfg),
+            "--state-dir",
+            str(state),
+            "patrol",
+            "incremental",
+        )
+        == ""
+    )
+    assert cli("doc", f"--config={cfg}", f"--state-dir={state}", "sync") == ""
+    assert cli("memory", "drain", "--all") == ""
     assert cli("memory", "drain", "--state-dir", str(state), "--all") == ""
     assert (
         cli("memory", "compact", "--pool=local", "--mode=auto", "--enforce-min-gap")
@@ -115,7 +129,15 @@ def test_disabled_background_work_is_idle(home: Path) -> None:
     assert not (home / ".local").exists()
     assert "helper is disabled" in cli("helper", "--help", code=2)
     assert "doc is disabled" in cli("doc", "status", code=2)
+    assert "doc is disabled" in cli("doc", "--config", "sync", "status", code=2)
+    assert "doc is disabled" in cli(
+        "doc", "--config", str(cfg), "patrol", "--help", code=2
+    )
     assert "doc is disabled" in cli("doc", "patrol", "--help", code=2)
+    assert is_background_command("doc", ["--config"]) is False
+    assert is_background_command("doc", ["--state-dir", str(state), "sync"]) is True
+    assert is_background_command("doc", ["--config", "patrol", "status"]) is False
+    assert is_background_command("helper", ["--config", str(cfg), "sweep"]) is False
     assert "memory is disabled" in cli("memory", "list", code=2)
     assert "memory is disabled" in cli("memory", "drain", "--help", code=2)
 
