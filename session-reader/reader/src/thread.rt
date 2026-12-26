@@ -13,10 +13,6 @@ fn parse(item: &Value) -> Result<Event, Fault> {
     item::decode(item).map_err(Fault::View)
 }
 
-fn position(item: &Value) -> i64 {
-    item.get("position").and_then(Value::as_integer).unwrap_or(-1)
-}
-
 fn is_child(item: &Value) -> bool {
     item.get("parentItemId").and_then(Value::as_text).is_some_and(|parent| !parent.is_empty())
 }
@@ -109,6 +105,33 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
     Ok(answer(&last, &events, details, items.is_empty(), view))
 }
 
+fn collect_page(page: &Value, window: &mut Window) -> Result<(Value, bool, bool), Fault> {
+    let is_end = page.get("hasMore").and_then(Value::as_bool) != Some(true);
+    let items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
+    let mut keyed = Vec::with_capacity(items.len());
+    for item in items {
+        keyed.push((t3::item_position(&item)?, item));
+    }
+    keyed.sort_by_key(|(position, _)| *position);
+    let last =
+        keyed.last().filter(|_| is_end).map_or(Value::Null, |(position, _)| number(*position));
+    for (position, item) in &keyed {
+        if window.is_full() {
+            return Ok((last, false, false));
+        }
+        let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
+            "t3 item missing required boolean 'finalized'".to_string(),
+        ))?;
+        let event = Event { line: Some(*position + 1), ..parse(item)? };
+        let is_silent = trace(vec![event.clone()]).is_empty();
+        let work = work(&event);
+        if !window.push(*position as u64, finalized, work, is_silent, vec![event], 0) {
+            return Ok((last, false, false));
+        }
+    }
+    Ok((last, is_end, true))
+}
+
 /// Reads the finished items after a bookmark, and moves the bookmark behind them. It gives the last position only when it reached the end of the thread.
 pub fn follow(request: &Request) -> Result<Value, Fault> {
     let bookmark = request.number("after_position").unwrap_or(-1).max(-1);
@@ -116,33 +139,18 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
     let context = context.max(-1);
     let limit = request.size("work_limit").map_or(u64::MAX, |limit| limit as u64);
     let max_items = request.size("max_items").unwrap_or(usize::MAX);
-    let mut pages = Pages::open(request, Some(context), request.number("limit"))?;
+    let mut pages = Pages::open(request, Some(context), request.number("limit"))?.require_positions();
     let mut window =
         Window::new((context + 1) as u64, Some((bookmark + 1) as u64), limit, max_items);
     let mut last = Value::Null;
     let mut is_end = false;
-    'pages: while !window.is_full() {
+    while !window.is_full() {
         let Some(page) = pages.next()? else { break };
-        is_end = page.get("hasMore").and_then(Value::as_bool) != Some(true);
-        let mut items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
-        items.sort_by_key(position);
-        last = items.last().filter(|_| is_end).map_or(Value::Null, |item| number(position(item)));
-        for item in &items {
-            if window.is_full() {
-                is_end = false;
-                break 'pages;
-            }
-            let position = position(item);
-            let finalized = item.get("finalized").and_then(Value::as_bool).ok_or(Fault::View(
-                "t3 item missing required boolean 'finalized'".to_string(),
-            ))?;
-            let event = Event { line: Some(position + 1), ..parse(item)? };
-            let is_silent = trace(vec![event.clone()]).is_empty();
-            let work = work(&event);
-            if !window.push(position as u64, finalized, work, is_silent, vec![event], 0) {
-                is_end = false;
-                break 'pages;
-            }
+        let (page_last, page_end, keep_going) = collect_page(&page, &mut window)?;
+        last = page_last;
+        is_end = page_end;
+        if !keep_going {
+            break;
         }
     }
     let (reading, events) = window.close(is_end)?;
@@ -156,4 +164,38 @@ pub fn follow(request: &Request) -> Result<Value, Fault> {
         // What comes after an unfinished item cannot be read before that item is finished.
         ("has_more", Value::Bool(reading.has_more && !reading.has_pending)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_missing_and_negative_positions_before_window_push() {
+        let cases = [
+            r#"{"items":[{"kind":"user","text":"a","finalized":true},{"kind":"assistant","text":"b","finalized":true}]}"#,
+            r#"{"items":[{"position":-1,"kind":"user","text":"a","finalized":true},{"position":0,"kind":"assistant","text":"b","finalized":true}]}"#,
+            r#"{"items":[{"position":-2,"kind":"user","text":"a","finalized":true}]}"#,
+            r#"{"items":[{"position":9223372036854775807,"kind":"user","text":"a","finalized":true}]}"#,
+        ];
+        for raw in cases {
+            let page = json::parse(raw).unwrap();
+            let mut window = Window::new(0, Some(0), u64::MAX, usize::MAX);
+            assert!(matches!(collect_page(&page, &mut window), Err(Fault::View(_))));
+        }
+
+        let valid = json::parse(
+            r#"{"items":[{"position":2,"kind":"assistant","text":"b","finalized":true},{"position":0,"kind":"user","text":"a","finalized":true}]}"#,
+        )
+        .unwrap();
+        let mut window = Window::new(0, Some(0), u64::MAX, usize::MAX);
+        let (last, is_end, keep_going) = collect_page(&valid, &mut window).ok().unwrap();
+        assert_eq!(last.as_integer(), Some(2));
+        assert!(is_end && keep_going);
+        let (reading, events) = window.close(is_end).ok().unwrap();
+        assert_eq!(reading.next, 3);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].line, Some(1));
+        assert_eq!(events[1].line, Some(3));
+    }
 }

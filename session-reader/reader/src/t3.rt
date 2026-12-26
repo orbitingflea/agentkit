@@ -24,6 +24,7 @@ pub struct Pages {
     seconds: String,
     time: Duration,
     access: Option<Access>,
+    require_positions: bool,
     is_done: bool,
 }
 
@@ -74,8 +75,14 @@ impl Pages {
             seconds,
             time,
             access,
+            require_positions: false,
             is_done: false,
         })
+    }
+
+    pub fn require_positions(mut self) -> Pages {
+        self.require_positions = true;
+        self
     }
 
     /// Reads the next page, or returns `None` after the last one.
@@ -88,10 +95,17 @@ impl Pages {
             _ => self.limit,
         };
         let page = if self.access.is_some() { self.fetch(count)? } else { self.run(count)? };
+        self.advance(page).map(Some)
+    }
+
+    fn advance(&mut self, page: Value) -> Result<Value, Fault> {
         self.check_thread(&page)?;
         let (Some(after), Some(_)) = (self.after, self.page_size) else {
+            if self.require_positions {
+                positions(&page)?;
+            }
             self.is_done = true;
-            return Ok(Some(page));
+            return Ok(page);
         };
         let more = page.get("hasMore").and_then(Value::as_bool);
         let more = more.ok_or(view_fault("t3 response missing required boolean 'hasMore'"))?;
@@ -108,7 +122,7 @@ impl Pages {
             self.is_done = self.is_done || after >= end;
             self.limit = Some(end - after);
         }
-        Ok(Some(page))
+        Ok(page)
     }
 
     fn fetch(&mut self, count: Option<i64>) -> Result<Value, Fault> {
@@ -210,16 +224,20 @@ pub fn parse(text: &str, view: &str) -> Result<Value, Fault> {
     }
 }
 
-fn positions(page: &Value) -> Result<Vec<u64>, Fault> {
+pub fn item_position(item: &Value) -> Result<i64, Fault> {
+    if !matches!(item, Value::Object(_)) {
+        return Err(view_fault("t3 returned a non-object item entry"));
+    }
+    match item.get("position").and_then(Value::as_integer) {
+        Some(position) if position >= 0 && position < i64::MAX => Ok(position),
+        _ => Err(view_fault("t3 item missing required 'position'")),
+    }
+}
+
+pub fn positions(page: &Value) -> Result<Vec<u64>, Fault> {
     let mut positions = Vec::new();
     for item in page.get("items").and_then(Value::as_list).unwrap_or(&Vec::new()) {
-        if !matches!(item, Value::Object(_)) {
-            return Err(view_fault("t3 returned a non-object item entry"));
-        }
-        match item.get("position").and_then(Value::as_integer) {
-            Some(position) if position >= 0 => positions.push(position as u64),
-            _ => return Err(view_fault("t3 item missing required 'position'")),
-        }
+        positions.push(item_position(item)? as u64);
     }
     Ok(positions)
 }
@@ -234,4 +252,40 @@ fn refused(response: &http::Response) -> Fault {
         why = response.reason.clone();
     }
     Fault::Unavailable(format!("t3 HTTP {}: {why}", response.status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use json::{object, text};
+
+    fn cli_pages(require: bool) -> Pages {
+        let request = Request::new(object(vec![
+            ("thread_id", text("thr-1")),
+            ("view", text("trace")),
+            ("server_dir", text("/nonexistent-agentkit-t3-test")),
+        ]));
+        let pages = Pages::open(&request, Some(-1), None).ok().unwrap();
+        if require { pages.require_positions() } else { pages }
+    }
+
+    #[test]
+    fn unpaginated_cli_read_validates_item_positions() {
+        let missing = json::parse(r#"{"thread":{"threadId":"thr-1"},"items":[{"kind":"user","text":"hi"}]}"#).unwrap();
+        let negative = json::parse(r#"{"thread":{"threadId":"thr-1"},"items":[{"position":-1,"kind":"user","text":"hi"}]}"#).unwrap();
+        let max_pos = json::parse(r#"{"thread":{"threadId":"thr-1"},"items":[{"position":9223372036854775807,"kind":"user","text":"hi"}]}"#).unwrap();
+        let non_object = json::parse(r#"{"thread":{"threadId":"thr-1"},"items":[1]}"#).unwrap();
+        let valid = json::parse(r#"{"thread":{"threadId":"thr-1"},"items":[{"position":2,"kind":"user","text":"b"},{"position":0,"kind":"user","text":"a"}]}"#).unwrap();
+
+        assert!(matches!(cli_pages(true).advance(missing.clone()), Err(Fault::View(_))));
+        assert!(matches!(cli_pages(true).advance(negative), Err(Fault::View(_))));
+        assert!(matches!(cli_pages(true).advance(max_pos), Err(Fault::View(_))));
+        assert!(matches!(cli_pages(true).advance(non_object), Err(Fault::View(_))));
+
+        let mut pages = cli_pages(true);
+        assert!(pages.advance(valid).is_ok());
+        assert!(pages.is_done);
+
+        assert!(cli_pages(false).advance(missing).is_ok());
+    }
 }

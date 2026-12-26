@@ -28,6 +28,7 @@ struct Scan {
     offset: u64,
     seen: u64,
     lines: i64,
+    ended_line: bool,
     window: Window,
 }
 
@@ -40,6 +41,7 @@ impl Scan {
             offset: 0,
             seen: 0,
             lines: 0,
+            ended_line: true,
             window,
         }
     }
@@ -92,6 +94,7 @@ impl Scan {
         self.seen = self.offset;
         self.digest = line.digest;
         self.lines += 1;
+        self.ended_line = line.is_complete;
     }
 
     /// Passes the lines before this one without decoding them.
@@ -158,7 +161,7 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         scan.skip(&path, bookmark, if calls.is_some() { context } else { 0 })?;
         scan.window = window(scan.offset, Some(bookmark));
         scan.run(&path, bookmark, context)?;
-        continued = scan.offset == bookmark && hex(&scan.digest) == known;
+        continued = scan.offset == bookmark && scan.ended_line && hex(&scan.digest) == known;
     }
     if !continued {
         let mut file = scan.input.into_inner();
@@ -189,4 +192,59 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         ("has_more", Value::Bool(reading.has_more)),
         ("work", number(reading.work as i64)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const LINES: &str = "{\"role\":\"user\",\"content\":\"one\"}\n{\"role\":\"assistant\",\"content\":\"two\"}\n";
+
+    fn digest_of(bytes: &[u8]) -> String {
+        let mut hash = Sha256::new();
+        feed(&mut hash, bytes);
+        hex(&hash)
+    }
+
+    #[test]
+    fn does_not_continue_from_mid_line_bookmark() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
+        let path = format!(
+            "{}/agentkit-tail-{}-{nanos}.jsonl",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        );
+        std::fs::write(&path, LINES).unwrap();
+        let bytes = LINES.as_bytes();
+        let first_end = LINES.find('\n').unwrap() + 1;
+
+        for (offset, with_calls) in [(10usize, false), (10, true), (first_end + 8, false), (first_end + 8, true)] {
+            let mut fields = vec![
+                ("path", text(&path)),
+                ("byte_offset", number(offset as i64)),
+                ("prefix_sha256", text(&digest_of(&bytes[..offset]))),
+            ];
+            if with_calls {
+                fields.push(("open_calls", Value::List(Vec::new())));
+            }
+            let answer = read(&Request::new(object(fields))).ok().unwrap();
+            assert_eq!(answer.get("continued"), Some(&Value::Bool(false)));
+            assert_eq!(answer.get("start").and_then(Value::as_integer), Some(0));
+            assert_eq!(answer.get("events").and_then(Value::as_list).map(Vec::len), Some(2));
+        }
+
+        let boundary = Request::new(object(vec![
+            ("path", text(&path)),
+            ("byte_offset", number(first_end as i64)),
+            ("prefix_sha256", text(&digest_of(&bytes[..first_end]))),
+            ("open_calls", Value::List(Vec::new())),
+        ]));
+        let answer = read(&boundary).ok().unwrap();
+        assert_eq!(answer.get("continued"), Some(&Value::Bool(true)));
+        assert_eq!(answer.get("start").and_then(Value::as_integer), Some(1));
+        assert_eq!(answer.get("events").and_then(Value::as_list).map(Vec::len), Some(1));
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
