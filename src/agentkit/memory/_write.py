@@ -53,14 +53,20 @@ class NewItem:
 
 
 def _find_quote(stream: SessionStreamBatch, quote: str) -> int | None:
-    """Return the first message or tool call that holds `quote`, except calls of this command."""
+    """Return the latest user message that holds `quote`, else the latest other place.
+
+    A call of this command does not count.
+    """
     wanted = normalize_excerpt(quote)
-    for event in stream.events:
-        text = normalize_excerpt(event.text)
-        is_own_call = event.kind == "tool_call" and _COMMAND in text
-        if wanted and wanted in text and not is_own_call:
-            return event.seq
-    return None
+    if not wanted:
+        return None
+    found = [
+        (event.kind == "user", event.seq)
+        for event in stream.events
+        if wanted in (text := normalize_excerpt(event.text))
+        and not (event.kind == "tool_call" and _COMMAND in text)
+    ]
+    return max(found)[1] if found else None
 
 
 def _check_evidence(

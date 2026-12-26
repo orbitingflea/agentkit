@@ -170,6 +170,20 @@ def test_quote_must_be_in_the_conversation(host: _Host) -> None:
     assert host.items() == []
 
 
+def test_source_is_the_latest_user_message_with_the_quote(host: _Host) -> None:
+    host.say("user", f"Now it is final: {_CHOICE}")
+    host.say("assistant", f"Noted: {_CHOICE}")
+    _, out, _ = host.write("--quote", _CHOICE)
+    shown = show_source(
+        None,
+        host.pool,
+        out["id"],
+        transcript_roots=[host.transcript.parent],
+        state_dir=host.state,
+    )
+    assert "Now it is final" in shown[0].excerpt
+
+
 def test_other_tool_calls_are_evidence(host: _Host) -> None:
     command = {"command": "echo 'The probe needs port 70.'"}
     call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": command}
