@@ -77,7 +77,7 @@ pub(super) fn read_flight(paths: &RunnerPaths, dir: &str) -> Result<FlightRead, 
     Ok(parse_flight(&text).map_or(FlightRead::Broken, FlightRead::Active))
 }
 
-pub fn read_ledger(paths: &RunnerPaths, dir: &str) -> Ledger {
+pub(crate) fn read_ledger(paths: &RunnerPaths, dir: &str) -> Ledger {
     let text = read_state_file(paths, &path_join(dir, LEDGER))
         .ok()
         .flatten();
@@ -86,7 +86,7 @@ pub fn read_ledger(paths: &RunnerPaths, dir: &str) -> Ledger {
         .unwrap_or_default()
 }
 
-pub fn write_ledger(
+pub(crate) fn write_ledger(
     lock: &InboxLock<'_>,
     ledger: &Ledger,
     present: &[String],

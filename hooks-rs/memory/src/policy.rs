@@ -46,7 +46,7 @@ fn write_deny_reason(session: Option<&str>) -> String {
 }
 
 /// Format `{"decision": "block", "reason": ...}\n` matching Python `json.dumps(..., ensure_ascii=False)`.
-pub fn format_block_reply(reason: &str) -> String {
+pub(crate) fn format_block_reply(reason: &str) -> String {
     let encoded = serde_json::to_string(reason).expect("string JSON serialization");
     format!("{{\"decision\": \"block\", \"reason\": {encoded}}}\n")
 }
@@ -72,6 +72,7 @@ fn plain_commands(text: &str) -> String {
         }
         heredoc_end = line
             .rsplit_once("<<")
+            .filter(|(before, _)| !before.ends_with('<'))
             .and_then(|(_, rest)| rest.trim_start_matches('-').split_whitespace().next())
             .map(|word| word.trim_matches(['\'', '"']));
         lines.push_str(line);
@@ -122,8 +123,10 @@ fn is_protected_shell_write(text: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
             .filter_map(|target| target.split_whitespace().next())
             .collect();
         match program.unwrap_or_default() {
-            "rm" | "mv" | "tee" | "rmdir" | "unlink" | "shred" => changed.extend(args),
-            "cp" | "ln" | "install" | "touch" | "mkdir" | "truncate" => changed.extend(args.last()),
+            "rm" | "mv" | "tee" | "rmdir" | "unlink" | "shred" | "touch" | "mkdir" | "truncate" => {
+                changed.extend(args)
+            }
+            "cp" | "ln" | "install" => changed.extend(args.last()),
             "sed" | "perl" if command.contains(" -i") => changed.extend(args.last()),
             _ => {}
         }
@@ -131,7 +134,7 @@ fn is_protected_shell_write(text: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
-pub fn blocked_write_reason(
+pub(crate) fn blocked_write_reason(
     raw_paths: &[&str],
     cmd: Option<&str>,
     cwd: Option<&str>,

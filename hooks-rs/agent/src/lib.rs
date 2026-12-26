@@ -1,8 +1,7 @@
 pub mod adapters;
 pub mod cli;
-pub mod config;
+mod config;
 pub mod inbox;
-pub use cli::inspect_cmd as inspect;
 pub mod launch;
 pub mod resume;
 pub mod runner;

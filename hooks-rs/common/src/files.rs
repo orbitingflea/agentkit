@@ -1,7 +1,25 @@
+use std::error::Error;
+use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+#[derive(Debug)]
+struct NotRegularFile(String);
+
+impl fmt::Display for NotRegularFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} is not a regular file", self.0)
+    }
+}
+
+impl Error for NotRegularFile {}
+
+pub fn is_not_regular_file_error(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.is::<NotRegularFile>())
+}
 
 /// Opens a file without following a link at the end of its path and without waiting for a FIFO.
 /// Anything but a regular file is an error.
@@ -15,10 +33,7 @@ pub fn open_regular(
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(io::Error::other(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
+        return Err(io::Error::other(NotRegularFile(path.display().to_string())));
     }
     Ok((file, meta))
 }

@@ -5,34 +5,34 @@ use crate::shapes::{
 };
 use serde::Serialize;
 
-pub const INSPECT_USAGE: &str = "inspect --json [--user] [--project-of <dir>]...";
+const INSPECT_USAGE: &str = "inspect --json [--user] [--project-of <dir>]...";
 
 const RECENT_FAILURES: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InspectArgs {
-    pub user: bool,
-    pub projects_of: Vec<String>,
+struct InspectArgs {
+    user: bool,
+    projects_of: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InspectConfig {
-    pub path: String,
-    pub sources: Vec<String>,
-    pub disabled_hooks: Vec<String>,
-    pub problems: Vec<ConfigProblem>,
+struct InspectConfig {
+    path: String,
+    sources: Vec<String>,
+    disabled_hooks: Vec<String>,
+    problems: Vec<ConfigProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub module_sources: Option<Vec<String>>,
+    module_sources: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InspectUserRuleSet {
-    pub rules: Vec<LoadedRule>,
-    pub problems: Vec<String>,
-    pub conflicts: Vec<RuleConflict>,
-    pub all_names: Vec<String>,
+struct InspectUserRuleSet {
+    rules: Vec<LoadedRule>,
+    problems: Vec<String>,
+    conflicts: Vec<RuleConflict>,
+    all_names: Vec<String>,
 }
 
 impl From<UserRuleSet> for InspectUserRuleSet {
@@ -50,15 +50,15 @@ impl From<UserRuleSet> for InspectUserRuleSet {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InspectReport {
-    pub config: InspectConfig,
-    pub user: Option<InspectUserRuleSet>,
-    pub projects: Vec<RuleSet>,
-    pub recent_failures: Vec<String>,
-    pub built_in_programs: Vec<&'static str>,
+struct InspectReport {
+    config: InspectConfig,
+    user: Option<InspectUserRuleSet>,
+    projects: Vec<RuleSet>,
+    recent_failures: Vec<String>,
+    built_in_programs: Vec<&'static str>,
 }
 
-pub fn parse_inspect_args(args: &[String]) -> Option<InspectArgs> {
+fn parse_inspect_args(args: &[String]) -> Option<InspectArgs> {
     let mut json = false;
     let mut user = false;
     let mut projects_of = Vec::new();
@@ -100,7 +100,7 @@ fn recent_failures(paths: &RunnerPaths) -> Vec<String> {
     lines.into_iter().skip(start).collect()
 }
 
-pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
+fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
     let paths = runner_paths(home);
     let (loaded_config, module_sources) =
         module_config(&paths, std::env::var("AGENTKIT_ASSETS_DIR").ok());
@@ -132,7 +132,12 @@ pub fn inspect_hooks(home: Option<&str>, args: &InspectArgs) -> InspectReport {
     }
 }
 
-pub fn run_inspect_cli<F>(args: &[String], home: Option<&str>, usage: &str, print: &mut F) -> i32
+pub(super) fn run_inspect_cli<F>(
+    args: &[String],
+    home: Option<&str>,
+    usage: &str,
+    print: &mut F,
+) -> i32
 where
     F: FnMut(&str) -> bool,
 {

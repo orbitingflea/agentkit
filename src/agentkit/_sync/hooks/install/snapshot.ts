@@ -6,7 +6,7 @@ const NodeFS = process.getBuiltinModule("node:fs");
 
 export const DANGLING_LINK_PROBLEM = "a link to nothing";
 
-export type Snapshot =
+type Snapshot =
   | { readonly state: "absent"; readonly path: string; readonly landing: string }
   | {
       readonly state: "file";
@@ -21,7 +21,7 @@ export interface Snapshots {
   read(path: string): Snapshot;
 }
 
-export type LstatResult =
+type LstatResult =
   | { readonly ok: true; readonly stat: Stats | null }
   | { readonly ok: false; readonly problem: string };
 

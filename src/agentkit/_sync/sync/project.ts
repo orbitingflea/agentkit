@@ -36,7 +36,7 @@ const git = (folder: string, args: ReadonlyArray<string>) =>
     },
   });
 
-export interface Project {
+interface Project {
   readonly root: string;
   /** Each listed AGENTS.md that is a file, or a link to one. */
   readonly instructions: ReadonlyArray<string>;

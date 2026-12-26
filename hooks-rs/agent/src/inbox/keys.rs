@@ -7,7 +7,7 @@ use std::time::Duration;
 const KEYS_FILE: &str = "inbox-keys.sqlite";
 const BUSY_WAIT: Duration = Duration::from_secs(5);
 
-pub fn keys_file(paths: &RunnerPaths) -> String {
+pub(crate) fn keys_file(paths: &RunnerPaths) -> String {
     path_join(&paths.state_dir, KEYS_FILE)
 }
 
@@ -73,7 +73,7 @@ impl PostKeys {
     }
 }
 
-pub fn prune_expired_keys(paths: &RunnerPaths, now_ms: i64) -> Result<(), String> {
+pub(crate) fn prune_expired_keys(paths: &RunnerPaths, now_ms: i64) -> Result<(), String> {
     PostKeys::open(paths)?
         .0
         .execute("DELETE FROM dedup_keys WHERE expires_at_ms <= ?1", [now_ms])

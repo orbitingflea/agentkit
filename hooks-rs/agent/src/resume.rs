@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MAX_RESUME_TEXT_CHARS: usize = 120_000;
-pub const DEFAULT_T3_TIMEOUT_SECONDS: f64 = 60.0;
+const DEFAULT_T3_TIMEOUT_SECONDS: f64 = 60.0;
 
 const RUN_DELIVERIES: [&str; 4] = ["started", "queued", "steered", "restarted"];
 const RUN_STATUSES: [&str; 10] = [
@@ -83,7 +83,7 @@ fn is_word_byte(b: u8) -> bool {
 }
 
 /// Equivalent to `/\bthread_not_found\b|The thread was not found\.|Thread .* was not found\./i`.
-pub fn is_thread_not_found(text: &str) -> bool {
+fn is_thread_not_found(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let needle = b"thread_not_found";

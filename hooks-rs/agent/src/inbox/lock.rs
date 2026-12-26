@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const RETRY_AFTER: Duration = Duration::from_millis(5);
 
-pub enum FolderLock {
+pub(crate) enum FolderLock {
     /// Locked until the file closes, also when the process dies.
     Held(File),
     Busy,
@@ -16,7 +16,7 @@ pub enum FolderLock {
 }
 
 /// Tries once to `flock` a state folder itself, so the lock needs no file of its own.
-pub fn try_lock_folder(paths: &RunnerPaths, dir: &str) -> Result<FolderLock, String> {
+pub(crate) fn try_lock_folder(paths: &RunnerPaths, dir: &str) -> Result<FolderLock, String> {
     if !state_folder_exists(paths, dir)? {
         return Ok(FolderLock::Gone);
     }
@@ -47,7 +47,7 @@ pub fn try_lock_folder(paths: &RunnerPaths, dir: &str) -> Result<FolderLock, Str
 }
 
 /// The right to change the files of one inbox folder.
-pub struct InboxLock<'a> {
+pub(crate) struct InboxLock<'a> {
     paths: &'a RunnerPaths,
     dir: &'a str,
     _folder: File,
@@ -79,7 +79,7 @@ pub(super) fn try_lock_inbox<'a>(
 }
 
 /// Waits for the lock of an inbox. `None` when the inbox does not exist.
-pub fn lock_inbox<'a>(
+pub(crate) fn lock_inbox<'a>(
     paths: &'a RunnerPaths,
     dir: &'a str,
 ) -> Result<Option<InboxLock<'a>>, String> {

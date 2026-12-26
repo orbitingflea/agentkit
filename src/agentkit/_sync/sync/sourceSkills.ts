@@ -22,7 +22,7 @@ import { isReadableFile, linkEnd, plannedEnd } from "./relate.ts";
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-export interface CanonicalSkills {
+interface CanonicalSkills {
   readonly names: ReadonlyArray<string> | null;
   readonly entries: ReadonlySet<string>;
   readonly planned: ReadonlyArray<Planned>;
@@ -104,7 +104,7 @@ const formatSyncedSkills = (links: ReadonlyMap<string, string>): string => {
   return `${JSON.stringify({ links: ordered }, null, 2)}\n`;
 };
 
-export interface MaterializedSkills {
+interface MaterializedSkills {
   readonly planned: ReadonlyArray<Planned>;
   readonly names: ReadonlyArray<string> | null;
   readonly entries: ReadonlySet<string>;

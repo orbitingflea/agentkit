@@ -2,11 +2,10 @@ mod common;
 
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::launch::{InboxRoute, Launch, LaunchContext};
-use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{
     encode_t3_inbox_target, error_log_lines, runner_paths, Agent, AgentLaunch, JsonObject,
 };
-use common::{entries, output_with_stdin, recorded_payloads, temp_dir, write_rule};
+use common::{entries, output_with_stdin, recorded_payloads, run_hooks, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};

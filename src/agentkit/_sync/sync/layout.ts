@@ -30,7 +30,7 @@ export type Want =
   | { readonly is: "listed"; readonly canonical: string };
 
 /** A config folder of one agent that the run wires. */
-export interface Target {
+interface Target {
   readonly agent: Agent;
   readonly dir: string;
 }
@@ -96,7 +96,7 @@ const SKILLS_HERE = { is: "skills", named: "reach", others: "stray", wholeLink: 
 const SKILLS_ELSEWHERE = { is: "skills", named: "shadow", others: "ignore", wholeLink: false } as const;
 
 /** Where each agent reads skills and instructions, per scope. */
-export const LAYOUT: ReadonlyArray<Row> = [
+const LAYOUT: ReadonlyArray<Row> = [
   { scope: "global", agent: "claude", kind: "skills", base: "target", at: "skills", want: SKILLS_HERE },
   {
     scope: "global",
@@ -149,7 +149,7 @@ export const LAYOUT: ReadonlyArray<Row> = [
 ];
 
 /** An entry of a skills folder, as OWNED judges it. */
-export interface FolderEntry {
+interface FolderEntry {
   readonly name: string;
   /**
    * The path that the entry's link text names, with its folders resolved as the kernel follows them, or null
@@ -160,7 +160,7 @@ export interface FolderEntry {
   readonly folders: ReadonlyArray<string>;
 }
 
-export const isStrictlyInside = (path: string, folder: string): boolean =>
+const isStrictlyInside = (path: string, folder: string): boolean =>
   path.startsWith(`${folder}${NodePath.sep}`);
 
 /** What each agent keeps in its own skills folder. Such an entry under a canonical name is a conflict. */

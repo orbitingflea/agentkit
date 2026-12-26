@@ -1,4 +1,4 @@
-pub mod inspect_cmd;
+mod inspect_cmd;
 mod io;
 mod post_cmd;
 mod resume_cmd;

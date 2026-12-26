@@ -20,7 +20,7 @@ pub fn slice_utf16_safe(s: &str, max_units: isize) -> &str {
     s
 }
 
-pub fn slice_utf16_tail(s: &str, max_units: usize) -> &str {
+pub(crate) fn slice_utf16_tail(s: &str, max_units: usize) -> &str {
     let total = utf16_len(s);
     if total <= max_units {
         return s;
@@ -36,7 +36,7 @@ pub fn slice_utf16_tail(s: &str, max_units: usize) -> &str {
     ""
 }
 
-pub fn sanitize_utf16_name(text: &str) -> String {
+pub(crate) fn sanitize_utf16_name(text: &str) -> String {
     text.encode_utf16()
         .map(|unit| {
             if unit <= 0x7f
@@ -60,7 +60,7 @@ pub fn safe_name(text: &str) -> String {
     }
 }
 
-pub fn parse_js_f64(raw: &str) -> f64 {
+pub(crate) fn parse_js_f64(raw: &str) -> f64 {
     let t = js_trim(raw);
     if t.is_empty() {
         return f64::NAN;

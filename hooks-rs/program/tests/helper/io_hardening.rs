@@ -3,7 +3,8 @@ use std::os::unix::fs::symlink;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
-use crate::common::{make_temp_dir, stop_event, wait_for_file, Home};
+use crate::common::{stop_event, wait_for_file, Home};
+use crate::shared::temp_dir;
 use agentkit_helper_hook::{atomic_write_bytes, enqueue_bytes, load_state, try_probe_lock};
 use agentkit_hook_common::files::open_regular;
 
@@ -17,7 +18,7 @@ fn mkfifo(path: &std::path::Path) {
 
 #[test]
 fn open_regular_and_try_probe_lock_reject_fifos_symlinks_and_dirs() {
-    let tmp = make_temp_dir("agentkit-helper-io-open-reg");
+    let tmp = temp_dir("agentkit-helper-io-open-reg");
     let target = tmp.join("target.txt");
     fs::write(&target, "secret").unwrap();
 
@@ -68,7 +69,7 @@ fn open_regular_and_try_probe_lock_reject_fifos_symlinks_and_dirs() {
 
 #[test]
 fn atomic_write_uses_unique_o_excl_temp_and_enqueue_creates_queue() {
-    let tmp = make_temp_dir("agentkit-helper-io-atomic");
+    let tmp = temp_dir("agentkit-helper-io-atomic");
     let q = tmp.join("root/queue");
     fs::create_dir_all(&q).unwrap();
 

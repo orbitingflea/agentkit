@@ -5,9 +5,8 @@ use agentkit_hooks_runner::inbox::{
     decode_t3_inbox_target, inbox_wake_at, post_inbox, stamp, InboxTargetInput, PostInboxOptions,
     MAX_IDEMPOTENCY_KEY_BYTES, MAX_INBOX_TEXT_BYTES,
 };
-use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, epoch_ms, Agent};
-use common::{inbox_root, session_dir, take_unread, temp_dir, SESSION};
+use common::{inbox_root, run_hooks, session_dir, take_unread, temp_dir, SESSION};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};

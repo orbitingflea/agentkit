@@ -4,8 +4,8 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 
-pub const MAX_T3_BASE_DIR_BYTES: usize = 4096;
-pub const MAX_T3_THREAD_ID_BYTES: usize = 512;
+const MAX_T3_BASE_DIR_BYTES: usize = 4096;
+const MAX_T3_THREAD_ID_BYTES: usize = 512;
 pub const T3_TOKEN_PREFIX: &str = "agentkit:t3:v1:";
 
 pub fn js_is_whitespace(ch: char) -> bool {

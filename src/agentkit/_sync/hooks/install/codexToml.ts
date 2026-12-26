@@ -10,7 +10,7 @@ const TOML_ESCAPES: Readonly<Record<string, string>> = {
 };
 const TOML_HEX_ESCAPES: Readonly<Record<string, number>> = { x: 2, u: 4, U: 8 };
 
-export interface TomlKeys {
+interface TomlKeys {
   readonly keys: ReadonlyArray<string>;
   readonly end: number;
 }
@@ -123,7 +123,7 @@ const scanTomlLine = (line: string, from: TomlScan): TomlScan => {
 };
 
 /** A value that a trust table may hold: a one-line string, decoded, or a boolean. */
-export type TomlValue = string | boolean;
+type TomlValue = string | boolean;
 
 /** The key and value of a line `key = value # note`, or null when the value is not a one-line string or boolean. */
 export const tomlEntry = (
@@ -154,7 +154,7 @@ interface TomlLine {
   readonly kind: TomlLineKind;
 }
 
-export interface TomlSegment {
+interface TomlSegment {
   /** The keys of the table that the lines belong to: none before the first table, null for an array of tables. */
   readonly tableKeys: ReadonlyArray<string> | null;
   readonly stateKey: string | null;

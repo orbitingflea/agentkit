@@ -4,7 +4,7 @@ import { errorText, isObject, type LoadedRule, type RuleConflict, type RuleSet }
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodePath = process.getBuiltinModule("node:path");
 
-export interface InspectConfig {
+interface InspectConfig {
   readonly path: string;
   readonly sources: ReadonlyArray<string>;
   readonly disabledHooks: ReadonlyArray<string>;
@@ -12,7 +12,7 @@ export interface InspectConfig {
   readonly moduleSources?: ReadonlyArray<string>;
 }
 
-export interface InspectUserRuleSet extends RuleSet {
+interface InspectUserRuleSet extends RuleSet {
   readonly allNames: ReadonlyArray<string>;
 }
 
@@ -25,18 +25,18 @@ export interface InspectReport {
   readonly builtInPrograms?: ReadonlyArray<string>;
 }
 
-export interface InspectOptions {
+interface InspectOptions {
   readonly user?: boolean;
   readonly projectsOf?: ReadonlyArray<string>;
 }
 
-export interface InspectFailure {
+interface InspectFailure {
   readonly ok: false;
   readonly path: string | null;
   readonly reason: string;
 }
 
-export type InspectOutcome =
+type InspectOutcome =
   | { readonly ok: true; readonly report: InspectReport }
   | InspectFailure;
 

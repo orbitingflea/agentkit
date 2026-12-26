@@ -3,9 +3,8 @@ mod common;
 use agentkit_hook_common::json::parse_json_unbounded;
 use agentkit_hooks_runner::adapters::{is_agy_compact_command, try_codex_patch_files};
 use agentkit_hooks_runner::inbox::session_folder_name;
-use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::Agent;
-use common::{recorded_payloads, temp_dir, write_rule};
+use common::{recorded_payloads, run_hooks, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -339,8 +338,8 @@ fn agy_mcp_resolution_claude_monitor_fifo_transcript_and_pending_symlinks() {
 }
 
 #[test]
-fn agy_resumed_session_start_fires_and_sweeps_expired_inbox_and_usage_places_json_before_target() {
-    let root = temp_dir("agentkit-agy-resume-and-usage");
+fn agy_resumed_session_start_fires_and_sweeps_expired_inbox() {
+    let root = temp_dir("agentkit-agy-resume");
     let home = root.join("home");
     let home_str = home.to_str().unwrap();
 

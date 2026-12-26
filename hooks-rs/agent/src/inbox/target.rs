@@ -13,7 +13,6 @@ pub struct ResolvedT3InboxTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSessionInboxTarget {
-    pub session_id: String,
     pub folder_name: String,
 }
 
@@ -48,7 +47,7 @@ pub enum InboxCallTarget {
     RawSessionId(String),
 }
 
-pub fn validate_session_id(session_id: &str) -> Result<String, String> {
+fn validate_session_id(session_id: &str) -> Result<String, String> {
     assert_clean_text(session_id, "the session id", MAX_SESSION_ID_BYTES)?;
     if session_id.contains(':') {
         return Err("the session id cannot contain ':'".to_string());
@@ -74,7 +73,6 @@ pub fn decode_t3_inbox_target(token: &str) -> Result<ResolvedT3InboxTarget, Stri
 fn session_target(session_id: &str) -> Result<ResolvedInboxTarget, String> {
     Ok(ResolvedInboxTarget::Session(ResolvedSessionInboxTarget {
         folder_name: session_folder_name(session_id)?,
-        session_id: session_id.to_string(),
     }))
 }
 
@@ -127,7 +125,7 @@ pub(super) fn resolve_call_target(input: &InboxCallTarget) -> Result<ResolvedInb
     }
 }
 
-pub fn validate_wake_delay(delay_seconds: f64) -> Result<(), String> {
+pub(super) fn validate_wake_delay(delay_seconds: f64) -> Result<(), String> {
     if !delay_seconds.is_finite() || delay_seconds < 0.0 || delay_seconds > MAX_WAKE_DELAY_SECONDS {
         return Err(format!(
             "wake delay must be between 0 and {} seconds",

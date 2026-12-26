@@ -55,7 +55,7 @@ where
     Ok(members)
 }
 
-pub fn parse_rule(entry: &Value, home: &str) -> Result<HookRule, String> {
+fn parse_rule(entry: &Value, home: &str) -> Result<HookRule, String> {
     let Some(obj) = entry.as_object() else {
         return Err("the file does not hold a JSON object".to_string());
     };
@@ -134,7 +134,7 @@ pub fn parse_rule(entry: &Value, home: &str) -> Result<HookRule, String> {
     })
 }
 
-pub fn rule_file(dir: &str, name: &str) -> String {
+fn rule_file(dir: &str, name: &str) -> String {
     path_join(dir, &format!("{name}{RULE_SUFFIX}"))
 }
 
@@ -219,16 +219,16 @@ fn read_rule_folder(hooks_dir: &str, home: &str, project: Option<&str>) -> Folde
     }
 }
 
-pub struct UserRuleSet {
-    pub rules: Vec<LoadedRule>,
-    pub problems: Vec<String>,
-    pub conflicts: Vec<RuleConflict>,
-    pub all_names: HashSet<String>,
-    pub config_problems: Vec<ConfigProblem>,
-    pub hook_dirs: HashSet<String>,
+pub(crate) struct UserRuleSet {
+    pub(crate) rules: Vec<LoadedRule>,
+    pub(crate) problems: Vec<String>,
+    pub(crate) conflicts: Vec<RuleConflict>,
+    pub(crate) all_names: HashSet<String>,
+    pub(crate) config_problems: Vec<ConfigProblem>,
+    pub(crate) hook_dirs: HashSet<String>,
 }
 
-pub fn load_user_rules(paths: &RunnerPaths) -> UserRuleSet {
+fn load_user_rules(paths: &RunnerPaths) -> UserRuleSet {
     configured_rules(paths, module_config(paths, None).0)
 }
 
@@ -328,12 +328,12 @@ fn project_hooks_dir(
     }
 }
 
-pub struct HookRules {
-    pub user: UserRuleSet,
-    pub project: RuleSet,
+pub(crate) struct HookRules {
+    pub(crate) user: UserRuleSet,
+    pub(crate) project: RuleSet,
 }
 
-pub fn load_hook_rules(cwd: &str, paths: &RunnerPaths) -> HookRules {
+pub(crate) fn load_hook_rules(cwd: &str, paths: &RunnerPaths) -> HookRules {
     let user = load_user_rules(paths);
     let mut project = RuleSet::default();
     if let Some(dir) = project_hooks_dir(cwd, &user.hook_dirs, &mut project.problems) {

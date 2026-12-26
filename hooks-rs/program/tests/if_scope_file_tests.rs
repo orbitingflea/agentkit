@@ -105,6 +105,27 @@ fn skips_child_when_file_absent_symlink_or_invalid_stdin() {
     assert_eq!(code_dir_sym, 0);
     assert!(!log.exists(), "child must not follow symlinked rel-dir");
 
+    let sym_home = root.join("sym-state-home");
+    fs::create_dir_all(sym_home.join(".agentkit")).unwrap();
+    let real_state = root.join("real-state");
+    fs::create_dir_all(real_state.join("flags/pending")).unwrap();
+    fs::write(real_state.join("flags/pending").join(&scope_id), b"").unwrap();
+    symlink(&real_state, sym_home.join(".agentkit/state")).unwrap();
+    let (code_state_sym, stdout_state_sym, _) = run_bin(
+        &[
+            "--home",
+            sym_home.to_str().unwrap(),
+            "if-scope-file",
+            "flags/pending",
+            "--",
+            stub.to_str().unwrap(),
+        ],
+        ev.as_bytes(),
+    );
+    assert_eq!(code_state_sym, 0);
+    assert!(stdout_state_sym.is_empty());
+    assert!(!log.exists(), "child must not follow symlinked state_dir");
+
     // Malformed JSON and missing session_id exit 0 without running child.
     for bad in [b"not-json".as_slice(), b"{}".as_slice()] {
         let (c, out, _) = run_bin(

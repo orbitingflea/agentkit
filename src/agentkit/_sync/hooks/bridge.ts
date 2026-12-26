@@ -5,7 +5,7 @@ const NodePath = process.getBuiltinModule("node:path");
 
 export const RUNNER_BINARY_NAME = "agentkit-hooks-runner";
 
-export type BinarySourceLookup =
+type BinarySourceLookup =
   | { readonly ok: true; readonly path: string }
   | { readonly ok: false; readonly path: string; readonly reason: string };
 

@@ -68,7 +68,7 @@ export const writeFileAtomic = (
 
 export const AGENTS: ReadonlyArray<Agent> = ["claude", "codex", "agy"];
 
-export interface RunnerPaths {
+interface RunnerPaths {
   readonly home: string;
   readonly hooksDir: string;
   readonly stateDir: string;
