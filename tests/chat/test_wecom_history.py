@@ -407,3 +407,44 @@ def test_random_groups_lose_nothing_and_repeat_nothing(
         if not stops:
             assert stored <= sent + passive_mentions, seed
             assert stored - passive_mentions >= sent, seed
+
+
+def test_replayed_callback_cannot_hide_another_copy(tmp_path: Path) -> None:
+    bridge = Bridge(tmp_path)
+    assert bridge.callback("m-1", "same", T0)
+    bridge.history.show(T0, "same")
+    assert not bridge.poll()
+    bridge.restart()
+    bridge.callback("m-1", "same", T0)
+    bridge.history.show(T0 + 1, "same")
+    assert bridge.poll()
+    assert bridge.texts == [("same", True), ("same", True)]
+
+
+def test_callback_matched_to_a_poll_stays_matched_after_restart(tmp_path: Path) -> None:
+    bridge = Bridge(tmp_path)
+    bridge.history.show(T0, "same")
+    assert bridge.poll()
+    assert not bridge.callback("m-1", "same", T0)
+    bridge.restart()
+    assert not bridge.callback("m-1", "same", T0)
+    assert bridge.texts == [("same", True)]
+
+
+def test_delayed_final_poll_keeps_only_the_active_seconds(tmp_path: Path) -> None:
+    bridge = Bridge(tmp_path)
+    bridge.tracker.touch_active("wr", wall_ts=T0)
+    bridge.mono = 1700
+    bridge.tracker.touch_active("wr", wall_ts=T0 + 1700)
+    bridge.now = T0 + 3520
+    bridge.mono = 3520
+    due = bridge.tracker.wait_for_due_poll(threading.Event())
+    assert due is not None
+    bridge.history.show(T0 - 1, "before")
+    bridge.history.show(T0, "start")
+    bridge.history.show(T0 + 3500, "end")
+    assert bridge.tracker.poll(*due, bridge.store)
+    assert bridge.texts == [("before", False), ("start", True), ("end", True)]
+    bridge.history.show(T0 + 3501, "after")
+    assert not bridge.tracker.poll(*due, bridge.store)
+    assert bridge.texts[-1] == ("after", False)
