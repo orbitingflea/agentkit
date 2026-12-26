@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,15 +16,7 @@ from agentkit.agent import FileSessionTarget
 from agentkit.agent._proc import ProcOutcome
 from agentkit.helper import Plugin, Post, _cli
 from agentkit.helper._transcript import read_snapshot
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _helper_hook_bin() -> str:
-    built = _REPO_ROOT / "hooks-rs/target/release/agentkit-hooks-runner"
-    hook_bin = str(built) if built.is_file() else shutil.which("agentkit-hooks-runner")
-    assert hook_bin is not None
-    return hook_bin
+from tests.helper._support import helper_hook_bin
 
 
 def _hook_env(tree: Any, t3_base: Path) -> dict[str, str]:
@@ -41,7 +32,7 @@ def _hook_env(tree: Any, t3_base: Path) -> dict[str, str]:
 
 def _fire_hook(
     tree: Any,
-    hook_bin: str,
+    hook_bin: Path,
     hook_env: dict[str, str],
     clock: Any,
     ev: dict[str, Any],
@@ -78,7 +69,7 @@ def test_t3_session_rotation_reuses_thread_cursor_without_replay(
     inbox: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    hook_bin = _helper_hook_bin()
+    hook_bin = helper_hook_bin()
     real_t3 = tree.tmp / "t3-real"
     real_t3.mkdir()
     link_t3 = tree.tmp / "t3-link"
@@ -220,7 +211,7 @@ def test_min_work_tokens_and_t3_fresh_session_isolation(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    hook_bin = _helper_hook_bin()
+    hook_bin = helper_hook_bin()
     t3_base = tree.tmp / "t3-fresh-base"
     t3_base.mkdir()
     monkeypatch.setenv("T3CODE_BASE_DIR", str(t3_base))

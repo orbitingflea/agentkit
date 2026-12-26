@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.helper import _config
+from tests.helper._support import helper_hook_bin
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KILL_SITE = REPO_ROOT / "tests" / "helper" / "kill_sweep_site"
@@ -276,8 +277,7 @@ def test_a2_concurrent_50_hooks_never_drop_or_collide(
         'launches = ["t3-thread"]\nwhen = [{ events = ["Stop"] }]\n'
         '[plugin.p]\nentry = "conc_plugin"\nhelper = "light"\n'
     )
-    hook_bin = REPO_ROOT / "hooks-rs/target/release/agentkit-hooks-runner"
-    assert hook_bin.is_file(), "build hooks-rs first"
+    hook_bin = helper_hook_bin()
     body = "import sys\nfrom agentkit.cli import main\nsys.exit(main(sys.argv[1:]))\n"
     worker = _make_script(tree.tmp / "agentkit", body)
     extra = {"PATH": "/nonexistent", "AGENTKIT_HELPER_BIN": str(worker)}

@@ -142,24 +142,45 @@ def sweep(
     return spawned
 
 
+def _load_config(file: Path) -> Config:
+    try:
+        text = file.read_text("utf-8")
+    except (FileNotFoundError, NotADirectoryError):
+        if file.is_symlink():
+            raise ValueError(f"cannot read {file}: a link to nothing") from None
+        return {}
+    except OSError as exc:
+        raise ValueError(f"cannot read {file}: {exc.strerror or exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{file}: invalid UTF-8: {exc}") from exc
+    try:
+        return tomllib.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"{file}: invalid TOML: {exc}") from exc
+
+
 def entrypoint(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args in (["--help"], ["-h"]):
         print("usage: agentkit helper {sweep,run ROOT}")
         return 0
+    if args != ["sweep"] and not (len(args) == 2 and args[0] == "run"):
+        return 1
     os.umask(0o077)
-    file = home("XDG_CONFIG_HOME", ".config") / "config.toml"
-    conf = tomllib.loads(file.read_text("utf-8")) if file.exists() else {}
     from agentkit.modules import enabled, helper_config
 
     active = enabled(Path.home())
     if "helper" not in active:
         return 0
+    file = home("XDG_CONFIG_HOME", ".config") / "config.toml"
+    try:
+        conf = _load_config(file)
+    except ValueError as exc:
+        print(f"agentkit helper: {exc}", file=sys.stderr)
+        return 2
     conf = helper_config(conf, active)
     if args == ["sweep"]:
         sweep(extra_env=forward_env_names(conf))
         return 0
-    if len(args) == 2 and args[0] == "run":
-        run(Path(args[1]), conf)
-        return 0
-    return 1
+    run(Path(args[1]), conf)
+    return 0
