@@ -18,4 +18,12 @@ The decision compares the highest count for a passing choice with the highest co
 
 The models assume distinct ledger keys, atomic database updates and faithful conversion of Python reports into slots and counts. They abstract away Git, prompts, snapshot files and database I/O. [Gate tests](../tests/review/test_gate_invariants.py) and [push tests](../tests/review/test_egress_git_push_commits.py) exercise these boundaries.
 
-From this directory on Linux x86-64, run `bazel build --jobs=2 //verdicts:verdicts //quorum:quorum`. To check the proofs independently, change the `FastClean` arm of `save` to return `FastBlock`, or change `pass > block` to `pass >= block` in `decide`. Each corresponding target must fail. Restore the changed file and rebuild both targets.
+On Linux x86-64, check out [Rattle](https://github.com/anthropics/rattle) at the revision pinned in [MODULE.bazel](MODULE.bazel). Follow its [compiler build instructions](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source) and set `RATTLE` to the checkout root. Bazel needs the built compiler at `$RATTLE/rattle/build/rattle`.
+
+Run from this directory.
+
+```sh
+bazel build --jobs=2 --override_module="rattle=$RATTLE/rattle" //verdicts:verdicts //quorum:quorum
+```
+
+To check the proofs independently, change the `FastClean` arm of `save` to return `FastBlock`, or change `pass > block` to `pass >= block` in `decide`. Each corresponding target must fail. Restore the changed file and rebuild both targets.

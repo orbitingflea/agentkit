@@ -95,7 +95,7 @@ def _seed_shuffle(items: list[tuple[str, str]], input_id: str) -> list[Finding]:
 def _tally_classify_reports(
     slot_reports: Sequence[Sequence[SeatReport[tuple[str, str]]]],
     *,
-    choice_order: Mapping[str, tuple[bool, int]],
+    choice_order: Mapping[str, int],
     req_classifiers: int,
 ) -> tuple[
     Literal["ok", "partial", "failed"],
@@ -173,10 +173,8 @@ def _run_classify(
             ws, spec, repo_slug=repo_slug, commits_mount=commits_mount
         )
     )
-    allowed = {c.name for c in spec.choices}
-    choice_order = {
-        c.name: (c.name not in spec.tie_priority, i) for i, c in enumerate(spec.choices)
-    }
+    choice_order = {name: i for i, name in enumerate(spec.tie_order)}
+    allowed = set(choice_order)
     req_classifiers = len(profiles) if min_classifiers is None else min_classifiers
 
     reports = seats.ask_all(
