@@ -531,7 +531,7 @@ def _pack_into(
     pack_cmd = ["git", "-C", str(src_where), *_SAFE_CONFIG]
     pack_cmd += ["pack-objects", "-q", "--revs", "--stdout"]
     if incremental:
-        pack_cmd.append("--incremental")
+        pack_cmd += ["--incremental", "--window=0"]
     idx_cmd = ["git", f"--git-dir={dest_git}", *_SAFE_CONFIG, "index-pack", "--stdin"]
     try:
         with (
