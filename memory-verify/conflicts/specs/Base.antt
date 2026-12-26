@@ -43,6 +43,17 @@ abbrev pub HasReceipt : List Receipt → ℕ → ℕ → Receipt → Type 0
 HasReceipt receipts item_id item_rev r =
   In r receipts × (r.item_id ≡ item_id) × (r.item_rev ≡ item_rev)
 
+abbrev pub receipt_matches : ℕ → ℕ → Receipt → Bool
+receipt_matches item_id item_rev r = eqb r.item_id item_id && eqb r.item_rev item_rev
+
+abbrev pub scan_receipt : ℕ → ℕ → Option Receipt → List Receipt → Option Receipt
+scan_receipt _ _ acc [] = acc
+scan_receipt item_id item_rev acc (r ∷ rest) =
+  scan_receipt item_id item_rev (cond (receipt_matches item_id item_rev r) (Some r) acc) rest
+
+abbrev pub last_matching_receipt : List Receipt → ℕ → ℕ → Option Receipt
+last_matching_receipt receipts item_id item_rev = scan_receipt item_id item_rev None receipts
+
 abbrev pub SideHasReceipt : List Receipt → SideInput → Receipt → Type 0
 SideHasReceipt receipts side r =
   (rev : ℕ) × (effective_rev_of side.live_before_rev side.recorded_rev ≡ Some rev) × HasReceipt receipts side.item_id rev r

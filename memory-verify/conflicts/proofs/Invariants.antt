@@ -2,13 +2,15 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.conflicts.crate.given use find_valid_receipt-given
-from Rattle.conflicts.specs use HasReceipt, In
+from Rattle.conflicts.specs use HasReceipt, In, last_matching_receipt, scan_receipt
 from Rattle.conflicts.types use Receipt
-from RattleGenerated.Prelude use List, ◌≡◌
+from RattleGenerated.Prelude use List, None, Some, ◌≡◌
 
 abbrev pub find_valid_receipt {𝓁} : find_valid_receipt-given {𝓁, _}
 find_valid_receipt = record {
   loop-receipt = λ now.
-    ((r : Receipt) → In r now.receipt-iterator → In r now.receipts.now)
-      × ((r : Receipt) → In r now.receipts.now → ¬ In r now.receipt-iterator → ¬ HasReceipt now.receipts.now now.item_id now.item_rev r);
+    (scan_receipt now.item_id now.item_rev now.found now.receipt-iterator ≡ last_matching_receipt now.receipts.now now.item_id now.item_rev)
+      × ((r : Receipt) → In r now.receipt-iterator → In r now.receipts.now)
+      × ((r : Receipt) → now.found ≡ Some r → HasReceipt now.receipts.now now.item_id now.item_rev r)
+      × (now.found ≡ None → (r : Receipt) → In r now.receipts.now → ¬ In r now.receipt-iterator → ¬ HasReceipt now.receipts.now now.item_id now.item_rev r);
 }

@@ -120,15 +120,17 @@ pub fn find_valid_receipt(
     item_id: u64,
     item_rev: u64,
 ) -> Option<Receipt>
+    ensures exact { result ≡ specs.last_matching_receipt receipts.now item_id item_rev }
     ensures some { (r : types.Receipt) → result ≡ Some r → specs.HasReceipt receipts.now item_id item_rev r }
     ensures none { result ≡ None → (r : types.Receipt) → ¬ specs.HasReceipt receipts.now item_id item_rev r }
 {
+    let mut found: Option<Receipt> = None;
     for receipt in receipts {
         if receipt.item_id == item_id && receipt.item_rev == item_rev {
-            return Some(*receipt);
+            found = Some(*receipt);
         }
     }
-    None
+    found
 }
 
 pub fn may_retire_for(
