@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -111,6 +114,81 @@ def test_run_process_teardown_kills_child_in_separate_pgid() -> None:
     assert child_pgid == child_pid != leader_pgid
     assert child_sid == leader_pgid
     assert _wait_dead(child_pid)
+
+
+@pytest.mark.skipif(not HAS_PROC, reason="needs Linux /proc")
+def test_session_pids_prefilters_other_sessions_and_excludes_zombies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live_child_code = (
+        "import os, time; os.setpgrp(); print(os.getpid(), flush=True); time.sleep(60)"
+    )
+    leader_code = (
+        "import pathlib, subprocess, sys, time\n"
+        f"live = subprocess.Popen([sys.executable, '-c', {live_child_code!r}], stdout=subprocess.PIPE)\n"
+        "zombie = subprocess.Popen([sys.executable, '-c', 'pass'])\n"
+        "assert live.stdout is not None\n"
+        "live_pid = int(live.stdout.readline().decode().strip())\n"
+        "stat = pathlib.Path(f'/proc/{zombie.pid}/stat')\n"
+        "deadline = time.monotonic() + 5.0\n"
+        "while time.monotonic() < deadline:\n"
+        "    text = stat.read_text('ascii', errors='ignore')\n"
+        "    if text[text.rindex(')') + 2:].split()[0] == 'Z':\n"
+        "        break\n"
+        "    time.sleep(0.01)\n"
+        "else:\n"
+        "    sys.exit(1)\n"
+        "print(live_pid, zombie.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    live_pid: int | None = None
+    with subprocess.Popen(
+        [PY, "-c", leader_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=ENV,
+        start_new_session=True,
+    ) as leader:
+        try:
+            assert leader.stdout is not None
+            line = leader.stdout.readline().decode().strip()
+            assert line
+            live_pid, zombie_pid = (int(x) for x in line.split())
+
+            read_pids: list[int] = []
+            real_read_text = Path.read_text
+
+            def _spy_read_text(
+                self: Path,
+                encoding: str | None = None,
+                errors: str | None = None,
+            ) -> str:
+                if self.parent.parent == _proc._PROC and self.name == "stat":
+                    read_pids.append(int(self.parent.name))
+                return real_read_text(self, encoding=encoding, errors=errors)
+
+            monkeypatch.setattr(Path, "read_text", _spy_read_text)
+            pids = _proc._session_pids(leader.pid)
+            assert set(pids) == {leader.pid, live_pid}
+            assert zombie_pid not in pids
+            assert set(read_pids) == {leader.pid, live_pid, zombie_pid}
+
+            assert _proc._session_pids(leader.pid, exclude=leader.pid) == [live_pid]
+            assert _proc._session_pids(leader.pid, exclude_pgid=leader.pid) == [
+                live_pid
+            ]
+            assert _proc._session_pids(leader.pid, exclude_pgid=live_pid) == [
+                leader.pid
+            ]
+        finally:
+            if live_pid is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(live_pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(leader.pid, signal.SIGKILL)
+            leader.wait(timeout=5)
+            if live_pid is not None:
+                assert _wait_dead(live_pid)
 
 
 def test_memrun_normal_exit_stats_and_pass_fd(
