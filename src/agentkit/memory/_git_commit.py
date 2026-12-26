@@ -177,6 +177,8 @@ def has_v3_git_changes(pool_root: Path) -> bool:
         repo = _resolve_pool_repo(pool_root)
         if repo is None or (pool_root / V3_DIRNAME).is_symlink():
             return True
+        env = _sanitized_git_env()
+        env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(repo)
         proc = _run_git(
             repo,
             [
@@ -187,7 +189,7 @@ def has_v3_git_changes(pool_root: Path) -> bool:
                 "--",
                 V3_DIRNAME,
             ],
-            _sanitized_git_env(),
+            env,
         )
     except (OSError, subprocess.TimeoutExpired):
         return True

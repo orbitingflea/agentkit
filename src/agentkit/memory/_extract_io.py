@@ -18,7 +18,7 @@ from agentkit.memory import (
 from agentkit.memory._bookmarks import TranscriptBatch, append_review_needed
 from agentkit.memory._extract_validate import _ValidatedDraft
 from agentkit.memory._git_commit import commit_v3_snapshot, has_v3_git_changes
-from agentkit.memory._journal import is_pool_copy
+from agentkit.memory._journal import is_pool_copy, recover_pending_tx
 from agentkit.memory._lint import lint_store
 from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import queue_card, sync_shared_pool
@@ -215,6 +215,7 @@ def commit_validated_pool_snapshot(
         return
     try:
         verify_v3_store(root, pool)
+        recover_pending_tx(state_dir, pool)
         if not has_v3_git_changes(root):
             return
         report = lint_store(
