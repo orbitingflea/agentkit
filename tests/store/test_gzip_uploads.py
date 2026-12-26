@@ -11,13 +11,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from store_helpers import serve_in_thread
+from store_helpers import run_store_cli, serve_in_thread
 
 from agentkit._store_access._types import (
     ENCODED_UPLOAD_PREFIX,
     ENCODED_UPLOADS_HEADER,
 )
-from agentkit.store import StoreClient, StoreServer
+from agentkit.store import StoreClient, StoreServer, write_client_config
 
 _TRANSCRIPT = b'{"role": "user", "text": "hello"}\n' * 200
 
@@ -91,8 +91,18 @@ def test_client_compresses_only_for_a_server_that_accepts_encoded_uploads(
         with source.open("rb") as handle:
             handle.seek(len(b"skipped"))
             client.upsert_file_by_aliases(["t3:one"], handle)
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, _TRANSCRIPT)
+        os.close(write_fd)
+        with os.fdopen(read_fd, "rb") as pipe:
+            client.upsert_file_by_aliases(["t3:pipe"], pipe)
 
-    assert len(uploads) == 4
+        config = tmp_path / "client.json"
+        write_client_config(config, url, "token")
+        env = {**os.environ, "AGENTKIT_STORE_CONFIG": str(config)}
+        run_store_cli(env, "put", "/dev/stdin", stdin=_TRANSCRIPT.decode("utf-8"))
+
+    assert len(uploads) == 6
     for path, encoding, body in uploads:
         if mode == "encoded":
             assert path.startswith(ENCODED_UPLOAD_PREFIX)

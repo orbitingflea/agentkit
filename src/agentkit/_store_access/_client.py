@@ -67,7 +67,7 @@ class _EarlyHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 class _ExactReader:
-    def __init__(self, source: IO[bytes] | gzip.GzipFile, remaining: int) -> None:
+    def __init__(self, source: IO[bytes], remaining: int) -> None:
         self._source = source
         self._remaining = remaining
 
@@ -84,14 +84,28 @@ class _ExactReader:
         return chunk
 
 
-def _pack(source: IO[bytes], packed: IO[bytes]) -> int:
-    raw_size = 0
+def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
     with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
-        while chunk := source.read(_CHUNK_SIZE):
-            raw_size += len(chunk)
-            packer.write(chunk)
+        shutil.copyfileobj(source, packer, _CHUNK_SIZE)
     packed.seek(0)
-    return raw_size
+
+
+@contextmanager
+def _open_upload_source(
+    source: bytes | Path | BinaryIO,
+) -> Generator[IO[bytes]]:
+    if isinstance(source, bytes):
+        yield io.BytesIO(source)
+        return
+    opened = source.open("rb") if isinstance(source, Path) else nullcontext(source)
+    with opened as raw:
+        if raw.seekable():
+            yield raw
+            return
+        with tempfile.TemporaryFile() as spooled:
+            shutil.copyfileobj(raw, spooled, _CHUNK_SIZE)
+            spooled.seek(0)
+            yield spooled
 
 
 def _encoded_path(path: str) -> str:
@@ -261,7 +275,7 @@ class StoreClient:
             raise StoreError(f"store request failed: {exc}") from exc
 
     def _upload_delta(
-        self, path: str, source: BinaryIO, content_type: str
+        self, path: str, source: IO[bytes], content_type: str
     ) -> Artifact | None:
         """Send only the changes, or return None if the server needs the whole content."""
         encoded_path = _encoded_path(path)
@@ -301,29 +315,20 @@ class StoreClient:
         source: bytes | Path | BinaryIO,
         content_type: str,
     ) -> Artifact:
-        if isinstance(source, bytes):
-            opened = io.BytesIO(source)
-        elif isinstance(source, Path):
-            opened = source.open("rb")
-        else:
-            opened = nullcontext(source)
-        with opened as body:
-            seekable = body.seekable()
-            if method == "PUT" and can_delta() and seekable:
-                start = body.tell()
+        with _open_upload_source(source) as body:
+            start = body.tell()
+            if method == "PUT" and can_delta():
                 artifact = self._upload_delta(path, body, content_type)
                 if artifact is not None:
                     return artifact
                 body.seek(start)
-            start = body.tell() if seekable else 0
-            raw_size = (body.seek(0, os.SEEK_END) - start) if seekable else None
-            if seekable:
-                body.seek(start)
+            raw_size = body.seek(0, os.SEEK_END) - start
+            body.seek(start)
             if self._accepts_encoded_uploads():
                 with tempfile.TemporaryFile() as packed:
-                    unpacked_size = _pack(body, packed)
+                    _pack(body, packed)
                     packed_size = os.fstat(packed.fileno()).st_size
-                    if packed_size < unpacked_size:
+                    if packed_size < raw_size:
                         try:
                             payload = self._request(
                                 method,
@@ -337,20 +342,7 @@ class StoreClient:
                         except StoreHttpError as exc:
                             if exc.status != 404:
                                 raise
-                    if not seekable:
-                        packed.seek(0)
-                        with gzip.GzipFile(fileobj=packed, mode="rb") as unpacked:
-                            payload = self._request(
-                                method,
-                                path,
-                                body=_ExactReader(unpacked, unpacked_size),
-                                size=unpacked_size,
-                                content_type=content_type,
-                            )
-                            return Artifact.from_dict(payload)
                 body.seek(start)
-            if raw_size is None:
-                raise StoreError("uncompressed upload requires a seekable source")
             payload = self._request(
                 method,
                 path,
