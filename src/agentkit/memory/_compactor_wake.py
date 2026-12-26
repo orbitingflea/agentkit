@@ -122,6 +122,7 @@ class Wake:
             return
         header = render("memory/wake#flush", reason=self.unit.reason)
         signal = render("memory/wake#buffer", count=len(targets))
+        attempted: list[str] = []
         waiting, shown = targets, frozenset[str]()
         for page_number in range(1, _MAX_PAGES + 1):
             waiting = [iid for iid in waiting if iid in snap.items]
@@ -137,6 +138,7 @@ class Wake:
                 shown=shown,
                 page_number=page_number,
             )
+            attempted.extend(page.item_ids)
             try:
                 self.run_page(
                     snap,
@@ -145,7 +147,7 @@ class Wake:
                 )
             except WakeError as exc:
                 if not is_outage_error_kind(exc.kind):
-                    self._settle_buffer_items(page.item_ids)
+                    self._settle_buffer_items(attempted)
                 raise
             if page.is_final_page:
                 break

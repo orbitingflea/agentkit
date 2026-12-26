@@ -1,0 +1,402 @@
+from RattleGenerated.Prelude use
+    Bool, cond, false, inl, inr, refl, true, ℕ, ◌+◌, ◌<◌, ◌||◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Rattle.drain.specs.Base use
+    AfterExtractSpec, AfterUnlockSpec, CaptureSpec, PublishSpec, TriggerSpawnSpec
+from Rattle.drain.specs.World use
+    AfterExtract, Extracting, Handled, HoldingSlot, Idle, LockedClaimed, Releasing,
+    Run, Step, Unlocking, WaitingSlot, WorkerPhase, World, acquire_slot,
+    after_extract_exit_failed, after_extract_loop, after_extract_release,
+    after_unlock_done, after_unlock_reacquire, capture_ack_quiet,
+    capture_defer_below_threshold, capture_defer_unreadable, capture_retry_new_request,
+    capture_run_extract, claim_exit_quiet_or_untriggered, claim_fail_bounded,
+    claim_retry_changed, enter_slot_wait, finish_extract_fail, finish_extract_ok,
+    initial_world, lock_held, next, release_lock, slot_quota_defer,
+    spawned_acquire_lock, start, trigger_arrive
+from Rattle.drain.types use
+    AfterExtractAction, AfterUnlockAction, CaptureAction, Done, LoopNextRequest,
+    PublishResult, ReleaseLock, RetryNewRequest, SkipLockHeld, SkipQuota, SpawnAction,
+    SpawnWorker, TryReacquireLock
+from std.Path use subst, sym, ◌∙◌
+
+abbrev pub QuietImpliesAcked : World → Type 0
+QuietImpliesAcked w =
+  w.disk_quiet ≡ true → (w.disk_req_id ≡ 0) ⊎ (w.acked_req_id ≡ w.disk_req_id)
+
+abbrev pub PhaseInv : World → WorkerPhase → Type 0
+PhaseInv w Idle = (w.spawned_pending ≡ true) ⊎ Handled w
+PhaseInv w (LockedClaimed r _ _) = r ≤ w.disk_req_id
+PhaseInv w (WaitingSlot r _ _) = r ≤ w.disk_req_id
+PhaseInv w (HoldingSlot r _ _) = r ≤ w.disk_req_id
+PhaseInv w (Extracting r) = r ≤ w.disk_req_id
+PhaseInv w (AfterExtract r failed) =
+  (r ≤ w.disk_req_id) × (failed ≡ false → r ≡ w.disk_req_id → w.acked_req_id ≡ r)
+PhaseInv w (Releasing r) = (r ≤ w.disk_req_id) × (r ≡ w.disk_req_id → Handled w)
+PhaseInv w (Unlocking r) = (r ≤ w.disk_req_id) × (r ≡ w.disk_req_id → Handled w)
+
+abbrev pub ValidWorld : World → Type 0
+ValidWorld w = QuietImpliesAcked w × PhaseInv w w.phase
+
+pub initial_valid : ValidWorld initial_world
+initial_valid = (λ _. inl refl, inr (inl refl))
+
+trigger_phase_inv
+  : (w : World) (trig_stop trig_force quota_blocked : Bool) (action : SpawnAction)
+    → TriggerSpawnSpec (lock_held w.phase) quota_blocked action
+    → PhaseInv w w.phase
+    → PhaseInv
+        (record w {
+          disk_req_id = w.disk_req_id + 1;
+          disk_stop_armed = w.disk_stop_armed || trig_stop;
+          disk_force = w.disk_force || trig_force;
+          disk_quiet = false;
+          deferred_req_id = elim action [
+            | SkipQuota ↦ w.disk_req_id + 1
+            | SkipLockHeld ↦ w.deferred_req_id
+            | SpawnWorker ↦ w.deferred_req_id
+          ];
+          spawned_pending = elim action [
+            | SpawnWorker ↦ true
+            | SkipLockHeld ↦ w.spawned_pending
+            | SkipQuota ↦ w.spawned_pending
+          ];
+        })
+        w.phase
+trigger_phase_inv w trig_stop trig_force quota_blocked action spec inv =
+  go w.phase refl spec inv
+  where
+    go
+      : (p : WorkerPhase)
+        → w.phase ≡ p
+        → TriggerSpawnSpec (lock_held w.phase) quota_blocked action
+        → PhaseInv w w.phase
+        → PhaseInv
+            (record w {
+              disk_req_id = w.disk_req_id + 1;
+              disk_stop_armed = w.disk_stop_armed || trig_stop;
+              disk_force = w.disk_force || trig_force;
+              disk_quiet = false;
+              deferred_req_id = elim action [
+                | SkipQuota ↦ w.disk_req_id + 1
+                | SkipLockHeld ↦ w.deferred_req_id
+                | SpawnWorker ↦ w.deferred_req_id
+              ];
+              spawned_pending = elim action [
+                | SpawnWorker ↦ true
+                | SkipLockHeld ↦ w.spawned_pending
+                | SkipQuota ↦ w.spawned_pending
+              ];
+            })
+            p
+    go Idle hp sp _ =
+      let sp0 : TriggerSpawnSpec false quota_blocked action =
+        subst (λ ph. TriggerSpawnSpec (lock_held ph) quota_blocked action) hp sp
+      in
+      elim sp0 [
+        | inl (_, eq_act) ↦
+          subst
+            (λ a. PhaseInv (record w {
+              disk_req_id = w.disk_req_id + 1;
+              disk_stop_armed = w.disk_stop_armed || trig_stop;
+              disk_force = w.disk_force || trig_force;
+              disk_quiet = false;
+              deferred_req_id = elim a [ SkipQuota ↦ w.disk_req_id + 1 | SkipLockHeld ↦ w.deferred_req_id | SpawnWorker ↦ w.deferred_req_id ];
+              spawned_pending = elim a [ SpawnWorker ↦ true | SkipLockHeld ↦ w.spawned_pending | SkipQuota ↦ w.spawned_pending ];
+            }) Idle)
+            (sym eq_act)
+            (inr (inr (inr refl)))
+        | inr (inl (_, bad_lock, _)) ↦ absurd (grind only (bad_lock))
+        | inr (inr (_, _, eq_act)) ↦
+          subst
+            (λ a. PhaseInv (record w {
+              disk_req_id = w.disk_req_id + 1;
+              disk_stop_armed = w.disk_stop_armed || trig_stop;
+              disk_force = w.disk_force || trig_force;
+              disk_quiet = false;
+              deferred_req_id = elim a [ SkipQuota ↦ w.disk_req_id + 1 | SkipLockHeld ↦ w.deferred_req_id | SpawnWorker ↦ w.deferred_req_id ];
+              spawned_pending = elim a [ SpawnWorker ↦ true | SkipLockHeld ↦ w.spawned_pending | SkipQuota ↦ w.spawned_pending ];
+            }) Idle)
+            (sym eq_act)
+            (inl refl)
+      ]
+    go (LockedClaimed r _ _) hp _ pinv =
+      let r_le : r ≤ w.disk_req_id = subst (λ ph. PhaseInv w ph) hp pinv in
+      omega
+    go (WaitingSlot r _ _) hp _ pinv =
+      let r_le : r ≤ w.disk_req_id = subst (λ ph. PhaseInv w ph) hp pinv in
+      omega
+    go (HoldingSlot r _ _) hp _ pinv =
+      let r_le : r ≤ w.disk_req_id = subst (λ ph. PhaseInv w ph) hp pinv in
+      omega
+    go (Extracting r) hp _ pinv =
+      let r_le : r ≤ w.disk_req_id = subst (λ ph. PhaseInv w ph) hp pinv in
+      omega
+    go (AfterExtract r failed) hp _ pinv =
+      let (r_le, _) = subst (λ ph. PhaseInv w ph) hp pinv in
+      (omega, λ _ bad_eq. absurd omega)
+    go (Releasing r) hp _ pinv =
+      let (r_le, _) = subst (λ ph. PhaseInv w ph) hp pinv in
+      (omega, λ bad_eq. absurd omega)
+    go (Unlocking r) hp _ pinv =
+      let (r_le, _) = subst (λ ph. PhaseInv w ph) hp pinv in
+      (omega, λ bad_eq. absurd omega)
+
+publish_quiet_acked
+  : (w : World) (bm_req : ℕ) (has_pending : Bool) (eff : PublishResult)
+    → PublishSpec bm_req w.disk_req_id w.disk_stop_armed w.disk_force true has_pending eff
+    → eff.next_quiet ≡ true
+    → (w.disk_req_id ≡ 0) ⊎ (cond eff.acknowledged bm_req w.acked_req_id ≡ w.disk_req_id)
+publish_quiet_acked w bm_req has_pending eff spec eq_q =
+  elim spec [
+    | inl (_, eq_req, eq_ack, _, _, _) ↦
+      inr (subst (λ b. cond b bm_req w.acked_req_id ≡ w.disk_req_id) (sym eq_ack) (sym eq_req))
+    | inr (_, _, bad_q, _, _) ↦ absurd (grind only (eq_q, bad_q))
+  ]
+
+pub valid_step : {world after : World} → ValidWorld world → Step world after → ValidWorld after
+valid_step {world} {after} (q_inv, p_inv) (trigger_arrive ts tf qb act sp eq) =
+  let qa : QuietImpliesAcked (record world {
+        disk_req_id = world.disk_req_id + 1;
+        disk_stop_armed = world.disk_stop_armed || ts;
+        disk_force = world.disk_force || tf;
+        disk_quiet = false;
+        deferred_req_id = elim act [ SkipQuota ↦ world.disk_req_id + 1 | SkipLockHeld ↦ world.deferred_req_id | SpawnWorker ↦ world.deferred_req_id ];
+        spawned_pending = elim act [ SpawnWorker ↦ true | SkipLockHeld ↦ world.spawned_pending | SkipQuota ↦ world.spawned_pending ];
+      }) = λ bad. absurd (grind only (bad))
+  in
+  let pi = trigger_phase_inv world ts tf qb act sp p_inv in
+  subst ValidWorld (sym eq) (qa, pi)
+valid_step {world} {after} (q_inv, _) (spawned_acquire_lock _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, omega)
+valid_step {world} {after} (q_inv, _) (claim_exit_quiet_or_untriggered bm_req _ _ _ eq_req q_or_z eq) =
+  let handled_here : Handled (record world { phase = Releasing bm_req }) =
+    elim q_or_z [
+      | inl is_q ↦
+        elim (q_inv is_q) [
+          | inl is_z ↦ inl is_z
+          | inr is_a ↦ inr (inl is_a)
+        ]
+      | inr is_z ↦ inl is_z
+    ]
+  in
+  subst ValidWorld (sym eq) (q_inv, (omega, λ _. handled_here))
+valid_step {world} {after} (q_inv, _) (claim_retry_changed _ _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, omega)
+valid_step {world} {after} (q_inv, _) (claim_fail_bounded _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, inr (inr (inr refl)))
+valid_step {world} {after} (q_inv, p_inv) (enter_slot_wait bm_req bm_force bm_stop hp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, r_le)
+valid_step {world} {after} (q_inv, p_inv) (acquire_slot bm_req bm_force bm_stop hp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, r_le)
+valid_step {world} {after} (q_inv, _) (slot_quota_defer _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, inr (inr (inr refl)))
+valid_step {world} {after} (q_inv, _) (capture_retry_new_request _ _ _ _ _ _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, omega)
+valid_step {world} {after} (q_inv, p_inv) (capture_run_extract bm_req bm_force bm_stop _ _ _ _ hp _ eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, r_le)
+valid_step {world} {after} (_, p_inv) (capture_ack_quiet bm_req bm_force bm_stop _ _ _ _ has_pending eff hp cap_sp pub_sp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  let eq_req : world.disk_req_id ≡ bm_req =
+    elim cap_sp [
+      | inl (_, bad) ↦ absurd (grind only (bad))
+      | inr (inl (_, _, bad)) ↦ absurd (grind only (bad))
+      | inr (inr (inl (e, _, _, _))) ↦ e
+      | inr (inr (inr (inl (_, _, _, _, bad)))) ↦ absurd (grind only (bad))
+      | inr (inr (inr (inr (_, _, _, _, bad)))) ↦ absurd (grind only (bad))
+    ]
+  in
+  let eq_ack : eff.acknowledged ≡ true =
+    elim pub_sp [
+      | inl (_, _, a, _, _, _) ↦ a
+      | inr (bad, _, _, _, _) ↦
+        elim bad [
+          | inl bf ↦ absurd (grind only (bf))
+          | inr neq ↦ absurd (neq eq_req)
+        ]
+    ]
+  in
+  let qa = publish_quiet_acked world bm_req has_pending eff pub_sp in
+  let pi
+    : PhaseInv (record world {
+        disk_quiet = eff.next_quiet;
+        disk_stop_armed = eff.next_stop_armed;
+        disk_force = eff.next_force_extract;
+        acked_req_id = cond eff.acknowledged bm_req world.acked_req_id;
+        phase = Releasing bm_req;
+      }) (Releasing bm_req)
+    = (r_le, λ _. inr (inl (subst (λ b. cond b bm_req world.acked_req_id ≡ world.disk_req_id) (sym eq_ack) (sym eq_req))))
+  in
+  subst ValidWorld (sym eq) (qa, pi)
+valid_step {world} {after} (q_inv, p_inv) (capture_defer_unreadable bm_req bm_force bm_stop _ _ _ _ hp cap_sp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, (r_le, λ eq_r. inr (inr eq_r)))
+valid_step {world} {after} (q_inv, p_inv) (capture_defer_below_threshold bm_req bm_force bm_stop _ _ _ _ hp cap_sp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, (r_le, λ eq_r. inr (inr eq_r)))
+valid_step {world} {after} (_, p_inv) (finish_extract_ok bm_req has_pending eff hp pub_sp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  let qa = publish_quiet_acked world bm_req has_pending eff pub_sp in
+  let on_match : false ≡ false → bm_req ≡ world.disk_req_id → cond eff.acknowledged bm_req world.acked_req_id ≡ bm_req =
+    λ _ eq_r.
+      elim pub_sp [
+        | inl (_, _, eq_ack, _, _, _) ↦
+          subst (λ b. cond b bm_req world.acked_req_id ≡ bm_req) (sym eq_ack) refl
+        | inr (bad, _, _, _, _) ↦
+          elim bad [
+            | inl bf ↦ absurd (grind only (bf))
+            | inr neq ↦ absurd (neq (sym eq_r))
+          ]
+      ]
+  in
+  subst ValidWorld (sym eq) (qa, (r_le, on_match))
+valid_step {world} {after} (q_inv, p_inv) (finish_extract_fail bm_req hp eq) =
+  let r_le : bm_req ≤ world.disk_req_id = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, (r_le, λ bad _. absurd (grind only (bad))))
+valid_step {world} {after} (q_inv, _) (after_extract_loop _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, omega)
+valid_step {world} {after} (q_inv, p_inv) (after_extract_release bm_req failed hp ae_sp eq) =
+  let (r_le, on_match) = subst (λ ph. PhaseInv world ph) hp p_inv in
+  let (eq_f, eq_req) : (failed ≡ false) × (world.disk_req_id ≡ bm_req) =
+    elim ae_sp [
+      | inl (_, bad) ↦ absurd (grind only (bad))
+      | inr (inl (_, _, bad)) ↦ absurd (grind only (bad))
+      | inr (inr (f, e, _)) ↦ (f, e)
+    ]
+  in
+  let ack_eq : world.acked_req_id ≡ bm_req = on_match eq_f (sym eq_req) in
+  subst ValidWorld (sym eq) (q_inv, (r_le, λ eq_r. inr (inl (ack_eq ∙ eq_r))))
+valid_step {world} {after} (q_inv, _) (after_extract_exit_failed _ _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, inr (inr (inr refl)))
+valid_step {world} {after} (q_inv, p_inv) (release_lock last_req hp eq) =
+  let (r_le, on_eq) = subst (λ ph. PhaseInv world ph) hp p_inv in
+  subst ValidWorld (sym eq) (q_inv, (r_le, on_eq))
+valid_step {world} {after} (q_inv, _) (after_unlock_reacquire _ _ _ eq) =
+  subst ValidWorld (sym eq) (q_inv, omega)
+valid_step {world} {after} (q_inv, p_inv) (after_unlock_done last_req hp au_sp eq) =
+  let (_, on_eq) = subst (λ ph. PhaseInv world ph) hp p_inv in
+  let handled_here : Handled (record world { phase = Idle }) =
+    elim au_sp [
+      | inl (_, _, _, bad) ↦ absurd (grind only (bad))
+      | inr (why, _) ↦
+        elim why [
+          | inl bad_recheck ↦ absurd (grind only (bad_recheck))
+          | inr (inl is_q) ↦
+            elim (q_inv is_q) [
+              | inl is_z ↦ inl is_z
+              | inr is_a ↦ inr (inl is_a)
+            ]
+          | inr (inr eq_req) ↦ on_eq (sym eq_req)
+        ]
+    ]
+  in
+  subst ValidWorld (sym eq) (q_inv, inr handled_here)
+
+pub always_valid : {first world : World} → ValidWorld first → Run first world → ValidWorld world
+always_valid valid start = valid
+always_valid valid (next run step) = valid_step (always_valid valid run) step
+
+pub no_lost_wakeup_when_idle
+  : {first world : World}
+    → ValidWorld first
+    → Run first world
+    → world.phase ≡ Idle
+    → world.spawned_pending ≡ false
+    → Handled world
+no_lost_wakeup_when_idle {first} {world} valid run is_idle no_spawn =
+  let (_, p_inv) = always_valid valid run in
+  let idle_inv : (world.spawned_pending ≡ true) ⊎ Handled world =
+    subst (λ ph. PhaseInv world ph) is_idle p_inv
+  in
+  elim idle_inv [
+    | inl bad_sp ↦ absurd (grind only (no_spawn, bad_sp))
+    | inr ok ↦ ok
+  ]
+
+pub publish_never_acks_newer_request
+  : (bm_req disk_req : ℕ) (stop_armed force_extract settled has_pending : Bool) (out : PublishResult)
+    → disk_req ≢ bm_req
+    → PublishSpec bm_req disk_req stop_armed force_extract settled has_pending out
+    → (out.acknowledged ≡ false)
+      × (out.next_quiet ≡ false)
+      × (out.next_stop_armed ≡ stop_armed)
+      × (out.next_force_extract ≡ force_extract)
+publish_never_acks_newer_request _ _ _ _ _ _ _ neq (inl (_, eq_r, _, _, _, _)) =
+  absurd (neq eq_r)
+publish_never_acks_newer_request _ _ _ _ _ _ _ _ (inr (_, ack, q, sa, fe)) =
+  (ack, q, sa, fe)
+
+pub slot_wait_trigger_forces_retry
+  : {first wait_w trig_w slot_w : World}
+    → (bm_req : ℕ) (bm_force bm_stop trig_stop trig_force stream_readable idle_ready has_unread meets_thresh : Bool)
+    → (action : CaptureAction)
+    → ValidWorld first
+    → Run first wait_w
+    → wait_w.phase ≡ WaitingSlot bm_req bm_force bm_stop
+    → Step wait_w trig_w
+    → trig_w.disk_req_id ≡ wait_w.disk_req_id + 1
+    → trig_w.phase ≡ WaitingSlot bm_req bm_force bm_stop
+    → Step trig_w slot_w
+    → slot_w.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → slot_w.disk_req_id ≡ trig_w.disk_req_id
+    → CaptureSpec bm_req slot_w.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh action
+    → action ≡ RetryNewRequest
+slot_wait_trigger_forces_retry {first} {wait_w} {trig_w} {slot_w} bm_req bm_force bm_stop _ _ _ _ _ _ action valid run is_wait _ eq_id1 _ _ _ eq_id2 cap_sp =
+  let (_, p_inv) = always_valid valid run in
+  let r_le : bm_req ≤ wait_w.disk_req_id = subst (λ ph. PhaseInv wait_w ph) is_wait p_inv in
+  let neq : slot_w.disk_req_id ≢ bm_req = λ bad. omega in
+  elim cap_sp [
+    | inl (_, act_eq) ↦ act_eq
+    | inr (inl (eq_r, _, _)) ↦ absurd (neq eq_r)
+    | inr (inr (inl (eq_r, _, _, _))) ↦ absurd (neq eq_r)
+    | inr (inr (inr (inl (eq_r, _, _, _, _)))) ↦ absurd (neq eq_r)
+    | inr (inr (inr (inr (eq_r, _, _, _, _)))) ↦ absurd (neq eq_r)
+  ]
+
+pub extract_trigger_forces_loop
+  : {first ext_w trig_w post_w : World}
+    → (bm_req : ℕ) (action : AfterExtractAction)
+    → ValidWorld first
+    → Run first ext_w
+    → ext_w.phase ≡ Extracting bm_req
+    → trig_w.disk_req_id ≡ ext_w.disk_req_id + 1
+    → post_w.disk_req_id ≡ trig_w.disk_req_id
+    → AfterExtractSpec bm_req post_w.disk_req_id false action
+    → action ≡ LoopNextRequest
+extract_trigger_forces_loop {first} {ext_w} {trig_w} {post_w} bm_req action valid run is_ext eq_id1 eq_id2 ae_sp =
+  let (_, p_inv) = always_valid valid run in
+  let r_le : bm_req ≤ ext_w.disk_req_id = subst (λ ph. PhaseInv ext_w ph) is_ext p_inv in
+  let neq : post_w.disk_req_id ≢ bm_req = λ bad. omega in
+  elim ae_sp [
+    | inl (bad_f, _) ↦ absurd (grind only (bad_f))
+    | inr (inl (_, _, act_eq)) ↦ act_eq
+    | inr (inr (_, eq_r, _)) ↦ absurd (neq eq_r)
+  ]
+
+pub release_race_trigger_forces_reacquire
+  : {first rel_w trig_w unl_w : World}
+    → (last_req : ℕ) (action : AfterUnlockAction)
+    → ValidWorld first
+    → Run first rel_w
+    → rel_w.phase ≡ Releasing last_req
+    → trig_w.disk_req_id ≡ rel_w.disk_req_id + 1
+    → trig_w.disk_quiet ≡ false
+    → unl_w.disk_req_id ≡ trig_w.disk_req_id
+    → unl_w.disk_quiet ≡ trig_w.disk_quiet
+    → AfterUnlockSpec last_req unl_w.disk_req_id unl_w.disk_quiet true action
+    → action ≡ TryReacquireLock
+release_race_trigger_forces_reacquire {first} {rel_w} {trig_w} {unl_w} last_req action valid run is_rel eq_id1 eq_q1 eq_id2 eq_q2 au_sp =
+  let (_, p_inv) = always_valid valid run in
+  let (r_le, _) = subst (λ ph. PhaseInv rel_w ph) is_rel p_inv in
+  let neq : unl_w.disk_req_id ≢ last_req = λ bad. omega in
+  let not_q : unl_w.disk_quiet ≡ false = eq_q2 ∙ eq_q1 in
+  elim au_sp [
+    | inl (_, _, _, act_eq) ↦ act_eq
+    | inr (why, _) ↦
+      elim why [
+        | inl bad_rc ↦ absurd (grind only (bad_rc))
+        | inr (inl bad_q) ↦ absurd (grind only (not_q, bad_q))
+        | inr (inr eq_r) ↦ absurd (neq eq_r)
+      ]
+  ]

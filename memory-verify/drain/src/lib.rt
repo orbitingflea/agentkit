@@ -1,0 +1,155 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum CaptureAction {
+    RetryNewRequest,
+    DeferUnreadable,
+    AcknowledgeQuiet,
+    RunExtract,
+    DeferBelowThreshold,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct PublishResult {
+    pub acknowledged: bool,
+    pub next_quiet: bool,
+    pub next_stop_armed: bool,
+    pub next_force_extract: bool,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum AfterExtractAction {
+    LoopNextRequest,
+    ReleaseLock,
+    ExitFailed,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum AfterUnlockAction {
+    TryReacquireLock,
+    Done,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum SpawnAction {
+    SpawnWorker,
+    SkipLockHeld,
+    SkipQuota,
+}
+
+pub fn capture_decision(
+    bm_req_id: u64,
+    disk_req_id: u64,
+    stream_readable: bool,
+    force_extract: bool,
+    idle_ready: bool,
+    has_unread: bool,
+    unread_meets_threshold: bool,
+) -> CaptureAction
+    ensures {
+        specs.CaptureSpec
+            bm_req_id
+            disk_req_id
+            stream_readable
+            force_extract
+            idle_ready
+            has_unread
+            unread_meets_threshold
+            result
+    }
+{
+    if disk_req_id != bm_req_id {
+        return CaptureAction::RetryNewRequest;
+    }
+    if !stream_readable {
+        return CaptureAction::DeferUnreadable;
+    }
+    if !has_unread {
+        return CaptureAction::AcknowledgeQuiet;
+    }
+    if force_extract || idle_ready || unread_meets_threshold {
+        return CaptureAction::RunExtract;
+    }
+    CaptureAction::DeferBelowThreshold
+}
+
+pub fn publish_bookmark(
+    bm_req_id: u64,
+    disk_req_id: u64,
+    disk_stop_armed: bool,
+    disk_force_extract: bool,
+    settled: bool,
+    has_pending: bool,
+) -> PublishResult
+    ensures {
+        specs.PublishSpec
+            bm_req_id
+            disk_req_id
+            disk_stop_armed
+            disk_force_extract
+            settled
+            has_pending
+            result
+    }
+{
+    if settled && disk_req_id == bm_req_id {
+        PublishResult {
+            acknowledged: true,
+            next_quiet: true,
+            next_stop_armed: if has_pending { disk_stop_armed } else { false },
+            next_force_extract: if has_pending { disk_force_extract } else { false },
+        }
+    } else {
+        PublishResult {
+            acknowledged: false,
+            next_quiet: false,
+            next_stop_armed: disk_stop_armed,
+            next_force_extract: disk_force_extract,
+        }
+    }
+}
+
+pub fn after_extract_decision(
+    handled_req_id: u64,
+    disk_req_id: u64,
+    failed: bool,
+) -> AfterExtractAction
+    ensures { specs.AfterExtractSpec handled_req_id disk_req_id failed result }
+{
+    if failed {
+        return AfterExtractAction::ExitFailed;
+    }
+    if disk_req_id != handled_req_id {
+        return AfterExtractAction::LoopNextRequest;
+    }
+    AfterExtractAction::ReleaseLock
+}
+
+pub fn after_unlock_decision(
+    last_seen_req_id: u64,
+    disk_req_id: u64,
+    disk_quiet: bool,
+    recheck_allowed: bool,
+) -> AfterUnlockAction
+    ensures {
+        specs.AfterUnlockSpec last_seen_req_id disk_req_id disk_quiet recheck_allowed result
+    }
+{
+    if recheck_allowed && !disk_quiet && disk_req_id != last_seen_req_id {
+        return AfterUnlockAction::TryReacquireLock;
+    }
+    AfterUnlockAction::Done
+}
+
+pub fn trigger_spawn_decision(lock_held: bool, quota_blocked: bool) -> SpawnAction
+    ensures { specs.TriggerSpawnSpec lock_held quota_blocked result }
+{
+    if quota_blocked {
+        return SpawnAction::SkipQuota;
+    }
+    if lock_held {
+        return SpawnAction::SkipLockHeld;
+    }
+    SpawnAction::SpawnWorker
+}

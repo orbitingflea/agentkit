@@ -1,6 +1,6 @@
 # Verification models for agentkit memory
 
-This Bazel module formally verifies the core stateful invariants of `agentkit.memory` in [Rattle](https://github.com/anthropics/rattle) and AnTT. It builds no runtime binary and adds no dependency to the Python package; `bazel build //conflicts:conflicts //journal:journal` runs the proof checker over every contract and multi-step theorem.
+This Bazel module formally verifies the core stateful invariants of `agentkit.memory` in [Rattle](https://github.com/anthropics/rattle) and AnTT. It builds no runtime binary and adds no dependency to the Python package; `bazel build //conflicts:conflicts //journal:journal //drain:drain` runs the proof checker over every contract and multi-step theorem.
 
 ## What is proven
 
@@ -22,6 +22,14 @@ Models `commit_and_apply_journal_locked`, `apply_committed_journal_locked`, and 
 - Running `recover_pending_tx` from any reachable state succeeds without raising a spurious external-mutation error and yields either the exact pre-transaction store (if the journal was not committed) or the exact post-transaction store (if the journal was committed).
 - Replaying the committed journal again after all operations are applied is idempotent and yields the exact post-transaction store.
 
+### Extraction bookmark and drainer wakeup liveness (`drain/`)
+
+Models `_drain_transcript` and `drain_all` in `src/agentkit/memory/_drain.py`, `record_request`, `capture_batch`, and `TranscriptBatch.publish` in `src/agentkit/memory/_bookmarks.py`, and `_try_spawn_drainer` in `src/agentkit/memory/_spawn.py`:
+
+- Every `publish_bookmark` call only acknowledges a request (`acknowledged`, `quiet`, clearing `stop_at` and `force_extract`) when `settled` holds and `disk_req_id == bm_req_id`; any newer concurrent `request_id` keeps its armed flags unacknowledged.
+- Across arbitrary multi-step runs (`World` / `Step` / `Run`) with concurrent triggers arriving during claim, slot wait, capture, extraction, or lock release, `ValidWorld` is preserved and from every reachable `Idle` state with no spawned worker pending, the latest `request_id` is handled (never triggered, acknowledged, or explicitly boundedly deferred by below-threshold idle wait, quota breaker, unreadable stream, or failed extraction).
+- A trigger arriving during slot wait forces `capture_decision` to return `RetryNewRequest`; a trigger arriving during extraction forces `after_extract_decision` to return `LoopNextRequest`; and a trigger arriving in the lock-release race window forces `after_unlock_decision` to return `TryReacquireLock`.
+
 ## What is assumed
 
 - Python callers translate real pool snapshots, redirect tables, SHA-256 digests, and receipt logs faithfully into these decision rules.
@@ -35,5 +43,5 @@ Models `commit_and_apply_journal_locked`, `apply_committed_journal_locked`, and 
 See [Development](../docs/development.md). Run the proof targets with:
 
 ```sh
-cd memory-verify && bazel build --override_module="rattle=$RATTLE/rattle" //conflicts:conflicts //journal:journal
+cd memory-verify && bazel build --override_module="rattle=$RATTLE/rattle" //conflicts:conflicts //journal:journal //drain:drain
 ```
