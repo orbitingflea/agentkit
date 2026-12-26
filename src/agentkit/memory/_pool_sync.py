@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -21,6 +20,7 @@ from agentkit._store_access import (
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._bookmarks import append_review_needed
+from agentkit.memory._config import resolve_synced_url
 from agentkit.memory._ids import mint_item_id
 from agentkit.memory._journal import (
     build_journal_op,
@@ -197,15 +197,6 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
             ops=ops,
             from_owner=True,
         )
-
-
-def resolve_synced_url(
-    effective: Path | None, configured: Path | None, url: str | None
-) -> str | None:
-    """Keep `url` only when `effective` resolves to `configured`."""
-    if effective is None or configured is None or not url:
-        return None
-    return url if os.path.realpath(effective) == os.path.realpath(configured) else None
 
 
 def check_copy_has_owner(root: Path, paths: HostPaths) -> None:

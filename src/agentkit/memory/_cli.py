@@ -6,46 +6,14 @@ import argparse
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit._markdown import render
-from agentkit.memory import (
-    AgentKitMemoryError,
-    CatalogEntry,
-    HostPaths,
-    LintIssue,
-    Pool,
-    ValidationError,
-    commit_v3_snapshot,
-    init_v3_pool,
-    lint_store,
-    list_catalog,
-    load_host_config,
-    load_routing,
-    read_item_detail,
-    repair_routing,
-    show_source,
-)
-from agentkit.memory._cli_ops import (
-    _cmd_compact,
-    _cmd_drain,
-    _cmd_extract,
-    _cmd_hook,
-    _cmd_nudge,
-    _cmd_serve,
-    _cmd_stats,
-    _parse_pool_filters,
-    _print_json,
-    _print_warnings,
-    _resolve_store_args,
-)
 from agentkit.memory._cli_parser import _build_parser
-from agentkit.memory._conflicts import ConflictRecord
-from agentkit.memory._move import KeptText, move_item_to_page
-from agentkit.memory._pool_sync import sync_shared_pool
-from agentkit.memory._selector_format import format_catalog_line
-from agentkit.memory._store import resolve_target_pools
-from agentkit.memory._write import NewItem, write_item
+
+if TYPE_CHECKING:
+    from agentkit.memory import CatalogEntry, LintIssue
+    from agentkit.memory._conflicts import ConflictRecord
 
 
 def _print_issues(issues: Iterable[LintIssue]) -> None:
@@ -67,6 +35,8 @@ def _entry_dict(entry: CatalogEntry) -> dict[str, str]:
 
 
 def _print_entries(entries: Iterable[CatalogEntry], *, is_buffer: bool = False) -> None:
+    from agentkit.memory._selector_format import format_catalog_line
+
     for e in entries:
         print(
             format_catalog_line(
@@ -97,6 +67,21 @@ def _conflict_dict(rec: ConflictRecord) -> dict[str, Any]:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    from agentkit.memory import (
+        AgentKitMemoryError,
+        HostPaths,
+        Pool,
+        commit_v3_snapshot,
+        init_v3_pool,
+    )
+    from agentkit.memory._cli_ops import (
+        _parse_pool_filters,
+        _print_json,
+        _resolve_store_args,
+    )
+    from agentkit.memory._pool_sync import sync_shared_pool
+    from agentkit.memory._store import resolve_target_pools
+
     store = _resolve_store_args(args)
     pools = _parse_pool_filters(args.pools)
     target_pools = resolve_target_pools(store.layout, pools)
@@ -137,6 +122,14 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_lint(args: argparse.Namespace) -> int:
+    from agentkit.memory import lint_store, repair_routing
+    from agentkit.memory._cli_ops import (
+        _parse_pool_filters,
+        _print_json,
+        _print_warnings,
+        _resolve_store_args,
+    )
+
     store = _resolve_store_args(args)
     pools = _parse_pool_filters(args.pools)
     repaired_files: tuple[str, ...] = ()
@@ -188,6 +181,14 @@ def _cmd_lint(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    from agentkit.memory import ValidationError, list_catalog, load_routing
+    from agentkit.memory._cli_ops import (
+        _parse_pool_filters,
+        _print_json,
+        _print_warnings,
+        _resolve_store_args,
+    )
+
     store = _resolve_store_args(args)
     pools = _parse_pool_filters(args.pools)
     snap = list_catalog(store.layout, pools=pools, state_dir=store.state_dir)
@@ -293,6 +294,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_read(args: argparse.Namespace) -> int:
+    from agentkit.memory import read_item_detail
+    from agentkit.memory._cli_ops import _print_json, _resolve_store_args
+
     store = _resolve_store_args(args)
     detail = read_item_detail(
         store.layout.synced,
@@ -374,6 +378,14 @@ def _cmd_read(args: argparse.Namespace) -> int:
 
 
 def _cmd_write(args: argparse.Namespace) -> int:
+    from agentkit.memory import Pool, load_host_config
+    from agentkit.memory._cli_ops import (
+        _print_json,
+        _print_warnings,
+        _resolve_store_args,
+    )
+    from agentkit.memory._write import NewItem, write_item
+
     config = load_host_config(args.host)
     store = _resolve_store_args(args, host_paths=config.paths)
     item_id, warnings = write_item(
@@ -400,6 +412,14 @@ def _cmd_write(args: argparse.Namespace) -> int:
 
 
 def _cmd_move(args: argparse.Namespace) -> int:
+    from agentkit.memory import ValidationError
+    from agentkit.memory._cli_ops import (
+        _print_json,
+        _print_warnings,
+        _resolve_store_args,
+    )
+    from agentkit.memory._move import KeptText, move_item_to_page
+
     store = _resolve_store_args(args)
     kept = (args.keep_body, args.keep_summary, args.keep_keywords)
     keep = None
@@ -424,6 +444,9 @@ def _cmd_move(args: argparse.Namespace) -> int:
 
 
 def _cmd_source(args: argparse.Namespace) -> int:
+    from agentkit.memory import show_source
+    from agentkit.memory._cli_ops import _print_json, _resolve_store_args
+
     store = _resolve_store_args(args, require_store=False)
     roots = (*store.transcript_roots, *args.transcript_roots)
     repo_root = args.repo_root if args.repo_root is not None else store.repo_root
@@ -466,29 +489,29 @@ def _cmd_source(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-_COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "init": _cmd_init,
-    "lint": _cmd_lint,
-    "list": _cmd_list,
-    "read": _cmd_read,
-    "write": _cmd_write,
-    "move": _cmd_move,
-    "source": _cmd_source,
-    "compact": _cmd_compact,
-    "drain": _cmd_drain,
-    "extract": _cmd_extract,
-    "nudge": _cmd_nudge,
-    "stats": _cmd_stats,
-    "serve": _cmd_serve,
-    "hook": _cmd_hook,
-}
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Run CLI command and return exit code (0 ok, 1 failure, 2 input/config error)."""
     args = _build_parser().parse_args(argv)
+    from agentkit.memory import AgentKitMemoryError, _cli_ops
+
+    commands: dict[str, Callable[[argparse.Namespace], int]] = {
+        "init": _cmd_init,
+        "lint": _cmd_lint,
+        "list": _cmd_list,
+        "read": _cmd_read,
+        "write": _cmd_write,
+        "move": _cmd_move,
+        "source": _cmd_source,
+        "compact": _cli_ops._cmd_compact,
+        "drain": _cli_ops._cmd_drain,
+        "extract": _cli_ops._cmd_extract,
+        "nudge": _cli_ops._cmd_nudge,
+        "stats": _cli_ops._cmd_stats,
+        "serve": _cli_ops._cmd_serve,
+        "hook": _cli_ops._cmd_hook,
+    }
     try:
-        return _COMMANDS[args.command](args)
+        return commands[args.command](args)
     except AgentKitMemoryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

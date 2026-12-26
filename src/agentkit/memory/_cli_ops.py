@@ -9,46 +9,22 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from agentkit._markdown import render
-from agentkit.agent import (
-    ConfigError as AgentConfigError,
-)
-from agentkit.agent import (
-    FileSessionTarget,
-    SessionTarget,
-    T3SessionTarget,
-    default_transcript_roots,
-)
 from agentkit.memory import (
-    CompactorConfig,
     ConfigError,
     HostPaths,
     Pool,
     StoreLayout,
     ValidationError,
-    append_event,
-    compute_stats,
     default_host_config_path,
     default_state_dir,
-    drain_all,
-    extract_session,
-    format_stats_text,
-    load_host_config,
     load_host_paths,
-    load_routing,
-    nudge_organizer,
-    run_agentkit_hook_stdio,
-    run_compactor,
 )
-from agentkit.memory._bookmarks import resolve_session_targets
-from agentkit.memory._drain import _drain_transcript
-from agentkit.memory._journal import check_pool_owned, is_pool_copy
-from agentkit.memory._pool_server import PoolServer
-from agentkit.memory._pool_sync import resolve_synced_url
-from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
+from agentkit.memory._config import resolve_synced_url
 
-_NO_STORE_MESSAGE = render("memory/cli#paths")
+if TYPE_CHECKING:
+    from agentkit.agent import SessionTarget
 
 
 def _cli_targets(args: argparse.Namespace) -> list[SessionTarget]:
@@ -56,6 +32,14 @@ def _cli_targets(args: argparse.Namespace) -> list[SessionTarget]:
         raise ValidationError("--t3-base-dir requires --t3-thread")
     if not args.t3_threads and not args.transcript:
         return []
+    from agentkit.agent import (
+        ConfigError as AgentConfigError,
+    )
+    from agentkit.agent import (
+        FileSessionTarget,
+        T3SessionTarget,
+    )
+
     base_str = str(args.t3_base_dir) if args.t3_base_dir is not None else None
     try:
         return [
@@ -125,16 +109,21 @@ def _resolve_store_args(
         else (host_paths.layout if host_paths else StoreLayout())
     )
     if require_store and not layout.is_configured:
-        raise ConfigError(_NO_STORE_MESSAGE)
+        from agentkit._markdown import render
+
+        raise ConfigError(render("memory/cli#paths"))
     state_dir = (
         raw_state
         if raw_state is not None
         else (host_paths.state_dir if host_paths else default_state_dir())
     )
     sources = host_paths.sources if host_paths else None
-    roots = (
-        sources.transcript_roots if sources is not None else default_transcript_roots()
-    )
+    if sources is not None:
+        roots = sources.transcript_roots
+    else:
+        from agentkit.agent import default_transcript_roots
+
+        roots = default_transcript_roots()
     return _ResolvedStore(
         layout=layout,
         state_dir=state_dir,
@@ -149,6 +138,8 @@ def _resolve_store_args(
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    from agentkit.memory._pool_server import PoolServer
+
     PoolServer(
         (args.bind, args.port),
         paths=load_host_paths(args.host),
@@ -158,6 +149,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_drain(args: argparse.Namespace) -> int:
+    from agentkit.memory import append_event, drain_all
+    from agentkit.memory._drain import _drain_transcript
+
     state_dir = _resolve_store_args(args, require_store=False).state_dir
     if args.drain_all:
         summary = drain_all(state_dir, host_config=args.host)
@@ -197,6 +191,8 @@ def _cmd_drain(args: argparse.Namespace) -> int:
 
 
 def _cmd_nudge(args: argparse.Namespace) -> int:
+    from agentkit.memory import nudge_organizer
+
     store = _resolve_store_args(args)
     outcome = nudge_organizer(
         store.layout.synced,
@@ -220,6 +216,9 @@ def _cmd_nudge(args: argparse.Namespace) -> int:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
+    from agentkit.memory import extract_session, load_host_config
+    from agentkit.memory._bookmarks import resolve_session_targets
+
     cfg = load_host_config(args.host)
     store = _resolve_store_args(args, host_paths=cfg.paths)
     validated = resolve_session_targets(
@@ -267,6 +266,10 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 
 def _cmd_compact(args: argparse.Namespace) -> int:
+    from agentkit.memory import load_host_config, load_routing, run_compactor
+    from agentkit.memory._journal import check_pool_owned, is_pool_copy
+    from agentkit.memory._store import pool_store_toml_path, resolve_target_pools
+
     cfg = load_host_config(args.host)
     store = _resolve_store_args(args, host_paths=cfg.paths)
     layout, state_dir = store.layout, store.state_dir
@@ -370,6 +373,13 @@ def _cmd_compact(args: argparse.Namespace) -> int:
 def _cmd_stats(args: argparse.Namespace) -> int:
     if args.days < 1:
         raise ValidationError("--days must be a positive integer")
+    from agentkit.memory import (
+        CompactorConfig,
+        compute_stats,
+        format_stats_text,
+        load_host_config,
+    )
+
     store = _resolve_store_args(args, require_store=False)
     limits = CompactorConfig()
     if args.host is not None or default_host_config_path().is_file():
@@ -395,6 +405,8 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 
 def _cmd_hook(args: argparse.Namespace) -> int:
+    from agentkit.memory import run_agentkit_hook_stdio
+
     return run_agentkit_hook_stdio(
         host_config=args.host, spawn_on_stop=not args.no_spawn
     )

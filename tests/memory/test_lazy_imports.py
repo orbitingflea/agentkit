@@ -1,0 +1,296 @@
+"""Regression tests for lazy `agentkit.memory` re-exports and deferred CLI/hook imports."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import typing
+from pathlib import Path
+
+import pytest
+
+import agentkit.memory
+from agentkit.memory import Pool, SessionContext, append_item, init_v3_pool
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC = REPO_ROOT / "src"
+
+_FORBIDDEN_FAST_MODULES = (
+    "agentkit.memory._compactor",
+    "agentkit.memory._compactor_context",
+    "agentkit.memory._compactor_due",
+    "agentkit.memory._compactor_mcp",
+    "agentkit.memory._compactor_plan",
+    "agentkit.memory._compactor_wake",
+    "agentkit.memory._drain",
+    "agentkit.memory._extract",
+    "agentkit.memory._extract_io",
+    "agentkit.memory._extract_validate",
+    "agentkit.memory._git_commit",
+    "agentkit.memory._lint",
+    "agentkit.memory._move",
+    "agentkit.memory._ops",
+    "agentkit.memory._pool_server",
+    "agentkit.memory._pool_sync",
+    "agentkit.memory._publish",
+    "agentkit.memory._publish_gates",
+    "agentkit.memory._source",
+    "agentkit.memory._spawn",
+    "agentkit.memory._stats",
+    "agentkit.memory._sync_git",
+    "agentkit.memory._sync_merge",
+    "agentkit.memory._write",
+    "agentkit.memory._write_lint",
+    "http.client",
+    "sqlite3",
+    "urllib.request",
+)
+
+
+def _run_probe(code: str, *, home: Path, stdin: str | None = None) -> list[str]:
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "PYTHONPATH": str(SRC),
+    }
+    env.pop("AGENT_LAUNCH_HOOK", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        input=stdin,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _make_host_and_item(
+    tmp_path: Path, *, synced_url: str | None = None
+) -> tuple[Path, Path, str]:
+    synced = tmp_path / "synced"
+    local = tmp_path / "local"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    init_v3_pool(local, Pool.LOCAL)
+    item_id, _ = append_item(
+        synced,
+        Pool.SYNCED,
+        host_tag="aa",
+        keywords="lazy, imports, fast-path",
+        summary="Lazy memory CLI import regression fixture",
+        sources=("repo:README.md#L1-L1#sha:000000000000",),
+        body="Regression fixture body for memory read fast path.",
+        state_dir=state,
+        auto_commit=False,
+    )
+    url_line = f'synced_url = "{synced_url}"\n' if synced_url else ""
+    host = tmp_path / "host.toml"
+    host.write_text(
+        f"""\
+[host]
+id = "test-host"
+tag = "aa"
+
+[paths]
+synced = "{synced}"
+local = "{local}"
+state_dir = "{state}"
+{url_line}
+[profiles.default]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "medium"
+
+[extractor]
+profile = "default"
+nudge_on_stop = true
+""",
+        encoding="utf-8",
+    )
+    return host, state, item_id
+
+
+def test_memory_public_exports_dir_from_import_and_cached_identity(
+    tmp_path: Path,
+) -> None:
+    expected = set(agentkit.memory.__all__)
+    assert expected <= set(dir(agentkit.memory))
+    assert "DEFAULT_TRANSCRIPT_ROOTS" not in agentkit.memory.__all__
+    assert "DEFAULT_TRANSCRIPT_ROOTS" in dir(agentkit.memory)
+
+    missing = "nonexistent_memory_symbol_for_test"
+    with pytest.raises(AttributeError):
+        getattr(agentkit.memory, missing)
+
+    probe = """
+import json
+import agentkit.memory as pkg
+
+all_names = list(pkg.__all__)
+dir_names = set(dir(pkg))
+assert set(all_names) <= dir_names
+assert "DEFAULT_TRANSCRIPT_ROOTS" not in all_names
+assert "DEFAULT_TRANSCRIPT_ROOTS" in dir_names
+
+ns = {}
+for name in (*all_names, "DEFAULT_TRANSCRIPT_ROOTS"):
+    exec(f"from agentkit.memory import {name}", ns)
+    first = getattr(pkg, name)
+    second = getattr(pkg, name)
+    assert ns[name] is first
+    assert first is second
+    assert name in pkg.__dict__
+print(json.dumps(all_names))
+"""
+    resolved = _run_probe(probe, home=tmp_path)
+    assert resolved == list(agentkit.memory.__all__)
+
+
+def test_session_context_get_type_hints_resolves_session_target() -> None:
+    from agentkit.memory._session import ReadResult
+
+    hints = typing.get_type_hints(SessionContext)
+    assert set(hints) == {"injected", "target", "read"}
+    assert hints["target"] is not None
+
+    read_hints = typing.get_type_hints(ReadResult)
+    assert "conflicts" in read_hints
+
+
+@pytest.mark.skipif(shutil.which("pyrefly") is None, reason="pyrefly not installed")
+def test_memory_lazy_exports_reject_unknown_attribute_statically(
+    tmp_path: Path,
+) -> None:
+    bad = tmp_path / "bad_memory_attr.py"
+    bad.write_text(
+        "import agentkit.memory\nx = agentkit.memory.no_such_symbol\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            "pyrefly",
+            "check",
+            "--preset",
+            "default",
+            "--python-interpreter-path",
+            sys.executable,
+            "--search-path",
+            str(SRC),
+            str(bad),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "missing-attribute" in proc.stdout + proc.stderr
+
+
+def test_memory_help_skips_heavy_imports(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    probe = """
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        rc = main(["memory", "--help"])
+    except SystemExit as exc:
+        rc = exc.code
+assert rc == 0
+assert "usage: agentkit memory" in buf.getvalue()
+print(json.dumps(sorted(sys.modules)))
+"""
+    loaded = set(_run_probe(probe, home=home))
+    forbidden = (
+        *_FORBIDDEN_FAST_MODULES,
+        "agentkit.memory._cli_ops",
+        "agentkit.memory._config",
+        "agentkit.memory._hooks",
+        "agentkit.memory._session",
+        "agentkit.memory._store",
+        "agentkit.memory._types",
+    )
+    unexpected = sorted(mod for mod in forbidden if mod in loaded)
+    assert not unexpected, unexpected
+
+
+def test_memory_hook_prompt_submit_and_noop_skip_heavy_imports(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    host, state, _ = _make_host_and_item(tmp_path)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text('{"type":"user","message":"hello"}\n', encoding="utf-8")
+
+    noop_ev = json.dumps({"event": "PreToolUse", "session_id": "sid-noop"})
+    prompt_ev = json.dumps(
+        {
+            "event": "PromptSubmit",
+            "session_id": "sid-prompt",
+            "launch": "interactive-cli",
+            "transcript_path": str(transcript),
+            "prompt": "hello",
+        }
+    )
+
+    for label, payload, extra_forbidden in (
+        (
+            "noop",
+            noop_ev,
+            (
+                "agentkit.memory._bookmarks",
+                "agentkit.memory._session_lifecycle",
+                "agentkit.memory._store",
+            ),
+        ),
+        ("prompt", prompt_ev, ()),
+    ):
+        probe = f"""
+import io, json, sys
+from agentkit.cli import main
+
+sys.stdin = io.StringIO(sys.stdin.read())
+rc = main(["memory", "hook", "agentkit", "--host", {str(host)!r}, "--no-spawn"])
+assert rc == 0
+print(json.dumps(sorted(sys.modules)))
+"""
+        loaded = set(_run_probe(probe, home=home, stdin=payload))
+        unexpected = sorted(
+            mod for mod in (*_FORBIDDEN_FAST_MODULES, *extra_forbidden) if mod in loaded
+        )
+        assert not unexpected, f"{label}: {unexpected}"
+
+    assert list((state / "bookmarks").glob("*.json")), "expected PromptSubmit bookmark"
+
+
+def test_memory_read_skips_heavy_imports(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    host, _, item_id = _make_host_and_item(tmp_path, synced_url="http://127.0.0.1:8766")
+    probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = main(["memory", "read", {item_id!r}, "--host", {str(host)!r}, "--no-log", "--json"])
+assert rc == 0
+payload = json.loads(buf.getvalue())
+assert payload["id"] == {item_id!r}
+assert "Regression fixture body" in payload["body"]
+print(json.dumps(sorted(sys.modules)))
+"""
+    loaded = set(_run_probe(probe, home=home))
+    unexpected = sorted(mod for mod in _FORBIDDEN_FAST_MODULES if mod in loaded)
+    assert not unexpected, unexpected

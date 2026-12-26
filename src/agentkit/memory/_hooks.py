@@ -7,25 +7,19 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agentkit.agent import SessionTarget, resolve_hook_batch_target
 from agentkit.memory import ConfigError, HostPaths, StoreLayout
-from agentkit.memory._bookmarks import record_target_trigger
 from agentkit.memory._config import load_host_paths
 from agentkit.memory._hook_policy import is_organizer_payload
-from agentkit.memory._session_lifecycle import (
-    check_read_freshness,
-    format_read_freshness,
-    replay_session,
-)
 from agentkit.memory._session_state import (
     _log_event_safe,
     default_state_dir,
     load_session_context,
 )
-from agentkit.memory._spawn import _resolve_extractor_policy, _try_spawn_drainer
-from agentkit.memory._store import initialized_pools
+
+if TYPE_CHECKING:
+    from agentkit.agent import SessionTarget
 
 _LIFECYCLE_EVENTS = frozenset({"PromptSubmit", "PostCompact", "Stop"})
 
@@ -54,8 +48,14 @@ def _record_hook_trigger(
     host_config: Path | None,
     spawn: bool,
 ) -> bool:
-    if target is None or not initialized_pools(host_paths.layout):
+    if target is None:
         return False
+    from agentkit.memory._store import initialized_pools
+
+    if not initialized_pools(host_paths.layout):
+        return False
+
+    from agentkit.memory._bookmarks import record_target_trigger
 
     now = time.time()
     reason = (
@@ -75,6 +75,8 @@ def _record_hook_trigger(
         now=now,
     )
     if spawn and event in ("PostCompact", "Stop"):
+        from agentkit.memory._spawn import _resolve_extractor_policy, _try_spawn_drainer
+
         _, _, profile = _resolve_extractor_policy(host_config)
         _try_spawn_drainer(
             key,
@@ -110,10 +112,14 @@ def _dispatch(
         return None
 
     ctx = load_session_context(session, state_dir=host_paths.state_dir)
+    from agentkit.agent import resolve_hook_batch_target
+
     session_target = resolve_hook_batch_target((payload,), fallback_target=ctx.target)
 
     if event != "Stop":
         if event == "PostCompact":
+            from agentkit.memory._session_lifecycle import replay_session
+
             plan = replay_session(
                 layout.synced,
                 layout.local,
@@ -124,6 +130,11 @@ def _dispatch(
             )
             rendered = plan.text
         else:
+            from agentkit.memory._session_lifecycle import (
+                check_read_freshness,
+                format_read_freshness,
+            )
+
             freshness = check_read_freshness(
                 layout.synced,
                 layout.local,
