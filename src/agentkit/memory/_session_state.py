@@ -10,6 +10,7 @@ import json
 import math
 import os
 import shlex
+import stat
 from collections.abc import Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -286,19 +287,36 @@ def _next_injected_seq(injected: Mapping[str, Mapping[str, Any]]) -> int:
 
 
 def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | None]:
-    if state_path.is_symlink():
-        raise AgentKitMemoryError(
-            f"session state file cannot be a symlink: {state_path}"
-        )
     state = _SessionState()
-    if not state_path.exists():
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(state_path, flags)
+    except FileNotFoundError:
+        return state, None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP and state_path.is_symlink():
+            raise AgentKitMemoryError(
+                f"session state file cannot be a symlink: {state_path}"
+            ) from exc
+        state.warnings.append(f"reset corrupted session snapshot: {exc}")
         return state, None
     try:
-        raw_bytes = state_path.read_bytes()
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            state.warnings.append(
+                f"reset corrupted session snapshot: not a regular file: {state_path}"
+            )
+            return state, None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw_bytes = handle.read()
         data = json.loads(raw_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         state.warnings.append(f"reset corrupted session snapshot: {exc}")
         return state, None
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if not isinstance(data, dict):
         state.warnings.append("reset corrupted session snapshot: expected JSON object")
         return state, None
@@ -357,7 +375,8 @@ def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | Non
                 }
     else:
         state.warnings.append("ignored malformed 'read' table in session snapshot")
-    return state, raw_bytes if not state.warnings else None
+    can_skip = not state.warnings and stat.S_IMODE(st.st_mode) == 0o600
+    return state, raw_bytes if can_skip else None
 
 
 def _load_session_state(state_path: Path) -> _SessionState:

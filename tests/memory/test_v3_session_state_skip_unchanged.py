@@ -208,6 +208,17 @@ def test_corruption_and_normalization_recovery_write_atomically(
     assert len(writes) == 4
     assert json.loads(snap_path.read_text(encoding="utf-8"))["read"] == {}
 
+    # 5. Canonical bytes with overly broad permissions (0644) rewrite to restore 0600.
+    snap_path.chmod(0o644)
+    f_perm = check_read_freshness(synced, None, session=session, state_dir=state)
+    assert f_perm.warnings == ()
+    assert len(writes) == 5
+    assert (snap_path.stat().st_mode & 0o777) == 0o600
+
+    # Subsequent unchanged call skips write now that mode is 0600 and bytes are canonical.
+    check_read_freshness(synced, None, session=session, state_dir=state)
+    assert len(writes) == 5
+
 
 def test_target_change_and_read_freshness_changes_write_atomically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -292,11 +303,15 @@ def test_deferred_freshness_notices_write_on_progress_then_skip_when_done(
 
     seen: list[str] = []
     batches = 0
-    while (
-        found := check_read_freshness(synced, None, session="s-defer", state_dir=state)
-    ).has_changes:
+    for _ in range(len(ids) + 1):
+        found = check_read_freshness(synced, None, session="s-defer", state_dir=state)
+        if not found.has_changes:
+            break
+        assert found.updated_read
         seen.extend(e.id for e in found.updated_read)
         batches += 1
+    else:
+        pytest.fail("deferred freshness did not converge")
 
     assert batches > 1
     assert sorted(seen) == ids
