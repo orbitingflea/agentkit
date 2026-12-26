@@ -132,6 +132,8 @@ def test_written_item_equals_an_extracted_one(host: _Host) -> None:
 
 def test_extractor_is_told_about_the_written_item(host: _Host) -> None:
     _, out, _ = host.write("--quote", _CHOICE)
+    ((_, _, bookmark),) = iter_bookmarks(host.state)
+    assert bookmark.is_quiet()
     prompts: list[str] = []
 
     def extract(request: OrganizerRequest) -> OrganizerResult:
@@ -159,10 +161,12 @@ def test_quote_must_be_in_the_conversation(host: _Host) -> None:
         "input": {"command": f"agentkit memory write --quote '{false_quote}'"},
     }
     host.say("assistant", [call])
-    for quotes in ([false_quote], [_CHOICE, false_quote], [" "]):
+    for quotes in ([false_quote], [false_quote], [_CHOICE, false_quote], [" "]):
         options = [part for quote in quotes for part in ("--quote", quote)]
         code, _, err = host.write(*options)
         assert code == 2 and "quote" in err
+        result = {"tool_use_id": "t1", "is_error": True, "content": err}
+        host.say("user", [{"type": "tool_result"} | result])
     assert host.items() == []
 
 
@@ -192,11 +196,11 @@ def test_correction_opens_a_conflict_with_a_known_item(host: _Host) -> None:
 
 
 def test_wording_check_needs_a_reason_to_pass(host: _Host) -> None:
-    body = "\n".join(f"- Step {n}" for n in range(5))
+    body = "Finished step 3 of the release."
     code, _, err = host.write("--quote", _CHOICE, body=body)
-    assert code == 2 and "multi_fact_bundle" in err
+    assert code == 2 and "episodic_progress_log" in err
     code, _, _ = host.write(
-        "--quote", _CHOICE, "--force-reason", "one checklist", body=body
+        "--quote", _CHOICE, "--force-reason", "a lasting fact", body=body
     )
     assert code == 0 and len(host.items()) == 1
 

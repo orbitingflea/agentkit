@@ -67,7 +67,6 @@ agentkit memory write --session <session_id> --pool synced|local \
 - `--quote` is verbatim text from one message or tool call of this session. Tool output does not count. The quotes together must support every claim in the item.
 - `synced` items hold on every machine and contain no machine-local paths or `l-*` IDs. Facts about this machine go to `local`.
 - To correct an item, read it, then write the corrected fact with `--revises <id>`.
-- Other sessions see the item immediately.
 
 Queue a non-blocking extraction nudge instead when the user asks to forget something:
 

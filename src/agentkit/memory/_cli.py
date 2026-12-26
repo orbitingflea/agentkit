@@ -390,7 +390,6 @@ def _cmd_write(args: argparse.Namespace) -> int:
         session=args.session,
         config=config,
         state_dir=store.state_dir,
-        host_config=args.host,
     )
     if args.as_json:
         _print_json({"id": item_id, "warnings": warnings})

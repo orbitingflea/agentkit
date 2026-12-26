@@ -19,7 +19,7 @@ from agentkit.memory import (
 from agentkit.memory._bookmarks import (
     bookmark_path,
     load_bookmark,
-    record_request,
+    record_written_item,
     target_key,
 )
 from agentkit.memory._extract_io import (
@@ -52,19 +52,15 @@ class NewItem:
     force_reason: str = ""
 
 
-def _find_quote(stream: SessionStreamBatch, quote: str) -> int:
+def _find_quote(stream: SessionStreamBatch, quote: str) -> int | None:
     """Return the first message or tool call that holds `quote`, except calls of this command."""
     wanted = normalize_excerpt(quote)
-    if not wanted:
-        raise ValidationError("evidence quote cannot be empty")
     for event in stream.events:
         text = normalize_excerpt(event.text)
         is_own_call = event.kind == "tool_call" and _COMMAND in text
-        if wanted in text and not is_own_call:
+        if wanted and wanted in text and not is_own_call:
             return event.seq
-    raise ValidationError(
-        f"quote not found verbatim in one message of this session: {quote!r}"
-    )
+    return None
 
 
 def _check_evidence(
@@ -75,6 +71,10 @@ def _check_evidence(
     session: str,
     delivered_ids: frozenset[str],
 ) -> _ValidatedDraft:
+    """Check `item` as an Extractor draft.
+
+    The transcript can keep an error message, so an error does not repeat the quote.
+    """
     try:
         stream = target.read(cursor=target.initial_cursor())
     except AgentKitAgentError as exc:
@@ -85,8 +85,13 @@ def _check_evidence(
     if not stream or not window:
         raise ValidationError(f"session has no messages: {session!r}")
     evidence = []
-    for quote in item.quotes:
+    for number, quote in enumerate(item.quotes, 1):
         line = _find_quote(stream, quote)
+        if line is None:
+            raise ValidationError(
+                f"quote {number} is not verbatim text of one message or tool call "
+                "of this session"
+            )
         evidence.append({"line_start": line, "line_end": line, "quote": quote})
     draft, error = _validate_single_draft(
         {
@@ -151,7 +156,6 @@ def write_item(
     session: str,
     config: HostConfig,
     state_dir: Path,
-    host_config: Path | None = None,
 ) -> tuple[str, list[str]]:
     """Add `item` to the L0 buffer, and return its ID and the warnings."""
     layout = validate_pool_roots(layout.synced, layout.local)
@@ -205,16 +209,7 @@ def write_item(
             raise ValidationError("; ".join(warnings))
     else:
         warnings = list(published.warnings)
-    record_request(
-        bookmark,
-        layout,
-        target,
-        session=session,
-        host_config=host_config,
-        reason="",
-        force_extract=False,
-        summaries=[{"id": item_id, "summary": draft.summary}],
-    )
+    record_written_item(bookmark, target, item_id=item_id, summary=draft.summary)
     commit_validated_pool_snapshot(
         layout,
         draft.pool,
