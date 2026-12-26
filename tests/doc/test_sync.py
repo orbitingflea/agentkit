@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -132,7 +133,7 @@ def test_secrets_never_reach_the_remote(tmp_path: Path, remote: Path) -> None:
 
 
 def test_sync_needs_gitleaks_and_the_configured_branch(
-    tmp_path: Path, remote: Path
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _machine(tmp_path, "one", remote)
     published = _git(remote, "rev-parse", "main")
@@ -141,7 +142,12 @@ def test_sync_needs_gitleaks_and_the_configured_branch(
     with pytest.raises(DocError, match="not on branch 'main'"):
         sync_repo(repo)
     _git(repo.path, "switch", "-q", "main")
-    (tmp_path / "bin/gitleaks").write_text("#!/missing\n", encoding="utf-8")
+    no_gitleaks = tmp_path / "no-gitleaks"
+    no_gitleaks.mkdir()
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+    (no_gitleaks / "git").symlink_to(git_bin)
+    monkeypatch.setenv("PATH", str(no_gitleaks))
     with pytest.raises(DocError, match="cannot run gitleaks"):
         sync_repo(repo)
     assert _git(remote, "for-each-ref", "--format=%(objectname)") == published
@@ -206,6 +212,17 @@ def test_sync_of_an_empty_repository_asks_for_init(
     _git(empty.path, "init", "-q", "-b", "main")
     with pytest.raises(DocError, match="has no commits"):
         sync_repo(empty)
+
+    # A conflicting local file leaves HEAD unborn; sync must not create an unrelated root.
+    blocked = RepoConfig(name="wiki", path=tmp_path / "blocked", remote=str(remote))
+    blocked.path.mkdir()
+    (blocked.path / "index.md").write_text("conflicting local\n", encoding="utf-8")
+    with pytest.raises(DocError, match="untracked"):
+        init_repo(blocked)
+    with pytest.raises(DocError, match="has no commits"):
+        sync_repo(blocked)
+    (blocked.path / "index.md").unlink()
+    assert init_repo(blocked).status == "cloned"
 
 
 @pytest.fixture
@@ -297,6 +314,7 @@ path = "local"
 [repos.wiki]
 path = "wiki"
 remote = "{remote}"
+ignore = ["guides/**"]
 [repos.wiki.links]
 "app/docs" = "guides/app"
 """,

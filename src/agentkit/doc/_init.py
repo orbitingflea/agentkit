@@ -9,13 +9,14 @@ from typing import Literal
 from agentkit._markdown import render
 from agentkit.doc._config import DocError, RepoConfig
 from agentkit.doc._git import (
+    _resolve_folder,
     _run_git,
     ensure_git_repo,
     head_sha,
-    resolve_repo_folder,
 )
 from agentkit.doc._state import normalize_folder
 from agentkit.doc._sync import (
+    commit_changes,
     ensure_private_remote,
     fetch_branch,
     sync_repo,
@@ -48,12 +49,14 @@ def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
         _run_git(root, ["add", "--", str(index)])
         message = "Initialize documentation"
         _run_git(root, ["commit", "--quiet", "-m", message, "--", str(index)])
+    else:
+        commit_changes(root)
     return "created"
 
 
-def _link_folder(repo: RepoConfig, root: Path, link: Path, folder: str) -> None:
+def _link_folder(root: Path, link: Path, folder: str) -> None:
     (root / normalize_folder(folder)).mkdir(parents=True, exist_ok=True)
-    target = root / resolve_repo_folder(repo, folder)
+    target = root / _resolve_folder(root, folder)
     if link.is_symlink() and link.resolve() == target:
         return
     link.symlink_to(target, target_is_directory=True)
@@ -69,7 +72,7 @@ def init_repo(repo: RepoConfig) -> InitResult:
         root = ensure_git_repo(repo.path)
         status = "existing" if head_sha(root) else _populate(repo, root)
         for link, folder in repo.links:
-            _link_folder(repo, root, link, folder)
+            _link_folder(root, link, folder)
         if repo.remote and fetch_branch(root, repo.remote, repo.branch) is None:
             sync_repo(repo)
     except OSError as exc:

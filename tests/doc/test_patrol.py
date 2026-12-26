@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from agentkit.agent import (
+    AgentKitAgentError,
     CallRecord,
     CallResult,
     FullTools,
@@ -216,6 +217,80 @@ def test_patrol_refresh_requires_patrol_config_when_live(tmp_path: Path) -> None
     assert run_patrol_refresh(cfg, tmp_path / "state", dry_run=True) is not None
     with pytest.raises(ConfigError, match="\\[patrol\\]"):
         run_patrol_refresh(cfg, tmp_path / "state", dry_run=False)
+    with pytest.raises(ConfigError, match="workspace-write"):
+        PatrolConfig(runner="codex", model="m")
+
+
+def test_incremental_patrol_isolates_per_repo_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repos = {name: tmp_path / name for name in ("a", "b", "c")}
+    for name, path in repos.items():
+        _init_repo(path)
+        _commit(path, "index.md", f"{name}\n", f"init {name}")
+
+    def fake_run(prompt: str, **kwargs: Any) -> CallResult:
+        name = kwargs["tags"]["doc_repo"]
+        if name == "b":
+            raise AgentKitAgentError("boom")
+        rec = CallRecord(
+            call_id=f"call-{name}",
+            written=datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC),
+            duration_ms=10,
+            source=kwargs["source"],
+            tags=kwargs["tags"],
+            runner="claude",
+            model="test-model",
+            effort="high",
+            workspace_kind="host",
+            tools_kind="full",
+            status="ok",
+            error_kind=None,
+            error_message="",
+            usage=TokenUsage(),
+            home_isolated=False,
+            native_session_id=None,
+            prompt=prompt,
+            reply=f"done-{name}",
+            transcript=None,
+        )
+        return CallResult(record=rec, ledger_error="disk full" if name == "a" else None)
+
+    monkeypatch.setattr("agentkit.doc._patrol.agent_run", fake_run)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[patrol]\nrunner = "claude"\nmodel = "test-model"\n'
+        + f'[repos.a0_missing]\npath = "{tmp_path / "missing"}"\n'
+        + "".join(f'[repos.{n}]\npath = "{p}"\n' for n, p in repos.items()),
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    rc = doc_main(
+        [
+            "patrol",
+            "incremental",
+            "--config",
+            str(cfg),
+            "--state-dir",
+            str(state),
+            "--json",
+        ]
+    )
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "ledger error for a" in captured.err
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert [(r["repo"], r["ok"], r["reply"]) for r in payload["runs"]] == [
+        ("a", True, "done-a"),
+        ("a0_missing", False, None),
+        ("b", False, None),
+        ("c", True, "done-c"),
+    ]
+    assert "does not exist" in payload["runs"][1]["error"]
+    assert "boom" in payload["runs"][2]["error"]
 
 
 def test_patrol_cli_incremental_idle_subprocess(tmp_path: Path) -> None:

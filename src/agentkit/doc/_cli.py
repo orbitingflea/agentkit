@@ -335,7 +335,7 @@ def _patrol_dict(res: PatrolRunResult) -> dict[str, Any]:
         "reply": res.reply,
         "error": res.error,
         "ledger_error": res.ledger_error,
-        "prompt": res.prompt if res.dry_run else None,
+        "prompt": res.prompt if res.dry_run and res.ok else None,
     }
 
 
@@ -361,14 +361,13 @@ def _emit_patrol_results(results: list[PatrolRunResult], *, as_json: bool) -> in
     if not results:
         return 0
     for res in results:
-        if res.dry_run:
-            print(res.prompt)
-        elif res.ok:
-            if res.reply:
-                print(res.reply)
-        else:
+        if not res.ok:
             detail = res.error or res.status or "patrol failed"
             print(f"agentkit doc: {res.repo}: {detail}", file=sys.stderr)
+        elif res.dry_run:
+            print(res.prompt)
+        elif res.reply:
+            print(res.reply)
     return 0 if all(r.ok for r in results) else 1
 
 

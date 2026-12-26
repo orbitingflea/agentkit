@@ -243,7 +243,8 @@ def collect_unconfirmed_diff(
         if not file_path.is_file():
             continue
         try:
-            raw = file_path.read_bytes()
+            with file_path.open("rb") as fh:
+                raw = fh.read(_MAX_UNTRACKED_BYTES + 1)
         except OSError:
             continue
         head_bytes = raw[:_MAX_UNTRACKED_BYTES]
@@ -280,6 +281,8 @@ def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
+    if resolved not in discover_folders(repo):
+        raise DocError(f"folder {resolved!r} has no in-scope Markdown pages")
     return resolved
 
 

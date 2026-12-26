@@ -107,7 +107,8 @@ def _scan_commits(root: Path, revisions: str) -> None:
     _scan_secrets(root, f"--log-opts=--diff-merges=remerge {revisions}")
 
 
-def _commit_changes(root: Path) -> None:
+def commit_changes(root: Path) -> None:
+    """Stage all changes, scan with gitleaks, and commit if anything changed."""
     _run_git(root, ["add", "--all"])
     if _run_git(root, ["diff", "--cached", "--quiet"], check=False).returncode == 0:
         return
@@ -165,10 +166,11 @@ def sync_repo(repo: RepoConfig) -> SyncResult:
     if _run_git(root, ["ls-files", "--unmerged"]).stdout:
         raise DocError(f"{root} has unresolved merge conflicts")
 
-    _commit_changes(root)
     head = head_sha(root)
     if head is None:
         raise DocError(f"{root} has no commits; run 'agentkit doc init' first")
+    commit_changes(root)
+    head = head_sha(root) or head
     remote_sha = fetch_branch(root, repo.remote, repo.branch)
     if remote_sha is not None:
         head = _merge_remote(root, head, remote_sha)
