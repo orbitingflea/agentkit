@@ -322,3 +322,106 @@ def test_list_thread_rows_returns_sorted_listed_threads_with_thread_mtime(
 
         with pytest.raises(ValueError, match="Unknown channel"):
             core.list_thread_rows(channel="missing")
+
+
+def test_list_thread_rows_mtime_parity_syscalls_and_case_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.chat._store import ThreadStore
+
+    adapter = RecordingAdapter(
+        channels=(
+            Channel("p1", "Main"),
+            Channel("p2", "Ops"),
+            Channel("P1", "UpperAlias"),
+        ),
+        hidden_projects=("hidden",),
+    )
+    store = ThreadStore(tmp_path)
+    with Core(data_dir=tmp_path, adapter=adapter) as core:
+        t_json, _, _, _ = core.receive("p1", "k-json", "m1", title="JsonNewer")
+        t_jsonl, _, _, _ = core.receive("p1", "k-jsonl", "m2", title="JsonlNewer")
+        t_done, _, _, _ = core.receive("p1", "k-done", "m3", title="DoneOne")
+        core.update_thread("p1", "k-done", status="done")
+        t_nolog, _ = core.ensure_thread("p2", "k-nolog", title="NoLog")
+        (tmp_path / "p2" / "threads" / f"{t_nolog.id}.jsonl").unlink()
+        core.receive("hidden", "kh", "secret", title="Hidden")
+
+        p1_dir = tmp_path / "p1" / "threads"
+        p2_dir = tmp_path / "p2" / "threads"
+        os.utime(p1_dir / f"{t_json.id}.json", ns=(300_123_456_789, 300_123_456_789))
+        os.utime(p1_dir / f"{t_json.id}.jsonl", ns=(100_000_000_000, 100_000_000_000))
+        os.utime(p1_dir / f"{t_jsonl.id}.json", ns=(150_000_000_000, 150_000_000_000))
+        os.utime(p1_dir / f"{t_jsonl.id}.jsonl", ns=(400_987_654_321, 400_987_654_321))
+        os.utime(p1_dir / f"{t_done.id}.json", ns=(500_000_000_000, 500_000_000_000))
+        os.utime(p1_dir / f"{t_done.id}.jsonl", ns=(500_000_000_000, 500_000_000_000))
+        os.utime(p2_dir / f"{t_nolog.id}.json", ns=(250_555_555_555, 250_555_555_555))
+
+        # Warm the cache, then check exact mtime parity against ThreadStore.thread_mtime.
+        _, open_rows = core.list_thread_rows(status="open")
+        assert [r.id for r in open_rows] == [t_jsonl.id, t_json.id, t_nolog.id]
+        for row in open_rows:
+            assert row.active_at == store.thread_mtime(row.channel_id, row.id)
+
+        # Syscall check on warm listing: single list_projects(), one .json stat per
+        # thread (validation only), and one .jsonl stat per matching open thread only.
+        stat_paths: list[str] = []
+        list_proj_calls = 0
+        real_stat = os.stat
+        real_list_projects = ThreadStore.list_projects
+
+        def spy_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+            stat_paths.append(os.fspath(path))
+            return real_stat(path, *args, **kwargs)
+
+        def spy_list_projects(self_store: ThreadStore) -> list[str]:
+            nonlocal list_proj_calls
+            list_proj_calls += 1
+            return real_list_projects(self_store)
+
+        monkeypatch.setattr(os, "stat", spy_stat)
+        monkeypatch.setattr(ThreadStore, "list_projects", spy_list_projects)
+
+        _, open_rows_2 = core.list_thread_rows(status="open")
+        assert open_rows_2 == open_rows
+        assert list_proj_calls == 1
+        json_stats = [p for p in stat_paths if p.endswith(".json")]
+        jsonl_stats = [p for p in stat_paths if p.endswith(".jsonl")]
+        assert len(json_stats) == 4 and len(set(json_stats)) == 4
+        assert len(jsonl_stats) == 3 and len(set(jsonl_stats)) == 3
+        assert not any(p.endswith(f"{t_done.id}.jsonl") for p in jsonl_stats)
+
+        stat_paths.clear()
+        list_proj_calls = 0
+        ch_p1, p1_rows = core.list_thread_rows(channel="p1", status="all")
+        assert ch_p1 == [Channel("p1", "Main")]
+        assert [r.id for r in p1_rows] == [t_done.id, t_jsonl.id, t_json.id]
+        assert list_proj_calls == 1
+        p1_json_stats = [p for p in stat_paths if p.endswith(".json")]
+        p1_jsonl_stats = [p for p in stat_paths if p.endswith(".jsonl")]
+        assert len(p1_json_stats) == 3 and len(set(p1_json_stats)) == 3
+        assert len(p1_jsonl_stats) == 3 and len(set(p1_jsonl_stats)) == 3
+
+        # Case-alias rejection: uppercase aliases never match on-disk lowercase dirs.
+        stat_paths.clear()
+        assert core.list_all_threads(channel="P1") == []
+        assert core.list_all_threads(channel="HIDDEN") == []
+        ch_alias, alias_rows = core.list_thread_rows(channel="P1", status="all")
+        assert ch_alias == [Channel("P1", "UpperAlias")]
+        assert alias_rows == []
+        assert not any(p.endswith((".json", ".jsonl")) for p in stat_paths)
+        with pytest.raises(ValueError, match="Unknown channel: 'HIDDEN'"):
+            core.list_thread_rows(channel="HIDDEN")
+        with pytest.raises(ValueError, match="Unknown channel: 'hidden'"):
+            core.list_thread_rows(channel="hidden")
+
+        # External mtime updates on both .json and .jsonl are immediately reflected.
+        os.utime(p1_dir / f"{t_json.id}.json", ns=(600_000_000_000, 600_000_000_000))
+        os.utime(p1_dir / f"{t_jsonl.id}.jsonl", ns=(650_000_000_000, 650_000_000_000))
+        os.utime(p2_dir / f"{t_nolog.id}.json", ns=(700_000_000_000, 700_000_000_000))
+        _, updated_rows = core.list_thread_rows(status="open")
+        assert [(r.id, r.active_at) for r in updated_rows] == [
+            (t_nolog.id, 700.0),
+            (t_jsonl.id, 650.0),
+            (t_json.id, 600.0),
+        ]

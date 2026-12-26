@@ -30,7 +30,13 @@ from agentkit.chat._store_cache import (
     stat_sig,
 )
 from agentkit.chat._types import LogEntry, Message, MessageRole, Thread, ThreadLog
-from agentkit.chat._validate import ThreadStatus, check_str, is_valid_segment, segment
+from agentkit.chat._validate import (
+    ThreadStatus,
+    check_status,
+    check_str,
+    is_valid_segment,
+    segment,
+)
 
 _KEYS = ("id", "key", "title", "session_id", "status")
 _FIELDS = frozenset(_KEYS)
@@ -38,6 +44,13 @@ _OPT = frozenset(
     {"title_auto", "title_prev", "title_shown", "adoption_floor", "follow"}
 )
 __all__ = ["ThreadStore", "check_opt_uint"]
+
+
+def _file_mtime(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except FileNotFoundError:
+        return 0.0
 
 
 def _is_uint(v: object) -> bool:
@@ -216,6 +229,20 @@ class ThreadStore:
         d = self._threads_dir(p)
         with self._cache_lock:
             return self._meta_cache.list_all(p, d)
+
+    def list_all_with_mtime(
+        self, p: str, *, status: ThreadStatus | None = None
+    ) -> list[tuple[Thread, float]]:
+        if status is not None:
+            check_status(status)
+        d = self._threads_dir(p)
+        with self._cache_lock:
+            items = self._meta_cache.list_all_with_mtime(p, d, status)
+        base = str(d)
+        return [
+            (t, max(0.0, jm, _file_mtime(f"{base}/{segment(t.id, 'thread_id')}.jsonl")))
+            for t, jm in items
+        ]
 
     def scan(self, p: str) -> list[tuple[str, Thread | Exception]]:
         d = self._threads_dir(p)
@@ -464,11 +491,8 @@ class ThreadStore:
             return cached is not None and cached.user_count > 0
 
     def thread_mtime(self, p: str, tid: str) -> float:
-        latest = 0.0
-        for ext in (".json", ".jsonl"):
-            with contextlib.suppress(FileNotFoundError):
-                latest = max(latest, self._path(p, tid, ext).stat().st_mtime)
-        return latest
+        stem = f"{self._threads_dir(p)}/{segment(tid, 'thread_id')}"
+        return max(0.0, _file_mtime(f"{stem}.json"), _file_mtime(f"{stem}.jsonl"))
 
 
 def _read_thread_with_sig(path: Path) -> tuple[StatSig, Thread]:

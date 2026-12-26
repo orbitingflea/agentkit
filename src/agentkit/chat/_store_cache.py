@@ -305,6 +305,11 @@ class MetaCache:
             proj.dir_sig = None
 
     def list_all(self, p: str, d: Path) -> list[Thread]:
+        return [t for t, _ in self.list_all_with_mtime(p, d)]
+
+    def list_all_with_mtime(
+        self, p: str, d: Path, status: str | None = None
+    ) -> list[tuple[Thread, float]]:
         proj, scanned, errors = self.sync_dir(p, d)
         if proj is None:
             return []
@@ -312,7 +317,13 @@ class MetaCache:
             errors = self.validate_all(d, proj)
         if errors:
             raise errors[min(errors)]
-        return [clone_thread(proj.entries[tid].thread) for tid in proj.tids]
+        out: list[tuple[Thread, float]] = []
+        for tid in proj.tids:
+            e = proj.entries[tid]
+            if status is None or e.thread.status == status:
+                s, rem = divmod(e.sig[3], 1_000_000_000)
+                out.append((clone_thread(e.thread), s + rem * 1e-9))
+        return out
 
     def scan(self, p: str, d: Path) -> list[tuple[str, Thread | Exception]]:
         proj, scanned, errors = self.sync_dir(p, d)
