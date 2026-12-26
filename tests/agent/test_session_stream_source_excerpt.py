@@ -14,9 +14,7 @@ from agentkit.agent import (
     FileSessionTarget,
     T3SessionTarget,
     _session_reader,
-    decode_t3_session_view,
     excerpt_exported_session,
-    render_session_view,
     resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
@@ -417,9 +415,6 @@ def test_excerpt_exported_session_projects_trace_once(
     payload = json.dumps({"thread": {"threadId": "thr-exp"}, "items": items}).encode(
         "utf-8"
     )
-    expected = render_session_view(
-        decode_t3_session_view(payload, view="activity"), view="trace"
-    )
 
     reader_spawns: list[str] = []
     real_open_program = _session_reader.open_program
@@ -434,7 +429,6 @@ def test_excerpt_exported_session_projects_trace_once(
     excerpt = excerpt_exported_session(ref, payload)
 
     assert len(reader_spawns) == 1
-    assert excerpt == expected
     assert excerpt == (
         "User: check status\n"
         "Tool: bash(cmd=ls)\n"
@@ -444,11 +438,6 @@ def test_excerpt_exported_session_projects_trace_once(
         "Notice: disk full\n"
         "Assistant: done"
     )
-    assert "secret-call-output" not in excerpt
-    assert "secret-result-output" not in excerpt
-    assert "hidden thought" not in excerpt
-    assert "hidden background note" not in excerpt
-    assert "hidden control" not in excerpt
 
     reader_spawns.clear()
     hidden_ref = parse_source_locator("t3:thr-exp#item:tr3#sha:000000000000")
