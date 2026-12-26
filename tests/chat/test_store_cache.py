@@ -417,3 +417,45 @@ def test_concurrent_access_and_core_bulk_ingest_integrity(tmp_path: Path) -> Non
         assert len(msgs) == 25
         assert msgs[1].reply_to == msgs[0].id
         assert msgs[-1].reply_to == msgs[-2].id
+
+
+def test_list_all_with_mtime_validation_errors_and_clone_isolation(
+    tmp_path: Path,
+) -> None:
+    store = ThreadStore(tmp_path)
+    store.save("p1", Thread("t1", "k1", "Open", "", "open"))
+    store.save("p1", Thread("t2", "k2", "Done", "", "done"))
+    os.utime(tmp_path / "p1" / "threads" / "t1.json", (123.5, 123.5))
+
+    rows = store.list_all_with_mtime("p1", status="open")
+    assert len(rows) == 1 and rows[0][0].id == "t1" and rows[0][1] == 123.5
+    rows[0][0].title = "Mutated"
+    assert store.list_all_with_mtime("p1", status="open")[0][0].title == "Open"
+
+    with pytest.raises(ValueError, match="Invalid project"):
+        store.list_all_with_mtime("../escape")
+    with pytest.raises(ValueError, match="Invalid status"):
+        store.list_all_with_mtime("p1", status="closed")  # type: ignore[arg-type]
+
+    # Corrupt file in project still propagates even when filtering for open threads.
+    (tmp_path / "p1" / "threads" / "t2.json").write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.list_all_with_mtime("p1", status="open")
+    (tmp_path / "p1" / "threads" / "t2.json").unlink()
+
+    # Invalid thread_id segment on disk still raises ValueError.
+    bad_id = "bad\\id"
+    (tmp_path / "p1" / "threads" / f"{bad_id}.json").write_text(
+        json.dumps(
+            {
+                "id": bad_id,
+                "key": "kb",
+                "title": "Bad",
+                "session_id": "",
+                "status": "open",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid thread_id"):
+        store.list_all_with_mtime("p1", status="open")

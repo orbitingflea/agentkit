@@ -397,12 +397,19 @@ class Core:
         with self._store.locked():
             return [t.to_summary() for t in self._store.list_all(project)]
 
+    def _channels_and_projects(self) -> tuple[list[T.Channel], list[str]]:
+        found = {c.id: c for c in self._port.channels() if self._allowed(c.id)}
+        ok = self._allowed_projects()
+        for p in ok:
+            found.setdefault(p, T.Channel(p))
+        return sorted(found.values(), key=lambda c: c.id), ok
+
+    def _select_projects(self, ok: Sequence[str], channel: _Str) -> list[str]:
+        return list(ok) if channel is None else ([channel] if channel in ok else [])
+
     @gated
     def list_channels(self) -> list[T.Channel]:
-        found = {c.id: c for c in self._port.channels() if self._allowed(c.id)}
-        for p in self._allowed_projects():
-            found.setdefault(p, T.Channel(p))
-        return sorted(found.values(), key=lambda c: c.id)
+        return self._channels_and_projects()[0]
 
     @gated
     def list_all_threads(
@@ -411,8 +418,9 @@ class Core:
         O._opt_str(channel, "channel")
         if status is not None:
             check_status(status)
-        ok = self._allowed_projects()
-        projs = ok if channel is None else ([channel] if channel in ok else [])
+        projs = self._select_projects(self._allowed_projects(), channel)
+        if not projs:
+            return []
         with self._store.locked():
             return [
                 (p, t)
@@ -452,18 +460,20 @@ class Core:
         self, *, channel: _Str = None, status: _ListSt = "open"
     ) -> tuple[list[T.Channel], list[T.ListedThread]]:
         L.list_args({"channel": channel, "status": status, "limit": None})
-        chans = self.list_channels()
+        chans, ok = self._channels_and_projects()
         if channel is not None and not (chans := [c for c in chans if c.id == channel]):
             raise ValueError(f"Unknown channel: {channel!r}")
         lbl = {c.id: c.label for c in chans}
-        ts = self.list_all_threads(
-            channel=channel, status=None if status == "all" else status
-        )
+        projs = self._select_projects(ok, channel)
+        if not projs:
+            return chans, []
+        st_filter: _ThSt = None if status == "all" else status
+        lt = T.ListedThread
         with self._store.locked():
-            mt, lt = self._store.thread_mtime, T.ListedThread
             rows = [
-                lt(p, lbl.get(p, ""), t.id, t.key, t.status, t.title, mt(p, t.id))
-                for p, t in ts
+                lt(p, lbl.get(p, ""), t.id, t.key, t.status, t.title, mt)
+                for p in projs
+                for t, mt in self._store.list_all_with_mtime(p, status=st_filter)
             ]
         rows.sort(key=lambda r: (-r.active_at, r.channel_id, r.id))
         return chans, rows

@@ -304,15 +304,30 @@ class MetaCache:
             proj.remove(tid)
             proj.dir_sig = None
 
+    def _validated(self, p: str, d: Path) -> ProjectMetaCache | None:
+        pr, scanned, errs = self.sync_dir(p, d)
+        if pr is None:
+            return None
+        if errs := errs if scanned else self.validate_all(d, pr):
+            raise errs[min(errs)]
+        return pr
+
     def list_all(self, p: str, d: Path) -> list[Thread]:
-        proj, scanned, errors = self.sync_dir(p, d)
-        if proj is None:
+        if (pr := self._validated(p, d)) is None:
             return []
-        if not scanned:
-            errors = self.validate_all(d, proj)
-        if errors:
-            raise errors[min(errors)]
-        return [clone_thread(proj.entries[tid].thread) for tid in proj.tids]
+        return [clone_thread(pr.entries[tid].thread) for tid in pr.tids]
+
+    def list_all_with_mtime(
+        self, p: str, d: Path, status: str | None = None
+    ) -> list[tuple[Thread, float]]:
+        if (pr := self._validated(p, d)) is None:
+            return []
+        return [
+            (clone_thread(e.thread), (e.sig[3] // 10**9) + (e.sig[3] % 10**9) * 1e-9)
+            for tid in pr.tids
+            for e in (pr.entries[tid],)
+            if status is None or e.thread.status == status
+        ]
 
     def scan(self, p: str, d: Path) -> list[tuple[str, Thread | Exception]]:
         proj, scanned, errors = self.sync_dir(p, d)
