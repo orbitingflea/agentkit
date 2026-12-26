@@ -50,8 +50,9 @@ def test_owner_refuses_unhealthy_pool_and_preserves_copy(machines: Machines) -> 
     item_file = host.layout.synced / "v3" / "items" / f"{item_id}.md"
     saved = item_file.read_bytes()
     item_file.unlink()
+    assert isinstance(client.request_json("GET", "/v1/pool")["version"], str)
     with pytest.raises(StoreHttpError) as err:
-        client.request_json("GET", "/v1/pool")
+        client.request_json("POST", "/v1/pool/changes", {})
     assert err.value.status == 503
     (warning,) = machines.sync()
     assert "dangling channel member" in warning
@@ -60,11 +61,57 @@ def test_owner_refuses_unhealthy_pool_and_preserves_copy(machines: Machines) -> 
 
     item_file.write_bytes(saved)
     global_ch.unlink()
+    assert isinstance(client.request_json("GET", "/v1/pool")["version"], str)
     with pytest.raises(StoreHttpError) as err:
-        client.request_json("GET", "/v1/pool")
+        client.request_json("POST", "/v1/pool/changes", {})
     assert err.value.status == 503
     assert "global.md" in machines.sync()[0]
     assert machines.cards("remote") == [item_id]
+
+
+def test_get_pool_skips_lint_but_keeps_fs_and_ownership_checks(
+    machines: Machines, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentkit.memory._pool_server as pool_server_mod
+
+    host = machines.paths("host")
+    assert host.layout.synced is not None
+    client = StoreClient(machines.pool_url, machines.token)
+
+    lint_calls = 0
+    real_lint = pool_server_mod.lint_virtual_pool
+
+    def counting_lint(*args: Any, **kwargs: Any) -> Any:
+        nonlocal lint_calls
+        lint_calls += 1
+        return real_lint(*args, **kwargs)
+
+    monkeypatch.setattr(pool_server_mod, "lint_virtual_pool", counting_lint)
+    assert isinstance(client.request_json("GET", "/v1/pool")["version"], str)
+    assert lint_calls == 0
+
+    client.request_json("POST", "/v1/pool/changes", {})
+    assert lint_calls == 1
+
+    # Symlink filesystem hazard fails GET /v1/pool with 503.
+    bad_link = host.layout.synced / "v3" / "items" / "s-3g0xjr20099.md"
+    bad_link.symlink_to(host.layout.synced / "v3" / "store.toml")
+    try:
+        with pytest.raises(StoreHttpError) as err:
+            client.request_json("GET", "/v1/pool")
+        assert err.value.status == 503
+    finally:
+        bad_link.unlink()
+
+    # Non-owned copy marker fails GET /v1/pool with 422.
+    copy_marker = host.layout.synced / ".read-only-copy"
+    copy_marker.write_bytes(b"")
+    try:
+        with pytest.raises(StoreHttpError) as err:
+            client.request_json("GET", "/v1/pool")
+        assert err.value.status == 422
+    finally:
+        copy_marker.unlink()
 
 
 def test_add_card_recovers_after_crash_between_append_and_receipt(

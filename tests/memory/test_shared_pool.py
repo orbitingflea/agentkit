@@ -453,7 +453,9 @@ def test_copy_takes_only_pool_files(
 ) -> None:
     host = machines.root / "host" / "shared" / "v3" / "store.toml"
     files = {"v3/store.toml": host.read_bytes(), "v3/../.git/config": b"x"}
-    monkeypatch.setattr(PoolServer, "snapshot", lambda _self: PoolSnapshot(files))
+    monkeypatch.setattr(
+        PoolServer, "snapshot", lambda _self, *, lint=True: PoolSnapshot(files)
+    )
     (warning,) = machines.sync()
     assert "inside v3/" in warning
     assert not (machines.root / "remote" / "shared" / ".git").exists()

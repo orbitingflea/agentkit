@@ -87,16 +87,17 @@ class PoolServer(TokenHTTPServer):
         verify_v3_store(self.root, Pool.SYNCED)
         super().__init__(server_address, _PoolRequestHandler, tokens_path=tokens_path)
 
-    def snapshot(self) -> PoolSnapshot:
+    def snapshot(self, *, lint: bool = True) -> PoolSnapshot:
         with read_locked_pools(self.state_dir, synced=True):
             check_pool_owned(self.root)
             verify_v3_store(self.root, Pool.SYNCED)
             pool = PoolSnapshot.read_locked(self.root)
-        _, lint_issues = lint_virtual_pool(Pool.SYNCED, pool.files)
-        if lint_issues:
-            raise AgentKitMemoryError(
-                f"{lint_issues[0].file}: {lint_issues[0].message}"
-            )
+        if lint:
+            _, lint_issues = lint_virtual_pool(Pool.SYNCED, pool.files)
+            if lint_issues:
+                raise AgentKitMemoryError(
+                    f"{lint_issues[0].file}: {lint_issues[0].message}"
+                )
         return pool
 
     def add_card(self, card: Mapping[str, Any]) -> None:
@@ -168,7 +169,7 @@ class _PoolRequestHandler(TokenRequestHandler):
         if urlsplit(self.path).path != "/v1/pool":
             raise StoreHttpError(404, "not found")
         self.authenticate()
-        self.send_json(200, {"version": self._pool.snapshot().version})
+        self.send_json(200, {"version": self._pool.snapshot(lint=False).version})
 
     def _handle_post(self) -> None:
         path = urlsplit(self.path).path
