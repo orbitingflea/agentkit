@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -275,14 +276,66 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
+def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
+    states = {0}
+    for token in pat:
+        if token == "**":
+            states = set(range(min(states), len(path) + 1))
+        else:
+            states = {
+                i + 1
+                for i in states
+                if i < len(path) and fnmatch.fnmatchcase(path[i], token)
+            }
+        if not states:
+            return False
+    return len(path) in states
+
+
+def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
+    parts = () if resolved == "." else PurePosixPath(resolved).parts
+    for raw in patterns:
+        if not any(ch in raw for ch in "*?["):
+            base = () if raw.rstrip("/") in ("", ".") else PurePosixPath(raw).parts
+            if parts[: len(base)] == base:
+                return True
+            continue
+        if raw.endswith("/"):
+            continue
+        pat_parts = tuple(p for p in raw.split("/") if p not in ("", "."))
+        if (
+            pat_parts
+            and pat_parts[-1] in ("*", "**", "*.md")
+            and _glob_parts_match((*parts, ".md"), pat_parts)
+        ):
+            return True
+    return False
+
+
+def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
+    if (
+        resolved != "."
+        and _run_git(
+            root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False
+        ).returncode
+        == 0
+    ):
+        return True
+    return _matches_ignore(resolved, ignore)
+
+
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
     root, subdir, _ = _doc_tree(repo)
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
-    if resolved not in discover_folders(repo):
-        raise DocError(f"folder {resolved!r} has no in-scope Markdown pages")
+    if _is_hidden(resolved, subdir):
+        raise DocError(f"folder {resolved!r} is hidden")
+    if resolved not in discover_folders(repo) and _is_folder_ignored(
+        root, resolved, repo.ignore
+    ):
+        raise DocError(f"folder {resolved!r} is ignored")
     return resolved
 
 

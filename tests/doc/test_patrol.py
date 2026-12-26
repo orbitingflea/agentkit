@@ -25,6 +25,7 @@ from agentkit.doc import (
     ORGANIZER_ENV_VAR,
     ConfigError,
     DocConfig,
+    DocError,
     PatrolConfig,
     RepoConfig,
     run_patrol_incremental,
@@ -219,6 +220,38 @@ def test_patrol_refresh_requires_patrol_config_when_live(tmp_path: Path) -> None
         run_patrol_refresh(cfg, tmp_path / "state", dry_run=False)
     with pytest.raises(ConfigError, match="workspace-write"):
         PatrolConfig(runner="codex", model="m")
+
+
+def test_patrol_refresh_folder_rejects_ignored_and_empty_folders(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "app"
+    _init_repo(repo)
+    _commit(repo, "docs/guides/a.md", "# Guide\n", "init")
+    _commit(repo, "docs/drafts/d.md", "# Draft\n", "draft")
+    (repo / "docs/empty").mkdir()
+    (repo / "docs/md_only").mkdir()
+    _commit(repo, "docs/md_only/x.md", "# Ignored\n", "md_only")
+
+    cfg = DocConfig(
+        repos={
+            "app": RepoConfig(
+                name="app",
+                path=repo,
+                subdir="docs",
+                ignore=("docs/drafts/**", "docs/md_only/*.md"),
+            )
+        }
+    )
+    state = tmp_path / "state"
+    res = run_patrol_refresh(cfg, state, folder="docs/guides", dry_run=True)
+    assert res is not None and res.target_folder == "docs/guides"
+    with pytest.raises(DocError, match="is ignored"):
+        run_patrol_refresh(cfg, state, folder="docs/drafts", dry_run=True)
+    with pytest.raises(DocError, match="no in-scope Markdown pages"):
+        run_patrol_refresh(cfg, state, folder="docs/empty", dry_run=True)
+    with pytest.raises(DocError, match="is ignored"):
+        run_patrol_refresh(cfg, state, folder="docs/md_only", dry_run=True)
 
 
 def test_incremental_patrol_isolates_per_repo_failures(

@@ -300,6 +300,8 @@ def run_patrol_refresh(
             config, repo_name, context="patrol refresh --folder"
         )
         target_folder = resolve_repo_folder(target_repo, folder)
+        if not list_folder_markdown_files(target_repo, target_folder):
+            raise DocError(f"folder {target_folder!r} has no in-scope Markdown pages")
         repo_state = state.repos.get(target_repo.name)
         last_visited = (
             repo_state.folder_visits.get(target_folder) if repo_state else None

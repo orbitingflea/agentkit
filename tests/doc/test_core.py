@@ -203,15 +203,59 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     assert resolve_repo_folder(repo, "docs/guides") == "docs/guides"
     with pytest.raises(DocError, match="outside subdir"):
         resolve_repo_folder(repo, "src")
-    with pytest.raises(DocError, match="no in-scope Markdown pages"):
+    with pytest.raises(DocError, match="is ignored"):
         resolve_repo_folder(repo, "docs/drafts")
+    (repo_dir / "docs/drafts/nested").mkdir()
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/drafts/nested")
     (repo_dir / "docs/.hidden").mkdir()
-    with pytest.raises(DocError, match="no in-scope Markdown pages"):
+    with pytest.raises(DocError, match="is hidden"):
         resolve_repo_folder(repo, "docs/.hidden")
+    (repo_dir / ".gitignore").write_text("docs/gitignored/\n", encoding="utf-8")
+    (repo_dir / "docs/gitignored").mkdir()
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/gitignored")
+    (repo_dir / "docs/gitignored/tracked.md").write_text(
+        "# Tracked\n", encoding="utf-8"
+    )
+    _git(repo_dir, "add", "-f", "docs/gitignored/tracked.md")
+    assert resolve_repo_folder(repo, "docs/gitignored") == "docs/gitignored"
+    _git(repo_dir, "rm", "-q", "-f", "docs/gitignored/tracked.md")
+    (repo_dir / "docs/gitignored").mkdir(exist_ok=True)
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/gitignored")
     file_only = RepoConfig(
-        name="app", path=repo_dir, subdir="docs", ignore=("**/[!a]*.md",)
+        name="app",
+        path=repo_dir,
+        subdir="docs",
+        ignore=("**/[!a]*.md", "**/*-*", "*", "docs/*", "docs/draft*"),
     )
     assert resolve_repo_folder(file_only, "docs/guides") == "docs/guides"
+    (repo_dir / "docs/empty").mkdir()
+    (repo_dir / "docs/my-guides").mkdir()
+    assert resolve_repo_folder(repo, "docs/empty") == "docs/empty"
+    assert resolve_repo_folder(file_only, "docs/empty") == "docs/empty"
+    assert resolve_repo_folder(file_only, "docs/my-guides") == "docs/my-guides"
+    assert resolve_repo_folder(file_only, "docs/drafts") == "docs/drafts"
+    single_level = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("docs/drafts/*",)
+    )
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(single_level, "docs/drafts")
+    assert (
+        resolve_repo_folder(single_level, "docs/drafts/nested") == "docs/drafts/nested"
+    )
+    deep_ignore = RepoConfig(
+        name="app",
+        path=repo_dir,
+        subdir="docs",
+        ignore=("docs/**/drafts/**", "docs/deep/**/*"),
+    )
+    (repo_dir / "docs/a/b/drafts").mkdir(parents=True)
+    (repo_dir / "docs/deep").mkdir()
+    for ignored_dir in ("docs/drafts", "docs/a/b/drafts", "docs/deep"):
+        with pytest.raises(DocError, match="is ignored"):
+            resolve_repo_folder(deep_ignore, ignored_dir)
     with pytest.raises(DocError, match="does not exist"):
         inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
 
@@ -303,3 +347,59 @@ def test_cli_status_checkpoint_and_mark_visited(tmp_path: Path) -> None:
     )
     assert failed.returncode == 2
     assert load_state(bad_state).repos == {}
+
+
+def test_mark_visited_allows_emptied_in_scope_folder_and_rejects_ignored(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "app"
+    _init_repo(repo)
+    _commit(repo, "docs/index.md", "# Docs\n", "init")
+    _commit(repo, "docs/sub/a.md", "# A\n", "add sub")
+    _commit(repo, "docs/with_readme/a.md", "# A\n", "add with_readme")
+    _commit(repo, "docs/with_readme/README.md", "# Readme\n", "add readme")
+    _commit(repo, "docs/drafts/d.md", "# Draft\n", "add draft")
+
+    # Remove the last in-scope Markdown page while directories remain.
+    (repo / "docs/sub/a.md").unlink()
+    _git(repo, "add", "docs/sub/a.md")
+    _git(repo, "commit", "-q", "-m", "remove sub/a.md")
+    assert (repo / "docs/sub").is_dir()
+    (repo / "docs/with_readme/a.md").unlink()
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[repos.app]\npath = "{repo}"\nsubdir = "docs"\n'
+        'ignore = ["docs/drafts/**", "**/README.md"]\n',
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    common = ["--config", str(cfg), "--state-dir", str(state)]
+    env = {**os.environ, "HOME": str(tmp_path)}
+
+    def run_cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "agentkit", "doc", *args],
+            stdin=subprocess.DEVNULL,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    visit_sub = json.loads(
+        run_cli("mark-visited", "docs/sub", *common, "--json").stdout
+    )
+    assert visit_sub["folder"] == "docs/sub"
+    visit_readme = json.loads(
+        run_cli("mark-visited", "docs/with_readme", *common, "--json").stdout
+    )
+    assert visit_readme["folder"] == "docs/with_readme"
+
+    ignored = run_cli("mark-visited", "docs/drafts", *common, "--json", check=False)
+    assert ignored.returncode == 2
+    assert "is ignored" in ignored.stderr
+    assert set(load_state(state).repos["app"].folder_visits) == {
+        "docs/sub",
+        "docs/with_readme",
+    }
