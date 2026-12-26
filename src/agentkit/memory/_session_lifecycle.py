@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,7 +9,6 @@ from agentkit._markdown import render
 from agentkit.agent import SessionTarget
 from agentkit.memory import (
     CatalogEntry,
-    Pool,
     ReadFreshness,
     StoreLayout,
     ValidationError,
@@ -22,11 +20,9 @@ from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
 from agentkit.memory._routing import RoutingSnapshot, resolve_pool_redirect
 from agentkit.memory._selector_snapshot import (
     _load_snapshot_unlocked,
-    _record_node_ids,
     _resolve_target_ids,
 )
 from agentkit.memory._session_state import (
-    PendingPost,
     SessionDelivery,
     _load_entry,
     _locked_session,
@@ -156,38 +152,6 @@ def format_read_freshness(
     return "\n".join(lines)
 
 
-def _member_available(
-    member: str,
-    loaded_pools: Collection[Pool],
-    conflict_members: Collection[str],
-) -> bool:
-    if member in conflict_members:
-        return True
-    if member.startswith("s-"):
-        return Pool.SYNCED in loaded_pools
-    if member.startswith("l-"):
-        return Pool.LOCAL in loaded_pools
-    return True
-
-
-def _post_available(
-    post: PendingPost,
-    loaded_pools: Collection[Pool],
-    conflict_members: Collection[str],
-) -> bool:
-    if post.items:
-        return all(
-            _member_available(item["id"], loaded_pools, conflict_members)
-            for item in post.items
-        )
-    return all(
-        _member_available(member, loaded_pools, conflict_members)
-        for group_key in post.seen_conflicts
-        if group_key.startswith("conflict:")
-        for member in group_key.removeprefix("conflict:").split(",")
-    )
-
-
 def replay_session(
     synced: Path | None,
     local: Path | None,
@@ -199,9 +163,10 @@ def replay_session(
 ) -> ReplayPlan:
     """Run 3-tier conflict-aware `PostCompact` replay and update session state.
 
-    The replay shows the cards of all unsent posts from readable pools and removes
-    them from the plan. Unsent posts from unavailable pools stay pending, and
-    overflow cards become new unsent posts.
+    The replay shows the cards of all unsent posts and removes these posts from the plan.
+    Cards that do not fit in one hook reply become the new unsent posts. Raises
+    `ValidationError` without mutating session state if a configured pool referenced by
+    the session is unavailable.
     """
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
@@ -224,7 +189,7 @@ def replay_session(
             *state.injected,
             *(item["id"] for post in unsent for item in post.items),
         ]
-        if not raw_ids and not unsent:
+        if not raw_ids:
             state.reset_after_replay()
             return ReplayPlan(
                 text="",
@@ -236,49 +201,31 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        loaded_pools = frozenset(snapshot.routing.pools)
-        conflict_members = {
-            node for rec in snapshot.routing.conflicts for node in _record_node_ids(rec)
-        }
-        settleable = [
-            post
-            for post in unsent
-            if _post_available(post, loaded_pools, conflict_members)
+        missing_pools = [
+            pool
+            for pool in target_pools
+            if pool not in snapshot.routing.pools
+            and any(pool_for_item_id(item_id) is pool for item_id in raw_ids)
         ]
-        if settleable:
-            settle_posts(state, state_dir, settleable)
-        replay_injected = dict(state.injected)
-        for post in state.delivery.posts if state.delivery is not None else ():
-            for item in post.items:
-                item_id = item["id"]
-                if item_id in conflict_members and item_id not in replay_injected:
-                    replay_injected[item_id] = {
-                        "round": state.round,
-                        "line_hash": item["line_hash"],
-                        "grade": item["grade"],
-                    }
+        if missing_pools:
+            names = ", ".join(pool.value for pool in missing_pools)
+            raise ValidationError(
+                f"cannot replay session while {names} pool is unavailable"
+            )
+        if unsent:
+            settle_posts(state, state_dir, unsent)
         plan = plan_replay(
             snapshot,
             session_id=session,
-            injected=replay_injected,
+            injected=state.injected,
             read_map=state.read,
             host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:
-            prev = state.delivery
-            kept_posts = list(prev.posts) if prev is not None else []
-            batch = prev.batch if prev is not None else ""
-            delivery_round = (
-                max(state.round, prev.round)
-                if kept_posts and prev is not None
-                else state.round
-            )
+            batch = state.delivery.batch if state.delivery is not None else ""
             log = {"session": session, "event": "PostCompact"}
             state.delivery = SessionDelivery(
-                batch,
-                delivery_round,
-                log,
-                kept_posts + pending_posts(plan.overflow),
+                batch, state.round, log, pending_posts(plan.overflow)
             )
         return plan

@@ -12,16 +12,14 @@ from unittest.mock import Mock
 import pytest
 
 from agentkit.memory import (
-    ConflictRecord,
     Pool,
+    ValidationError,
     encode_base32,
-    format_conflicts_json,
     format_item,
     init_v3_pool,
     load_session_context,
     replay_session,
 )
-from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._delivery import plan_delivery
 from agentkit.memory._delivery_state import confirm_posts
 from agentkit.memory._session_state import (
@@ -30,7 +28,6 @@ from agentkit.memory._session_state import (
     _locked_session,
     _session_path,
 )
-from agentkit.memory._store import load_item
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 from tests.memory._support import BatchResult, write_paths_config
 
@@ -446,8 +443,8 @@ def test_replay_preserves_unsent_posts_when_pool_is_unavailable(
         st.injected[L1] = {"round": 0, "line_hash": "", "grade": 2, "seq": 1}
 
     synced.rename(tmp_path / "away")
-    partial = replay_session(synced, local, session="sess-large", state_dir=state_dir)
-    assert [m.id for m in partial.replayed_items] == [L1]
+    with pytest.raises(ValidationError, match="synced pool is unavailable"):
+        replay_session(synced, local, session="sess-large", state_dir=state_dir)
     assert _delivered_ids(state_dir) == []
     assert [p.key for p in _resumed_posts(ctx)] == [posts[0].key]
 
@@ -456,57 +453,6 @@ def test_replay_preserves_unsent_posts_when_pool_is_unavailable(
     assert sorted(m.id for m in restored.replayed_items) == sorted([*ids, L1])
     assert sorted(_delivered_ids(state_dir)) == ids
     assert requests(ctx) == ()
-
-
-def test_replay_overflow_uses_fresh_postcompact_delivery_metadata_and_keeps_unavailable_posts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ctx, reply, synced_ids, state_dir = _large_batch(tmp_path, 2)
-    synced_posts = _handle_root(ctx, reply)
-    assert len(synced_posts) == 1
-
-    synced, local = tmp_path / "synced", tmp_path / "local"
-    local_ids = [f"l-03k9ma1{encode_base32(idx, 4)}" for idx in range(1, 25)]
-    for idx, lid in enumerate(local_ids, start=1):
-        _write_item(
-            local,
-            lid,
-            keywords=("kw-" + lid + ", ") * 6 + "end",
-            summary="Local summary " + ("z" * 100),
-        )
-        with _locked_session(state_dir, "sess-large") as st:
-            st.read[lid] = {"sha256": "0" * 64, "read_seq": idx}
-
-    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 2_500)
-    synced.rename(tmp_path / "away")
-    partial = replay_session(synced, local, session="sess-large", state_dir=state_dir)
-    assert partial.overflow
-
-    after_partial = _load_session_state(_session_path(state_dir, "sess-large"))
-    assert after_partial.delivery is not None
-    assert after_partial.delivery.log == {
-        "session": "sess-large",
-        "event": "PostCompact",
-    }
-    assert after_partial.delivery.round == 1
-    assert after_partial.delivery.posts[0].key == synced_posts[0].key
-    assert len(after_partial.delivery.posts) > 1
-
-    overflow_keys = [p.key for p in after_partial.delivery.posts[1:]]
-    confirm_posts(state_dir, "sess-large", overflow_keys)
-    delivered_rows = [
-        row for row in _read_selector_log(state_dir) if row.get("newly_injected")
-    ]
-    assert delivered_rows
-    assert all(row.get("event") == "PostCompact" for row in delivered_rows)
-    assert all("cwd" not in row for row in delivered_rows)
-
-    (tmp_path / "away").rename(synced)
-    restored = replay_session(synced, local, session="sess-large", state_dir=state_dir)
-    assert set(synced_ids).issubset(
-        {m.id for m in restored.replayed_items}
-        | {m.id for chunk in restored.overflow for m in chunk.delivered_items}
-    )
 
 
 def test_replay_overflow_replaces_stale_completed_delivery_round_and_log(
@@ -542,40 +488,10 @@ def test_replay_overflow_replaces_stale_completed_delivery_round_and_log(
     assert after.delivery.log == {"session": "sess-meta", "event": "PostCompact"}
     assert len(after.delivery.posts) == len(plan.overflow)
 
-
-def test_replay_settles_unsent_synced_conflict_post_when_synced_unavailable(
-    tmp_path: Path,
-) -> None:
-    ctx, reply, ids, state_dir = _large_batch(tmp_path, 1)
-    posts = _handle_root(ctx, reply)
-    assert len(posts) == 1
-    synced_card_id = ids[0]
-
-    synced, local = tmp_path / "synced", tmp_path / "local"
-    synced_item = load_item(
-        synced / "v3" / "items" / f"{synced_card_id}.md", pool=Pool.SYNCED
-    )
-    local_path = _write_item(local, L1, keywords="override", summary="Local correction")
-    local_item = load_item(local_path, pool=Pool.LOCAL)
-    (local / "v3" / "conflicts.json").write_text(
-        format_conflicts_json(
-            [
-                ConflictRecord(
-                    id_a=L1,
-                    id_b=synced_card_id,
-                    rev_a=local_item.revision.sha256,
-                    rev_b=synced_item.revision.sha256,
-                    noted_at=TS,
-                    partner_snapshot=partner_snapshot_from_item(synced_item),
-                )
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    synced.rename(tmp_path / "away")
-    replayed = replay_session(synced, local, session="sess-large", state_dir=state_dir)
-    assert "[CONFLICT" in replayed.text
-    assert L1 in replayed.text
-    assert synced_card_id in replayed.text
-    assert requests(ctx) == ()
+    confirm_posts(state_dir, "sess-meta", [p.key for p in after.delivery.posts])
+    delivered_rows = [
+        row for row in _read_selector_log(state_dir) if row.get("newly_injected")
+    ]
+    assert delivered_rows
+    assert all(row.get("event") == "PostCompact" for row in delivered_rows)
+    assert all("cwd" not in row for row in delivered_rows)

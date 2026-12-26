@@ -10,28 +10,21 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
-    CandidatePick,
-    ConflictRecord,
     Pool,
     ReadFreshness,
     StoreLayout,
     ValidationError,
     check_read_freshness,
     encode_base32,
-    format_conflicts_json,
     format_read_cmd,
     format_read_freshness,
     list_catalog,
-    load_selector_snapshot,
     load_session_context,
-    plan_delivery,
     read_item,
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
-from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._session_state import _load_session_state, _session_path
-from agentkit.memory._store import load_item
 from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
@@ -296,118 +289,36 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     ).has_changes
 
 
-def test_replay_session_does_not_suppress_omitted_pool_cards_or_conflicts_after_restore(
+def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferenced_pool(
     tmp_path: Path,
 ) -> None:
     synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    p_s1, rev_s1 = write_item(
-        synced, S1, keywords="k1", summary="Synced 1.", body="Body 1.", source=SRC
-    )
-    _, rev_l1 = write_item(
-        local, L1, keywords="k2", summary="Local 1.", body="Local body 1.", source=SRC
-    )
-    snap_s1 = partner_snapshot_from_item(load_item(p_s1, pool=Pool.SYNCED))
-    (local / "v3" / "conflicts.json").write_text(
-        format_conflicts_json(
-            [
-                ConflictRecord(
-                    id_a=L1,
-                    id_b=S1,
-                    rev_a=rev_l1,
-                    rev_b=rev_s1,
-                    noted_at=TS,
-                    partner_snapshot=snap_s1,
-                )
-            ]
-        ),
-        encoding="utf-8",
-    )
+    _write(synced, S1, "Synced 1.", "Body 1.")
+    _write(local, L1, "Local 1.", "Local body 1.")
 
     session = "s-missing-pool"
     record_injected(state, session, [S1, L1])
-    initial = replay_session(synced, local, session=session, state_dir=state)
-    assert initial.replayed_conflicts
     read_item(synced, local, S1, session=session, state_dir=state)
     read_item(synced, local, L1, session=session, state_dir=state)
 
-    local.rename(tmp_path / "local-away")
-    partial = replay_session(synced, local, session=session, state_dir=state)
-    assert [m.id for m in partial.replayed_items] == [S1]
-    assert partial.replayed_conflicts == {}
+    synced.rename(tmp_path / "synced-away")
+    with pytest.raises(ValidationError, match="synced pool is unavailable"):
+        replay_session(synced, local, session=session, state_dir=state)
 
-    mid_state = _load_session_state(_session_path(state, session))
-    assert mid_state.read == {}
-    assert mid_state.seen_conflicts == {}
+    preserved = _load_session_state(_session_path(state, session))
+    assert set(preserved.read) == {S1, L1}
+    assert set(preserved.injected) == {S1, L1}
 
-    (tmp_path / "local-away").rename(local)
-    snap = load_selector_snapshot(
-        StoreLayout(synced=synced, local=local), state_dir=state
+    local_only_session = "s-local-only"
+    record_injected(state, local_only_session, [L1])
+    local_plan = replay_session(
+        synced, local, session=local_only_session, state_dir=state
     )
-    delivery = plan_delivery(
-        [CandidatePick(id=S1, grade=3, source_key="buffer", source_rank=0)],
-        snap,
-        session_id=session,
-        session_round=mid_state.round,
-        injected=mid_state.injected,
-        read_map=mid_state.read,
-        seen_conflicts=mid_state.seen_conflicts,
-        turn_key="after-restore",
-    )
-    assert delivery.chunks
-    assert "[CONFLICT" in delivery.chunks[0].text
-    assert L1 in delivery.chunks[0].text
+    assert [m.id for m in local_plan.replayed_items] == [L1]
 
-
-def test_replay_session_keeps_cross_pool_conflict_warning_when_synced_unavailable(
-    tmp_path: Path,
-) -> None:
-    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
-    p_s1, rev_s1 = write_item(
-        synced,
-        S1,
-        keywords="k1",
-        summary="Synced claim.",
-        body="Synced body.",
-        source=SRC,
-    )
-    _, rev_l1 = write_item(
-        local,
-        L1,
-        keywords="k2",
-        summary="Local override.",
-        body="Local body.",
-        source=SRC,
-    )
-    snap_s1 = partner_snapshot_from_item(load_item(p_s1, pool=Pool.SYNCED))
-    (local / "v3" / "conflicts.json").write_text(
-        format_conflicts_json(
-            [
-                ConflictRecord(
-                    id_a=L1,
-                    id_b=S1,
-                    rev_a=rev_l1,
-                    rev_b=rev_s1,
-                    noted_at=TS,
-                    partner_snapshot=snap_s1,
-                )
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    session = "s-cross-missing"
-    record_injected(state, session, [S1])
-    read_item(synced, local, S1, session=session, state_dir=state)
-
-    synced.rename(tmp_path / "away")
-    partial = replay_session(synced, local, session=session, state_dir=state)
-    assert "[CONFLICT" in partial.text
-    assert L1 in partial.text
-    assert "Synced claim." in partial.text
-
-    mid_state = _load_session_state(_session_path(state, session))
-    assert mid_state.read == {}
-    assert set(mid_state.injected) == {L1}
+    (tmp_path / "synced-away").rename(synced)
+    restored = replay_session(synced, local, session=session, state_dir=state)
+    assert {m.id for m in restored.replayed_items} == {S1, L1}
 
 
 def test_corrupted_session_state_recovers_and_rejects_blank_session(
