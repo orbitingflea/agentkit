@@ -84,7 +84,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 ### Agent Actions (Python API and Neutral CLI)
 
 - **Core API:** `ensure_thread`, `post` / `post_by_id` (with `expected_last_msg_id` raising `PostConflict(unread)`), `edit` / `edit_by_id` / `edit_last_by_id`, `delete`, `read`, `list_channels`, `list_all_threads`, `list_thread_rows`, `resolve_thread`, `read_thread`, `open_thread`, `update_thread`, `sync_display_statuses`, and `set_title`.
-- **Router API:** `subscribe`, `unsubscribe`, `subscriptions_for`, `subscribers_of`, `bind_thread`, `open_thread`, `session(session_id) -> SessionActions | None`, `notify_session`, `set_session_busy`, and `dispatch_command`.
+- **Router API:** `subscribe`, `unsubscribe`, `subscriptions_for`, `subscribers_of`, `bind_thread`, `open_thread`, `session(session_id) -> SessionActions | None`, `notify_session`, `set_session_busy`, `thread_busy(thread_id) -> bool`, and `dispatch_command`.
 - **Neutral CLI (`agentkit chat`, authenticated via per-turn token over a local Unix socket):**
   - `agentkit chat post --after <msg_id|none> [--reply-to <msg_id>] [--file <path>] [--force-no-edit] [--thread <id_or_key>] [--channel <id>] [text | -]` — delivers text and optional local attachments (passed as file descriptors), checks causal read proof `--after` on local threads, rejects overlapping duplicate reposts unless `--force-no-edit` is set, and prints `msg_id`.
   - `agentkit chat edit [<msg_id> | --last] <text | -> [--thread <id_or_key>] [--channel <id>]` — edits a previous agent message in place (or the latest agent message with `--last`).
@@ -104,8 +104,16 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 ### T3 Code (`agentkit[t3code]`)
 
 - `T3Runtime(base_url=..., project_id=..., provider=..., model=..., token=..., system_prompt=..., reply_hint=...)` creates T3 Code threads and dispatches turns with `deliveryIntent: "auto"`, raising `SessionInvalidError` on missing, deleted, or archived threads. It uploads up to 100 inbound files per turn (10 MiB max each, `timeout` per file) and attaches them to the turn.[^t3-runtime]
-- `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run `list`, `read --thread ...`, `subscribe` and `unsubscribe` across allowed channels, `open-thread` in an external channel or when `resolve_open_project` is configured, and `post` to a named thread in an external channel.[^t3-bridge]
+- `T3Bridge(router, socket_path=..., resolve_open_project=..., validate_bind_session=...)` serves a `0o600` local Unix socket routing `T3CODE_THREAD_ID` to `Router.dispatch_command` on a single-user local host. Unsubscribed callers can run `list`, `read --thread ...`, `feed --thread ...`, `subscribe` and `unsubscribe` across allowed channels, `open-thread` in an external channel or when `resolve_open_project` is configured, and `post` to a named thread in an external channel.[^t3-bridge]
 - `agentkit chat t3 [--socket <path>] <subcommand> ...` forwards CLI commands to `T3Bridge` (`--socket` or `AGENTKIT_CHAT_T3_SOCKET`).
+
+#### Read-only chat feed
+
+Run `agentkit chat t3 feed [--thread <id_or_key>] [--channel <id>] [--role all|agent] [--limit N]` to print one JSON snapshot. A viewer can repeat the command without posting, subscribing or marking messages as read. Use `--thread` for any visible thread stored by this bridge. Without it, the caller must have exactly one subscription. Use `--channel` with `--thread` to resolve a shared key. External backends that only supply formatted history do not support the feed.
+
+The `feed` request accepts `thread`, `channel`, `role` and `limit`. It returns `thread_id`, `title`, `status` (`open` or `done`), `busy` and `messages`. The router reports `busy: true` during session startup, active turns or typing. Each message contains only `id`, `role`, `text` and `ts`. Edits replace the text and deleted messages disappear.
+
+Use `--role agent` to mirror only posted replies. The default `all` includes user messages. A positive `--limit N` selects the last N matching messages in chronological order.
 
 ### Discord, Zulip and WeCom
 

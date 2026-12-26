@@ -10,7 +10,7 @@ from typing import Any, Self
 from agentkit.chat._router import Router
 from agentkit.chat._rpc import DEFAULT_IO_TIMEOUT, UnixRpcServer
 
-_UNSUBSCRIBED_COMMANDS = frozenset({"list", "read", "subscribe", "unsubscribe"})
+_UNSUBSCRIBED_COMMANDS = frozenset({"list", "read", "feed", "subscribe", "unsubscribe"})
 
 
 class T3Bridge:

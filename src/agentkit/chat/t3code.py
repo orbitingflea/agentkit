@@ -42,7 +42,7 @@ __all__ = [
 ENV_T3_THREAD_ID = "T3CODE_THREAD_ID"
 ENV_T3_SOCKET = "AGENTKIT_CHAT_T3_SOCKET"
 # Commands a caller may run without setting `T3CODE_THREAD_ID`.
-_ANONYMOUS_COMMANDS = frozenset({"list", "read", "open-thread"})
+_ANONYMOUS_COMMANDS = frozenset({"list", "read", "feed", "open-thread"})
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
@@ -53,6 +53,17 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         help=f"Path to the T3Bridge Unix socket (defaults to {ENV_T3_SOCKET}).",
     )
     sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    feed = sub.add_parser(
+        "feed",
+        parents=[sub.choices["read"]],
+        add_help=False,
+        help="Print live chat messages and thread activity as JSON.",
+    )
+    feed.add_argument(
+        "--role",
+        choices=("all", "agent"),
+        help="Filter messages before applying --limit (default: all).",
+    )
     sub.choices["open-thread"].add_argument(
         "--bind", dest="subscribe", action="store_true", help="Same as --subscribe."
     )

@@ -150,6 +150,20 @@ class Router:
         )
 
     @gated
+    def thread_busy(self, thread_id: str) -> bool:
+        state = self.snapshot()
+        return (
+            thread_id in state.spawning_threads
+            or thread_id in state.emitted_busy_threads
+            or thread_id in state.typing_in_flight_threads
+            or any(
+                row.session_id in state.busy_sessions
+                or row.session_id in state.active_sessions
+                for row in self._membership_rows("thread", thread_id)
+            )
+        )
+
+    @gated
     def session(self, session_id: str) -> SessionActions | None:
         check_str(session_id, "session_id")
         if session_id and self._membership_rows("session", session_id):

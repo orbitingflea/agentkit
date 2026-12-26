@@ -15,6 +15,7 @@ from agentkit.chat._validate import check_str, opt_bool, opt_str
 
 if TYPE_CHECKING:
     from agentkit.chat._router import Router
+    from agentkit.chat._types import Thread
 
 logger = logging.getLogger(__name__)
 _WRITE_CMDS = frozenset({"post", "edit", "delete", "update-thread", "thread-id"})
@@ -163,9 +164,29 @@ def _run(
                 ref, channel=ch_of(ch), preferred_channel=pref, limit=limit
             )
             return {"text": txt}
-        p, tid = _target(router, sid, "read", None, None)
-        msgs = core.thread_log(p, tid).live
+        p, thread = _target(router, sid, cmd, None, None)
+        msgs = core.thread_log(p, thread.id).live
         return {"text": L.format_messages(msgs[-limit:] if limit is not None else msgs)}
+    if cmd == "feed":
+        ref, ch, limit = L.read_args(args)
+        role = args.get("role", "all")
+        if role not in ("all", "agent"):
+            raise ValueError("role must be 'all' or 'agent'")
+        p, thread = _target(router, sid, cmd, ref, ch_of(ch))
+        msgs = core.thread_log(p, thread.id).live
+        if role == "agent":
+            msgs = [m for m in msgs if m.role == "agent"]
+        if limit is not None:
+            msgs = msgs[-limit:]
+        return {
+            "thread_id": thread.id,
+            "title": thread.title,
+            "status": thread.status,
+            "busy": router.thread_busy(thread.id),
+            "messages": [
+                {"id": m.id, "role": m.role, "text": m.text, "ts": m.ts} for m in msgs
+            ],
+        }
     if cmd == "subscribe":
         ref, ch = check_str(args.get("thread"), "thread"), ch_of(
             opt_str(args, "channel")
@@ -186,7 +207,8 @@ def _run(
         return {"unsubscribed": router.unsubscribe(sid, ref, channel=ch)}
     if cmd not in _WRITE_CMDS:
         raise ValueError(f"Unknown CLI command: {cmd!r}")
-    p, tid = _target(router, sid, cmd, ref, ch)
+    p, thread = _target(router, sid, cmd, ref, ch)
+    tid = thread.id
     if cmd == "post":
         files = args.get("files", ())
         text = check_str(args.get("text", "" if files else None), "text")
@@ -226,15 +248,17 @@ def _run(
 
 def _target(
     router: Router, sid: str, cmd: str, ref: str | None, ch: str | None
-) -> tuple[str, str]:
-    subs = router._membership_rows("session", sid) if sid else []
+) -> tuple[str, Thread]:
     if ref is None:
+        subs = router._membership_rows("session", sid) if sid else []
         tid = S.sole(subs, cmd).thread_id
         if (found := router.core.find_thread_by_id(tid)) is None:
             raise ValueError(f"Unknown thread: {tid!r}")
-        return found[0], found[1].id
+        return found
     pref = S.sole_channel(router, sid)
     p, t = router.core.resolve_thread(ref, channel=ch, preferred_channel=pref)
-    if all(sub.thread_id != t.id for sub in subs):
+    if cmd in _WRITE_CMDS and all(
+        sub.thread_id != t.id for sub in router._membership_rows("session", sid)
+    ):
         raise ValueError(f"This session is not subscribed to thread {ref!r}")
-    return p, t.id
+    return p, t
