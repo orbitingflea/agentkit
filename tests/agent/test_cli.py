@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.agent import CallRecord, TokenUsage, read_call, save_call
-from agentkit.agent._cli import main
+from agentkit.agent import CallRecord, ConfigError, TokenUsage, read_call, save_call
+from agentkit.agent._cli import _looks_like_path, _parser, _view, main
 
 MakeRecord = Callable[..., CallRecord]
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -142,6 +142,14 @@ def test_calls_table_sanitizes_tabs_and_newlines(
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2
     assert len(lines[1].split("\t")) == len(lines[0].split("\t"))
+
+
+def test_view_rejects_empty_target(capsys: pytest.CaptureFixture[str]) -> None:
+    assert _looks_like_path("") is False
+    with pytest.raises(ConfigError, match="non-empty"):
+        _view(_parser().parse_args(["view", ""]))
+    assert main(["view", ""]) == 1
+    assert "non-empty" in capsys.readouterr().err
 
 
 def test_module_entrypoint_runs(ledger: Path) -> None:

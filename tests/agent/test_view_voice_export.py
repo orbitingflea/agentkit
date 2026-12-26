@@ -5,22 +5,42 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import (
+    T3_NATIVE,
+    T3_PREFIX,
+    T3_THREAD,
+    TREE_TABLE,
+    setup_t3_archive,
+    t3_fixture,
+    t3_public_view,
+    t3_write,
+)
+from archive_helpers import (
+    TREE_FAILED as FAILED,
+)
+from archive_helpers import (
+    TREE_PENDING as PENDING,
+)
+from archive_helpers import (
+    tree_row as _tree_row,
+)
 from fake_t3 import serve_t3
-from test_view_tree_voice import FAILED, PENDING, TREE_TABLE, _tree_row
 
 import agentkit.agent
 from agentkit.agent._cli import main
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._proc import ProcOutcome
 
-archive = t3.archive
+
+@pytest.fixture(autouse=True)
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_t3_archive(tmp_path, monkeypatch)
 
 
 def _user_rows(
     messages: list[tuple[str, list[dict[str, Any]] | None]],
     *,
-    thread_id: str = t3.THREAD,
+    thread_id: str = T3_THREAD,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     msg_rows: list[dict[str, Any]] = []
     turn_rows: list[dict[str, Any]] = []
@@ -106,7 +126,7 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
         f"真实录音：{PENDING} 结尾"
     )
     quoted_marker = f"See `{PENDING}` above.\n\n{FAILED}\n会议记录📝"
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     msg_rows, turn_rows = _user_rows(
         [
             (
@@ -147,24 +167,24 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
             ("plain message", None),
         ]
     )
-    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
-    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
-    raw = t3.write(tmp_path, fixture)
+    fixture["tables"][T3_PREFIX + "messages"] = msg_rows
+    fixture["tables"][T3_PREFIX + "turn_items"] = turn_rows
+    raw = t3_write(tmp_path, fixture)
 
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert [e.text for e in view.events] == [
         markdown_voice,
         quoted_marker,
         "plain message",
     ]
     assert [e.kind for e in view.events] == ["user", "user", "user"]
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    trace = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace")
     assert [e.text for e in trace.events] == [
         markdown_voice,
         quoted_marker,
         "plain message",
     ]
-    assert main(["view", "--source", "t3", "--raw", t3.THREAD]) == 0
+    assert main(["view", "--source", "t3", "--raw", T3_THREAD]) == 0
     assert capsysbinary.readouterr().out == raw
 
 
@@ -180,7 +200,7 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
         "[m-1] Second recording.",
         "[m-2] agent: Can we ship on Tuesday?",
     ]
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     msg_rows, turn_rows = _user_rows(
         [
             (
@@ -199,11 +219,11 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
             for idx, body in enumerate(samples, start=1)
         ]
     )
-    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
-    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
-    t3.write(tmp_path, fixture)
+    fixture["tables"][T3_PREFIX + "messages"] = msg_rows
+    fixture["tables"][T3_PREFIX + "turn_items"] = turn_rows
+    t3_write(tmp_path, fixture)
 
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert [(e.kind, e.text, e.from_voice) for e in view.events] == [
         ("user", body, True) for body in samples
     ]
@@ -212,7 +232,7 @@ def test_archived_voice_messages_bypass_control_and_notice_classification(
 def test_archived_design_tree_renders_text_and_consolidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     fixture["tables"][TREE_TABLE] = [
         {
             k: v
@@ -258,9 +278,9 @@ def test_archived_design_tree_renders_text_and_consolidation(
             voice={"status": "completed", "start": 0, "end": 5},
         ),
     ]
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert view.design_tree_markdown == (
         "## Design Tree\n\n"
         "### User `c1`\n\n"
@@ -276,13 +296,13 @@ def test_archived_design_tree_renders_text_and_consolidation(
         "### User `c7` · Reply to `c6`\n\n"
         "树语音转写"
     )
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    trace = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace")
     assert trace.design_tree_markdown is None
 
-    assert main(["view", t3.THREAD, "--view", "messages", "--json"]) == 0
+    assert main(["view", T3_THREAD, "--view", "messages", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["thread"]["design_tree_markdown"] == view.design_tree_markdown
-    assert main(["view", t3.THREAD, "--view", "messages"]) == 0
+    assert main(["view", T3_THREAD, "--view", "messages"]) == 0
     rendered = capsys.readouterr().out
     assert PENDING in rendered and f"typed\n\n{FAILED}" in rendered
 
@@ -290,15 +310,15 @@ def test_archived_design_tree_renders_text_and_consolidation(
 def test_tree_decode_is_lazy_and_validates_tree_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     fixture["tables"][TREE_TABLE] = [_tree_row("c1", 1, text="x")]
     fixture["tables"][TREE_TABLE][0]["parents_json"] = "{}"
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    trace = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace")
     assert trace.events
     with pytest.raises(SessionViewError):
-        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+        agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
 
 
 def test_existing_source_precedence_preserved_for_voice_and_tree(
@@ -306,7 +326,7 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     msg_rows, turn_rows = _user_rows(
         [
             (
@@ -326,14 +346,14 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
     )
     msg_rows.append(
         {
-            "thread_id": t3.THREAD,
+            "thread_id": T3_THREAD,
             "message_id": "m-2",
             "role": "assistant",
             "created_at": "2026-12-19T18:00:02Z",
             "payload_json": json.dumps(
                 {
                     "id": "m-2",
-                    "threadId": t3.THREAD,
+                    "threadId": T3_THREAD,
                     "role": "assistant",
                     "text": "收到",
                 },
@@ -343,7 +363,7 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
     )
     turn_rows.append(
         {
-            "thread_id": t3.THREAD,
+            "thread_id": T3_THREAD,
             "turn_item_id": "ti-2",
             "type": "assistant_message",
             "ordinal": 2,
@@ -357,12 +377,12 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
             ),
         }
     )
-    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
-    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
+    fixture["tables"][T3_PREFIX + "messages"] = msg_rows
+    fixture["tables"][T3_PREFIX + "turn_items"] = turn_rows
     fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text="树语音")]
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    offline = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    offline = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert offline.provider == "t3"
     assert [(e.text, e.from_voice) for e in offline.events] == [
         ("语音转写内容", True),
@@ -372,7 +392,7 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
 
     _write_native_codex(
         tmp_path,
-        t3.NATIVE,
+        T3_NATIVE,
         [
             ("user", "[Voice](t3-context://v1/file/file_audio)"),
             ("assistant", "收到"),
@@ -380,13 +400,13 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
             ("assistant", "Answer after snapshot"),
         ],
     )
-    t3.public_view(
+    t3_public_view(
         monkeypatch,
-        t3.THREAD,
-        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
+        T3_THREAD,
+        {"nativeSessions": [{"provider": "codex", "sessionId": T3_NATIVE}]},
     )
 
-    mapped = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    mapped = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert mapped.provider == "codex"
     assert [e.text for e in mapped.events] == [
         "[Voice](t3-context://v1/file/file_audio)",
@@ -395,13 +415,13 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
         "Answer after snapshot",
     ]
     limited = agentkit.agent.read_session_view(
-        thread_id=t3.THREAD, view="messages", limit=1
+        thread_id=T3_THREAD, view="messages", limit=1
     )
     assert limited.provider == "codex"
     assert [e.text for e in limited.events] == ["Answer after snapshot"]
 
     assert (
-        main(["view", t3.THREAD, "--source", "t3", "--view", "messages", "--json"]) == 0
+        main(["view", T3_THREAD, "--source", "t3", "--view", "messages", "--json"]) == 0
     )
     explicit = json.loads(capsys.readouterr().out)
     assert explicit["provider"] == "t3"
@@ -415,22 +435,22 @@ def test_existing_source_precedence_preserved_for_voice_and_tree(
 def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "messages"] = []
-    fixture["tables"][t3.PREFIX + "turn_items"] = []
+    fixture = t3_fixture()
+    fixture["tables"][T3_PREFIX + "messages"] = []
+    fixture["tables"][T3_PREFIX + "turn_items"] = []
     fixture["tables"][TREE_TABLE] = [_tree_row("t1", 1, text=FAILED)]
-    t3.write(tmp_path, fixture)
-    only_tree = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    t3_write(tmp_path, fixture)
+    only_tree = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert only_tree.provider == "t3"
     assert only_tree.events == ()
     assert (
         only_tree.design_tree_markdown == f"## Design Tree\n\n### User `t1`\n\n{FAILED}"
     )
 
-    second = t3.fixture("22222222-2222-4222-8222-222222222222")
-    t3.write(tmp_path, second)
-    _write_native_codex(tmp_path, t3.NATIVE, "direct native")
-    direct = agentkit.agent.read_session_view(thread_id=t3.NATIVE, view="messages")
+    second = t3_fixture("22222222-2222-4222-8222-222222222222")
+    t3_write(tmp_path, second)
+    _write_native_codex(tmp_path, T3_NATIVE, "direct native")
+    direct = agentkit.agent.read_session_view(thread_id=T3_NATIVE, view="messages")
     assert direct.provider == "codex"
     assert [e.text for e in direct.events] == ["direct native"]
 
@@ -438,20 +458,20 @@ def test_tree_only_t3_archive_without_native_and_ambiguous_alias_native_lookup(
 def test_unreadable_t3_pack_still_uses_surviving_native_on_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    t3.write(tmp_path, t3.fixture())
+    t3_write(tmp_path, t3_fixture())
     for pack in tmp_path.glob("*.gz"):
         pack.unlink()
-    t3.public_view(
+    t3_public_view(
         monkeypatch,
-        t3.THREAD,
-        {"nativeSessions": [{"provider": "codex", "sessionId": t3.NATIVE}]},
+        T3_THREAD,
+        {"nativeSessions": [{"provider": "codex", "sessionId": T3_NATIVE}]},
     )
 
     with pytest.raises(SessionViewError):
-        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+        agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
 
-    _write_native_codex(tmp_path, t3.NATIVE, "surviving native dialogue")
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    _write_native_codex(tmp_path, T3_NATIVE, "surviving native dialogue")
+    messages = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert messages.provider == "codex"
     assert [e.text for e in messages.events] == ["surviving native dialogue"]
 
@@ -460,7 +480,7 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     response = {
-        "thread": {"threadId": t3.THREAD},
+        "thread": {"threadId": T3_THREAD},
         "items": [
             {"kind": "user", "text": f"Check {PENDING}", "fromVoice": True},
             {"kind": "user", "text": "[m-1] First recording.", "fromVoice": True},
@@ -481,7 +501,7 @@ def test_live_t3_messages_pass_through_voice_text_and_design_tree(
             0, json.dumps(response).encode(), b"", False, False
         ),
     )
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert [(e.kind, e.text, e.from_voice) for e in view.events] == [
         ("user", f"Check {PENDING}", True),
         ("user", "[m-1] First recording.", True),

@@ -83,7 +83,6 @@ def test_add_rejects_bare_bytes() -> None:
 
 def test_empty_and_short_inputs_update_min_length_when_shorter_secret_added() -> None:
     scrubber = SecretScrubber()
-    assert scrubber._forms() == set()
     assert scrubber.scrub_text("plain text") == "plain text"
     assert scrubber.scrub_bytes(b"plain bytes") == b"plain bytes"
 
@@ -149,17 +148,6 @@ def test_utf8_byte_length_ordering_and_surrogatepass() -> None:
     assert scrubber.scrub_bytes(b"x " + surrogate_bytes + b" y") == (
         b"x " + b"*" * len(surrogate_bytes) + b" y"
     )
-
-
-def test_forms_returns_isolated_copy() -> None:
-    scrubber = SecretScrubber([SECRET])
-    forms = scrubber._forms()
-    assert SECRET in forms
-    assert json.dumps(SECRET, ensure_ascii=True)[1:-1] in forms
-    assert json.dumps(SECRET, ensure_ascii=False)[1:-1] in forms
-    forms.clear()
-    assert scrubber._forms()
-    assert scrubber.scrub_text(SECRET) == "*" * len(SECRET)
 
 
 def test_concurrent_scrub_text_bytes_and_add() -> None:

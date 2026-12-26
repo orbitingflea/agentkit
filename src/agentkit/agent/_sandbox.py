@@ -16,8 +16,13 @@ from agentkit.agent._allowlist import (
     write_sandbox_agy_allowlist,
 )
 from agentkit.agent._argv import builtin_argv
-from agentkit.agent._builtin import BwrapWrap, SpawnPlan, run_builtin
-from agentkit.agent._env_hook import HookMount, PreparedLaunch, find_mount
+from agentkit.agent._builtin import (
+    BwrapWrap,
+    SpawnPlan,
+    prepare_runner_options,
+    run_builtin,
+)
+from agentkit.agent._env_hook import HookMount, PreparedLaunch
 from agentkit.agent._mounts import DEFAULT_SANDBOX_CWD
 from agentkit.agent._types import (
     FULL_TOOLS,
@@ -337,17 +342,10 @@ def _plan_sandbox(
         if req.system_prompt is not None
         else None
     )
-    routed = runner != req.config.runner
-    model = req.config.model.lower() if routed else req.config.model
-    effort = req.config.effort.lower() if routed else req.config.effort
-    agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
-    gemini_mount = (
-        find_mount(prepared, Path(_SANDBOX_HOME) / ".gemini") if agy_allowlist else None
+    routed, model, effort, gemini_mount = prepare_runner_options(
+        req, runner, prepared, Path(_SANDBOX_HOME)
     )
-    if gemini_mount is not None and gemini_mount.rw:
-        (Path(gemini_mount.src) / "antigravity-cli").mkdir(
-            mode=0o700, parents=True, exist_ok=True
-        )
+    agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
     allowlist_dir = Path(_SANDBOX_ALLOWLIST_HOME) if agy_allowlist else None
     argv = builtin_argv(
         runner,

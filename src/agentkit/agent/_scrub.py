@@ -77,10 +77,6 @@ class SecretScrubber:
                 min_byte_len=len(byte_pairs[-1][0]),
             )
 
-    def _forms(self) -> set[str]:
-        with self._lock:
-            return set(self._text_forms)
-
     # Longest first, so a secret that contains another is masked whole.
     def scrub_text(self, text: str) -> str:
         """Replace literal and JSON-escaped forms of registered secrets with asterisks."""

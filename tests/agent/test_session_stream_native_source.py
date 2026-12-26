@@ -6,13 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from archive_helpers import file_locator as _locator
 from fake_t3 import serve_t3
+from fakes import write_text as _write
 
-from agentkit._source_hash import (
-    format_file_source_locator,
-    header_hash8_bytes,
-    parse_source_locator,
-)
+from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
     FileSessionTarget,
     iter_native_transcripts,
@@ -25,23 +23,6 @@ from agentkit.memory._config import default_transcript_roots
 
 UID = "aaaa1111-1111-4111-8111-111111111111"
 UID_SUB = "bbbb2222-2222-4222-8222-222222222222"
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _locator(raw: str, line: int, *, session_id: str | None) -> str:
-    data = raw.encode("utf-8")
-    return format_file_source_locator(
-        header_hash8_bytes(data),
-        line,
-        line,
-        raw.splitlines()[line - 1],
-        session_id=session_id,
-    )
 
 
 def test_default_transcript_roots_cover_cli_and_container_providers() -> None:

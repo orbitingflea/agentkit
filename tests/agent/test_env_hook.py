@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import CODEX_TID as _CODEX_TID
 from fakes import hook_prelude
 from fakes import read_events as _read_events
 
@@ -31,8 +32,6 @@ from agentkit.agent._sandbox import (
     _bwrap_options,
     _sandbox_env,
 )
-
-_CODEX_TID = "019d0000-0000-7000-8000-000000000001"
 
 _MOCK_HOOK = hook_prelude() + """mode = os.environ.get("MOCK_HOOK_BEHAVIOR", "ok")
 if cmd == "prepare":

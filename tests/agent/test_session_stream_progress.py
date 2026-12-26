@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import T3_PREFIX, t3_fixture, t3_write
 from fake_t3 import serve_t3
+from fakes import write_config
 
 from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
@@ -121,8 +122,8 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uid = "thr-pos-align"
-    data = t3.fixture(uid=uid)
-    data["tables"][t3.PREFIX + "messages"] = [
+    data = t3_fixture(uid=uid)
+    data["tables"][T3_PREFIX + "messages"] = [
         {
             "thread_id": uid,
             "message_id": "m-unused",
@@ -155,7 +156,7 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
             ),
         }
 
-    data["tables"][t3.PREFIX + "turn_items"] = [
+    data["tables"][T3_PREFIX + "turn_items"] = [
         _turn(
             1,
             "t0",
@@ -180,11 +181,9 @@ def test_archived_t3_pos_range_matches_turn_positions_with_handoff_empty_and_ext
         _turn(5, "t3", "r2", "assistant_message", "m3", "SECOND_RUN_REPLY"),
         _turn(6, "t4", None, "assistant_message", "m4", "RUN_IN_MESSAGE"),
     ]
-    t3.write(tmp_path, data)
-    (tmp_path / ".agentkit").mkdir()
-    (tmp_path / ".agentkit" / "config.json").write_text(
-        json.dumps({"transcriptArchive": {"index": "~/index.tsv", "packDir": "~"}}),
-        encoding="utf-8",
+    t3_write(tmp_path, data)
+    write_config(
+        tmp_path, {"transcriptArchive": {"index": "~/index.tsv", "packDir": "~"}}
     )
     monkeypatch.setenv("HOME", str(tmp_path))
     serve_t3(

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import T3_PREFIX, T3_THREAD, t3_fixture, t3_write
 
 from agentkit.agent import SessionViewError
 from agentkit.agent._view_archive_config import ArchiveConfig
@@ -15,18 +15,18 @@ Tables = dict[str, list[dict[str, Any]]]
 
 
 def change(table: str, index: int = 0, **fields: Any) -> Callable[[Tables], None]:
-    return lambda tables: tables[t3.PREFIX + table][index].update(fields)
+    return lambda tables: tables[T3_PREFIX + table][index].update(fields)
 
 
 @pytest.mark.parametrize(
     "damage",
     [
-        lambda tables: tables[t3.PREFIX + "threads"].clear(),
-        lambda tables: tables[t3.PREFIX + "messages"].append(
-            tables[t3.PREFIX + "messages"][0]
+        lambda tables: tables[T3_PREFIX + "threads"].clear(),
+        lambda tables: tables[T3_PREFIX + "messages"].append(
+            tables[T3_PREFIX + "messages"][0]
         ),
-        lambda tables: tables[t3.PREFIX + "turn_items"].reverse(),
-        lambda tables: tables.update({"": [{"thread_id": t3.THREAD}]}),
+        lambda tables: tables[T3_PREFIX + "turn_items"].reverse(),
+        lambda tables: tables.update({"": [{"thread_id": T3_THREAD}]}),
         change("threads", thread_id="other"),
         change("messages", role="tool"),
         change("messages", payload_json='{"id":"other","text":"ok"}'),
@@ -46,13 +46,13 @@ def change(table: str, index: int = 0, **fields: Any) -> Callable[[Tables], None
 def test_rejects_a_damaged_row(
     tmp_path: Path, damage: Callable[[Tables], None]
 ) -> None:
-    data = t3.fixture()
+    data = t3_fixture()
     damage(data["tables"])
-    t3.write(tmp_path, data)
+    t3_write(tmp_path, data)
     cfg = ArchiveConfig(
         archive_dir=None, archive_index=tmp_path / "index.tsv", pack_dir=tmp_path
     )
-    archive = read_t3_archive(cfg, t3.THREAD, view="activity", limit=None)
+    archive = read_t3_archive(cfg, T3_THREAD, view="activity", limit=None)
     assert archive is not None
     with pytest.raises(SessionViewError, match="t3thread1"):
         _ = archive.view

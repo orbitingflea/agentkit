@@ -7,10 +7,9 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from fakes import REPO_ROOT
 
 import agentkit.agent
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _CONSUMER = """\
 from datetime import UTC, datetime

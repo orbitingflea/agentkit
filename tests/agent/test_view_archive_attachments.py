@@ -1,57 +1,45 @@
 from __future__ import annotations
 
-import gzip
 import json
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 import pytest
-import test_view_archive_packs as packs
+from archive_helpers import (
+    ATTACH_DB as DB,
+)
+from archive_helpers import (
+    ATTACH_RAW as RAW,
+)
+from archive_helpers import (
+    ATTACH_REL as REL,
+)
+from archive_helpers import (
+    PACK_AGY,
+    PACK_CHILD,
+    PACK_NAME,
+    pack_direct,
+    pack_packed,
+    setup_pack_archive,
+)
+from archive_helpers import (
+    PACK_NATIVE as UID,
+)
+from archive_helpers import (
+    pack_combine as combine,
+)
+from archive_helpers import (
+    pack_companion as companion,
+)
 
 import agentkit.agent
 from agentkit.agent._cli import main
-from agentkit.agent._view_archive_pack import Version
-
-archive = packs.archive
-UID = packs.NATIVE
-REL = f"{UID}/tool-results/结果.jsonl"
-RAW = b"\x00\xff\r\n\x80"
-DB = f"conversations/{UID}.db"
 
 
-def companion(home: Path, rel: str = REL, data: bytes = RAW, **fields: Any) -> bytes:
-    source = Version(
-        "claude",
-        UID,
-        str(home / rel),
-        rel,
-        packs.OLD,
-        1,
-        len(data),
-        sha256(data).hexdigest(),
-        "attachment",
-    )._replace(**fields)
-    frames = []
-    if data:
-        payload = gzip.compress(data)
-        name = sha256(payload).hexdigest() + ".gz"
-        (home / "packs" / name).write_bytes(payload)
-        frames.append([name, 0, len(payload), len(payload)])
-    return (json.dumps([source, frames], separators=(",", ":")) + "\n").encode()
-
-
-def combine(home: Path, batch: Path, *records: bytes | Path) -> None:
-    parts = [r.read_bytes() if isinstance(r, Path) else r for r in (batch, *records)]
-    data = b"".join(sorted(parts))
-    name = sha256(data).hexdigest() + ".batch"
-    (home / "packs" / name).write_bytes(data)
-    index = home / "index"
-    text = index.read_text()
-    for item in (batch, *records):
-        if isinstance(item, Path):
-            text = text.replace(item.name, name)
-    index.write_text(text)
+@pytest.fixture(autouse=True)
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_pack_archive(tmp_path, monkeypatch)
 
 
 def rejected(capsysbinary: pytest.CaptureFixture[bytes], *args: str) -> None:
@@ -64,10 +52,8 @@ def rejected(capsysbinary: pytest.CaptureFixture[bytes], *args: str) -> None:
 def test_list_and_read_companions(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
-    batch = packs.packed(tmp_path, tmp_path / packs.NAME)
-    child = packs.packed(
-        tmp_path, tmp_path / packs.CHILD, rel=packs.CHILD, kind="child"
-    )
+    batch = pack_packed(tmp_path, tmp_path / PACK_NAME)
+    child = pack_packed(tmp_path, tmp_path / PACK_CHILD, rel=PACK_CHILD, kind="child")
     empty = f"{UID}/subagents/agent-w.meta.json"
     combine(
         tmp_path,
@@ -93,8 +79,8 @@ def test_list_and_read_companions(
         "结果.jsonl",
         "./" + REL,
         REL.upper(),
-        packs.NAME,
-        packs.CHILD,
+        PACK_NAME,
+        PACK_CHILD,
     ]:
         rejected(capsysbinary, "--attachment", rel)
     assert agentkit.agent.read_session_view(thread_id=UID).events[0].text == "ask"
@@ -105,7 +91,7 @@ def test_database_and_secondary_transcript(
 ) -> None:
     provider = "antigravity"
     path = tmp_path / "brain" / UID / "logs/transcript_full.jsonl"
-    batch = packs.packed(tmp_path, path, provider=provider, data=packs.AGY)
+    batch = pack_packed(tmp_path, path, provider=provider, data=PACK_AGY)
     other = f"brain/{UID}/other/transcript_full.jsonl"
     data = b"SQLite format 3\0\xff"
     combine(
@@ -125,17 +111,17 @@ def test_database_and_secondary_transcript(
 def test_only_winning_primary(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes], winner: str
 ) -> None:
-    origin = tmp_path / packs.NAME
+    origin = tmp_path / PACK_NAME
     old = (
         companion(tmp_path, digest="bad") if winner == "packed" else companion(tmp_path)
     )
-    combine(tmp_path, packs.packed(tmp_path, origin), old)
+    combine(tmp_path, pack_packed(tmp_path, origin), old)
     if winner == "direct":
-        packs.direct(tmp_path, 2)
+        pack_direct(tmp_path, 2)
     elif winner == "tie":
-        packs.packed(tmp_path, tmp_path / "other" / packs.NAME)
+        pack_packed(tmp_path, tmp_path / "other" / PACK_NAME)
     else:
-        batch = packs.packed(tmp_path, origin, version=2)
+        batch = pack_packed(tmp_path, origin, version=2)
         if winner == "packed":
             combine(tmp_path, batch, companion(tmp_path, REL, b"new", version=2))
             assert main(["view", UID, "--attachment", REL]) == 0
@@ -153,7 +139,7 @@ def test_only_winning_primary(
 def test_no_bytes_before_verification(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes], damage: str
 ) -> None:
-    batch = packs.packed(tmp_path, tmp_path / packs.NAME)
+    batch = pack_packed(tmp_path, tmp_path / PACK_NAME)
     src, frames = json.loads(companion(tmp_path))
     if damage == "digest":
         src[7] = "a" * 64
@@ -188,7 +174,7 @@ def test_no_bytes_before_verification(
 def test_malformed_group(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes], fields: dict[str, Any]
 ) -> None:
-    batch = packs.packed(tmp_path, tmp_path / packs.NAME)
+    batch = pack_packed(tmp_path, tmp_path / PACK_NAME)
     second = () if fields else (companion(tmp_path, REL, b"different"),)
     combine(tmp_path, batch, companion(tmp_path, **fields), *second)
     rejected(capsysbinary, "--attachments")
@@ -212,16 +198,14 @@ def test_malformed_group(
 def test_incompatible_modes(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes], flags: list[str]
 ) -> None:
-    combine(
-        tmp_path, packs.packed(tmp_path, tmp_path / packs.NAME), companion(tmp_path)
-    )
+    combine(tmp_path, pack_packed(tmp_path, tmp_path / PACK_NAME), companion(tmp_path))
     rejected(capsysbinary, "--attachment", REL, *flags)
 
 
 def test_distinct_names_by_case(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
-    batch = packs.packed(tmp_path, tmp_path / packs.NAME)
+    batch = pack_packed(tmp_path, tmp_path / PACK_NAME)
     a, b = f"{UID}/results/A.txt", f"{UID}/results/a.txt"
     combine(tmp_path, batch, companion(tmp_path, a, b"A"), companion(tmp_path, b, b"a"))
     for rel, data in [(a, b"A"), (b, b"a")]:
@@ -232,9 +216,9 @@ def test_distinct_names_by_case(
 def test_ambiguous_provider(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
-    packs.packed(tmp_path, tmp_path / packs.NAME)
+    pack_packed(tmp_path, tmp_path / PACK_NAME)
     path = tmp_path / "brain" / UID / "logs/transcript_full.jsonl"
-    packs.packed(tmp_path, path, provider="antigravity", data=packs.AGY)
+    pack_packed(tmp_path, path, provider="antigravity", data=PACK_AGY)
     assert main(["view", UID, "--attachments"]) == 1
     captured = capsysbinary.readouterr()
     assert not captured.out

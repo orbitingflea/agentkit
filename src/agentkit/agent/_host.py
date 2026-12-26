@@ -12,8 +12,13 @@ from pathlib import Path
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
 from agentkit.agent._allowlist import prepare_allowlist, write_private_text
 from agentkit.agent._argv import _build_argv
-from agentkit.agent._builtin import BwrapWrap, SpawnPlan, run_builtin
-from agentkit.agent._env_hook import PreparedLaunch, find_mount, host_bwrap_options
+from agentkit.agent._builtin import (
+    BwrapWrap,
+    SpawnPlan,
+    prepare_runner_options,
+    run_builtin,
+)
+from agentkit.agent._env_hook import PreparedLaunch, host_bwrap_options
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._proc import _MEMRUN_ENV_KEYS
 from agentkit.agent._types import (
@@ -87,20 +92,9 @@ def _plan_host(
     orig_home = Path(
         os.path.abspath(host_home if host_home is not None else Path.home())
     )
-    gemini_mount = (
-        find_mount(active, orig_home / ".gemini") if runner == "agy" else None
+    _routed, model, effort, gemini_mount = prepare_runner_options(
+        req, runner, active, orig_home
     )
-    if (
-        gemini_mount is not None
-        and gemini_mount.rw
-        and isinstance(req.tools, AllowlistTools)
-    ):
-        (Path(gemini_mount.src) / "antigravity-cli").mkdir(
-            mode=0o700, parents=True, exist_ok=True
-        )
-    routed = runner != req.config.runner
-    model = req.config.model.lower() if routed else req.config.model
-    effort = req.config.effort.lower() if routed else req.config.effort
     session_token = (
         resolve_agy_session_token(
             orig_home,

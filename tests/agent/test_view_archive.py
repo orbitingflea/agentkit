@@ -7,9 +7,14 @@ import os
 from pathlib import Path
 
 import pytest
+from archive_helpers import agy_jsonl as _agy
+from archive_helpers import claude_jsonl as _claude
+from archive_helpers import codex_jsonl as _codex
 from fake_t3 import serve_t3
 from fakes import jsonl as _jsonl
 from fakes import outcome as _outcome
+from fakes import write_bytes as _write
+from fakes import write_config as _write_config
 
 import agentkit.agent
 from agentkit.agent._cli import main
@@ -24,59 +29,6 @@ UID_CLAUDE = "01b6a754-1501-4d8c-8882-15d200b47d2f"
 UID_CODEX = "01a233c8-d6aa-7f12-80ac-58dace33097a"
 
 
-def _agy(prompt: str, reply: str) -> bytes:
-    return _jsonl(
-        [
-            {"step_index": 0, "type": "USER_INPUT", "content": prompt},
-            {"step_index": 1, "type": "PLANNER_RESPONSE", "content": reply},
-        ]
-    )
-
-
-def _claude(prompt: str, reply: str) -> bytes:
-    return _jsonl(
-        [
-            {"type": "user", "message": {"role": "user", "content": prompt}},
-            {
-                "type": "assistant",
-                "message": {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": reply}],
-                },
-            },
-        ]
-    )
-
-
-def _codex(prompt: str, reply: str) -> bytes:
-    return _jsonl(
-        [
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": prompt}],
-                },
-            },
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": reply}],
-                },
-            },
-        ]
-    )
-
-
-def _write(path: Path, data: bytes) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return path
-
-
 def _row(
     rk: str,
     prov: str,
@@ -87,13 +39,6 @@ def _row(
     mtime: str = "2026-12-01T00:00:00Z",
 ) -> str:
     return f"{rk}\t{prov}\t{uid}\tworker\t{state}\t{rel}\t10\t{mtime}"
-
-
-def _write_config(home: Path, payload: object) -> Path:
-    cfg = home / ".agentkit" / "config.json"
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(json.dumps(payload), encoding="utf-8")
-    return cfg
 
 
 def test_archive_config_defaults_unset_and_precedence(

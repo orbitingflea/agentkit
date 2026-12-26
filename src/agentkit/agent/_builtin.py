@@ -19,8 +19,10 @@ from typing import Final, TypeAlias
 from agentkit.agent._argv import InvalidResumeError
 from agentkit.agent._env_hook import (
     HookMode,
+    HookMount,
     LaunchHookError,
     PreparedLaunch,
+    find_mount,
     write_bwrap_args,
 )
 from agentkit.agent._errors import ConfigError
@@ -28,6 +30,7 @@ from agentkit.agent._lease import launch_lease
 from agentkit.agent._parse import parse_output
 from agentkit.agent._proc import ProcError, ProcOutcome, run_process
 from agentkit.agent._types import (
+    AllowlistTools,
     ErrorKind,
     FullTools,
     LaunchLane,
@@ -118,6 +121,26 @@ _CLAUDE_OVERRIDE_ENV: Final[frozenset[str]] = frozenset(
 PlanFactory: TypeAlias = Callable[
     [str, str, str | None, PreparedLaunch | None], AbstractContextManager[SpawnPlan]
 ]
+
+
+def prepare_runner_options(
+    req: OneShotRequest,
+    runner: str,
+    prepared: PreparedLaunch | None,
+    target_home: Path,
+) -> tuple[bool, str, str, HookMount | None]:
+    routed = runner != req.config.runner
+    model = req.config.model.lower() if routed else req.config.model
+    effort = req.config.effort.lower() if routed else req.config.effort
+    agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
+    gemini_mount = (
+        find_mount(prepared, target_home / ".gemini") if agy_allowlist else None
+    )
+    if gemini_mount is not None and gemini_mount.rw:
+        (Path(gemini_mount.src) / "antigravity-cli").mkdir(
+            mode=0o700, parents=True, exist_ok=True
+        )
+    return routed, model, effort, gemini_mount
 
 
 def _eligible_alternate_providers(

@@ -12,9 +12,21 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-import test_view_archive_attachments as attachments
-import test_view_archive_packs as packs
-import test_view_archive_t3 as t3
+from archive_helpers import (
+    ATTACH_RAW,
+    ATTACH_REL,
+    PACK_CLAUDE,
+    PACK_NAME,
+    PACK_NATIVE,
+    T3_CHILD,
+    T3_THREAD,
+    pack_combine,
+    pack_companion,
+    pack_packed,
+    setup_pack_archive,
+    t3_fixture,
+    t3_write,
+)
 
 import agentkit.agent
 from agentkit.agent._cli import main
@@ -31,7 +43,10 @@ from agentkit.agent._view_archive_config import (
 )
 from agentkit.agent._view_archive_pack import Frame, _read_object
 
-archive = packs.archive
+
+@pytest.fixture(autouse=True)
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_pack_archive(tmp_path, monkeypatch)
 
 
 @pytest.fixture
@@ -80,10 +95,10 @@ def test_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
-    origin = tmp_path / packs.NAME
-    packs.packed(tmp_path, origin)
+    origin = tmp_path / PACK_NAME
+    pack_packed(tmp_path, origin)
     assert (
-        agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+        agentkit.agent.read_session_view(thread_id=PACK_NATIVE).events[0].text == "ask"
     )
     files = list((tmp_path / "packs").iterdir())
     assert len(files) == 2
@@ -94,12 +109,12 @@ def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
         remote.unlink()
     assert agentkit.agent.read_session_view(path=origin).events[1].text == "reply"
     assert (
-        agentkit.agent.read_session_view(thread_id=packs.NATIVE).events[0].text == "ask"
+        agentkit.agent.read_session_view(thread_id=PACK_NATIVE).events[0].text == "ask"
     )
 
     cfg = resolve_archive_config()
     hit = resolve_archived_for_path(origin, cfg)
-    assert hit and hit.read and hit.read() == packs.CLAUDE.encode()
+    assert hit and hit.read and hit.read() == PACK_CLAUDE.encode()
     (tmp_path / "index").unlink()
     with pytest.raises(agentkit.agent.SessionViewError):
         resolve_archived_for_path(origin, cfg)
@@ -107,28 +122,28 @@ def test_reuse_by_id_and_path(tmp_path: Path, cache: Path) -> None:
 
 def test_t3_by_alias(tmp_path: Path, cache: Path) -> None:
     remote = tmp_path / "packs"
-    t3.write(remote, t3.fixture())
+    t3_write(remote, t3_fixture())
     (remote / "index.tsv").rename(tmp_path / "index")
     assert (
-        agentkit.agent.read_session_view(thread_id=t3.THREAD).events[0].text == "问\n?"
+        agentkit.agent.read_session_view(thread_id=T3_THREAD).events[0].text == "问\n?"
     )
     remote.rename(tmp_path / "offline")
     assert (
-        agentkit.agent.read_session_view(thread_id=t3.CHILD).events[0].text == "问\n?"
+        agentkit.agent.read_session_view(thread_id=T3_CHILD).events[0].text == "问\n?"
     )
 
 
 def test_attachment(
     tmp_path: Path, cache: Path, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
-    batch = packs.packed(tmp_path, tmp_path / packs.NAME)
-    attachments.combine(tmp_path, batch, attachments.companion(tmp_path))
-    args = ["view", packs.NATIVE, "--attachment", attachments.REL]
+    batch = pack_packed(tmp_path, tmp_path / PACK_NAME)
+    pack_combine(tmp_path, batch, pack_companion(tmp_path))
+    args = ["view", PACK_NATIVE, "--attachment", ATTACH_REL]
     assert main(args) == 0
-    assert capsysbinary.readouterr().out == attachments.RAW
+    assert capsysbinary.readouterr().out == ATTACH_RAW
     (tmp_path / "packs").rename(tmp_path / "offline")
     assert main(args) == 0
-    assert capsysbinary.readouterr().out == attachments.RAW
+    assert capsysbinary.readouterr().out == ATTACH_RAW
 
 
 def _read_session(config: ArchiveConfig) -> list[str]:
@@ -144,13 +159,13 @@ def _read_session(config: ArchiveConfig) -> list[str]:
         return original(path, flags, *args, **kwargs)
 
     with patch("os.open", capture):
-        hit = resolve_archived_for_session_id(packs.NATIVE, config)
-        assert hit and hit.read and hit.read() == packs.CLAUDE.encode()
+        hit = resolve_archived_for_session_id(PACK_NATIVE, config)
+        assert hit and hit.read and hit.read() == PACK_CLAUDE.encode()
     return opened
 
 
 def test_processes_fill_each_object_once(tmp_path: Path, cache: Path) -> None:
-    packs.packed(tmp_path, tmp_path / packs.NAME)
+    pack_packed(tmp_path, tmp_path / PACK_NAME)
     cfg = resolve_archive_config()
     with ProcessPoolExecutor(
         4, mp_context=multiprocessing.get_context("spawn")
@@ -179,8 +194,8 @@ def test_processes_fill_each_object_once(tmp_path: Path, cache: Path) -> None:
 def test_failed_fill(
     tmp_path: Path, cache: Path, damage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    origin = tmp_path / packs.NAME
-    batch = packs.packed(tmp_path, origin)
+    origin = tmp_path / PACK_NAME
+    batch = pack_packed(tmp_path, origin)
     gz = next(batch.parent.glob("*.gz"))
     target = batch if damage in ("batch", "rename", "fsync") else gz
     if damage in ("batch", "prefix"):
@@ -234,8 +249,8 @@ def test_sync_before_publication(
     "damage", ["batch", "frame", "size", "link", "fifo", "hardlink"]
 )
 def test_corrupt_hit(tmp_path: Path, cache: Path, damage: str) -> None:
-    origin = tmp_path / packs.NAME
-    batch = packs.packed(tmp_path, origin)
+    origin = tmp_path / PACK_NAME
+    batch = pack_packed(tmp_path, origin)
     name, offset, _, _ = json.loads(batch.read_text())[1][0]
     agentkit.agent.read_session_view(path=origin)
     local = cache / name
@@ -261,7 +276,7 @@ def test_corrupt_hit(tmp_path: Path, cache: Path, damage: str) -> None:
 
 @pytest.mark.parametrize("location", ["same", "child", "parent", "symlink", "subdir"])
 def test_invalid_directory(tmp_path: Path, location: str) -> None:
-    packs.packed(tmp_path, tmp_path / packs.NAME)
+    pack_packed(tmp_path, tmp_path / PACK_NAME)
     remote = tmp_path / "packs"
     local = tmp_path / "cache"
     if location == "symlink":
@@ -276,7 +291,7 @@ def test_invalid_directory(tmp_path: Path, location: str) -> None:
         local = locations[location]
     config = replace(resolve_archive_config(), cache_dir=local)
     with pytest.raises(agentkit.agent.SessionViewError):
-        resolve_archived_for_session_id(packs.NATIVE, config)
+        resolve_archived_for_session_id(PACK_NATIVE, config)
     assert len(list(remote.iterdir())) == 2
 
 
@@ -491,14 +506,14 @@ def test_stream_once_and_read_ranges_locally(
 
 
 def test_fresh_cache_checks_unrequested_bytes(tmp_path: Path, cache: Path) -> None:
-    origin = tmp_path / packs.NAME
-    batch = packs.packed(tmp_path, origin)
+    origin = tmp_path / PACK_NAME
+    batch = pack_packed(tmp_path, origin)
     first = resolve_archive_config()
     hit = resolve_archived_for_path(origin, first)
-    assert hit and hit.read and hit.read() == packs.CLAUDE.encode()
+    assert hit and hit.read and hit.read() == PACK_CLAUDE.encode()
     gz = next(batch.parent.glob("*.gz"))
     gz.write_bytes(b"!" + gz.read_bytes()[1:])
-    assert hit.read() == packs.CLAUDE.encode()
+    assert hit.read() == PACK_CLAUDE.encode()
     fresh = replace(first, cache_dir=tmp_path / "fresh")
     cold = resolve_archived_for_path(origin, fresh)
     assert cold and cold.read

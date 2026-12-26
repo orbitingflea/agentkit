@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import write_config as _write_config
 
 from agentkit.agent import (
     AllowlistTools,
@@ -33,14 +34,6 @@ from agentkit.agent._limits import (
     estimate_text_tokens,
     resolve_max_input_tokens,
 )
-
-
-def _write_config(home: Path, payload: object) -> Path:
-    cfg_dir = home / ".agentkit"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    path = cfg_dir / "config.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
 
 
 def test_launch_config_max_input_tokens_validation() -> None:

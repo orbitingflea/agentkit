@@ -107,17 +107,17 @@ def test_merge_verified_replies_before_limit(
 def test_archive_thread_uses_embedded_receipts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import test_view_archive_t3 as t3
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
-    (tmp_path / ".agentkit").mkdir()
-    (tmp_path / ".agentkit/config.json").write_text(
-        '{"transcriptArchive":{"index":"~/index.tsv","packDir":"~"}}'
+    from archive_helpers import (
+        T3_PREFIX,
+        T3_THREAD,
+        setup_t3_archive,
+        t3_fixture,
+        t3_write,
     )
-    fixture = t3.fixture()
-    turn = fixture["tables"][t3.PREFIX + "turn_items"][1]
+
+    setup_t3_archive(tmp_path, monkeypatch)
+    fixture = t3_fixture()
+    turn = fixture["tables"][T3_PREFIX + "turn_items"][1]
     turn["payload_json"] = json.dumps(
         {
             "type": "command_execution",
@@ -139,13 +139,13 @@ def test_archive_thread_uses_embedded_receipts(
             }
         ),
     }
-    fixture["tables"][t3.PREFIX + "turn_items"].append(nested)
-    t3.write(tmp_path, fixture)
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    fixture["tables"][T3_PREFIX + "turn_items"].append(nested)
+    t3_write(tmp_path, fixture)
+    messages = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert "archived reply" in messages.events[1].text
     assert messages.events[1].kind == "assistant"
     assert len(messages.events) == 3
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    trace = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace")
     assert trace.events[1].kind == "tool_call"
 
 

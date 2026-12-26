@@ -7,171 +7,46 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from archive_helpers import (
+    T3_CHILD as CHILD,
+)
+from archive_helpers import (
+    T3_NATIVE as NATIVE,
+)
+from archive_helpers import (
+    T3_PREFIX as PREFIX,
+)
+from archive_helpers import (
+    T3_STAMP as STAMP,
+)
+from archive_helpers import (
+    T3_THREAD as THREAD,
+)
+from archive_helpers import (
+    setup_t3_archive,
+)
+from archive_helpers import (
+    t3_encode as encode,
+)
+from archive_helpers import (
+    t3_fixture as fixture,
+)
+from archive_helpers import (
+    t3_public_view as public_view,
+)
+from archive_helpers import (
+    t3_write as write,
+)
 from fake_t3 import serve_t3
 
 import agentkit.agent
 from agentkit.agent._cli import main
 from agentkit.agent._proc import ProcOutcome
 
-THREAD = "thread:delegated-task:sample"
-NATIVE = "bbbb1111-1111-4111-8111-111111111111"
-CHILD = "child-42"
-STAMP = "2026-01-01T00:00:00Z"
-PREFIX = "orchestration_v2_projection_"
-
-
-def encode(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def public_view(
-    monkeypatch: pytest.MonkeyPatch,
-    thread_id: str,
-    metadata: dict[str, Any],
-    *,
-    error: str | None = None,
-    response_id: str | None = None,
-) -> None:
-    def show(cmd: list[str], **kwargs: Any) -> ProcOutcome:
-        if cmd[-1] != thread_id:
-            return ProcOutcome(1, b"", b"unavailable", False, False)
-        response = {
-            "thread": {"threadId": response_id or thread_id},
-            "items": [],
-            "error": error,
-            "sessionViewV1": metadata,
-        }
-        return ProcOutcome(0, encode(response).encode(), b"", False, False)
-
-    serve_t3(monkeypatch, show)
-
-
-def fixture(uid: str = THREAD, version: int = 1) -> dict[str, Any]:
-    def row(**kwargs: Any) -> dict[str, Any]:
-        return {"thread_id": uid, **kwargs}
-
-    def message(key: str, role: str, text: str) -> dict[str, Any]:
-        return row(
-            role=role,
-            message_id=key,
-            created_at=STAMP,
-            payload_json=encode(
-                {"id": key, "threadId": uid, "role": role, "text": text}
-            ),
-        )
-
-    def turn(ordinal: int, kind: str, **kwargs: Any) -> dict[str, Any]:
-        return row(
-            ordinal=ordinal,
-            turn_item_id=str(ordinal),
-            type=kind,
-            payload_json=encode({"type": kind, "threadId": uid, **kwargs}),
-        )
-
-    ref = {"driver": "claudeAgent", "nativeId": NATIVE, "strength": "strong"}
-    child = {**ref, "nativeId": CHILD}
-    return {
-        "format": "t3thread1",
-        "thread_id": uid,
-        "version": version,
-        "metadata": {
-            "aliases": [
-                ["claudeAgent", NATIVE],
-                ["claudeAgent", CHILD],
-                ["codex", "attempt"],
-            ],
-            "gaps": ["native", "attachments"],
-            "snapshot": STAMP,
-        },
-        "tables": {
-            PREFIX + "threads": [row(payload_json=encode({"id": uid}))],
-            PREFIX
-            + "messages": [
-                message("a", "assistant", "ok"),
-                message("b", "user", "问\n?"),
-            ],
-            PREFIX
-            + "turn_items": [
-                turn(1, "user_message", messageId="b", text="", textOmitted=True),
-                turn(2, "command_execution", input="pwd", output="/tmp", exitCode=0),
-                turn(3, "assistant_message", messageId="a", text="ok"),
-            ],
-            PREFIX
-            + "provider_threads": [
-                row(
-                    provider_thread_id="pt",
-                    driver="claudeAgent",
-                    payload_json=encode({"nativeThreadRef": ref}),
-                ),
-                row(provider_thread_id="p2", driver="codex", payload_json="{}"),
-            ],
-            PREFIX
-            + "run_attempts": [
-                row(
-                    provider_thread_id="p2",
-                    payload_json=encode({"nativeThreadId": "attempt"}),
-                )
-            ],
-            PREFIX
-            + "subagents": [
-                {
-                    "thread_id": "parent",
-                    "child_thread_id": uid,
-                    "payload_json": encode(
-                        {
-                            "driver": "claudeAgent",
-                            "nativeTaskRef": child,
-                            "childThreadId": uid,
-                        }
-                    ),
-                }
-            ],
-            "extension": [
-                row(blob={"base64": "AP8="}, n=None, real=0.125, integer=2**62)
-            ],
-        },
-    }
-
-
-def write(
-    home: Path,
-    data: dict[str, Any],
-    *,
-    raw: bytes | None = None,
-    uid: str | None = None,
-) -> bytes:
-    uid = uid or data["thread_id"]
-    metadata = data["metadata"]
-    raw = raw if raw is not None else (encode(data) + "\n").encode()
-    compressed = gzip.compress(raw, mtime=0)
-    name = sha256(compressed).hexdigest() + ".gz"
-    (home / name).write_bytes(compressed)
-    digest = sha256(raw).hexdigest()
-    rel = sha256(uid.encode()).hexdigest() + ".json"
-    source = ["t3", uid, "", rel, STAMP, data["version"], len(raw), digest, "t3thread1"]
-    manifest = (
-        encode([source, [[name, 0, len(compressed), len(compressed)]], metadata]) + "\n"
-    ).encode()
-    batch = sha256(manifest).hexdigest() + ".batch"
-    (home / batch).write_bytes(manifest)
-    with (home / "index.tsv").open("a") as out:
-        for key in dict.fromkeys([uid, *(a[1] for a in metadata["aliases"])]):
-            print(
-                f"store:sessions/{batch}\tt3\t{encode(key)[1:-1]}\towner\tverified\t{rel}\t{len(raw)}\t{STAMP}\tt3thread1\t{digest}",
-                file=out,
-            )
-    return raw
-
 
 @pytest.fixture(autouse=True)
 def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    (tmp_path / ".agentkit").mkdir()
-    (tmp_path / ".agentkit/config.json").write_text(
-        encode({"transcriptArchive": {"index": "~/index.tsv", "packDir": "~"}})
-    )
+    setup_t3_archive(tmp_path, monkeypatch)
 
 
 def test_cli_and_raw_bytes(
