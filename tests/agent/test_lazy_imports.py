@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -91,6 +92,33 @@ print(json.dumps(sorted(all_names)))
 """
     resolved = _run_probe(probe, home=tmp_path)
     assert resolved == sorted(agentkit.agent.__all__)
+
+
+@pytest.mark.skipif(shutil.which("pyrefly") is None, reason="pyrefly not installed")
+def test_agent_lazy_exports_reject_unknown_attribute_statically(tmp_path: Path) -> None:
+    bad = tmp_path / "bad_attr.py"
+    bad.write_text(
+        "import agentkit.agent\nx = agentkit.agent.no_such_symbol\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            "pyrefly",
+            "check",
+            "--preset",
+            "default",
+            "--python-interpreter-path",
+            sys.executable,
+            "--search-path",
+            str(SRC),
+            str(bad),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "missing-attribute" in proc.stdout + proc.stderr
 
 
 def test_restoration_prompt_submit_skips_heavy_imports(tmp_path: Path) -> None:
@@ -201,11 +229,7 @@ def test_cli_help_unknown_and_subscription_round_trip(tmp_path: Path) -> None:
     assert post.returncode == 0, post.stderr
     assert post.stdout == ""
 
-    dash_dash = _run_cli(
-        home,
-        "--",
-        "restoration",
-        stdin=json.dumps(_ev("claude", "sid-rt", tmp_path, event="PromptSubmit")),
-    )
-    assert dash_dash.returncode == 0, dash_dash.stderr
-    assert dash_dash.stdout == ""
+    flag_before_help = _run_cli(home, "--json", "run", "--help")
+    assert flag_before_help.returncode == 0
+    assert "--runner" in flag_before_help.stdout
+    assert "--model" in flag_before_help.stdout

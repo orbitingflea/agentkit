@@ -11,6 +11,14 @@ from agentkit.agent._errors import AgentKitAgentError, ConfigError, Subscription
 
 if TYPE_CHECKING:
     from agentkit.agent._sub_scope import SubscriptionScope
+    from agentkit.agent._view import read_session_view
+else:
+
+    def read_session_view(*args: Any, **kwargs: Any) -> Any:
+        from agentkit.agent._view import read_session_view as _read_session_view
+
+        return _read_session_view(*args, **kwargs)
+
 
 DEFAULT_MAX_NUDGES: Final[int] = 3
 RESTORATION_BUDGETS: Final[dict[str, int]] = {
@@ -29,12 +37,6 @@ COMPACT_PRECEDENCE: Final[str] = (
     "Your context was compacted. Where the summary and these texts differ,"
     " these texts win."
 )
-
-
-def read_session_view(*args: Any, **kwargs: Any) -> Any:
-    from agentkit.agent._view import read_session_view as _read_session_view
-
-    return _read_session_view(*args, **kwargs)
 
 
 def _handle(

@@ -9,16 +9,6 @@ from pathlib import Path
 import agentkit.agent
 
 
-def _positive_int(text: str) -> int:
-    try:
-        value = int(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}") from exc
-    if not 0 < value < 2**63:
-        raise argparse.ArgumentTypeError(f"must be in [1, 2**63): {text!r}")
-    return value
-
-
 def _looks_like_path(target: str) -> bool:
     if not target:
         return False
@@ -165,6 +155,8 @@ def _view(args: argparse.Namespace) -> int:
 
 def configure_view_parser(view: argparse.ArgumentParser) -> None:
     """Attach `agentkit view` arguments and handler to a parser."""
+    from agentkit.agent._cli import _positive_int
+
     view.add_argument(
         "target",
         nargs="?",

@@ -1,12 +1,11 @@
 """Headless launcher (sandbox and host sessions), shared SQLite call ledger, and core types for agentkit."""
 
+import typing as _typing
 from importlib import import_module as _import_module
-from typing import TYPE_CHECKING as _TYPE_CHECKING
-from typing import Any as _Any
 
 from agentkit import __version__
 
-if _TYPE_CHECKING:
+if _typing.TYPE_CHECKING:
     from agentkit.agent._errors import (
         AgentKitAgentError,
         ConfigError,
@@ -394,14 +393,15 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> _Any:
-    module_name = _EXPORTS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(_import_module(module_name, __name__), name)
-    globals()[name] = value
-    return value
+if not _typing.TYPE_CHECKING:
 
+    def __getattr__(name: str) -> _typing.Any:
+        module_name = _EXPORTS.get(name)
+        if module_name is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(_import_module(module_name, __name__), name)
+        globals()[name] = value
+        return value
 
-def __dir__() -> list[str]:
-    return sorted({*globals(), *__all__})
+    def __dir__() -> list[str]:
+        return sorted({*globals(), *__all__})

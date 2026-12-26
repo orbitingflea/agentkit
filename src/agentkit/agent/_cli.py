@@ -420,17 +420,24 @@ def _build_command_parser(name: str) -> argparse.ArgumentParser:
     return parser
 
 
+_KNOWN_COMMANDS = frozenset(name for name, _ in _COMMAND_HELP)
+
+
 def main(
     argv: Sequence[str] | None = None, *, extra_commands: dict[str, str] | None = None
 ) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     cmd = args_list[0] if args_list else ""
-    if cmd in _LOCAL_CONFIGURERS or cmd == "view" or cmd in _SUB_COMMANDS:
+    if cmd in _KNOWN_COMMANDS:
         args = _build_command_parser(cmd).parse_args(args_list[1:])
-    elif cmd == "--":
-        args = _parser(extra_commands).parse_args(args_list)
-    else:
+    elif (
+        not args_list
+        or cmd in {"-h", "--help"}
+        or not (_KNOWN_COMMANDS & set(args_list))
+    ):
         args = _root_parser(extra_commands).parse_args(args_list)
+    else:
+        args = _parser(extra_commands).parse_args(args_list)
     try:
         return args.handler(args)
     except agentkit.agent.AgentKitAgentError as exc:
