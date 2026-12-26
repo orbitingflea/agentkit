@@ -1,9 +1,9 @@
 mod common;
 
 use agentkit_hook_common::json::parse_json_unbounded;
-use agentkit_hooks_runner::runner::{resolve_program, run_child_with_timeout, run_hooks};
+use agentkit_hooks_runner::runner::{resolve_program, run_child_with_timeout};
 use agentkit_hooks_runner::shapes::{error_log_lines, runner_paths, safe_name, utf16_len, Agent};
-use common::{output_with_stdin, recorded_payloads, temp_dir, write_rule};
+use common::{output_with_stdin, recorded_payloads, run_hooks, temp_dir, write_rule};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs;

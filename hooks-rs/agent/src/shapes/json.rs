@@ -275,7 +275,7 @@ fn normalize_js_number(n: &serde_json::Number) -> Value {
     serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number)
 }
 
-pub fn normalize_js_json_value(value: &Value) -> Value {
+fn normalize_js_json_value(value: &Value) -> Value {
     match value {
         Value::Null | Value::Bool(_) | Value::String(_) => value.clone(),
         Value::Number(n) => normalize_js_number(n),
@@ -284,7 +284,7 @@ pub fn normalize_js_json_value(value: &Value) -> Value {
     }
 }
 
-pub fn normalize_js_json_object(obj: &JsonObject) -> JsonObject {
+pub(crate) fn normalize_js_json_object(obj: &JsonObject) -> JsonObject {
     let mut indices: Vec<(u32, &str, &Value)> = Vec::new();
     let mut others: Vec<(&str, &Value)> = Vec::new();
     for (k, v) in obj {
@@ -305,6 +305,6 @@ pub fn normalize_js_json_object(obj: &JsonObject) -> JsonObject {
     out
 }
 
-pub fn string_or<'a>(value: Option<&'a Value>, fallback: &'a str) -> &'a str {
+pub(crate) fn string_or<'a>(value: Option<&'a Value>, fallback: &'a str) -> &'a str {
     value.and_then(Value::as_str).unwrap_or(fallback)
 }

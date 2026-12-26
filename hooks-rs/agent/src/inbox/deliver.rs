@@ -13,7 +13,7 @@ use crate::shapes::{
     utf16_len, write_new_file, Agent, RunnerPaths,
 };
 use crate::transcript::{transcript_size, InboxSlot};
-use agentkit_hook_common::files::open_regular;
+use agentkit_hook_common::files::{is_not_regular_file_error, open_regular};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -88,7 +88,7 @@ fn take(
             Ok(opened) => opened,
             Err(err) => {
                 if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
-                    || err.to_string() == format!("{source} is not a regular file")
+                    || is_not_regular_file_error(&err)
                 {
                     remove_quietly(&source);
                 } else if !is_no_entry(&err) {
@@ -183,7 +183,7 @@ fn folder_has_sync_work(
 }
 
 /// Lock-free pre-check: whether `target`'s inbox folder exists and has reconcilable or claimable work.
-pub fn inbox_target_has_work(
+pub(crate) fn inbox_target_has_work(
     target: &InboxCallTarget,
     facts: &InboxFacts,
     slot: Option<InboxSlot>,

@@ -8,26 +8,26 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ConfigProblem {
-    pub path: String,
-    pub text: String,
+pub(crate) struct ConfigProblem {
+    pub(crate) path: String,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HostConfig {
-    pub sources: Vec<String>,
-    pub disabled_hooks: HashSet<String>,
-    pub disabled_modules: Option<HashSet<String>>,
+pub(crate) struct HostConfig {
+    pub(crate) sources: Vec<String>,
+    pub(crate) disabled_hooks: HashSet<String>,
+    pub(crate) disabled_modules: Option<HashSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedHostConfig {
-    pub path: String,
-    pub config: HostConfig,
-    pub problems: Vec<ConfigProblem>,
+pub(crate) struct LoadedHostConfig {
+    pub(crate) path: String,
+    pub(crate) config: HostConfig,
+    pub(crate) problems: Vec<ConfigProblem>,
 }
 
-pub fn config_path(home: &str) -> String {
+fn config_path(home: &str) -> String {
     path_join3(home, ".agentkit", "config.json")
 }
 
@@ -196,7 +196,7 @@ fn module_sources_from_assets(assets_dir: &str, disabled: &HashSet<String>) -> V
     dirs
 }
 
-pub fn load_host_config(home: &str) -> LoadedHostConfig {
+fn load_host_config(home: &str) -> LoadedHostConfig {
     let file = config_path(home);
     let empty = |problems: Vec<ConfigProblem>| LoadedHostConfig {
         path: file.clone(),

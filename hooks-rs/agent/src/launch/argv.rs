@@ -215,7 +215,7 @@ fn own_words_start(argv: &[String]) -> usize {
     interpreter_script_index(argv).map_or(argv.len(), |index| index + 1)
 }
 
-pub fn is_agent_process(agent: Agent, argv: &[String]) -> bool {
+pub(super) fn is_agent_process(agent: Agent, argv: &[String]) -> bool {
     let name = program_name(argv);
     match agent {
         Agent::Claude => {

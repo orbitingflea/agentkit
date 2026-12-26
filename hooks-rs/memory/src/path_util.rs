@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use agentkit_hook_common::home::current_home;
 
 /// Expand a leading `~`. Another user's home (`~name`) stays as it is written.
-pub fn expanduser(raw: &str) -> Option<PathBuf> {
+pub(crate) fn expanduser(raw: &str) -> Option<PathBuf> {
     if raw == "~" {
         return current_home();
     }
@@ -15,7 +15,7 @@ pub fn expanduser(raw: &str) -> Option<PathBuf> {
 }
 
 /// Follow the links of the part of an absolute path that exists, and add the rest as it is written.
-pub fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|found| {
             let real = fs::canonicalize(found).ok()?;

@@ -115,7 +115,7 @@ fn outcome_of(
 
 /// Settles an existing flight when its outcome is known, and resets turn-scoped Stop suppression
 /// on a proven new turn. Returns `Ok(true)` while a batch remains in flight.
-pub fn reconcile_inbox_folder(
+pub(crate) fn reconcile_inbox_folder(
     lock: &InboxLock<'_>,
     facts: Option<&InboxFacts>,
     now_ms: i64,

@@ -20,7 +20,7 @@ import { planSourceSkills, readCanonicalSkills, readSyncedSkills, type SyncedSki
 
 const NodePath = process.getBuiltinModule("node:path");
 
-export interface Plan {
+interface Plan {
   readonly planned: ReadonlyArray<Planned>;
   readonly recentFailures: ReadonlyArray<string>;
 }

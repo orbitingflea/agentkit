@@ -11,17 +11,17 @@ use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, UNIX_EPOCH};
 
-pub const MAINTENANCE_INTERVAL_MS: i64 = 15 * 60 * 1000;
+const MAINTENANCE_INTERVAL_MS: i64 = 15 * 60 * 1000;
 
 // 9 intervals between 10 total transient attempts (~5h 53m span).
-pub const BACKOFF_MS: [i64; 9] = [
+const BACKOFF_MS: [i64; 9] = [
     60_000, 120_000, 300_000, 900_000, 1_800_000, 3_600_000, 3_600_000, 3_600_000, 3_600_000,
 ];
-pub const MAX_WAKE_ATTEMPTS: usize = BACKOFF_MS.len() + 1;
+const MAX_WAKE_ATTEMPTS: usize = BACKOFF_MS.len() + 1;
 
 // 3 intervals [15m, 1h, 6h] -> 4 total settled attempts so the 6h interval is actually used.
-pub const SETTLED_BACKOFF_MS: [i64; 3] = [900_000, 3_600_000, 21_600_000];
-pub const MAX_SETTLED_WAKE_ATTEMPTS: usize = SETTLED_BACKOFF_MS.len() + 1;
+const SETTLED_BACKOFF_MS: [i64; 3] = [900_000, 3_600_000, 21_600_000];
+const MAX_SETTLED_WAKE_ATTEMPTS: usize = SETTLED_BACKOFF_MS.len() + 1;
 
 const TERMINAL_SKIP_REASONS: [&str; 2] = ["deleted", "archived"];
 pub(super) const MAINTENANCE_MARKER: &str = "wake-maintenance";

@@ -1,8 +1,5 @@
 use super::model::JsonObject;
-use agentkit_hook_common::t3::{
-    assert_clean_text, canonicalize_base_dir, js_trim, MAX_T3_BASE_DIR_BYTES,
-    MAX_T3_THREAD_ID_BYTES, T3_TOKEN_PREFIX,
-};
+use agentkit_hook_common::t3::{validate_t3_parts, T3_TOKEN_PREFIX};
 use serde_json::Value;
 
 pub use agentkit_hook_common::files::random_hex;
@@ -37,13 +34,10 @@ pub fn base64url_encode(bytes: &[u8]) -> String {
 }
 
 pub fn encode_t3_inbox_target(base_dir: &str, thread_id: &str) -> Result<String, String> {
-    assert_clean_text(base_dir, "the T3 base directory", MAX_T3_BASE_DIR_BYTES)?;
-    assert_clean_text(thread_id, "the T3 thread id", MAX_T3_THREAD_ID_BYTES)?;
-    let b = canonicalize_base_dir(js_trim(base_dir));
-    let t = js_trim(thread_id);
+    let (b, t) = validate_t3_parts(base_dir, thread_id)?;
     let mut payload = JsonObject::new();
     payload.insert("b".to_string(), Value::String(b));
-    payload.insert("t".to_string(), Value::String(t.to_string()));
+    payload.insert("t".to_string(), Value::String(t));
     let json = serde_json::to_string(&Value::Object(payload)).map_err(|e| e.to_string())?;
     Ok(format!(
         "{T3_TOKEN_PREFIX}{}",

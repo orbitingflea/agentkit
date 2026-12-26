@@ -105,9 +105,10 @@ interface AcceptedWrite {
 const strictPrefixes = (path: string): Array<string> => {
   const prefixes: Array<string> = [];
   const sep = NodePath.sep;
+  if (path === sep) return prefixes;
   let at = path.indexOf(sep);
   while (at !== -1) {
-    prefixes.push(path.slice(0, at));
+    prefixes.push(at === 0 ? sep : path.slice(0, at));
     at = path.indexOf(sep, at + sep.length);
   }
   return prefixes;

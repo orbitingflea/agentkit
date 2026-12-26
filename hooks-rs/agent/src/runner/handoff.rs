@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const HANDOFF_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
-pub fn inline_context_limit(agent: Agent) -> usize {
+pub(super) fn inline_context_limit(agent: Agent) -> usize {
     match agent {
         Agent::Claude => 10_000,
         Agent::Codex | Agent::Agy => 64_000,
@@ -109,7 +109,11 @@ fn write_handoff_file(
     }
 }
 
-pub fn fit_whole(event: &SessionEvent, context: &str, paths: &RunnerPaths) -> Option<String> {
+pub(super) fn fit_whole(
+    event: &SessionEvent,
+    context: &str,
+    paths: &RunnerPaths,
+) -> Option<String> {
     let limit = inline_context_limit(event.agent);
     let len = utf16_len(context);
     if len <= limit {
@@ -140,7 +144,7 @@ pub fn fit_whole(event: &SessionEvent, context: &str, paths: &RunnerPaths) -> Op
     }
 }
 
-pub fn fit_context(event: &SessionEvent, context: &str, paths: &RunnerPaths) -> String {
+pub(super) fn fit_context(event: &SessionEvent, context: &str, paths: &RunnerPaths) -> String {
     if let Some(whole) = fit_whole(event, context, paths) {
         return whole;
     }

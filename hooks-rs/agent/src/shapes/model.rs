@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 
 pub type JsonObject = Map<String, Value>;
 
-pub const MAX_HOOK_TIMEOUT_SECONDS: f64 = 590.0;
+pub(crate) const MAX_HOOK_TIMEOUT_SECONDS: f64 = 590.0;
 pub const MAX_SESSION_ID_BYTES: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -177,54 +177,54 @@ where
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HookRule {
-    pub events: Vec<HookEventName>,
-    pub command: Vec<String>,
+pub(crate) struct HookRule {
+    pub(crate) events: Vec<HookEventName>,
+    pub(crate) command: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_classes: Option<Vec<ToolClass>>,
+    pub(crate) tool_classes: Option<Vec<ToolClass>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<Vec<Agent>>,
+    pub(crate) agents: Option<Vec<Agent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub automated: Option<bool>,
+    pub(crate) automated: Option<bool>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "serialize_whole_number"
     )]
-    pub timeout_seconds: Option<f64>,
+    pub(crate) timeout_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookReply {
+pub(crate) enum HookReply {
     Block { reason: String },
     AddContext { context: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct LoadedRule {
-    pub name: String,
-    pub dir: String,
-    pub project: Option<String>,
-    pub rule: HookRule,
+pub(crate) struct LoadedRule {
+    pub(crate) name: String,
+    pub(crate) dir: String,
+    pub(crate) project: Option<String>,
+    pub(crate) rule: HookRule,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RuleConflict {
-    pub path: String,
-    pub text: String,
+pub(crate) struct RuleConflict {
+    pub(crate) path: String,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct RuleSet {
-    pub rules: Vec<LoadedRule>,
-    pub problems: Vec<String>,
-    pub conflicts: Vec<RuleConflict>,
+pub(crate) struct RuleSet {
+    pub(crate) rules: Vec<LoadedRule>,
+    pub(crate) problems: Vec<String>,
+    pub(crate) conflicts: Vec<RuleConflict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decision {
-    pub event: HookEventName,
-    pub block_reason: Option<String>,
-    pub context: Option<String>,
+pub(crate) struct Decision {
+    pub(crate) event: HookEventName,
+    pub(crate) block_reason: Option<String>,
+    pub(crate) context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

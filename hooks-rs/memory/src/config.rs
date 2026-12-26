@@ -29,7 +29,7 @@ fn resolve_root(raw: &str, base_dir: &Path) -> Option<PathBuf> {
 
 /// Return the resolved `paths.synced` and `paths.local` folders of `host.toml`.
 /// The memory CLI validates the rest of the file; the guard protects every folder it can resolve.
-pub fn load_protected_roots() -> Option<Vec<PathBuf>> {
+pub(crate) fn load_protected_roots() -> Option<Vec<PathBuf>> {
     let cfg_path = host_config_path()?;
     let data: toml::Table = toml::from_str(&fs::read_to_string(&cfg_path).ok()?).ok()?;
     let paths = data.get("paths")?.as_table()?;

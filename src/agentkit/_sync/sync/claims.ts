@@ -103,7 +103,7 @@ const expand = (place: Place, sources: Sources): Expanded => {
   }
 };
 
-export interface ClaimPlan {
+interface ClaimPlan {
   readonly planned: ReadonlyArray<Planned>;
   /** The physical skills folders where an agent only reads, with that agent. Sync writes nothing in them. */
   readonly readOnly: ReadonlyMap<string, Agent>;

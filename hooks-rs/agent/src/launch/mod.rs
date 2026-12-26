@@ -9,17 +9,15 @@ use agentkit_hook_common::files::open_regular;
 use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::{canonicalize_base_dir, js_trim, sha256_hex};
 use argv::{is_acp, is_headless};
-use process::agent_process;
+use process::{agent_process, read_process};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 
-pub use argv::{
-    is_agent_process, is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name,
-};
+pub use argv::{is_t3_launcher_proxy, is_t3_managed_argv, is_t3_server_process, program_name};
 pub use process::{
     agent_process_from, has_direct_t3_server_ancestor, parse_linux_cmdline, parse_linux_stat_ppid,
-    parse_macos_procargs2, parse_ps_output, read_process, ProcessEntry, MAX_ANCESTORS,
+    parse_macos_procargs2, parse_ps_output, ProcessEntry,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +210,7 @@ fn codex_rollout_session_id(filename: &str) -> Option<&str> {
     }
 }
 
-pub fn is_native_subagent(agent: Agent, raw: &JsonObject, session_id: &str) -> bool {
+pub(crate) fn is_native_subagent(agent: Agent, raw: &JsonObject, session_id: &str) -> bool {
     match agent {
         Agent::Agy => non_empty_value(raw.get("parentConversationId")),
         Agent::Claude => non_empty_value(raw.get("agent_id")),

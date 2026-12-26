@@ -7,19 +7,19 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 
-pub fn is_no_entry(err: &io::Error) -> bool {
+pub(crate) fn is_no_entry(err: &io::Error) -> bool {
     err.raw_os_error() == Some(libc::ENOENT)
 }
 
-pub fn is_directory(path: &str) -> bool {
+pub(crate) fn is_directory(path: &str) -> bool {
     fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
 }
 
-pub fn is_file(path: &str) -> bool {
+pub(crate) fn is_file(path: &str) -> bool {
     fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
 }
 
-pub fn try_resolve_from(base: &str, target: &str) -> io::Result<String> {
+pub(crate) fn try_resolve_from(base: &str, target: &str) -> io::Result<String> {
     if target.starts_with('/') {
         Ok(normalize_posix_abs(target))
     } else if base.starts_with('/') {
@@ -76,11 +76,11 @@ pub fn path_join(base: &str, extra: &str) -> String {
     }
 }
 
-pub fn path_join3(a: &str, b: &str, c: &str) -> String {
+pub(crate) fn path_join3(a: &str, b: &str, c: &str) -> String {
     path_join(&path_join(a, b), c)
 }
 
-pub fn path_dirname(path: &str) -> String {
+pub(crate) fn path_dirname(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }
@@ -102,7 +102,7 @@ pub fn path_dirname(path: &str) -> String {
     }
 }
 
-pub fn path_basename(path: &str) -> &str {
+pub(crate) fn path_basename(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
         return "";
@@ -113,7 +113,7 @@ pub fn path_basename(path: &str) -> &str {
     }
 }
 
-pub fn path_relative(from: &str, to: &str) -> String {
+pub(crate) fn path_relative(from: &str, to: &str) -> String {
     let from_abs = resolve_single(from);
     let to_abs = resolve_single(to);
     if from_abs == to_abs {
@@ -135,7 +135,7 @@ pub fn path_relative(from: &str, to: &str) -> String {
     out.join("/")
 }
 
-pub fn getuid() -> u32 {
+pub(crate) fn getuid() -> u32 {
     unsafe { libc::getuid() }
 }
 

@@ -21,15 +21,12 @@ use state::{
 use std::collections::HashSet;
 
 pub use eligibility::{due_wake, DueWake};
-pub use state::{
-    WakeState, BACKOFF_MS, MAINTENANCE_INTERVAL_MS, MAX_SETTLED_WAKE_ATTEMPTS, MAX_WAKE_ATTEMPTS,
-    SETTLED_BACKOFF_MS,
-};
+pub use state::WakeState;
 
-pub const DEFAULT_WAKE_PROMPT: &str = "You have unread inbox message(s). Check and address them.";
-pub const WAKE_T3_TIMEOUT_SECONDS: f64 = 15.0;
-pub const SCAN_WALL_BUDGET_MS: i64 = 60_000;
-pub const MAX_WAKES_PER_TICK: usize = 16;
+const DEFAULT_WAKE_PROMPT: &str = "You have unread inbox message(s). Check and address them.";
+const WAKE_T3_TIMEOUT_SECONDS: f64 = 15.0;
+const SCAN_WALL_BUDGET_MS: i64 = 60_000;
+const MAX_WAKES_PER_TICK: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 pub struct WakeScanOptions {
@@ -282,7 +279,7 @@ where
     Ok(report)
 }
 
-pub fn scan_inbox_wakes(home_folder: Option<&str>) -> Result<WakeScanReport, String> {
+pub(crate) fn scan_inbox_wakes(home_folder: Option<&str>) -> Result<WakeScanReport, String> {
     let opts = WakeScanOptions {
         home_folder: home_folder.map(ToString::to_string),
         ..Default::default()

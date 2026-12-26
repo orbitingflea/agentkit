@@ -16,7 +16,7 @@ pub struct ProcessEntry {
 const PASS_THROUGH: [&str; 10] = [
     "sh", "bash", "dash", "zsh", "ksh", "fish", "env", "timeout", "nice", "nohup",
 ];
-pub const MAX_ANCESTORS: usize = 8;
+const MAX_ANCESTORS: usize = 8;
 
 /// Pure parser for macOS `KERN_PROCARGS2` buffer (unit-tested on all platforms).
 pub fn parse_macos_procargs2(buf: &[u8]) -> Option<Vec<String>> {
@@ -157,7 +157,7 @@ fn read_process_macos(pid: i32) -> Option<ProcessEntry> {
     }
 }
 
-pub fn read_process(pid: i32) -> Option<ProcessEntry> {
+pub(super) fn read_process(pid: i32) -> Option<ProcessEntry> {
     if pid <= 1 {
         return None;
     }

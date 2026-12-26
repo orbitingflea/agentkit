@@ -80,7 +80,7 @@ pub fn sweep_plan<'a>(entries: &[Entry<'a>], now_ms: i64) -> Vec<SweepAction<'a>
 
 /// Executes the file-level actions from `sweep_plan` under the inbox lock: removes orphan temp
 /// files, expired delivered files, and expired unread `.msg` files (excluding active flight items).
-pub fn sweep_inbox_folder(lock: &InboxLock<'_>, now_ms: i64) {
+pub(crate) fn sweep_inbox_folder(lock: &InboxLock<'_>, now_ms: i64) {
     let dir = lock.dir();
     let in_flight: HashSet<String> = match read_flight(lock.paths(), dir) {
         Ok(FlightRead::Active(f)) => f.items.into_iter().map(|i| i.name).collect(),
@@ -108,7 +108,7 @@ pub fn sweep_inbox_folder(lock: &InboxLock<'_>, now_ms: i64) {
 }
 
 /// Removes metadata files and the folder itself when no unread `.msg` or `flight.json` remains.
-pub fn cleanup_if_empty(lock: &InboxLock<'_>) -> bool {
+pub(crate) fn cleanup_if_empty(lock: &InboxLock<'_>) -> bool {
     let dir = lock.dir();
     let Ok(Some(files)) = list_folder(dir) else {
         return false;

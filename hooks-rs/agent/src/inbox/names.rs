@@ -24,7 +24,7 @@ pub struct ParsedMessageName {
 }
 
 /// Parses `<posted15>-<seq6>-<rand12>-<deadline15|none>-<wakeAt15|none>.msg`.
-pub fn parse_message_name(name: &str) -> Option<ParsedMessageName> {
+pub(super) fn parse_message_name(name: &str) -> Option<ParsedMessageName> {
     let parts: Vec<&str> = name.strip_suffix(".msg")?.split('-').collect();
     let [posted, sequence, random, deadline, wake_at] = parts[..] else {
         return None;
@@ -46,7 +46,7 @@ pub fn parse_message_name(name: &str) -> Option<ParsedMessageName> {
 }
 
 /// Matches `^delivered-(\d{15})-[^/]*\.txt$` and returns the timestamp in ms.
-pub fn parse_delivered_name(name: &str) -> Option<i64> {
+pub(super) fn parse_delivered_name(name: &str) -> Option<i64> {
     if name.contains('/') {
         return None;
     }
@@ -61,7 +61,7 @@ pub fn parse_delivered_name(name: &str) -> Option<i64> {
     ts.parse::<i64>().ok()
 }
 
-pub fn is_temp_file(name: &str) -> bool {
+fn is_temp_file(name: &str) -> bool {
     name.starts_with(".posting.")
         || name.starts_with(".flight.")
         || name.starts_with(".ledger.")
@@ -77,7 +77,7 @@ pub fn inbox_wake_at(message_path: &str) -> Option<i64> {
     parse_message_name(path_basename(message_path))?.wake_at_ms
 }
 
-pub fn parsed_message_expire_at(parsed: ParsedMessageName) -> i64 {
+pub(super) fn parsed_message_expire_at(parsed: ParsedMessageName) -> i64 {
     match parsed.wake_at_ms {
         None => parsed.posted_ms + UNREAD_TTL_MS,
         Some(wake_at) => (parsed.posted_ms + UNREAD_TTL_MS).max(wake_at + WAKE_GRACE_TTL_MS),
@@ -113,7 +113,7 @@ impl Entry<'_> {
     }
 }
 
-pub fn classify_entry(name: &str) -> Entry<'_> {
+fn classify_entry(name: &str) -> Entry<'_> {
     if name == FLIGHT {
         return Entry::Flight;
     }

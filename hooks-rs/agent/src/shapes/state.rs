@@ -2,7 +2,7 @@ use super::codec::random_hex;
 use super::model::{JsonObject, RunnerPaths};
 use super::paths::{getuid, is_no_entry, path_basename, path_dirname, path_join, path_relative};
 use super::time::{epoch_ms, iso_time};
-use agentkit_hook_common::files::open_regular;
+use agentkit_hook_common::files::{is_not_regular_file_error, open_regular};
 use agentkit_hook_common::is_missing_file;
 use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
@@ -11,9 +11,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-pub const MAX_ERROR_LOG_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_ERROR_LOG_BYTES: u64 = 1024 * 1024;
 
-pub fn process_start(pid: i32) -> Option<u64> {
+pub(crate) fn process_start(pid: i32) -> Option<u64> {
     if pid <= 1 {
         return None;
     }
@@ -68,7 +68,7 @@ fn require_folder(at: &str, meta: &fs::Metadata) -> Result<(), String> {
 }
 
 /// Makes a folder that only its owner can use, or keeps the entry that is there.
-pub fn make_private_folder(path: &str) -> io::Result<()> {
+pub(crate) fn make_private_folder(path: &str) -> io::Result<()> {
     match DirBuilder::new().mode(0o700).create(path) {
         Err(err) if err.kind() != io::ErrorKind::AlreadyExists => Err(err),
         _ => Ok(()),
@@ -76,7 +76,7 @@ pub fn make_private_folder(path: &str) -> io::Result<()> {
 }
 
 /// Makes a new file with this content. A failed write leaves no file.
-pub fn write_new_file(path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn write_new_file(path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -87,7 +87,7 @@ pub fn write_new_file(path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
     })
 }
 
-pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String> {
+pub(crate) fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String> {
     let chain = state_folder_chain(paths, folder)?;
     let parent = path_dirname(&paths.state_dir);
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
@@ -104,7 +104,7 @@ pub fn make_state_folder(paths: &RunnerPaths, folder: &str) -> Result<(), String
     Ok(())
 }
 
-pub fn state_folder_exists(paths: &RunnerPaths, folder: &str) -> Result<bool, String> {
+pub(crate) fn state_folder_exists(paths: &RunnerPaths, folder: &str) -> Result<bool, String> {
     for at in state_folder_chain(paths, folder)? {
         match fs::symlink_metadata(&at) {
             Ok(meta) => require_folder(&at, &meta)?,
@@ -140,20 +140,20 @@ pub fn write_state_file(paths: &RunnerPaths, file: &str, content: &str) -> Resul
 }
 
 #[derive(Debug)]
-pub enum StateReadError {
+pub(crate) enum StateReadError {
     NotRegular(String),
     Other(String),
 }
 
 impl StateReadError {
-    pub fn into_message(self) -> String {
+    pub(crate) fn into_message(self) -> String {
         match self {
             StateReadError::NotRegular(s) | StateReadError::Other(s) => s,
         }
     }
 }
 
-pub fn is_non_regular_io_error(err: &io::Error) -> bool {
+fn is_non_regular_io_error(err: &io::Error) -> bool {
     matches!(
         err.raw_os_error(),
         Some(libc::ELOOP)
@@ -164,7 +164,7 @@ pub fn is_non_regular_io_error(err: &io::Error) -> bool {
     )
 }
 
-pub fn read_state_file_typed(
+pub(crate) fn read_state_file_typed(
     paths: &RunnerPaths,
     file: &str,
 ) -> Result<Option<String>, StateReadError> {
@@ -174,10 +174,7 @@ pub fn read_state_file_typed(
     let (mut f, _) = match open_regular(file, OpenOptions::new().read(true)) {
         Ok(opened) => opened,
         Err(err) if is_missing_file(&err) => return Ok(None),
-        Err(err)
-            if is_non_regular_io_error(&err)
-                || err.to_string() == format!("{file} is not a regular file") =>
-        {
+        Err(err) if is_non_regular_io_error(&err) || is_not_regular_file_error(&err) => {
             return Err(StateReadError::NotRegular(err.to_string()));
         }
         Err(err) => return Err(StateReadError::Other(err.to_string())),
@@ -192,7 +189,7 @@ pub fn read_state_file(paths: &RunnerPaths, file: &str) -> Result<Option<String>
     read_state_file_typed(paths, file).map_err(StateReadError::into_message)
 }
 
-pub fn error_log_path(paths: &RunnerPaths) -> String {
+pub(crate) fn error_log_path(paths: &RunnerPaths) -> String {
     path_join(&paths.state_dir, "errors.jsonl")
 }
 
@@ -208,14 +205,14 @@ pub fn error_log_lines(paths: &RunnerPaths) -> Vec<String> {
 }
 
 /// A log record with these fields, in this order.
-pub fn log_record<'a>(fields: impl IntoIterator<Item = (&'a str, &'a str)>) -> JsonObject {
+pub(crate) fn log_record<'a>(fields: impl IntoIterator<Item = (&'a str, &'a str)>) -> JsonObject {
     fields
         .into_iter()
         .map(|(key, text)| (key.to_string(), Value::from(text)))
         .collect()
 }
 
-pub fn log_error(paths: &RunnerPaths, record: JsonObject) {
+pub(crate) fn log_error(paths: &RunnerPaths, record: JsonObject) {
     let _ = (|| -> Result<(), String> {
         let file = error_log_path(paths);
         make_state_folder(paths, &paths.state_dir)?;
@@ -248,7 +245,7 @@ pub fn log_error(paths: &RunnerPaths, record: JsonObject) {
     })();
 }
 
-pub fn or_logged<T, F>(
+pub(crate) fn or_logged<T, F>(
     paths: &RunnerPaths,
     record: JsonObject,
     what: &str,

@@ -173,4 +173,31 @@ describe("guardWrites indexed ancestor checks", () => {
       }),
     );
   });
+
+  it("matches root '/' as a strict ancestor and ignores empty string entries", () => {
+    const dir = tempFolder("agentkit-guard-root-prefix-");
+    const target = NodePath.join(dir, "child");
+
+    const rootSource = emptyBounds({ sources: ["/"] });
+    const [resSource] = guardWrites([linkFix(target)], { materialize: rootSource, agents: rootSource });
+    expect(resSource).toEqual(
+      expect.objectContaining({
+        level: "conflict",
+        text: "it is in the canonical /; sync never writes there",
+      }),
+    );
+
+    const rootReadOnly = emptyBounds({ readOnly: new Map<string, Agent>([["/", "codex"]]) });
+    const [resReadOnly] = guardWrites([linkFix(target)], { materialize: rootReadOnly, agents: rootReadOnly });
+    expect(resReadOnly).toEqual(
+      expect.objectContaining({
+        level: "conflict",
+        text: "Codex also reads skills in /, where sync writes nothing",
+      }),
+    );
+
+    const emptySource = emptyBounds({ sources: [""] });
+    const [resEmpty] = guardWrites([linkFix(target)], { materialize: emptySource, agents: emptySource });
+    expect(resEmpty?.level).toBe("fix");
+  });
 });

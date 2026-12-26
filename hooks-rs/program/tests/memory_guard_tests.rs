@@ -1,26 +1,16 @@
+mod common;
+
+use common::temp_dir;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn guard() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentkit-hooks-runner"));
     cmd.arg("agentkit-memory-write-guard");
     cmd
-}
-
-fn make_temp_dir(prefix: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn run_rust(
@@ -62,7 +52,7 @@ fn run_rust(
 
 #[test]
 fn pretool_write_guard_enforces_protected_roots() {
-    let tmp = make_temp_dir("agentkit-memory-guard-parity");
+    let tmp = temp_dir("agentkit-memory-guard-parity");
     let synced = tmp.join("synced");
     let local = tmp.join("local");
     let other = tmp.join("other");
@@ -321,7 +311,7 @@ fn pretool_write_guard_enforces_protected_roots() {
 
 #[test]
 fn pretool_write_guard_covers_each_way_to_change_a_pool() {
-    let tmp = make_temp_dir("agentkit-memory-guard-ways");
+    let tmp = temp_dir("agentkit-memory-guard-ways");
     let items = tmp.join("synced/v3/items");
     let other = tmp.join("other");
     fs::create_dir_all(&items).unwrap();
@@ -371,6 +361,20 @@ fn pretool_write_guard_covers_each_way_to_change_a_pool() {
     }
     assert!(!shell(&items, "sed -i s/a/b/ /etc/x".into()));
     assert!(!shell(&other, format!(r#"echo "say \"hi; rm {item}\"""#)));
+    assert!(shell(&other, format!("cat <<< hello\nrm {item}")));
+    assert!(shell(&other, format!("cat <<<EOF\nrm {item}")));
+    assert!(shell(
+        &other,
+        format!("touch {item} {}/ok", other.display())
+    ));
+    assert!(shell(
+        &other,
+        format!("mkdir {}/sub {}/sub", items.display(), other.display())
+    ));
+    assert!(shell(
+        &other,
+        format!("truncate -s 0 {item} {}/ok", other.display())
+    ));
 
     fs::remove_dir_all(&tmp).unwrap();
 }

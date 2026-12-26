@@ -1,6 +1,8 @@
 use super::wrong_use;
 use crate::inbox::{decode_t3_inbox_target, session_folder_name};
-use crate::shapes::{parse_json_lenient_surrogates, path_join, runner_paths};
+use crate::shapes::{
+    parse_json_lenient_surrogates, path_join, runner_paths, state_folder_exists, RunnerPaths,
+};
 use agentkit_hook_common::t3::js_trim;
 use serde_json::Value;
 use std::fs;
@@ -45,18 +47,12 @@ fn scope_id_from_event_json(raw: &str) -> Option<String> {
     session_folder_name(sid).ok()
 }
 
-fn scope_file_exists(state_dir: &str, rel_dir: &str, scope_id: &str) -> bool {
-    let mut cur = state_dir.to_string();
-    for seg in rel_dir.split('/') {
-        cur = path_join(&cur, seg);
-        if !fs::symlink_metadata(&cur)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false)
-        {
-            return false;
-        }
+fn scope_file_exists(paths: &RunnerPaths, rel_dir: &str, scope_id: &str) -> bool {
+    let dir = path_join(&paths.state_dir, rel_dir);
+    if !matches!(state_folder_exists(paths, &dir), Ok(true)) {
+        return false;
     }
-    let target = path_join(&cur, scope_id);
+    let target = path_join(&dir, scope_id);
     fs::symlink_metadata(&target)
         .map(|meta| meta.is_file())
         .unwrap_or(false)
@@ -120,7 +116,7 @@ where
         return 0;
     };
     let paths = runner_paths(home);
-    if !scope_file_exists(&paths.state_dir, rel_dir, &scope_id) {
+    if !scope_file_exists(&paths, rel_dir, &scope_id) {
         return 0;
     }
     forward_command(prog, cmd_args, &stdin_text)

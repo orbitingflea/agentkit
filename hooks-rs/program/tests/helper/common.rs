@@ -5,13 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-use agentkit_hook_common::files::{hex_encode, random_hex};
-
-pub fn make_temp_dir(prefix: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("{prefix}-{}", random_hex(6)));
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use crate::shared::temp_dir;
+use agentkit_hook_common::files::hex_encode;
 
 /// A home folder with a helper config, and a `systemd-run` that fails, so that workers start directly.
 pub struct Home {
@@ -23,7 +18,7 @@ pub struct Home {
 
 impl Home {
     pub fn new(prefix: &str, config: &str) -> Self {
-        let tmp = make_temp_dir(prefix);
+        let tmp = temp_dir(prefix);
         let home = Self {
             cfg: tmp.join("cfg"),
             state: tmp.join("state"),

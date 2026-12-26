@@ -13,38 +13,32 @@ use serde::Serialize;
 use std::fs;
 use std::io;
 
-pub use deliver::{
-    inbox_target_has_work, sync_inbox, InboxClaim, InboxDelivery, InboxFacts, InboxItem,
-    InboxRenderFn,
-};
-pub use flight::{read_ledger, write_ledger, Ledger, StopGuard};
-pub use keys::{keys_file, prune_expired_keys};
-pub use lock::{lock_inbox, try_lock_folder, FolderLock, InboxLock};
+pub(crate) use deliver::inbox_target_has_work;
+pub use deliver::{sync_inbox, InboxClaim, InboxDelivery, InboxFacts, InboxItem, InboxRenderFn};
+pub(crate) use flight::{read_ledger, write_ledger};
+pub use flight::{Ledger, StopGuard};
+pub(crate) use keys::{keys_file, prune_expired_keys};
+pub(crate) use lock::{lock_inbox, try_lock_folder, FolderLock, InboxLock};
 pub use names::{
-    classify_entries, classify_entry, inbox_deadline, inbox_wake_at, is_temp_file,
-    parse_delivered_name, parse_message_name, parsed_message_expire_at, stamp, unread_names, Entry,
-    ParsedMessageName,
+    classify_entries, inbox_deadline, inbox_wake_at, stamp, unread_names, Entry, ParsedMessageName,
 };
 pub use post::{post_inbox, Deadline, PostInboxOptions};
-pub use reconcile::reconcile_inbox_folder;
-pub use sweep::{
-    cleanup_if_empty, folder_needs_sweep, sweep_inbox_folder, sweep_old_inbox, sweep_plan,
-    SweepAction,
-};
+pub(crate) use reconcile::reconcile_inbox_folder;
+pub(crate) use sweep::{cleanup_if_empty, sweep_inbox_folder};
+pub use sweep::{folder_needs_sweep, sweep_old_inbox, sweep_plan, SweepAction};
 pub use target::{
-    decode_t3_inbox_target, resolve_inbox_target, session_folder_name, validate_session_id,
-    validate_wake_delay, InboxCallTarget, InboxTargetInput, ResolvedInboxTarget,
-    ResolvedSessionInboxTarget, ResolvedT3InboxTarget,
+    decode_t3_inbox_target, resolve_inbox_target, session_folder_name, InboxCallTarget,
+    InboxTargetInput, ResolvedInboxTarget, ResolvedSessionInboxTarget, ResolvedT3InboxTarget,
 };
 
 pub const MAX_INBOX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 4096;
 pub const DEFAULT_INBOX_DEADLINE_MS: i64 = 60_000;
 pub const MAX_INBOX_RETRIES: u64 = 3;
-pub const MAX_WAKE_DELAY_SECONDS: f64 = (7 * 24 * 60 * 60) as f64;
+pub(super) const MAX_WAKE_DELAY_SECONDS: f64 = (7 * 24 * 60 * 60) as f64;
 pub const UNREAD_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-pub const WAKE_GRACE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-pub const DEDUP_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const WAKE_GRACE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const DEDUP_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DELIVERED_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const EXTERNAL_WRITER_MAX_MS: i64 = 60_000;
 
@@ -53,7 +47,7 @@ pub const LEDGER: &str = "ledger.json";
 pub const WAKE_FILE: &str = "wake.json";
 pub const TARGET_FILE: &str = "target.json";
 
-pub fn remove_quietly(path: &str) {
+pub(crate) fn remove_quietly(path: &str) {
     let _ = fs::remove_file(path);
 }
 
@@ -79,7 +73,7 @@ pub(super) fn remove_path_recursive(path: &str) -> io::Result<()> {
     }
 }
 
-pub fn inbox_root(paths: &RunnerPaths) -> String {
+pub(crate) fn inbox_root(paths: &RunnerPaths) -> String {
     path_join(&paths.state_dir, "inbox")
 }
 
@@ -87,7 +81,7 @@ pub fn inbox_folder_for(paths: &RunnerPaths, folder_name: &str) -> String {
     path_join(&inbox_root(paths), folder_name)
 }
 
-pub fn write_json_atomic<T: Serialize>(
+pub(crate) fn write_json_atomic<T: Serialize>(
     lock: &InboxLock<'_>,
     file_name: &str,
     data: &T,

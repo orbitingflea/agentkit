@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::io::read_regular_to_string;
 
-pub const RETRY_S: f64 = 60.0;
+const RETRY_S: f64 = 60.0;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HelperState {

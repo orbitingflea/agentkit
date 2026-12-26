@@ -94,7 +94,7 @@ export const makeHome = (
   };
 };
 
-export type SyncHome = ReturnType<typeof makeHome>;
+type SyncHome = ReturnType<typeof makeHome>;
 
 /** A home folder with Claude Code and one configured source, which holds an AGENTS.md and the skill alpha. */
 export const makeSourcedHome = (tempFolder: (prefix: string) => string) => {
@@ -168,7 +168,7 @@ export const makeMigratedHome = (tempFolder: (prefix: string) => string): SyncHo
 };
 
 // A git hook or `git rebase --exec` hands GIT_DIR to what it runs; strip GIT_* so temp repos stay isolated.
-export const gitEnv = (): Record<string, string | undefined> =>
+const gitEnv = (): Record<string, string | undefined> =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
 
 export const git = (folder: string, ...args: ReadonlyArray<string>): string => {

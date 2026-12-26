@@ -46,7 +46,7 @@ fn absolutize(path: PathBuf) -> OsString {
     std::path::absolute(&path).unwrap_or(path).into_os_string()
 }
 
-pub fn resolve_worker_bin() -> OsString {
+fn resolve_worker_bin() -> OsString {
     if let Some(val) = std::env::var_os("AGENTKIT_HELPER_BIN") {
         if !val.is_empty() {
             let p = PathBuf::from(&val);
@@ -166,7 +166,7 @@ fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, O
     let _ = cmd.spawn();
 }
 
-pub fn spawn_workers(roots: &[PathBuf], extra_env: &[String]) {
+pub(crate) fn spawn_workers(roots: &[PathBuf], extra_env: &[String]) {
     if roots.is_empty() {
         return;
     }

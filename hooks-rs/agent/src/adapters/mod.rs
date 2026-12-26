@@ -160,10 +160,10 @@ pub struct InboxEvent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Parsed {
-    pub events: Vec<EventWithoutLaunch>,
-    pub agy_cursor: Option<i64>,
-    pub inbox: Option<InboxEvent>,
+pub(crate) struct Parsed {
+    pub(crate) events: Vec<EventWithoutLaunch>,
+    pub(crate) agy_cursor: Option<i64>,
+    pub(crate) inbox: Option<InboxEvent>,
 }
 
 impl Parsed {
@@ -176,7 +176,7 @@ impl Parsed {
     }
 }
 
-pub fn parse_native_event(
+pub(crate) fn parse_native_event(
     agent: Agent,
     native_event: &str,
     raw: &JsonObject,
@@ -190,7 +190,7 @@ pub fn parse_native_event(
     }
 }
 
-pub fn render_decisions(
+pub(crate) fn render_decisions(
     agent: Agent,
     native_event: &str,
     raw: &JsonObject,
@@ -204,7 +204,7 @@ pub fn render_decisions(
     }
 }
 
-pub fn neutral_output(agent: Agent, native_event: &str) -> &'static str {
+pub(crate) fn neutral_output(agent: Agent, native_event: &str) -> &'static str {
     match agent {
         Agent::Agy => {
             if native_event == "PreToolUse" {

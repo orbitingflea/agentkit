@@ -7,7 +7,7 @@ const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
-export type InboxTarget = string | { readonly t3ThreadId: string; readonly t3BaseDir: string };
+type InboxTarget = string | { readonly t3ThreadId: string; readonly t3BaseDir: string };
 
 /** Posts one message through `inbox post` and returns the path of its file. */
 export const postInbox = (

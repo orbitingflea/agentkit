@@ -6,6 +6,7 @@ use agentkit_hooks_runner::inbox::{
     inbox_folder_for, list_folder, post_inbox, resolve_inbox_target, session_folder_name,
     unread_names, InboxClaim, InboxFacts, InboxItem, InboxTargetInput, PostInboxOptions,
 };
+use agentkit_hooks_runner::runner::run_hooks_transaction;
 use agentkit_hooks_runner::shapes::{random_hex, runner_paths, Agent};
 use agentkit_hooks_runner::transcript::InboxSlot;
 use agentkit_hooks_runner::wake::WakeState;
@@ -55,6 +56,17 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
     let dir = PathBuf::from(format!("/tmp/{prefix}-{}", random_hex(6)));
     fs::create_dir_all(&dir).expect("create temp dir");
     fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+pub fn run_hooks(
+    agent: Agent,
+    native_event: &str,
+    stdin_text: &str,
+    home_folder: Option<&str>,
+) -> String {
+    let mut run = run_hooks_transaction(agent, native_event, stdin_text, home_folder);
+    run.settle(true);
+    run.stdout
 }
 
 pub fn recorded_payloads() -> Value {

@@ -36,7 +36,7 @@ const synthesizeInstructions = (
   return `${GENERATED_HEADER}\n${body}\n`;
 };
 
-export interface MaterializedInstructions {
+interface MaterializedInstructions {
   readonly planned: ReadonlyArray<Planned>;
   readonly instructions: ReadonlyArray<string>;
   readonly plannedContent: string | null;

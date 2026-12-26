@@ -1,26 +1,32 @@
 mod common;
 
-use agentkit_hooks_runner::runner::run_hooks;
 use agentkit_hooks_runner::shapes::{encode_t3_inbox_target, Agent};
-use common::{output_with_stdin, temp_dir, write_rule};
+use common::{output_with_stdin, run_hooks, write_rule, Sandbox as BaseSandbox};
 use serde_json::{json, Value};
 use std::fs;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 struct Sandbox {
-    root: PathBuf,
-    home: PathBuf,
+    base: BaseSandbox,
     work: PathBuf,
+}
+
+impl Deref for Sandbox {
+    type Target = BaseSandbox;
+
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
 }
 
 impl Sandbox {
     fn new() -> Self {
-        let root = temp_dir("t3-command-check");
-        let home = root.join("home");
-        let work = root.join("project/subdir");
+        let base = BaseSandbox::new("t3-command-check");
+        let work = base.root.join("project/subdir");
         fs::create_dir_all(&work).unwrap();
-        Self { root, home, work }
+        Self { base, work }
     }
 
     fn request(&self) -> Value {
@@ -55,12 +61,6 @@ impl Sandbox {
         assert!(out.status.success());
         assert!(out.stdout.len() <= 64 * 1024);
         serde_json::from_slice(&out.stdout).unwrap()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

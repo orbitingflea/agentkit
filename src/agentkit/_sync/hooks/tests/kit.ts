@@ -40,7 +40,7 @@ export const ALL_EVENTS: ReadonlyArray<HookEventName> = [
   "PostCompact",
 ];
 
-export const DEFAULT_INBOX_DEADLINE_MS = 60_000;
+const DEFAULT_INBOX_DEADLINE_MS = 60_000;
 export const MESSAGE_RE =
   /^(\d{15})-(\d{6})-[0-9a-f]{12}(?:-(\d{15}|none)(?:-(\d{15}|none))?)?\.msg$/;
 
@@ -76,10 +76,10 @@ export const canonicalizeBaseDir = (rawPath: string): string => {
   }
 };
 
-export const sha256Hex = (input: string): string =>
+const sha256Hex = (input: string): string =>
   NodeCrypto.createHash("sha256").update(input, "utf8").digest("hex");
 
-export const sessionFolderName = (sessionId: string): string =>
+const sessionFolderName = (sessionId: string): string =>
   `s-${sha256Hex(`s\0${sessionId}`)}`;
 
 export const t3FolderName = (baseDir: string, threadId: string): string =>
@@ -117,7 +117,7 @@ export const writeFile = (path: string, content: string, mode?: number): void =>
 
 export const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
-export const readJsonLines = (file: string): ReadonlyArray<Record<string, unknown>> =>
+const readJsonLines = (file: string): ReadonlyArray<Record<string, unknown>> =>
   NodeFS.existsSync(file)
     ? NodeFS.readFileSync(file, "utf8")
         .split("\n")
@@ -175,7 +175,7 @@ export interface HookStub {
 }
 
 // Stubs of calls that run at the same time share a capture file, so each adds its line in one write.
-export const STUB_SCRIPT =
+const STUB_SCRIPT =
   'line="$1.$$"; { cat; echo; } > "$line"; cat "$line" >> "$1"; rm "$line"; printf %s "$2"; printf %s "$3" >&2; exit "$4"';
 
 export const named = (...paths: ReadonlyArray<string>) =>
@@ -212,7 +212,7 @@ export const addedContext = (nativeEvent: string, text: string): string =>
     hookSpecificOutput: { hookEventName: nativeEvent, additionalContext: text },
   });
 
-export const writeStubRules = (
+const writeStubRules = (
   hooksDir: string,
   stubs: ReadonlyArray<HookStub>,
   captureFile: (index: number) => string,
