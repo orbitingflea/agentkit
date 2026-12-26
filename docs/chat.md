@@ -111,7 +111,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 Run `agentkit chat t3 feed [--thread <id_or_key>] [--channel <id>] [--role all|agent] [--limit N]` to print one JSON snapshot. A viewer can repeat the command without posting, subscribing or marking messages as read. Use `--thread` for any visible thread stored by this bridge. Without it, the caller must have exactly one subscription. Use `--channel` with `--thread` to resolve a shared key. External backends that only supply formatted history do not support the feed.
 
-The `feed` request accepts `thread`, `channel`, `role` and `limit`. It returns `thread_id`, `title`, `status` (`open` or `done`), `busy` and `messages`. The router reports `busy: true` during session startup, active turns or typing. Each message contains only `id`, `role`, `text` and `ts`. Edits replace the text and deleted messages disappear.
+The `feed` request accepts `thread`, `channel`, `role` and `limit`. It returns `thread_id`, `title`, `status` (`open` or `done`), `busy` and `messages`. The router reports `busy: true` during session startup or typing, or when a subscribed session is active or busy. A session shared by several threads signals activity in each. Each message contains only `id`, `role`, `text` and `ts`. Edits replace the text and deleted messages disappear.
 
 Use `--role agent` to mirror only posted replies. The default `all` includes user messages. A positive `--limit N` selects the last N matching messages in chronological order.
 

@@ -173,6 +173,7 @@ def _run(
         if role not in ("all", "agent"):
             raise ValueError("role must be 'all' or 'agent'")
         p, thread = _target(router, sid, cmd, ref, ch_of(ch))
+        busy = router.thread_busy(thread.id)
         msgs = core.thread_log(p, thread.id).live
         if role == "agent":
             msgs = [m for m in msgs if m.role == "agent"]
@@ -182,7 +183,7 @@ def _run(
             "thread_id": thread.id,
             "title": thread.title,
             "status": thread.status,
-            "busy": router.thread_busy(thread.id),
+            "busy": busy,
             "messages": [
                 {"id": m.id, "role": m.role, "text": m.text, "ts": m.ts} for m in msgs
             ],

@@ -11,6 +11,7 @@ from support.cli import run_t3_cli
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._rpc import IPCError, send_command
+from agentkit.chat._types import ThreadLog
 from agentkit.chat.t3code import T3Bridge
 
 
@@ -96,6 +97,28 @@ def test_feed_tracks_start_and_turn_only_for_its_thread(tmp_path: Path) -> None:
         router.on_message("p1", "one", "question")
         observe()
         assert seen == [[True, False], [True, False], [False, False]]
+
+
+def test_feed_does_not_show_idle_before_the_final_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with chat(tmp_path, RecordingAdapter(), MockRuntime()) as (core, router):
+        router.on_message("p1", "meeting", "question")
+        router.set_session_busy("sess-1", True)
+        read_log = core.thread_log
+
+        def finish_after_read(project: str, thread_id: str) -> ThreadLog:
+            log = read_log(project, thread_id)
+            core.post("p1", "meeting", "final")
+            router.set_session_busy("sess-1", False)
+            return log
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "thread_log", finish_after_read)
+            view = router.dispatch_command("sess-1", "feed", {"role": "agent"})
+            assert view["busy"] or view["messages"]
+        view = router.dispatch_command("sess-1", "feed", {"role": "agent"})
+        assert not view["busy"] and view["messages"][0]["text"] == "final"
 
 
 def test_feed_requires_one_target_valid_role_and_positive_limit(
