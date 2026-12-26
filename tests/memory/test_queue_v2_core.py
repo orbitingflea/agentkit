@@ -33,6 +33,7 @@ from agentkit.memory._bookmarks import (
     iter_bookmarks,
     load_bookmark,
     record_target_trigger,
+    record_written_item,
     target_key,
 )
 from agentkit.memory._drain import _drain_transcript, _run_lock_path
@@ -579,3 +580,142 @@ def test_waiting_drainer_opens_the_transcript_only_after_getting_a_slot(
     assert chat.sessions == ["new" if notify else "old"]
     assert "first" in chat.prompts[0] and "second" in chat.prompts[0]
     assert not chat.due(102)
+
+
+def test_write_only_bookmark_is_pruned_after_transcript_deletion(
+    tmp_path: Path,
+) -> None:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    state = tmp_path / "state"
+    layout = StoreLayout(synced=synced)
+    tr = tmp_path / "written-only.jsonl"
+    tr.write_bytes(_message("claude", "Ship on Tuesday."))
+    target = FileSessionTarget.from_input(tr)
+    key = target_key(layout, target)
+    bm_file = bookmark_path(state, key)
+
+    record_written_item(bm_file, target, item_id="s-1", summary="Ship on Tuesday")
+    bm = load_bookmark(bm_file)
+    assert bm is not None and bm.request_id == 0 and bm.is_quiet()
+    assert bm.claim(bm_file, 100.0) == "skip"
+    bm_after_claim = load_bookmark(bm_file)
+    assert bm_after_claim is not None and bm_after_claim.stop_at is None
+    assert drain_all(state, spawn=False, now=100.0)["cleaned_bookmarks"] == 0
+    assert (
+        _drain_transcript(key, state_dir=state, config=_cfg(synced, state)).status
+        == "noop"
+    )
+    assert bm_file.exists()
+
+    tr.unlink()
+    bm_missing = load_bookmark(bm_file)
+    assert bm_missing is not None and not bm_missing.is_quiet()
+    summary = drain_all(state, spawn=False, now=110.0)
+    assert summary["spawned"] == [] and summary["cleaned_bookmarks"] == 1
+    assert not bm_file.exists()
+
+
+def test_concurrent_write_summary_survives_in_progress_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = _Conversation(tmp_path, _message("claude", "first"))
+    bm_file = bookmark_path(chat.state, chat.key)
+    seen_full_prompts: list[str] = []
+
+    def run_during_write(req: OrganizerRequest) -> OrganizerResult:
+        seen_full_prompts.append(req.prompt)
+        if len(seen_full_prompts) == 1:
+            record_written_item(
+                bm_file, chat.target, item_id="s-written", summary="Ship on Tuesday"
+            )
+        return OrganizerResult(reply="[]")
+
+    monkeypatch.setattr(chat, "_run", run_during_write)
+    chat.check()
+    bm = load_bookmark(bm_file)
+    assert bm is not None
+    assert bm.extracted_summaries == [{"id": "s-written", "summary": "Ship on Tuesday"}]
+
+    chat.append(_message("claude", "second"))
+    record_target_trigger(
+        chat.state, chat.cfg.paths.layout, chat.target, force_extract=True
+    )
+    chat.check(101)
+    assert len(seen_full_prompts) == 2
+    assert "s-written: Ship on Tuesday" in seen_full_prompts[1]
+
+
+def test_write_during_slot_wait_is_visible_to_current_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = _Conversation(tmp_path, _message("claude", "first"))
+    bm_file = bookmark_path(chat.state, chat.key)
+    seen_full_prompts: list[str] = []
+
+    def acquire(*args: Any, **kwargs: Any) -> slots_mod.SlotLease:
+        record_written_item(
+            bm_file, chat.target, item_id="s-slot", summary="Written during slot wait"
+        )
+        return slots_mod.acquire_slot_blocking(*args, **kwargs)
+
+    def run(req: OrganizerRequest) -> OrganizerResult:
+        seen_full_prompts.append(req.prompt)
+        return OrganizerResult(reply="[]")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agentkit.memory._drain.acquire_slot_blocking", acquire)
+        patch.setattr(chat, "_run", run)
+        chat.check()
+
+    assert len(seen_full_prompts) == 1
+    assert "s-slot: Written during slot wait" in seen_full_prompts[0]
+    bm = load_bookmark(bm_file)
+    assert bm is not None
+    assert bm.extracted_summaries == [
+        {"id": "s-slot", "summary": "Written during slot wait"}
+    ]
+
+
+def test_publish_drop_ids_and_restart_preserve_concurrent_writes(
+    tmp_path: Path,
+) -> None:
+    synced = tmp_path / "synced"
+    init_v3_pool(synced, Pool.SYNCED)
+    state = tmp_path / "state"
+    layout = StoreLayout(synced=synced)
+    tr = tmp_path / "sess.jsonl"
+    tr.write_bytes(_message("claude", "one") + _message("claude", "two"))
+    target = FileSessionTarget.from_input(tr)
+    key = record_target_trigger(state, layout, target, force_extract=True, now=100.0)
+    bm_file = bookmark_path(state, key)
+    bm = load_bookmark(bm_file)
+    assert bm is not None
+
+    batch = capture_batch(bm_file, bm)
+    assert batch is not None
+    batch.publish(1, [{"id": "s-queued", "summary": "Queued card"}])
+    record_written_item(bm_file, target, item_id="s-concurrent", summary="Kept write")
+    batch.publish(1, drop_ids={"s-queued"})
+    bm_after_drop = load_bookmark(bm_file)
+    assert bm_after_drop is not None
+    assert bm_after_drop.extracted_summaries == [
+        {"id": "s-concurrent", "summary": "Kept write"}
+    ]
+    assert batch.summaries == [{"id": "s-concurrent", "summary": "Kept write"}]
+    batch.publish()
+
+    # Rewrite transcript from line 1: old summary is cleared, concurrent write kept.
+    tr.write_bytes(_message("claude", "fresh"))
+    record_target_trigger(state, layout, target, force_extract=True, now=110.0)
+    bm_before_restart = load_bookmark(bm_file)
+    assert bm_before_restart is not None
+    restart_batch = capture_batch(bm_file, bm_before_restart)
+    assert restart_batch is not None
+    record_written_item(bm_file, target, item_id="s-fresh-write", summary="Fresh write")
+    restart_batch.publish()
+    bm_restarted = load_bookmark(bm_file)
+    assert bm_restarted is not None
+    assert bm_restarted.extracted_summaries == [
+        {"id": "s-fresh-write", "summary": "Fresh write"}
+    ]
