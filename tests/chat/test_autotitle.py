@@ -319,6 +319,56 @@ def test_closed_threads_are_skipped(env: Env) -> None:
     assert gen.calls == []
 
 
+def test_final_milestone_threads_skip_log_reads_and_forget_cache(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gen = Gen(SetTitle("M1"), KeepTitle(), SetTitle("Active5"))
+    w = env.watcher(gen, milestones=(1, 5), quiet_seconds=0)
+    env.add("done_later", "UA")
+    assert env.poll(w) == 1
+    env.add("done_later", "UA" * 4)
+    assert env.poll(w) == 0
+    loaded = env.store.load(P, "done_later")
+    assert loaded is not None and loaded.title_auto == 5
+
+    env.add("at_final", "UA" * 5, auto=5)
+    env.add("past_final", "UA" * 6, auto=7)
+    env.add("active", "UA", auto=1)
+
+    sig_calls: list[str] = []
+    log_calls: list[str] = []
+    real_sig = env.core.log_signature
+    real_log = env.core.thread_log
+
+    def spy_sig(project: str, tid: str) -> tuple[int, int] | None:
+        sig_calls.append(tid)
+        return real_sig(project, tid)
+
+    def spy_log(project: str, tid: str) -> Any:
+        log_calls.append(tid)
+        return real_log(project, tid)
+
+    monkeypatch.setattr(env.core, "log_signature", spy_sig)
+    monkeypatch.setattr(env.core, "thread_log", spy_log)
+
+    assert env.poll(w) == 0
+    for tid in ("done_later", "at_final", "past_final"):
+        env.add(tid, "UA")
+    env.add("active", "UA" * 4)
+    assert env.poll(w) == 1
+
+    assert set(sig_calls) == {"active"}
+    assert set(log_calls) == {"active"}
+    assert env.title("active") == "Active5"
+    for tid in ("done_later", "at_final", "past_final"):
+        assert (P, tid) not in w._activity
+    sig_calls.clear()
+    log_calls.clear()
+    assert env.poll(w) == 0
+    assert sig_calls == [] and log_calls == []
+    assert (P, "active") not in w._activity
+
+
 def test_project_filter_excludes_out_of_scope_projects(env: Env) -> None:
     gen = Gen(SetTitle("In scope"))
     w = env.watcher(gen, quiet_seconds=0, project_filter=lambda p: p == P)
