@@ -13,6 +13,8 @@ from agentkit._source_hash import parse_source_locator
 from agentkit.agent import (
     FileSessionTarget,
     T3SessionTarget,
+    _session_reader,
+    excerpt_exported_session,
     resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
@@ -311,3 +313,133 @@ def test_resolve_session_source_excerpt_file_live_t3_and_cold_archive(
         parse_source_locator(f"t3:{uid}#item:t0{sha}")
     )
     assert mismatch.found is False and mismatch.reason == "source_error"
+
+
+def test_excerpt_exported_session_projects_trace_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items: list[dict[str, Any]] = [
+        {
+            "position": 0,
+            "itemId": "u0",
+            "kind": "user",
+            "text": "check status",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 1,
+            "itemId": "th1",
+            "kind": "thinking",
+            "text": "hidden thought",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 2,
+            "itemId": "tc2",
+            "kind": "tool_call",
+            "toolName": "bash",
+            "args": {"cmd": "ls"},
+            "isError": False,
+            "text": '{"output":"secret-call-output"}',
+            "output": "secret-call-output",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 3,
+            "itemId": "tr3",
+            "kind": "tool_result",
+            "isError": False,
+            "text": "secret-result-output",
+            "output": "secret-result-output",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 4,
+            "itemId": "tc4",
+            "kind": "tool_call",
+            "toolName": "bash",
+            "args": {"cmd": "false"},
+            "status": "failed",
+            "output": "call-boom",
+            "finalized": True,
+        },
+        {
+            "position": 5,
+            "itemId": "tr5",
+            "kind": "tool_result",
+            "isError": True,
+            "text": "result-boom",
+            "output": "result-boom",
+            "status": "failed",
+            "finalized": True,
+        },
+        {
+            "position": 6,
+            "itemId": "n6",
+            "kind": "notice",
+            "isError": False,
+            "text": "hidden background note",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 7,
+            "itemId": "n7",
+            "kind": "notice",
+            "isError": True,
+            "text": "disk full",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 8,
+            "itemId": "c8",
+            "kind": "control",
+            "text": "hidden control",
+            "status": "completed",
+            "finalized": True,
+        },
+        {
+            "position": 9,
+            "itemId": "a9",
+            "kind": "assistant",
+            "text": "done",
+            "status": "completed",
+            "finalized": True,
+        },
+    ]
+    payload = json.dumps({"thread": {"threadId": "thr-exp"}, "items": items}).encode(
+        "utf-8"
+    )
+
+    reader_spawns: list[str] = []
+    real_open_program = _session_reader.open_program
+
+    def counting_open_program(program: str, *args: Any, **kwargs: Any) -> Any:
+        reader_spawns.append(program)
+        return real_open_program(program, *args, **kwargs)
+
+    monkeypatch.setattr(_session_reader, "open_program", counting_open_program)
+
+    ref = parse_source_locator("t3:thr-exp#pos:0-9#sha:000000000000")
+    excerpt = excerpt_exported_session(ref, payload)
+
+    assert len(reader_spawns) == 1
+    assert excerpt == (
+        "User: check status\n"
+        "Tool: bash(cmd=ls)\n"
+        "Tool: bash(cmd=false)\n"
+        "ToolError: call-boom\n"
+        "ToolError: result-boom\n"
+        "Notice: disk full\n"
+        "Assistant: done"
+    )
+
+    reader_spawns.clear()
+    hidden_ref = parse_source_locator("t3:thr-exp#item:tr3#sha:000000000000")
+    assert excerpt_exported_session(hidden_ref, payload) is None
+    assert len(reader_spawns) == 1
