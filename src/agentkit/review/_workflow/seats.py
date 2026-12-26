@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -73,6 +74,7 @@ class SeatRunner:
         *,
         tool_free: bool = False,
         max_prompt_bytes: int = MAX_PROMPT_BYTES,
+        seat_semaphore: threading.Semaphore | None = None,
     ) -> None:
         self.run_id = run_id
         self.command = command
@@ -82,6 +84,7 @@ class SeatRunner:
         self.runner_override = runner_override
         self.tool_free = tool_free
         self.max_prompt_bytes = max_prompt_bytes
+        self._seat_semaphore = seat_semaphore
         self._cancel = threading.Event()
         self._pool: ThreadPoolExecutor | None = None
         self._started = False
@@ -166,28 +169,33 @@ class SeatRunner:
             if (err := self._check_stage_prompt(prompt)) is not None:
                 return _report(Failed(err))
             self._ensure_code_for_seat(seat)
-            call_result = run_attempt(
-                seat=seat,
-                attempt=attempt,
-                mounts=self.ws.mounts,
-                cwd=CODE_MOUNT,
-                prompt=prompt,
-                timeout_seconds=self.host.limits.time_limit_seconds,
-                memory_limit_mb=self.host.limits.memory_limit_mb,
-                scratch_dir=self.host.limits.scratch_dir,
-                custom_runners=self.host.runners,
-                runner_override=self.runner_override,
-                harness_options=self.host.harnesses,
-                tags={
-                    "run_id": self.run_id,
-                    "command": self.command,
-                    "stage": stage,
-                    "seat": seat.name,
-                    "attempt": str(attempt),
-                },
-                scrubber=self.scrubber,
-                tool_free=self.tool_free,
-            )
+            with contextlib.ExitStack() as slot_stack:
+                if self._seat_semaphore is not None:
+                    slot_stack.enter_context(self._seat_semaphore)
+                    if self._cancel.is_set():
+                        return _report(Failed("cancelled"))
+                call_result = run_attempt(
+                    seat=seat,
+                    attempt=attempt,
+                    mounts=self.ws.mounts,
+                    cwd=CODE_MOUNT,
+                    prompt=prompt,
+                    timeout_seconds=self.host.limits.time_limit_seconds,
+                    memory_limit_mb=self.host.limits.memory_limit_mb,
+                    scratch_dir=self.host.limits.scratch_dir,
+                    custom_runners=self.host.runners,
+                    runner_override=self.runner_override,
+                    harness_options=self.host.harnesses,
+                    tags={
+                        "run_id": self.run_id,
+                        "command": self.command,
+                        "stage": stage,
+                        "seat": seat.name,
+                        "attempt": str(attempt),
+                    },
+                    scrubber=self.scrubber,
+                    tool_free=self.tool_free,
+                )
 
             rec = call_result.record
             outcome: Ok[_T] | None = None

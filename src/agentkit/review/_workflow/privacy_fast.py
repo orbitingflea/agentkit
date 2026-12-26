@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -183,6 +184,7 @@ def run_sandbox_classify(
     *,
     repo_slug: str | None,
     runner_override: Mapping[str, RunnerFn] | None,
+    seat_semaphore: threading.Semaphore | None = None,
 ) -> tuple[ClassifyResult, SeatRunner]:
     """Classify with sandboxed seats that can read every commit subject of the change."""
     commits_mount: PurePosixPath | None = None
@@ -201,7 +203,15 @@ def run_sandbox_classify(
                 ws, mounts=MappingProxyType({**ws.mounts, commits_mount: commits_file})
             )
         seats = stack.enter_context(
-            SeatRunner(run_id, command, host, ws, scrubber, runner_override)
+            SeatRunner(
+                run_id,
+                command,
+                host,
+                ws,
+                scrubber,
+                runner_override,
+                seat_semaphore=seat_semaphore,
+            )
         )
         result, _ = _run_classify(
             run_id,
@@ -227,6 +237,7 @@ def run_fast_privacy_stage(
     *,
     repo_slug: str | None,
     runner_override: Mapping[str, RunnerFn] | None,
+    seat_semaphore: threading.Semaphore | None = None,
 ) -> tuple[ClassifyResult, SeatRunner | None, PrivacyStage]:
     """Run the regex and gitleaks pre-scans, then inline single-turn (with sandbox fallback) or sandbox."""
     privacy = host.privacy_check
@@ -258,6 +269,7 @@ def run_fast_privacy_stage(
                 runner_override,
                 tool_free=True,
                 max_prompt_bytes=max(MAX_PROMPT_BYTES, len(prompt.encode()) + 32_768),
+                seat_semaphore=seat_semaphore,
             ) as inline_seats:
                 res, failed_size = _run_classify(
                     run_id,
@@ -287,6 +299,7 @@ def run_fast_privacy_stage(
         min_classifiers,
         repo_slug=repo_slug,
         runner_override=runner_override,
+        seat_semaphore=seat_semaphore,
     )
     if inline_seats is not None:
         seats.call_ids = [*inline_seats.call_ids, *seats.call_ids]

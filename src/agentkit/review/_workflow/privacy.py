@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shlex
 import sqlite3
+import threading
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -244,6 +245,7 @@ def execute_privacy_check(
     attachments: Mapping[str, AttachmentInput],
     runner_override: Mapping[str, RunnerFn] | None = None,
     repo_slug: str | None = None,
+    seat_semaphore: threading.Semaphore | None = None,
 ) -> ClassifyResult:
     """Run host-owned privacy-check with decoupled seats, repo context, and verdict ledger."""
     _validate_privacy_target(target)
@@ -304,6 +306,7 @@ def execute_privacy_check(
             min_classifiers,
             repo_slug=resolved_slug,
             runner_override=runner_override,
+            seat_semaphore=seat_semaphore,
         )
         result = scrub_result(raw_result, scrubber)
         winning_verdict: PrivacyVerdict | None = None

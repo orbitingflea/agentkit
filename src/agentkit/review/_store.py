@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import time
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -85,27 +86,66 @@ class RunRecord:
     outcome: Mapping[str, object]
 
 
+def _enable_wal(con: sqlite3.Connection) -> None:
+    deadline = time.monotonic() + (_BUSY_MS / 1000.0)
+    delay = 0.005
+    while True:
+        try:
+            mode = con.execute("PRAGMA journal_mode").fetchone()
+            if mode is not None and str(mode[0]).lower() == "wal":
+                return
+            con.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if (
+                "locked" not in msg and "busy" not in msg
+            ) or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
+
+
 def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path), timeout=_BUSY_MS / 1000.0)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
-    version = con.execute("PRAGMA user_version").fetchone()[0]
-    if version > SCHEMA_VERSION:
+    try:
+        con.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
+        _enable_wal(con)
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"{path} has schema version {version}; newer than supported {SCHEMA_VERSION}"
+            )
+        if version < SCHEMA_VERSION:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                version = con.execute("PRAGMA user_version").fetchone()[0]
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"{path} has schema version {version}; newer than supported {SCHEMA_VERSION}"
+                    )
+                if version < SCHEMA_VERSION:
+                    con.execute(_RUNS_DDL)
+                    con.execute(_RUNS_INDEX_DDL)
+                    con.execute(_PRIVACY_VERDICT_DDL)
+                    con.execute(_PR_PUBLICATION_DDL)
+                    con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+        elif not _has_index(con, _RUNS_INDEX_NAME) and _has_table(con, "review_run"):
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.execute(_RUNS_INDEX_DDL)
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+    except Exception:
         con.close()
-        raise RuntimeError(
-            f"{path} has schema version {version}; newer than supported {SCHEMA_VERSION}"
-        )
-    if version < SCHEMA_VERSION:
-        with con:
-            con.execute(_RUNS_DDL)
-            con.execute(_RUNS_INDEX_DDL)
-            con.execute(_PRIVACY_VERDICT_DDL)
-            con.execute(_PR_PUBLICATION_DDL)
-            con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    elif not _has_index(con, _RUNS_INDEX_NAME) and _has_table(con, "review_run"):
-        with con:
-            con.execute(_RUNS_INDEX_DDL)
+        raise
     return con
 
 

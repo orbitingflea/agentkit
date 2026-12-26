@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
@@ -12,13 +15,18 @@ from agentkit.agent import SecretScrubber
 from agentkit.review import (
     AgentKitReviewError,
     GitTarget,
+    InputError,
     JudgedFinding,
     PathTarget,
     ReviewResult,
     RunnerFn,
 )
-from agentkit.review._config import PRIVACY_PASS_CHOICE, HostConfig
-from agentkit.review._git import discover_repo, merge_base, run_git
+from agentkit.review._config import (
+    PRIVACY_PASS_CHOICE,
+    HostConfig,
+    load_host_config,
+)
+from agentkit.review._git import discover_repo, merge_base, parse_repo_slug, run_git
 from agentkit.review._pr.format import (
     PublishCandidate,
     finding_fingerprint,
@@ -43,9 +51,10 @@ from agentkit.review._store import (
     PublicationStatus,
     now_utc_iso,
     read_pr_publication,
+    read_privacy_verdict,
     save_pr_publication,
 )
-from agentkit.review._workflow.privacy import execute_privacy_check
+from agentkit.review._workflow.privacy import _policy_for_slug, execute_privacy_check
 
 _DB_ERRORS = (OSError, RuntimeError, ValueError, sqlite3.Error)
 _PublishOutcome = tuple[
@@ -84,14 +93,51 @@ def _compute_pr_diff_hunks(
     return parse_diff_right_lines(proc.stdout.decode("utf-8", "replace"))
 
 
-def _check_finding_privacy(
+@dataclass(frozen=True, slots=True)
+class _PrivacyPolicyState:
+    host: HostConfig
+    repo_slug: str
+    rules_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PrefetchedPrivacyCheck:
+    passed: bool
+    retryable: bool
+    reason: str
+    call_ids: tuple[str, ...]
+    status_ok: bool
+    input_id: str | None
+    rules_digest: str | None
+    repo_slug: str
+    runs_database: Path | None
+
+
+def _load_privacy_policy(
+    host_config: Path | None, repo_slug: str
+) -> _PrivacyPolicyState:
+    live_host = load_host_config(host_config)
+    try:
+        resolved_slug = parse_repo_slug(repo_slug)
+    except ValueError as exc:
+        raise InputError(f"invalid repo_slug: {exc}") from exc
+    _, rules_digest = _policy_for_slug(live_host, resolved_slug)
+    return _PrivacyPolicyState(
+        host=live_host,
+        repo_slug=resolved_slug,
+        rules_digest=rules_digest,
+    )
+
+
+def _run_finding_privacy_check(
     payload_text: str,
     *,
     repo_slug: str,
     host_config: Path | None,
     runner_override: Mapping[str, RunnerFn] | None,
-) -> tuple[bool, bool, str, tuple[str, ...]]:
-    """Return (passed, retryable_privacy_block, reason, call_ids)."""
+    seat_semaphore: threading.Semaphore | None = None,
+) -> tuple[bool, bool, str, tuple[str, ...], bool, str | None]:
+    """Return (passed, retryable_privacy_block, reason, call_ids, status_ok, input_id)."""
     with tempfile.TemporaryDirectory(prefix="agentkit-review-pr-priv-") as tmp_dir:
         payload_file = Path(tmp_dir) / "finding.md"
         payload_file.write_text(payload_text, encoding="utf-8")
@@ -102,14 +148,231 @@ def _check_finding_privacy(
                 attachments={},
                 runner_override=runner_override,
                 repo_slug=repo_slug,
+                seat_semaphore=seat_semaphore,
             )
         except AgentKitReviewError as exc:
-            return False, False, f"privacy-check unavailable: {exc}", ()
+            return False, False, f"privacy-check unavailable: {exc}", (), False, None
     if res.status == "ok" and res.choice == PRIVACY_PASS_CHOICE:
-        return True, False, "", res.call_ids
+        return True, False, "", res.call_ids, True, res.input_id
     if res.status == "ok":
-        return False, True, res.reason or "blocked by privacy policy", res.call_ids
-    return False, False, f"privacy-check {res.status}: {res.reason}", res.call_ids
+        return (
+            False,
+            True,
+            res.reason or "blocked by privacy policy",
+            res.call_ids,
+            True,
+            res.input_id,
+        )
+    return (
+        False,
+        False,
+        f"privacy-check {res.status}: {res.reason}",
+        res.call_ids,
+        False,
+        res.input_id,
+    )
+
+
+def _check_finding_privacy(
+    payload_text: str,
+    *,
+    repo_slug: str,
+    host_config: Path | None,
+    runner_override: Mapping[str, RunnerFn] | None,
+) -> tuple[bool, bool, str, tuple[str, ...]]:
+    """Return (passed, retryable_privacy_block, reason, call_ids)."""
+    passed, retryable, reason, call_ids, _, _ = _run_finding_privacy_check(
+        payload_text,
+        repo_slug=repo_slug,
+        host_config=host_config,
+        runner_override=runner_override,
+    )
+    return passed, retryable, reason, call_ids
+
+
+def _prefetch_initial_privacy_checks(
+    findings: Sequence[JudgedFinding],
+    *,
+    live_pr: PrMetadata,
+    diff_hunks: Mapping[str, Sequence[frozenset[int]]],
+    host: HostConfig,
+    host_config: Path | None,
+    runner_override: Mapping[str, RunnerFn] | None,
+) -> dict[str, _PrefetchedPrivacyCheck]:
+    """Run deduplicated initial per-finding privacy checks with total concurrency bounded by max_parallel."""
+    if len(findings) <= 1:
+        return {}
+    try:
+        pre_policy = _load_privacy_policy(host_config, live_pr.repo_slug)
+    except AgentKitReviewError:
+        return {}
+
+    budget = max(1, min(host.limits.max_parallel, pre_policy.host.limits.max_parallel))
+    if budget <= 1:
+        return {}
+
+    unique_payloads: list[str] = []
+    seen_payloads: set[str] = set()
+    candidate_count = 0
+    for jf in findings:
+        fkey = finding_fingerprint(jf.finding.location, jf.finding.problem)
+        if host.runs_database is not None:
+            try:
+                existing = read_pr_publication(
+                    host.runs_database, live_pr.repo_slug, live_pr.number, fkey
+                )
+            except _DB_ERRORS:
+                continue
+            if existing is not None and existing.status == "published":
+                continue
+        candidate_count += 1
+        cand = render_candidate(
+            live_pr.state,
+            live_pr.number,
+            jf.verdict,
+            jf.finding.location,
+            jf.finding.problem,
+            diff_hunks,
+            force_fallback=False,
+        )
+        if cand.privacy_payload not in seen_payloads:
+            seen_payloads.add(cand.privacy_payload)
+            unique_payloads.append(cand.privacy_payload)
+
+    if not unique_payloads or candidate_count <= 1:
+        return {}
+
+    def _run_one(
+        payload_text: str, seat_semaphore: threading.Semaphore | None
+    ) -> _PrefetchedPrivacyCheck:
+        passed, retryable, reason, call_ids, status_ok, input_id = (
+            _run_finding_privacy_check(
+                payload_text,
+                repo_slug=live_pr.repo_slug,
+                host_config=host_config,
+                runner_override=runner_override,
+                seat_semaphore=seat_semaphore,
+            )
+        )
+        effective_digest: str | None = pre_policy.rules_digest
+        effective_db: Path | None = pre_policy.host.runs_database
+        try:
+            post_policy = _load_privacy_policy(host_config, live_pr.repo_slug)
+            if (
+                post_policy.repo_slug != pre_policy.repo_slug
+                or post_policy.rules_digest != pre_policy.rules_digest
+                or post_policy.host.runs_database != pre_policy.host.runs_database
+            ):
+                effective_digest = None
+                effective_db = None
+        except AgentKitReviewError:
+            effective_digest = None
+            effective_db = None
+        return _PrefetchedPrivacyCheck(
+            passed=passed,
+            retryable=retryable,
+            reason=reason,
+            call_ids=call_ids,
+            status_ok=status_ok,
+            input_id=input_id,
+            rules_digest=effective_digest,
+            repo_slug=pre_policy.repo_slug,
+            runs_database=effective_db,
+        )
+
+    if len(unique_payloads) == 1:
+        only = unique_payloads[0]
+        return {only: _run_one(only, None)}
+
+    seat_semaphore = threading.Semaphore(budget)
+    outer_workers = min(len(unique_payloads), budget)
+    results: dict[str, _PrefetchedPrivacyCheck] = {}
+    pool = ThreadPoolExecutor(max_workers=outer_workers)
+    try:
+        futures = [
+            (payload, pool.submit(_run_one, payload, seat_semaphore))
+            for payload in unique_payloads
+        ]
+        for payload, fut in futures:
+            results[payload] = fut.result()
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    return results
+
+
+def _resolve_prefetched_privacy(
+    payload_text: str,
+    prefetched: _PrefetchedPrivacyCheck,
+    *,
+    repo_slug: str,
+    host_config: Path | None,
+    runner_override: Mapping[str, RunnerFn] | None,
+    consumed_prefetch_calls: set[str],
+) -> tuple[bool, bool, str, tuple[str, ...]]:
+    """Re-validate a prefetched verdict against live policy and stored runs.sqlite verdicts."""
+    pre_calls = () if payload_text in consumed_prefetch_calls else prefetched.call_ids
+    consumed_prefetch_calls.add(payload_text)
+
+    try:
+        live_policy = _load_privacy_policy(host_config, repo_slug)
+    except AgentKitReviewError as exc:
+        return False, False, f"privacy-check unavailable: {exc}", pre_calls
+
+    policy_matches = (
+        prefetched.rules_digest is not None
+        and live_policy.repo_slug == prefetched.repo_slug
+        and live_policy.rules_digest == prefetched.rules_digest
+        and live_policy.host.runs_database == prefetched.runs_database
+    )
+    if not policy_matches:
+        passed, retryable, reason, fresh_calls = _check_finding_privacy(
+            payload_text,
+            repo_slug=repo_slug,
+            host_config=host_config,
+            runner_override=runner_override,
+        )
+        return passed, retryable, reason, (*pre_calls, *fresh_calls)
+
+    runs_db = live_policy.host.runs_database
+    if runs_db is not None:
+        if prefetched.input_id is not None:
+            try:
+                stored = read_privacy_verdict(
+                    runs_db,
+                    prefetched.input_id,
+                    live_policy.rules_digest,
+                    live_policy.repo_slug,
+                )
+            except _DB_ERRORS as exc:
+                return (
+                    False,
+                    False,
+                    f"privacy-check unavailable: runs_database: {type(exc).__name__}: {exc}",
+                    pre_calls,
+                )
+            if stored is not None:
+                if stored.choice == PRIVACY_PASS_CHOICE:
+                    return True, False, "", pre_calls
+                return (
+                    False,
+                    True,
+                    stored.reason or "blocked by privacy policy",
+                    pre_calls,
+                )
+            if prefetched.status_ok:
+                passed, retryable, reason, fresh_calls = _check_finding_privacy(
+                    payload_text,
+                    repo_slug=repo_slug,
+                    host_config=host_config,
+                    runner_override=runner_override,
+                )
+                return passed, retryable, reason, (*pre_calls, *fresh_calls)
+        return prefetched.passed, prefetched.retryable, prefetched.reason, pre_calls
+
+    return prefetched.passed, prefetched.retryable, prefetched.reason, pre_calls
 
 
 def _publish_one_finding(
@@ -127,6 +390,8 @@ def _publish_one_finding(
     run_id: str,
     extra_call_ids: list[str],
     db_errors: list[str],
+    prefetched_privacy: Mapping[str, _PrefetchedPrivacyCheck] = MappingProxyType({}),
+    consumed_prefetch_calls: set[str] | None = None,
 ) -> PublishedItem:
     fkey = finding_fingerprint(jf.finding.location, jf.finding.problem)
     if host.runs_database is not None:
@@ -247,12 +512,31 @@ def _publish_one_finding(
             diff_hunks,
             force_fallback=force_fallback,
         )
-        passed, retryable, p_reason, p_calls = _check_finding_privacy(
-            cand.privacy_payload,
-            repo_slug=live_pr.repo_slug,
-            host_config=host_config,
-            runner_override=runner_override,
+        prefetched = (
+            prefetched_privacy.get(cand.privacy_payload)
+            if not redaction_tried and not force_fallback
+            else None
         )
+        if prefetched is not None:
+            passed, retryable, p_reason, p_calls = _resolve_prefetched_privacy(
+                cand.privacy_payload,
+                prefetched,
+                repo_slug=live_pr.repo_slug,
+                host_config=host_config,
+                runner_override=runner_override,
+                consumed_prefetch_calls=(
+                    consumed_prefetch_calls
+                    if consumed_prefetch_calls is not None
+                    else set()
+                ),
+            )
+        else:
+            passed, retryable, p_reason, p_calls = _check_finding_privacy(
+                cand.privacy_payload,
+                repo_slug=live_pr.repo_slug,
+                host_config=host_config,
+                runner_override=runner_override,
+            )
         extra_call_ids.extend(p_calls)
         if not passed:
             if not retryable:
@@ -482,6 +766,15 @@ def publish_pr_findings(
         if live_pr.state == "open"
         else {}
     )
+    prefetched_privacy = _prefetch_initial_privacy_checks(
+        findings,
+        live_pr=live_pr,
+        diff_hunks=diff_hunks,
+        host=host,
+        host_config=host_config,
+        runner_override=runner_override,
+    )
+    consumed_prefetch_calls: set[str] = set()
     extra_call_ids: list[str] = []
     db_errors: list[str] = []
     pub_map = {
@@ -499,9 +792,14 @@ def publish_pr_findings(
             run_id=review_result.run_id,
             extra_call_ids=extra_call_ids,
             db_errors=db_errors,
+            prefetched_privacy=prefetched_privacy,
+            consumed_prefetch_calls=consumed_prefetch_calls,
         )
         for jf in findings
     }
+    for payload_text, outcome in prefetched_privacy.items():
+        if payload_text not in consumed_prefetch_calls:
+            extra_call_ids.extend(outcome.call_ids)
 
     summary = summarize_publish(
         live_pr,
