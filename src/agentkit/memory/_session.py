@@ -18,6 +18,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
+from agentkit.memory._conflicts import ConflictRecord
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._locks import read_regular_bytes
@@ -41,7 +42,6 @@ from agentkit.memory._store import (
 )
 
 if TYPE_CHECKING:
-    from agentkit.memory._conflicts import ConflictRecord
     from agentkit.memory._source import ResolvedSource
 
 

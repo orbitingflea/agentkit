@@ -154,9 +154,14 @@ print(json.dumps(all_names))
 
 
 def test_session_context_get_type_hints_resolves_session_target() -> None:
+    from agentkit.memory._session import ReadResult
+
     hints = typing.get_type_hints(SessionContext)
     assert set(hints) == {"injected", "target", "read"}
     assert hints["target"] is not None
+
+    read_hints = typing.get_type_hints(ReadResult)
+    assert "conflicts" in read_hints
 
 
 @pytest.mark.skipif(shutil.which("pyrefly") is None, reason="pyrefly not installed")

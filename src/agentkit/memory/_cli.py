@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agentkit._markdown import render
 from agentkit.memory._cli_parser import _build_parser
 
 if TYPE_CHECKING:
@@ -16,8 +17,6 @@ if TYPE_CHECKING:
 
 
 def _print_issues(issues: Iterable[LintIssue]) -> None:
-    from agentkit._markdown import render
-
     for issue in issues:
         print(
             render("memory/catalog#issue", file=issue.file, message=issue.message),
@@ -182,7 +181,6 @@ def _cmd_lint(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    from agentkit._markdown import render
     from agentkit.memory import ValidationError, list_catalog, load_routing
     from agentkit.memory._cli_ops import (
         _parse_pool_filters,
@@ -346,8 +344,6 @@ def _cmd_read(args: argparse.Namespace) -> int:
         f"as_of: {item.as_of} | recorded_at: {item.recorded_at} | state: {detail.state}"
     )
     print(f"sources: {', '.join(item.sources)}")
-    from agentkit._markdown import render
-
     for c in detail.conflicts:
         if c.id_a == item.id:
             partner = c.id_b
@@ -493,21 +489,19 @@ def _cmd_source(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-_COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "init": _cmd_init,
-    "lint": _cmd_lint,
-    "list": _cmd_list,
-    "read": _cmd_read,
-    "write": _cmd_write,
-    "move": _cmd_move,
-    "source": _cmd_source,
-}
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run CLI command and return exit code (0 ok, 1 failure, 2 input/config error)."""
+    args = _build_parser().parse_args(argv)
+    from agentkit.memory import AgentKitMemoryError, _cli_ops
 
-
-def _dispatch_ops(args: argparse.Namespace) -> int:
-    from agentkit.memory import _cli_ops
-
-    ops: dict[str, Callable[[argparse.Namespace], int]] = {
+    commands: dict[str, Callable[[argparse.Namespace], int]] = {
+        "init": _cmd_init,
+        "lint": _cmd_lint,
+        "list": _cmd_list,
+        "read": _cmd_read,
+        "write": _cmd_write,
+        "move": _cmd_move,
+        "source": _cmd_source,
         "compact": _cli_ops._cmd_compact,
         "drain": _cli_ops._cmd_drain,
         "extract": _cli_ops._cmd_extract,
@@ -516,17 +510,8 @@ def _dispatch_ops(args: argparse.Namespace) -> int:
         "serve": _cli_ops._cmd_serve,
         "hook": _cli_ops._cmd_hook,
     }
-    return ops[args.command](args)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run CLI command and return exit code (0 ok, 1 failure, 2 input/config error)."""
-    args = _build_parser().parse_args(argv)
-    from agentkit.memory import AgentKitMemoryError
-
-    handler = _COMMANDS.get(args.command, _dispatch_ops)
     try:
-        return handler(args)
+        return commands[args.command](args)
     except AgentKitMemoryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
