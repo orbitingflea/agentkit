@@ -175,7 +175,7 @@ class ThreadStore:
 
     def save(self, p: str, t: Thread) -> None:
         auto = check_opt_uint(t.title_auto, "title_auto")
-        if t.title_prev is not None and not isinstance(t.title_prev, str):
+        if not isinstance(t.title_prev, str | None):
             raise TypeError("title_prev must be a string or None")
         ts = t.title_shown
         if not isinstance(ts, tuple) or not all(isinstance(x, str) for x in ts):
@@ -191,7 +191,7 @@ class ThreadStore:
         if auto is not None:
             rec["title_auto"] = auto
         if shown not in ((), (t.title,)):
-            rec["title_shown"] = list(shown)
+            rec["title_shown"] = shown
         if floor is not None:
             rec["adoption_floor"] = floor
         if not t.follow:
@@ -203,26 +203,12 @@ class ThreadStore:
             atomic_write_text(path, body, prefix=f".{t.id}.")
             valid = (
                 t.id[0] != "."
-                and all(isinstance(getattr(t, k), str) for k in _KEYS)
+                and all(isinstance(rec[k], str) for k in _KEYS)
                 and bool(t.key)
                 and t.status in ("open", "done")
             )
-            snap = (
-                Thread(
-                    t.id,
-                    t.key,
-                    t.title,
-                    t.session_id,
-                    t.status,
-                    auto,
-                    None,
-                    shown if shown else (t.title,),
-                    floor,
-                    t.follow,
-                )
-                if valid
-                else None
-            )
+            rec["title_shown"] = shown or (t.title,)
+            snap = Thread(**rec) if valid else None
             self._meta_cache.record_save(p, t.id, path, snap, pre_synced=pre_synced)
 
     def list_all(self, p: str) -> list[Thread]:
@@ -281,19 +267,16 @@ class ThreadStore:
     def load_exact(self, p: str, tid: str) -> Thread | None:
         if not is_valid_segment(tid) or tid[0] == ".":
             return None
-        d = self._threads_dir(p)
+        d = f"{self._root}/{segment(p, 'project')}/threads"
         with self._cache_lock:
             if not self._meta_cache.has_exact(p, tid, d):
                 return None
-        return self.load(p, tid)
+            return self._meta_cache.load(p, tid, Path(d, f"{tid}.json"))
 
     def find_by_id(self, tid: str) -> list[tuple[str, Thread]]:
-        if not is_valid_segment(tid) or tid[0] == ".":
+        if not is_valid_segment(tid) or tid[0] == "." or not self._root.is_dir():
             return []
-        if not self._root.is_dir():
-            return []
-        with os.scandir(self._root) as it:
-            projects = sorted(de.name for de in it if is_valid_segment(de.name))
+        projects = sorted(filter(is_valid_segment, os.listdir(self._root)))
         return [(p, t) for p in projects if (t := self.load_exact(p, tid))]
 
     def append_message(

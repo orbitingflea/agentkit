@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import weakref
 from pathlib import Path
 from typing import Any, cast
 
@@ -107,8 +109,79 @@ def test_find_by_id_scans_valid_dirs_handles_edge_cases_and_preserves_ambiguity(
         assert store.find_by_id(bad_tid) == []
 
 
-def test_find_by_id_propagates_permission_error_instead_of_hiding_ambiguity(
+def test_find_by_id_reads_only_exact_matches_in_cold_and_changed_projects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = ThreadStore(tmp_path)
+    writer.save("a", Thread("other", "k1", "Other"))
+    writer.save("b", Thread("target", "k2", "Original"))
+    reader = ThreadStore(tmp_path)
+    opened: list[str] = []
+    real_open = Path.open
+
+    def track_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.suffix == ".json":
+            opened.append(path.name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_open)
+    assert reader.find_by_id("Target") == []
+    assert reader.find_by_id("x" * 500) == []
+    assert [(p, t.title) for p, t in reader.find_by_id("target")] == [("b", "Original")]
+    assert opened == ["target.json"]
+
+    assert len(reader.list_all("a")) == len(reader.list_all("b")) == 1
+    writer.save("a", Thread("target", "k3", "Added"))
+    writer.save("b", Thread("target", "k2", "Changed"))
+    writer.save("b", Thread("unrelated", "k4", "Unrelated"))
+    opened.clear()
+    assert reader.find_by_id("Target") == []
+    assert [(p, t.title) for p, t in reader.find_by_id("target")] == [
+        ("a", "Added"),
+        ("b", "Changed"),
+    ]
+    assert opened == ["target.json", "target.json"]
+    assert [t.id for t in reader.list_all("b")] == ["target", "unrelated"]
+
+
+def test_find_by_id_releases_deleted_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TrackedThread(Thread):
+        pass
+
+    loaded: list[weakref.ReferenceType[Thread]] = []
+
+    def track_thread(*args: Any, **kwargs: Any) -> Thread:
+        thread = TrackedThread(*args, **kwargs)
+        loaded.append(weakref.ref(thread))
+        return thread
+
+    writer = ThreadStore(tmp_path)
+    writer.save("a", Thread("one", "k1", "First"))
+    writer.save("a", Thread("two", "k2", "Second"))
+    reader = ThreadStore(tmp_path)
+    monkeypatch.setattr("agentkit.chat._store.Thread", track_thread)
+    assert reader.find_by_id("one")
+    (tmp_path / "a" / "threads" / "one.json").unlink()
+    assert reader.find_by_id("two")
+    assert loaded[0]() is None
+
+
+def test_find_by_id_raises_only_for_matching_symlink_loop(tmp_path: Path) -> None:
+    d = tmp_path / "a" / "threads"
+    d.mkdir(parents=True)
+    (d / "loop.json").symlink_to("loop.json")
+    store = ThreadStore(tmp_path)
+    assert store.find_by_id("missing") == []
+    with pytest.raises(OSError) as exc:
+        store.find_by_id("loop")
+    assert exc.value.errno == errno.ELOOP
+
+
+@pytest.mark.parametrize("operation", ["stat", "listdir"])
+def test_find_by_id_propagates_permission_error_instead_of_hiding_ambiguity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
     store = ThreadStore(tmp_path)
     for project in ("proj-a", "proj-b"):
@@ -117,14 +190,14 @@ def test_find_by_id_propagates_permission_error_instead_of_hiding_ambiguity(
             Thread(id="t1", key=f"k-{project}", title="T", status="open"),
         )
     blocked = tmp_path / "proj-b" / "threads"
-    real_stat = os.stat
+    original = getattr(os, operation)
 
-    def flaky_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+    def deny_access(path: Any, *args: Any, **kwargs: Any) -> Any:
         if Path(path) == blocked:
             raise PermissionError(13, "denied", str(path))
-        return real_stat(path, *args, **kwargs)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr("os.stat", flaky_stat)
+    monkeypatch.setattr(os, operation, deny_access)
     with pytest.raises(PermissionError):
         store.find_by_id("t1")
 

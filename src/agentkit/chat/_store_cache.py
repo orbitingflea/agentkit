@@ -149,30 +149,19 @@ class MetaCache:
                         continue
                     tid = name[:-5]
                     try:
-                        fsig = stat_sig(de.stat(follow_symlinks=True))
+                        fsig = stat_sig(de.stat())
+                        prev = old_entries.get(tid)
+                        if prev is not None and prev.sig == fsig:
+                            entries[tid] = prev
+                        else:
+                            rsig, thread = self._read(Path(de.path))
+                            entries[tid] = MetaEntry(rsig, thread, de.path)
                     except FileNotFoundError:
                         continue
                     except _SCAN_ERRS as exc:
-                        tid_set.add(tid)
                         corrupt.add(tid)
                         errors[tid] = exc
-                        continue
-                    prev = old_entries.get(tid)
-                    if prev is not None and prev.sig == fsig:
-                        tid_set.add(tid)
-                        entries[tid] = prev
-                        continue
-                    try:
-                        rsig, thread = self._read(Path(de.path))
-                    except FileNotFoundError:
-                        continue
-                    except _SCAN_ERRS as exc:
-                        tid_set.add(tid)
-                        corrupt.add(tid)
-                        errors[tid] = exc
-                        continue
                     tid_set.add(tid)
-                    entries[tid] = MetaEntry(rsig, thread, de.path)
         except OSError as exc:
             self._projects.pop(p, None)
             if exc.errno in _MISSING_DIR_ERRNOS:
@@ -266,9 +255,19 @@ class MetaCache:
             proj.put_valid(tid, MetaEntry(rsig, thread, str(path)))
         return clone_thread(thread)
 
-    def has_exact(self, p: str, tid: str, d: Path) -> bool:
-        proj, _, _ = self.sync_dir(p, d)
-        return proj is not None and tid in proj.tid_set
+    def has_exact(self, p: str, tid: str, d: str) -> bool:
+        try:
+            sig = stat_sig(os.stat(d))
+            proj = self._projects.get(p)
+            if proj is not None and proj.dir_sig == sig:
+                return tid in proj.tid_set
+            self._projects.pop(p, None)
+            return f"{tid}.json" in os.listdir(d)
+        except OSError as exc:
+            self._projects.pop(p, None)
+            if exc.errno in _MISSING_DIR_ERRNOS:
+                return False
+            raise
 
     def is_dir_synced(self, p: str, d: Path) -> bool:
         proj = self._projects.get(p)
