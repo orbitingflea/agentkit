@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
+import agentkit.memory._lint as lint_mod
 from agentkit.memory import (
     CompactorConfig,
     FileOp,
     Pool,
     PublishRequest,
     SeatProfile,
+    ValidationError,
     format_channel,
     init_v3_pool,
     publish,
@@ -26,6 +29,7 @@ from agentkit.memory._compactor_scheduler import (
 )
 from agentkit.memory._routing import Channel, PoolRouting
 from agentkit.memory._stats_signals import ChannelSignal
+from agentkit.memory._store import load_pool_items
 from tests.memory._support import SMALL_DRAWERS, append_a1, host_config
 
 
@@ -275,3 +279,79 @@ def test_spawn_due_compactors_skips_synced_overlay_for_local_and_keeps_local_val
     out_err = spawn_due_compactors(state, spawn=False, now=now, warnings=warnings)
     assert out_err["local"]["status"] == "error"
     assert warnings and "compactor spawn local failed" in warnings[0]
+
+
+def test_load_pool_snapshot_single_pass_parity_and_unreadable_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-02")
+    i1, _ = append_a1(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="alpha",
+        summary="Alpha fact",
+        sources=("repo:a.md#L1#sha:0123456789ab",),
+        body="Alpha body.",
+    )
+    i2, _ = append_a1(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="beta",
+        summary="Beta fact",
+        sources=("repo:b.md#L1#sha:0123456789ac",),
+        body="Beta body.",
+    )
+    (synced / "v3" / "items" / ".gitkeep").write_bytes(b"")
+    expected = {it.id: it for it in load_pool_items(synced, Pool.SYNCED)}
+
+    read_counts: dict[Path, int] = {}
+    real_read = lint_mod.read_regular_bytes
+
+    def counting_read(path: Path) -> bytes | None:
+        read_counts[path] = read_counts.get(path, 0) + 1
+        return real_read(path)
+
+    monkeypatch.setattr(lint_mod, "read_regular_bytes", counting_read)
+    monkeypatch.setattr(
+        "agentkit.memory._compactor_context.load_pool_items",
+        lambda *_a, **_kw: pytest.fail("primary pool must not re-read items"),
+    )
+
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+    assert snap.items == expected
+    assert list(snap.items) == list(expected)
+    assert "v3/items/.gitkeep" in snap.before_files
+    for iid in (i1, i2):
+        assert read_counts[synced / "v3" / "items" / f"{iid}.md"] == 1
+
+    item_path = synced / "v3" / "items" / f"{i1}.md"
+    if os.geteuid() != 0:
+        os.chmod(item_path, 0o000)
+        try:
+            with pytest.raises(ValidationError, match="cannot read synced store"):
+                load_pool_snapshot(
+                    synced, Pool.SYNCED, synced_root=None, state_dir=state
+                )
+        finally:
+            os.chmod(item_path, 0o600)
+    else:
+
+        def fail_item(path: Path) -> bytes | None:
+            if path == item_path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(path)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(lint_mod, "read_regular_bytes", fail_item)
+            with pytest.raises(ValidationError, match="cannot read synced store"):
+                load_pool_snapshot(
+                    synced, Pool.SYNCED, synced_root=None, state_dir=state
+                )
+
+    item_path.write_bytes(b"\xff\xfeinvalid")
+    with pytest.raises(ValidationError, match="not valid UTF-8"):
+        load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)

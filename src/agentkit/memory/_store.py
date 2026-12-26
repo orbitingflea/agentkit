@@ -339,8 +339,7 @@ def parse_item_text(
     )
 
 
-def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, RevisionMarker]:
-    """Read one non-symlink regular `.md` file as UTF-8 and compute its `RevisionMarker`."""
+def _read_markdown_bytes(path: Path, *, kind: str) -> bytes:
     if path.is_symlink():
         raise ValidationError(f"{kind} file cannot be a symlink: {path.name}")
     if path.suffix != ".md":
@@ -351,6 +350,12 @@ def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, Revision
         raise ValidationError(f"cannot read {kind} file {path.name}: {exc}") from exc
     if data is None:
         raise ValidationError(f"{kind} file must be a regular file: {path.name}")
+    return data
+
+
+def _decode_markdown_with_revision(
+    data: bytes, *, kind: str
+) -> tuple[str, RevisionMarker]:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -358,11 +363,25 @@ def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, Revision
     return text, RevisionMarker(sha256=hashlib.sha256(data).hexdigest())
 
 
-def load_item(path: Path, *, pool: Pool) -> Item:
-    """Read raw bytes once from disk, compute RevisionMarker, and parse a v3 Item."""
-    text, revision = read_markdown_with_revision(path, kind="item")
+def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, RevisionMarker]:
+    """Read one non-symlink regular `.md` file as UTF-8 and compute its `RevisionMarker`."""
+    return _decode_markdown_with_revision(
+        _read_markdown_bytes(path, kind=kind), kind=kind
+    )
+
+
+def parse_item_bytes(data: bytes, *, path: Path, pool: Pool) -> Item:
+    """Decode raw bytes as UTF-8, compute RevisionMarker, and parse a v3 Item."""
+    text, revision = _decode_markdown_with_revision(data, kind="item")
     return parse_item_text(
         text, pool=pool, expected_id=path.stem, path=path, revision=revision
+    )
+
+
+def load_item(path: Path, *, pool: Pool) -> Item:
+    """Read raw bytes once from disk, compute RevisionMarker, and parse a v3 Item."""
+    return parse_item_bytes(
+        _read_markdown_bytes(path, kind="item"), path=path, pool=pool
     )
 
 

@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.memory import CompactorConfig, Item, Pool, ValidationError
+from agentkit.memory import (
+    ITEMS_DIRNAME,
+    V3_DIRNAME,
+    CompactorConfig,
+    Item,
+    Pool,
+    ValidationError,
+)
 from agentkit.memory._compactor_plan import CompiledCompactorPlan
 from agentkit.memory._compactor_scheduler import CompactorState
 from agentkit.memory._compactor_slice import (
@@ -32,8 +39,14 @@ from agentkit.memory._stats_signals import (
     extract_session_ids_from_sources,
     find_delivered_session_items,
 )
-from agentkit.memory._store import load_pool_items, verify_v3_store
+from agentkit.memory._store import (
+    load_pool_items,
+    parse_item_bytes,
+    verify_v3_store,
+)
 from agentkit.memory._yaml import parse_iso_epoch, utc_now_rfc3339
+
+_ITEMS_PREFIX = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
 
 
 @dataclass(slots=True)
@@ -107,13 +120,22 @@ def load_pool_snapshot(
     with read_locked_pools(state_dir, synced=use_synced, local=(pool is Pool.LOCAL)):
         verify_v3_store(pool_root, pool)
         pr = _load_pool_routing_unlocked(pool_root, pool)
-        items = {it.id: it for it in load_pool_items(pool_root, pool)}
-        before_files, fs_issues = snapshot_pool_v3_files(pool_root, pool)
+        try:
+            before_files, fs_issues = snapshot_pool_v3_files(pool_root, pool)
+        except OSError as exc:
+            raise ValidationError(
+                f"cannot read {pool.value} store snapshot: {exc}"
+            ) from exc
         if fs_issues:
             raise ValidationError(
                 "store filesystem hazard(s): "
                 + "; ".join(f"{i.file}: {i.message}" for i in fs_issues[:3])
             )
+        items: dict[str, Item] = {}
+        for rel, raw in before_files.items():
+            if rel.startswith(_ITEMS_PREFIX) and rel.endswith(".md"):
+                it = parse_item_bytes(raw, path=pool_root / rel, pool=pool)
+                items[it.id] = it
         synced_items: dict[str, Item] = {}
         if pool is Pool.LOCAL and synced_root is not None:
             try:
