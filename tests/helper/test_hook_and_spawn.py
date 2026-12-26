@@ -73,6 +73,13 @@ def test_cli_invalid_config_subprocess_and_non_toml_read_errors(
     assert _cli.entrypoint(["sweep"]) == 2
     assert str(tree.conf_path) in capsys.readouterr().err
 
+    plain_file = tree.tmp / "plain-file"
+    plain_file.write_text("", encoding="utf-8")
+    tree.conf_path.unlink()
+    tree.conf_path.symlink_to(plain_file / "config.toml")
+    assert _cli.entrypoint(["sweep"]) == 2
+    assert str(tree.conf_path) in capsys.readouterr().err
+
     tree.conf_path.unlink()
     tree.conf_path.write_bytes(b"\xff\xfe")
     assert _cli.entrypoint(["sweep"]) == 2

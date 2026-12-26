@@ -145,9 +145,7 @@ def sweep(
 def _load_config(file: Path) -> Config:
     try:
         text = file.read_text("utf-8")
-    except NotADirectoryError:
-        return {}
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         if file.is_symlink():
             raise ValueError(f"cannot read {file}: a link to nothing") from None
         return {}
