@@ -52,14 +52,7 @@ fn read_text(mut file: File) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Runs a program with no input and kills it, with its children, when the time is over.
-pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
-    let dir = format!("{}/agentkit-{}-{nanos}", std::env::temp_dir().display(), std::process::id());
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|error| Failure::NotStarted(error.to_string()))?;
+fn run_in(dir: &str, words: &[&str], time: Duration) -> Result<Outcome, Failure> {
     let (out, err) = (format!("{dir}/out"), format!("{dir}/err"));
     let (stdout, stderr) = (create(&out)?, create(&err)?);
     let quoted: Vec<String> = words.iter().map(|word| quote(word)).collect();
@@ -76,5 +69,56 @@ pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
         Some(137) => Err(Failure::TimedOut),
         Some(126 | 127) | None => Err(Failure::NotStarted(stderr)),
         Some(code) => Ok(Outcome { code, stdout, stderr }),
+    }
+}
+
+fn run_with_dir(dir: &str, words: &[&str], time: Duration) -> Result<Outcome, Failure> {
+    let outcome = run_in(dir, words, time);
+    let _ = fs::remove_dir_all(dir);
+    outcome
+}
+
+/// Runs a program with no input and kills it, with its children, when the time is over.
+pub fn run(words: &[&str], time: Duration) -> Result<Outcome, Failure> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
+    let dir = format!("{}/agentkit-{}-{nanos}", std::env::temp_dir().display(), std::process::id());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|error| Failure::NotStarted(error.to_string()))?;
+    run_with_dir(&dir, words, time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> String {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
+        let dir = format!(
+            "{}/agentkit-cmd-{label}-{}-{nanos}",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        );
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn removes_temp_dir_when_err_create_fails() {
+        let dir = temp_dir("err-fail");
+        fs::write(format!("{dir}/err"), b"taken").unwrap();
+        let outcome = run_with_dir(&dir, &["true"], Duration::from_secs(1));
+        assert!(matches!(outcome, Err(Failure::NotStarted(_))));
+        assert!(fs::symlink_metadata(&dir).is_err());
+    }
+
+    #[test]
+    fn removes_temp_dir_when_shell_command_is_too_long() {
+        let dir = temp_dir("too-long");
+        let long = "a".repeat(17000);
+        let outcome = run_with_dir(&dir, &["echo", &long], Duration::from_secs(1));
+        assert!(matches!(outcome, Err(Failure::NotStarted(_))));
+        assert!(fs::symlink_metadata(&dir).is_err());
     }
 }

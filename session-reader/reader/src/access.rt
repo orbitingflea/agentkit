@@ -149,14 +149,21 @@ impl Access {
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         let new = format!("{}.{}", self.cache, std::process::id());
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         let data = object(vec![
             ("origin", text(&self.origin)),
             ("token", text(token)),
             ("expires_at", Value::Number(end.to_string())),
         ]);
-        file.write_all(json::write(&data).as_bytes())?;
-        fs::rename(&new, &self.cache)
+        let written = {
+            let mut file =
+                OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+            file.write_all(json::write(&data).as_bytes())
+        };
+        let result = written.and_then(|()| fs::rename(&new, &self.cache));
+        if result.is_err() {
+            let _ = fs::remove_file(&new);
+        }
+        result
     }
 }
 
@@ -210,5 +217,34 @@ mod tests {
         for origin in ["https://127.0.0.1:1", "http://example.com:1", "http://127.0.0.1:x", "http://a@localhost:1"] {
             assert!(loopback_host(origin).is_none());
         }
+    }
+
+    #[test]
+    fn unlinks_temp_file_when_rename_fails() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_nanos());
+        let root = format!(
+            "{}/agentkit-access-{}-{nanos}",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        );
+        let cache = format!("{root}/cache.json");
+        let temp = format!("{cache}.{}", std::process::id());
+        fs::create_dir_all(&cache).unwrap();
+        let access = Access {
+            host: "127.0.0.1:3773".to_string(),
+            token: String::new(),
+            time: Duration::from_secs(1),
+            origin: "http://127.0.0.1:3773".to_string(),
+            base_dir: None,
+            cache: cache.clone(),
+            seconds: "1".to_string(),
+        };
+        assert!(access.save("tok-1", 100).is_err());
+        assert!(fs::symlink_metadata(&temp).is_err());
+        fs::remove_dir(&cache).unwrap();
+        assert!(access.save("tok-2", 200).is_ok());
+        assert!(fs::symlink_metadata(&temp).is_err());
+        assert!(fs::symlink_metadata(&cache).is_ok());
+        let _ = fs::remove_dir_all(&root);
     }
 }
