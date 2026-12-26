@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from agentkit.chat import Core, Router
+from agentkit.chat._core_outbox import DuplicateMessage
 from agentkit.chat._wecom_cli import load_config
-from agentkit.chat._wecom_history import WeComHistoryTracker
+from agentkit.chat._wecom_history import ActiveWindow, WeComHistoryTracker
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
     HistoryPageLimitError,
@@ -23,6 +25,8 @@ from agentkit.chat._wecom_wire import (
     ENV_WECOM_MSG_MCP_URL,
     WeComHistoryPollConfig,
 )
+from agentkit.chat.testing import MockRuntime
+from agentkit.chat.wecom import WeComAdapter
 
 T0 = 1797984000
 
@@ -99,9 +103,13 @@ class Bridge:
             mono_clock=lambda: self.mono,
         )
 
-    def store(self, text: str, ext_id: str, addressed: bool) -> str:
+    def store(
+        self, text: str, ext_id: str, addressed: bool, *, require_new: bool = False
+    ) -> str:
         if self.fail_before:
             raise RuntimeError("stopped before storing")
+        if require_new and ext_id in self.log:
+            raise DuplicateMessage(ext_id)
         self.log.setdefault(ext_id, (text, addressed))
         if self.fail_after:
             raise RuntimeError("stopped after storing")
@@ -114,7 +122,10 @@ class Bridge:
         return thread_id is not None
 
     def poll(self, floor: int = T0) -> bool:
-        return self.tracker.poll("wr", floor, self.store) is not None
+        return (
+            self.tracker.poll("wr", ActiveWindow(floor, floor + 1800), self.store)
+            is not None
+        )
 
     @property
     def texts(self) -> list[tuple[str, bool]]:
@@ -318,24 +329,24 @@ def test_windows_poll_in_turn_and_once_more_at_their_end(tmp_path: Path) -> None
     tracker = bridge.tracker
     stopped = threading.Event()
 
-    def due(at: float) -> tuple[str, int] | None:
+    def due(at: float) -> tuple[str, ActiveWindow] | None:
         bridge.mono = at
         return tracker.wait_for_due_poll(stopped)
 
     tracker.touch_active("wr-1", wall_ts=T0)
     bridge.mono = 1.0
     tracker.touch_active("wr-2", wall_ts=T0 + 1)
-    assert due(20.0) == ("wr-1", T0)
-    assert due(20.0) == ("wr-2", T0 + 1)
-    assert due(30.0) == ("wr-1", T0)
+    assert due(20.0) == ("wr-1", ActiveWindow(T0, T0 + 1800))
+    assert due(20.0) == ("wr-2", ActiveWindow(T0 + 1, T0 + 1801))
+    assert due(30.0) == ("wr-1", ActiveWindow(T0, T0 + 1800))
     tracker.touch_active("wr-1", wall_ts=T0 + 30)
-    assert due(910.0) == ("wr-2", T0 + 1)
-    assert due(910.0) == ("wr-1", T0)
-    assert due(1801.0) == ("wr-1", T0)
-    assert due(1801.0) == ("wr-2", T0 + 1)
-    assert due(1830.0) == ("wr-1", T0)
+    assert due(910.0) == ("wr-2", ActiveWindow(T0 + 1, T0 + 1801))
+    assert due(910.0) == ("wr-1", ActiveWindow(T0, T0 + 1830))
+    assert due(1801.0) == ("wr-1", ActiveWindow(T0, T0 + 1830))
+    assert due(1801.0) == ("wr-2", ActiveWindow(T0 + 1, T0 + 1801))
+    assert due(1830.0) == ("wr-1", ActiveWindow(T0, T0 + 1830))
     tracker.touch_active("wr-1", wall_ts=T0 + 1830)
-    assert due(1840.0) == ("wr-1", T0 + 1830)
+    assert due(1840.0) == ("wr-1", ActiveWindow(T0 + 1830, T0 + 3630))
     stopped.set()
     assert due(1840.0) is None
 
@@ -448,3 +459,38 @@ def test_delayed_final_poll_keeps_only_the_active_seconds(tmp_path: Path) -> Non
     bridge.history.show(T0 + 3501, "after")
     assert not bridge.tracker.poll(*due, bridge.store)
     assert bridge.texts[-1] == ("after", False)
+
+
+def test_replay_after_store_before_checkpoint(tmp_path: Path) -> None:
+    adapter = WeComAdapter(bot_id="bot", secret="test", data_dir=tmp_path)
+    bridge = Bridge(tmp_path)
+    with (
+        Core(data_dir=tmp_path, adapter=adapter) as core,
+        Router(core, runtime=MockRuntime(), data_dir=tmp_path) as router,
+    ):
+        store = adapter._store(router, "group", "wr", "team")
+        thread = store("same", "original", True)
+        assert store("same", "original", True) == thread
+        assert (
+            bridge.tracker.receive(
+                "wr", "text", "same", T0, text="same", ext_id="original", store=store
+            )
+            is None
+        )
+        bridge.restart()
+        bridge.history.show(T0 + 1, "same")
+        assert bridge.tracker.poll("wr", ActiveWindow(T0, T0 + 10), store) == thread
+        messages = core.list_messages(adapter.chat_project("group", "wr"), "wr")
+        assert [m.text for m in messages] == ["same", "[bob] same"]
+
+
+def test_replay_cannot_consume_another_polled_copy(tmp_path: Path) -> None:
+    bridge = Bridge(tmp_path)
+    assert bridge.callback("m-1", "same", T0)
+    bridge.history.show(T0, "same")
+    bridge.history.show(T0 + 1, "same")
+    assert bridge.poll()
+    bridge.restart()
+    assert not bridge.callback("m-1", "same", T0)
+    assert not bridge.callback("m-2", "same", T0 + 1)
+    assert bridge.texts == [("same", True), ("same", True)]

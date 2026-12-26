@@ -16,9 +16,10 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 from agentkit.chat._bounded import KeyedLocks
+from agentkit.chat._core_outbox import DuplicateMessage
 from agentkit.chat._fsio import atomic_write_text
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
@@ -40,8 +41,17 @@ _LIVE = "live"
 _PASSIVE = "passive"
 _ADDRESSED = "addressed"
 
-Store = Callable[[str, str, bool], str]
-"""Store `(text, ext_id, addressed)` and return the thread id. A known `ext_id` is a no-op."""
+
+class Store(Protocol):
+    def __call__(
+        self, text: str, ext_id: str, addressed: bool, *, require_new: bool = False
+    ) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveWindow:
+    start: int
+    end: int
 
 
 class Unpaired(NamedTuple):
@@ -67,11 +77,13 @@ class GroupState:
     cursor_ts: int | None = None
     handled: Mapping[tuple[int, str], int] = field(default_factory=dict)
     unpaired: tuple[Unpaired, ...] = ()
+    callback_ids: frozenset[str] = frozenset()
 
     def to_json(self) -> dict[str, Any]:
         """Return the state as JSON data for `from_json`."""
         return {
             "cursor_ts": self.cursor_ts,
+            "callback_ids": sorted(self.callback_ids),
             "handled": [[ts, fp, count] for (ts, fp), count in self.handled.items()],
             "unpaired": [list(entry) for entry in self.unpaired],
         }
@@ -82,6 +94,7 @@ class GroupState:
         cursor = raw["cursor_ts"]
         return cls(
             cursor_ts=None if cursor is None else int(cursor),
+            callback_ids=frozenset(raw.get("callback_ids", ())),
             handled={
                 (int(ts), str(fp)): int(count)
                 for ts, fp, count in raw.get("handled", ())
@@ -126,13 +139,13 @@ def reconcile(
     fetched: Sequence[HistoryMessage],
     *,
     allowed: Collection[str] | None,
-    floor: int | None,
+    window: ActiveWindow | None,
     now: int,
     oldest: int,
 ) -> tuple[list[Fresh], GroupState]:
     """Return the fetched copies to store, oldest first, and the state once they are stored.
 
-    A copy at or after `floor` is addressed to the bot. Files have no stable id, so a
+    A copy inside `window` is addressed to the bot. Files have no stable id, so a
     group of same-second files is returned again as a whole when it grows.
     """
     groups: dict[tuple[int, str], list[HistoryMessage]] = {}
@@ -152,7 +165,7 @@ def reconcile(
             key = _pair_key(msg.msg_type, msg.text)
             if _take(unpaired, msg.ts, key, (_LIVE,)):
                 continue
-            addressed = floor is not None and msg.ts >= floor
+            addressed = window is not None and window.start <= msg.ts <= window.end
             if key:
                 source = _ADDRESSED if addressed else _PASSIVE
                 unpaired.append(Unpaired(msg.ts, key, source))
@@ -162,7 +175,8 @@ def reconcile(
         settled.append(state.cursor_ts)
     cursor = max(settled, default=None)
     closed = oldest - 1 if cursor is None else max(cursor, oldest - 1)
-    return fresh, GroupState(
+    return fresh, replace(
+        state,
         cursor_ts=cursor,
         handled={key: count for key, count in handled.items() if key[0] > closed},
         unpaired=tuple(item for item in unpaired if item.ts + _PAIR_SECONDS > closed),
@@ -171,7 +185,7 @@ def reconcile(
 
 @dataclass(slots=True)
 class _Window:
-    floor: int
+    active: ActiveWindow
     since: float
     next_poll: float
 
@@ -259,14 +273,14 @@ class WeComHistoryTracker:
         store: Store,
         *,
         until: int,
-        floor: int | None,
+        window: ActiveWindow | None,
     ) -> tuple[GroupState, str | None]:
         now = int(self._wall())
         oldest = max(0, until - self._config.lookback_days * 86400)
         begin = oldest if state.cursor_ts is None else max(oldest, state.cursor_ts + 1)
         fetched = self._read(chat_id, begin, until)
         fresh, state = reconcile(
-            state, fetched, allowed=self._allowed, floor=floor, now=now, oldest=oldest
+            state, fetched, allowed=self._allowed, window=window, now=now, oldest=oldest
         )
         stored: Counter[str] = Counter()
         wake: str | None = None
@@ -295,37 +309,46 @@ class WeComHistoryTracker:
     ) -> str | None:
         """Store missed history up to `ts`, then the callback; return the thread to wake.
 
-        Return None when a poll already stored the callback's history copy as addressed.
+        Return None when the callback or its addressed history copy was already stored.
         The state is saved last, so a failed or stopped call is repeated, not skipped.
         """
         key = _pair_key(msg_type, raw_text)
         with self._chat_locks.acquire(chat_id):
             state = self._state(chat_id)
+            if ext_id in state.callback_ids:
+                return None
             unpaired = list(state.unpaired)
             copy = _take(unpaired, ts, key, (_ADDRESSED, _PASSIVE))
             if copy is None and key:
                 unpaired.append(Unpaired(ts, key, _LIVE))
-            state = replace(state, unpaired=tuple(unpaired))
+            state = replace(
+                state,
+                unpaired=tuple(unpaired),
+                callback_ids=state.callback_ids | {ext_id},
+            )
             thread_id: str | None = None
             if copy is None or copy.source == _PASSIVE:
                 try:
-                    state, _ = self._sync(chat_id, state, store, until=ts, floor=None)
+                    state, _ = self._sync(chat_id, state, store, until=ts, window=None)
                 except Exception:
                     logger.exception("WeCom group backfill failed for %s", chat_id)
-                thread_id = store(text, ext_id, True)
+                try:
+                    thread_id = store(text, ext_id, True, require_new=True)
+                except DuplicateMessage:
+                    return None
             self._commit(chat_id, state)
         self.touch_active(chat_id, wall_ts=ts)
         return thread_id
 
-    def poll(self, chat_id: str, floor: int, store: Store) -> str | None:
-        """Store new history; return the thread to wake if any is at or after `floor`."""
+    def poll(self, chat_id: str, window: ActiveWindow, store: Store) -> str | None:
+        """Store new history; return the thread to wake for copies inside `window`."""
         with self._chat_locks.acquire(chat_id):
             state, thread_id = self._sync(
                 chat_id,
                 self._state(chat_id),
                 store,
                 until=int(self._wall()) + _CLOCK_BUFFER_SECONDS,
-                floor=floor,
+                window=window,
             )
             self._commit(chat_id, state)
         return thread_id
@@ -336,6 +359,7 @@ class WeComHistoryTracker:
             return
         now = self._mono()
         floor = int(self._wall()) if wall_ts is None else wall_ts
+        end = int(floor + self._total_window)
         first = (
             self._config.fast_interval
             if self._config.fast_window > 0
@@ -344,8 +368,10 @@ class WeComHistoryTracker:
         with self._cond:
             window = self._windows.get(chat_id)
             if window is not None and now < window.since + self._total_window:
-                floor = min(floor, window.floor)
-            self._windows[chat_id] = _Window(floor, now, now + first)
+                floor = min(floor, window.active.start)
+                end = max(end, window.active.end)
+            active = ActiveWindow(floor, end)
+            self._windows[chat_id] = _Window(active, now, now + first)
             self._cond.notify_all()
 
     def notify(self) -> None:
@@ -353,8 +379,10 @@ class WeComHistoryTracker:
         with self._cond:
             self._cond.notify_all()
 
-    def wait_for_due_poll(self, stopped: threading.Event) -> tuple[str, int] | None:
-        """Block until a group is due; return it and its floor, or None once `stopped`.
+    def wait_for_due_poll(
+        self, stopped: threading.Event
+    ) -> tuple[str, ActiveWindow] | None:
+        """Block until a group is due; return it and its active window, or None once `stopped`.
 
         The last poll of a window runs when the window ends.
         """
@@ -383,5 +411,5 @@ class WeComHistoryTracker:
                         else self._config.slow_interval
                     )
                     window.next_poll = min(now + interval, end)
-                return chat_id, window.floor
+                return chat_id, window.active
         return None

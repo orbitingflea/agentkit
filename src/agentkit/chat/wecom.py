@@ -264,7 +264,9 @@ class WeComAdapter:
     def _store(self, router: Router, chattype: str, chat_id: str, title: str) -> Store:
         project = self.chat_project(chattype, chat_id)
 
-        def store(text: str, ext_id: str, addressed: bool) -> str:
+        def store(
+            text: str, ext_id: str, addressed: bool, *, require_new: bool = False
+        ) -> str:
             ingested = router.ingest_message(
                 project,
                 chat_id,
@@ -272,6 +274,7 @@ class WeComAdapter:
                 title=title,
                 ext_id=ext_id,
                 addressed=addressed,
+                require_new=require_new,
             )
             return ingested.thread.id
 
@@ -282,13 +285,13 @@ class WeComAdapter:
             router = self._router
             if router is None:
                 continue
-            chat_id, floor = due
+            chat_id, window = due
             with self._seen_lock:
                 if chat_id in self._in_flight.values():
                     continue
             try:
                 store = self._store(router, "group", chat_id, f"group {chat_id}")
-                thread_id = history.poll(chat_id, floor, store)
+                thread_id = history.poll(chat_id, window, store)
                 if thread_id is not None:
                     router.wake(thread_id)
             except Exception:
