@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -11,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from agentkit._slots import fsync_dir
 from agentkit.memory import V3_DIRNAME, AgentKitMemoryError, HostConfig, Pool
 from agentkit.memory._git_commit import (
     GIT_ERRORS,
@@ -38,10 +41,13 @@ from agentkit.memory._lint import (
     snapshot_pool_v3_files,
 )
 from agentkit.memory._locks import (
+    atomic_write_json,
     ensure_real_state_dir,
     file_lock,
     git_lock_path,
+    read_regular_bytes,
     sha256_bytes,
+    state_subdir,
 )
 from agentkit.memory._store import verify_v3_store
 from agentkit.memory._sync_merge import merge_v3_snapshots
@@ -228,14 +234,70 @@ def _merge_commit(
             _run_git(repo, ["worktree", "remove", "--force", tree], env)
 
 
+def _pending_ff_path(state_dir: Path, repo: str) -> Path:
+    digest = hashlib.sha256(repo.encode("utf-8")).hexdigest()
+    return state_subdir(state_dir, "sync") / f"{digest}.ff.json"
+
+
+def _clear_pending_ff(ff_path: Path) -> None:
+    ff_path.unlink(missing_ok=True)
+    fsync_dir(ff_path.parent)
+
+
+def _finish_pending_ff(
+    pool_root: Path,
+    repo: str,
+    *,
+    state_dir: Path,
+    env: Mapping[str, str],
+) -> bool:
+    """Advance `HEAD` after a fast-forward whose WAL already applied `v3/`."""
+    ff_path = _pending_ff_path(state_dir, repo)
+    if not ff_path.exists():
+        return False
+    raw = read_regular_bytes(ff_path)
+    if raw is None:
+        raise AgentKitMemoryError(
+            f"pending fast-forward marker is not a regular file: {ff_path}"
+        )
+    marker = json.loads(raw.decode("utf-8"))
+    base_sha = str(marker["base_sha"])
+    target_sha = str(marker["target_sha"])
+    if _rev(repo, "HEAD", env) != base_sha or not _rev(
+        repo, f"{target_sha}^{{commit}}", env
+    ):
+        _clear_pending_ff(ff_path)
+        return False
+    base_files = read_git_v3_snapshot(repo, base_sha, env)
+    target_files = read_git_v3_snapshot(repo, target_sha, env)
+    before = _read_disk_files(pool_root)
+    changed = [
+        rel
+        for rel in base_files.keys() | target_files.keys()
+        if base_files.get(rel) != target_files.get(rel)
+    ]
+    if not changed or not all(
+        before.get(rel) == target_files.get(rel) for rel in changed
+    ):
+        _clear_pending_ff(ff_path)
+        return False
+    _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
+    _git(repo, ["merge", "--ff-only", target_sha], env)
+    _clear_pending_ff(ff_path)
+    return True
+
+
 def _fast_forward_to_commit(
     pool_root: Path,
     repo: str,
     *,
     state_dir: Path,
+    local_sha: str,
+    local_files: Mapping[str, bytes],
     target_files: Mapping[str, bytes],
     target_sha: str,
     env: Mapping[str, str],
+    record_ff: bool = False,
 ) -> None:
     """Write target `v3/` through the journal, then fast-forward to `target_sha`."""
     _run_git(repo, ["update-index", "-q", "--refresh"], env)
@@ -247,15 +309,20 @@ def _fast_forward_to_commit(
             old_sha256=sha256_bytes(before.get(rel)),
             content=target_files.get(rel),
         )
-        for rel in sorted(before.keys() | target_files.keys())
+        for rel in sorted(local_files.keys() | target_files.keys())
         if before.get(rel) != target_files.get(rel)
     ]
+    ff_path = _pending_ff_path(state_dir, repo) if record_ff and ops else None
+    if ff_path is not None:
+        atomic_write_json(ff_path, {"base_sha": local_sha, "target_sha": target_sha})
     if ops:
         commit_and_apply_journal_locked(
             state_dir=state_dir, pool=Pool.SYNCED, pool_root=pool_root, ops=ops
         )
     _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
     _git(repo, ["merge", "--ff-only", target_sha], env)
+    if ff_path is not None:
+        _clear_pending_ff(ff_path)
 
 
 def sync_synced_pool(
@@ -295,22 +362,31 @@ def sync_synced_pool(
             file_lock(git_lock_path(real_state, repo)),
         ):
             verify_v3_store(pool_root, Pool.SYNCED)
+            resumed_ff = _finish_pending_ff(
+                pool_root, repo, state_dir=real_state, env=env
+            )
             _commit_local_changes(pool_root, repo, env)
             local_sha = _git(repo, ["rev-parse", "HEAD"], env).strip()
             remote_sha = _git(repo, ["rev-parse", upstream], env).strip()
             if local_sha == remote_sha:
-                return SyncMergeResult(status="up_to_date")
+                return SyncMergeResult(
+                    status="fast_forwarded" if resumed_ff else "up_to_date"
+                )
             base_sha = _git(repo, ["merge-base", local_sha, remote_sha], env).strip()
             if base_sha == local_sha:
+                local_files = read_git_v3_snapshot(repo, local_sha, env)
                 remote_files = read_git_v3_snapshot(repo, remote_sha, env)
                 _check_files(remote_files)
                 _fast_forward_to_commit(
                     pool_root,
                     repo,
                     state_dir=real_state,
+                    local_sha=local_sha,
+                    local_files=local_files,
                     target_files=remote_files,
                     target_sha=remote_sha,
                     env=env,
+                    record_ff=True,
                 )
                 return SyncMergeResult(status="fast_forwarded")
             if base_sha != remote_sha:
@@ -332,6 +408,8 @@ def sync_synced_pool(
                     pool_root,
                     repo,
                     state_dir=real_state,
+                    local_sha=local_sha,
+                    local_files=local_files,
                     target_files=merged.merged_files,
                     target_sha=merge_sha,
                     env=env,
