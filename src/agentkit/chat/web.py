@@ -10,7 +10,7 @@ from http import HTTPStatus
 from typing import Any, Self
 
 from agentkit.chat._router import Router
-from agentkit.chat._types import ThreadSummary
+from agentkit.chat._types import Thread, ThreadSummary
 from agentkit.chat._web_adapter import WebAdapter
 from agentkit.chat._web_handler import make_handler
 from agentkit.chat._web_http import (
@@ -103,12 +103,10 @@ class WebServer:
         return hmac.compare_digest(value.strip().encode("utf-8"), self._token)
 
     def _view(self, project: str, key: str) -> dict[str, Any] | None:
-        found = next(
-            (t for t in self._core.list_threads(project) if t.key == key), None
-        )
+        found = self._core.find_thread_by_key(project, key)
         return None if found is None else self._summary(project, found)
 
-    def _summary(self, project: str, thread: ThreadSummary) -> dict[str, Any]:
+    def _summary(self, project: str, thread: Thread | ThreadSummary) -> dict[str, Any]:
         return {
             "key": thread.key,
             "title": thread.title,
