@@ -152,11 +152,16 @@ class SessionStreamEvent:
     """One finalized readable event in a unified session stream snapshot."""
 
     seq: int
-    kind: SessionEventKind
     text: str
     as_of: str | None
     cursor_after: SessionCursor
     item_id: str | None = None
+    kind: SessionEventKind | None = None
+    event: SessionEvent | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is None and self.event is not None:
+            object.__setattr__(self, "kind", self.event.kind)
 
 
 @dataclass(frozen=True, slots=True)
