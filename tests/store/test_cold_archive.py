@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -15,7 +14,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from store_helpers import serve_in_thread
+from store_helpers import serve_in_thread, stage_bytes, upsert_bytes
 
 from agentkit.store import (
     ArtifactNotFoundError,
@@ -96,11 +95,9 @@ def repo(tmp_path: Path, empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> _
 
 
 def _put_bytes(store: LocalStore, alias: str, data: bytes) -> str:
-    with store.stage_upload(io.BytesIO(data).read) as staged:
-        artifact = store.upsert_by_aliases(
-            "alice", "application/octet-stream", staged, [alias]
-        )
-    return artifact.sha256
+    return upsert_bytes(
+        store, "alice", data, [alias], content_type="application/octet-stream"
+    ).sha256
 
 
 @pytest.fixture
@@ -708,7 +705,7 @@ def test_startup_and_sync_clean_stale_tmp_entries(tmp_path: Path, repo: _Repo) -
     store.sync_cold(max_cache_bytes=0)
     assert list(store.tmp_dir.iterdir()) == []
 
-    with store.stage_upload(io.BytesIO(b"live").read) as staged:
+    with stage_bytes(store, b"live") as staged:
         LocalStore(data_dir, cold_archive=repo.archive)
         assert staged.path.exists()
 
@@ -872,9 +869,17 @@ def test_sync_cli_rejects_relative_local_cold_repo_up_front(
         "remote",
         str(repo.password_file),
     ]
+    env = dict(os.environ)
+    if pythonpath := env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.pathsep.join(
+            str(Path(entry).resolve())
+            for entry in pythonpath.split(os.pathsep)
+            if entry
+        )
     proc = subprocess.run(
         command,
         cwd=tmp_path,
+        env=env,
         text=True,
         capture_output=True,
         check=False,
@@ -883,3 +888,68 @@ def test_sync_cli_rejects_relative_local_cold_repo_up_front(
     assert "restic URL or absolute path" in proc.stderr
     assert not data_dir.exists()
     assert repo.snapshot_ids() == []
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        b"",
+        b"{not-json",
+        b"null",
+        b"{}",
+        b"[null]",
+        b"[{}]",
+        b'[{"id": "snap1", "paths": null, "summary": {"total_files_processed": 0}}]',
+        b'[{"id": "snap1", "paths": ["/blobs/aa/'
+        + b"a" * 64
+        + b'"], "summary": null}]',
+        b'[{"id": "snap1", "paths": [123], "summary": {"total_files_processed": 1}}]',
+        b'[{"id": null, "paths": ["/blobs/aa/'
+        + b"a" * 64
+        + b'"], "summary": {"total_files_processed": 1}}]',
+    ],
+)
+def test_restic_list_blobs_wraps_malformed_json_in_store_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: bytes
+) -> None:
+    archive = ResticArchive(str(tmp_path / "repo"), tmp_path / "pw")
+    monkeypatch.setattr(
+        archive,
+        "_run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            args=["restic"], returncode=0, stdout=stdout, stderr=b""
+        ),
+    )
+    with pytest.raises(StoreError, match="malformed restic snapshots output"):
+        archive.list_blobs()
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        b"",
+        b"not-json\n",
+        b"null\n",
+        b"[]\n",
+        b"{}\n",
+        b'{"snapshot_id": null}\n',
+        b'{"snapshot_id": ""}\n',
+        b'{"snapshot_id": 123}\n',
+    ],
+)
+def test_restic_backup_wraps_malformed_json_in_store_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: bytes
+) -> None:
+    archive = ResticArchive(str(tmp_path / "repo"), tmp_path / "pw")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "file.bin").write_bytes(b"data")
+    monkeypatch.setattr(
+        archive,
+        "_run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            args=["restic"], returncode=0, stdout=stdout, stderr=b""
+        ),
+    )
+    with pytest.raises(StoreError, match="malformed restic backup output"):
+        archive.backup(root)

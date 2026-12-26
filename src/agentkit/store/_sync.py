@@ -93,7 +93,7 @@ class _Steps:
             rows = copy.execute("SELECT DISTINCT sha256 FROM artifacts").fetchall()
         report = ["captured"]
         for (sha256,) in rows:
-            report += (sha256, _flag(sha256 in self._archived))
+            report += (sha256, str(int(sha256 in self._archived)))
         return report
 
     def _link(self, names: list[str]) -> list[str]:
@@ -116,13 +116,9 @@ class _Steps:
                     path.name,
                     str(stat.st_size),
                     str(max(0, stat.st_mtime_ns)),
-                    _flag(path.name in self._archived),
+                    str(int(path.name in self._archived)),
                 )
         return report
-
-
-def _flag(value: bool) -> str:
-    return str(int(value))
 
 
 def _hashes(root: Path, names: Iterable[str]) -> list[str]:

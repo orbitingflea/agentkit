@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import signal
+import socket
 import sqlite3
 from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,6 +68,24 @@ def _extract_bearer_token(header: str | None) -> str:
     return parts[1].strip()
 
 
+def _address_family(host: str, port: int) -> socket.AddressFamily:
+    if not host:
+        return socket.AF_INET
+    try:
+        return (
+            socket.AF_INET6
+            if ipaddress.ip_address(host).version == 6
+            else socket.AF_INET
+        )
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return socket.AF_INET
+    return infos[0][0] if infos else socket.AF_INET
+
+
 class TokenHTTPServer(ThreadingHTTPServer):
     """Multi-threaded HTTP server for clients that hold an issued token."""
 
@@ -79,6 +99,7 @@ class TokenHTTPServer(ThreadingHTTPServer):
         *,
         tokens_path: Path,
     ) -> None:
+        self.address_family = _address_family(*server_address)
         self.tokens_path = tokens_path
         super().__init__(server_address, handler)
 
