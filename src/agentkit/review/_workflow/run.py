@@ -66,12 +66,14 @@ from agentkit.review._workspace import (
 
 _R = TypeVar("_R", ReviewResult, ClassifyResult)
 _StepFn: TypeAlias = Callable[[str, FrozenWorkspace, SeatRunner], _R]
+_PrepareStepFn: TypeAlias = Callable[
+    [FrozenWorkspace], tuple[tuple[ConfigFileDigest, ...], _StepFn[_R]]
+]
 _Plan: TypeAlias = tuple[
     str,
     WorkflowKind,
     tuple[SeatProfile, ...],
-    tuple[ConfigFileDigest, ...],
-    _StepFn[_R],
+    _PrepareStepFn[_R],
 ]
 
 
@@ -184,10 +186,11 @@ def _build_code_review_rules(
     ws: FrozenWorkspace,
     *,
     review_md_commit: str | None = None,
-) -> str:
+) -> tuple[str, tuple[ConfigFileDigest, ...]]:
     chunks: list[str] = [spec.rules_text or DEFAULT_REVIEW_RULE]
+    rmd_files: tuple[ConfigFileDigest, ...] = ()
     if spec.review_md and isinstance(resolved.source, GitSource):
-        rmd = collect_review_md(
+        rmd, rmd_files = collect_review_md(
             resolved.source.repo.git_dir,
             review_md_commit or resolved.source.base_commit,
             ws.changed_paths,
@@ -196,7 +199,7 @@ def _build_code_review_rules(
             chunks.append(rmd)
     if host.extra_rules:
         chunks.append(host.extra_rules)
-    return "\n\n".join(chunks)
+    return "\n\n".join(chunks), rmd_files
 
 
 def _deserialize_finding(raw: Mapping[str, Any]) -> JudgedFinding:
@@ -350,9 +353,7 @@ def _execute(
         else defaults
     )
     check_boundaries(host, project, resolved.input_roots)
-    command, workflow, seats_used, config_files, run_step = build_plan(
-        host, project, resolved
-    )
+    command, workflow, seats_used, prepare_step = build_plan(host, project, resolved)
     preflight_runners(seats_used, host.runners, runner_override)
     scrubber = initial_scrubber(host.harnesses)
     with freeze_workspace(
@@ -361,6 +362,7 @@ def _execute(
         max_bytes=host.limits.max_bytes,
         defer_git_code=True,
     ) as ws:
+        config_files, run_step = prepare_step(ws)
         if load_cached is not None:
             cached = load_cached(host, ws, config_files, scrubber)
             if cached is not None:
@@ -399,14 +401,16 @@ def _classify_plan(
         spec.name,
         "classify",
         flatten_seat_chains(host.panel.classifiers),
-        config_files,
-        lambda run_id, ws, seats: _run_classify(
-            run_id,
-            spec,
-            ws,
-            seats,
-            host.panel.classifiers,
-            min_classifiers=host.panel.min_classifiers,
+        lambda _ws: (
+            config_files,
+            lambda run_id, ws, seats: _run_classify(
+                run_id,
+                spec,
+                ws,
+                seats,
+                host.panel.classifiers,
+                min_classifiers=host.panel.min_classifiers,
+            ),
         ),
     )
 
@@ -448,6 +452,31 @@ def execute_review(
                 raise RefusalError(
                     f"config commit {rmd_commit} is not an ancestor of base {resolved.source.base_commit}"
                 )
+        base_config_files = (
+            *project.files_read,
+            *spec.rules_files,
+            *host.files_read,
+            *host.extra_rules_files,
+        )
+
+        def _prepare(
+            ws: FrozenWorkspace,
+        ) -> tuple[tuple[ConfigFileDigest, ...], _StepFn[ReviewResult]]:
+            rules_text, rmd_files = _build_code_review_rules(
+                spec, host, resolved, ws, review_md_commit=rmd_commit
+            )
+            return (
+                (*base_config_files, *rmd_files),
+                lambda run_id, ws, seats: _run_find_vote(
+                    run_id,
+                    spec,
+                    rules_text,
+                    ws,
+                    seats,
+                    host,
+                ),
+            )
+
         return (
             "code-review",
             "find-dedupe-vote",
@@ -456,22 +485,7 @@ def execute_review(
                 *host.panel.dedupers,
                 *flatten_seat_chains(host.panel.voters),
             ),
-            (
-                *project.files_read,
-                *spec.rules_files,
-                *host.files_read,
-                *host.extra_rules_files,
-            ),
-            lambda run_id, ws, seats: _run_find_vote(
-                run_id,
-                spec,
-                _build_code_review_rules(
-                    spec, host, resolved, ws, review_md_commit=rmd_commit
-                ),
-                ws,
-                seats,
-                host,
-            ),
+            _prepare,
         )
 
     def _load_cached(

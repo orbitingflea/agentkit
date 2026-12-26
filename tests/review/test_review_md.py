@@ -7,11 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
-from agentkit.review import InputError
+from agentkit.review import GitTarget, InputError, SeatRequest, SeatResult
 from agentkit.review import _git as review_git
 from agentkit.review._config import REVIEW_MD_CAP_BYTES, collect_review_md
 from agentkit.review._git import BlobTooLargeError, read_blobs
+from agentkit.review._workflow.run import execute_review
 
 
 def test_review_md_reads_from_base_and_expands_includes_skipping_tests(
@@ -31,8 +33,11 @@ def test_review_md_reads_from_base_and_expands_includes_skipping_tests(
         },
     )
 
-    got = collect_review_md(git_repo.path / "pkg", base_sha, ["pkg/a.py", "tests/t.py"])
+    got, digests = collect_review_md(
+        git_repo.path / "pkg", base_sha, ["pkg/a.py", "tests/t.py"]
+    )
     assert got is not None
+    assert {d.path for d in digests} == {"REVIEW.md", "shared.md", "pkg/REVIEW.md"}
     assert "Root line." in got
     assert "INCLUDED GUIDANCE" in got
     assert "@." in got
@@ -49,17 +54,19 @@ def test_review_md_reads_from_base_and_expands_includes_skipping_tests(
 def test_oversized_review_md_is_omitted_not_fatal(git_repo: Any) -> None:
     sha = git_repo.commit("base", files={"REVIEW.md": "x" * 25_000})
 
-    got = collect_review_md(git_repo.path, sha, ["a.py"])
+    got, digests = collect_review_md(git_repo.path, sha, ["a.py"])
     assert got is not None
     assert "omitted" in got and '"REVIEW.md"' not in got
+    assert [d.path for d in digests] == ["REVIEW.md#omitted"]
 
     sha2 = git_repo.commit(
         "near cap root with small pkg",
         files={"REVIEW.md": "y" * 20_450, "pkg/REVIEW.md": "SMALL_PKG_GUIDE\n"},
     )
-    got2 = collect_review_md(git_repo.path, sha2, ["pkg/a.py"])
+    got2, digests2 = collect_review_md(git_repo.path, sha2, ["pkg/a.py"])
     assert got2 is not None
     assert "SMALL_PKG_GUIDE" in got2 and "omitted" in got2
+    assert [d.path for d in digests2] == ["pkg/REVIEW.md", "REVIEW.md#omitted"]
 
 
 def test_review_md_omission_note_stays_within_cap(git_repo: Any) -> None:
@@ -71,11 +78,11 @@ def test_review_md_omission_note_stays_within_cap(git_repo: Any) -> None:
         },
     )
 
-    got = collect_review_md(git_repo.path, sha, ["pkg/a.py"])
+    got, _ = collect_review_md(git_repo.path, sha, ["pkg/a.py"])
     assert got is not None and "omitted" in got
     assert len(got.encode("utf-8")) <= REVIEW_MD_CAP_BYTES
 
-    root_only = collect_review_md(git_repo.path, sha, ["a.py"])
+    root_only, _ = collect_review_md(git_repo.path, sha, ["a.py"])
     assert root_only is not None
     assert "omitted" not in root_only
 
@@ -88,7 +95,7 @@ def test_review_md_non_utf8_folder_header_is_escaped(git_repo: Any) -> None:
     )
     sha = git_repo.commit("base")
 
-    got = collect_review_md(git_repo.path, sha, [os.fsdecode(b"d\xff/a.py")])
+    got, _ = collect_review_md(git_repo.path, sha, [os.fsdecode(b"d\xff/a.py")])
     assert got is not None
     assert "DIR_GUIDE" in got
     assert '"d\\udcff/"' in got
@@ -235,7 +242,7 @@ def test_collect_review_md_batches_wide_diff_and_includes(
 
     monkeypatch.setattr(review_git, "run_git", spy_run_git)
 
-    got = collect_review_md(git_repo.path, sha, changed)
+    got, _ = collect_review_md(git_repo.path, sha, changed)
     assert got is not None
     assert "Root." in got
     assert got.count("SHARED_RULE") == 2
@@ -258,5 +265,77 @@ def test_collect_review_md_batches_wide_diff_and_includes(
     empty_files = {f"d_{i:02d}/a.py": "x = 1\n" for i in range(30)}
     empty_sha = empty_repo.commit("no review md", files=empty_files)
     calls.clear()
-    assert collect_review_md(empty_repo.path, empty_sha, list(empty_files)) is None
+    assert collect_review_md(empty_repo.path, empty_sha, list(empty_files)) == (
+        None,
+        (),
+    )
     assert calls == ["ls-tree"]
+
+
+def test_execute_review_reuse_cached_ok_invalidates_on_review_md_changes(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    c_none = git_repo.commit("none", files={"app.py": "x = 1\n"})
+    c0 = git_repo.commit(
+        "rmd-v1",
+        files={"REVIEW.md": "RULE_V1\n@shared.md\n", "shared.md": "INC_V1\n"},
+    )
+    c1 = git_repo.commit(
+        "rmd-v2",
+        files={"REVIEW.md": "RULE_V2_CRITICAL\n@shared.md\n"},
+    )
+    c2 = git_repo.commit("inc-v2", files={"shared.md": "INC_V2\n"})
+    c3 = git_repo.commit("unrelated", files={"other.txt": "noop\n"})
+    c_big = git_repo.commit("oversized", files={"REVIEW.md": "x" * 25_000})
+    head = git_repo.commit("feat", files={"app.py": "x = 2\n"})
+
+    runs_db = tmp_path / "runs.sqlite"
+    host = host_config_writer(
+        "review.toml",
+        runs_database=runs_db,
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+        extra_toml="[code_review]\n",
+    )
+    prompts: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        prompts.append(req.prompt)
+        return SeatResult(reply='{"issues": []}')
+
+    def _run(cfg_ref: str) -> Any:
+        return execute_review(
+            GitTarget(repo=git_repo.path, base=c_big, head=head, config_ref=cfg_ref),
+            host_config=host,
+            attachments={},
+            runner_override={"fake": _runner},
+            reuse_cached_ok=True,
+        )
+
+    r_none = _run(c_none)
+    assert len(prompts) == 1 and "RULE_V1" not in prompts[-1]
+
+    r0 = _run(c0)
+    assert r0.run_id != r_none.run_id and len(prompts) == 2
+    assert "RULE_V1" in prompts[-1] and "INC_V1" in prompts[-1]
+    saved_r0 = read_run(runs_db, r0.run_id)
+    assert saved_r0 is not None
+    assert {"REVIEW.md", "shared.md"} <= {d.path for d in saved_r0.config_files}
+
+    r1 = _run(c1)
+    assert r1.run_id != r0.run_id and len(prompts) == 3
+    assert "RULE_V2_CRITICAL" in prompts[-1] and "INC_V1" in prompts[-1]
+
+    r2 = _run(c2)
+    assert r2.run_id != r1.run_id and len(prompts) == 4
+    assert "RULE_V2_CRITICAL" in prompts[-1] and "INC_V2" in prompts[-1]
+
+    r3 = _run(c3)
+    assert r3.run_id == r2.run_id and len(prompts) == 4
+
+    r_big = _run(c_big)
+    assert r_big.run_id not in {r_none.run_id, r2.run_id} and len(prompts) == 5
+    assert "omitted" in prompts[-1]
+
+    r_none_cached = _run(c_none)
+    assert r_none_cached.run_id == r_none.run_id and len(prompts) == 5
