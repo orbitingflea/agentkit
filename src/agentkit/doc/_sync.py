@@ -68,14 +68,26 @@ def ensure_private_remote(remote: str) -> None:
     raise DocError(f"cannot verify that the remote is private: {remote}: {reason}")
 
 
-def fetch_branch(root: Path, remote: str, branch: str) -> str | None:
-    """Fetch the remote branch and return its commit SHA, or None when it is absent."""
+def _list_remote_branch(root: Path, remote: str, branch: str) -> str | None:
+    """Return the remote branch commit SHA, or None when the branch is absent."""
     ref = f"refs/heads/{branch}"
     listing = _run_git(root, ["ls-remote", remote, ref]).stdout.split()
-    if not listing:
-        return None
+    return listing[0] if listing else None
+
+
+def _fetch_remote_branch(root: Path, remote: str, branch: str) -> None:
+    """Fetch the remote branch without tags."""
+    ref = f"refs/heads/{branch}"
     _run_git(root, ["fetch", "--quiet", "--no-tags", remote, ref])
-    return listing[0]
+
+
+def fetch_branch(root: Path, remote: str, branch: str) -> str | None:
+    """Fetch the remote branch and return its commit SHA, or None when it is absent."""
+    remote_sha = _list_remote_branch(root, remote, branch)
+    if remote_sha is None:
+        return None
+    _fetch_remote_branch(root, remote, branch)
+    return remote_sha
 
 
 def _scan_secrets(root: Path, *args: str) -> None:
@@ -171,11 +183,14 @@ def sync_repo(repo: RepoConfig) -> SyncResult:
         raise DocError(f"{root} has no commits; run 'agentkit doc init' first")
     commit_changes(root)
     head = head_sha(root) or head
-    remote_sha = fetch_branch(root, repo.remote, repo.branch)
-    if remote_sha is not None:
-        head = _merge_remote(root, head, remote_sha)
-    if head == remote_sha:
+    remote_sha = _list_remote_branch(root, repo.remote, repo.branch)
+    if remote_sha == head:
         return SyncResult(repo.name, "up_to_date", head)
+    if remote_sha is not None:
+        _fetch_remote_branch(root, repo.remote, repo.branch)
+        head = _merge_remote(root, head, remote_sha)
+        if head == remote_sha:
+            return SyncResult(repo.name, "up_to_date", head)
 
     outgoing = head if remote_sha is None else f"{remote_sha}..{head}"
     _scan_commits(root, outgoing)
