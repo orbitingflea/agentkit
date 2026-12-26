@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agentkit.memory import (
@@ -143,8 +143,13 @@ def lint_virtual_pool(
     files: Mapping[str, bytes],
     *,
     allow_legacy_sources: bool = True,
+    legacy_forbidden_rels: Collection[str] | None = None,
 ) -> tuple[int, list[LintIssue]]:
-    """Run deterministic H1–H5 validation over an in-memory `v3/` file snapshot."""
+    """Run deterministic H1–H5 validation over an in-memory `v3/` file snapshot.
+
+    When `allow_legacy_sources` is False and `legacy_forbidden_rels` is given,
+    legacy sources are forbidden only on item paths in `legacy_forbidden_rels`.
+    """
     issues: list[LintIssue] = []
     prefix_items = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
     prefix_channels = f"{V3_DIRNAME}/{CHANNELS_DIRNAME}/"
@@ -164,6 +169,11 @@ def lint_virtual_pool(
             issues.append(LintIssue(f"{pool.value}/{store_toml_rel}", str(exc)))
 
     forbidden = _DEFAULT_FORBIDDEN_PATTERNS if pool is Pool.SYNCED else ()
+    legacy_forbidden: frozenset[str] | None = (
+        None
+        if allow_legacy_sources or legacy_forbidden_rels is None
+        else frozenset(legacy_forbidden_rels)
+    )
 
     item_rels = sorted(
         (rel for rel in files if rel.startswith(prefix_items)),
@@ -199,11 +209,14 @@ def lint_virtual_pool(
             issues.append(LintIssue(label, str(exc)))
             continue
         own_ids.add(item.id)
+        item_allow_legacy = allow_legacy_sources or (
+            legacy_forbidden is not None and rel not in legacy_forbidden
+        )
         _lint_item_content(
             item,
             pool=pool,
             label=label,
-            allow_legacy_sources=allow_legacy_sources,
+            allow_legacy_sources=item_allow_legacy,
             forbidden=forbidden,
             issues=issues,
         )
