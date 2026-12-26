@@ -8,8 +8,6 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 from agentkit._markdown import render
-from agentkit.review import ConfigFileDigest
-from agentkit.review._config.values import _sha256
 from agentkit.review._git import BlobTooLargeError, read_blobs
 
 REVIEW_MD_CAP_BYTES = 20_480
@@ -96,8 +94,8 @@ def _expand_parsed_includes(
 
 def collect_review_md(
     repo: Path, base_commit: str, changed_paths: Iterable[str]
-) -> tuple[str | None, tuple[ConfigFileDigest, ...]]:
-    """Collect root and ancestor REVIEW.md text and effective file digests strictly from base_commit."""
+) -> str | None:
+    """Collect root and ancestor REVIEW.md blobs strictly from base_commit."""
     seen_folders = {PurePosixPath(".")}
     for raw in changed_paths:
         for anc in reversed(PurePosixPath(raw).parents):
@@ -142,7 +140,7 @@ def collect_review_md(
     )
 
     heading = render("review/repository#heading")
-    kept: list[tuple[str, tuple[ConfigFileDigest, ...]]] = []
+    parts: list[str] = [heading]
     budget = len(heading.encode("utf-8"))
     omitted = False
     for folder, rel in rel_by_folder:
@@ -170,28 +168,14 @@ def collect_review_md(
         if budget + cost > REVIEW_MD_CAP_BYTES:
             omitted = True
             continue
-        chunk_digests = [ConfigFileDigest(rel, _sha256(item))]
-        for inc in includes.values():
-            inc_blob = include_blobs.get(inc)
-            if isinstance(inc_blob, bytes):
-                chunk_digests.append(
-                    ConfigFileDigest(PurePosixPath(inc).as_posix(), _sha256(inc_blob))
-                )
-        kept.append((chunk, tuple(chunk_digests)))
+        parts.append(chunk)
         budget += cost
     notice = "\n\n" + render("review/repository#omission", limit=REVIEW_MD_CAP_BYTES)
-    notice_bytes = notice.encode("utf-8")
     if omitted:
-        while kept and budget + len(notice_bytes) > REVIEW_MD_CAP_BYTES:
-            evicted_chunk, _ = kept.pop()
-            budget -= len(evicted_chunk.encode("utf-8"))
-    if not kept and not omitted:
-        return None, ()
-    parts = [heading, *(chunk for chunk, _ in kept)]
-    digests = [digest for _, chunk_digests in kept for digest in chunk_digests]
+        while budget + len(notice) > REVIEW_MD_CAP_BYTES:
+            budget -= len(parts.pop().encode("utf-8"))
+    if len(parts) == 1 and not omitted:
+        return None
     if omitted:
         parts.append(notice)
-        digests.append(
-            ConfigFileDigest(f"{REVIEW_MD_NAME}#omitted", _sha256(notice_bytes))
-        )
-    return "".join(parts), tuple(dict.fromkeys(digests))
+    return "".join(parts)

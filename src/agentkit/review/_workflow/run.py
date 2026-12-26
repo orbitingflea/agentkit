@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping
@@ -190,10 +191,16 @@ def _build_code_review_rules(
     chunks: list[str] = [spec.rules_text or DEFAULT_REVIEW_RULE]
     rmd_files: tuple[ConfigFileDigest, ...] = ()
     if spec.review_md and isinstance(resolved.source, GitSource):
-        rmd, rmd_files = collect_review_md(
+        rmd = collect_review_md(
             resolved.source.repo.git_dir,
             review_md_commit or resolved.source.base_commit,
             ws.changed_paths,
+        )
+        rmd_files = (
+            ConfigFileDigest(
+                "<review_md>",
+                hashlib.sha256((rmd or "").encode("utf-8")).hexdigest(),
+            ),
         )
         if rmd:
             chunks.append(rmd)

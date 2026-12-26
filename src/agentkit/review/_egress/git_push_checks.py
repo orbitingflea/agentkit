@@ -240,9 +240,15 @@ def run_push_gate_checks(
     host_config: Path | None,
     runner_override: Mapping[str, RunnerFn] | None,
     err_out: TextIO,
-) -> bool:
+    rebuttal: str | None = None,
+) -> tuple[bool, bool]:
     """Run host-only [[push_gate.checks]] classifiers over full branch GitTarget diffs."""
-    rebuttal = " ".join(os.environ.get(PUSH_REBUTTAL_ENV, "").split())
+    active_rebuttal = (
+        " ".join(os.environ.get(PUSH_REBUTTAL_ENV, "").split())
+        if rebuttal is None
+        else rebuttal
+    )
+    consumed = False
     for item in checks:
         error = (
             f"error: git push blocked by push gate check "
@@ -252,7 +258,7 @@ def run_push_gate_checks(
             allowed, used_rebuttal = _run_one_check(
                 item,
                 error=error,
-                rebuttal=rebuttal,
+                rebuttal=active_rebuttal,
                 host=host,
                 host_config=host_config,
                 runner_override=runner_override,
@@ -262,9 +268,10 @@ def run_push_gate_checks(
             print(
                 f"{error} (checker failed): {type(exc).__name__}: {exc}", file=err_out
             )
-            return False
+            return False, consumed
         if used_rebuttal:
-            rebuttal = ""
+            active_rebuttal = ""
+            consumed = True
         if not allowed:
-            return False
-    return True
+            return False, consumed
+    return True, consumed
