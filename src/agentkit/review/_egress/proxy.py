@@ -32,6 +32,7 @@ from agentkit.review._egress.github_http import (
 from agentkit.review._egress.http_wire import (
     BadHttpRequest,
     BlockedHostError,
+    SpooledBody,
     UpstreamForwarder,
     UpstreamRequest,
     UpstreamResponse,
@@ -39,10 +40,16 @@ from agentkit.review._egress.http_wire import (
     _StatSig,
     default_https_forwarder,
     read_bounded_response,
-    read_http_request,
+    read_request_body,
+    read_request_head,
     resolve_public_addrs,
     response_may_be_json,
     write_http_response,
+)
+from agentkit.review._egress.release_asset import (
+    RELEASE_ASSET_MAX_BYTES,
+    inspect_large_release_asset,
+    is_release_asset_upload,
 )
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 
@@ -196,15 +203,42 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         proxy = self._proxy()
         try:
-            parsed = read_http_request(self.rfile, self.wfile, proxy.max_body_bytes)
+            head = read_request_head(self.rfile)
+            if head is None:
+                return
+            method, host, path, query, headers = head
+            body = read_request_body(
+                self.rfile,
+                self.wfile,
+                headers,
+                max_memory_bytes=proxy.max_body_bytes,
+                max_body_bytes=(
+                    RELEASE_ASSET_MAX_BYTES
+                    if is_release_asset_upload(method, host, path)
+                    else proxy.max_body_bytes
+                ),
+            )
         except BadHttpRequest as exc:
             self._send_json_error(exc.status, exc.message, is_graphql=False)
             return
         except OSError:
             return
-        if parsed is None:
-            return
-        method, host, path, query, headers, body = parsed
+        try:
+            self._handle_request(method, host, path, query, headers, body)
+        finally:
+            if isinstance(body, SpooledBody):
+                body.close()
+
+    def _handle_request(
+        self,
+        method: str,
+        host: str,
+        path: str,
+        query: str,
+        headers: list[tuple[str, str]],
+        body: bytes | SpooledBody,
+    ) -> None:
+        proxy = self._proxy()
         is_graphql = method == "POST" and path.rstrip("/") == "/graphql"
         target = f"{path}?{query}" if query else path
 
@@ -244,17 +278,27 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         content_encodings = [v for k, v in headers if k.lower() == "content-encoding"]
         content_encoding = ", ".join(content_encodings) if content_encodings else None
         try:
-            plan = inspect_github_request(
-                method=method,
-                host=host,
-                path=path,
-                query=query,
-                content_type=content_type,
-                content_encoding=content_encoding,
-                body=body,
-                node_cache=proxy.node_cache,
-                max_bytes=proxy.max_body_bytes,
-            )
+            if isinstance(body, SpooledBody):
+                plan = inspect_large_release_asset(
+                    host=host,
+                    path=path,
+                    query=query,
+                    content_type=content_type,
+                    content_encoding=content_encoding,
+                    body=body,
+                )
+            else:
+                plan = inspect_github_request(
+                    method=method,
+                    host=host,
+                    path=path,
+                    query=query,
+                    content_type=content_type,
+                    content_encoding=content_encoding,
+                    body=body,
+                    node_cache=proxy.node_cache,
+                    max_bytes=proxy.max_body_bytes,
+                )
         except MalformedWriteError as exc:
             self._send_json_error(
                 403,
@@ -394,6 +438,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             431: "Request Header Fields Too Large",
             502: "Bad Gateway",
             503: "Service Unavailable",
+            507: "Insufficient Storage",
         }
         body = format_block_response(message, is_graphql=is_graphql)
         headers: tuple[tuple[str, str], ...] = (

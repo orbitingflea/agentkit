@@ -354,6 +354,33 @@ def _enrich_base64_contents(path: str, parsed: object, max_bytes: int) -> object
     return enriched
 
 
+def canonical_plan(
+    *,
+    method: str,
+    host: str,
+    path: str,
+    query: str,
+    repo_slug: str | None,
+    content: Mapping[str, object],
+) -> InspectionPlan:
+    """Build the plan for one write from its request line and inspected content."""
+    payload_obj: dict[str, object] = {
+        **content,
+        "host": host.lower(),
+        "method": method,
+        "path": path,
+    }
+    if query:
+        payload_obj["query"] = sorted(parse_qsl(query, keep_blank_values=True))
+    canonical = (
+        json.dumps(payload_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+    return InspectionPlan(
+        repo_slug=repo_slug,
+        canonical_payload=canonical,
+    )
+
+
 def inspect_github_request(
     *,
     method: str,
@@ -408,20 +435,13 @@ def inspect_github_request(
         else:
             body_field = decoded.decode("utf-8", "replace")
 
-    payload_obj: dict[str, object] = {
-        "body": body_field,
-        "host": host.lower(),
-        "method": upper_method,
-        "path": clean_path,
-    }
-    if query:
-        payload_obj["query"] = sorted(parse_qsl(query, keep_blank_values=True))
-    canonical = (
-        json.dumps(payload_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
-    ).encode("utf-8")
-    return InspectionPlan(
+    return canonical_plan(
+        method=upper_method,
+        host=host,
+        path=clean_path,
+        query=query,
         repo_slug=repo_slug,
-        canonical_payload=canonical,
+        content={"body": body_field},
     )
 
 

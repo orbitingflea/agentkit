@@ -22,9 +22,15 @@ sources:
   - id: gitleaks
     resource: "../src/agentkit/review/_gitleaks.py"
     title: "gitleaks pre-scan"
+  - id: proxy
+    resource: "../src/agentkit/review/_egress/proxy.py"
+    title: "GitHub write proxy"
+  - id: release-asset
+    resource: "../src/agentkit/review/_egress/release_asset.py"
+    title: "Large release asset inspection"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T19:15:48+00:00
+  at: 2026-12-26T13:01:06+00:00
 status: stable
 ---
 
@@ -240,9 +246,25 @@ agentkit review code-review --path ./docs --project ./agentkit.review.toml
 agentkit review privacy-check --path ./docs
 ```
 
+## GitHub write proxy
+
+`agentkit review privacy-proxy --socket PATH` serves an HTTP proxy on a Unix socket, for example for the `http_unix_socket` setting of `gh`. It runs the privacy check on each GitHub API write and forwards the write only if the check passes. Reads go through without a check.[^proxy]
+
+The proxy accepts a request body of up to 16 MiB, inspects all of it, and answers 413 to a larger one. The exception is a release asset, that is, a `POST` to `uploads.github.com/repos/{owner}/{repo}/releases/{release_id}/assets`. An asset can have up to 2 GiB, the limit of GitHub.
+
+The proxy writes an asset above 16 MiB to a temporary file and checks a description of it instead of its content:[^release-asset]
+
+- the host, method, path and query, which holds the file name and label
+- the content type, size and SHA-256
+- the member names, if the file is a tar, tar.gz, tar.zst or zip archive. `members_complete` is `false` when the list stops early, after 128 KiB of names, after 8 GiB of unpacked data, or at damaged data.
+
+Check the content of a large asset before you upload it, because the proxy does not. A `.zst` asset above 16 MiB needs `zstd` on `PATH`, and the proxy refuses it otherwise. Temporary files go to the folder that `TMPDIR` names, or to `/tmp`. That folder needs space for all uploads that run at the same time. When it is full, the proxy answers 507.
+
 [^host]: Host configuration parser
 [^project]: Project configuration parser
 [^review-md]: REVIEW.md loader
 [^proc]: Runner process and memory cap
 [^sandbox]: Sandbox and secret masking
 [^gitleaks]: gitleaks pre-scan
+[^proxy]: GitHub write proxy
+[^release-asset]: Large release asset inspection
