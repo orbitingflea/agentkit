@@ -1,0 +1,229 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Pool {
+    Local,
+    Synced,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Action {
+    KeepA,
+    KeepB,
+    Dismiss,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct CardStatus {
+    pub pool: Pool,
+    pub live_in_own: bool,
+    pub live_in_synced: bool,
+    pub redirect_live_in_synced: bool,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum ResolveOutcome {
+    Rejected,
+    Dismissed,
+    KeptA { deleted_b: bool },
+    KeptB { deleted_a: bool },
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Receipt {
+    pub item_id: u64,
+    pub item_rev: u64,
+    pub is_legacy: bool,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct SideInput {
+    pub item_id: u64,
+    pub live_before_rev: Option<u64>,
+    pub recorded_rev: u64,
+    pub after_present: bool,
+    pub before_is_legacy: bool,
+    pub after_is_legacy: bool,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum GateDecision {
+    Allow,
+    Block,
+}
+
+pub fn is_live_winner(compactor_pool: Pool, card: CardStatus) -> bool
+    ensures { result ≡ specs.card_live_winner compactor_pool card }
+{
+    if card.pool == compactor_pool {
+        return card.live_in_own;
+    }
+    if compactor_pool != Pool::Local {
+        return false;
+    }
+    card.live_in_synced || card.redirect_live_in_synced
+}
+
+pub fn resolve_conflict(
+    compactor_pool: Pool,
+    card_a: CardStatus,
+    card_b: CardStatus,
+    action: Action,
+) -> ResolveOutcome
+    ensures { specs.Resolves compactor_pool card_a card_b action result }
+{
+    match action {
+        Action::Dismiss => ResolveOutcome::Dismissed,
+        Action::KeepA => {
+            if card_b.pool != compactor_pool {
+                return ResolveOutcome::Rejected;
+            }
+            if !is_live_winner(compactor_pool, card_a) {
+                return ResolveOutcome::Rejected;
+            }
+            ResolveOutcome::KeptA {
+                deleted_b: card_b.live_in_own,
+            }
+        }
+        Action::KeepB => {
+            if card_a.pool != compactor_pool {
+                return ResolveOutcome::Rejected;
+            }
+            if !is_live_winner(compactor_pool, card_b) {
+                return ResolveOutcome::Rejected;
+            }
+            ResolveOutcome::KeptB {
+                deleted_a: card_a.live_in_own,
+            }
+        }
+    }
+}
+
+pub fn effective_rev(live_before_rev: Option<u64>, recorded_rev: u64) -> Option<u64>
+    ensures { result ≡ specs.effective_rev_of live_before_rev recorded_rev }
+{
+    match live_before_rev {
+        Some(live_rev) => Some(live_rev),
+        None => {
+            if recorded_rev == 0 {
+                None
+            } else {
+                Some(recorded_rev)
+            }
+        }
+    }
+}
+
+pub fn find_valid_receipt(
+    receipts: &Vec<Receipt>,
+    item_id: u64,
+    item_rev: u64,
+) -> Option<Receipt>
+    ensures exact { result ≡ specs.last_matching_receipt receipts.now item_id item_rev }
+    ensures some { (r : types.Receipt) → result ≡ Some r → specs.HasReceipt receipts.now item_id item_rev r }
+    ensures none { result ≡ None → (r : types.Receipt) → ¬ specs.HasReceipt receipts.now item_id item_rev r }
+{
+    let mut found: Option<Receipt> = None;
+    for receipt in receipts {
+        if receipt.item_id == item_id && receipt.item_rev == item_rev {
+            found = Some(*receipt);
+        }
+    }
+    found
+}
+
+pub fn may_retire_for(
+    loser: SideInput,
+    winner: SideInput,
+    winner_receipt: Option<Receipt>,
+) -> bool
+    ensures { result ≡ specs.can_retire_for loser winner winner_receipt }
+{
+    if loser.after_present || !loser.before_is_legacy {
+        return false;
+    }
+    match winner_receipt {
+        None => false,
+        Some(r) => {
+            !r.is_legacy
+                && winner.after_present
+                && !winner.before_is_legacy
+                && !winner.after_is_legacy
+        }
+    }
+}
+
+pub fn lookup_side_receipt(receipts: &Vec<Receipt>, side: SideInput) -> Option<Receipt>
+    ensures exact { result ≡ specs.side_receipt receipts.now side }
+    ensures some { (r : types.Receipt) → result ≡ Some r → specs.SideHasReceipt receipts.now side r }
+    ensures none { result ≡ None → (r : types.Receipt) → ¬ specs.SideHasReceipt receipts.now side r }
+{
+    match effective_rev(side.live_before_rev, side.recorded_rev) {
+        None => None,
+        Some(rev) => find_valid_receipt(receipts, side.item_id, rev),
+    }
+}
+
+pub fn h7_cross_pool_gate(
+    receipts: &Vec<Receipt>,
+    local_card: SideInput,
+    synced_partner: SideInput,
+    conflict_unchanged: bool,
+    synced_resolved: bool,
+    after_rec_removed: bool,
+    any_redirect_target_live: bool,
+    local_unchanged_or_deleted: bool,
+) -> GateDecision
+    requires { synced_partner.after_present ≡ specs.opt_is_some synced_partner.live_before_rev }
+    ensures {
+        specs.H7Gate
+            receipts.now
+            local_card
+            synced_partner
+            conflict_unchanged
+            synced_resolved
+            after_rec_removed
+            any_redirect_target_live
+            local_unchanged_or_deleted
+            result
+    }
+{
+    if conflict_unchanged {
+        return GateDecision::Allow;
+    }
+    let card_receipt = lookup_side_receipt(receipts, local_card);
+    if synced_resolved
+        && after_rec_removed
+        && synced_partner.live_before_rev.is_none()
+        && !any_redirect_target_live
+    {
+        if local_unchanged_or_deleted && local_card.before_is_legacy {
+            return GateDecision::Allow;
+        }
+        return match card_receipt {
+            Some(_) => GateDecision::Allow,
+            None => GateDecision::Block,
+        };
+    }
+    let partner_receipt = lookup_side_receipt(receipts, synced_partner);
+    match card_receipt {
+        None => {
+            if may_retire_for(local_card, synced_partner, partner_receipt) {
+                GateDecision::Allow
+            } else {
+                GateDecision::Block
+            }
+        }
+        Some(_) => match partner_receipt {
+            Some(_) => GateDecision::Allow,
+            None => {
+                if may_retire_for(synced_partner, local_card, card_receipt) {
+                    GateDecision::Allow
+                } else {
+                    GateDecision::Block
+                }
+            }
+        },
+    }
+}

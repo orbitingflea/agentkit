@@ -1,0 +1,110 @@
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.conflicts.types use
+    Action, Allow, Block, CardStatus, Dismiss, GateDecision, KeepA, KeepB, KeptA, KeptB, Local,
+    Pool, Receipt, Rejected, ResolveOutcome, SideInput, Synced
+from Rattle.conflicts.types.ResolveOutcome use Dismissed
+
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In x (y ∷ rest) = (x ≡ y) ⊎ In x rest
+
+abbrev pub pool_eq : Pool → Pool → Bool
+pool_eq Local Local = true
+pool_eq Synced Synced = true
+pool_eq _ _ = false
+
+abbrev pub opt_is_some : {A : Type 0} → Option A → Bool
+opt_is_some None = false
+opt_is_some (Some _) = true
+
+abbrev pub card_live_winner : Pool → CardStatus → Bool
+card_live_winner Local card =
+  cond (pool_eq card.pool Local) card.live_in_own (card.live_in_synced || card.redirect_live_in_synced)
+card_live_winner Synced card =
+  cond (pool_eq card.pool Synced) card.live_in_own false
+
+abbrev pub Resolves : Pool → CardStatus → CardStatus → Action → ResolveOutcome → Type 0
+Resolves compactor_pool card_a card_b Dismiss outcome = outcome ≡ Dismissed
+Resolves compactor_pool card_a card_b KeepA outcome =
+  ((card_b.pool ≢ compactor_pool) × (outcome ≡ Rejected))
+    ⊎ ((card_b.pool ≡ compactor_pool) × (card_live_winner compactor_pool card_a ≡ false) × (outcome ≡ Rejected))
+    ⊎ ((card_b.pool ≡ compactor_pool) × (card_live_winner compactor_pool card_a ≡ true) × (outcome ≡ KeptA card_b.live_in_own))
+Resolves compactor_pool card_a card_b KeepB outcome =
+  ((card_a.pool ≢ compactor_pool) × (outcome ≡ Rejected))
+    ⊎ ((card_a.pool ≡ compactor_pool) × (card_live_winner compactor_pool card_b ≡ false) × (outcome ≡ Rejected))
+    ⊎ ((card_a.pool ≡ compactor_pool) × (card_live_winner compactor_pool card_b ≡ true) × (outcome ≡ KeptB card_a.live_in_own))
+
+abbrev pub effective_rev_of : Option ℕ → ℕ → Option ℕ
+effective_rev_of (Some live_rev) _ = Some live_rev
+effective_rev_of None recorded_rev = cond (eqb recorded_rev 0) None (Some recorded_rev)
+
+abbrev pub HasReceipt : List Receipt → ℕ → ℕ → Receipt → Type 0
+HasReceipt receipts item_id item_rev r =
+  In r receipts × (r.item_id ≡ item_id) × (r.item_rev ≡ item_rev)
+
+abbrev pub receipt_matches : ℕ → ℕ → Receipt → Bool
+receipt_matches item_id item_rev r = eqb r.item_id item_id && eqb r.item_rev item_rev
+
+abbrev pub scan_receipt : ℕ → ℕ → Option Receipt → List Receipt → Option Receipt
+scan_receipt _ _ acc [] = acc
+scan_receipt item_id item_rev acc (r ∷ rest) =
+  scan_receipt item_id item_rev (cond (receipt_matches item_id item_rev r) (Some r) acc) rest
+
+abbrev pub last_matching_receipt : List Receipt → ℕ → ℕ → Option Receipt
+last_matching_receipt receipts item_id item_rev = scan_receipt item_id item_rev None receipts
+
+abbrev pub side_receipt : List Receipt → SideInput → Option Receipt
+side_receipt receipts side =
+  elim (effective_rev_of side.live_before_rev side.recorded_rev) [
+    | None ↦ None
+    | Some rev ↦ last_matching_receipt receipts side.item_id rev
+  ]
+
+abbrev pub SideHasReceipt : List Receipt → SideInput → Receipt → Type 0
+SideHasReceipt receipts side r =
+  (rev : ℕ)
+    × (effective_rev_of side.live_before_rev side.recorded_rev ≡ Some rev)
+    × (last_matching_receipt receipts side.item_id rev ≡ Some r)
+    × HasReceipt receipts side.item_id rev r
+
+abbrev pub can_retire_for : SideInput → SideInput → Option Receipt → Bool
+can_retire_for loser winner None = false
+can_retire_for loser winner (Some r) =
+  not loser.after_present
+    && loser.before_is_legacy
+    && not r.is_legacy
+    && winner.after_present
+    && not winner.before_is_legacy
+    && not winner.after_is_legacy
+
+abbrev pub H7Gate
+  : List Receipt → SideInput → SideInput → Bool → Bool → Bool → Bool → Bool → GateDecision → Type 0
+H7Gate receipts local_card synced_partner conflict_unchanged synced_resolved after_rec_removed any_redirect_target_live local_unchanged_or_deleted decision =
+  (decision ≡ Allow →
+    (conflict_unchanged ≡ true)
+      ⊎ ((conflict_unchanged ≡ false)
+        × (synced_resolved ≡ true)
+        × (after_rec_removed ≡ true)
+        × (synced_partner.live_before_rev ≡ None)
+        × (any_redirect_target_live ≡ false)
+        × (((local_unchanged_or_deleted ≡ true) × (local_card.before_is_legacy ≡ true))
+          ⊎ ((r : Receipt) × SideHasReceipt receipts local_card r)))
+      ⊎ ((conflict_unchanged ≡ false)
+        × ((r : Receipt) × SideHasReceipt receipts synced_partner r
+            × (((rc : Receipt) × SideHasReceipt receipts local_card rc)
+              ⊎ ((local_card.after_present ≡ false)
+                × (local_card.before_is_legacy ≡ true)
+                × (r.is_legacy ≡ false)
+                × (synced_partner.after_present ≡ true)
+                × (synced_partner.before_is_legacy ≡ false)
+                × (synced_partner.after_is_legacy ≡ false)))))
+      ⊎ ((conflict_unchanged ≡ false)
+        × ((rc : Receipt) × SideHasReceipt receipts local_card rc
+            × (synced_partner.after_present ≡ false)
+            × (synced_partner.before_is_legacy ≡ true)
+            × (rc.is_legacy ≡ false)
+            × (local_card.after_present ≡ true)
+            × (local_card.before_is_legacy ≡ false)
+            × (local_card.after_is_legacy ≡ false))))
+    × (decision ≡ Block → conflict_unchanged ≡ false)
