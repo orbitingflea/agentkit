@@ -296,6 +296,39 @@ def test_command_filter_only_skips_actual_write_invocations(host: _Host) -> None
     code, _, err = host.write("--quote", "port 73 fake")
     assert code == 2 and "quote" in err
 
+    # Codex shell argv and string shell-wrapper forms of `agentkit memory write`.
+    codex_write = SessionEvent(
+        kind="tool_call",
+        tool_name="local_shell_call",
+        args={
+            "command": ["bash", "-lc", "agentkit memory write --quote 'port 74 fake'"]
+        },
+    )
+    assert not _event_holds_quote(codex_write, "port 74 fake")
+
+    codex_echo = SessionEvent(
+        kind="tool_call",
+        tool_name="local_shell_call",
+        args={"command": ["bash", "-lc", "echo 'agentkit memory write uses port 74'"]},
+    )
+    assert _event_holds_quote(codex_echo, "agentkit memory write uses port 74")
+
+    zsh_write = SessionEvent(
+        kind="tool_call",
+        tool_name="Bash",
+        args={
+            "command": "/bin/zsh -lc \"agentkit memory write --quote 'port 75 fake'\""
+        },
+    )
+    assert not _event_holds_quote(zsh_write, "port 75 fake")
+
+    zsh_echo = SessionEvent(
+        kind="tool_call",
+        tool_name="Bash",
+        args={"command": "/bin/zsh -lc \"echo 'agentkit memory write uses port 75'\""},
+    )
+    assert _event_holds_quote(zsh_echo, "agentkit memory write uses port 75")
+
 
 def test_correction_opens_a_conflict_with_a_known_item(host: _Host) -> None:
     _, old, _ = host.write("--quote", _CHOICE)

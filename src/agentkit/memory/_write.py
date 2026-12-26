@@ -60,6 +60,10 @@ _WRITE_CMD_RE = re.compile(
     r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+[ \t]+)*"
     r"(?:\S+/)?agentkit[ \t]+memory[ \t]+write(?=[ \t\r\n;|&]|$)"
 )
+_SHELL_WRAP_RE = re.compile(
+    r"^(?:\S+/)?(?:bash|sh|zsh)[ \t]+-(?:c|lc)[ \t]+(['\"])(.*)\1$",
+    re.DOTALL,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +117,19 @@ def _is_write_command(event: SessionEvent) -> bool:
     if command is None:
         return False
     if isinstance(command, str):
-        return _WRITE_CMD_RE.search(command) is not None
+        if _WRITE_CMD_RE.search(command):
+            return True
+        wrapped = _SHELL_WRAP_RE.match(command.strip())
+        return (
+            wrapped is not None and _WRITE_CMD_RE.search(wrapped.group(2)) is not None
+        )
     words = list(command)
+    if (
+        len(words) == 3
+        and os.path.basename(words[0]) in {"bash", "sh", "zsh"}
+        and words[1] in {"-c", "-lc"}
+    ):
+        return _WRITE_CMD_RE.search(words[2]) is not None
     while words and "=" in words[0] and words[0].partition("=")[0].isidentifier():
         words.pop(0)
     return (
