@@ -120,12 +120,16 @@ def atomic_write_bytes(
     )
 
 
-def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    """Atomically write JSON with file + directory fsync."""
-    encoded = (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode(
+def encode_json(payload: Mapping[str, Any]) -> bytes:
+    """Serialize `payload` as canonical UTF-8 JSON bytes with a trailing newline."""
+    return (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode(
         "utf-8", "replace"
     )
-    atomic_write_bytes(path, encoded)
+
+
+def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write JSON with file + directory fsync."""
+    atomic_write_bytes(path, encode_json(payload))
 
 
 def _parse_jsonl_line(raw: bytes) -> dict[str, Any] | None:

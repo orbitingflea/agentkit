@@ -10,12 +10,14 @@ import json
 import math
 import os
 import shlex
+import stat
 from collections.abc import Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from agentkit._slots import last_line_end, open_private_file
+from agentkit._source_hash import open_regular
 from agentkit.agent import parse_session_target
 from agentkit.memory import (
     ITEM_ID_RE,
@@ -28,7 +30,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
-    atomic_write_json,
+    atomic_write_bytes,
+    encode_json,
     ensure_safe_dir,
     file_lock,
     nonneg_int,
@@ -284,22 +287,34 @@ def _next_injected_seq(injected: Mapping[str, Mapping[str, Any]]) -> int:
     return max((nonneg_int(m.get("seq", 0)) for m in injected.values()), default=0) + 1
 
 
-def _load_session_state(state_path: Path) -> _SessionState:
-    if state_path.is_symlink():
-        raise AgentKitMemoryError(
-            f"session state file cannot be a symlink: {state_path}"
-        )
+def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | None]:
     state = _SessionState()
-    if not state_path.exists():
-        return state
     try:
-        data = json.loads(state_path.read_text(encoding="utf-8"))
+        with open_regular(state_path) as handle:
+            if handle is None:
+                state.warnings.append(
+                    f"reset corrupted session snapshot: not a regular file: {state_path}"
+                )
+                return state, None
+            file_mode = stat.S_IMODE(os.fstat(handle.fileno()).st_mode)
+            raw_bytes = handle.read()
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except FileNotFoundError:
+        return state, None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if (
+            isinstance(exc, OSError)
+            and exc.errno == errno.ELOOP
+            and state_path.is_symlink()
+        ):
+            raise AgentKitMemoryError(
+                f"session state file cannot be a symlink: {state_path}"
+            ) from exc
         state.warnings.append(f"reset corrupted session snapshot: {exc}")
-        return state
+        return state, None
     if not isinstance(data, dict):
         state.warnings.append("reset corrupted session snapshot: expected JSON object")
-        return state
+        return state, None
 
     raw_injected = data.get("injected", [])
     if isinstance(raw_injected, list):
@@ -355,7 +370,12 @@ def _load_session_state(state_path: Path) -> _SessionState:
                 }
     else:
         state.warnings.append("ignored malformed 'read' table in session snapshot")
-    return state
+    can_skip = not state.warnings and file_mode == 0o600
+    return state, raw_bytes if can_skip else None
+
+
+def _load_session_state(state_path: Path) -> _SessionState:
+    return _load_session_snapshot(state_path)[0]
 
 
 def _session_path(state_dir: Path, session: str) -> Path:
@@ -365,12 +385,12 @@ def _session_path(state_dir: Path, session: str) -> Path:
 
 @contextlib.contextmanager
 def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
-    """Yield the session state under its lock and save it with dir fsync on success."""
+    """Yield the session state under its lock and save it with dir fsync on change."""
     state_path = _session_path(state_dir, session)
     ensure_safe_dir(state_dir)
     ensure_safe_dir(state_path.parent)
     with file_lock(state_path.with_suffix(".lock")):
-        state = _load_session_state(state_path)
+        state, loaded_bytes = _load_session_snapshot(state_path)
         yield state
         payload: dict[str, Any] = {
             "session": session,
@@ -388,7 +408,9 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
             payload["delivery"] = asdict(state.delivery)
         if state.target is not None:
             payload["target"] = state.target
-        atomic_write_json(state_path, payload)
+        encoded = encode_json(payload)
+        if encoded != loaded_bytes:
+            atomic_write_bytes(state_path, encoded)
 
 
 def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
